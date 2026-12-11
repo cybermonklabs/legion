@@ -83,13 +83,13 @@ func errNoBrokerConfigured() *apiError {
 	return errorf(apicode.Unauthorized, "invalid bearer token")
 }
 
-// brokerPersonScopes is the fixed resource grant set of a broker token acting as its person,
-// including a token narrowed to reading. Credentials share model.PersonScopes without copying;
-// nothing writes the slice or appends to it.
-var brokerPersonScopes = model.PersonScopes
+// brokerPersonScopes is the writing expansion of the broker's person word. Credentials share
+// model.WritingPersonScopes without copying; nothing writes the slice or appends to it.
+var brokerPersonScopes = model.WritingPersonScopes
 
-// brokerApproveOnlyScopes grants the ten resources and approve, never p0. The ApproveOnly mark
-// still restricts the token to the approve list. Every such credential shares this immutable set.
+// brokerApproveOnlyScopes grants the ten resources, approve and issue-create, never p0.
+// The ApproveOnly mark still restricts the token to the approve list. Every such credential
+// shares this immutable set.
 var brokerApproveOnlyScopes = []string{
 	model.ScopeInbox,
 	model.ScopeAsks,
@@ -102,6 +102,7 @@ var brokerApproveOnlyScopes = []string{
 	model.ScopeClaims,
 	model.ScopeResults,
 	model.ScopeApprove,
+	model.ScopeIssueCreate,
 }
 
 // brokerSignInApproveScopes is a confirmed box sign-in's own fixed, shared grant set, with no p0.
@@ -118,11 +119,11 @@ var brokerSignInApproveScopes = []string{
 	model.ScopeClaims,
 	model.ScopeResults,
 	model.ScopeApprove,
+	model.ScopeIssueCreate,
 }
 
-// brokerConsentedPersonP0Scopes is a Dispatch sign-in's live grant set where its person approved
-// both broker consent words: person read as the ten resource scopes, and p0. Every such
-// credential shares it, so no request allocates one; nothing writes it.
+// brokerConsentedPersonP0Scopes expands the approved broker word person to the writing set and
+// keeps approved p0. Every such credential shares it, so no request allocates one; nothing writes it.
 var brokerConsentedPersonP0Scopes = []string{
 	model.ScopeInbox,
 	model.ScopeAsks,
@@ -134,12 +135,17 @@ var brokerConsentedPersonP0Scopes = []string{
 	model.ScopeCredentials,
 	model.ScopeClaims,
 	model.ScopeResults,
+	model.ScopeIssueCreate,
 	model.ScopeP0,
 }
 
 // brokerConsentedP0Scopes is a Dispatch sign-in's live grant set where its person approved the
 // broker word p0 alone. Every such credential shares it; nothing writes it.
 var brokerConsentedP0Scopes = []string{model.ScopeP0}
+
+// Explicit reader-stage consent words remain grants without expanding to resource permissions.
+var brokerConsentedIssueCreateScopes = []string{model.ScopeIssueCreate}
+var brokerConsentedIssueCreateP0Scopes = []string{model.ScopeIssueCreate, model.ScopeP0}
 
 // legionStatusScopes is the scopes of a Legion daemon's own broker token: model.ScopeLegionStatus
 // alone. It is a slice of its own, as brokerPersonScopes is, so no request allocates one and
@@ -215,7 +221,8 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //     revoked or expired).
 //   - 401 BROKER_TOKEN_PROOF_INVALID — the proof did not meet RFC 9449 Section 4.3: a bad
 //     signature, a method or target URI that is not this request's, an 'iat' outside the window,
-//     a missing or wrong 'ath', or a proof already spent.
+//     a missing or wrong 'ath', or a proof presented twice (a proof is single use by its 'jti'
+//     and target URI).
 //   - 401 BROKER_TOKEN_KEY_MISMATCH — a sound proof signed by a key that is not the token's
 //     'jkt', which is what makes a stolen token useless.
 //   - 401 BROKER_TOKEN_NOT_A_SESSION — the broker holds the token live, but it is not a
@@ -231,14 +238,18 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //     every write under the session its credential proved, so it never lets a request body
 //     name a session for a credential that names none.
 //   - 429 BROKER_TOKEN_RATE_LIMITED — this source address has no introspection left in its
-//     bucket; nothing was asked of the broker. It carries the wait in Retry-After as well as in
-//     its prose, as the broker's own 429s do.
-//   - 503 BROKER_UNAVAILABLE — the broker produced no answer, so the token was never judged. It
-//     is a 503 for the reason OIDC_ISSUER_UNAVAILABLE is: a caller told its token was refused
-//     would discard a token that may be perfectly live, where a 503 asks it to come back. Where
-//     the broker answered 503 naming a wait (ciphertoken.RetryAfter), as it does when it could not
-//     check Dispatch's own account token because the key set of that token's issuer could not be
-//     read, it carries that wait in Retry-After, rounded up to whole seconds; otherwise none.
+//     bucket; nothing was asked of the broker. The address is the one the router resolved under
+//     DISPATCH_TRUSTED_PROXY_RANGES (auth.ForwardedAddress, which cmd/dispatch's
+//     brokerTokenVerifier gives the verifier; the setting is in the configuration reference,
+//     https://cybermonklabs.github.io/legion/dispatch/reference/configuration/). It carries the
+//     wait in Retry-After as well as in its prose, as the broker's own 429s do.
+//   - 503 BROKER_UNAVAILABLE — no usable broker answer was obtained, or local proof-verification
+//     infrastructure failed. Replay-store errors can occur after the broker judged the token live.
+//     Like OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry instead of discarding a possibly
+//     live token as refused. A broker-provided wait (ciphertoken.RetryAfter) is carried in
+//     Retry-After, rounded up to whole seconds. For example, the broker answers 503 with a wait
+//     when it cannot read the key set of Dispatch's own account token's issuer. Without a
+//     broker-provided wait, no Retry-After is supplied.
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()
@@ -277,8 +288,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		}
 		return model.Actor{}, false, refusal
 	}
-	// A token the broker scoped to its person acts as that person and holds the ten resource
-	// scopes: that token is the person's own agent, so it reads, writes and answers for them.
+	// A writable token the broker scoped to its person holds the writing expansion set:
+	// the ten resource scopes and issue creation, without approval or P0 authority.
 	// On a broker that serves no approve capability, a box sign-in approves only after its
 	// person confirms it as Dispatch's human caller. Only that caller decides.
 	//
@@ -302,8 +313,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// does today.
 	// There, such a process can approve a machine login or a dispatch login sign-in.
 	// The broker binds the token to its own pod's key and spends it through the proxy without
-	// releasing it. Dispatch gives it the ten resources and approve (brokerApproveOnlyScopes),
-	// never p0. refuseLimitedToken holds it to the routes that state ApproveOnly
+	// releasing it. Dispatch gives it the ten resources, approve and issue-create
+	// (brokerApproveOnlyScopes), never p0. refuseLimitedToken holds it to the routes that state ApproveOnly
 	// (routeDecl.ApproveOnly), their /api/v2 successors and caller-introspection routes before
 	// any route runs. A confirmed box sign-in holds those grants too, never p0.
 	//
@@ -312,9 +323,9 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	// person acts as no person either, whatever scope the broker answered: no scope may let it
 	// act as the session's own id on a route reading what belongs to a person. A job's token,
 	// named or public, is one of those.
-	// A Dispatch sign-in acts as its person even with empty consent. Its broker consent words
-	// are not live authority: person expands to the ten resources, and p0 stays only where
-	// approved. It is the one broker-issued token that may hold p0, and never gains approve.
+	// A Dispatch sign-in acts as its person even with empty consent. Its approved broker word
+	// person expands to the writing set; approved issue-create and p0 stay exactly once.
+	// It is the one broker-issued token that may hold p0, and never gains approve.
 	//
 	// A read-only token is read by its base word (ciphertoken.Caller.ProjectScope) as the same
 	// token without read would be: one narrowed from a token that acts as its person still acts
@@ -342,16 +353,23 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		scopes = brokerApproveOnlyScopes
 	case caller.Approve:
 		scopes = brokerSignInApproveScopes
+	case actsForPerson && caller.ReadOnly:
+		scopes = model.PersonScopes
 	case actsForPerson && caller.Consented != nil:
-		// The verifier admits only the broker's consentable words, each once. Each maps to a
-		// fixed set: person to the ten resource scopes, p0 to itself, and no other word to any
-		// grant. A non-nil empty approval holds no scope, unlike a person-scoped token's nil one.
-		person, p0 := slices.Contains(caller.Consented, model.PersonWord), slices.Contains(caller.Consented, model.ScopeP0)
+		// The reader admits issue-create before consent writers can issue that word.
+		// Fixed shared sets expand person once and retain explicit grants without duplicates.
+		person := slices.Contains(caller.Consented, model.PersonWord)
+		issueCreate := slices.Contains(caller.Consented, model.ScopeIssueCreate)
+		p0 := slices.Contains(caller.Consented, model.ScopeP0)
 		switch {
 		case person && p0:
 			scopes = brokerConsentedPersonP0Scopes
 		case person:
 			scopes = brokerPersonScopes
+		case issueCreate && p0:
+			scopes = brokerConsentedIssueCreateP0Scopes
+		case issueCreate:
+			scopes = brokerConsentedIssueCreateScopes
 		case p0:
 			scopes = brokerConsentedP0Scopes
 		}

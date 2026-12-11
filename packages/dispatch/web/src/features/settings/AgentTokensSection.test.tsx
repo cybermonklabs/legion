@@ -14,15 +14,12 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type {
-  AgentToken,
-  CreatedAgentToken,
-  DispatchScope,
-  DispatchTokenScope,
-} from "../../api/types";
+import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AgentTokensSection } from "./AgentTokensSection";
+
+type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -54,7 +51,7 @@ const RESOURCE_SCOPES = [
   "credentials",
   "claims",
   "results",
-] as const satisfies readonly DispatchScope[];
+] as const satisfies readonly WritingTokenScope[];
 
 /** A new token's expected grant: the ten resources and approve, never p0 or read. */
 const DEFAULT_SCOPES = [...RESOURCE_SCOPES, "approve"] as const;
@@ -252,7 +249,7 @@ test("a token's row shows the scopes it holds, and each change sends the whole s
   const messagesOnly: AgentToken = { ...token, scopes: ["messages"] };
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([messagesOnly]);
   const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-    async (id: string, scopes: DispatchScope[]) => ({ ...messagesOnly, id, scopes })
+    async (id: string, scopes: WritingTokenScope[]) => ({ ...messagesOnly, id, scopes })
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -300,6 +297,51 @@ test("a token's row shows the scopes it holds, and each change sends the whole s
   }
 });
 
+test("an edit never echoes a stored reader-only issue-create grant into its scopes", async () => {
+  const user = userEvent.setup();
+  const expanded: AgentToken = { ...token, scopes: ["messages", "issue-create"] };
+  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([expanded]);
+  const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
+    async (id: string, scopes: WritingTokenScope[]) => ({
+      ...expanded,
+      id,
+      scopes: [...scopes, "issue-create"],
+    })
+  );
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+      </QueryClientProvider>
+    );
+    await screen.findByRole("cell", { name: "dsp_AbCdEf12…" });
+    expect(screen.queryByRole("checkbox", { name: /issue.create|create issues/i })).toBeNull();
+    await user.click(box(LABELS.approve, "architect"));
+    await waitFor(() =>
+      expect(setAgentTokenScopes).toHaveBeenCalledWith(
+        expanded.id,
+        ["messages", "approve"],
+        keyedAttempt
+      )
+    );
+    await waitFor(() => expect(box(LABELS.approve, "architect").checked).toBe(true));
+    await user.click(box(LABELS.messages, "architect"));
+    await waitFor(() =>
+      expect(setAgentTokenScopes).toHaveBeenLastCalledWith(expanded.id, ["approve"], keyedAttempt)
+    );
+    for (const call of setAgentTokenScopes.mock.calls) {
+      expect(call[1]).not.toContain("issue-create");
+    }
+  } finally {
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+    setAgentTokenScopes.mockRestore();
+  }
+});
+
 // A new token starts with every resource and Approve. Clearing the other boxes mints messages alone.
 test("the mint form starts with every scope of B1 and sends the set the reader chose", async () => {
   const user = userEvent.setup();
@@ -321,6 +363,7 @@ test("the mint form starts with every scope of B1 and sends the set the reader c
     );
 
     expect(formHolds()).toEqual([...DEFAULT_SCOPES]);
+    expect(screen.queryByRole("checkbox", { name: /issue.create|create issues/i })).toBeNull();
 
     for (const scope of [...RESOURCE_SCOPES, "approve"] as const) {
       if (scope !== "messages") await user.click(box(LABELS[scope], "new token"));
@@ -892,7 +935,7 @@ test("with whoami naming p0, a writing token's row shows Set P0 as the token hol
   const user = userEvent.setup();
   answerWhoami(NAMES_P0);
   const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-    async (id: string, scopes: DispatchScope[]) => ({ ...token, id, scopes })
+    async (id: string, scopes: WritingTokenScope[]) => ({ ...token, id, scopes })
   );
   const restore = renderMintForm([token, holdsP0]);
 
@@ -932,7 +975,7 @@ for (const [state, answer, held] of [
     const user = userEvent.setup();
     const whoami = answerWhoami(answer, { held });
     const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-      async (id: string, scopes: DispatchScope[]) => ({ ...holdsP0, id, scopes })
+      async (id: string, scopes: WritingTokenScope[]) => ({ ...holdsP0, id, scopes })
     );
     const restore = renderMintForm([holdsP0]);
 

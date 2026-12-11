@@ -48,7 +48,7 @@ export type DispatchScope = (typeof DISPATCH_SCOPES)[number];
  *  `scripts/gen-go.ts` emits it as `contracts.BrokerRequestReasonMax`. */
 export const BROKER_REQUEST_REASON_MAX = 400;
 
-/** A supported personal-token scope word, including the read-only restriction `read`. */
+/** An accepted personal-token input word, including the mint's read-only restriction `read`. */
 export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
 
 /** The agent that made an act for the person it acts for: the session a broker-issued token
@@ -56,7 +56,7 @@ export type DispatchTokenScope = (typeof DISPATCH_TOKEN_SCOPES)[number];
  *  acted themselves, which is every act made at a browser.
  *
  *  `scopes` records the credential's authority at the act, never read back from the token.
- *  Current writes record granted `DISPATCH_SCOPES`, not the read-only restriction `read`.
+ *  Current writes record granted `DISPATCH_SCOPES`, not `legion-status` or the restriction `read`.
  *  Historical acts keep their recorded words, including `person`. Readers also accept future words.
  *  The credential kind decides the actor's identity independently of these scopes.
  *  A person who narrows a token afterwards narrows what it may do

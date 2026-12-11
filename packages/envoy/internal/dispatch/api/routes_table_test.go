@@ -864,6 +864,8 @@ func scopedRouteExpectations() map[string]string {
 		"PUT /api/v1/me/documents/{id}/read":                        "inbox",
 		"POST /api/v1/me/inbox/read":                                "inbox",
 		"POST /api/v1/me/inbox/dismiss":                             "inbox",
+		"POST /api/v1/me/inbox/read-by-type":                        "inbox",
+		"POST /api/v1/me/inbox/dismiss-by-type":                     "inbox",
 		"GET /api/v1/me/state":                                      "inbox",
 		"PUT /api/v1/me/issues/{key}/state":                         "inbox",
 		"GET /api/v1/me/agents/state":                               "inbox",

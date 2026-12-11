@@ -74,12 +74,12 @@ func storedAuthor(t *testing.T, database *store.Store, id string) model.Actor {
 
 // TestAConsentedTokenActsWithTheScopesItsPersonApproved: a Dispatch sign-in's token reaches
 // Dispatch through the real verifier as the session it proves, acting for its person with the
-// consented scopes alone. With broker consent [person], whoami names the person, the session and
-// all ten resource scopes; a comment it writes is stored as that session, owned by the person and
-// proven; and the inbox, which needs inbox, answers. With broker consent [p0 person], whoami names
-// the resource scopes followed by p0, and the comment and inbox answer as for [person]. With [], whoami names the
-// empty set, the comment is written all the same, since the comment route needs no scope, and the
-// inbox refuses it 403 OAUTH_SCOPE_REQUIRED. Each is refused 403 OAUTH_SCOPE_REQUIRED by the
+// approved broker words translated to live grants. With [person] or [issue-create person],
+// whoami names the ten resource scopes and issue-create exactly once; adding p0 retains it.
+// With [issue-create], [issue-create p0], [p0] or [], whoami names only those approved grants.
+// Each writes a comment stored as that session, owned by the person and proven, since the
+// comment route needs no scope. The inbox answers only when person was approved; otherwise
+// it refuses 403 OAUTH_SCOPE_REQUIRED. Each is refused 403 OAUTH_SCOPE_REQUIRED by the
 // version review route, which needs approve. A consented answer whose scope is
 // "person legion-status" holds a word no
 // sign-in may hold and is no session's token: whoami, the comment, the inbox and the review are
@@ -87,10 +87,6 @@ func storedAuthor(t *testing.T, database *store.Store, id string) model.Actor {
 // approve, since the verifier refuses any answer holding approve before it reads the consented
 // shape, so a row holding approve reaches none of that shape's code. Controls: a person-scoped
 // token reaches the inbox, and the person's browser cookie reviews the same version.
-//
-// The named reverts: give a consented caller brokerPersonScopes, and the empty consent reaches the
-// inbox; drop the consentable check from shapeOf's consented shape, and the token claiming
-// legion-status answers whoami.
 func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 	t.Parallel()
 	rig := newConsentedTokenRig(t)
@@ -111,14 +107,24 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 	review := versionReviewPath(issue.PrimaryArtifactID, "1")
 	reviewBody := map[string]any{"state": "approved"}
 
+	wantComments := 0
 	for _, row := range []struct {
 		name   string
 		scope  string
 		scopes []string
 		inbox  int
 	}{
-		{name: "person", scope: model.PersonWord, scopes: credentialResourceScopes(), inbox: http.StatusOK},
-		{name: "person and p0", scope: model.ScopeP0 + " " + model.PersonWord, scopes: credentialResourceScopes(model.ScopeP0), inbox: http.StatusOK},
+		{name: "person", scope: model.PersonWord, scopes: credentialResourceScopes(model.ScopeIssueCreate), inbox: http.StatusOK},
+		{name: "person and p0", scope: model.ScopeP0 + " " + model.PersonWord,
+			scopes: credentialResourceScopes(model.ScopeIssueCreate, model.ScopeP0), inbox: http.StatusOK},
+		{name: "issue-create", scope: model.ScopeIssueCreate, scopes: []string{model.ScopeIssueCreate}, inbox: http.StatusForbidden},
+		{name: "issue-create and person", scope: model.ScopeIssueCreate + " " + model.PersonWord,
+			scopes: credentialResourceScopes(model.ScopeIssueCreate), inbox: http.StatusOK},
+		{name: "issue-create and p0", scope: model.ScopeIssueCreate + " " + model.ScopeP0,
+			scopes: []string{model.ScopeIssueCreate, model.ScopeP0}, inbox: http.StatusForbidden},
+		{name: "person and issue-create and p0", scope: model.PersonWord + " " + model.ScopeIssueCreate + " " + model.ScopeP0,
+			scopes: credentialResourceScopes(model.ScopeIssueCreate, model.ScopeP0), inbox: http.StatusOK},
+		{name: "p0", scope: model.ScopeP0, scopes: []string{model.ScopeP0}, inbox: http.StatusForbidden},
 		{name: "none", scope: "", scopes: []string{}, inbox: http.StatusForbidden},
 	} {
 		token := "a-consented-token-of-" + row.name
@@ -147,6 +153,7 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 		if author.Owner == nil || *author.Owner != brokerTestPerson {
 			t.Fatalf("%s: the comment's author owner = %v, want %s", row.name, author.Owner, brokerTestPerson)
 		}
+		wantComments++
 
 		inbox := rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/inbox", token, nil))
 		if inbox.Code != row.inbox {
@@ -184,8 +191,8 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from comments`).Scan(&comments); err != nil {
 		t.Fatalf("count the comments: %v", err)
 	}
-	if comments != 3 {
-		t.Fatalf("the store holds %d comments, want the three the consented tokens wrote and none from the refused one", comments)
+	if comments != wantComments {
+		t.Fatalf("the store holds %d comments, want the %d the consented tokens wrote and none from the refused one", comments, wantComments)
 	}
 
 	const personToken = "a-person-scoped-token"

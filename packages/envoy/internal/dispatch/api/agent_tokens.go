@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const agentTokenPrefixLength = 8
@@ -109,6 +110,7 @@ type createAgentTokenInput struct {
 	// the field is a pointer: an empty array asks for no scopes, not the default. A token holds
 	// p0 only where its body names it and its maker holds it. A set that holds read is a
 	// read-only token's: read alone or beside resource scopes, never beside approve or p0.
+	// Explicit inputs cannot name the reader-only issue-create word.
 	Scopes *[]string `json:"scopes" enum:"inbox,asks,messages,people,subscribers,documents,comments,credentials,claims,results,approve,p0,read"`
 }
 
@@ -134,7 +136,8 @@ func (s *server) createAgentToken(w http.ResponseWriter, r *http.Request) {
 // it: the work of POST /api/v1/me/agent-tokens and POST /api/v2/me/agent-tokens once each has read
 // its body.
 func (s *server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentTokenInput) {
-	input.Name = strings.TrimSpace(input.Name)
+	// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+	input.Name = strings.TrimSpace(pmdoc.LineFeeds(input.Name))
 	if input.Name == "" {
 		writeError(w, r, apicode.AgentTokenInput, "name is required")
 		return
@@ -179,12 +182,13 @@ type updateAgentTokenScopesInput struct {
 	Scopes *[]string `json:"scopes" required:"true" enum:"inbox,asks,messages,people,subscribers,documents,comments,credentials,claims,results,approve,p0"`
 }
 
-// updateAgentTokenScopes is PATCH /api/v1/me/agent-tokens/{id}: the whole set one of the
-// caller's own tokens is to hold, with the mint's refusals. Its answer holds no plaintext — the
-// token's secret was shown once, at the mint — so its key keeps that answer, which is why it is
-// not in answerHoldsSecret (request_keys.go). The update runs in a transaction of the shared
-// pool, as every keyed write does: the commit step marks the request's key committed with the
-// write itself (markRequestKeyCommitted).
+// updateAgentTokenScopes is PATCH /api/v1/me/agent-tokens/{id}: the accepted set one of the
+// caller's own tokens is to hold, with the mint's refusals. Until issue-create is an accepted
+// input, an existing creation grant survives this replacement; revoking the token removes it.
+// Its answer holds no plaintext — the token's secret was shown once, at the mint — so its key
+// keeps that answer, which is why it is not in answerHoldsSecret (request_keys.go).
+// The update runs in a transaction of the shared pool, as every keyed write does: the commit
+// step marks the request's key committed with the write itself (markRequestKeyCommitted).
 //
 // No token changes to or from read only, so both are 400 TOKEN_SCOPES_INPUT: a set that holds
 // read, since a token that writes never gains it, and any set for a read-only token, whose scopes
@@ -231,11 +235,14 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	defer tx.Rollback(r.Context())
+	// Retain the target's reader-only grant in the same UPDATE, even when the editor lacks it.
+	// The requested set contains only accepted inputs, so it can neither add issue-create nor
+	// carry legacy person into a partial set.
 	token, err := scanAgentToken(tx.QueryRow(r.Context(), `
 		update agent_tokens
-		set scopes = $3
+		set scopes = $3::text[] || case when $4 = any(scopes) then array[$4] else '{}'::text[] end
 		where id = $1 and owner = $2
-		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes))
+		returning `+agentTokenColumns, r.PathValue("id"), actor.ID, scopes, model.ScopeIssueCreate))
 	if errors.Is(err, pgx.ErrNoRows) {
 		// No token of the caller's that writes. One of the caller's read-only tokens is still
 		// refused by name, so the person learns why rather than that it is not there.
@@ -265,21 +272,53 @@ func (s *server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	WriteJSON(w, http.StatusOK, token)
 }
 
-// tokenWords is the supported personal-token vocabulary: live scopes (model.Scopes) and read,
-// which restricts a credential to reading. The clipped append owns its backing array and never
-// changes model.Scopes. Defaults are a separate, explicit grant set.
-var tokenWords = append(slices.Clip(model.Scopes), model.ScopeRead)
+// tokenWords is the explicit input vocabulary, not the supported stored words or default grants.
+// Readers retain issue-create before a later release lets these inputs grant it.
+var tokenWords = []string{
+	model.ScopeInbox,
+	model.ScopeAsks,
+	model.ScopeMessages,
+	model.ScopePeople,
+	model.ScopeSubscribers,
+	model.ScopeDocuments,
+	model.ScopeComments,
+	model.ScopeCredentials,
+	model.ScopeClaims,
+	model.ScopeResults,
+	model.ScopeApprove,
+	model.ScopeP0,
+	model.ScopeRead,
+}
+
+// storedTokenWords is the explicit vocabulary readers retain from personal-token rows.
+// Compatibility words such as person reach neither an answer nor a new act.
+var storedTokenWords = []string{
+	model.ScopeInbox,
+	model.ScopeAsks,
+	model.ScopeMessages,
+	model.ScopePeople,
+	model.ScopeSubscribers,
+	model.ScopeDocuments,
+	model.ScopeComments,
+	model.ScopeCredentials,
+	model.ScopeClaims,
+	model.ScopeResults,
+	model.ScopeApprove,
+	model.ScopeP0,
+	model.ScopeIssueCreate,
+	model.ScopeRead,
+}
 
 // filterTokenScopes removes unsupported stored words in place, preserving the remaining order.
 // Only scanned rows, which own their slices, may call it. Live credentials omit read; response
 // metadata keeps it. Compatibility words and unknown words reach neither an answer nor a new act.
 func filterTokenScopes(scopes []string, keepRead bool) []string {
 	return slices.DeleteFunc(scopes, func(scope string) bool {
-		return !slices.Contains(tokenWords, scope) || (!keepRead && scope == model.ScopeRead)
+		return !slices.Contains(storedTokenWords, scope) || (!keepRead && scope == model.ScopeRead)
 	})
 }
 
-// tokenScopes is the set a mint or an edit gives a token: the requested set, or the intersection
+// tokenScopes is the set a mint or an edit requests: the explicit input set, or the intersection
 // of the maker's current credential and mintDefaultScopes (callerScopes). It reads the live
 // credential through the request's existing resolver, never the actor recorded for attribution:
 // a browser's nil act is no permission to delegate an unsupported future grant.
@@ -325,7 +364,7 @@ func (s *server) tokenScopes(w http.ResponseWriter, r *http.Request, requested *
 	return scopes, true
 }
 
-// mintDefaultScopes is the explicit default grant set, independent of the supported vocabulary.
+// mintDefaultScopes is the explicit writing default, independent of input and stored vocabularies.
 // p0 is explicit-only. Browser mints share this slice: nothing writes it or appends to it.
 var mintDefaultScopes = []string{
 	model.ScopeInbox,
@@ -339,6 +378,7 @@ var mintDefaultScopes = []string{
 	model.ScopeClaims,
 	model.ScopeResults,
 	model.ScopeApprove,
+	model.ScopeIssueCreate,
 }
 
 // callerScopes intersects the maker's held scopes with the explicit default, in the maker's
@@ -369,7 +409,9 @@ func callerScopes(credential *model.Credential) []string {
 
 // revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,
 // whichever table keeps it, in one statement. A token already revoked keeps the time it was first
-// revoked, so a repeat answers 204 as the first did.
+// revoked, so a repeat answers 204 as the first did. Once the statement commits, the token's next
+// request is refused 401 TOKEN_REVOKED, since personalTokenActor reads the token's row on each
+// request.
 func (s *server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {

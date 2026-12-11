@@ -391,10 +391,9 @@ func TestListIssuesSummariesCarryAssignee(t *testing.T) {
 	expectAssignee(t, byTitle["Nobody's"], "")
 }
 
-// GET /users is the picker's option list: everyone who has signed in (`people`), sorted. It needs
-// the person scope, so the deployment's shared token is turned away and a person's own token
-// reads the same list their browser reads.
-func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
+// GET /users is the picker's option list: everyone who has signed in (`people`), sorted.
+// Every authenticated credential reads the same list without a scope.
+func TestListUsersReturnsSignedInPeopleToEveryCredential(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "alice")
@@ -409,14 +408,14 @@ func TestListUsersReturnsSignedInPeopleToThePersonScope(t *testing.T) {
 	if len(users.Users) != 2 || users.Users[0].Login != "alice" || users.Users[1].Login != "bob" {
 		t.Fatalf("users = %#v, want alice then bob", users)
 	}
-	denied := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "agent-token")
-	if denied.Code != http.StatusForbidden || !strings.Contains(denied.Body.String(), `"code":"`+apicode.OAuthScopeRequired.V1Name()+`"`) {
-		t.Fatalf("the shared token lists users: status=%d body=%s, want 403 %s", denied.Code, denied.Body.String(), apicode.OAuthScopeRequired.V1Name())
+	shared := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil, "agent-token")
+	if shared.Code != http.StatusOK || !strings.Contains(shared.Body.String(), `"login":"alice"`) {
+		t.Fatalf("the shared token lists users: status=%d body=%s, want 200 and alice", shared.Code, shared.Body.String())
 	}
 	own := agentRequest(t, handler, http.MethodGet, "/api/v1/users", nil,
-		personalTokenHolding(t, database, model.ScopePerson))
+		personalTokenHolding(t, database))
 	if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), `"login":"alice"`) {
-		t.Fatalf("a person's own token lists users: status=%d body=%s", own.Code, own.Body.String())
+		t.Fatalf("a personal token without scopes lists users: status=%d body=%s, want 200 and alice", own.Code, own.Body.String())
 	}
 }
 
@@ -504,11 +503,11 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			kind: "user",
 			scopes: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve", "p0",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create",
 			},
 		},
 		{
-			name: "a personal token holding the new scopes and approve",
+			name: "a personal token holding the new scopes and approve without issue-create",
 			call: func() *httptest.ResponseRecorder {
 				token := personalTokenHolding(t, database,
 					"inbox", "asks", "messages", "people", "subscribers",
@@ -522,17 +521,31 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			},
 		},
 		{
-			name: "a personal token whose row holds person and the new scopes without approve",
+			name: "a personal token whose row holds expanded person and approve",
 			call: func() *httptest.ResponseRecorder {
 				token := personalTokenHolding(t, database,
 					"person", "inbox", "asks", "messages", "people", "subscribers",
-					"documents", "comments", "credentials", "claims", "results")
+					"documents", "comments", "credentials", "claims", "results", "approve", "issue-create")
 				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
 			},
 			kind: "agent",
 			scopes: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results",
+				"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
+			},
+		},
+		{
+			name: "a personal token whose row holds expanded person without approve",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database,
+					"person", "inbox", "asks", "messages", "people", "subscribers",
+					"documents", "comments", "credentials", "claims", "results", "issue-create")
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind: "agent",
+			scopes: []string{
+				"inbox", "asks", "messages", "people", "subscribers",
+				"documents", "comments", "credentials", "claims", "results", "issue-create",
 			},
 		},
 		{
@@ -554,17 +567,26 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			scopes: []string{model.ScopeP0},
 		},
 		{
+			name: "a personal token holding issue-create alone",
+			call: func() *httptest.ResponseRecorder {
+				token := personalTokenHolding(t, database, model.ScopeIssueCreate)
+				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
+			},
+			kind:   "agent",
+			scopes: []string{model.ScopeIssueCreate},
+		},
+		{
 			name: "a personal token holding the full explicit browser-authorized set",
 			call: func() *httptest.ResponseRecorder {
 				token := personalTokenHolding(t, database,
 					"inbox", "asks", "messages", "people", "subscribers",
-					"documents", "comments", "credentials", "claims", "results", "approve", "p0")
+					"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create")
 				return agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, token)
 			},
 			kind: "agent",
 			scopes: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve", "p0",
+				"documents", "comments", "credentials", "claims", "results", "approve", "p0", "issue-create",
 			},
 		},
 		{
@@ -577,7 +599,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			kind: "agent",
 			scopes: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results",
+				"documents", "comments", "credentials", "claims", "results", "issue-create",
 			},
 			projectScope: ciphertoken.ProjectScopePerson,
 		},
@@ -615,7 +637,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			kind: "agent",
 			scopes: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "approve",
+				"documents", "comments", "credentials", "claims", "results", "approve", "issue-create",
 			},
 			projectScope: ciphertoken.ProjectScopePerson,
 		},
@@ -629,7 +651,7 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			kind: "agent",
 			scopes: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results", "p0",
+				"documents", "comments", "credentials", "claims", "results", "issue-create", "p0",
 			},
 			projectScope: ciphertoken.ProjectScopePerson,
 		},
@@ -643,8 +665,19 @@ func TestWhoamiAnswersTheScopesEachCredentialHolds(t *testing.T) {
 			kind: "agent",
 			scopes: []string{
 				"inbox", "asks", "messages", "people", "subscribers",
-				"documents", "comments", "credentials", "claims", "results",
+				"documents", "comments", "credentials", "claims", "results", "issue-create",
 			},
+			projectScope: ciphertoken.ProjectScopePerson,
+		},
+		{
+			name: "a Dispatch sign-in consenting p0 alone",
+			call: func() *httptest.ResponseRecorder {
+				caller := newBrokerCaller(t)
+				rig.broker.Says("the-consented-p0-token", consentedToken(caller.jkt, "p0"))
+				return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", "the-consented-p0-token", nil))
+			},
+			kind:         "agent",
+			scopes:       []string{"p0"},
 			projectScope: ciphertoken.ProjectScopePerson,
 		},
 		{

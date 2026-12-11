@@ -13,6 +13,22 @@ export function configuredValue(value: string | undefined): string | undefined {
   return value !== undefined && value.trim().length > 0 ? value : undefined
 }
 
+/** The plugin's state directory the host names, or undefined where it names none: Claude Code's
+ *  `CLAUDE_PLUGIN_DATA`; on Codex, which hands its hooks `PLUGIN_DATA`, that one first and then
+ *  `CLAUDE_PLUGIN_DATA`. A blank value names none, so the next one is read. The one place that
+ *  spells this precedence for the take markers' directory, for their writers and their reader:
+ *  a marker written under one directory and looked for under another is a take nothing reports
+ *  missing. */
+export function pluginDataDirectory(
+  environment: Readonly<Record<string, string | undefined>>,
+  host: "claude" | "codex",
+): string | undefined {
+  return host === "codex"
+    ? (configuredValue(environment["PLUGIN_DATA"]) ??
+        configuredValue(environment["CLAUDE_PLUGIN_DATA"]))
+    : configuredValue(environment["CLAUDE_PLUGIN_DATA"])
+}
+
 /** The session route Claude Code supplies, allowing a QA override, or undefined where it
  *  supplies none. The one place that spells the precedence: a caller that must have an id calls
  *  `claudeSessionId`, and one that acts as a session only where its shell names one — a
