@@ -1,4 +1,5 @@
 import {
+  type MouseEvent,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -13,19 +14,24 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { afterComponents } from "../../../components/after-components";
+import {
+  abortOnReaderAct,
+  focusForFollowing,
+  useDelayedFocus,
+} from "../../../components/reader-acts";
 import { takeRoutePress } from "../../../lib/browser-timings";
 import { pageMutedText } from "../../../theme/shell-classes";
-import { focusOnDocument } from "../../shell/roving";
+import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, PRESET_NAMES, type Preset } from "../page-words";
-import { abortOnReaderAct } from "../reader-acts";
+import { useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
-import { focusIsLoose, TAB_STOP_ROW } from "../tree-focus";
-import { BodySlot, ReaderActsWatch } from "./body";
-import { FAILED_READ_RETRY, FailedLineLeaves } from "./failed-read-line";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
+import { BodySlot } from "./body";
+import { FailedLineLeaves } from "./failed-read-line";
 import { useFollowing } from "./following";
 import { ViewDashboardSlot } from "./view-dashboard";
 import { ViewDecisionsSlot } from "./view-decisions";
@@ -110,34 +116,37 @@ export function StageSlot({
   // is the outline's to land on wherever the view draws none of it.
   const beside =
     press === undefined && address.target !== undefined && address.document === undefined;
-  // The following of the address whose first call from the view the stage took, which takes no
-  // other call in it, and the following for which the view said its tree draws no node the
-  // address names (`ViewSlotProps.onAddressDrawn`): the body is drawn in the view's place for the
-  // rest of that following. With it, whether the focus was the view's as the view said so: in the
-  // box the view is drawn in (`viewBox`), or held by nothing, as where the view's Retry left the
-  // page with its line in the render in which the read it asked again answered.
+  // The first answer in each following chooses the slot for the rest of that following.
+  // Both slots keep its reader-act watch, per the module doc of `components/focus-place.ts`.
   const told = useRef<string | undefined>(undefined);
-  const [undrawn, setUndrawn] = useState<{ following: string; viewsFocus: boolean }>();
-  const viewBox = useRef<HTMLDivElement>(null);
-  // The reader's acts since the address was followed (`ReaderActsWatch`), watched from the
-  // following's drawing whichever slot is drawn and handed to the body, so a body drawn in the
-  // view's place reads an act made while the view was drawn, as one made before its row drew
-  // (`IssueTree`'s `addressActs`, `BodySlot`'s `takesFocus`): a control pressed outside the stage
-  // keeps the focus. Where the focus was the view's, nothing outside the view holds it once the
-  // body is drawn: the stage hands that body none, and it watches from its own first draw, so it
-  // lands as it does where the reader made no act, a press on blank space included.
-  const acts = useRef<AbortController | undefined>(undefined);
-  const swapped = undrawn?.following === following;
+  const [undrawn, setUndrawn] = useState<string>();
+  const onAddressDrawn = useCallback(
+    (drawn: boolean) => {
+      if (!beside || told.current === following) return;
+      told.current = following;
+      if (drawn) return;
+      setUndrawn(following);
+    },
+    [beside, following]
+  );
+  // The body and each view read the same following's acts, including after a slot replacement;
+  // see the module doc of `components/focus-place.ts`.
+  const acts = useFollowingReaderActs();
+  const swapped = undrawn === following;
+  // A Retry owns its read's hand-off, not another following of the address. The outline may
+  // inherit it across the slot replacement, but an independent target read ends it.
+  const retryActs = useRef<AbortController | undefined>(undefined);
+  const retryFollowing = useRef<string | undefined>(undefined);
+  const watchRetry = useDelayedFocus();
+  const retry = useCallback(() => {
+    retryFollowing.current = following;
+    retryActs.current = watchRetry(() => false);
+  }, [following, watchRetry]);
+  useLayoutEffect(() => () => retryActs.current?.abort(), [following]);
   const outline = beside && (!filled[preset] || swapped);
   const View = outline ? undefined : views[preset];
   const follow = useFollowPress(following, press, acts);
-  const { actedBeforeMount, mounting, mounts, waitsToMount } = useViewMount(
-    preset,
-    View === undefined,
-    acts,
-    viewBox,
-    follow
-  );
+  const { mounting, mounts, waitsToMount } = useViewMount(preset, View === undefined, follow);
   useTakeViewPresses({
     following,
     here: `${pathname}${search}${hash}`,
@@ -145,25 +154,8 @@ export function StageSlot({
     views,
     waitsToMount,
   });
-  const onAddressDrawn = useCallback(
-    (drawn: boolean) => {
-      if (!beside || told.current === following) return;
-      told.current = following;
-      if (drawn) return;
-      const box = viewBox.current;
-      // Blank space is the reader's place too when they chose it before this view mounted.
-      // A later loss inside a mounted view, its Retry's included, counts as the view's focus
-      // (`focusIsLoose`).
-      const viewsFocus =
-        box?.contains(document.activeElement) === true ||
-        (!actedBeforeMount() && focusIsLoose(box));
-      setUndrawn({ following, viewsFocus });
-    },
-    [actedBeforeMount, beside, following]
-  );
   return (
     <DocumentStages>
-      <ReaderActsWatch into={acts} key={following} />
       {mounting ? (
         <p
           aria-busy="true"
@@ -179,10 +171,13 @@ export function StageSlot({
       <KeptSlot kept={mounting} key={`mount-${mounts}`}>
         {mounting ? null : View === undefined ? (
           <StageBox>
-            <BodySlot {...props} acts={swapped && undrawn.viewsFocus ? undefined : acts} />
+            <BodySlot
+              {...props}
+              retryActs={swapped && retryFollowing.current === following ? retryActs : undefined}
+            />
           </StageBox>
         ) : (
-          <ViewStage acts={acts} box={viewBox} key={preset}>
+          <ViewStage acts={acts} key={preset} onRetry={retry}>
             <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
           </ViewStage>
         )}
@@ -214,27 +209,18 @@ export function StageSlot({
  * goes in the mount's commit, the slot's unmount with it, and the destination mounts in a new
  * one. So a press back to the view just left mounts that view anew, as a new preset does.
  *
- * It also answers whether the reader acted before the view mounted (`actedBeforeMount`): the
- * mount's task keeps the following's acts (`acts`) where the reader had acted by then, until the
- * focus enters the box the view is drawn in (`viewBox`), and the answer is yes while what it kept
- * is still the following's acts.
- *
- * It answers too whether a switch would wait for its mount (`waitsToMount`): every switch does,
+ * It also answers whether a switch would wait for its mount (`waitsToMount`): every switch does,
  * but one to a preset that draws the outline (`drawsBody`) where the last commit drew it.
  */
 function useViewMount(
   preset: Preset,
   drawsBody: boolean,
-  acts: RefObject<AbortController | undefined>,
-  viewBox: RefObject<HTMLDivElement | null>,
   follow: (preset: Preset) => void
 ): {
-  actedBeforeMount: () => boolean;
   mounting: boolean;
   mounts: number;
   waitsToMount: (drawsBody: boolean) => boolean;
 } {
-  const intervened = useRef<AbortController | undefined>(undefined);
   // Whether the last commit drew the outline (`BodySlot`), rather than a view or the line.
   const drewBody = useRef(false);
   const waitsToMount = useCallback((body: boolean) => !(drewBody.current && body), []);
@@ -246,40 +232,18 @@ function useViewMount(
   useLayoutEffect(() => {
     drewBody.current = !mounting && drawsBody;
   }, [drawsBody, mounting]);
-  useLayoutEffect(() => {
-    const box = viewBox.current;
-    if (mounting || drawsBody || box === null || intervened.current === undefined) return;
-    // Once the reader enters the destination, a later loss of its focused Retry belongs to
-    // that view again. Clear this latch on entry, not on blur: removal blurs Retry before the
-    // address callback hands the focus to the fallback. Only the mount's task sets it, while
-    // `mounting`.
-    if (box.contains(document.activeElement)) {
-      intervened.current = undefined;
-      return;
-    }
-    const entered = () => {
-      intervened.current = undefined;
-    };
-    box.addEventListener("focusin", entered, { once: true });
-    return () => box.removeEventListener("focusin", entered);
-  }, [drawsBody, mounting, viewBox]);
   useEffect(() => {
     if (!mounting) return;
     return afterComponents(() => {
       follow(preset);
-      intervened.current = acts.current?.signal.aborted === true ? acts.current : undefined;
       flushSync(() =>
         setMount((last) =>
           last.preset === preset ? { mounts: last.mounts + 1, preset, ready: true } : last
         )
       );
     });
-  }, [acts, follow, mounting, preset]);
-  const actedBeforeMount = useCallback(
-    () => intervened.current !== undefined && intervened.current === acts.current,
-    [acts]
-  );
-  return { actedBeforeMount, mounting, mounts: mount.mounts, waitsToMount };
+  }, [follow, mounting, preset]);
+  return { mounting, mounts: mount.mounts, waitsToMount };
 }
 
 /**
@@ -346,10 +310,10 @@ function useTakeViewPresses(drawn: {
  * browser's own entries, which share one key (`useFollowing`), could.
  *
  * The reader's acts are watched from the press's own commit, as a following's are from the
- * following's (`ReaderActsWatch`). The move starts the watch of the following it opens (`acts`),
- * and an act made since the press counts as one of that following, so the view mounted after it
- * reads the act as one made before a delayed mount (`ViewStage`, `actedBeforeMount`,
- * `useAddressActed`), as where the address itself changed.
+ * following's (`FollowingReaderActsProvider`). The move starts the watch of the following it opens
+ * (`acts`), and an act made since the press counts as one of that following, so the view mounted
+ * after it keeps the reader's place (`ViewStage`, `useAddressActed`), as where the address itself
+ * changed.
  */
 function useFollowPress(
   following: string,
@@ -394,8 +358,8 @@ function useFollowPress(
 /** What the stage hands the view it draws in place of the outline: the slot's own props, and
  *  how the view tells the stage whether its tree draws the node the address names. */
 export interface ViewSlotProps extends SlotProps {
-  /** The reader's acts since the address was followed (`ReaderActsWatch`, keyed on the
-   *  following): a controller their first act aborts, which a view's landing reads. */
+  /** The following's shared watch (`FollowingReaderActsProvider`); see the module doc of
+   *  `components/focus-place.ts`. */
   readonly acts?: RefObject<AbortController | undefined>;
   /**
    * Tells the stage whether the view's tree draws the node the address names (`drawn`). The
@@ -477,19 +441,23 @@ const SLOT_TREE = '[role="tree"]';
  * view, keyed on it, so a view turned on is a new one, which takes the focus once.
  */
 export function ViewStage({
-  acts,
+  acts: followingActs,
   box: given,
   children,
+  onRetry,
 }: {
-  /** A reader who acted before this delayed mount keeps their place, including blank space.
-   *  A later focus on the tree itself starts the take again (`treeFocused`). */
+  /** The original following's permission for the opening take; see the module doc of
+   *  `components/focus-place.ts`. A later tree-focus take is its own request. */
   acts?: RefObject<AbortController | undefined>;
   /** The box's element, for a caller that reads it too (`StageSlot`); else the stage's own. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
+  /** Starts the owning stage's explicit Retry hand-off across a slot replacement. */
+  onRetry?: () => void;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
+  const watchFocus = useDelayedFocus();
   useEffect(() => {
     const stage = box.current;
     if (stage === null) return;
@@ -506,10 +474,19 @@ export function ViewStage({
     // The frames that end `placed`, which go with the stage: one left to run after the view is
     // gone would focus what the take placed the focus on, off the page.
     const ending = new Set<number>();
-    // Puts the focus on `to`, and brings it on screen too once `bring`.
+    // Each take ends at the reader's next act, including its deferred placement and scroll;
+    // see the module doc of `components/focus-place.ts`.
+    let acts: AbortController;
+    let following: AbortSignal | undefined;
     const place = (to: HTMLElement): void => {
-      if (bring) focusOn(to);
-      else to.focus({ preventScroll: true });
+      const signal = acts.signal;
+      if (signal.aborted) return;
+      focusForFollowing(following ?? signal, to, { preventScroll: true });
+      if (bring) {
+        requestAnimationFrame(() => {
+          if (!signal.aborted && document.activeElement === to) bringOnScreen(to);
+        });
+      }
     };
     // True once the focus is placed, or once something other than the view's tree holds it.
     // Nothing holds it on the page itself, or on an element that holds the stage
@@ -522,6 +499,8 @@ export function ViewStage({
     // placed no longer does), as the outline's opening waits a frame for its first row; a focus
     // the reader or a script put elsewhere in that frame stays.
     const take = (): boolean => {
+      const signal = acts.signal;
+      if (signal.aborted) return true;
       const active = document.activeElement;
       const onTree = active?.matches(SLOT_TREE) === true && stage.contains(active);
       if (!focusIsLoose(stage) && !onTree) return true;
@@ -534,7 +513,7 @@ export function ViewStage({
       const frame = requestAnimationFrame(() => {
         ending.delete(frame);
         placed = null;
-        if (focusIsLoose(stage)) place(to);
+        if (!signal.aborted && focusIsLoose(stage)) place(to);
       });
       ending.add(frame);
       return true;
@@ -543,10 +522,14 @@ export function ViewStage({
     const drawn = new MutationObserver(() => {
       if (take()) drawn.disconnect();
     });
-    const watch = () => {
+    const watch = (original?: AbortSignal) => {
+      drawn.disconnect();
+      following = original;
+      acts = watchFocus(isPageMainFocus, original);
+      acts.signal.addEventListener("abort", () => drawn.disconnect(), { once: true });
       if (!take()) drawn.observe(stage, { childList: true, subtree: true });
     };
-    if (acts?.current?.signal.aborted !== true) watch();
+    watch(followingActs?.current?.signal);
     // A focus on the tree itself, where it draws no tab-stop row, starts the take again,
     // whatever held the focus before outside the view: the chord's, or the stage's own once a
     // line left. A focus that moves onto the tree from inside the view - from its Retry, or a
@@ -564,11 +547,16 @@ export function ViewStage({
     stage.addEventListener("focusin", treeFocused);
     return () => {
       drawn.disconnect();
+      acts.abort();
       stage.removeEventListener("focusin", treeFocused);
       for (const frame of ending) cancelAnimationFrame(frame);
     };
-  }, [acts, box]);
-  return <StageBox box={box}>{children}</StageBox>;
+  }, [box, followingActs, watchFocus]);
+  return (
+    <StageBox box={box} onRetry={onRetry}>
+      {children}
+    </StageBox>
+  );
 }
 
 /**
@@ -583,14 +571,30 @@ export function ViewStage({
 function StageBox({
   box: given,
   children,
+  onRetry,
 }: {
   /** The box's element, for a caller that reads it too (`ViewStage`): the box keeps a ref of its
    *  own where none is given. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
+  onRetry?: () => void;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
+  const retryPressed = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      const control =
+        event.target instanceof Element ? event.target.closest(FAILED_READ_RETRY) : null;
+      if (
+        control !== null &&
+        control.getAttribute("aria-busy") !== "true" &&
+        (control.contains(document.activeElement) || focusIsLoose(control))
+      ) {
+        onRetry?.();
+      }
+    },
+    [onRetry]
+  );
   // The line calls this while React takes it off the page, before what replaces it is drawn: the
   // focus is placed once that render is on the page.
   const lineLeaves = useCallback(() => {
@@ -606,7 +610,11 @@ function StageBox({
   }, [box]);
   return (
     <FailedLineLeaves.Provider value={lineLeaves}>
-      <div className="contents" ref={box}>
+      <div
+        className="contents"
+        onClickCapture={onRetry === undefined ? undefined : retryPressed}
+        ref={box}
+      >
         {children}
       </div>
     </FailedLineLeaves.Provider>
@@ -680,15 +688,4 @@ function HeldWhileKept({ children, kept }: { children: ReactNode; kept: boolean 
 /** A promise that never settles (`HeldWhileKept`). */
 function neverSettling(): Promise<never> {
   return new Promise<never>(() => {});
-}
-
-/** Puts the focus on `to` without scrolling to it, then brings it on screen on the next frame
- *  where it still holds the focus (`bringOnScreen`). The frame is for the chord that opens a view:
- *  `reachPart` scrolls the tree to the screen's top after it focuses it, which would leave a Retry
- *  that stands over the tree above the screen. */
-function focusOn(to: HTMLElement): void {
-  to.focus({ preventScroll: true });
-  requestAnimationFrame(() => {
-    if (document.activeElement === to) bringOnScreen(to);
-  });
 }

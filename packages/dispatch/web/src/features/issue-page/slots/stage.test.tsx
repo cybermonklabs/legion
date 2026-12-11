@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
-import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { BrowserRouter, MemoryRouter, useLocation } from "react-router-dom";
 
 import { onFakeClock, tick } from "../../../__tests__/fake-clock";
@@ -870,6 +871,66 @@ test.each([false, true])(
   }
 );
 
+test.each(["reader act", "unrelated focus loss"] as const)(
+  "a refused Plan view's Retry does not hand focus to its addressed fallback after a later %s",
+  async (after) => {
+    const reads = stubReads();
+    const frames = framesByHand();
+    const plan = artifact("artifact-plan", "plan-md");
+    const issue = issueDetails();
+    const answered = Promise.withResolvers<ArtifactBlock[]>();
+    let retrying = false;
+    spyOn(api, "getArtifactBlocks").mockImplementation(async (id) => {
+      if (id !== plan.id) return [];
+      if (!retrying) throw REFUSED;
+      return answered.promise;
+    });
+    const stage = drawAtBrowserEntry(
+      presetPath(KEY, "spec"),
+      {
+        ...issue,
+        artifacts: [...(issue.artifacts ?? []), plan],
+        plan_artifact_id: plan.id,
+      },
+      { views: { ...VIEW_SLOTS, spec: raceViews([]).spec } }
+    );
+    const elsewhere = document.createElement("button");
+    elsewhere.textContent = "Elsewhere";
+    try {
+      stage.follow(`${presetPath(KEY, "plan")}#b-no-such-block`);
+      await waitInAct(0, frames.runNow);
+      const retry = await stage.findByRole("button", { name: CONTROL_LABELS.retry });
+      act(() => retry.focus());
+      expect(retry).toHaveFocus();
+      retrying = true;
+      await act(async () => retry.click());
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+      } else {
+        document.body.append(elsewhere);
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        act(() => elsewhere.remove());
+        expect(document.body).toHaveFocus();
+      }
+      await act(async () => answered.resolve([]));
+      const line = await waitFor(() =>
+        stage.getByRole("heading", { name: "No row for this block" })
+      );
+      for (let frame = 0; frame < 4; frame += 1) await frames.run();
+      expect(drawnSlot(stage)).toBe("the body");
+      expect(stage.container.querySelector("[data-plan-body]")).toBeNull();
+      expect(line).not.toHaveFocus();
+      expect(document.body).toHaveFocus();
+    } finally {
+      stage.unmount();
+      elsewhere.remove();
+      frames.restore();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
+
 // The outline drawn in a view's place - a view whose slot is not filled, at an address beside it -
 // stays mounted when the next preset draws the outline too: the stage draws no loading line, and
 // the same outline takes the new address.
@@ -901,3 +962,140 @@ test("a switch from the outline drawn in a view's place to a preset that draws t
     for (const read of reads) read.mockRestore();
   }
 });
+
+test("an empty view stops its take before a late row follows the reader's act and a live loss", async () => {
+  const draw = (rows: boolean) => (
+    <ViewStage>
+      <div role="tree" tabIndex={-1}>
+        {rows && (
+          <div data-node-row="" role="treeitem" tabIndex={0}>
+            A late question
+          </div>
+        )}
+      </div>
+    </ViewStage>
+  );
+  const view = render(draw(false));
+  const control = document.createElement("button");
+  document.body.append(control);
+  const scroll = spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  try {
+    act(() => view.getByRole("tree").focus());
+    act(() => {
+      control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      control.focus();
+    });
+    expect(control).toHaveFocus();
+    act(() => control.remove());
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => view.rerender(draw(true)));
+    expect(view.getByRole("treeitem")).toBeDefined();
+    await act(nextFrame);
+    expect(document.activeElement).toBe(document.body);
+    expect(scroll).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    control.remove();
+    scroll.mockRestore();
+  }
+});
+
+test("a cached view keeps its own-act landing in its first layout with the following's shared watch already present", async () => {
+  const reads = stubReads();
+  const held: { focusedInLayout: Element | null } = { focusedInLayout: null };
+  function CachedView({ acts }: ViewSlotProps): ReactNode {
+    const row = useRef<HTMLDivElement>(null);
+    useLayoutEffect(() => {
+      if (acts?.current !== undefined && !acts.current.signal.aborted) row.current?.focus();
+      held.focusedInLayout = document.activeElement;
+    }, [acts]);
+    return (
+      <div aria-label={CONTROL_LABELS.tree} role="tree">
+        <div data-node-row="" ref={row} role="treeitem" tabIndex={0}>
+          A statement already read.
+        </div>
+      </div>
+    );
+  }
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  const view = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
+    views: { ...VIEW_SLOTS, spec: CachedView },
+  });
+  try {
+    const row = view.getByRole("treeitem");
+    expect(
+      held.focusedInLayout,
+      "the cached view's own-act layout landing found no shared watch"
+    ).toBe(row);
+    expect(row).toHaveFocus();
+    await act(nextFrame);
+    expect(row).toHaveFocus();
+  } finally {
+    view.unmount();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
+test.each(["reader stays", "reader act", "unrelated focus loss"] as const)(
+  "a fresh tree-focus take after the original following expired respects a %s",
+  async (after) => {
+    const reads = stubReads();
+    const frames = framesByHand();
+    const held: { arrive?: () => void } = {};
+    function LateRetryView(): ReactNode {
+      const [failed, setFailed] = useState(false);
+      held.arrive = () => setFailed(true);
+      return (
+        <>
+          {failed && (
+            <FailedReadLine
+              message="Couldn't read the statements."
+              onRetry={() => {}}
+              retrying={false}
+            />
+          )}
+          <div aria-label={CONTROL_LABELS.tree} role="tree" tabIndex={-1} />
+        </>
+      );
+    }
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    const view = drawAtBrowserEntry(presetPath(KEY, "spec"), issueDetails(), {
+      views: { ...VIEW_SLOTS, spec: LateRetryView },
+    });
+    const elsewhere = document.createElement("button");
+    elsewhere.textContent = "Elsewhere";
+    try {
+      document.body.append(elsewhere);
+      act(() => elsewhere.focus());
+      expect(elsewhere).toHaveFocus();
+      act(() => elsewhere.remove());
+      expect(document.body).toHaveFocus();
+      const tree = view.getByRole("tree");
+      act(() => tree.focus());
+      expect(tree).toHaveFocus();
+      if (after === "reader act") {
+        await userEvent.keyboard("{Shift}");
+      } else if (after === "unrelated focus loss") {
+        document.body.append(elsewhere);
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        act(() => elsewhere.remove());
+        expect(document.body).toHaveFocus();
+      }
+      const arrive = held.arrive;
+      if (arrive === undefined) throw new Error("the view supplied no late-read fixture callback");
+      act(arrive);
+      const retry = view.getByRole("button", { name: CONTROL_LABELS.retry });
+      for (let frame = 0; frame < 4; frame += 1) await frames.run();
+      expect(
+        document.activeElement,
+        "the fresh tree-focus take ignored its own focus permission"
+      ).toBe(after === "reader stays" ? retry : after === "reader act" ? tree : document.body);
+    } finally {
+      view.unmount();
+      elsewhere.remove();
+      frames.restore();
+      for (const read of reads) read.mockRestore();
+    }
+  }
+);
