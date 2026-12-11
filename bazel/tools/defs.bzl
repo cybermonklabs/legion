@@ -56,7 +56,7 @@ def merge_data(data, extra):
 def without_tool_env(env):
     """Returns a copy of env without the variables written by tool_attributes."""
     cleaned = dict(env)
-    variables = cleaned.get("LEGION_TOOL_FILES", "").split() + cleaned.get("LEGION_TOOL_DIRS", "").split()
+    variables = [v for v in cleaned.get("LEGION_TOOL_FILES", "").split(" ") + cleaned.get("LEGION_TOOL_DIRS", "").split(" ") if v]
     for variable in variables + ["LEGION_TOOL_PATH", "LEGION_TOOL_FILES", "LEGION_TOOL_DIRS"]:
         cleaned.pop(variable, None)
     return cleaned
