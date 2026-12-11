@@ -22,12 +22,13 @@ const (
 	oneBoardOrderVersion  = 20261207062052
 )
 
-// rankOrderFiles, rankOrderCarryFiles and oneBoardOrderFiles are the forward migration files
-// of the three, as the embedded set names them.
+// rankOrderFiles, rankOrderCarryFiles and oneBoardOrderFiles are the files of each of the three, as
+// the embedded set names them, the forward migration first. A set that leaves out a forward
+// migration leaves out its rollback script too, which the runner refuses without it.
 var (
 	rankOrderFiles      = []string{"migrations/20261201141645_project_rank_order.up.sql"}
 	rankOrderCarryFiles = []string{"migrations/20261206233626_project_rank_orders_carry.up.sql"}
-	oneBoardOrderFiles  = []string{"migrations/20261207062052_project_rank_orders_one_board_order.up.sql"}
+	oneBoardOrderFiles  = []string{"migrations/20261207062052_project_rank_orders_one_board_order.up.sql", oneBoardOrderDown}
 )
 
 // oneBoardOrderDown is the rollback script of oneBoardOrderVersion, which an operator runs by hand.
