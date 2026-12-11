@@ -230,7 +230,7 @@ func TestAnEmojiAfterARunOfMarksThatHoldWordsIsWrittenAsItself(t *testing.T) {
 
 // The end of a text Render merges from runs whose markers differ (runEnds) outlives each copy
 // asWritten and the heading writer make of that text: a U+0000 in it, written as U+FFFD in a copy
-// (nulsWrittenTree); a line feed in it, after which it is written in pieces around a hard break
+// (charactersWrittenTree); a line feed in it, after which it is written in pieces around a hard break
 // (writtenLineBreaks); and a heading that holds a hard break, whose lines are written setext at
 // level 2 and whose break is written as a space at level 3 (hardBreaksAsSpaces). Each tree is built
 // on mergedTailThenTab, the tab's bold holding `d`, so the tab is a space inside a mark that also

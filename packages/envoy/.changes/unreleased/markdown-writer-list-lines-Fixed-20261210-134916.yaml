@@ -23,7 +23,9 @@ body: |-
   or tabs is written as one character reference, and so is an emoji right after a delimiter run
   that closes an italic space and opens a bold-italic one, as `A`, an italic space and a
   bold-italic emoji give it.
-  The renderer version is now 9, so renderings stored before this release are rendered again.
+  The Go writer also avoids repeated shared-mark calculations and unnecessary delimiter work
+  for unmarked text.
+  The renderer version is now 10, so renderings stored before this release are rendered again.
 
   The browser writers also keep every block inside a task whose words were deleted, and keep the
   block after a sublist that ends in an empty item inside the outer item. A mark that holds only

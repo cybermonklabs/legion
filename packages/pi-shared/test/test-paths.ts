@@ -59,7 +59,7 @@ export function scratchWithout(
   bases: readonly string[],
   prefix: string,
   options: {
-    readonly accept?: (directory: string) => string | undefined;
+    readonly accept?: ((directory: string) => string | undefined) | undefined;
   } = {}
 ): string {
   const answers: string[] = [];
