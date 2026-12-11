@@ -17,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -52,11 +54,22 @@ func newInstallRig(t *testing.T) *installRig {
 	t.Helper()
 	// TMPDIR may sit behind a symlink; install writes the resolved path, so the rig's binary
 	// lives at one. The socket keeps the short unresolved path (unix socket paths are capped).
-	dir := shortTempDir(t)
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	// install refuses a binary path, and a socket or other path the unit's Environment= lines
+	// name, that holds a character systemd would split or expand (needsEscaping): a guard on the
+	// unit it writes. So neither the rig's directory nor the path it resolves to holds one of
+	// them, wherever TMPDIR is and wherever it points.
+	var real string
+	dir := testtmp.WithoutAccepting(t, filepath.Join("cfg", "systemd", "user", "agent-secrets-helper.service"), needsEscaping, func(made string) error {
+		resolved, err := filepath.EvalSymlinks(made)
+		if err != nil {
+			return err
+		}
+		if strings.ContainsAny(resolved, needsEscaping) {
+			return fmt.Errorf("it resolves to %q, which holds one of %q", resolved, needsEscaping)
+		}
+		real = resolved
+		return nil
+	})
 	bin := filepath.Join(dir, "bin")
 	if err := os.Mkdir(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -68,16 +81,17 @@ func newInstallRig(t *testing.T) *installRig {
 	if err := os.WriteFile(r.pid, []byte("4100\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nif [ \"$2\" = is-active ]; then read -r state < " + r.active + "; echo \"$state\"; exit 0; fi\n" +
-		"if [ \"$2\" = show ] && [ \"$3\" = --property=Job ]; then if [ -e " + r.calls + ".job ]; then read -r job < " + r.calls + ".job; echo \"$job\"; fi; exit 0; fi\n" +
-		"if [ \"$2\" = show ] && [ ! -e " + r.calls + ".restarted ] && [ -e " + r.calls + ".fail-read-before-restart ]; then exit 1; fi\n" +
-		"if [ \"$2\" = show ] && [ -e " + r.calls + ".restarted ] && [ -e " + r.calls + ".fail-read-after-restart ]; then exit 1; fi\n" +
-		"if [ \"$2\" = show ]; then read -r pid < " + r.pid + "; echo \"$pid\"; exit 0; fi\n" +
-		"echo \"$*\" >> " + r.calls + "\n" +
-		"if [ \"$2\" = restart ]; then : > " + r.calls + ".restarted; fi\n" +
-		"if [ \"$2\" = restart ] && [ -e " + r.calls + ".fail-restart ]; then exit 1; fi\n" +
-		"if [ \"$2\" = restart ] && [ -e " + r.calls + ".slow-restart ]; then " + systemctlSleep + "; fi\n" +
-		"if [ \"$2\" = restart ] && [ ! -e " + r.calls + ".same-process ]; then read -r pid < " + r.pid + "; echo $((pid + 1)) > " + r.pid + "; fi\n"
+	q := shellword.Word
+	script := "#!/bin/sh\nif [ \"$2\" = is-active ]; then read -r state < " + q(r.active) + "; echo \"$state\"; exit 0; fi\n" +
+		"if [ \"$2\" = show ] && [ \"$3\" = --property=Job ]; then if [ -e " + q(r.calls+".job") + " ]; then read -r job < " + q(r.calls+".job") + "; echo \"$job\"; fi; exit 0; fi\n" +
+		"if [ \"$2\" = show ] && [ ! -e " + q(r.calls+".restarted") + " ] && [ -e " + q(r.calls+".fail-read-before-restart") + " ]; then exit 1; fi\n" +
+		"if [ \"$2\" = show ] && [ -e " + q(r.calls+".restarted") + " ] && [ -e " + q(r.calls+".fail-read-after-restart") + " ]; then exit 1; fi\n" +
+		"if [ \"$2\" = show ]; then read -r pid < " + q(r.pid) + "; echo \"$pid\"; exit 0; fi\n" +
+		"echo \"$*\" >> " + q(r.calls) + "\n" +
+		"if [ \"$2\" = restart ]; then : > " + q(r.calls+".restarted") + "; fi\n" +
+		"if [ \"$2\" = restart ] && [ -e " + q(r.calls+".fail-restart") + " ]; then exit 1; fi\n" +
+		"if [ \"$2\" = restart ] && [ -e " + q(r.calls+".slow-restart") + " ]; then " + systemctlSleep + "; fi\n" +
+		"if [ \"$2\" = restart ] && [ ! -e " + q(r.calls+".same-process") + " ]; then read -r pid < " + q(r.pid) + "; echo $((pid + 1)) > " + q(r.pid) + "; fi\n"
 	if err := testexec.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

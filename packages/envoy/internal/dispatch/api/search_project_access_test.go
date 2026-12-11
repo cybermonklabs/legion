@@ -251,7 +251,7 @@ func (f projectAccessFixture) asked(t *testing.T, login string) []going.Hit {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("%s asks the answerer: status=%d body=%s", login, response.Code, response.Body.String())
 	}
-	f.served.detached.wait()
+	f.served.detached.Wait()
 	f.answerer.mu.Lock()
 	defer f.answerer.mu.Unlock()
 	hits, found := f.answerer.found[projectAccessWord]
@@ -406,7 +406,7 @@ func TestAnswererUsesCurrentProjectAccessBetweenSearches(t *testing.T) {
 			t.Errorf("second search returned %s %s at %s after VAULT became private", hit.Kind, hit.ID, hit.Href)
 		}
 	}
-	f.served.detached.wait()
+	f.served.detached.Wait()
 }
 
 // TestSearchRefusesAnUnresolvedViewer holds the statement entry points to an explicit error
