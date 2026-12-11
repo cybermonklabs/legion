@@ -388,7 +388,8 @@ export async function triggerBeforeText(page: Page, box: ListBox, after: string)
 
 /** Opens the issue page of an issue whose spec holds a decision block that takes several answers,
  *  Docs and Tests, at 1280 by 900, and answers the block's Other and its box for the reader's own
- *  words, empty. */
+ *  words, empty. The box is found by its handle, since its name is the question back's while
+ *  nothing is picked and the answer's once Other is checked. */
 export async function otherAnswer(
   page: Page
 ): Promise<{ readonly field: Locator; readonly other: Locator }> {
@@ -404,7 +405,7 @@ export async function otherAnswer(
   const hosted = await expectHosted(
     documentEditor(page).locator('[data-dispatch-ask-block="checks"]')
   );
-  const field = hosted.getByLabel("Your answer");
+  const field = hosted.locator("[data-ask-answer]");
   await expect(field).toHaveValue("");
   return { field, other: hosted.getByRole("checkbox", { exact: true, name: "Other" }) };
 }
