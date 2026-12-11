@@ -122,6 +122,7 @@ go_test(
         "architect_start_test.go",
         "architect_sweep_test.go",
         "ask_mirror_test.go",
+        "attestation_start_pull_request_test.go",
         "attestation_test.go",
         "awaiting_children_readers_test.go",
         "awaiting_children_test.go",
