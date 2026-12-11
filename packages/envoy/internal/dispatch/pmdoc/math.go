@@ -633,26 +633,31 @@ func readsBackAsItself(source string, cell bool) bool {
 // the ones the written source holds, which its next read finds.
 //
 // Some tokens are data to KaTeX rather than commands, braces or math shifts. After the backtick of
-// `\char` (an unescaped backslash outside verb regions, then `char` and no further letter or `@`,
-// then any spaces, tabs, LFs and CRs, then the backtick), KaTeX's `\char` macro takes the next
-// lexer token, whole and unexpanded, as its character (src/macros.ts), wherever it stands: a run
-// of whitespace, a control space, one code point with its combining marks, a verb token, a control
-// word with the whitespace after it, or a control symbol. No `\char` starts inside that token:
-// where it is another `\char`, the backtick after it is text and a `$` after that backtick is a
-// math shift. A brace in it opens or closes no group. A `$` in it pairs with nothing, stays as it
-// is inside a held group and is written `\$` outside one, since `\char` reads the control symbol
-// `\$` as the same character.
+// `\char` (an unescaped backslash outside verb regions and comments, then `char` and no further
+// letter or `@`, then any spaces, tabs, LFs and CRs, then any comments, then the backtick),
+// KaTeX's `\char` macro takes the next lexer token after any comments, whole and unexpanded, as
+// its character (src/macros.ts), wherever it stands: a run of whitespace, a control space, one
+// code point with its combining marks, a verb token, a control word with the whitespace after it,
+// or a control symbol. No `\char` starts inside that token: where it is another `\char`, the
+// backtick after it is text and a `$` after that backtick is a math shift. A brace in it opens or
+// closes no group. A `$` in it pairs with nothing, stays as it is inside a held group and is
+// written `\$` outside one, since `\char` reads the control symbol `\$` as the same character.
 //
 // That character is the token's first UTF-16 unit, or the unit after its backslash, and U+0020
-// for a run of whitespace and for a control space. No pass changes it. Where the end trim would
-// take it, with the whitespace, the control space or the backslash before White_Space that ends
-// the source, the backtick and the token are written as the character's decimal number, which
-// the macro reads as the same character: `\char` ` and `\char`\ ` are `\char32`. A `\char` whose
-// backtick ends the source is a KaTeX error, and `\char`\space` draws `s`. The trim takes only
-// whitespace after the character off a longer token (`\char`\alpha ` is `\char`\alpha`). A verb
-// token that `\char` takes is the argument of a macro, so in a table cell its split falls under
-// the split exception below (`\char`\verb!a\|b!` draws `v`; its cell form
-// `\char`\verb!a\!\verb!|b!` draws `v`, then `|b`).
+// for a run of whitespace and for a control space. No pass changes it. Before any other pass, such
+// a token that the passes would read as a `\verb` (verbOpener) is written `v`, the character
+// `\char` reads from it (charVerbsAsV): a closed verb, and the control word `\verb` with the
+// whitespace after it, where its delimiter closes nothing on its line. That delimiter and the rest
+// of the line are then source of their own, as KaTeX reads them: `\char`\verb!a\|b!` is
+// `\char`v`, and `\char`\verb{x`, an LF and `{y}}` is `\char`v{x {y}}`, where a new delimiter, a
+// split or the line the fold joins would make another verb. That pass reads the source as
+// written, its comments as KaTeX skips them, since dropping a comment joins its line to the next.
+// Where the end trim would take the character, with the whitespace, the control space or the
+// backslash before White_Space that ends the source, the backtick and the token are written as
+// the character's decimal number, which the macro reads as the same character: `\char` ` and
+// `\char`\ ` are `\char32`. A `\char` whose backtick ends the source is a KaTeX error, and
+// `\char`\space` draws `s`. The trim takes only whitespace after the character off a longer token
+// (`\char`\alpha ` is `\char`\alpha`).
 //
 // In a table cell an escaped `|`, with its last backslash, is written `\Vert`, followed by a space
 // where a letter or `@` follows; one that `\char` takes as its character is written as the `|`
@@ -696,7 +701,7 @@ func CanonicalInlineSource(source string, cell bool) string {
 // canonicalInlinePass is one run of CanonicalInlineSource's passes, and whether it closed a verb
 // that no delimiter could keep unclosed (respelledVerbs).
 func canonicalInlinePass(source string, cell bool) (string, bool) {
-	source = trimInlineSource(withoutComments(source))
+	source = trimInlineSource(withoutComments(charVerbsAsV(source)))
 	if strings.ContainsAny(source, "\n\r") {
 		// The one line can close a `\verb` a line ending cut, at its end: trim that line too.
 		source = trimInlineSource(oneLineSource(source))
@@ -707,6 +712,34 @@ func canonicalInlinePass(source string, cell bool) (string, bool) {
 		source = cellVerts(source)
 	}
 	return settledOpenVerbs(source), closed
+}
+
+// charVerbsAsV is source with each token a `\char` takes (charTokens) that the passes would read as
+// a `\verb` (verbOpener) written `v`, the character `\char` reads from that token: a closed verb
+// token, or the control word `\verb`, with the whitespace after it, whose delimiter closes nothing
+// on its line (CanonicalInlineSource). It reads source with its comments, as KaTeX's lexer does.
+func charVerbsAsV(source string) string {
+	if !strings.Contains(source, `\verb`) || !strings.Contains(source, `\char`) {
+		return source
+	}
+	var out strings.Builder
+	written := 0
+	for _, token := range charTokens(source, closedVerbs(source)) {
+		if _, _, _, verb := verbOpener(source, token.start); !verb {
+			continue
+		}
+		if written == 0 {
+			out.Grow(len(source))
+		}
+		out.WriteString(source[written:token.start])
+		out.WriteByte('v')
+		written = token.end
+	}
+	if written == 0 {
+		return source
+	}
+	out.WriteString(source[written:])
+	return out.String()
 }
 
 // cellVerts is source with each `|` that ends an odd run of backslashes written, with that last
@@ -1799,34 +1832,47 @@ func unescapedDollars(source string) []inlineDollar {
 	return dollars
 }
 
-// charToken is the token a `\char` takes as its character: start is the offset just past that
-// `\char`'s backtick (charTokenAt) and end the token's exclusive end (charTokenEnd).
-type charToken struct{ start, end int }
+// charToken is the token a `\char` takes as its character: backtick is the offset of that
+// `\char`'s backtick (charTokenAt), start the token's first byte, after any comments KaTeX's lexer
+// skips, and end the token's exclusive end (charTokenEnd).
+type charToken struct{ backtick, start, end int }
 
 // charTokens is the token each `\char` of source takes as its character, in order; verbs are
 // source's closed verb tokens, in order (closedVerbs). A `\char` is read at a backslash that no
 // odd run of backslashes escapes, as KaTeX's lexer reads it (withoutComments), outside verb
-// regions and outside the token an earlier `\char` takes. Every pass that must keep such a token
-// reads it here. The one scan is linear, and a source that holds no `\char` is not scanned.
+// regions, comments and the token an earlier `\char` takes. A comment is a `%` that a line feed
+// follows, through that line feed, as withoutComments drops it; a source the comment pass has read
+// holds none. Every pass that must keep such a token reads it here. The one scan is linear, and a
+// source that holds no `\char` is not scanned.
 func charTokens(source string, verbs []verbToken) []charToken {
 	if !strings.Contains(source, `\char`) {
 		return nil
 	}
+	lastFeed := strings.LastIndexByte(source, '\n')
 	var tokens []charToken
 	verbEnd, charEnd := 0, 0
 	// escaped is whether an odd run of backslashes, which holds no byte of a verb region, ends
 	// right before index.
 	escaped := false
-	for index := range len(source) {
-		if len(verbs) > 0 && verbs[0].start == index {
+	for index := 0; index < len(source); index++ {
+		for len(verbs) > 0 && verbs[0].start <= index {
 			verbEnd = max(verbEnd, verbs[0].end)
 			verbs = verbs[1:]
 		}
+		outside := index >= verbEnd && index >= charEnd && !escaped
+		if outside {
+			if end := afterComments(source, index, lastFeed); end > index {
+				// A comment holds no `\char`, and its line feed escapes nothing.
+				index = end - 1
+				continue
+			}
+		}
 		backslash := source[index] == '\\'
-		if backslash && index >= verbEnd && !escaped && index >= charEnd {
-			if at := charTokenAt(source, index); at > 0 {
-				charEnd = charTokenEnd(source, at, verbs)
-				tokens = append(tokens, charToken{at, charEnd})
+		if backslash && outside {
+			if at := charTokenAt(source, index, lastFeed); at > 0 {
+				start := afterComments(source, at, lastFeed)
+				charEnd = charTokenEnd(source, start, verbs)
+				tokens = append(tokens, charToken{at - 1, start, charEnd})
 			}
 		}
 		escaped = backslash && index >= verbEnd && !escaped
@@ -1834,12 +1880,25 @@ func charTokens(source string, verbs []verbToken) []charToken {
 	return tokens
 }
 
+// afterComments is the offset past the comments that start at at, each a `%` that a line feed
+// follows, through that line feed, as withoutComments drops one, or at where none starts there:
+// KaTeX's lexer skips them between any two tokens. lastFeed is the offset of source's last line
+// feed, or -1, so a `%` after it, which no line feed follows, costs no search.
+func afterComments(source string, at, lastFeed int) int {
+	for at < lastFeed && source[at] == '%' {
+		at += strings.IndexByte(source[at:], '\n') + 1
+	}
+	return at
+}
+
 // charTokenAt is the offset just past the backtick of a `\char` that KaTeX reads at index, an
-// unescaped backslash outside verb regions, and zero where none stands there: the control word
-// `\char`, then any spaces, tabs, LFs and CRs, which KaTeX's lexer reads into the control word,
-// then a backtick. KaTeX's `\char` macro (src/macros.ts) takes the token right after that
-// backtick as its character, unexpanded (charTokenEnd).
-func charTokenAt(source string, index int) int {
+// unescaped backslash outside verb regions and comments, and zero where none stands there: the
+// control word `\char`, then any spaces, tabs, LFs and CRs, which KaTeX's lexer reads into the
+// control word, then any comments (afterComments, lastFeed as there), which the lexer skips, then
+// a backtick. Whitespace after a comment is a token of its own, which `\char` would take in place
+// of a backtick. KaTeX's `\char` macro (src/macros.ts) takes the token after that backtick, and
+// after any comments there, as its character, unexpanded (charTokenEnd).
+func charTokenAt(source string, index, lastFeed int) int {
 	const word = `\char`
 	if !strings.HasPrefix(source[index:], word) {
 		return 0
@@ -1851,6 +1910,7 @@ func charTokenAt(source string, index int) int {
 	for at < len(source) && strings.IndexByte(" \t\n\r", source[at]) >= 0 {
 		at++
 	}
+	at = afterComments(source, at, lastFeed)
 	if at < len(source) && source[at] == '`' {
 		return at + 1
 	}
@@ -1858,15 +1918,15 @@ func charTokenAt(source string, index int) int {
 }
 
 // charTokenEnd is the offset just past the token KaTeX's `\char` macro takes as its character at
-// at, the offset charTokenAt gives; verbs, in order, are the closed verb tokens of source after
-// that `\char`. The macro pops the one token KaTeX's lexer (src/Lexer.ts, tokenRegexString) reads
-// there, unexpanded: a run of spaces, tabs, LFs and CRs; a control space; a verb token; a control
-// word with the spaces, tabs, LFs and CRs after it; a control symbol, a backslash then one UTF-16
-// unit that is no surrogate; or one code point, a surrogate pair being one, with the combining
-// marks (U+0300 to U+036F) after it. That token is data: none of its bytes is a command, a brace or
-// a math shift. A `%` is one code point here, as the passes before leave no comment that a line
-// feed ends. At the source's end the token is empty, and a backslash before the end or before a
-// code point above U+FFFF, which KaTeX refuses, is a token of its own.
+// at, where that token starts (charTokens); verbs, in order, are the closed verb tokens of source
+// after that `\char`. The macro pops the one token KaTeX's lexer (src/Lexer.ts, tokenRegexString)
+// reads there, unexpanded: a run of spaces, tabs, LFs and CRs; a control space; a verb token; a
+// control word with the spaces, tabs, LFs and CRs after it; a control symbol, a backslash then one
+// UTF-16 unit that is no surrogate; or one code point, a surrogate pair being one, with the
+// combining marks (U+0300 to U+036F) after it. That token is data: none of its bytes is a command,
+// a brace or a math shift. No comment starts at at, so a `%` there, which no line feed follows, is
+// one code point. At the source's end the token is empty, and a backslash before the end or before
+// a code point above U+FFFF, which KaTeX refuses, is a token of its own.
 func charTokenEnd(source string, at int, verbs []verbToken) int {
 	if at == len(source) {
 		return at
@@ -1964,7 +2024,7 @@ func trimInlineSource(source string) string {
 			continue
 		}
 		if number, ok := takenCharNumber(whole, taken, end); ok {
-			return whole[:taken.start-1] + number
+			return whole[:taken.backtick] + number
 		}
 		if space {
 			return source[:end] + "space"

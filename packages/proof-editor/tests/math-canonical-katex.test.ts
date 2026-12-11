@@ -282,6 +282,58 @@ test("KaTeX draws the character a char takes alike where a cell or the end trim 
   });
 });
 
+// A verb a `\char` takes, or the control word `\verb` whose delimiter closes nothing on its line,
+// gives the character `v` (KaTeX's src/macros.ts), and the canonical form writes that token `v`:
+// Go's shared rows hold each source's canonical form in a cell and out of one, which this engine
+// gives too, which is its own, and which draws exactly as the source draws. The forms these
+// sources took before, a new delimiter or a cell's split of the taken verb, draw otherwise or not
+// at all.
+test("KaTeX draws a verb a char takes alike once its canonical form writes it v", async () => {
+  const sources = [
+    "\\char`\\verb!a\\|b!",
+    "\\$\\char`\\verb{\r\\alpha\\char`\\alpha}|\\$",
+    "\\char`\\text{%c\nb\\char`\\verb}",
+    "a\n{\\LaTeX\\verb|;|\\alpha\\char`\\verb}",
+    "\n\\char`\\verb{\\ \n}",
+    "%c\nb\\char`\\verb{\\char`\\text}%c\nb\\verb¡a{\\¡",
+    "{x}\\text{\\char`\\verb*V:;;}\\}%c\nb",
+    "\\text{$x$}\\text{\\char`\\verb*+b}ab!\\|+{}}",
+    "a\\char`\\verb*\ra|",
+    "\\char`\\verb*|a b|x ",
+    " {\\char`\\verb x}",
+    "\\char`\\char`\\verb|a|",
+  ];
+  const rows = mathCanonicalData.canonical.filter(({ source }) => sources.includes(source));
+  expect(rows.map(({ source, cell }) => [source, cell])).toEqual(
+    sources.flatMap((source) => [
+      [source, false],
+      [source, true],
+    ])
+  );
+  await withDomWindow((window) => {
+    const target = window.document.createElement("span") as unknown as HTMLElement;
+    const draw = (source: string) => drawn(target, source);
+    for (const { source, cell, canonical } of rows) {
+      const forms = [canonicalInlineSource(source, cell), canonicalInlineSource(canonical, cell)];
+      expect([source, cell, ...forms]).toEqual([source, cell, canonical, canonical]);
+      const before = draw(source);
+      expect([source, before === null]).toEqual([source, false]);
+      expect([source, cell, draw(canonical)]).toEqual([source, cell, before]);
+    }
+    const earlierForms: [string, string][] = [
+      ["\\char`\\verb!a\\|b!", "\\char`\\verb!a\\!\\verb!|b!"],
+      [
+        "\\$\\char`\\verb{\r\\alpha\\char`\\alpha}|\\$",
+        "\\$\\char`\\verb! \\alpha\\char`\\alpha}|\\$",
+      ],
+      ["{x}\\text{\\char`\\verb*V:;;}\\}%c\nb", "{x}\\text{\\char`\\verb*|:;;}\\}b"],
+    ];
+    for (const [source, earlier] of earlierForms) {
+      expect([source, draw(earlier) === draw(source)]).toEqual([source, false]);
+    }
+  });
+});
+
 test("the classifier refuses each wrong canonical form beside the difference an exception explains", async () => {
   await withDomWindow((window) => {
     const target = window.document.createElement("span") as unknown as HTMLElement;

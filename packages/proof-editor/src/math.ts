@@ -78,12 +78,16 @@ const controlWordLetter = /[A-Za-z@]/;
  * an error; and in a text-mode argument, a control space whose whitespace holds two or more LF
  * bytes loses a space, since KaTeX draws the whitespace from the second LF on as a space of its own.
  *
- * Every pass keeps the character of the token KaTeX's `\char` macro takes after its backtick
- * (charTokens). In a cell an escaped `|` there is written as the `|` alone, where `\Vert` would
- * draw `V`. Where the end trim would take that character, the backtick and the token are written
- * as its decimal number, which the macro reads as the same character: `\char`\ ` is `\char32`. A
- * verb token `\char` takes is a macro's argument, so its cell split falls under the split
- * exception.
+ * Every pass keeps the character of the token KaTeX's `\char` macro takes after its backtick and
+ * any comments (charTokens). Before any other pass, such a token that the passes would read as a
+ * `\verb` (verbOpener), a closed verb or the control word `\verb` with the whitespace after it
+ * where its delimiter closes nothing on its line, is written `v`, the character `\char` reads from
+ * it (charVerbsAsV): `\char`\verb!a\|b!` is `\char`v`, and the delimiter of an unclosed one and
+ * the rest of its line stay source of their own. That pass reads the source as written, its
+ * comments as KaTeX skips them, since dropping a comment joins its line to the next. In a cell an
+ * escaped `|` there is written as the `|` alone, where `\Vert` would draw `V`. Where the end trim
+ * would take that character, the backtick and the token are written as its decimal number, which
+ * the macro reads as the same character: `\char`\ ` is `\char32`.
  */
 export function canonicalInlineSource(source: string, cell = false): string {
   let [canonical, closed] = canonicalInlinePass(source, cell);
@@ -141,12 +145,33 @@ export function readsBackAsItself(source: string, cell: boolean): boolean {
 
 /** One run of the canonical passes, and whether it closed a verb no delimiter could keep open. */
 function canonicalInlinePass(source: string, cell: boolean): [string, boolean] {
-  let line = trimInlineSource(withoutComments(source));
+  let line = trimInlineSource(withoutComments(charVerbsAsV(source)));
   // The one line can close a `\verb` a line ending cut, at its end: trim that line too.
   if (/[\n\r]/.test(line)) line = trimInlineSource(oneLineSource(line));
   const [respelled, closed] = respelledVerbs(line, cell);
   line = escapedDollars(trimInlineSource(respelled));
   return [settledOpenVerbs(cell && line.includes("|") ? cellVerts(line) : line), closed];
+}
+
+/**
+ * `source` with each token a `\char` takes (charTokens) that the passes would read as a `\verb`
+ * (verbOpener) written `v`, the character `\char` reads from that token: a closed verb token, or the
+ * control word `\verb`, with the whitespace after it, whose delimiter closes nothing on its line.
+ * It reads `source` with its comments, as KaTeX's lexer does.
+ */
+function charVerbsAsV(source: string): string {
+  if (!source.includes("\\verb") || !source.includes("\\char")) return source;
+  let written = "";
+  let from = 0;
+  for (const token of charTokens(source, closedVerbs(source))) {
+    if (verbOpener(source, token.start) === undefined) continue;
+    // A verb that a code point above U+FFFF closes ends after that code point's second unit, as
+    // pmdoc's verb token does.
+    const end = (source.codePointAt(token.end - 1) as number) > 0xffff ? token.end + 1 : token.end;
+    written += `${source.slice(from, token.start)}v`;
+    from = end;
+  }
+  return from === 0 ? source : written + source.slice(from);
 }
 
 /** Writes unescapedDollars' replacements; an empty replacement keeps a held dollar bare. */
@@ -1139,10 +1164,12 @@ function unescapedDollars(source: string): InlineDollar[] {
 }
 
 /**
- * The token a `\char` takes as its character: `start` is the offset just past that `\char`'s
- * backtick (charTokenAt) and `end` the token's exclusive end (charTokenEnd).
+ * The token a `\char` takes as its character: `backtick` is the offset of that `\char`'s backtick
+ * (charTokenAt), `start` the token's first unit, after any comments KaTeX's lexer skips, and `end`
+ * the token's exclusive end (charTokenEnd).
  */
 interface CharToken {
+  backtick: number;
   start: number;
   end: number;
 }
@@ -1150,13 +1177,16 @@ interface CharToken {
 /**
  * The token each `\char` of `source` takes as its character, in order; `verbs` are the source's
  * closed verb tokens, in order (closedVerbs). A `\char` is read at a backslash that no odd run of
- * backslashes escapes, as KaTeX's lexer reads it (withoutComments), outside verb regions and
- * outside the token an earlier `\char` takes. Every pass that must keep such a token reads it
- * here. The one scan is linear, and a source that holds no `\char` is not scanned.
+ * backslashes escapes, as KaTeX's lexer reads it (withoutComments), outside verb regions, comments
+ * and the token an earlier `\char` takes. A comment is a `%` that a line feed follows, through
+ * that line feed, as withoutComments drops it; a source the comment pass has read holds none.
+ * Every pass that must keep such a token reads it here. The one scan is linear, and a source that
+ * holds no `\char` is not scanned.
  */
 function charTokens(source: string, verbs: VerbToken[]): CharToken[] {
   const tokens: CharToken[] = [];
   if (!source.includes("\\char")) return tokens;
+  const lastFeed = source.lastIndexOf("\n");
   let verbEnd = 0;
   let charEnd = 0;
   // Whether an odd run of backslashes, which holds no unit of a verb region, ends right before
@@ -1164,13 +1194,23 @@ function charTokens(source: string, verbs: VerbToken[]): CharToken[] {
   let escaped = false;
   let next = 0;
   for (let index = 0; index < source.length; index++) {
-    if (verbs[next]?.start === index) verbEnd = Math.max(verbEnd, verbs[next++].end);
+    while (next < verbs.length && verbs[next].start <= index) {
+      verbEnd = Math.max(verbEnd, verbs[next++].end);
+    }
+    const outside = index >= verbEnd && index >= charEnd && !escaped;
+    const end = outside ? afterComments(source, index, lastFeed) : index;
+    if (end > index) {
+      // A comment holds no `\char`, and its line feed escapes nothing.
+      index = end - 1;
+      continue;
+    }
     const backslash = source.charCodeAt(index) === 92;
-    if (backslash && index >= verbEnd && !escaped && index >= charEnd) {
-      const at = charTokenAt(source, index);
+    if (backslash && outside) {
+      const at = charTokenAt(source, index, lastFeed);
       if (at > 0) {
-        charEnd = charTokenEnd(source, at, verbs[next]);
-        tokens.push({ start: at, end: charEnd });
+        const start = afterComments(source, at, lastFeed);
+        charEnd = charTokenEnd(source, start, verbs[next]);
+        tokens.push({ backtick: at - 1, start, end: charEnd });
       }
     }
     escaped = backslash && index >= verbEnd && !escaped;
@@ -1179,29 +1219,43 @@ function charTokens(source: string, verbs: VerbToken[]): CharToken[] {
 }
 
 /**
- * The offset just past the backtick of a `\char` that KaTeX reads at index, an unescaped backslash
- * outside verb regions, or zero: the control word `\char`, then any spaces, tabs, LFs and CRs,
- * which KaTeX's lexer reads into the control word, then a backtick. KaTeX's `\char` macro
- * (src/macros.ts) takes the token right after that backtick as its character, unexpanded
- * (charTokenEnd).
+ * The offset past the comments that start at `at`, each a `%` that a line feed follows, through
+ * that line feed, as withoutComments drops one, or `at` where none starts there: KaTeX's lexer
+ * skips them between any two tokens. `lastFeed` is the offset of the source's last line feed, or
+ * -1, so a `%` after it, which no line feed follows, costs no search.
  */
-function charTokenAt(source: string, index: number): number {
+function afterComments(source: string, at: number, lastFeed: number): number {
+  while (at < lastFeed && source.charAt(at) === "%") at = source.indexOf("\n", at) + 1;
+  return at;
+}
+
+/**
+ * The offset just past the backtick of a `\char` that KaTeX reads at index, an unescaped backslash
+ * outside verb regions and comments, or zero: the control word `\char`, then any spaces, tabs,
+ * LFs and CRs, which KaTeX's lexer reads into the control word, then any comments (afterComments,
+ * `lastFeed` as there), which the lexer skips, then a backtick. Whitespace after a comment is a
+ * token of its own, which `\char` would take in place of a backtick. KaTeX's `\char` macro
+ * (src/macros.ts) takes the token after that backtick, and after any comments there, as its
+ * character, unexpanded (charTokenEnd).
+ */
+function charTokenAt(source: string, index: number, lastFeed: number): number {
   if (!source.startsWith("\\char", index)) return 0;
   let at = index + "\\char".length;
   if (controlWordLetter.test(source.charAt(at))) return 0;
   while (at < source.length && " \t\n\r".includes(source.charAt(at))) at++;
+  at = afterComments(source, at, lastFeed);
   return source.charAt(at) === "`" ? at + 1 : 0;
 }
 
 /**
- * The offset just past the token KaTeX's `\char` macro takes as its character at `at`, the offset
- * charTokenAt gives; `verb` is the first closed verb token of `source` after that `\char`. The
- * macro pops the one token KaTeX's lexer (src/Lexer.ts, tokenRegexString) reads there, unexpanded:
- * a run of spaces, tabs, LFs and CRs; a control space; a verb token; a control word with the
- * spaces, tabs, LFs and CRs after it; a control symbol, a backslash then one unit that is no
- * surrogate; or one code point, a surrogate pair being one, with the combining marks (U+0300 to
- * U+036F) after it. That token is data: none of its units is a command, a brace or a math shift. A
- * `%` is one code point here, as the passes before leave no comment that a line feed ends. At the
+ * The offset just past the token KaTeX's `\char` macro takes as its character at `at`, where that
+ * token starts (charTokens); `verb` is the first closed verb token of `source` after that `\char`.
+ * The macro pops the one token KaTeX's lexer (src/Lexer.ts, tokenRegexString) reads there,
+ * unexpanded: a run of spaces, tabs, LFs and CRs; a control space; a verb token; a control word
+ * with the spaces, tabs, LFs and CRs after it; a control symbol, a backslash then one unit that is
+ * no surrogate; or one code point, a surrogate pair being one, with the combining marks (U+0300 to
+ * U+036F) after it. That token is data: none of its units is a command, a brace or a math shift. No
+ * comment starts at `at`, so a `%` there, which no line feed follows, is one code point. At the
  * source's end the token is empty, and a backslash before the end or before a surrogate, which
  * KaTeX refuses, is a token of its own.
  */
@@ -1278,7 +1332,7 @@ function trimInlineSource(source: string): string {
     }
     if (taken !== undefined) {
       const number = takenCharNumber(kept, taken, end);
-      if (number !== undefined) return kept.slice(0, taken.start - 1) + number;
+      if (number !== undefined) return kept.slice(0, taken.backtick) + number;
     }
     return space ? `${kept.slice(0, end)}space` : kept.slice(0, end);
   }

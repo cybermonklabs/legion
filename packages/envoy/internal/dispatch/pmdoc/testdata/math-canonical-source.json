@@ -1546,6 +1546,126 @@
       "canonical": "\\char`\\alpha"
     },
     {
+      "source": "\\char`\\verb!a\\|b!",
+      "cell": false,
+      "canonical": "\\char`\\verb!a\\|b!"
+    },
+    {
+      "source": "\\char`\\verb!a\\|b!",
+      "cell": true,
+      "canonical": "\\char`v"
+    },
+    {
+      "source": "\\$\\char`\\verb{\r\\alpha\\char`\\alpha}|\\$",
+      "cell": false,
+      "canonical": "\\$\\char`v{ \\alpha\\char`\\alpha}|\\$"
+    },
+    {
+      "source": "\\$\\char`\\verb{\r\\alpha\\char`\\alpha}|\\$",
+      "cell": true,
+      "canonical": "\\$\\char`v{ \\alpha\\char`\\alpha}|\\$"
+    },
+    {
+      "source": "\\char`\\text{%c\nb\\char`\\verb}",
+      "cell": false,
+      "canonical": "\\char`\\text{b\\char`v}"
+    },
+    {
+      "source": "\\char`\\text{%c\nb\\char`\\verb}",
+      "cell": true,
+      "canonical": "\\char`\\text{b\\char`v}"
+    },
+    {
+      "source": "a\n{\\LaTeX\\verb|;|\\alpha\\char`\\verb}",
+      "cell": false,
+      "canonical": "a {\\LaTeX\\verb|;|\\alpha\\char`v}"
+    },
+    {
+      "source": "a\n{\\LaTeX\\verb|;|\\alpha\\char`\\verb}",
+      "cell": true,
+      "canonical": "a {\\LaTeX\\verb|;|\\alpha\\char`v}"
+    },
+    {
+      "source": "\n\\char`\\verb{\\ \n}",
+      "cell": false,
+      "canonical": "\\char`v{\\ }"
+    },
+    {
+      "source": "\n\\char`\\verb{\\ \n}",
+      "cell": true,
+      "canonical": "\\char`v{\\ }"
+    },
+    {
+      "source": "%c\nb\\char`\\verb{\\char`\\text}%c\nb\\verb¡a{\\¡",
+      "cell": false,
+      "canonical": "b\\char`v{\\char`\\text}b\\verb|a{\\|"
+    },
+    {
+      "source": "%c\nb\\char`\\verb{\\char`\\text}%c\nb\\verb¡a{\\¡",
+      "cell": true,
+      "canonical": "b\\char`v{\\char`\\text}b\\verb!a{\\!"
+    },
+    {
+      "source": "{x}\\text{\\char`\\verb*V:;;}\\}%c\nb",
+      "cell": false,
+      "canonical": "{x}\\text{\\char`v*V:;;}\\}b"
+    },
+    {
+      "source": "{x}\\text{\\char`\\verb*V:;;}\\}%c\nb",
+      "cell": true,
+      "canonical": "{x}\\text{\\char`v*V:;;}\\}b"
+    },
+    {
+      "source": "\\text{$x$}\\text{\\char`\\verb*+b}ab!\\|+{}}",
+      "cell": false,
+      "canonical": "\\text{$x$}\\text{\\char`\\verb*+b}ab!\\|+{}}"
+    },
+    {
+      "source": "\\text{$x$}\\text{\\char`\\verb*+b}ab!\\|+{}}",
+      "cell": true,
+      "canonical": "\\text{$x$}\\text{\\char`v{}}"
+    },
+    {
+      "source": "a\\char`\\verb*\ra|",
+      "cell": false,
+      "canonical": "a\\char`v* a|"
+    },
+    {
+      "source": "a\\char`\\verb*\ra|",
+      "cell": true,
+      "canonical": "a\\char`v* a|"
+    },
+    {
+      "source": "\\char`\\verb*|a b|x ",
+      "cell": false,
+      "canonical": "\\char`vx"
+    },
+    {
+      "source": "\\char`\\verb*|a b|x ",
+      "cell": true,
+      "canonical": "\\char`vx"
+    },
+    {
+      "source": " {\\char`\\verb x}",
+      "cell": false,
+      "canonical": "{\\char`vx}"
+    },
+    {
+      "source": " {\\char`\\verb x}",
+      "cell": true,
+      "canonical": "{\\char`vx}"
+    },
+    {
+      "source": "\\char`\\char`\\verb|a|",
+      "cell": false,
+      "canonical": "\\char`\\char`\\verb|a|"
+    },
+    {
+      "source": "\\char`\\char`\\verb|a|",
+      "cell": true,
+      "canonical": "\\char`\\char`\\verb|a|"
+    },
+    {
       "source": "\\verb?a?",
       "cell": false,
       "canonical": "\\verb?a?"
@@ -7885,20 +8005,6 @@
       "cell": true,
       "canonical": "\\def\\b#1{}\\def\\a#1{\\b#1}\\a{\\verb!a\\!\\verb!|b!}x",
       "name": "forwarding with braces",
-      "accepted_scope": "cell-verb-argument"
-    },
-    {
-      "source": "\\char`\\verb!a\\|b!",
-      "cell": false,
-      "canonical": "\\char`\\verb!a\\|b!",
-      "name": "char macro",
-      "accepted_scope": "strict"
-    },
-    {
-      "source": "\\char`\\verb!a\\|b!",
-      "cell": true,
-      "canonical": "\\char`\\verb!a\\!\\verb!|b!",
-      "name": "char macro",
       "accepted_scope": "cell-verb-argument"
     }
   ],

@@ -344,10 +344,19 @@ func TestMathCanonicalDollarPairsAcrossHeldGroupsReadBack(t *testing.T) {
 // would otherwise respell as another character, each outside a cell and in one. An escaped pipe
 // stays as it is outside a cell, where its dollar spelling reads back, and is the pipe alone in a
 // cell, where only an escaped pipe that is a command is written `\Vert`. Whitespace or a control
-// space that ends the source is written as the character's number, 32. The last two rows are
+// space that ends the source is written as the character's number, 32. The next two rows are
 // controls: a control space after the character `\char` takes is a command, written `\space`, and
 // whitespace after a control word `\char` takes is trimmed, since the character is that word's
 // first letter.
+//
+// The rows after them hold a verb, or the control word `\verb` whose delimiter closes nothing on
+// its line, that a `\char` takes: it is written `v`, the character `\char` reads from it, and the
+// rest stays source of its own, a group that delimiter opens or closes among it. A dollar
+// spelling that reads back keeps its bytes outside a cell. They are the closed verb a cell would
+// split; the sources a seeded generator found drawing otherwise, or not at all, once that token
+// was respelled as a verb, closed by the line a comment's removal or the fold joins, or split in
+// a cell; a closed `\verb*`; a `\verb` whose space delimiter closes nothing; and a `\char` that
+// takes `\char`, so that the verb after the next backtick is taken by nothing and kept.
 func mathCharCharacterRows() []mathCanonicalRow {
 	var rows []mathCanonicalRow
 	for _, row := range []struct{ source, canonical, cellCanonical string }{
@@ -361,6 +370,18 @@ func mathCharCharacterRows() []mathCanonicalRow {
 		{"\\char`\\\n", "\\char32", "\\char32"},
 		{"\\char` \\ ", "\\char` \\space", "\\char` \\space"},
 		{"\\char`\\alpha ", "\\char`\\alpha", "\\char`\\alpha"},
+		{"\\char`\\verb!a\\|b!", "\\char`\\verb!a\\|b!", "\\char`v"},
+		{"\\$\\char`\\verb{\r\\alpha\\char`\\alpha}|\\$", "\\$\\char`v{ \\alpha\\char`\\alpha}|\\$", "\\$\\char`v{ \\alpha\\char`\\alpha}|\\$"},
+		{"\\char`\\text{%c\nb\\char`\\verb}", "\\char`\\text{b\\char`v}", "\\char`\\text{b\\char`v}"},
+		{"a\n{\\LaTeX\\verb|;|\\alpha\\char`\\verb}", "a {\\LaTeX\\verb|;|\\alpha\\char`v}", "a {\\LaTeX\\verb|;|\\alpha\\char`v}"},
+		{"\n\\char`\\verb{\\ \n}", "\\char`v{\\ }", "\\char`v{\\ }"},
+		{"%c\nb\\char`\\verb{\\char`\\text}%c\nb\\verb¡a{\\¡", "b\\char`v{\\char`\\text}b\\verb|a{\\|", "b\\char`v{\\char`\\text}b\\verb!a{\\!"},
+		{"{x}\\text{\\char`\\verb*V:;;}\\}%c\nb", "{x}\\text{\\char`v*V:;;}\\}b", "{x}\\text{\\char`v*V:;;}\\}b"},
+		{"\\text{$x$}\\text{\\char`\\verb*+b}ab!\\|+{}}", "\\text{$x$}\\text{\\char`\\verb*+b}ab!\\|+{}}", "\\text{$x$}\\text{\\char`v{}}"},
+		{"a\\char`\\verb*\ra|", "a\\char`v* a|", "a\\char`v* a|"},
+		{"\\char`\\verb*|a b|x ", "\\char`vx", "\\char`vx"},
+		{" {\\char`\\verb x}", "{\\char`vx}", "{\\char`vx}"},
+		{"\\char`\\char`\\verb|a|", "\\char`\\char`\\verb|a|", "\\char`\\char`\\verb|a|"},
 	} {
 		rows = append(rows,
 			mathCanonicalRow{row.source, false, row.canonical},
@@ -435,10 +456,6 @@ func TestMathDollarMacroRowsAreFixedAndReadBack(t *testing.T) {
 
 // mathCellVerbArgumentRow declares the sole verb of a named test-domain source as a macro or
 // accent argument. Only its cell form has the widened split exception; outside a cell it is strict.
-// Each row names what takes the verb: a user macro that drops its argument, the accent `\=`, a
-// macro that forwards a braced argument, and KaTeX's own `\char` macro, which pops the token after
-// its backtick unexpanded (src/macros.ts), here the verb token, and reads the character after that
-// token's backslash, so the source draws as `\char`v` and nothing of the verb's content.
 type mathCellVerbArgumentRow struct {
 	mathCanonicalRow
 	Name          string `json:"name"`
@@ -451,7 +468,6 @@ func mathCellVerbArgumentRows() []mathCellVerbArgumentRow {
 		{"user macro", `\def\a#1{}\a\verb!a\|b!x`, `\def\a#1{}\a\verb!a\!\verb!|b!x`},
 		{"accent", `\text{\=\verb!a\|b!}`, `\text{\=\verb!a\!\verb!|b!}`},
 		{"forwarding with braces", `\def\b#1{}\def\a#1{\b#1}\a{\verb!a\|b!}x`, `\def\b#1{}\def\a#1{\b#1}\a{\verb!a\!\verb!|b!}x`},
-		{"char macro", "\\char`\\verb!a\\|b!", "\\char`\\verb!a\\!\\verb!|b!"},
 	} {
 		rows = append(rows,
 			mathCellVerbArgumentRow{mathCanonicalRow{row.source, false, row.source}, row.name, "strict"},
