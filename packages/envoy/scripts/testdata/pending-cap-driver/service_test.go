@@ -155,15 +155,15 @@ func (b *brokerOutput) Write(p []byte) (int, error) {
 			break
 		}
 		b.tail = rest
-		outLine := b.processLineLocked(line)
-		if _, err := os.Stdout.WriteString(outLine + "\n"); err != nil {
+		b.observeLineLocked(line)
+		if _, err := os.Stdout.WriteString(line + "\n"); err != nil {
 			return 0, err
 		}
 	}
 	return len(p), nil
 }
 
-func (b *brokerOutput) processLineLocked(line string) string {
+func (b *brokerOutput) observeLineLocked(line string) {
 	var rec map[string]any
 	if json.Unmarshal([]byte(line), &rec) == nil {
 		msg, _ := rec["message"].(string)
@@ -181,9 +181,7 @@ func (b *brokerOutput) processLineLocked(line string) string {
 				b.metricsAddr = addr
 			}
 		}
-		return line
 	}
-	return line
 }
 
 func (b *brokerOutput) addresses() (string, string) {
@@ -197,7 +195,6 @@ type service struct {
 	t           *testing.T
 	raw         string
 	relayURL    string
-	frontAddr   string
 	forwarder   *httpForwarder
 	begin       string
 	relay       *pgrelay.Relay
@@ -511,9 +508,10 @@ func (s *service) handler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		count := int64(0)
+		prefix := `broker_pending_generation_unready_total{generation="` + strconv.FormatInt(store.PendingMembershipGeneration, 10) + `"} `
 		for _, line := range strings.Split(string(raw), "\n") {
-			if strings.HasPrefix(line, `broker_pending_generation_unready_total{generation="1"} `) {
-				count, err = strconv.ParseInt(strings.TrimPrefix(line, `broker_pending_generation_unready_total{generation="1"} `), 10, 64)
+			if strings.HasPrefix(line, prefix) {
+				count, err = strconv.ParseInt(strings.TrimPrefix(line, prefix), 10, 64)
 				if err != nil {
 					failure("broker metric malformed")
 					return
@@ -617,7 +615,6 @@ func TestPendingCapService(t *testing.T) {
 		t:           t,
 		raw:         raw,
 		relayURL:    relayURL,
-		frontAddr:   frontAddr,
 		forwarder:   forwarder,
 		relay:       relay,
 		output:      output,

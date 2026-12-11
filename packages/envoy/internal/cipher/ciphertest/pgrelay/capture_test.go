@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"sort"
@@ -15,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -262,6 +264,98 @@ func TestCaptureCancellationRetainsOnlyPIDAndSQLState(t *testing.T) {
 		if f.Kind == 'p' || f.Kind == 'R' || f.Kind == 'K' {
 			t.Fatalf("retained forbidden auth/secret frame %q", f.Kind)
 		}
+	}
+}
+
+func TestCaptureVariableLengthCancellationRetainsOnlyPID(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		length int
+		want   int
+	}{
+		{"legacy-key", 16, 1},
+		{"five-byte-key", 17, 1},
+		{"maximum-key", 268, 1},
+		{"short-key", 15, 0},
+		{"oversize-key", 269, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			listener, err := testport.ListenLoopback()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = listener.Close() })
+			raw := "postgres://test@" + listener.Addr().String() + "/owned?sslmode=disable"
+			relay, err := StartCapture(t, raw, "owned")
+			if err != nil {
+				t.Fatal(err)
+			}
+			deadline := time.Now().Add(10 * time.Second)
+			backendRead := make(chan error, 1)
+			go func() {
+				server, err := listener.Accept()
+				if err != nil {
+					backendRead <- err
+					return
+				}
+				defer server.Close()
+				if err := server.SetDeadline(deadline); err != nil {
+					backendRead <- err
+					return
+				}
+				// Cancellation connections close without a protocol response.
+				_, err = io.CopyN(io.Discard, server, int64(tc.length))
+				backendRead <- err
+			}()
+			client, err := net.Dial("tcp", relay.Addr())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			if err := client.SetDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			const pid uint32 = 424242
+			secret := strings.Repeat("private-cancel-key", 16)[:tc.length-12]
+			packet := make([]byte, tc.length)
+			binary.BigEndian.PutUint32(packet, uint32(len(packet)))
+			binary.BigEndian.PutUint32(packet[4:], cancelRequestCode)
+			binary.BigEndian.PutUint32(packet[8:], pid)
+			copy(packet[12:], secret)
+			if _, err := client.Write(packet); err != nil {
+				t.Fatal(err)
+			}
+			var answer [1]byte
+			if n, err := client.Read(answer[:]); n != 0 || err != io.EOF {
+				t.Fatalf("cancellation connection read=%d err=%v, want EOF", n, err)
+			}
+			select {
+			case err := <-backendRead:
+				if err != nil {
+					t.Fatalf("controlled cancellation backend: %v", err)
+				}
+			default:
+				t.Fatal("cancellation connection closed before the backend read its packet")
+			}
+			snapshot := relay.Snapshot()
+			if len(snapshot.Cancellations) != tc.want {
+				t.Fatalf("captured cancellations=%d, want %d", len(snapshot.Cancellations), tc.want)
+			}
+			if tc.want != 0 && snapshot.Cancellations[0].PID != pid {
+				t.Fatalf("cancellation PID=%d, want %d", snapshot.Cancellations[0].PID, pid)
+			}
+			if len(snapshot.Frames) != 0 || len(snapshot.Executions) != 0 || len(snapshot.Issues) != 0 {
+				t.Fatal("cancellation retained protocol payload evidence")
+			}
+			ledger, err := json.Marshal(snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encodedSecret, _ := json.Marshal([]byte(secret))
+			if strings.Contains(string(ledger), secret) || strings.Contains(string(ledger), string(encodedSecret)) {
+				t.Fatal("cancellation secret retained in ledger")
+			}
+		})
 	}
 }
 

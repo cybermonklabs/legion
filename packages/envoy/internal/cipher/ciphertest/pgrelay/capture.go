@@ -20,6 +20,8 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 )
 
+const maxCaptureFrameLength = 64 << 20
+
 var forbiddenCaptureParams = map[string]bool{
 	"host":                 true,
 	"hostaddr":             true,
@@ -296,6 +298,15 @@ func (l *captureLedger) frame(c *relayConn, dir string, kind byte) uint64 {
 	return l.seq
 }
 
+func (r *Relay) recordCaptureIssue(c *relayConn, reason string) {
+	if r.capture == nil {
+		return
+	}
+	r.mu.Lock()
+	r.capture.invalid(c, reason)
+	r.mu.Unlock()
+}
+
 func (l *captureLedger) invalid(c *relayConn, reason string) {
 	l.seq++
 	l.issues = append(l.issues, CaptureIssue{
@@ -329,9 +340,7 @@ func (l *captureLedger) disconnected(c *relayConn) {
 func cloneBytes(in [][]byte) [][]byte {
 	out := make([][]byte, len(in))
 	for i, b := range in {
-		if b != nil {
-			out[i] = append([]byte{}, b...)
-		}
+		out[i] = bytes.Clone(b)
 	}
 	return out
 }
@@ -351,17 +360,13 @@ func (r *Relay) forwardCapturedClient(c *relayConn, in *bufio.Reader) {
 			return
 		}
 		n := binary.BigEndian.Uint32(header[1:])
-		if n < 4 || n > 64<<20 {
-			r.mu.Lock()
-			r.capture.invalid(c, "invalid client frame length")
-			r.mu.Unlock()
+		if n < 4 || n > maxCaptureFrameLength {
+			r.recordCaptureIssue(c, "invalid client frame length")
 			return
 		}
 		body := make([]byte, n-4)
 		if _, err := io.ReadFull(in, body); err != nil {
-			r.mu.Lock()
-			r.capture.invalid(c, "truncated client frame")
-			r.mu.Unlock()
+			r.recordCaptureIssue(c, "truncated client frame")
 			return
 		}
 		r.mu.Lock()

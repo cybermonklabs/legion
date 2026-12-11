@@ -191,7 +191,8 @@ func budget(c pageCharge) bool {
 }
 
 func budgetControls() []judgment {
-	var out []judgment
+	var r report
+	// Explicit/unmarked labels identify caller receipts; both use the same budget predicate.
 	for _, route := range []string{"explicit", "unmarked"} {
 		for _, tc := range []struct {
 			name string
@@ -203,18 +204,11 @@ func budgetControls() []judgment {
 			{"H83_fails", 453, 83, false},
 		} {
 			got := budget(pageCharge{C: 2, S: tc.s, H: tc.h, T: tc.s + tc.h})
-			status := "PASS"
-			if got != tc.want {
-				status = "FAIL"
-			}
-			out = append(out, judgment{
-				Property: route + "-" + tc.name,
-				Status:   status,
-				Reason:   fmt.Sprintf("changed measurement at fixed C=2: S=%g H=%g T=%g accepted=%t want=%t", tc.s, tc.h, tc.s+tc.h, got, tc.want),
-			})
+			r.judge(route+"-"+tc.name, got == tc.want,
+				fmt.Sprintf("changed measurement at fixed C=2: S=%g H=%g T=%g accepted=%t want=%t", tc.s, tc.h, tc.s+tc.h, got, tc.want))
 		}
 	}
-	return out
+	return r.Judgments
 }
 
 func compareSameCallHTTP(observed []httpExchange, callerStatus int, callerRetryAfter string, callerBody []byte) (judgment, *httpComparison) {
@@ -502,7 +496,7 @@ func loaderIDs(args []any) ([]string, bool) {
 
 // equivalent checks complete result tuple equality (command tag, field names,
 // OIDs, formats, row count, and exact bytes with NULL distinct from empty).
-func equivalent(m *pgtype.Map, e pgrelay.Execution, got *pgconn.Result) error {
+func equivalent(e pgrelay.Execution, got *pgconn.Result) error {
 	if len(e.Results) != 1 {
 		return errors.New("multi-command query cannot be semantically replayed as one statement")
 	}
@@ -703,7 +697,7 @@ func replay(t *testing.T, ctx context.Context, raw string, c pgrelay.Capture, ex
 		if len(result.Rows) == 0 {
 			result.FieldDescriptions = emptyFields
 		}
-		if err := equivalent(conn.TypeMap(), e, result); err != nil {
+		if err := equivalent(e, result); err != nil {
 			return r.withUnknown(err.Error())
 		}
 		toMeasure = append(toMeasure, e)
@@ -983,7 +977,7 @@ func TestPendingCapEvidenceReplayMismatchIsUnknown(t *testing.T) {
 		Rows:              [][][]byte{{[]byte("different")}},
 		CommandTag:        pgconn.NewCommandTag("SELECT 1"),
 	}
-	if err := equivalent(pgtype.NewMap(), e, got); err == nil {
+	if err := equivalent(e, got); err == nil {
 		t.Fatal("changed payload accepted")
 	}
 	gotNull := &pgconn.Result{
@@ -998,7 +992,7 @@ func TestPendingCapEvidenceReplayMismatchIsUnknown(t *testing.T) {
 			Tag:    "SELECT 1",
 		}},
 	}
-	if err := equivalent(pgtype.NewMap(), eEmpty, gotNull); err == nil {
+	if err := equivalent(eEmpty, gotNull); err == nil {
 		t.Fatal("NULL matched empty bytes")
 	}
 }
@@ -1077,7 +1071,8 @@ func TestPendingCapEvidenceStructuralViolationsAreFail(t *testing.T) {
 	})
 }
 
-func TestPendingCapEvidenceWindowAfterParseResolvesCachedDescriptors(t *testing.T) {
+func captureEvidenceDatabase(t *testing.T) (*pgrelay.Relay, *pgx.Conn, string) {
+	t.Helper()
 	raw := storetest.DatabaseURL(t)
 	u, err := url.Parse(raw)
 	if err != nil {
@@ -1099,6 +1094,11 @@ func TestPendingCapEvidenceWindowAfterParseResolvesCachedDescriptors(t *testing.
 	if err != nil {
 		t.Fatal("connect through capture relay")
 	}
+	return relay, conn, raw
+}
+
+func TestPendingCapEvidenceWindowAfterParseResolvesCachedDescriptors(t *testing.T) {
+	relay, conn, raw := captureEvidenceDatabase(t)
 	defer conn.Close(context.Background())
 
 	stmtSQL := "select $1::int8 as generation, $2::bool as ready, $3::text as record_id, $4::timestamptz as created_at, $5::text as family"
@@ -1157,27 +1157,7 @@ func TestPendingCapEvidenceWindowAfterParseResolvesCachedDescriptors(t *testing.
 }
 
 func TestPendingCapEvidenceLiveReplayAndBindingRoundTrip(t *testing.T) {
-	raw := storetest.DatabaseURL(t)
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatal("parse test database URL")
-	}
-	q := u.Query()
-	q.Set("sslmode", "disable")
-	u.RawQuery = q.Encode()
-	raw = u.String()
-	relay, err := pgrelay.StartCapture(t, raw, strings.TrimPrefix(u.Path, "/"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	through, err := relay.URL(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn, err := pgx.Connect(t.Context(), through)
-	if err != nil {
-		t.Fatal("connect through capture relay")
-	}
+	relay, conn, raw := captureEvidenceDatabase(t)
 	defer conn.Close(context.Background())
 
 	beginNonce := "select 'nonce_begin_bindings'"

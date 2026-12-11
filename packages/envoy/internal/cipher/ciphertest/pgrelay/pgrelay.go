@@ -3,13 +3,16 @@
 // loses one, so a test can drive the broker through a COMMIT whose answer never came back, and
 // through a read whose answer never came back, without a hook inside the broker.
 //
-// It reads only the framing of the server's messages (a type byte and a length) and the payloads of
+// Start reads only the framing of the server's messages (a type byte and a length) and the payloads of
 // three of them: BackendKeyData, for the backend process id that names each connection, so a test
 // that found a backend in pg_stat_activity (behind a lock it holds, for instance) can arm a cut on
 // that one connection; CommandComplete, for the tag COMMIT of the answer a cut drops; and DataRow,
 // whose length it records. It parses no SQL. The client's bytes are forwarded as they come, but for
 // the first packet of a connection: an SSLRequest or a GSSENCRequest is answered N (no encryption),
 // so the client goes on in the clear, which a relay that reads the server's framing needs.
+//
+// StartCapture is explicitly opt-in: it captures the SQL protocol and rejects encryption startup
+// requests instead of answering N. The framing-only, no-SQL behavior above applies to Start.
 //
 // A test-support package: only tests import it.
 package pgrelay
@@ -28,10 +31,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// The request codes of a connection's first packet that ask for encryption, which the relay
-// refuses itself (PostgreSQL's protocol documentation, "Message Formats"). Every other first
-// packet, a StartupMessage or a CancelRequest, is forwarded to the server as it came.
+// Request codes in a connection's first packet (PostgreSQL's protocol documentation,
+// "Message Formats"). Start answers encryption requests itself; StartCapture rejects them.
+// StartupMessage and CancelRequest packets are forwarded unchanged.
 const (
+	cancelRequestCode = 80877102
 	sslRequestCode    = 80877103
 	gssEncRequestCode = 80877104
 )
@@ -254,9 +258,7 @@ func (r *Relay) serve(c *relayConn) {
 		}
 		if code == sslRequestCode || code == gssEncRequestCode {
 			if r.capture != nil {
-				r.mu.Lock()
-				r.capture.invalid(c, "encryption request rejected")
-				r.mu.Unlock()
+				r.recordCaptureIssue(c, "encryption request rejected")
 				return
 			}
 			if _, err := client.Write([]byte{'N'}); err != nil {
@@ -280,7 +282,9 @@ func (r *Relay) serve(c *relayConn) {
 		return
 	}
 	c.server = server
-	if r.capture != nil && len(startup) == 16 && binary.BigEndian.Uint32(startup[4:8]) == 80877102 {
+	// Protocol 3.2 permits a 4..256-byte secret after the request code and PID.
+	// Record only the PID, without decoding or retaining the secret.
+	if r.capture != nil && len(startup) >= 16 && len(startup) <= 268 && binary.BigEndian.Uint32(startup[4:8]) == cancelRequestCode {
 		r.capture.cancel(c, binary.BigEndian.Uint32(startup[8:12]))
 	}
 	r.mu.Unlock()
@@ -337,18 +341,8 @@ func (r *Relay) forwardServer(c *relayConn) {
 		}
 		kind := header[0]
 		length := int64(binary.BigEndian.Uint32(header[1:]))
-		if length < 4 {
-			if r.capture != nil {
-				r.mu.Lock()
-				r.capture.invalid(c, "invalid server frame length")
-				r.mu.Unlock()
-			}
-			return
-		}
-		if r.capture != nil && length > 64<<20 {
-			r.mu.Lock()
-			r.capture.invalid(c, "invalid server frame length")
-			r.mu.Unlock()
+		if length < 4 || r.capture != nil && length > maxCaptureFrameLength {
+			r.recordCaptureIssue(c, "invalid server frame length")
 			return
 		}
 		body := length - 4
@@ -356,11 +350,7 @@ func (r *Relay) forwardServer(c *relayConn) {
 		if r.capture != nil || kind == 'K' || kind == 'C' {
 			payload = make([]byte, body)
 			if _, err := io.ReadFull(in, payload); err != nil {
-				if r.capture != nil {
-					r.mu.Lock()
-					r.capture.invalid(c, "truncated server frame")
-					r.mu.Unlock()
-				}
+				r.recordCaptureIssue(c, "truncated server frame")
 				return
 			}
 		}
