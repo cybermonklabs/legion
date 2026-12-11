@@ -136,6 +136,19 @@ test("the owed check asks one route: the answer names the work, a transport fail
   expect(failed.warned).toEqual([UNREAD_LINE]);
 });
 
+test("a retired claim's empty owed answer causes no warning, unlike a live claim's 403", async () => {
+  const retired = overDaemon((async () => Response.json(OWES_NOTHING)) as typeof fetch);
+  expect(await retired.reminder.settle(said("Pushed."))).toBeUndefined();
+  expect(retired.routes).toEqual(["/legion/v1/claims/owed"]);
+  expect(retired.warned).toEqual([]);
+
+  const live = overDaemon((async () =>
+    Response.json({ error: "Invalid session secret" }, { status: 403 })) as typeof fetch);
+  expect(await live.reminder.settle(said("Pushed."))).toBeUndefined();
+  expect(live.routes).toEqual(["/legion/v1/claims/owed"]);
+  expect(live.warned).toEqual([UNREAD_LINE]);
+});
+
 interface ArmedTimer {
   readonly callback: () => void | Promise<void>;
   readonly delayMs: number;

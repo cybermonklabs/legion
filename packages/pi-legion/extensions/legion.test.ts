@@ -3322,6 +3322,23 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
+    test("a retired claim's owed answer writes no warning, unlike a live claim's 403", async () => {
+      for (const [status, answer, wantWarning] of [
+        [200, { owes: false, work: "" }, false],
+        [403, { error: "Invalid session secret" }, true],
+      ] as const) {
+        const worker = await bootStalling({ owed: () => Response.json(answer, { status }) });
+        await worker.arrives(assignment);
+        const { warnings } = await loggedWarnings(async () => worker.settles("Pushed."));
+        const unread = warnings.filter(
+          (warning) =>
+            warning.message ===
+            "legion: the daemon did not say what this claim owes; no reminder is sent"
+        );
+        expect(unread.length).toBe(wantWarning ? 1 : 0);
+      }
+    });
+
     test("a daemon that does not answer what the claim owes sends no reminder, and the timer whose read fails reports no wake", async () => {
       // A read that fails reminds no one (`UNREAD_CHECK`, @legion/pi-shared/phase-reminder): a
       // stalled worker is sent its task again by the daemon's own silence sweep.

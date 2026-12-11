@@ -429,7 +429,8 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 // container outlived its stop — would otherwise add its provider's refusals to the run the daemon
 // counts for the pane that replaced it, and its unprompted refusals to that claim's run of
 // provider-error turns, which a refusal that cannot clear fails the claim on (supervise's
-// turnOutcome).
+// turnOutcome). A current boot token of a retired claim answers 409 CLAIM_RETIRED, even when the
+// daemon no longer holds its machine; an earlier launch's token remains invalid.
 func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, caller claim.BootCaller, generation uint64) (claim.Token, *supervise.Machine, bool) {
 	launch, known, err := s.bootTokens.Resolve(r.Context(), caller.BootToken)
 	if err != nil {
@@ -438,7 +439,23 @@ func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, 
 		return "", nil, false
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
-	if !known || launch.Stale || !supervised {
+	if !known || launch.Stale {
+		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+		return "", nil, false
+	}
+	if !supervised {
+		if generation == launch.Generation {
+			c, found, err := s.supervisor.ClaimOfProject(r.Context(), launch.Claim)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: could not read the claim of a turn outcome", "claim", launch.Claim)
+				s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the turn outcome")
+				return "", nil, false
+			}
+			if found && c.State == supervise.StateRetired && c.Generation == launch.Generation {
+				s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, "the claim is retired; the report was not recorded")
+				return "", nil, false
+			}
+		}
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return "", nil, false
 	}
@@ -446,6 +463,10 @@ func (s *server) turnOutcomeByBootToken(w http.ResponseWriter, r *http.Request, 
 		s.log.Warn("api: refused a turn outcome reported for another generation", "claim", launch.Claim,
 			"launch", launch.Generation, "reported", generation)
 		s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
+		return "", nil, false
+	}
+	if m.Claim().State == supervise.StateRetired {
+		s.writeFailure(w, r, http.StatusConflict, claim.RetiredClaimCode, "the claim is retired; the report was not recorded")
 		return "", nil, false
 	}
 	return launch.Claim, m, true

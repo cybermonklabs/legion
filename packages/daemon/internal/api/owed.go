@@ -48,14 +48,15 @@ type OwedResponse struct {
 // the issue's phase: a process restarted or replaced asks again and reads the same answer, which
 // a reminder state held in the process cannot give (dispatch://INFRA-2746).
 //
-// It authenticates as claims/activity does — a blank field by its name with 400, a claim this
-// daemon does not hold or a wrong secret with claim.InvalidSecret, a stale plugin with the
-// stale-contract 409 — and holds the session to the one the claim records as well, which activity
-// reads no further than its field. A session the claim does not record gets claim.InvalidSecret
-// too: the answer names the claim's work, and the route tells it to no process but the one whose
-// turn it is for, nor to a caller that cannot prove it holds the claim.
+// A blank field is refused with 400, an unknown claim or a live claim's wrong secret with
+// claim.InvalidSecret, and a stale plugin with the stale-contract 409. The session must match.
 //
-// A claim the daemon has failed is the one exception, and it is answered that it owes nothing.
+// A retired claim answers its recorded session that it owes nothing without checking the secret,
+// even when the daemon has dropped its machine. An unregistered retired claim answers no such
+// request. A failed claim in memory gives the same answer to its recorded session, or to any
+// session when it records none.
+//
+// The failed claim's answer ends reminders that can no longer reach a running worker.
 // The failure is the daemon's own word that the claim's work is its architect's to decide, and a
 // reminder written into its session reaches nobody who can act on it. A failed claim holds no
 // secret any more (supervise.NormalizeClaim drops the capability of every state that holds none),
@@ -87,8 +88,21 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	}
 	_, c, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		if failed, held := s.supervisor.Machine(req.ClaimToken); held {
-			if c := failed.Claim(); c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID)) {
+		if machine, held := s.supervisor.Machine(req.ClaimToken); held {
+			c := machine.Claim()
+			if (c.State == supervise.StateFailed && (c.Session == "" || c.HoldsSession(req.SessionID))) ||
+				(c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID)) {
+				s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
+				return
+			}
+		} else {
+			c, found, err := s.supervisor.ClaimOfProject(r.Context(), req.ClaimToken)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: could not read the claim of an owed request", "claim", req.ClaimToken)
+				s.refuse(w, r, http.StatusInternalServerError, "could not read the claim of the owed request")
+				return
+			}
+			if found && c.State == supervise.StateRetired && c.Session != "" && c.HoldsSession(req.SessionID) {
 				s.writeAnswer(w, r, AnswerOwed, http.StatusOK, OwedResponse{})
 				return
 			}
