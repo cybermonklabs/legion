@@ -69,6 +69,9 @@ After replay, `bash bazel/graph-records.sh verify <H>` checks HEAD and tracked s
 Set `GRAPH_AUDIT_RECORDS` to the single producer parent only on the later `bazel test` invocation, and set `GRAPH_AUDIT_HEAD` to H.
 The external repository copies raw `<checker>/<request-key>/{request,status,stdout[,stderr]}` files to declared inputs, refuses dot-entries at each copied depth and retains no producer path or symlink.
 Each graph replay target selects only its checker's records below the declared repository root marker.
+The runner creates a writable `GOCACHE=$TEST_TMPDIR/gocache` for each replay.
+The inherited host build cache can be read-only in the sandbox; even `go list -e -find` can then exit successfully while omitting test files after a cache permission error.
+Go's native build-cache behavior stays enabled, and module-cache inputs remain inherited.
 The runner checks the recorded HEAD against `GRAPH_AUDIT_HEAD` before starting the checker.
 Missing records still fail replay; records from another checker cannot supply them.
 `bash bazel/graph-records.test.sh` covers preparation and replay with isolated Git fixtures and a stand-in Bazel.

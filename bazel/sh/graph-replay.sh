@@ -11,12 +11,13 @@ shift 2
 record_root=$TEST_SRCDIR/$(dirname "$marker")
 [ -f "$TEST_SRCDIR/$marker" ] || { echo "graph-replay.sh: missing declared root $marker" >&2; exit 1; }
 root=$TEST_TMPDIR/root
-mkdir -p "$root/.graph-audit-records" "$TEST_TMPDIR/home"
+mkdir -p "$root/.graph-audit-records" "$TEST_TMPDIR/home" "$TEST_TMPDIR/gocache"
 cp -RL "$TEST_SRCDIR/_main/." "$root/"
 if [ -d "$record_root/records/$checker" ]; then
   cp -RL "$record_root/records/$checker/." "$root/.graph-audit-records/"
 fi
 export HOME=$TEST_TMPDIR/home
+export GOCACHE=$TEST_TMPDIR/gocache
 unset BAZEL_PATTERNS_STAGING GRAPH_AUDIT_RECORDS
 export BAZEL_PATTERNS_BACKEND=replay BAZEL_PATTERNS_RECORD=.graph-audit-records
 export PYTHONDONTWRITEBYTECODE=1 CHECK_CLASS=quality
