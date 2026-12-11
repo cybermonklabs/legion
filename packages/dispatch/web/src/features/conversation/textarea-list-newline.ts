@@ -336,6 +336,73 @@ function blockSyntaxEscape(words: string, marker = ""): number | undefined {
   return same ? undefined : 0;
 }
 
+/** The fence a code span whose code, as written between its delimiters, is `code` takes where it
+ *  opens a new item's words with a fence of three or more backticks and closes on a later line,
+ *  where CommonMark reads that fence and the rest of its line as the opening of fenced code: the
+ *  shorter of one and two backticks that no run of backticks in the code is as long as, so GFM
+ *  reads the same span with the same code, and no fence opens there. It is the editor's own
+ *  fence, one backtick longer than the code's longest run (`inlineCodeFence` in
+ *  `packages/envoy/internal/dispatch/pmdoc/render_inline.go`), wherever that one is no longer
+ *  than two. Undefined where the code holds runs of both one and two backticks, which no shorter
+ *  fence passes over. */
+function shortCodeFence(code: string): string | undefined {
+  const runs = new Set(code.match(/`+/g)?.map((run) => run.length));
+  return ["`", "``"].find((fence) => !runs.has(fence.length));
+}
+
+/** A code span among an item's words. */
+type CodeSpan = Extract<Inline, { type: "inlineCode" }>;
+
+/** The code span among the words `nodes` that opens at `at`, if any. */
+function codeSpanAt(nodes: readonly Inline[], at: number): CodeSpan | undefined {
+  return nodes.find(
+    (node): node is CodeSpan => node.type === "inlineCode" && node.position?.start.offset === at
+  );
+}
+
+/** How the newline key writes the code span `span`, whose fence of three or more backticks would
+ *  open fenced code at the start of the new item's words, as where the span closes on a later
+ *  line, from `from` on: the span's start, where it opens those words, or a place in its code on
+ *  its first line, where the key splits it and it opens again there with `fence`. Where a
+ *  shorter fence fits (`shortCodeFence`), both delimiters take it, the opening one in the source
+ *  only where the span starts at `from`. Where none does, the span keeps its fence, and its code
+ *  from `from` on goes on the new item's first line with the closing delimiter: each line ending
+ *  in it, with the next line's quotes and indent, which are no part of the code, becomes one
+ *  space, as GFM reads a line ending in a code span, so GFM reads the same code; that line holds
+ *  the closing fence, and a fence whose line holds another backtick opens no fenced code. A
+ *  space goes at each end of the code where CommonMark strips one from each end of the span's
+ *  own. `edits` are the edits of the source from `from` on, in order; undefined where the span
+ *  has no place in the source. */
+function newItemCodeSpan(
+  text: string,
+  span: CodeSpan,
+  from: number
+): { readonly fence: string; readonly edits: readonly SourceEdit[] } | undefined {
+  const start = span.position?.start.offset;
+  const end = span.position?.end.offset;
+  if (start === undefined || end === undefined) return undefined;
+  const run = /^`*/.exec(text.slice(start, end))?.[0].length ?? 0;
+  const closer = end - run;
+  const codeStart = Math.max(from, start + run);
+  const short = shortCodeFence(text.slice(codeStart, closer));
+  if (short !== undefined) {
+    const closing = { end, start: closer, text: short };
+    const edits = from === start ? [{ end: start + run, start, text: short }, closing] : [closing];
+    return { edits, fence: short };
+  }
+  const fence = text.slice(start, start + run);
+  // CommonMark strips a space or a line ending from each end of code that holds one at both ends
+  // and is not all of them, and this code holds backticks.
+  const own = text.slice(start + run, closer);
+  const pad = /^[ \r\n]/.test(own) && /[ \r\n]$/.test(own) ? " " : "";
+  // GFM's code (`value`) starts after that space, and its first line, which holds `from`, is the
+  // source's as it stands.
+  const codeFrom = start + run + pad.length;
+  const code = span.value.slice(Math.max(0, from - codeFrom)).replace(/\r?\n/g, " ");
+  const lead = from < codeFrom ? pad : "";
+  return { edits: [{ end, start: codeStart, text: `${lead}${code}${pad}${fence}` }], fence };
+}
+
 /** The escape of the line after the one that ends at `lineEnd`, where the newline key at the end
  *  of that line puts a new marker line with no words: `token`, at the indent of the item whose
  *  marker `head` reads inside `quotes` quotes. That later line goes on with the paragraph the key
@@ -460,7 +527,14 @@ function continuationEscape(
  *  `.` or `)`, as the editor's writer escapes the start of a paragraph's line, and the caret ends
  *  before it (`blockSyntaxEscape`); where that later line stands four or more columns past
  *  the new item's content column, which reads as code, its space or tab at that column is
- *  written as its numeric reference (`continuationEscape`).
+ *  written as its numeric reference (`continuationEscape`). Where the words after the caret open
+ *  with a code span, one that starts there or the split one, which opens again there, whose
+ *  fence of three or more backticks would open fenced code, as where the span closes on a later
+ *  line, no backslash goes in: both of the span's delimiters take a fence of one or two backticks
+ *  instead, one that no run of backticks in its code matches, or, where its code holds runs of
+ *  both, the span keeps its fence and its code goes on the new item's first line, each line
+ *  ending in it, with the next line's quotes and indent, written as one space, so GFM reads the
+ *  editor's code span there (`newItemCodeSpan`).
  *  An empty item, one that holds nothing beyond its marker line, is `emptyItemEdit`'s. Undefined
  *  after item 999999999, the largest number CommonMark reads, and where the split of a mark, with
  *  more than spaces and tabs after the caret on its line, would leave the mark nothing but blanks
@@ -523,8 +597,9 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
   // Where the split mark opens again on a later line.
   let reopen: number | undefined;
   // The escape of the words the new item's content opens with, which GFM would read as block
-  // syntax there (`blockSyntaxEscape`, `continuationEscape`).
-  let escapeEdit: SourceEdit | undefined;
+  // syntax there (`blockSyntaxEscape`, `continuationEscape`), or how a code span they open with is
+  // written so that its fence opens no fenced code there (`newItemCodeSpan`).
+  const escapes: SourceEdit[] = [];
   let lineCaret: number;
   if (atEnd) {
     let closed = 0;
@@ -646,7 +721,8 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
         original(paragraphEnd) > lineEnd
       ) {
         const shift = width - head.width;
-        escapeEdit = continuationEscape(text, head, token, shift, found.quotes, lineEnd);
+        const continued = continuationEscape(text, head, token, shift, found.quotes, lineEnd);
+        if (continued !== undefined) escapes.push(continued);
       }
     }
   } else if (place <= boxEnd) {
@@ -710,22 +786,45 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       reopen = wordsAfterLine(text, lineEnd, found.quotes, /^\s*/);
       if (reopen >= inner.wordsEnd) return undefined;
     }
-    edits.push({ end: resume, start: cut, text: `${line}${kept}${reopenLater ? "" : openers}` });
+    // A code span split here opens again first in the new item's words where no mark opens
+    // around it; where its fence of three or more backticks would open fenced code there, as
+    // where the span closes on a later line, it opens again with a shorter fence or goes on its
+    // first line (`newItemCodeSpan`).
+    let codeOpen = inner?.code ? inner.open : "";
+    const outerOpeners = openers.slice(0, openers.length - codeOpen.length);
+    if (inner?.code && outerOpeners === "" && box === null) {
+      const opens = `${inner.open}${text.slice(resume, lineEnd)}`;
+      const span =
+        blockSyntaxEscape(opens, `${token}${padding}`) === undefined
+          ? undefined
+          : codeSpanAt(nodes, inner.start);
+      const written = span === undefined ? undefined : newItemCodeSpan(text, span, resume);
+      if (written !== undefined) {
+        const fence = /^`*/.exec(inner.open)?.[0].length ?? 0;
+        codeOpen = `${written.fence}${inner.open.slice(fence)}`;
+        escapes.push(...written.edits);
+      }
+    }
+    const reopened = reopenLater ? "" : `${outerOpeners}${codeOpen}`;
+    edits.push({ end: resume, start: cut, text: `${line}${kept}${reopened}` });
     lineCaret = cut + line.length;
     // With no blank first, the words typed there take the marks the new item's words open with,
     // but the editor's code mark does not reach words typed right before the code. Where the
     // marks open on a later line (`reopenLater`), the kept whitespace holds more than spaces and
     // tabs, so it is never empty.
-    if (kept === "") {
-      const reopened = openers.length - (inner?.code ? inner.open.length : 0);
-      lineCaret += reopened + afterOpeners(text, nodes, resume) - resume;
-    }
+    if (kept === "") lineCaret += outerOpeners.length + afterOpeners(text, nodes, resume) - resume;
     // With no mark open again and no task's new box before them, the words after the caret stand
     // at the start of the new item's content: the blanks before them, which outside marks hold
-    // only spaces and tabs, widen the new marker's padding or go (`blockSyntaxEscape`).
+    // only spaces and tabs, widen the new marker's padding or go (`blockSyntaxEscape`). A code
+    // span they open with whose fence would open fenced code is written so it does not, in place
+    // of the backslash (`newItemCodeSpan`).
     if (inner === undefined && box === null) {
       const at = blockSyntaxEscape(text.slice(resume, lineEnd), `${token}${padding}${kept}`);
-      if (at !== undefined) escapeEdit = { end: resume + at, start: resume + at, text: "\\" };
+      if (at !== undefined) {
+        const span = codeSpanAt(nodes, resume);
+        const written = span === undefined ? undefined : newItemCodeSpan(text, span, resume);
+        escapes.push(...(written?.edits ?? [{ end: resume + at, start: resume + at, text: "\\" }]));
+      }
     }
   }
   const shift = markerWidth(token, newPadding, column) - head.width;
@@ -740,10 +839,17 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
       edits.push({ end: later.at + later.token.length, start: later.at, text: bullet });
     }
   }
-  if (escapeEdit !== undefined) {
+  if (escapes.length > 0) {
     // The escape goes in after any move of its line, and after the new marker line where it goes
-    // right before the words.
-    edits.push(escapeEdit);
+    // right before the words. A code span that goes on its first line takes in its later lines,
+    // and so the moves of those lines go (`newItemCodeSpan`).
+    for (const taken of escapes) {
+      for (let index = edits.length - 1; index >= 0; index--) {
+        const from = edits[index].start;
+        if (from > taken.start && from < taken.end) edits.splice(index, 1);
+      }
+    }
+    edits.push(...escapes);
     edits.sort((a, b) => a.start - b.start);
   }
   if (reopen !== undefined) {

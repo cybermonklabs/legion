@@ -314,7 +314,19 @@ function plainItems(...words: readonly string[]) {
 // space or tab at that column is written as its numeric reference, as the editor's writer writes
 // whitespace that would open code, and a tab that reaches past the column as spaces up to it and
 // then its reference, so GFM reads the line as the item's words, which start with that whitespace
-// and the indentation after it. `|` marks the caret, before the key and after it.
+// and the indentation after it. Where the words open with a code span whose fence of three or more
+// backticks would open fenced code there, as where the span closes on a later line, both of its
+// delimiters take a fence of one backtick, or of two where its code holds a single one, so GFM
+// reads the editor's code span, which the caret ends before: a span after the caret, a span the
+// caret's place at the end of the line moves before, the split one, which opens again there, in a
+// numbered item, in a quote and with words and lines after it. Where its code holds runs of both
+// one and two backticks, the span keeps its fence and goes on the new item's first line, each
+// line ending in it, with the next line's quotes and indent, written as one space, as GFM reads a
+// line ending in a code span; a line after the span still moves with a wider number. A line after
+// the marker line that opens with such a span and closes it there goes on with the paragraph and
+// opens no fence, and one that opens with three backticks and nothing after them on that line is
+// fenced code already, which the new item takes as it is. `|` marks the caret, before the key and
+// after it.
 for (const [before, after, runs, typed] of [
   [
     "- Monday| - Friday",
@@ -436,6 +448,279 @@ for (const [before, after, runs, typed] of [
     plainItems("x", "a", "Zed> y"),
   ],
   ["1. a| - y", "1. a\n2. | \\- y", plainItems("a", "- y"), plainItems("a", "Zed - y")],
+  [
+    "- a|```js\n  x```",
+    "- a\n- |`js\n  x`",
+    [
+      [null, [["a", ""]]],
+      [null, [["js\nx", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\nx", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a ```js|\n  x```",
+    "- a \n- |`js\n  x`",
+    [
+      [null, [["a", ""]]],
+      [null, [["js\nx", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\nx", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a ```j|s\n  x```",
+    "- a ```j```\n- |`s\n  x`",
+    [
+      [
+        null,
+        [
+          ["a ", ""],
+          ["j", "inlineCode"],
+        ],
+      ],
+      [null, [["s\nx", "inlineCode"]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["a ", ""],
+          ["j", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["s\nx", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|```js\n  `b` x```",
+    "- a\n- |``js\n  `b` x``",
+    [
+      [null, [["a", ""]]],
+      [null, [["js\n`b` x", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\n`b` x", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "1. a|```js\n   x```",
+    "1. a\n2. |`js\n   x`",
+    [
+      [null, [["a", ""]]],
+      [null, [["js\nx", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\nx", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "> - a|```js\n>   x```",
+    "> - a\n> - |`js\n>   x`",
+    [
+      [null, [["a", ""]]],
+      [null, [["js\nx", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\nx", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|```js\n  x``` more\n  y",
+    "- a\n- |`js\n  x` more\n  y",
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["js\nx", "inlineCode"],
+          [" more\ny", ""],
+        ],
+      ],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js\nx", "inlineCode"],
+          [" more\ny", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|```js\n  `b` ``c`` x```",
+    "- a\n- |```js `b` ``c`` x```",
+    [
+      [null, [["a", ""]]],
+      [null, [["js `b` ``c`` x", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js `b` ``c`` x", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a ```j|s\n  `b` ``c`` x```",
+    "- a ```j```\n- |```s `b` ``c`` x```",
+    [
+      [
+        null,
+        [
+          ["a ", ""],
+          ["j", "inlineCode"],
+        ],
+      ],
+      [null, [["s `b` ``c`` x", "inlineCode"]]],
+    ],
+    [
+      [
+        null,
+        [
+          ["a ", ""],
+          ["j", "inlineCode"],
+        ],
+      ],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["s `b` ``c`` x", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "9. a|```js\n   `b` ``c`` x```\n   y",
+    "9. a\n10. |```js `b` ``c`` x```\n    y",
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["js `b` ``c`` x", "inlineCode"],
+          ["\ny", ""],
+        ],
+      ],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js `b` ``c`` x", "inlineCode"],
+          ["\ny", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "> - a|```js\n>   `b` ``c`` x```",
+    "> - a\n> - |```js `b` ``c`` x```",
+    [
+      [null, [["a", ""]]],
+      [null, [["js `b` ``c`` x", "inlineCode"]]],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed", ""],
+          ["js `b` ``c`` x", "inlineCode"],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|\n  ```js x```\n  more",
+    "- a\n- |\n  ```js x```\n  more",
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["js x", "inlineCode"],
+          ["\nmore", ""],
+        ],
+      ],
+    ],
+    [
+      [null, [["a", ""]]],
+      [
+        null,
+        [
+          ["Zed\n", ""],
+          ["js x", "inlineCode"],
+          ["\nmore", ""],
+        ],
+      ],
+    ],
+  ],
+  [
+    "- a|\n  ```js\n  x```",
+    "- a\n- |\n  ```js\n  x```",
+    [
+      [null, [["a", ""]]],
+      [null, []],
+    ],
+    [
+      [null, [["a", ""]]],
+      [null, [["Zed", ""]]],
+    ],
+  ],
 ] as const) {
   test(`the newline key escapes block syntax the new item's words open with: ${JSON.stringify(before)}`, () => {
     const caret = after.indexOf("|");
