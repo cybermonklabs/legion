@@ -209,6 +209,13 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # Restore darwin vet build cache before any Bazel step runs.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-darwin
+          key: go-envoy-darwin-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-darwin-vet-{0}-{1}-', runner.os, runner.arch) }}
       # A lookup: no step of this job reads the linux vet build cache yet, so it downloads nothing.
       # Rule 14 of check-workflow-files.sh refuses a ci-caches.yaml family no ci.yaml run restores.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -216,6 +223,15 @@ jobs:
           path: ${{ runner.temp }}/go-build-linux-vet
           key: go-envoy-linux-vet-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-linux-vet-{0}-{1}-', runner.os, runner.arch) }}
+          lookup-only: true
+      # A lookup: no step of this job reads the darwin -trimpath vet build cache yet, so it
+      # downloads nothing. Rule 14 of check-workflow-files.sh refuses a ci-caches.yaml family no
+      # ci.yaml run restores.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-darwin-trimpath
+          key: go-envoy-darwin-vet-trimpath-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-darwin-vet-trimpath-{0}-{1}-', runner.os, runner.arch) }}
           lookup-only: true
       # Each `harness-pool.sh start` step below queues its command and returns: the command runs in
       # the step's own directory and environment, beside the others and beside the Bazel steps, and
@@ -364,13 +380,15 @@ jobs:
           "$bin" --base "$BASE"
       - name: Vet envoy for darwin, its tagged tests included
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-build']['vet-darwin'] != null
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-darwin
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}
           job: envoy-go-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: vet-darwin
-          flags: --test_timeout=1800 --run_under=//bazel/tools:with_tools
+          flags: --test_timeout=1800
       # The verdict on the commands the steps above queued: it waits for the last of them, prints
       # each one's log in a group of its own with its wall and CPU seconds, and fails naming each
       # command that failed (.github/scripts/harness-pool.sh). A job that passed every step to here

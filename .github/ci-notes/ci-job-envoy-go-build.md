@@ -28,7 +28,7 @@ The standalone actions that other repositories call without `binary` keep their 
 The job's tests, its service and helper builds and its darwin vet are the targets of its three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
 Four commands run in the harness pool, beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check, the pmdoc differential and the migration lint (the first two also have a Bazel target each, [below](#the-bazel-targets-of-four-plain-steps)).
 Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
-The pack and the format check are queued after the go-envoy-linux-vet cache restore, longest first.
+The pack and the format check are queued after the remaining go-envoy-darwin-vet, go-envoy-linux-vet and go-envoy-darwin-vet-trimpath cache steps, longest first.
 The pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry restored before the paired checks.
 No pooled command may write a path a later restore extracts into.
 The operating-limits link gate, `.github/scripts/check-operating-limits-linked.sh`, runs next as a plain step.

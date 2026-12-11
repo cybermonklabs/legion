@@ -1103,16 +1103,9 @@ step_test(
 
 # Job envoy-go-build: its step "Vet envoy for darwin, its tagged tests included"
 # (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
-# go_vet_darwin). Under the unit's --run_under=//bazel/tools:with_tools the declared go reads the
-# declared module closure, with module and build caches of the test's own.
+# go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
-go_vet_darwin(
-    name = "go_vet_darwin",
-    tools = [
-        "go",
-        "go_modules",
-    ],
-)
+go_vet_darwin(name = "go_vet_darwin")
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the
