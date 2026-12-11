@@ -2,6 +2,7 @@
  *  send was refused, an ask's answer drawn twice beside the margin, a box Quote reply writes into,
  *  a list item selected for its Tab, a trigger typed before text, and a decision block's answer
  *  beside its Other. */
+import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createAsk, createIssue, createProject, requestApproval } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
 import { selectWords, startAskBack } from "./ask-card";
@@ -390,7 +391,7 @@ export async function otherAnswer(
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
-    spec: 'Intro.\n\n:::ask{#checks urgency="med" multiple="true"}\nWhich checks run before the merge?\n\n- Docs\n- Tests\n:::\n\nAfter.\n',
+    spec: fixture("ask-taking-several-answers").markdown,
     title: "Clear Other",
   });
   await indexedBlockAsk(issue.key, "checks");

@@ -1096,6 +1096,156 @@
     }
   },
   {
+    "name": "ask-taking-several-answers",
+    "markdown": "Intro.\n\n:::ask{#checks urgency=\"med\" multiple=\"true\"}\nWhich checks run before the merge?\n\n- Docs\n- Tests\n:::\n\nAfter.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Intro."
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "med",
+            "multiple": true,
+            "shaped": null,
+            "blockId": "checks"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which checks run before the merge?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000003"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000005"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Docs"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000006"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000007"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Tests"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000008"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "After."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AS0BAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEGSW50cm8uKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADA2FzawcAAQkDCXBhcmFncmFwaAcAAQoGBAABCyJXaGljaCBjaGVja3MgcnVuIGJlZm9yZSB0aGUgbWVyZ2U/KAABCgdibG9ja0lkAXcIYi0wMDAwMDKHAQoDC2J1bGxldF9saXN0BwABLwMJbGlzdF9pdGVtBwABMAMJcGFyYWdyYXBoBwABMQYEAAEyBERvY3MoAAExB2Jsb2NrSWQBdwhiLTAwMDAwNSgAATAFbGFiZWwBdwPigKIoAAEwCGxpc3RUeXBlAXcGYnVsbGV0KAABMAZzcHJlYWQBeSgAATAHYmxvY2tJZAF3CGItMDAwMDA0hwEwAwlsaXN0X2l0ZW0HAAE8AwlwYXJhZ3JhcGgHAAE9BgQAAT4FVGVzdHMoAAE9B2Jsb2NrSWQBdwhiLTAwMDAwNygAATwFbGFiZWwBdwPigKIoAAE8CGxpc3RUeXBlAXcGYnVsbGV0KAABPAZzcHJlYWQBeSgAATwHYmxvY2tJZAF3CGItMDAwMDA2KAABLwZzcHJlYWQBeSgAAS8HYmxvY2tJZAF3CGItMDAwMDAzKAABCQd1cmdlbmN5AXcDbWVkKAABCQhtdWx0aXBsZQF4KAABCQVzdGF0ZQF/KAABCQthbnN3ZXJlZF9ieQF/KAABCQthbnN3ZXJlZF9hdAF/KAABCQhzZWxlY3RlZAF/KAABCQZhbnN3ZXIBfygAAQkHaW52YWxpZAF/KAABCQtjb3BpZWRfZnJvbQF/KAABCRRjb3BpZWRfZnJvbV9kb2N1bWVudAF/KAABCQdibG9ja0lkAXcGY2hlY2tzhwEJAwlwYXJhZ3JhcGgHAAFWBgQAAVcGQWZ0ZXIuKAABVgdibG9ja0lkAXcIYi0wMDAwMDgA",
+    "rendered_by_milkdown": "Intro.\n\n:::ask{#checks urgency=\"med\" multiple=\"true\"}\nWhich checks run before the merge?\n\n* Docs\n* Tests\n:::\n\nAfter.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Intro."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Which checks run before the merge?"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Docs"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Tests"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "After."
+        }
+      ]
+    }
+  },
+  {
     "name": "ask",
     "markdown": ":::ask{#ask-1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: Matches the existing platform\n* gRPC: Adds streaming\n:::\n",
     "pm_json": {
