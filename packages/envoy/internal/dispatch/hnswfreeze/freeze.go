@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
@@ -234,6 +235,11 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 	}
 	_, err = conn.Exec(ctx, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `+pgx.Identifier{t.Schema, t.Name}.Sanitize())
 	if ctx.Err() != nil || conn.IsClosed() {
+		if err == nil {
+			if err = ctx.Err(); err == nil {
+				err = net.ErrClosed
+			}
+		}
 		return
 	}
 	restore, cancel := context.WithTimeout(ctx, connectionTimeout)

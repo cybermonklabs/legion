@@ -17,6 +17,9 @@ go_test(
     name = "hnswfreeze_test",
     srcs = ["freeze_test.go"],
     embed = [":hnswfreeze"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/store/storetest",

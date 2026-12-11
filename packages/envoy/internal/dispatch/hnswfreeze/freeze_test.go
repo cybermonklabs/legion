@@ -2,7 +2,9 @@ package hnswfreeze
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net"
 	"os"
 	"strings"
 	"testing"
@@ -174,4 +176,93 @@ func TestAnEmptyCatalogLogsAnEmptyInventoryOnlyOnce(t *testing.T) {
 		!strings.Contains(output.String(), "tables=[]") || strings.Contains(output.String(), "outcome=") {
 		t.Fatalf("empty catalog must have one [] inventory and no vacuum run: %s", output.String())
 	}
+}
+
+type vacuumEndKey struct{}
+
+// afterVacuumTracer acts in pgx's synchronous end callback, after a real VACUUM succeeds
+// but before Exec returns to vacuum's post-command guard.
+type afterVacuumTracer struct {
+	onVacuumEnd func(conn *pgx.Conn)
+	fired       bool
+	commandTag  string
+	vacErr      error
+}
+
+func (t *afterVacuumTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "VACUUM ") {
+		return context.WithValue(ctx, vacuumEndKey{}, true)
+	}
+	return ctx
+}
+
+func (t *afterVacuumTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	if ctx.Value(vacuumEndKey{}) != true {
+		return
+	}
+	t.vacErr = data.Err
+	t.commandTag = data.CommandTag.String()
+	if data.Err == nil && t.commandTag == "VACUUM" {
+		t.fired = true
+		t.onVacuumEnd(conn)
+	}
+}
+
+func TestVacuumReturnsErrorWhenCanceledOrClosedAfterExec(t *testing.T) {
+	t.Parallel()
+	setupCtx := testwait.Context(t)
+	db := storetest.Open(t)
+	if _, err := db.Pool.Exec(setupCtx, `create table post_exec_race (id int)`); err != nil {
+		t.Fatal(err)
+	}
+	var oid uint32
+	if err := db.Pool.QueryRow(setupCtx, `select 'post_exec_race'::regclass::oid`).Scan(&oid); err != nil {
+		t.Fatal(err)
+	}
+	target := table{Schema: "public", Name: "post_exec_race", OID: oid}
+
+	t.Run("canceled", func(t *testing.T) {
+		runCtx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		tracer := &afterVacuumTracer{onVacuumEnd: func(*pgx.Conn) { cancel() }}
+		config := db.Pool.Config().ConnConfig
+		config.Tracer = tracer
+		conn, err := pgx.ConnectConfig(runCtx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(context.Background())
+
+		_, err = vacuum(runCtx, conn, target)
+		if !tracer.fired {
+			t.Fatalf("VACUUM did not complete successfully before cancellation (tag: %q, trace err: %v, vacuum err: %v)", tracer.commandTag, tracer.vacErr, err)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("vacuum error = %v, want context.Canceled", err)
+		}
+	})
+
+	t.Run("closed", func(t *testing.T) {
+		runCtx := testwait.Context(t)
+		var closeErr error
+		tracer := &afterVacuumTracer{onVacuumEnd: func(c *pgx.Conn) { closeErr = c.Close(context.Background()) }}
+		config := db.Pool.Config().ConnConfig
+		config.Tracer = tracer
+		conn, err := pgx.ConnectConfig(runCtx, config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(context.Background())
+
+		_, err = vacuum(runCtx, conn, target)
+		if !tracer.fired {
+			t.Fatalf("VACUUM did not complete successfully before close (tag: %q, trace err: %v, vacuum err: %v)", tracer.commandTag, tracer.vacErr, err)
+		}
+		if closeErr != nil {
+			t.Fatalf("close connection after VACUUM: %v", closeErr)
+		}
+		if !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("vacuum error = %v, want net.ErrClosed", err)
+		}
+	})
 }

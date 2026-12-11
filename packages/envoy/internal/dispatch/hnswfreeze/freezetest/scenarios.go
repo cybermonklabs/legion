@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -345,7 +346,7 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 }
 
 func (h Harness) empty(ctx context.Context) (err error) {
-	p, err := h.start("f", 9223372036854775807, time.Hour)
+	p, err := h.start("f", math.MaxInt64, time.Hour)
 	if err != nil {
 		return err
 	}
@@ -413,7 +414,7 @@ func (h Harness) snapshot(ctx context.Context, threshold int64) (err error) {
 	if field(second, "relfrozenxid") != field(line, "relfrozenxid") {
 		return failed("unchanged", "%s\n%s", line, second)
 	}
-	return h.record("e", map[string]any{"xmin": xmin, "first": line, "second": second, "current_xid_expectation_rejected": true})
+	return h.record("e", map[string]any{"xmin": xmin, "first": line, "second": second, "current_xid_equals_relfrozenxid": wrongCurrent})
 }
 
 func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) (err error) {
@@ -613,13 +614,15 @@ func (h Harness) two(ctx context.Context) (err error) {
 	var winner Process
 	if err = h.wait(ctx, "one completed freeze across the two processes", func() (bool, error) {
 		for _, process := range []Process{a, b} {
-			for _, line := range lines(process.Logs(), runMessage, "freeze_proof.first") {
-				if field(line, "outcome") == "done" {
-					completed, winner = line, process
-					return true, nil
-				}
-				return false, fmt.Errorf("unexpected freeze outcome: %s", line)
+			runs := lines(process.Logs(), runMessage, "freeze_proof.first")
+			if len(runs) == 0 {
+				continue
 			}
+			if field(runs[0], "outcome") == "done" {
+				completed, winner = runs[0], process
+				return true, nil
+			}
+			return false, fmt.Errorf("unexpected freeze outcome: %s", runs[0])
 		}
 		return false, nil
 	}); err != nil {

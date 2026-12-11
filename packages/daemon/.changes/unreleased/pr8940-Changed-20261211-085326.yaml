@@ -5,4 +5,4 @@ body: |-
   test binary may start. Budgeted test pools still include the hooks' listener in their total.
 time: 2026-12-11T08:53:26Z
 custom:
-  Issue: hnsw-freeze-test-capacity
+  Issue: pr8940

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"time"
 
@@ -127,7 +128,7 @@ func unchanged(before, after []heapSize) bool {
 // main starts the recorded main binary, not a mock or a switch in the product. All three
 // measurement arms reuse this one database serially, after its persisted fills owe nothing.
 func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err error) {
-	warm, err := h.start("seed-warm", 9223372036854775807, time.Second)
+	warm, err := h.start("seed-warm", math.MaxInt64, time.Second)
 	if err != nil {
 		return err
 	}
@@ -179,7 +180,7 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 	if err = h.record("seed-main-control", map[string]any{"before": before, "after": after, "freeze_lines": 0}); err != nil {
 		return err
 	}
-	head, err := h.start("seed-high-control", 9223372036854775807, time.Second)
+	head, err := h.start("seed-high-control", math.MaxInt64, time.Second)
 	if err != nil {
 		return err
 	}
@@ -224,7 +225,7 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 		if err = h.completed(ctx, line, heap.Table, true); err != nil {
 			return err
 		}
-		if err = h.record("seed-run-"+strconvName(heap.Table), map[string]any{"size_before": heap, "run": line}); err != nil {
+		if err = h.record("seed-run-"+fileSafeName(heap.Table), map[string]any{"size_before": heap, "run": line}); err != nil {
 			return err
 		}
 	}
@@ -241,7 +242,7 @@ func (h Harness) Seed(ctx context.Context, main func() (Process, error)) (err er
 	return h.record("seed-measurement", map[string]any{"before": before, "after": after, "embeddings_rows": embeddingsRows, "completed_runs": lines(low.Logs(), runMessage, "")})
 }
 
-func strconvName(name string) string {
+func fileSafeName(name string) string {
 	out := []byte(name)
 	for i, c := range out {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {

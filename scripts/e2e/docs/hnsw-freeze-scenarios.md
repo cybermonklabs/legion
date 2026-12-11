@@ -9,7 +9,8 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" \
   --base-commit <full-40-hex-main-commit> --output /work/freeze-scenarios
 ```
 
-The scratch PostgreSQL must be version 18 with pgvector, a login that can create databases and extensions, and numeric loopback hosts or literal `localhost` in `DATABASE_URL`.
+The scratch PostgreSQL must be version 18 with pgvector and a login that can create databases and extensions.
+The existing libpq guard requires `DATABASE_URL` to name exactly `127.0.0.1`, `localhost` or `::1` and refuses other inputs before any directory creation or build.
 Start that scratch server with `autovacuum_freeze_max_age=50010000` and `autovacuum_naptime=1s`.
 The resulting production threshold is 10000, so the proof exercises the real subtraction of 50000000 without consuming 150 million transaction IDs or changing a production flag.
 No threshold override is set in cases a–e and g.
@@ -40,6 +41,7 @@ The process tests reuse these cases with isolated `storetest` databases, `startD
 The [shared build helper](lib/hnsw-freeze.md) builds head, asks the proof command to write the [wrong-build overlays](lib/hnsw-freeze.md#wrong-build-overlays), and builds their five server binaries.
 A control counts only when its process exits 1 and its durable verdict names the expected failed predicate: `index_scans`, `lock_timeout`, `rediscovery`, `threshold` or `cutoff`.
 Case e must also reject the deliberately wrong expectation that the frozen xid equals the current transaction ID while the old snapshot remains open.
+Its JSON records the measured SQL comparison as `current_xid_equals_relfrozenxid`, and the wrapper requires that value to be `false`.
 A build, migration, boot or fixture failure is not a rejected mutant.
 
 `--output` retains build logs, source and binary identities, each server's full log, each case's SQL-derived results, the exact mutant source and overlay, and per-case `verdict.json` files.

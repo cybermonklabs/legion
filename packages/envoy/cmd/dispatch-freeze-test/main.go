@@ -10,13 +10,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -80,7 +81,8 @@ func run(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "seed requires --main-binary and --seed-binary")
 		return 2
 	}
-	if o.which != "all" && !strings.Contains("abcdefg", o.which) || len(o.which) != 1 && o.which != "all" {
+	allCases := []string{"a", "b", "c", "d", "e", "f", "g"}
+	if o.which != "all" && !slices.Contains(allCases, o.which) {
 		fmt.Fprintln(os.Stderr, "--case must be a through g or all")
 		return 2
 	}
@@ -101,12 +103,8 @@ func run(ctx context.Context, args []string) int {
 		return 2
 	}
 	for _, host := range append([]string{config.Host}, fallbackHosts(config)...) {
-		if host == "localhost" {
-			continue
-		}
-		ip := net.ParseIP(host)
-		if ip == nil || !ip.IsLoopback() {
-			fmt.Fprintln(os.Stderr, "DATABASE_URL must name localhost or numeric loopback hosts only")
+		if !routes.LoopbackName(host) {
+			fmt.Fprintln(os.Stderr, "DATABASE_URL must name localhost or a loopback IP literal only")
 			return 2
 		}
 	}
@@ -126,14 +124,9 @@ func run(ctx context.Context, args []string) int {
 		fmt.Fprintln(os.Stderr, "proof requires PostgreSQL 18")
 		return 2
 	}
-	var settingsJSON []byte
-	if err = admin.QueryRow(ctx, `select jsonb_object_agg(name, current_setting(name)) from pg_settings where name=any($1::text[])`,
-		[]string{"fsync", "synchronous_commit", "full_page_writes", "shared_buffers", "maintenance_work_mem", "effective_cache_size", "block_size", "autovacuum_freeze_max_age", "autovacuum_naptime", "max_connections"}).Scan(&settingsJSON); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		return 1
-	}
 	var settings map[string]string
-	if err = json.Unmarshal(settingsJSON, &settings); err != nil {
+	if err = admin.QueryRow(ctx, `select jsonb_object_agg(name, current_setting(name)) from pg_settings where name=any($1::text[])`,
+		[]string{"fsync", "synchronous_commit", "full_page_writes", "shared_buffers", "maintenance_work_mem", "effective_cache_size", "block_size", "autovacuum_freeze_max_age", "autovacuum_naptime", "max_connections"}).Scan(&settings); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -147,7 +140,7 @@ func run(ctx context.Context, args []string) int {
 	}
 	cases := []string{o.which}
 	if o.which == "all" {
-		cases = []string{"a", "b", "c", "d", "e", "f", "g"}
+		cases = allCases
 	}
 	if o.mode == "seed" {
 		cases = []string{"seed"}

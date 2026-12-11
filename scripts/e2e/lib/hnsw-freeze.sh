@@ -17,7 +17,14 @@ done
 [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo '--base-commit must be a recorded full 40-hex main commit' >&2; exit 2; }
 [[ "$output" = /* ]] || { echo '--output must be absolute' >&2; exit 2; }
 : "${TMPDIR:?set TMPDIR to disk-backed builds scratch}"
-: "${DATABASE_URL:?set DATABASE_URL to a scratch loopback PostgreSQL 18 with pgvector}"
+# shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh
+. "$root/scripts/e2e/lib/loopback-dsn.sh"
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+db_host=''
+if ! require_loopback_env db_host DATABASE_URL "this run creates and drops scratch databases there"; then
+  printf '%s\n' "$db_host" >&2
+  exit 2
+fi
 mkdir -p "$output"
 if [ -n "$(find "$output" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
   echo '--output must be empty; earlier evidence is not reused' >&2
@@ -79,17 +86,17 @@ case "$mode" in
     control cached-catalog b rediscovery
     control server-limit a threshold
     control omitted-cutoff e cutoff
-    jq -e '.current_xid_expectation_rejected == true' "$output/head/e/e.json" > /dev/null
+    jq -e '.current_xid_equals_relfrozenxid == false' "$output/head/e/e.json" > /dev/null
     for scenario in a b c d e f g; do
       jq -e '.pass == true' "$output/head/$scenario/verdict.json" > /dev/null
     done
-    printf '{"check":"cf-scenarios","pass":true,"cases":7,"wrong_builds_rejected":5,"current_xid_expectation_rejected":true}\n' > "$output/verdict.json"
+    printf '{"check":"cf-scenarios","pass":true,"cases":7,"wrong_builds_rejected":5}\n' > "$output/verdict.json"
     ;;
   seed)
     # A baseline is a real recorded tree, never a switch that disables the feature in head.
     git -C "$root" cat-file -e "$base^{commit}" 2>/dev/null || git -C "$root" fetch --depth 1 origin "$base"
     mkdir "$work/base"
-    (set -o pipefail; git -C "$root" archive --format=tar "$base" | tar -xf - -C "$work/base")
+    git -C "$root" archive --format=tar "$base" | tar -xf - -C "$work/base"
     build dispatch-main "$work/base" ./cmd/dispatch
     build dispatch-seed "$root" ./cmd/dispatch-seed
     "$output/bin/freeze-test" --mode seed --binary "$output/bin/dispatch-head" \

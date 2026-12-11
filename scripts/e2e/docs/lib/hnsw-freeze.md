@@ -2,6 +2,8 @@
 
 `hnsw-freeze-scenarios.sh` and `hnsw-freeze-seed.sh` execute this shared build route with their mode as its first argument.
 It requires `--base-commit` with a full 40-hex main commit, `--output` with an absolute evidence directory, `DATABASE_URL` and disk-backed `TMPDIR`.
+Before creating directories or building, the helper clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and reads `DATABASE_URL` by name through the existing libpq loopback guard.
+The guard accepts only `127.0.0.1`, `localhost` or `::1`, requires libpq, and refuses other inputs with one safe diagnostic line and exit 2.
 The output directory must be empty, so a new run cannot reuse an earlier successful verdict; the builds runner may create the empty directory before starting the command.
 It builds only in the builds Job that invoked it; there is no local or issue-pod build route.
 
@@ -20,7 +22,8 @@ Evidence under `--output` is retained on success and failure.
 It adopts sockets through the existing `lib/held-port.py` helper, waits for the actual listening log and `/healthz`, and stops only its own processes.
 It creates isolated databases using `strategy file_copy` and `testdb.WithoutJIT` and records each database name without its connection string.
 The server login and PostgreSQL URL belong in environment inputs, never in a Job manifest or its arguments.
-The parsed PostgreSQL hosts must be numeric loopback addresses or literal `localhost`, as in the remote runner's `DISPATCH_TEST_DATABASE_URL`; other host names are not resolved to establish trust.
+The Go command independently validates every pgx-parsed and fallback host with `routes.LoopbackName`, without resolving names or accepting IPv4-mapped IPv6 addresses or zones.
+The shell helper's stricter libpq policy still requires exactly `127.0.0.1`, `localhost` or `::1` for proof runs.
 
 For direct diagnosis after the binaries have been built:
 

@@ -13,4 +13,4 @@ body: |-
   proof drivers preserve real-process logs, measurements and negative-control verdicts.
 time: 2026-12-11T08:53:26Z
 custom:
-  Issue: hnsw-freeze
+  Issue: pr8940
