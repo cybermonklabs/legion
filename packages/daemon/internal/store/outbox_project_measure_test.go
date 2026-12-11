@@ -97,10 +97,22 @@ func TestMeasureProjectOutboxPauseWrites(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			meter := pgplan.New(t, "outbox", writesOnCopiesOf(template))
-			st := meteredStore(t, pgplan.Copy(t, template), meter)
+			dsn := pgplan.Copy(t, template)
+			witness := &pgplan.SourceWitness{Meter: meter}
+			st := meteredStore(t, dsn, witness)
 			if err := tc.call(st); err != nil {
 				t.Fatal(err)
 			}
+			oracle, err := pgxpool.New(ctx, dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			caller := "store." + tc.name
+			if tc.name == "Resume" {
+				caller = "store.(*Store).Resume"
+			}
+			witness.Require(t, caller, oracle)
+			oracle.Close()
 			statements := meter.Statements()
 			if len(statements) != 1 {
 				t.Fatalf("captured %d outbox statements, want one", len(statements))

@@ -327,11 +327,7 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 		capture.relations = append(capture.relations, outboxRelationCount{name: relation, count: count})
 	}
 	seed.Close()
-	st, err := store.Open(ctx, pgplan.Copy(t, template))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
+	fixtureDSN := pgplan.Copy(t, template)
 	openWrite := pgplan.WritesOn(func(tb testing.TB) *pgxpool.Pool {
 		config, err := store.PoolConfig(pgplan.Copy(tb, template))
 		if err != nil {
@@ -396,9 +392,23 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	}
 	for i, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)
-		err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
-			return tc.call(meter.Tx(tx))
+		witness := &pgplan.SourceWitness{Meter: meter}
+		st, err := store.OpenTraced(ctx, fixtureDSN, witness)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
+			return tc.call(tx)
 		})
+		oracle, openErr := pgxpool.New(ctx, fixtureDSN)
+		if openErr != nil {
+			st.Close()
+			t.Fatal(openErr)
+		}
+		method, _, _ := strings.Cut(tc.name, "/")
+		witness.Require(t, "record.(*Postgres)."+method, oracle)
+		oracle.Close()
+		st.Close()
 		capture.cases = append(capture.cases, outboxCapturedCase{
 			name: tc.name, holder: i == 0, statements: meter.Statements(), policies: tc.statements, err: err,
 		})
