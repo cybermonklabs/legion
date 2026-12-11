@@ -156,7 +156,7 @@ func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID stri
 	// lone carriage return in code is kept, and one in a code language is refused below
 	// (fenceLanguageReadsBack) rather than split into the code as the rendering splits it
 	// (codeBlockLineFeeds).
-	written := charactersWrittenTree(writtenTree(doc, true), false)
+	written := charactersWrittenTree(writtenTree(doc, true, true), false)
 	writer := exchangeWriter{labels: definedFootnoteLabels(written), revision: revision}
 	for _, block := range written.Children {
 		if err := writer.collect(block, 1); err != nil {
