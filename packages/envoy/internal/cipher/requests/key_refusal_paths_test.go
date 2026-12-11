@@ -530,3 +530,110 @@ func TestAFailedReadForAKeysDeciderHidesNoRefusalThatEndsItAtTheFinalGrant(t *te
 		})
 	}
 }
+
+// TestCreateReuseEndsLiveGrantsBeforeEarlyRefusals exercises the public Create reuse path
+// (POST /v1/requests) rather than calling the private reuseLiveGrant helper directly: a live
+// grant whose key's decision is ended by a tag-rule load refusal or by a lowered max-grant must
+// end for good when Create runs, not survive because Create returned earlier on evaluate or
+// acceptedLifetime and then revive once tags or caps are restored. Control: a pending value
+// pauses and leaves the live grant reusable once its value returns.
+func TestCreateReuseEndsLiveGrantsBeforeEarlyRefusals(t *testing.T) {
+	t.Parallel()
+	judgeGrants := func(t *testing.T, m *Machine, r Request, name string) {
+		t.Helper()
+		keyResult(t, m, keyClaim(t, m, r, name), "grant")
+	}
+	memberApproves := func(t *testing.T, m *Machine, r Request, name string) {
+		t.Helper()
+		approvesOnThePage(t, m, r, name, groupMember)
+	}
+	cases := []struct {
+		name, subject string
+		decide        func(t *testing.T, m *Machine, r Request, name string)
+		cause         func(t *testing.T, m *Machine, d *groupstest.Directory)
+		restore       func(t *testing.T, m *Machine, d *groupstest.Directory)
+		endErr        string
+	}{
+		{
+			name:    "judged-key-the-load-refuses-for-an-admin-tag",
+			subject: "DEEL_API_KEY",
+			decide:  judgeGrants,
+			cause:   func(t *testing.T, m *Machine, _ *groupstest.Directory) { retag(t, m, judgeAdminDeel()) },
+			restore: func(t *testing.T, m *Machine, _ *groupstest.Directory) { retag(t, m, judgedDeel()) },
+			endErr:  "grant is expired, revoked, or its session ended: the policy load refuses DEEL_API_KEY's tags (admin-tier)",
+		},
+		{
+			name:    "stale-group-and-a-cap-below-the-lifetime",
+			subject: "TEAM_KEY",
+			decide:  memberApproves,
+			cause: func(t *testing.T, m *Machine, d *groupstest.Directory) {
+				d.MarkStale(approversGroup)
+				retag(t, m, teamKey("example", 300))
+			},
+			restore: func(t *testing.T, m *Machine, d *groupstest.Directory) {
+				retag(t, m, teamKey("example", 900))
+				d.Set(approversGroup, groupMember)
+			},
+			endErr: "grant is expired, revoked, or its session ended: a requested secret requires a shorter grant lifetime: TEAM_KEY now allows grants of at most 5m",
+		},
+		{
+			name:    "control-value-pending",
+			subject: "DEEL_API_KEY",
+			decide:  judgeGrants,
+			cause:   func(t *testing.T, m *Machine, _ *groupstest.Directory) { retag(t, m, waitingDeel()) },
+			restore: func(t *testing.T, m *Machine, _ *groupstest.Directory) { retag(t, m, judgedDeel()) },
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			m, enr, key, directory := newKeyRefusalFixture(t)
+			names := []string{c.subject, secondJudgeKey}
+			slices.Sort(names)
+			r := scopedPending(t, m, enr, key, names...)
+			c.decide(t, m, r, c.subject)
+			grant := keyResult(t, m, keyClaim(t, m, r, secondJudgeKey), "grant").GrantID
+			if grant == "" {
+				t.Fatalf("the last key's grant before %s made no grant", c.name)
+			}
+			releasesEach(t, m, enr, grant, names)
+			c.cause(t, m, directory)
+			created, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, "reuse during "+c.name, 600, names...), "")
+			if err == nil && (created.ID == r.ID || (created.GrantID != nil && *created.GrantID == grant)) {
+				t.Fatalf("Create during %s reused grant %s (%+v); want no reuse", c.name, grant, created)
+			}
+			ends := c.endErr != ""
+			wantBy, wantAudits := "", 0
+			if ends {
+				wantBy, wantAudits = GrantEndedActor, 1
+			}
+			if by, audits := endedForGood(t, m, grant); by != wantBy || audits != wantAudits {
+				t.Fatalf("after Create during %s (err=%v) grant %s is revoked by %q with %d grant.revoked rows; want %q and %d", c.name, err, grant, by, audits, wantBy, wantAudits)
+			}
+			if ends {
+				if audited := endedReason(t, m, grant); audited != c.endErr {
+					t.Fatalf("grant.revoked reason after %s = %q; want %q", c.name, audited, c.endErr)
+				}
+			}
+			c.restore(t, m, directory)
+			after, afterErr := m.Create(t.Context(), enr, signJudgeable(t, m, key, "reuse after "+c.name, 600, names...), "")
+			if !ends {
+				if afterErr != nil || after.ID != r.ID || after.GrantID == nil || *after.GrantID != grant {
+					t.Fatalf("Create once %s is undone = %+v, %v; want original request %s / grant %s reused", c.name, after, afterErr, r.ID, grant)
+				}
+				releasesEach(t, m, enr, grant, names)
+				return
+			}
+			if afterErr == nil && (after.ID == r.ID || (after.GrantID != nil && *after.GrantID == grant)) {
+				t.Fatalf("Create once %s is undone reused ended grant %s (%+v); want no reuse", c.name, grant, after)
+			}
+			release, relErr := m.Values(t.Context(), grant, enr, ReleaseCall{})
+			if !errors.Is(relErr, ErrGrantNotLive) || slices.ContainsFunc(names, func(n string) bool { return releasedValue(release, n) != "" }) {
+				t.Fatalf("Values once %s is undone = %+v, %v; want grant %s to stay ended", c.name, release, relErr, grant)
+			}
+			if by, audits := endedForGood(t, m, grant); by != GrantEndedActor || audits != 1 {
+				t.Fatalf("once %s is undone grant %s is revoked by %q with %d grant.revoked rows; want %s and 1", c.name, grant, by, audits, GrantEndedActor)
+			}
+		})
+	}
+}
