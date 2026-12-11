@@ -1,12 +1,12 @@
 package config
 
 import (
-	"github.com/stretchr/testify/require"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestAnIntakeReceiverServiceTakesNoMachineAndAllProjects(t *testing.T) {
-	t.Parallel()
 	const account = "system:serviceaccount:example-ns:intake-receiver"
 	services, err := ParseNATSServices("intake-receiver/-/*="+account, noIssuers)
 	require.NoError(t, err)

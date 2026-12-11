@@ -216,13 +216,16 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				info, err := js.StreamInfo("OBJ_" + bus.IntakeBodiesBucket)
 				require.NoError(t, err)
 				require.Zero(t, info.State.Msgs)
-				var refusal map[string]any
-				for line := range strings.Lines(process.Output.String()) {
-					var logged map[string]any
-					if json.Unmarshal([]byte(line), &logged) == nil && logged["msg"] == "intake refused" {
-						refusal = logged
+				refusal := testwait.Until(t, "invalid Slack envelope refusal log", func() (map[string]any, bool) {
+					var refusal map[string]any
+					for line := range strings.Lines(process.Output.String()) {
+						var logged map[string]any
+						if json.Unmarshal([]byte(line), &logged) == nil && logged["msg"] == "intake refused" {
+							refusal = logged
+						}
 					}
-				}
+					return refusal, refusal != nil
+				})
 				require.NotNil(t, refusal)
 				if status == http.StatusBadRequest {
 					sum := sha256.Sum256(body)
@@ -242,7 +245,7 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				got := testwait.Receive(t, "full store refused", send(github("new", []byte(`{}`))))
 				require.NoError(t, got.err)
 				require.Equal(t, 503, got.code)
-				require.Contains(t, process.Output.String(), `"reason":"full_store"`)
+				process.WaitForOutput(t, `"reason":"full_store"`)
 				require.EqualValues(t, 1, stored())
 				retained, err := js.GetMsg(bus.IntakeDeliveriesStream, old.Sequence)
 				require.NoError(t, err)
@@ -257,7 +260,7 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				require.NoError(t, got.err)
 				require.Equal(t, 503, got.code)
 				require.Equal(t, "1", got.header.Get("Retry-After"))
-				require.Contains(t, process.Output.String(), `"reason":"no_room"`)
+				process.WaitForOutput(t, `"reason":"no_room"`)
 				require.EqualValues(t, 1, stored())
 				held.Release()
 				accepted := testwait.Receive(t, "held body answered", first)
@@ -289,7 +292,7 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 				require.Equal(t, 503, response.StatusCode, string(body))
 				require.GreaterOrEqual(t, time.Since(began), 7*time.Second)
 				require.Less(t, time.Since(began), 8*time.Second)
-				require.Contains(t, process.Output.String(), `"reason":"store_timeout"`)
+				process.WaitForOutput(t, `"reason":"store_timeout"`)
 				testwait.Receive(t, "eight-second write deadline passed", writeDeadline.C)
 				held.Release()
 				require.NoError(t, conn.SetReadDeadline(time.Now().Add(time.Second)))
@@ -312,9 +315,9 @@ func TestTheBuiltReceiverStoresBeforeItAnswersAndRefusesUnderBackpressure(t *tes
 					require.Contains(t, string(metrics), fmt.Sprintf(`reason="%s"`, reason))
 				}
 			}
-			require.NotContains(t, strings.ToLower(process.Output.String()), "permissions violation")
 			require.NoError(t, process.Cmd.Process.Kill())
 			process.WaitExit(t, "service proof completed")
+			require.NotContains(t, strings.ToLower(process.Output.String()), "permissions violation")
 		})
 	}
 }

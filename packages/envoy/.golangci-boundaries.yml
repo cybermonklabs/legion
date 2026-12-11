@@ -2438,6 +2438,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/githubtest$
             - pkg: github.com/sjawhar/envoy/internal/goroutinetest$
             - pkg: github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest$
+            - pkg: github.com/sjawhar/envoy/internal/intake/importtest$
+            - pkg: github.com/sjawhar/envoy/internal/intake/intaketest$
             - pkg: github.com/sjawhar/envoy/internal/kvchunk/kvchunktest$
             - pkg: github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest$
             - pkg: github.com/sjawhar/envoy/internal/logtest$
