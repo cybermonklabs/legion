@@ -65,6 +65,13 @@ const V1_ONLY: Record<string, string> = {
 
 type OpenApiPaths = Record<string, Record<string, unknown>>;
 
+test("setting declarations hold their validation constraints", () => {
+  const rank = DISPATCH_SETTINGS["delivery-rank-order"] as Record<string, unknown>;
+  const issue = DISPATCH_SETTINGS["new-issue"] as Record<string, unknown>;
+  expect(rank.allowedValues).toEqual(["priority_first", "board_rank_alone"]);
+  expect(issue.requiredStringFields).toEqual(["label", "session"]);
+});
+
 function settingOperations(paths?: OpenApiPaths): string[] {
   const catalogue =
     paths ??

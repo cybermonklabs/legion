@@ -1396,17 +1396,12 @@ function configProblem(value: unknown): string | undefined {
     input.value !== "false"
   )
     return "Expected true or false.";
-  if (
-    action === "set" &&
-    name === "delivery-rank-order" &&
-    input.value !== "priority_first" &&
-    input.value !== "board_rank_alone"
-  )
-    return "Expected priority_first or board_rank_alone.";
-  if (
-    action === "set" &&
-    (entry.shape === "json" || entry.shape === "object" || name === "new-issue")
-  ) {
+  if (action === "set" && "allowedValues" in entry) {
+    const allowed: readonly string[] = entry.allowedValues;
+    if (typeof input.value !== "string" || !allowed.includes(input.value))
+      return `Expected ${allowed.join(" or ")}.`;
+  }
+  if (action === "set" && (entry.shape === "json" || entry.shape === "object")) {
     try {
       const parsed: unknown = JSON.parse(input.value as string);
       if (entry.shape === "json" && !Array.isArray(parsed)) return "Expected a JSON array.";
@@ -1416,16 +1411,12 @@ function configProblem(value: unknown): string | undefined {
       )
         return "Expected a JSON object.";
       if (
-        name === "new-issue" &&
-        (parsed === null ||
-          typeof parsed !== "object" ||
-          Array.isArray(parsed) ||
-          !("label" in parsed) ||
-          typeof parsed.label !== "string" ||
-          !("session" in parsed) ||
-          typeof parsed.session !== "string")
+        "requiredStringFields" in entry &&
+        entry.requiredStringFields.some(
+          (field) => typeof (parsed as Record<string, unknown>)[field] !== "string"
+        )
       )
-        return "Expected a JSON object with string label and session.";
+        return `Expected a JSON object with string ${entry.requiredStringFields.join(" and ")}.`;
     } catch {
       return "Expected valid JSON.";
     }
