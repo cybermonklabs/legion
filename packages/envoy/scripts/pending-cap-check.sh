@@ -596,7 +596,9 @@ generation_activation() {
 	generation_fault_call explicit states g3-precommit || return 1
 	property generation-precommit-refusal test "$HTTP" = 503
 	property generation-precommit-refusal jq -e '.code=="PENDING_GENERATION_NOT_READY"' "$WORK/fault.json"
-	broker_sql -c "insert into pending_membership_generations(generation,ready) values(1,true) on conflict(generation) do update set ready=true" >/dev/null || return 1
+	# Commit readiness as the explicit runner does: an update of the same row,
+	# which keeps tracking_active so later source writes keep their anchors.
+	[[ "$(broker_sql -At -c 'with readied as (update pending_membership_generations set ready=true,completed_at=now() where generation=1 returning 1) select count(*) from readied')" == 1 ]] || return 1
 	trace_begin || return 1
 	broker_get "$WORK/page.json" states 100 '' || return 1
 	trace_end g3-postcommit || return 1
@@ -638,7 +640,9 @@ SQL
 		# Keep the later marker and relation, but restore the fixture writer's
 		# generation function before any future request mutation.
 		broker_sql -c "create or replace function pending_membership_version() returns bigint language sql immutable as 'select 1::bigint'" >/dev/null || return 1
-		broker_sql -c 'delete from pending_membership_generations where generation=1' >/dev/null || return 1
+		# Clear the committed ready marker as the driver's startup seam does; the
+		# row and its tracking_active stay, so source writes still pass the guard.
+		[[ "$(broker_sql -At -c 'with cleared as (update pending_membership_generations set ready=false,completed_at=null where generation=1 returning 1) select count(*) from cleared')" == 1 ]] || return 1
 		for shape in none states; do
 			generation_fault_call explicit "$shape" "g2-$shape-explicit" || return 1
 			generation_fault_call unmarked "$shape" "g2-$shape-unmarked" || return 1
