@@ -4781,6 +4781,13 @@
       "live": "c7e51c7e3bcdc5e37659b5c7ea5bddc06023caeaf9072588a3622a454190a804"
     },
     {
+      "case": "R3 control: a malformed directive line ::: bad before a callout left unclosed directly in the document",
+      "markdown": "::: bad\n\n:::callout{#u kind=\"note\" title=\"T\"}\nb\n",
+      "refusal": "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported",
+      "readOnly": "5a6ee0eb22bbe3cf54f0d56f79dc625bcf107c06de68c212f8f8eb9415b39da0",
+      "live": "5a6ee0eb22bbe3cf54f0d56f79dc625bcf107c06de68c212f8f8eb9415b39da0"
+    },
+    {
       "case": "Mixed control: a typed opening with nothing after it, of a typed block holding a footnote definition holding a bullet list, inside 1 typed block",
       "markdown": "::::callout{#n1 kind=\"note\" title=\"T\"}\n:::callout{#extra kind=\"note\" title=\"T\"}\nx[^n]\n\n[^n]: a\n    - b\n:::\n::::\n",
       "refusal": "a footnote definition inside a typed block holding a block other than a paragraph: the browser editor reads a list there with other spacing, and the definition's other blocks are refused with it until they are shown to read alike",
