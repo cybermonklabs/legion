@@ -113,11 +113,11 @@
 //   <shapes>      when it is not span-content, it holds one or more shapes, the head writes
 //                 Markdown for it and for its copy without its shapes, and that copy is written
 //                 alike at base and head: the names of the shapes it holds, joined with "+" in the
-//                 order above (a base refusal the head writes is classed so too). That copy's two
-//                 writings are compared with each character past U+FFFF written as one decimal or
-//                 hex character reference right after a delimiter run (`*`, `_` or `~`) read as
-//                 that character, as R6's writing of it, and every other byte as it is
-//                 (withAstralReferencesRead);
+//                 order above (a base refusal the head writes is classed so too). Where the block
+//                 holds space-only-text, that copy's two writings are compared with each
+//                 character past U+FFFF written as one decimal or hex character reference right
+//                 after a delimiter run (`*`, `_` or `~`) read as that character, as R6's writing
+//                 of it, and every other byte as it is (withAstralReferencesRead);
 //   moved-edge-space
 //                 when it is neither, the head writes Markdown for it and it holds a run of a mark
 //                 that holds words (a code span excepted) whose first text starts with a space or
@@ -1266,10 +1266,11 @@ function isMovedEdgeSpace(
  * The class of a writing that differs between base and head: span-content where isSpanContent
  * holds; else, where the block holds a shape, given its shapes and the writings of its copy
  * without them (withoutShapes), the names of those shapes joined with "+" when the head writes
- * Markdown for the block and for that copy and the copy is written alike at base and head
- * (withAstralReferencesRead), a base refusal the head writes included; else moved-edge-space where
- * isMovedEdgeSpace holds, given each run of a mark that Milkdown moves whitespace out of with the
- * head's writing of its copy (movedEdgeSpaces); else other.
+ * Markdown for the block and for that copy and the copy is written alike at base and head, read
+ * with withAstralReferencesRead where the block holds space-only-text, R6's shape, a base refusal
+ * the head writes included; else moved-edge-space where isMovedEdgeSpace holds, given each run of a
+ * mark that Milkdown moves whitespace out of with the head's writing of its copy
+ * (movedEdgeSpaces); else other.
  */
 function classify(
   base: Rendering,
@@ -1280,12 +1281,15 @@ function classify(
   movedSpaces: MovedSpaces<Rendering>[]
 ): string {
   if (isSpanContent(base, head, spanCopies, spansIn)) return "span-content";
+  // R6's writing of a character past U+FFFF beside a space-only text stays in a block's copy only
+  // where the block holds that shape.
+  const read = (rendering: Rendering) =>
+    shapeCopy?.shapes.includes("space-only-text") ? withAstralReferencesRead(rendering) : rendering;
   if (
     shapeCopy !== undefined &&
     "markdown" in head &&
     "markdown" in shapeCopy.head &&
-    show(withAstralReferencesRead(shapeCopy.base)) ===
-      show(withAstralReferencesRead(shapeCopy.head))
+    show(read(shapeCopy.base)) === show(read(shapeCopy.head))
   )
     return shapeCopy.shapes.join("+");
   if (isMovedEdgeSpace(base, head, movedSpaces)) return "moved-edge-space";
