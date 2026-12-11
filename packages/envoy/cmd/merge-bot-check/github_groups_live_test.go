@@ -25,7 +25,7 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 			fixture := readFixture[githubGroupsRecord](t, "github-groups", "all-merge")
 			var rules map[string]any
 			b, _ := json.Marshal(fixture.Ruleset)
-			json.Unmarshal(b, &rules)
+			_ = json.Unmarshal(b, &rules)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -33,20 +33,20 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 				path := strings.TrimPrefix(r.URL.Path, "/repos/acme/spike")
 				switch {
 				case path == "/rulesets":
-					fmt.Fprint(w, `[{"id":12331919}]`)
+					_, _ = fmt.Fprint(w, `[{"id":12331919}]`)
 				case path == "/rulesets/12331919":
-					json.NewEncoder(w).Encode(rules)
+					_ = json.NewEncoder(w).Encode(rules)
 				case path == "":
-					fmt.Fprint(w, `{"default_branch":"main"}`)
+					_, _ = fmt.Fprint(w, `{"default_branch":"main"}`)
 				case path == "/git/ref/heads/main":
-					fmt.Fprint(w, `{"object":{"sha":"base"}}`)
+					_, _ = fmt.Fprint(w, `{"object":{"sha":"base"}}`)
 				case path == "/git/commits/base":
-					fmt.Fprint(w, `{"tree":{"sha":"base-tree"}}`)
+					_, _ = fmt.Fprint(w, `{"tree":{"sha":"base-tree"}}`)
 				case path == "/git/trees":
 					var body struct {
 						Tree []json.RawMessage `json:"tree"`
 					}
-					json.NewDecoder(r.Body).Decode(&body)
+					_ = json.NewDecoder(r.Body).Decode(&body)
 					tree := "one-file-tree"
 					if len(body.Tree) > 1 {
 						tree = "tested-tree"
@@ -54,21 +54,21 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 							tree = "different-tested-tree"
 						}
 					}
-					json.NewEncoder(w).Encode(map[string]string{"sha": tree})
+					_ = json.NewEncoder(w).Encode(map[string]string{"sha": tree})
 				case path == "/git/commits":
-					json.NewEncoder(w).Encode(map[string]string{"sha": fmt.Sprintf("head-%d", opened+1)})
+					_ = json.NewEncoder(w).Encode(map[string]string{"sha": fmt.Sprintf("head-%d", opened+1)})
 				case path == "/git/refs":
-					fmt.Fprint(w, `{}`)
+					_, _ = fmt.Fprint(w, `{}`)
 				case path == "/pulls":
 					opened++
-					json.NewEncoder(w).Encode(map[string]int{"number": opened})
+					_ = json.NewEncoder(w).Encode(map[string]int{"number": opened})
 				case strings.HasPrefix(path, "/pulls/"):
 					n, _ := strconv.Atoi(strings.TrimPrefix(path, "/pulls/"))
 					var merged *time.Time
 					if !mergeTime.IsZero() {
 						merged = &mergeTime
 					}
-					json.NewEncoder(w).Encode(map[string]any{"number": n, "node_id": fmt.Sprintf("PR_%d", n), "head": map[string]string{"sha": fmt.Sprintf("head-%d", n)}, "created_at": time.Now().UTC(), "merged_at": merged})
+					_ = json.NewEncoder(w).Encode(map[string]any{"number": n, "node_id": fmt.Sprintf("PR_%d", n), "head": map[string]string{"sha": fmt.Sprintf("head-%d", n)}, "created_at": time.Now().UTC(), "merged_at": merged})
 				case path == "/check-runs":
 					var body struct {
 						Head       string    `json:"head_sha"`
@@ -76,34 +76,34 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 						Conclusion string    `json:"conclusion"`
 						At         time.Time `json:"completed_at"`
 					}
-					json.NewDecoder(r.Body).Decode(&body)
+					_ = json.NewDecoder(r.Body).Decode(&body)
 					if strings.HasPrefix(body.Head, "group-") {
 						posted[body.Head] = body.Conclusion
 						if body.Head == "group-10" && body.Conclusion == "success" {
 							mergeTime = body.At.Add(time.Second)
 						}
 					}
-					json.NewEncoder(w).Encode(map[string]any{"id": 1, "completed_at": body.At})
+					_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "completed_at": body.At})
 				case strings.HasPrefix(path, "/git/commits/group-"):
 					sha := strings.TrimPrefix(path, "/git/commits/")
 					tree := "part-tree"
 					if sha == "group-10" {
 						tree = "tested-tree"
 					}
-					json.NewEncoder(w).Encode(map[string]any{"tree": map[string]string{"sha": tree}})
+					_ = json.NewEncoder(w).Encode(map[string]any{"tree": map[string]string{"sha": tree}})
 				case strings.HasPrefix(path, "/commits/group-") && strings.HasSuffix(path, "/check-runs"):
-					fmt.Fprint(w, `{"check_runs":[{"name":"pr-title","conclusion":"success"}]}`)
+					_, _ = fmt.Fprint(w, `{"check_runs":[{"name":"pr-title","conclusion":"success"}]}`)
 				case r.URL.Path == "/graphql":
 					var body struct {
 						Query string `json:"query"`
 					}
-					json.NewDecoder(r.Body).Decode(&body)
+					_ = json.NewDecoder(r.Body).Decode(&body)
 					switch {
 					case strings.Contains(body.Query, "enqueuePullRequest"):
 						enqueued++
-						fmt.Fprint(w, `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"queued"}}}}`)
+						_, _ = fmt.Fprint(w, `{"data":{"enqueuePullRequest":{"mergeQueueEntry":{"id":"queued"}}}}`)
 					case strings.Contains(body.Query, "timelineItems"):
-						fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"AddedToMergeQueueEvent","createdAt":%q}]}}}}}`, time.Now().UTC().Format(time.RFC3339Nano))
+						_, _ = fmt.Fprintf(w, `{"data":{"repository":{"pullRequest":{"timelineItems":{"pageInfo":{"hasNextPage":false},"nodes":[{"__typename":"AddedToMergeQueueEvent","createdAt":%q}]}}}}}`, time.Now().UTC().Format(time.RFC3339Nano))
 					default:
 						var nodes []map[string]any
 						snapshots++
@@ -118,7 +118,7 @@ func TestGithubGroupsLiveCreatesAndMeasuresTheWholeGroup(t *testing.T) {
 								nodes = append(nodes, map[string]any{"headCommit": map[string]string{"oid": fmt.Sprintf("group-%d", n)}, "position": n, "pullRequest": map[string]int{"number": n}})
 							}
 						}
-						json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]bool{"hasNextPage": false}, "nodes": nodes}}}}})
+						_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": map[string]any{"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]bool{"hasNextPage": false}, "nodes": nodes}}}}})
 					}
 				default:
 					t.Errorf("unexpected %s %s", r.Method, r.URL)
