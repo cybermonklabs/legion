@@ -37,6 +37,7 @@ go_test(
         "exclusive_test.go",
         "export_test.go",
         "hold_test.go",
+        "marked_log_helpers_test.go",
         "on_nil_clock_test.go",
         "parallel_rule_test.go",
         "repair_waits_test.go",
