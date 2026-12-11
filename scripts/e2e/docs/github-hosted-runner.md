@@ -4,6 +4,7 @@
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `daemon-go` job of `ci.yaml` also runs `stage1-skeleton.sh`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
 `role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh`, `stale-plugin-background.sh` and `stale-plugin-background-controls.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`shared-review-kind.sh` also needs pinned Oh My Pi, but its real-Oh-My-Pi subtests send Bash and GetState requests directly and make no model requests.
 None of them needs a secret, and none there may:
 No API key goes into this repository, and a smoke test which calls a model runs in the deployment repository on workload identity federation.
 The workflow refuses every other script by name with that row's `needs` text.
@@ -49,6 +50,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `HANDOFF_RECORDS_EVIDENCE_DIR`
 
+- `ISSUE_CREATE_EVIDENCE_DIR`
+
 - `ISSUE_POD_START_EVIDENCE_DIR`
 
 - `ISSUE_POD_START_SMALL_EVIDENCE_DIR`
@@ -90,6 +93,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `ROLE_PROMPT_RULE_EVIDENCE_DIR`
 
 - `SHARED_CLONE_EVIDENCE_DIR`
+
+- `SHARED_REVIEW_EVIDENCE_DIR`
 
 - `STALE_PLUGIN_BACKGROUND_CONTROLS_EVIDENCE_DIR`
 

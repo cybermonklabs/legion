@@ -19,6 +19,7 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"time"
@@ -285,9 +286,10 @@ type wake struct {
 // is not cosmetic: the outbox's start row delivers its task after the launch call, and a task
 // delivered to a claim left failed is a named ignore, while one delivered to a claim left
 // suspended launches it a second time (deliverResuming). At launching the task is queued
-// (deliverLater) and goes at the next ready. A claim that still records its process is left
-// exactly as it is, so a restart never finds it launching with a live process; the launch lets
-// that process go when its turn comes (launchNow).
+// (deliverLater) and goes at the next ready. A claim that still records its process keeps its
+// state, so a restart never finds it launching with a live process, and is written as it stands
+// with the start it is now owed (waitOnMachine); the launch lets that process go when its turn
+// comes (launchNow).
 //
 // Exempt is the request saying so (exemptWake) or the claim being the project controller's: a
 // death, a stale address or a displaced pod reaches a launch through displaced and repoint with
@@ -338,7 +340,17 @@ type wake struct {
 // pacer lets its place out (wakeLetOut, decision 14) — here, for a place let out at once, and at
 // the wake's turn for one that waits (wakeNow) — and of the wait as the decision that began it
 // ends (tellWakeQueue), never of a moment at the join.
+//
+// This is where a launch the claim is owed is raised (Claim.StartOwedSince): the gate dates the
+// start it takes now, where the claim was owed none, and keeps the moment of the one it is owed
+// already: a second launch over a wake still on the machine, a start under way, or the relaunch
+// of a process whose end the claim already records. Otherwise an earlier queue time belongs to
+// no start on its way and this raise takes its own time.
 func (m *Machine) reserveWake(ctx context.Context, exempt bool, carried *wakepace.Place, run, again func(context.Context) error) error {
+	if m.claim.OwedStartSince().IsZero() ||
+		(!m.launchMet() && !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero()) {
+		m.claim.StartOwedSince, m.claim.StartOwedGeneration = m.deps.Clock.Now(), m.claim.Generation
+	}
 	kind := m.pluginRelaunch.waitsUnder()
 	if pause, holds := m.pauseHolds(); holds {
 		return m.pauseGate(ctx, &wake{joined: m.deps.Clock.Now(), kind: kind, state: m.claim.State, run: run, again: again,
@@ -479,6 +491,45 @@ func (m *Machine) endLoggedWake() {
 	}
 }
 
+// spendStart ends the start the claim is owed (Claim.StartOwedSince) where a launch it was owed
+// is spent with nothing started and the claim kept as it stands, once nothing of a launch is left
+// owed: no wake on the machine, no retry waiting (launchMet), and no start under way unless its
+// process has ended. A tree's own refusal, an overturned refresh and a running report that
+// disproves a death can end a launch this way. A store that did not answer ends no launch.
+// A start that ran ends at ready, and a stop ends it with the claim (NormalizeClaim).
+//
+// It answers whether it cleared a start that must be written. This includes a live process:
+// otherwise a restart could restore a canceled replacement's old queue time and date an
+// unrelated later death by it. The write changes only the durable queued-start fact
+// (persistSpentStart), not a take-back or notification judgement still held only in memory.
+func (m *Machine) spendStart() bool {
+	if m.claim.StartOwedSince.IsZero() || m.launchMet() ||
+		(IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero()) {
+		return false
+	}
+	m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
+	return true
+}
+
+// persistSpentStart writes only the end of a queued start, including after a refused take-back.
+// As with persistEndedObservation, the durable snapshot keeps tentative notification and task
+// decisions out of this write, and this write does not settle a full-claim write the machine owes.
+func (m *Machine) persistSpentStart(ctx context.Context) error {
+	token, generation := m.claim.Token, m.claim.Generation
+	err := m.writeClaim(ctx, func(ctx context.Context) error {
+		stored, found, err := m.deps.Store.ReadClaim(ctx, token)
+		if err != nil {
+			return err
+		}
+		if !found || stored.Generation != generation || stored.OwedStartSince().IsZero() {
+			return nil
+		}
+		stored.StartOwedSince, stored.StartOwedGeneration = time.Time{}, 0
+		return m.deps.Store.PutClaim(ctx, StoredClaim(stored))
+	})
+	return m.claimWriteFailed("PutClaim", err)
+}
+
 // gatePaces is the gate's rule for a launch no request exempts and no project pause holds
 // (reserveWake): the pacing paces it where the daemon has a pacer (WakePace.Pacer) and the claim
 // is not the project controller's, the one claim it never holds.
@@ -504,7 +555,12 @@ func PacedLaunch(deps *Deps, c *Claim) bool {
 // share (reserveWake, reparkWake, letOutHeldLaunch, pauseGate), each having armed its own timer
 // first, the first three by binding TimerWake to the wake's place (bindWake): waiting waits on the
 // machine (Machine.wake), and a claim that records no process is written launching and persisted.
-// A claim that still records its process is left exactly as it stands.
+// A claim that still records its process keeps its state, and is persisted as it stands: the
+// write carries the start the claim is now owed (Claim.StartOwedSince) and every judgement the
+// decision that raised the launch made of that process in memory — the record of a displacement
+// (markDisplaced) among them — so a process that dies under the park reads as on its way since
+// the start was raised, and a restart reads that judgement rather than charging the same end as a
+// death. Nothing of the state moves, so a restart never finds it launching with a live process.
 //
 // What that claim does not keep is the four timers that watch the process this wake replaces: its
 // boot interval and its registration deadline (armBoot, armRegistration), the probe interval an
@@ -528,9 +584,9 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 		for _, kind := range []TimerKind{TimerBoot, TimerRegistration, TimerProbe, TimerTurn} {
 			m.disarm(kind)
 		}
-		return nil
+	} else {
+		m.claim.State = StateLaunching
 	}
-	m.claim.State = StateLaunching
 	return m.persist(ctx)
 }
 
@@ -693,6 +749,13 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // raised it named (launchAfter), and the record reads the process as it stands now — the turn
 // it may have begun in the wait, the task the take-back above took from it, its own last report
 // — rather than as it stood at the park (launchNow, letGo, recordEnd).
+//
+// A turn that launches nothing because its plugin refresh was overturned, the tree refused it
+// or its take-back was refused spends the start the claim was owed (spendStart, relaunchRefused),
+// and writes that end even while the kept process lives. A store that did not answer the lifecycle
+// check spends nothing. A later raise keeps the queue time while a launch still waits or retries,
+// a start is under way, or the claim records its process's end (reserveWake). With none of those,
+// the next raise takes its own time, and a restart forgets the old replacement (build).
 func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error {
 	// A run the pacing did not decide is the let-out of the launch a suspension or stop kept a
 	// position for, however it ends below, and its line names that kept position; a paced one spent
@@ -703,6 +766,9 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	}
 	if (waiting.kind == WakePluginRefresh || waiting.readsHold) && m.staleReplacementOverturned(ctx) {
 		m.watchAgain()
+		if m.spendStart() {
+			return m.persistSpentStart(ctx)
+		}
 		return nil
 	}
 	// Every kind a machine parks today starts a process (StartsProcess), so both steps are taken
@@ -719,6 +785,9 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 		}
 		if m.claim.Locator != nil {
 			if err := m.interrupted(ctx, "the process this launch replaces is let go now that its turn has come", ordinaryEnd); err != nil {
+				if m.spendStart() {
+					return errors.Join(err, m.persistSpentStart(ctx))
+				}
 				return err
 			}
 		}
@@ -1048,8 +1117,9 @@ func (m *Machine) dropWakeFor(ev Event) *wake {
 // turn (watchAgain), since the park took its boot interval, its registration deadline and its
 // turn bound (waitOnMachine). What a wake spent with no launch leaves goes as it goes at that
 // turn: the end of the decision tells the daemon that a paced wait ended and gives back a credit
-// of the refresh gate (tellWakeQueue, endRefreshLane). It writes nothing itself: the park wrote
-// nothing of a claim that still records its process, and the report's write carries the clear.
+// of the refresh gate (tellWakeQueue, endRefreshLane). The start that relaunch owed the claim goes
+// with it (spendStart), where nothing else of a launch is owed: the false death's own relaunch was
+// that start. It writes nothing itself: the report's write carries the clear.
 func (m *Machine) dropOutlivedRelaunch() {
 	waiting := m.wake
 	// The estimate is read before the disarm gives the place up (placeTimer): a place that left
@@ -1059,6 +1129,7 @@ func (m *Machine) dropOutlivedRelaunch() {
 	m.disarm(TimerWake)
 	m.disarm(TimerPause)
 	m.wake = nil
+	m.spendStart()
 	if !slices.Contains(unready, m.claim.State) {
 		m.claim.Budgets.LaunchFailures = 0
 		m.clearLaunchFailures()

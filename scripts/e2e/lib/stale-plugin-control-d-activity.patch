@@ -2,8 +2,8 @@ diff --git a/packages/daemon/internal/api/activity.go b/packages/daemon/internal
 index ee0fea3..cf99569 100644
 --- a/packages/daemon/internal/api/activity.go
 +++ b/packages/daemon/internal/api/activity.go
-@@ -63,6 +63,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
- 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+@@ -65,6 +65,10 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
+ 		s.refuseReportClaim(w, r, req.ClaimToken)
  		return
  	}
 +	// Control arm d-activity: the stale refusal of before the drain.

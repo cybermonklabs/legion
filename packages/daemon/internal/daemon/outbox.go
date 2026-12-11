@@ -229,9 +229,6 @@ type outbox struct {
 	// (workspace.CheckedOut): a launch provisions one that did not, and one that did but still
 	// carries a checkout marker (unprovisioned, ensureWorkspace).
 	checkedOut func(context.Context, workspace.Workspace) (bool, error)
-	// provisionReview makes a reviewer's own clone on the daemon's host, handed the shared clone's
-	// store lock and the checkout places (workspace.ProvisionReviewClone): ensureReviewClone.
-	provisionReview func(context.Context, workspace.ReviewRequest) error
 	// provisions orders the workspace provisions and removals (provisionLocks): up to
 	// provisionConcurrency checkouts at once, one at a time per issue, and one command at a time
 	// on each repository's shared clone but for the checkouts — the clone's `jj git fetch`, its
@@ -407,10 +404,6 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 		},
 		checkedOut: func(ctx context.Context, working workspace.Workspace) (bool, error) {
 			return workspace.CheckedOut(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), working)
-		},
-		provisionReview: func(ctx context.Context, request workspace.ReviewRequest) error {
-			_, err := workspace.ProvisionReviewClone(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), request)
-			return err
 		},
 	}
 }
@@ -1348,7 +1341,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.PullRequestBranchRead:
 		return r.pullRequestBranchRead(ctx, row, value)
 	case record.CloseRead:
-		return r.closeRead(ctx, row, value)
+		return r.closeRead(ctx, row)
 	case record.CloseWaitPublish:
 		return r.closeWaitPublish(ctx, row, value)
 	case record.MergeRead:
@@ -2756,6 +2749,16 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
+	}
+	// A row waits here while its architect's pod is released or relaunching, and a re-held copy
+	// comes through here too, so every attempt asks again, of the issue as the read that routed it
+	// holds it (treeSnapshot.phaseRead). A notice no longer true of its issue finishes with one line
+	// before anything wakes its architect, and ends no record (noReaderNoticeEnded): a close-wait
+	// notice is never the notice of a pod no path can read.
+	if read := tree.phaseRead; read != nil && !read.holds {
+		r.log.Info("outbox notice finished without publishing: its issue left verifying",
+			append([]any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue}, read.fields()...)...)
+		return nil
 	}
 	notice, key := payload.Published(row.ID)
 	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
@@ -5708,39 +5711,28 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 	return r.provisionIn(ctx, key, repo, defaultBranch, true)
 }
 
-// ensureReviewClone makes key's reviewer's own clone (workspace.ProvisionReviewClone), or brings
-// the one there to head, the head of key's pull request the launch read from the store ("" where
-// it records none), at every reviewer launch on the daemon's host (the launch's spec,
-// specs.ensureReviewClone), after ensureWorkspace has made sure of the shared clone it is cloned
-// from. It takes the issue's turn, as a provision of the issue's workspace does, so it never reads
-// a shared clone that the issue's own provision is still making, and hands the clone the
-// repository's store lock and the checkout places a provision takes (provisionIn). A head the
-// shared clone lacks is fetched from GitHub, at the repository the issue's record names, straight
-// into a review clone made for it, with the implement App's read lease of the owner GitHub holds
-// the repository under now, minted only when that fetch runs, under the store lock, as
-// provisionIn mints its own (workspace.OriginWithToken); nothing of the shared clone's
-// configuration is read by that fetch. What the clone logs, a stale lock it removed or a clone it
-// made again, is a warning.
-func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.Repository, defaultBranch, head string) error {
+// ensureReviewObjects fills key's workspace's shared object store with the two commits a tmux
+// reviewer's launch reads, base and head, where it lacks them (workspace.PrepareReviewObjects),
+// with the same compiled Git the reviewer reads with, under the issue's turn and the store lock,
+// as a provision of the issue's workspace takes them. The reviewer reads that store without
+// changing the checkout. Under a runtime whose pods provision their own workspaces it does
+// nothing: the reviewer's role-init prepares the objects there.
+func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, git, base, head string) error {
 	if r.podsProvision() {
 		return nil
 	}
 	located, err := workspace.Location(r.stateDir, repo, key)
 	if err != nil {
-		return fmt.Errorf("provision the review clone of %s: %w", key, err)
+		return err
 	}
-	dir, err := workspace.ReviewLocation(r.stateDir, repo, key)
-	if err != nil {
-		return fmt.Errorf("provision the review clone of %s: %w", key, err)
-	}
-	mint := func() (string, error) {
+	served := r.repositories.serving(repo)
+	readToken := func() (string, error) {
 		if r.tokens == nil {
 			return "", errors.New("supervise executor has no GitHub App token manager")
 		}
-		served := r.repositories.serving(repo)
 		lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
 		if err != nil {
-			return "", fmt.Errorf("mint the implement App's read token for %s to fetch the head %s reviews: %w", served, key, err)
+			return "", fmt.Errorf("mint the read token for %s: %w", served, err)
 		}
 		return lease.Token, nil
 	}
@@ -5750,15 +5742,10 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 	defer issue.Unlock()
 	store, releaseStore := r.provisions.stores.take(located.Clone)
 	defer releaseStore()
-	if err := r.provisionReview(ctx, workspace.ReviewRequest{
-		Clone: located.Clone, Dir: dir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, Head: head,
-		Origin:    workspace.OriginWithToken(workspace.GitHubURL(repo), mint, r.stateDir),
-		StoreLock: store, CheckoutSlot: r.provisions.slot,
-		Log: func(line string) { r.log.Warn("review clone: "+line, "issue", key) },
-	}); err != nil {
-		return fmt.Errorf("provision the review clone of %s: %w", key, err)
-	}
-	return nil
+	store.Lock()
+	defer store.Unlock()
+	origin := workspace.OriginWithToken(workspace.GitHubURL(served), readToken, r.stateDir)
+	return workspace.PrepareReviewObjects(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, map[string]string{"git": git}), located.Dir, base, head, origin)
 }
 
 // unprovisioned is why key's workspace, working, needs a provision before a launch works in it, or
@@ -7532,8 +7519,9 @@ func branchRefusedNotice(refusal record.BranchRefusal) record.Notice {
 			wrote, refusal.Kind, strconv.Quote(refusal.Reason), start)}
 }
 
-// removeWorkspace removes the workspace of the row's issue once its tree's linger expired. The
-// removal belongs to the tree whose linger queued it and to that linger's root generation: an issue
+// removeWorkspace removes the workspace of the row's issue once its tree's linger expired, with
+// the review clone an earlier build kept for the issue's reviewer. The removal belongs to the tree
+// whose linger queued it and to that linger's root generation: an issue
 // adopted into another tree since (workflow.Engine.Adopt) works in its new tree, and a tree
 // re-admitted since runs in the workspace again, so either row finishes without acting. A row
 // queued by an earlier release names no tree and is fenced by its linger alone, against the
@@ -7599,8 +7587,7 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	if err := r.remove(ctx, working, store); err != nil {
 		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)
 	}
-	// The reviewer's own clone goes with the workspace, under the same turn: it is the issue's,
-	// and a reviewer relaunched after this provisions it again (ensureReviewClone).
+	// Remove a retired review clone under the same lock as the issue workspace.
 	review, err := workspace.ReviewLocation(r.stateDir, repo, row.Issue)
 	if err != nil {
 		return fmt.Errorf("locate the review clone of %s: %w", row.Issue, err)

@@ -26,20 +26,22 @@ import (
 // (Options.RaiseStaleRefresh, trigger `activity`) before it answers, whatever the claim's turn
 // state, and reads nothing of the claim after the machine's decision. The daemon raises it only for
 // a claim its stale-plugin lane takes by the lane's own rule, so a claim the lane leaves to another
-// replacement, such as a reviewer whose issue pod is below the contract floor, is raised nothing,
-// and it posts the claim's machine a StalePlugin, which the machine decides on its own feed: a
-// claim in a turn has its refresh held for that turn's end, and an idle one is replaced where
-// nothing it reported runs. So nothing is relaunched inside this request, and a refresh the daemon
-// does not raise is left to the next sweep. Every other claim's report is written by the route
-// directly (storeActivity) and raises nothing, since it decides nothing about the claim.
+// replacement is raised nothing. It posts the claim's machine a StalePlugin, which the machine
+// decides on its own feed: a claim in a turn has its refresh held for that turn's end, and an idle
+// one is replaced where nothing it reported runs. So nothing is relaunched inside this request,
+// and a refresh the daemon does not raise is left to the next sweep. Every other claim's report
+// is written by the route directly (storeActivity) and raises nothing, since it decides nothing
+// about the claim.
 //
-// It refuses as its siblings do — a blank field with the field's name, and a body it cannot decode
-// with 400, from a stale claim as from any other — and a claim this daemon does not hold or a wrong
-// secret with claim.InvalidSecret, as it does a stale claim's report of another session than the
-// claim's or of a launch the claim has left. It answers 204, for a report written and for one
-// dropped as older, as ready and exit do. A relaunch can move the claim on after the check, while
-// the report is on its way to the store, and what the report is answered then depends on when the
-// store's statement began (store.Store.PutClaimActivity). One that began after the launch's write
+// A retired claim answers 409 CLAIM_RETIRED, even after its machine has left memory. Retirement
+// clears the capability, so after authentication fails the machine's state decides the refusal,
+// or the stored claim does when no machine exists. Other unknown claims and wrong secrets answer
+// claim.InvalidSecret, as does a stale claim's report of another session than the claim's or of a
+// launch the claim has left. It refuses a blank field with the field's name, and a body it cannot
+// decode with 400, from a stale claim as from any other. It answers 204, for a report written and
+// for one dropped as older, as ready and exit do. A relaunch can move the claim on after the check,
+// while the report is on its way to the store, and what the report is answered then depends on
+// when the store's statement began (store.Store.PutClaimActivity). One that began after the launch's write
 // committed finds no row at its launch and is refused with claim.InvalidSecret too, since its
 // secret was that launch's. One whose update waited behind the row lock that write held writes
 // nothing, since the update checks the generation again against the row the launch committed, and
@@ -60,7 +62,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	m, held, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
+		s.refuseReportClaim(w, r, req.ClaimToken)
 		return
 	}
 	stale := supervise.StaleRefusesCalls(held, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)

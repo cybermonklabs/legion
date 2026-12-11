@@ -566,7 +566,7 @@ func (r *staleBackgroundLive) serveGitHub() (string, string) {
 	for _, w := range r.order {
 		git.Run(bare, "git", "update-ref", "refs/heads/"+claim.IssueBranch(w.issue), head)
 	}
-	return loopbackGitHub(t, gitRoot, head)
+	return loopbackGitHub(t, gitRoot, head, nil)
 }
 
 // holdSocket opens the API socket both daemons serve, on a port the kernel picks, and holds it
