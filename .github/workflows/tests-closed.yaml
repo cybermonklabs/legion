@@ -33,7 +33,7 @@ on:
     types: [closed]
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  group: ci-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions: {}
