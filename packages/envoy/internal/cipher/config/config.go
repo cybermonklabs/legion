@@ -884,6 +884,12 @@ type Config struct {
 	// a filter subject it names admits, and deliver each to a subject of its choosing,
 	// so the deployment runs that account only in the Job of its apply; each of the two takes no
 	// machine id and refuses -;
+	// topology, the provisioning Job that applies topology's public table, whose grant creates
+	// and updates only the declared streams and their declared consumers (natsgrant.Topology): a
+	// stream create or update carries a configuration whose source or republish can read any
+	// stream of the account, so the deployment runs that account only in that Job, under an
+	// account that holds no other entry for the CONNECT user service; its entry takes no machine
+	// id and refuses -;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

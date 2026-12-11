@@ -53,6 +53,9 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":judge"],
+    # Tests use the job-managed BROKER_TEST_DATABASE_URL server.
+    # Its state is not an action input, so a cached pass cannot be reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/internal/cipher/api",
