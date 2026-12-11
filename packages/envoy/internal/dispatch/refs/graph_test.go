@@ -505,11 +505,11 @@ const edgesWholeDocumentRead = "whole document"
 // fails it until it is listed here, and the fixture writes a node of each. The store's own kinds
 // (graphstore.KindPerson and its three siblings) are read as an issue is, by the node's address,
 // and so are the kinds of the store cybermonklabs/legion#4193 registers: an interaction, a lens, a
-// finding of a lens (lens_block), a kind of the lens catalogue, a risk and a constraint.
+// finding of a lens (lens_block), a kind of the lens catalogue, a risk and a constraint, plus result.
 var edgesProbeCarryingReads = []string{
 	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component",
 	graphstore.KindConstraint, graphstore.KindInteraction, "issue", graphstore.KindLens, graphstore.KindLensBlock,
-	graphstore.KindLensKind, "message", "message_block", "page", "person", graphstore.KindRisk, "role", "session",
+	graphstore.KindLensKind, "message", "message_block", "page", "person", ResultNodeKind, graphstore.KindRisk, "role", "session",
 	edgesWholeDocumentRead,
 }
 
@@ -2015,7 +2015,8 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 		case "component":
 			node = w.kindsComponent()
 		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole, graphstore.KindPage,
-			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind, graphstore.KindRisk:
+			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind,
+			ResultNodeKind, graphstore.KindRisk:
 			node = Target{Kind: name, ID: name + "-kinds"}
 		case graphstore.KindLensBlock:
 			// A finding is addressed by its lens and its block id (graphstore.ParseFindingID).
