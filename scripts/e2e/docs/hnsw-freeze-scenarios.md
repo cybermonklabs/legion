@@ -20,11 +20,17 @@ Use disk-backed PostgreSQL storage; the two slowed-autovacuum cases each build a
 The cases check:
 
 - a: two HNSW heaps with dead versions, including two indexes on one heap, freeze with zero index scans; a heap without HNSW does not change.
+
 - b: a heap created after the first completed pass is discovered by a later pass.
+
 - c: PostgreSQL cancels a slowed ordinary autovacuum when the freeze requests its lock; the worker exits without an autovacuum completion and the freeze completes.
+
 - d: a slowed wraparound autovacuum, forced with the table's `autovacuum_freeze_max_age=100000`, remains alive after the real 30-second lock timeout; a later pass succeeds after it finishes and the table is aged again.
+
 - e: a repeatable-read snapshot bounds the removable cutoff and actual frozen xid; another completed pass under that snapshot may omit the new-xid line.
+
 - f: a complete startup inventory arrives, but no table gets a run line when none qualifies.
+
 - g: one process queues its vacuum while a second process skips the normal duty lease; only one vacuum is active and one run completes.
 
 Each case also checks a completed startup inventory against the complete catalog class, including below-threshold tables.

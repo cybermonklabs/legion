@@ -9,7 +9,11 @@ The helper builds `cmd/dispatch` and `cmd/dispatch-freeze-test` from the checkou
 Scenario mode uses `dispatch-freeze-test --mode mutants` to write checked source overlays outside the checkout, then builds the five wrong server binaries.
 Seed mode archives the recorded main commit into its own scratch directory and builds that server, then builds the checkout's unmodified `cmd/dispatch-seed`.
 Builds are serial and each uses `-p 2`.
-Go's cache, module cache and temporary files stay under its own `TMPDIR` directory, which its trap removes by exact path.
+Go's cache, module cache and temporary files stay under its private `TMPDIR` directory.
+EXIT cleanup explicitly binds `GOMODCACHE` to that directory's `go-mod` child and runs `go clean -modcache` before removing the exact mktemp directory.
+Go removes its read-only module-cache directories; cleanup never clears an inherited or shared cache, even when setup failed before exporting the private cache settings.
+The helper prints `PASS` only after proof work and both cleanup operations succeed.
+A failed proof keeps its original nonzero exit status; cleanup failure after successful proof work also exits nonzero and prints no `PASS`.
 Evidence under `--output` is retained on success and failure.
 
 `dispatch-freeze-test` constructs the complete environment of each server instead of inheriting Dispatch, Envoy, NATS or cloud credentials.
@@ -47,9 +51,13 @@ The output parent may exist, but each named per-mutant directory must be new; an
 Each overlay has absolute source and replacement paths in its `Replace` map.
 
 - `index-cleanup-on` changes only the VACUUM's `INDEX_CLEANUP OFF` to `ON`; case a must reject the reported index scan.
+
 - `no-lock-timeout` sets that statement's lock timeout to zero; case d must reject a wait beyond 30 seconds.
+
 - `cached-catalog` keeps the first catalog query, scan and error handling together inside a first-read branch, then reuses that inventory; case b must reject the missing newly created heap.
+
 - `server-limit` removes the 50000000 margin from the production threshold expression; case a must reject the absence of an owed vacuum.
+
 - `omitted-cutoff` removes the completed log's cutoff and cutoff-age fields; case e must reject their absence.
 
 The shell helper compiles these actual wrong sources and runs their assigned cases; no production switch pretends that work was done incorrectly.

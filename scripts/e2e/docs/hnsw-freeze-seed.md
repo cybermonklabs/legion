@@ -23,11 +23,17 @@ The first head process uses a threshold above every possible transaction-ID age 
 The completion barrier requires all of these facts:
 
 - `session_titles_backfill` and `issue_sessions_fill` have no rows.
+
 - `EmbeddingProjectKeyFillDone` and `SearchItemsFillDone` return true.
+
 - `text_tree_rebuild.done` is true at the command's current `pmdoc.DisplayTreeVersionNow()`.
+
 - All four reference queues are empty: `refs_forms_owed`, `refs_decisions_forms_owed`, `refs_decisions_forms_seed_owed` and `refs_store_forms_owed`.
+
 - `search_coverage_filled` has its row, and `search_coverage_deltas` and `search_items_queue` are empty.
+
 - `PriorityMembersFillDone`, `PriorityMembersFieldsFillDone`, `PriorityMembersOrderFillDone` and `IssueResolvedFillDone` return true.
+
 - `/healthz` includes a non-null numeric `decisions_step_owed` equal to zero.
 
 The main-build control and a fresh high-threshold head control then run serially.

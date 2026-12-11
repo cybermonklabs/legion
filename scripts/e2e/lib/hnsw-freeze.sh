@@ -24,7 +24,23 @@ if [ -n "$(find "$output" -mindepth 1 -maxdepth 1 -print -quit)" ]; then
   exit 2
 fi
 work=$(mktemp -d "$TMPDIR/hnsw-freeze.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+  local rc=$1 cleanup_rc=0
+  trap - EXIT
+  # Go removes its read-only module directories. Bind the private cache explicitly,
+  # including when setup failed before the exports below.
+  GOMODCACHE="$work/go-mod" go clean -modcache || cleanup_rc=$?
+  rm -rf "$work" || cleanup_rc=$?
+  if [ "$rc" -eq 0 ]; then
+    rc=$cleanup_rc
+  fi
+  if [ "$rc" -eq 0 ]; then
+    printf 'PASS cf-%s; evidence: %s\n' "$mode" "$output"
+  fi
+  exit "$rc"
+}
+
+trap 'cleanup "$?"' EXIT
 mkdir -p "$output/bin" "$output/builds" "$work/go-cache" "$work/go-mod"
 export GOCACHE="$work/go-cache" GOMODCACHE="$work/go-mod" GOTMPDIR="$work"
 # Never inherit a production Dispatch, NATS or cloud identity into the proof processes. The Go
@@ -84,4 +100,3 @@ case "$mode" in
     ;;
   *) echo 'mode must be scenarios or seed' >&2; exit 2 ;;
 esac
-printf 'PASS cf-%s; evidence: %s\n' "$mode" "$output"
