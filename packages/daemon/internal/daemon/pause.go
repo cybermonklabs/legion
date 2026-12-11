@@ -279,7 +279,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	}
 	afterResume := c.Released() && held.Ended() && !later
 	owed := stop.LaunchOwed || afterResume
-	rec := store.PauseStopRecord{Pause: held, Stop: pauseStopClaimOf(c), At: at, LaunchOwed: owed}
+	rec := store.PauseStopRecord{Pause: held, Stop: pauseStopClaimOf(c), At: at, LaunchOwed: owed, PodUID: stop.PodUID}
 	var issue *record.Issue
 	if c.State == supervise.StateSuspended {
 		rec.HoldPod = !held.Ended()

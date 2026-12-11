@@ -297,8 +297,11 @@ func endTakenPodHoldReachesSecondClaim(t *testing.T) {
 	pause, _ := pauseLegion(t, st, pausedAt)
 	stopAndHold(t, st, pause, pausedAt.Add(time.Minute))
 	endPause(t, st, pause.ID, pausedAt.Add(2*time.Minute))
+	// The pause's stop covers pod-a (stopAndHold names no pod), so the record is written over the
+	// clean read of every head of its disk, which no stop refuses (RecordPodReplacement's
+	// allHeadsClean).
 	r := PodReplacement{Operation: "round", Issue: rootIssue, PodUID: "pod-a", Act: runtime.PodAct("pod-a"), Record: []byte(`{}`)}
-	if err := st.RecordPodReplacement(ctx, "legion", r); err != nil {
+	if err := st.RecordPodReplacement(ctx, "legion", r, true); err != nil {
 		t.Fatalf("record the replacement: %v", err)
 	}
 	const ownTask, secondTask = "the own claim's wake task", "the second claim's wake task"

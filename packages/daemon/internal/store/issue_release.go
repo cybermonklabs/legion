@@ -81,6 +81,12 @@ const (
 	// ReleaseCausePaused: the project is paused at the release's workspace check. The pause deletes
 	// no pod, so the release is cancelled before any role stops (IssueReleaseCheck).
 	ReleaseCausePaused
+	// ReleaseCausePauseStopped: a stop of a project's pause covers the pod the release's teardown
+	// takes, and the release's workspace check did not read every head of that pod's disk clean.
+	// Only the commit decides it, reading the stops in its own transaction and the stops the
+	// claims' machines owe the store (CommitIssueRelease's PauseStopFence), so a stop whose record
+	// committed before the commit, or whose record a machine still owes, cancels the release.
+	ReleaseCausePauseStopped
 )
 
 // String is the cause's name in a log line or a test's message. The hold the daemon records for
@@ -93,6 +99,8 @@ func (c ReleaseCause) String() string {
 		return "unauthorized"
 	case ReleaseCausePaused:
 		return "paused"
+	case ReleaseCausePauseStopped:
+		return "pause_stopped"
 	}
 	return "none"
 }
@@ -517,6 +525,40 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 	return decision, nil
 }
 
+// NoteConfirmedIssueReleaseTx records that explicit no-reader confirmation let the release's
+// workspace check proceed, on the teardown row of the current mark that holds checkRow. The
+// caller is in the check's transaction and supplies the pod and owed stops in fence, with
+// AllHeadsClean false. The serializer and the mark's update lock precede the fence's issue pause
+// lock, in the same order as CommitIssueRelease. A stale check, a release already committed or
+// taken, a stop covering the pod or a missing teardown row returns false; the caller must not
+// consume the confirmation or forget its decline unless this returns true.
+func NoteConfirmedIssueReleaseTx(ctx context.Context, tx pgx.Tx, project, issue string, checkRow int64, fence PauseStopFence) (bool, error) {
+	if err := treelifecycle.Serialize(ctx, tx); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, `select 1 from issue_releases where project = $1 and issue = $2 for update`,
+		project, issue); err != nil {
+		return false, fmt.Errorf("lock the release mark of %s: %w", issue, err)
+	}
+	mark, held, err := readReleaseMark(ctx, tx, project, issue, checkRow)
+	if err != nil || !held {
+		return false, err
+	}
+	if mark.committed || mark.released != 0 {
+		return false, nil
+	}
+	stopped, err := fence.refusesTx(ctx, tx, project, issue)
+	if err != nil || stopped {
+		return false, err
+	}
+	result, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{readConfirmed}', 'true'::jsonb)
+		where id = $1 and issue = $2 and kind = 'issue_release'`, mark.last, issue)
+	if err != nil {
+		return false, fmt.Errorf("note the confirmed workspace check of %s's release: %w", issue, err)
+	}
+	return result.RowsAffected() == 1, nil
+}
+
 // IssueRelease decides whether an idle release may now stop its issue's Sandbox, in one short
 // transaction under the shared serializer. It is ReleaseOver for a row the release's mark does
 // not hold, which is a teardown of a release that is over: one a role stop cancelled, having
@@ -554,7 +596,7 @@ func (s *Store) IssueReleaseCheck(ctx context.Context, project, issue string, ro
 // still in the workflow and its tree is live. The two order against each other because each
 // waits on the other's role stops: both read the same `suspend`, `issue_close` and `release` ops.
 func (s *Store) IssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
-	return s.issueRelease(ctx, project, release, outOfWorkflow, false)
+	return s.issueRelease(ctx, project, release, outOfWorkflow, nil)
 }
 
 // CommitIssueRelease is IssueRelease as the runtime reads it under the pod's launch turn, just
@@ -568,12 +610,26 @@ func (s *Store) IssueRelease(ctx context.Context, project string, release IssueR
 // IssueRelease answers ReleaseActs (ReleaseDecision.Committed), and CancelIssueRelease refuses
 // the mark. The teardown that runs again asks the runtime again, and then records the release
 // (RecordPodRelease), after which the runtime is not asked again (ReleaseDecision.PodTaken).
-func (s *Store) CommitIssueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
-	return s.issueRelease(ctx, project, release, outOfWorkflow, true)
+//
+// Before it commits, it reads the stops of the project's pauses itself, in the same transaction
+// (fence, PauseStopFence: the pod the teardown takes, whether the release's workspace check read
+// every head of that pod's disk clean, and the stops the claims' machines owe the store), and a
+// stop that covers the pod, a stopped row or an owed stop alike, cancels the release with
+// ReleaseCausePauseStopped and commits nothing, where every other read would let it act. The
+// transaction locks the mark `for update` right after the serializer, before it reads it, and
+// takes the issue's pause lock only after that, just before the read of the stops: a pause's stop
+// takes the mark `for share` and then that lock (internal/daemon's projectPause.stopTx), so the
+// two never wait on each other in a cycle. A stop whose transaction committed before this read
+// cancels the release; a stop that holds the mark first is waited for and then read; and a stop
+// that comes after the mark was locked waits for the commit and finds the release committed, which
+// it cannot undo. A mark already committed or recorded acts whatever the stops say, since the
+// runtime may have taken the pod.
+func (s *Store) CommitIssueRelease(ctx context.Context, project string, release IssueReleased, fence PauseStopFence, outOfWorkflow func(status string) bool) (ReleaseDecision, error) {
+	return s.issueRelease(ctx, project, release, outOfWorkflow, &fence)
 }
 
-// issueRelease is IssueRelease, and CommitIssueRelease where commit is true.
-func (s *Store) issueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool, commit bool) (ReleaseDecision, error) {
+// issueRelease is IssueRelease, and CommitIssueRelease where commit, its fence, is not nil.
+func (s *Store) issueRelease(ctx context.Context, project string, release IssueReleased, outOfWorkflow func(status string) bool, commit *PauseStopFence) (ReleaseDecision, error) {
 	if release.Issue == "" || release.Tree == "" || release.IssueGeneration == 0 || release.TreeGeneration == 0 || release.Row <= 0 {
 		return ReleaseDecision{}, errors.New("issue release requires issue, tree, both generations and its outbox row")
 	}
@@ -582,6 +638,12 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		decision = ReleaseDecision{}
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
+		}
+		if commit != nil {
+			if _, err := tx.Exec(ctx, `select 1 from issue_releases where project = $1 and issue = $2 for update`,
+				project, release.Issue); err != nil {
+				return fmt.Errorf("lock the release mark of %s: %w", release.Issue, err)
+			}
 		}
 		mark, held, err := readReleaseMark(ctx, tx, project, release.Issue, release.Row)
 		if err != nil || !held {
@@ -710,10 +772,23 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		if checking {
 			return wait.Errorf("issue %s release waits for its workspace check", release.Issue)
 		}
-		decision.Act, decision.Cause = ReleaseActs, ReleaseCauseNone
-		if !commit {
+		if commit == nil {
+			decision.Act, decision.Cause = ReleaseActs, ReleaseCauseNone
 			return nil
 		}
+		// The stops of the project's pauses, read here, in the commit's own transaction, after the
+		// mark's lock and the issue's pause lock, beside the stops the claims' machines owe
+		// (PauseStopFence): a stop that covers the pod over a check that did not read every head of
+		// its disk clean cancels the release, which then commits nothing (CommitIssueRelease).
+		stopped, err := commit.refusesTx(ctx, tx, project, release.Issue)
+		if err != nil {
+			return err
+		}
+		if stopped {
+			decision.Cause = ReleaseCausePauseStopped
+			return nil
+		}
+		decision.Act, decision.Cause = ReleaseActs, ReleaseCauseNone
 		if _, err := tx.Exec(ctx, `update issue_releases set committed = true where project = $1 and issue = $2`,
 			project, release.Issue); err != nil {
 			return fmt.Errorf("mark the release of %s committed: %w", release.Issue, err)

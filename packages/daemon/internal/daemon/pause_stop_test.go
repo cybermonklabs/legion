@@ -1446,13 +1446,13 @@ func (r *pauseRig) cancelRelease() {
 // declineRelease declines LEGION-208's release through the outbox's own decline, with the rig's
 // backstop, as a workspace check that read the workspace through role and found a commit no branch
 // or tag on origin holds does (idleRigUnpushed), and fails unless the decline was recorded. The
-// runner's supervisor has no runtime, so the decline names no pod (declineFor).
+// runner's supervisor has no runtime, so the decline names no pod (checkRead).
 func (r *pauseRig) declineRelease(role claim.Role) {
 	r.t.Helper()
 	runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, supervisor: &supervisor{}, project: "legion",
 		backstop: r.pauses.backstop, now: time.Now, log: quietLogger()}
 	check := record.IssueWorkspaceCheck{Tree: pauseIssue, Role: role}
-	if err := runner.declineRelease(r.ctx, pauseIssue, check, time.Now(), idleRigUnpushed, nil); err != nil {
+	if err := runner.declineRelease(r.ctx, pauseIssue, 0, check, true, runner.checkRead(pauseIssue, check, time.Now(), idleRigUnpushed, nil)); err != nil {
 		r.t.Fatalf("decline the release of %s while LEGION is paused: %v", pauseIssue, err)
 	}
 	if n := r.count(`select count(*) from idle_release_declines where issue = $1`, pauseIssue); n != 1 {

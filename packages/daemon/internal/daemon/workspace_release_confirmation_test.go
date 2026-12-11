@@ -17,9 +17,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const (
@@ -95,6 +97,420 @@ func TestNoReaderConfirmationAllowsIdleRelease(t *testing.T) {
 		t.Fatalf("the workspace was read %d times, want twice: the release reads before it goes on, the confirmation notwithstanding", reads)
 	}
 	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseIdleRelease)
+}
+
+// idleRigConfirmedTeardown is the Info line of an idle release's teardown that a person's
+// confirmation let go on over a check that found no path of the pod that can read it
+// (outbox.releaseIssue, teardownRead).
+const idleRigConfirmedTeardown = "outbox: released the idle pod of an issue that no path could read, on a person's confirmation that its workspace could go; its roles resume in the same sessions at the next wake"
+
+// The line of an idle release's teardown names the read its check made (teardownRead). Where a
+// person's confirmation let the release of P go on over a check that found no path of P that can
+// read it, the line says that the read failed and why, and that the confirmation let the release
+// through (workspaceReadConfirmed); no line of the release says that the read found no work.
+//
+// control:_a_clean_read: the line says that the read found no work, and names no confirmation.
+//
+// Where the teardown names the read of a confirmed release as a clean one, its line says that the
+// read found no work in a workspace that no path could read.
+func TestAConfirmedReleaseLogsItsFailedReadAndNeverThatItFoundNoWork(t *testing.T) {
+	t.Parallel()
+	for _, confirmed := range []bool{true, false} {
+		name := "a confirmation over a read that found no reader"
+		if !confirmed {
+			name = "control: a clean read"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig, logs, _ := stopReadRig(t)
+			var confirmation store.PodReleaseConfirmation
+			if confirmed {
+				readsNoReader(rig.rt.Runtime, rig.issue.Key, stoppedReleasePod)
+				rig.w.releaseIdlePods(ctx)
+				rig.drain(t)
+				wantNoReaderKept(t, readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, rig.rtSuspended() != 0), stoppedReleasePod, store.PodReleaseIdleRelease)
+				confirmation = confirmRelease(t, rig.st, rig.issue.Key, stoppedReleasePod)
+			} else {
+				readsClean(rig.rt.Runtime, rig.issue.Key, stoppedReleasePod)
+			}
+			rig.w.releaseIdlePods(ctx)
+			rig.drain(t)
+			if asked, suspended := rig.rt.teardownsAsked(), rig.rtSuspended(); !slices.Equal(asked, []string{"ReleaseIssue"}) || suspended != 1 {
+				t.Fatalf("the runtime was asked for the teardowns %v and took %d pods, want P's one release", asked, suspended)
+			}
+			byConfirmation, clean := loggedMessages(t, logs.String(), idleRigConfirmedTeardown), loggedMessages(t, logs.String(), idleRigIdleTeardown)
+			if !confirmed {
+				if len(clean) != 1 || len(byConfirmation) != 0 {
+					t.Fatalf("the release was logged %+v as clean and %+v as confirmed, want once as clean", clean, byConfirmation)
+				}
+				wantRead(t, "the release's line", clean[0], stoppedReleasePod, shimwire.ReadScopeOrdinary, "found no work")
+				if confirmedRead, named := clean[0]["workspaceReadConfirmed"]; named {
+					t.Errorf("the release's line names workspaceReadConfirmed %v, want no confirmation: the read was clean", confirmedRead)
+				}
+				return
+			}
+			wantUsed(t, rig.st, rig.issue.Key, confirmation.ID, store.PodReleaseIdleRelease)
+			if len(byConfirmation) != 1 || len(clean) != 0 {
+				t.Fatalf("the release was logged %+v as confirmed and %+v as clean, want once as confirmed", byConfirmation, clean)
+			}
+			line := byConfirmation[0]
+			wantRead(t, "the release's line", line, stoppedReleasePod, shimwire.ReadScopeOrdinary, "failed")
+			if line["workspaceReadConfirmed"] != true || line["workspaceReadError"] != "no path of the pod could read its workspace" {
+				t.Errorf("the release's line = %+v, want workspaceReadConfirmed true and the error that no path of the pod could read its workspace", line)
+			}
+			if found := loggedLines(t, logs.String(), `"workspaceRead":"found no work"`); len(found) != 0 {
+				t.Errorf("the log holds %+v, want no line that says the read found no work: no path of P could read it", found)
+			}
+		})
+	}
+}
+
+// A release's check that finds no reader of P, of which a person's confirmation holds, while the
+// machine of a claim of the issue is in a decision at the check's reading of the claims' views,
+// decides nothing (checkDecidingWait): the decision here is the pause's stop of the tester, whose
+// transaction has not answered, so neither the machine's view nor the store shows the stop yet.
+// The check's row waits (wait.ErrWaiting), logged as such with why: the decline of P is not
+// written again, no hold is recorded, the confirmation stays unused and the release's mark stands,
+// and nothing commits the release or takes P. Once the decision ends with the stop owed, naming P,
+// the row's next attempt reads that stop, and P stays with the confirmation still unused.
+//
+// control:_no_machine_in_a_decision: the check lets the release go on by the confirmation, which
+// reads used by the idle release, and the teardown takes P once.
+//
+// Where the check declines P while a machine decides, the decline is written again and the
+// release ends, with a confirmation that held left unused.
+func TestANoReaderCheckWaitsWhileAMachineOfItsIssueDecides(t *testing.T) {
+	t.Parallel()
+	for _, deciding := range []bool{true, false} {
+		name := "a machine in a decision"
+		if !deciding {
+			name = "control: no machine in a decision"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig, logs, watch := stopReadRig(t)
+			readsNoReader(rig.rt.Runtime, rig.issue.Key, stoppedReleasePod)
+			rig.w.releaseIdlePods(ctx)
+			rig.drain(t)
+			if out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, rig.rtSuspended() != 0); out.acted || out.reason != pods.DeclineWorkspaceNoReader {
+				t.Fatalf("the first unread release = %+v, want its pod kept for a person's confirmation", out)
+			}
+			var start, finish func()
+			if deciding {
+				start, finish = decidingStop(t, rig)
+			}
+			confirmed := confirmRelease(t, rig.st, rig.issue.Key, stoppedReleasePod)
+			rig.w.releaseIdlePods(ctx)
+			if !rig.marked(t) {
+				t.Fatal("the pass after the confirmation marked no release of P, want the confirmed release marked")
+			}
+			if !deciding {
+				rig.drain(t)
+				wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseIdleRelease)
+				if asked, suspended := rig.rt.teardownsAsked(), rig.rtSuspended(); !slices.Equal(asked, []string{"ReleaseIssue"}) || suspended != 1 || watch.commits.Load() != 1 {
+					t.Fatalf("the runtime was asked for the teardowns %v, took %d pods and the release was committed %d times; want P taken once by the confirmation",
+						asked, suspended, watch.commits.Load())
+				}
+				return
+			}
+
+			version, holds := declineVersion(t, rig.pool, rig.issue.Key), len(rig.records(t).Holds)
+			start()
+			rig.drain(t)
+			waited := false
+			for _, line := range loggedMessages(t, logs.String(), "outbox row waits") {
+				why, _ := line["error"].(string)
+				waited = waited || (line["kind"] == string(record.OutboxKindIssueBundle) && strings.Contains(why, checkDecidingWait))
+			}
+			if !waited {
+				t.Errorf("the check's row was logged waiting %+v, want once with why: %q", loggedMessages(t, logs.String(), "outbox row waits"), checkDecidingWait)
+			}
+			if got := declineVersion(t, rig.pool, rig.issue.Key); got != version {
+				t.Errorf("the check wrote the decline of P (version %s, then %s) while a machine decided, want it untouched", version, got)
+			}
+			if got := len(rig.records(t).Holds); got != holds {
+				t.Errorf("the check recorded %d holds while a machine decided, want none: %+v", got-holds, rig.records(t).Holds)
+			}
+			wantUnused(t, rig.st, rig.issue.Key, confirmed.ID)
+			if !rig.marked(t) {
+				t.Error("the release's mark is gone, want it standing: the check neither let the release go on nor declined it")
+			}
+			if suspended, commits := rig.rtSuspended(), watch.commits.Load(); suspended != 0 || commits != 0 {
+				t.Fatalf("the runtime took %d pods and the release was committed %d times while a machine decided, want neither", suspended, commits)
+			}
+
+			finish()
+			if _, err := rig.pool.Exec(ctx, `update outbox set next_at = now() where issue = $1`, rig.issue.Key); err != nil {
+				t.Fatalf("make the waiting rows due: %v", err)
+			}
+			rig.drain(t)
+			wantUnused(t, rig.st, rig.issue.Key, confirmed.ID)
+			if suspended, commits := rig.rtSuspended(), watch.commits.Load(); suspended != 0 || commits != 0 {
+				t.Fatalf("the runtime took %d pods and the release was committed %d times once the stop was owed, want neither: the stop covers P", suspended, commits)
+			}
+			if out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, false); out.reason != pods.DeclineWorkspaceNoReader || out.pod != stoppedReleasePod {
+				t.Fatalf("the decline after the decision ended reads %q of pod %q, want %s of P", out.reason, out.pod, pods.DeclineWorkspaceNoReader)
+			}
+		})
+	}
+}
+
+// A pause stop that covers a release's pod before its check prevents that check from using a
+// confirmation. The mark chose an all-head read from an unused hold alone; the stop arrives
+// before the check, which finds no reader and keeps the pod with the confirmation unused.
+func TestNoReaderConfirmationOfAnAlreadyPauseStoppedReleaseStaysUnused(t *testing.T) {
+	t.Parallel()
+	for _, stop := range []string{"recorded", "owed"} {
+		t.Run(stop, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig, _, watch := stopReadRig(t)
+			readsNoReader(rig.rt.Runtime, rig.issue.Key, stoppedReleasePod)
+			rig.w.releaseIdlePods(ctx)
+			rig.drain(t)
+			if out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, rig.rtSuspended() != 0); out.acted || out.reason != pods.DeclineWorkspaceNoReader {
+				t.Fatalf("the first unread release = %+v, want its pod kept for a person's confirmation", out)
+			}
+			rig.stopEveryClaim(t)
+			at := time.Now().UTC().Add(-time.Hour)
+			pause := openLegionPause(t, rig.pool, at)
+			holdLegionPod(t, rig.st, pause, rig.issue.Key, at)
+			endLegionPause(t, rig.pool, pause, at.Add(time.Minute))
+			var stopPod func()
+			if stop == "owed" {
+				stopPod = owedStopDuringCheck(t, rig)
+			} else {
+				stopPod = func() { rig.stopRowIn(t, stoppedReleasePod) }
+			}
+			confirmed := confirmRelease(t, rig.st, rig.issue.Key, stoppedReleasePod)
+			queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) })
+			if want := []string{"issue_bundle", "issue_release"}; !slices.Equal(queued, want) {
+				t.Fatalf("queued rows = %v, want the unused pod's all-head check and its teardown", queued)
+			}
+			rig.wantEveryHeadMarked(t)
+			stopPod()
+			rig.drain(t)
+
+			wantUnused(t, rig.st, rig.issue.Key, confirmed.ID)
+			if asked := rig.rt.teardownsAsked(); len(asked) != 0 || rig.rtSuspended() != 0 || watch.commits.Load() != 0 {
+				t.Fatalf("teardowns asked = %v, pods taken = %d and commits = %d, want the stop-covered pod kept at its check",
+					asked, rig.rtSuspended(), watch.commits.Load())
+			}
+			if rig.marked(t) || !rig.declined(t) {
+				t.Fatal("the unread check left a release marked or no decline, want the pod kept under its decline")
+			}
+			if reads := rig.rt.CallsOf("PodWorkspaceWork"); len(reads) != 1 || !reads[0].AllHeads {
+				t.Fatalf("the launcher's reads = %+v, want the confirmed attempt's one read of every head", reads)
+			}
+			if releases := rig.records(t).Releases; len(releases) != 0 {
+				t.Fatalf("releases = %+v, want none for the pod the pause stopped a role in", releases)
+			}
+		})
+	}
+}
+
+// Once an unread decline covers a pause-stopped pod, confirmation cannot end that decline's
+// hold in either release pass. Repeated passes keep the pod without asking its disk again.
+func TestNoReaderConfirmationDoesNotRetryAPauseStoppedRelease(t *testing.T) {
+	t.Parallel()
+	for _, pass := range []string{"idle", "unowned"} {
+		for _, stop := range []string{"recorded", "owed"} {
+			t.Run(pass+"/"+stop, func(t *testing.T) {
+				t.Parallel()
+				ctx := context.Background()
+				rig, _, watch := stopReadRig(t)
+				readsNoReader(rig.rt.Runtime, rig.issue.Key, stoppedReleasePod)
+				release := rig.w.releaseIdlePods
+				wantRows := []string{"issue_bundle", "supervise:release", "issue_release"}
+				if pass == "unowned" {
+					rig.stopEveryClaim(t)
+					release = rig.w.releaseUnownedPods
+					wantRows = []string{"issue_bundle", "issue_release"}
+				}
+				if stop == "owed" {
+					owedStopDuringCheck(t, rig)()
+				} else {
+					rig.stopRowIn(t, stoppedReleasePod)
+				}
+				if queued := rig.queuedBy(t, func() { release(ctx) }); !slices.Equal(queued, wantRows) {
+					t.Fatalf("the first release queued %v, want %v", queued, wantRows)
+				}
+				rig.wantEveryHeadMarked(t)
+				rig.drain(t)
+				if out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, rig.rtSuspended() != 0); out.acted || out.reason != pods.DeclineWorkspaceNoReader {
+					t.Fatalf("the stop-covered unread release = %+v, want the pod kept for its unread workspace", out)
+				}
+				confirmed := confirmRelease(t, rig.st, rig.issue.Key, stoppedReleasePod)
+				for range 3 {
+					if queued := rig.queuedBy(t, func() { release(ctx) }); len(queued) != 0 {
+						t.Errorf("a later %s pass queued %v, want no retry of the stop-covered unread pod", pass, queued)
+					}
+					rig.drain(t)
+				}
+				if reads := rig.rt.CallsOf("PodWorkspaceWork"); len(reads) != 1 || !reads[0].AllHeads {
+					t.Errorf("the launcher's reads after confirmation and three more passes = %+v, want only the first all-head read", reads)
+				}
+				if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) != 0 {
+					t.Errorf("role workspace reads = %+v, want none of the pause-stopped disk", reads)
+				}
+				if asked := rig.rt.teardownsAsked(); len(asked) != 0 || rig.rtSuspended() != 0 || watch.commits.Load() != 0 {
+					t.Errorf("teardowns asked = %v, pods taken = %d and commits = %d, want the confirmed stop-covered pod kept",
+						asked, rig.rtSuspended(), watch.commits.Load())
+				}
+				if rig.marked(t) || !rig.declined(t) {
+					t.Error("the repeated passes left a mark or no decline, want the unread decline to keep the pod")
+				}
+				wantUnused(t, rig.st, rig.issue.Key, confirmed.ID)
+			})
+		}
+	}
+}
+
+// A left-pod close is outside the pause-stop clean-all-head rule. The stop must not make its
+// no-reader decline ignore a valid confirmation: the close still stops the planner and takes
+// the pod once.
+func TestNoReaderConfirmationStillClosesAPauseStoppedLeftPod(t *testing.T) {
+	t.Parallel()
+	rig, out := leftPodCloseOverRead(t, readsNoReader)
+	if out.acted || out.reason != pods.DeclineWorkspaceNoReader {
+		t.Fatalf("the first unread close = %+v, want the pod kept for a person's confirmation", out)
+	}
+	parked := suspendedPods(rig)
+	rig.stopRowIn(t, readerPod)
+	confirmed := confirmRelease(t, rig.st, rig.issue.Key, readerPod)
+	idlePasses(rig)
+	rig.drain(t)
+	if suspended := suspendedPods(rig); suspended != parked+1 {
+		t.Fatalf("Sandbox suspensions = %d, want the park's and the stop-covered left pod's confirmed close (%d)", suspended, parked+1)
+	}
+	if c := rig.machine.Claim(); c.State != supervise.StateSuspended {
+		t.Errorf("the planner = %s, want it stopped by the confirmed close", c.State)
+	}
+	wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseLeftPodClose)
+}
+
+// An unused hold with no pause stop makes an unowned release read every head. Its unread check
+// genuinely uses the confirmation, but that is not a clean all-head proof: a stop that lands
+// before teardown must still keep the pod. The teardown waits until after the check so its next
+// run reloads the persisted confirmation marker rather than using an in-memory payload.
+func TestAPauseStopAfterAConfirmedAllHeadsCheckCancelsTheRelease(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		stop  string
+		pod   string
+		keeps bool
+	}{
+		{name: "a_recorded_stop_just_before_commit", stop: "recorded", pod: stoppedReleasePod, keeps: true},
+		{name: "a_recorded_stop_with_no_pod_just_before_commit", stop: "recorded", keeps: true},
+		{name: "an_owed_stop_between_check_and_teardown", stop: "owed", keeps: true},
+		{name: "control_a_recorded_stop_of_another_pod", stop: "recorded", pod: stoppedReleaseOtherPod},
+		{name: "control_no_stop"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig, logs, watch := stopReadRig(t)
+			readsNoReader(rig.rt.Runtime, rig.issue.Key, stoppedReleasePod)
+			rig.w.releaseIdlePods(ctx)
+			rig.drain(t)
+			if out := readerOutcomeOf(t, rig.pool, rig.st, rig.issue.Key, rig.rtSuspended() != 0); out.acted || out.reason != pods.DeclineWorkspaceNoReader {
+				t.Fatalf("the first unread release = %+v, want its pod kept for a person's confirmation", out)
+			}
+			rig.stopEveryClaim(t)
+			at := time.Now().UTC().Add(-time.Hour)
+			pause := openLegionPause(t, rig.pool, at)
+			holdLegionPod(t, rig.st, pause, rig.issue.Key, at)
+			endLegionPause(t, rig.pool, pause, at.Add(time.Minute))
+			// Launch the owed-stop fixture before consent, but stop it only after the check has
+			// used that consent. No stop covers P while the release chooses its all-head read.
+			var afterCheck func()
+			if tc.stop == "owed" {
+				afterCheck = owedStopDuringCheck(t, rig)
+			}
+			confirmed := confirmRelease(t, rig.st, rig.issue.Key, stoppedReleasePod)
+			queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(ctx) })
+			if want := []string{"issue_bundle", "issue_release"}; !slices.Equal(queued, want) {
+				t.Fatalf("queued rows = %v, want the unused pod's all-head check and its teardown", queued)
+			}
+			rig.wantEveryHeadMarked(t)
+			holdTeardownBack(t, rig)
+			rig.drain(t)
+
+			wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseIdleRelease)
+			var teardown record.IssueRelease
+			rig.queuedPayload(t, record.OutboxKindIssueRelease, &teardown)
+			if teardown.PodUID != stoppedReleasePod || teardown.ReadScope != shimwire.ReadScopeAllHeads || !teardown.ReadConfirmed {
+				t.Fatalf("the teardown reloaded after its check = %+v, want P's confirmed all-head read, not a clean-read proof", teardown)
+			}
+			if reads := rig.rt.CallsOf("PodWorkspaceWork"); len(reads) != 1 || !reads[0].AllHeads {
+				t.Fatalf("the launcher's reads = %+v, want the confirmed check's one read of every head", reads)
+			}
+			if asked := rig.rt.teardownsAsked(); len(asked) != 0 {
+				t.Fatalf("the runtime was asked for %v before the held-back teardown, want the confirmation used by the check alone", asked)
+			}
+			landed := false
+			if tc.stop == "recorded" {
+				watch.before = func() {
+					if views := rig.runner.stopViewsOf(rig.issue.Key); views.deciding.token != "" || views.owed.Covers(stoppedReleasePod) {
+						t.Errorf("the claims' views before the commit = %+v, want the late stop to land in the store alone", views)
+					}
+					rig.stopRowIn(t, tc.pod)
+					landed = true
+				}
+			} else if afterCheck != nil {
+				afterCheck()
+			}
+			teardownDueAgain(t, rig, false)
+			rig.drain(t)
+
+			if tc.stop == "recorded" && !landed {
+				t.Fatal("the teardown never reached its commit, so no stop landed between its views and its commit")
+			}
+			wantUsed(t, rig.st, rig.issue.Key, confirmed.ID, store.PodReleaseIdleRelease)
+			asked, suspended, commits := rig.rt.teardownsAsked(), rig.rtSuspended(), watch.commits.Load()
+			if !slices.Equal(asked, []string{"ReleaseIssue"}) || rig.marked(t) {
+				t.Fatalf("teardowns asked = %v and mark stands = %t, want one completed teardown decision", asked, rig.marked(t))
+			}
+			if tc.keeps {
+				if suspended != 0 || commits != 0 || rig.rt.refusals() != 1 {
+					t.Fatalf("pods taken = %d, commits = %d and refusals = %d, want the confirmed read's late-stop fence to take nothing",
+						suspended, commits, rig.rt.refusals())
+				}
+				records := rig.records(t)
+				hold := workflow.IdleHoldPauseStoppedAfterCheck.String()
+				holds := 0
+				for _, recorded := range records.Holds {
+					if recorded.Reason == hold {
+						holds++
+					}
+				}
+				if len(records.Releases) != 0 || holds != 1 {
+					t.Errorf("releases = %+v and holds = %+v, want no release and one %s after the initial no-reader hold", records.Releases, records.Holds, hold)
+				}
+				if lines := loggedMessages(t, logs.String(), pauseStoppedAfterCheckLine); len(lines) != 1 ||
+					lines[0]["pod"] != stoppedReleasePod || lines[0]["workspaceReadScope"] != shimwire.ReadScopeAllHeads || lines[0]["hold"] != hold {
+					t.Errorf("the teardown's pause-stop lines = %+v, want one cancel of P after its confirmed all-head check", lines)
+				}
+				if lines := loggedMessages(t, logs.String(), idleRigUnownedCancel); len(lines) != 1 || lines[0]["hold"] != hold {
+					t.Errorf("the release's cancel lines = %+v, want one naming %s", lines, hold)
+				}
+				return
+			}
+			if suspended != 1 || commits != 1 || rig.rt.refusals() != 0 {
+				t.Fatalf("pods taken = %d, commits = %d and refusals = %d, want the confirmed release of P to proceed once",
+					suspended, commits, rig.rt.refusals())
+			}
+			if records := rig.records(t); len(records.Releases) != 1 {
+				t.Errorf("releases = %+v, want P's one completed confirmed release", records.Releases)
+			}
+			if lines := loggedMessages(t, logs.String(), pauseStoppedAfterCheckLine); len(lines) != 0 {
+				t.Errorf("the teardown's pause-stop lines = %+v, want none: no stop covers P", lines)
+			}
+		})
+	}
 }
 
 // The close of a left pod no path can read keeps the pod until a person confirms; the next passes
@@ -474,7 +890,8 @@ func TestALiveRoundKeepsAStaleConfirmationAndTheIdleReleaseTakesAFreshOne(t *tes
 		// The round's keep an hour ago, so the implementer's turn after it ended before the
 		// session's last report, which leaves the pod quiet for the idle release.
 		kept, err := noReaderDecline(rig.issue.Key, claim.RoleImplementer, store.PodReleaseUpdateRound, time.Now().UTC().Add(-time.Hour),
-			noReaderRead(rig.issue.Key, readerPod), store.DeclinedWork{}, roundNoReaderFacts(supervise.PodRound(readerPod), requestedPodUpdateReasons, workspaceRead{}, nil)...)
+			noReaderRead(rig.issue.Key, readerPod), store.DeclinedWork{}, false,
+			roundNoReaderFacts(supervise.PodRound(readerPod), requestedPodUpdateReasons, workspaceRead{}, nil)...)
 		if err != nil {
 			t.Fatal(err)
 		}

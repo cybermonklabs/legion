@@ -350,8 +350,18 @@ func (t TakenPod) Tells() bool { return t.Err != nil || t.Work.HoldsWork() }
 // runtime hands it before the replacement takes anything (internal/daemon's recordLaunchTakes):
 // the daemon keeps what the replacement is about to take, durably, so that the architect's notice
 // of it goes out even where the launch or the daemon stops once the disk is taken (Sol's points 1
-// and 2 on #5285). An error is the launch's, which then takes nothing.
+// and 2 on #5285). An error is the launch's, which then takes nothing. An error that is
+// ErrPauseStopCovers is the record's refusal of the act: the launch keeps the pod and waits for
+// its update round, charging nothing, as it does where its own reading of the stops finds one.
 type LaunchTakes func(ctx context.Context, taken TakenPod) error
+
+// ErrPauseStopCovers is the daemon's refusal of a replacement of an issue pod at the replacement's
+// record (internal/store's RecordPodReplacement): an update round's replacement, or a launch's own
+// (LaunchTakes). A stop of a project's pause whose record committed after the last reading of the
+// stops before the act (for a launch's own, its PauseStopCovers) and before the record covers the
+// pod the act takes, and the act was not decided over the clean read of every head of that pod's
+// disk. The daemon wrote no record, and the act takes nothing.
+var ErrPauseStopCovers = errors.New("a stop of a project's pause covers the pod the act would take, and the act was not decided over the clean read of every head of its disk")
 
 // LaunchTook is the daemon's word of a launch's own replacement of an issue pod, which the runtime
 // hands it once the act is made and confirmed (internal/daemon's tellLaunchTook): the pod gone,
@@ -872,6 +882,30 @@ type StartedAt struct {
 // not hold.
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 
+// ReadAttrs is a read of an issue's workspace as the lines of an act after it name it: what it
+// found (workspaceRead: "found work", "found no work" or "failed"), who made it (by: the role, or
+// "launcher" for the pod's launcher), its scope (shimwire.ReadScope of allHeads) and the pod it
+// read, then the working-copy commit, whether it held a change, the first work commits and how
+// many there are in all, and the merged heads the read was sent (WorkspaceWork.MergedHeads), so a
+// reader can tell which commits kept the pod and against which heads; or the error it failed with.
+// The update round's lines and the release's (internal/daemon's workspaceRead.attrs) and a
+// launch's own (internal/runtime/sandbox's launchRead.attrs) name a read by it, so each names a
+// read in the same words.
+func ReadAttrs(by string, allHeads bool, pod string, work WorkspaceWork, err error) []any {
+	scope := shimwire.ReadScope(allHeads)
+	if err != nil {
+		return []any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
+			"workspaceReadError", err.Error()}
+	}
+	found := "found no work"
+	if work.HoldsWork() {
+		found = "found work"
+	}
+	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
+		"workspaceHead", work.Head, "workspaceChanged", work.Changed, "workspaceCommits", work.Commits, "workspaceCommitCount", work.Count,
+		"workspaceMergedHeads", work.MergedHeads}
+}
+
 // WorkspaceWorkOf is the read that a reader's answer to a `workspace-work` request carries, for
 // each caller that asks one: internal/stream's Conn.WorkspaceWork, through a role's shim, and
 // internal/runtime/sandbox's read through a pod's launcher (R6 of #5285). An answer
@@ -992,6 +1026,75 @@ type VolumeReported func(ctx context.Context, issue, podUID string, report shimw
 // pod, so the role is launched once rather than into a pod the round is about to replace. An error
 // fails the launch as any of its steps does.
 type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string) (bool, error)
+
+// PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a role of
+// issue (internal/daemon's pauseStopCovers) for podUID, a pod of issue's Sandbox that the launch of
+// token's claim would end for a reason of its own (a live pod, or one that is not live and not
+// already being deleted). A stop covers the pod where it names that pod, or names no pod yet. The
+// stops are the store's stopped rows, of any pause, ended or open, and the stops the machines of
+// the issue's claims owe the store, from the moment a machine makes one. The runtime asks it under
+// the pod's launch turn, and the answer is one of three (PauseStopAnswer): no stop covers the pod;
+// a stop covers it, so a launcher of the pod reads every head of its disk first and the launch keeps
+// the pod where that read finds work or cannot be made, as it cannot for a pod that is not live,
+// which runs no launcher; or the launch keeps the pod now, with no read, for the reason the answer
+// gives. A launch that makes a read of its own before its act (a replacement's ordinary read of a
+// live pod) asks again after that read where its first answer was that no stop covers the pod, and
+// a stop that covers it then keeps the pod, since the stop came during a read that was not of every
+// head. An error fails the launch as any of its steps does.
+type PauseStopCovers func(ctx context.Context, token claim.Token, issue, podUID string) (PauseStopAnswer, error)
+
+// PauseStopAnswer is the daemon's answer to a launch's question of PauseStopCovers: its outcome,
+// and for PauseStopKeepNow why the launch keeps the pod. The zero answer is PauseStopNone.
+type PauseStopAnswer struct {
+	Outcome PauseStopOutcome
+	// Why is why the launch keeps the pod with no read, in words that follow "the daemon keeps the
+	// pod: " (PauseStopKeepNow), and "" for the other outcomes.
+	Why string
+}
+
+// PauseStopOutcome is which of three things the daemon's answer to PauseStopCovers says of a pod.
+type PauseStopOutcome int
+
+const (
+	// PauseStopNone is a pod no stop of a project's pause covers: the launch's act goes on as it
+	// would with no stop.
+	PauseStopNone PauseStopOutcome = iota
+	// PauseStopReadEveryHead is a pod a stop covers whose disk a launcher of the pod reads every
+	// head of before the act, which goes on only where that read finds nothing that origin lacks.
+	PauseStopReadEveryHead
+	// PauseStopKeepNow is a pod the launch keeps now, with no read, for PauseStopAnswer.Why: a
+	// stop covers it and the issue's decline of the pod stands, after a read that found work that
+	// origin lacks or could not be made, so a read now would find the same; or a pause of the
+	// project is in force and a sibling claim's machine is in a decision, which can be the
+	// pause's stop of that claim, not yet published as owed or recorded.
+	PauseStopKeepNow
+)
+
+// PauseStopKept is the daemon's record of a launch's keep of a pod a stop of a project's pause
+// covers, over the launcher's read of every head of its disk that found work that origin lacks or
+// could not be made (internal/daemon's recordPauseStopKept): the issue's decline of the pod, which
+// tells nobody, as an update round's keep over that read records it. While that decline stands, the
+// daemon answers the next launch that asks of the pod PauseStopKeepNow, so a launch that waits for
+// the pod's update round, and is tried again every minute, reads the disk again only once something
+// that can change what the read finds has happened: a live claim of the issue starts a turn, a
+// claim's process is started again, the issue has another pod, or, for a read that could not be
+// made, the retry time passes. The runtime calls it under the pod's launch turn, once for each such
+// read. It returns nothing: the launch keeps the pod whatever becomes of the record, and the daemon
+// logs a record the store does not take.
+type PauseStopKept func(ctx context.Context, kept KeptPod)
+
+// KeptPod is a launch's keep of a pod a stop of a project's pause covers (PauseStopKept): the claim
+// whose launch kept it, its issue, the pod's uid, the moment the launcher's read of every head of
+// the pod's disk began, and what that read found (Work) or the error it failed with (Err), a pod
+// that is not live among them.
+type KeptPod struct {
+	Claim  claim.Token
+	Issue  string
+	PodUID string
+	At     time.Time
+	Work   WorkspaceWork
+	Err    error
+}
 
 // RegistrationDeadline is the registration deadline's base Boot×RegistrationIntervals bound plus
 // grace: the supervisor's armRegistration calls it with ProvisionBound before a claim's hello and

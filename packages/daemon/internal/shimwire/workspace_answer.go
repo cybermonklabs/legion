@@ -20,6 +20,26 @@ import (
 // reason keeps readable.
 const MaxAnswerErrorBytes = 4 << 10
 
+// The scopes of a read of an issue's workspace, as the lines that name a read call them
+// (internal/runtime's ReadAttrs) and as a release's teardown row records the scope of the read
+// before it (internal/record's IssueRelease.ReadScope): ReadScopeAllHeads for the pod's launcher's
+// read of every head of the disk (WorkspaceWork.AllHeads), and ReadScopeOrdinary for the read of
+// the work under working copies and bookmarks. ReadScope is the one step from AllHeads to the
+// scope.
+const (
+	ReadScopeAllHeads = "allHeads"
+	ReadScopeOrdinary = "ordinary"
+)
+
+// ReadScope is the scope of a read of an issue's workspace: ReadScopeAllHeads where it read every
+// head of the disk (allHeads), else ReadScopeOrdinary.
+func ReadScope(allHeads bool) string {
+	if allHeads {
+		return ReadScopeAllHeads
+	}
+	return ReadScopeOrdinary
+}
+
 // CutAnswerError is reason as a one-line answer carries it: with any credential a URL in it names
 // taken out (redact.URLCredentials), all of it when it is at most MaxAnswerErrorBytes, and otherwise
 // its first and its last half of that bound, each cut where a UTF-8 character starts, with a line

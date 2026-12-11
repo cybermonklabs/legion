@@ -535,7 +535,7 @@ func fixtureRows(t *testing.T) []planRow {
 			bounds: []pgplan.Bound{mark, byIssue(2), scans(byTokenScan(), release), byIssue(2), byIssue(2)},
 			call: func(ctx context.Context, f *planFixture) error {
 				_, err := f.st.issueRelease(ctx, "legion", IssueReleased{Issue: "LEGION-45", Tree: planTree, IssueGeneration: 1,
-					TreeGeneration: 1, Row: 5}, outOfWorkflow, false)
+					TreeGeneration: 1, Row: 5}, outOfWorkflow, nil)
 				return err
 			},
 		},

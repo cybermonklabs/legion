@@ -7,6 +7,7 @@ package pods
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -484,6 +485,13 @@ type IdleView struct {
 	// issue's live pod lacks every role in it (runtime.IssuePodRoles.PodLacks), the hold reads
 	// as unused while PauseHeld stays true for the all-heads read.
 	PauseRolesOnly []claim.Role
+	// PauseStops is what the stops of the project's pauses that stopped a role of the issue say of
+	// its pods (PauseStopCovers): the store fills it from the rows of project_pause_stops that
+	// ended `stopped`, of any pause, ended or open (store's readIdleView), and the daemon's release
+	// passes add the stops the issue's claims' machines owe the store (supervise.ClaimView.OwedStops)
+	// before a rule reads the view. A pod a stop covers is removed only after a read of every head
+	// of its disk finds nothing that origin lacks, however many roles of it have run since the stop.
+	PauseStops PauseStopPods
 	// Holding is whether a hold streak of this pod is running (store's pod_holds). The rule
 	// never reads it: it is here because the daemon's pass needs it to know whether it has a
 	// streak to end, and the view is the one read of the pod that pass already makes.
@@ -501,6 +509,54 @@ type IdleView struct {
 // IsRoot is whether the issue is its tree's root, the one issue a root's own wait on a person
 // holds: the children of a root that waits on a person are released like any other issue.
 func (v IdleView) IsRoot() bool { return v.Issue == v.Tree }
+
+// PauseStopCovers is whether a stop of a pause covers the issue's live pod (PauseStops,
+// PauseStopPods.Covers). It is false where the runtime could not say which pod the issue has
+// (PodUID ""), since a stop covers a pod and no pod is named.
+func (v IdleView) PauseStopCovers() bool { return v.PauseStops.Covers(v.PodUID) }
+
+// PauseStopPods is what the stops of a project's pauses that stopped roles of one issue say of the
+// issue's pods: the pods those stops stopped a role in, and whether a stop names no pod yet. A
+// stop covers the pod it names until that pod goes. It is a record type for the reason IdleView
+// is: the store reads it, the daemon adds what the claims' machines owe the store, and the rules
+// that read it are the daemon's.
+type PauseStopPods struct {
+	// Pods are the uids of the pods the stops name, each once, sorted.
+	Pods []string
+	// Unbound is whether a stop names no pod yet: a stop row written before the store kept a
+	// stop's pod, or one whose pod was not known, that the daemon has not yet bound to the issue's
+	// live pod (store.Store.BindPauseStopPods), or a stop a claim's machine owes the store whose
+	// pod the machine could not name (supervise.PauseStop.PodUID ""). Such a stop covers whatever
+	// pod the issue has.
+	Unbound bool
+}
+
+// With adds pod once in sorted order, or marks the stops Unbound when pod is unknown (""). It never
+// writes p's array, which a caller may still hold: the insert is into the pods clipped to their
+// length, which leaves it no spare capacity to write in place.
+func (p PauseStopPods) With(pod string) PauseStopPods {
+	if pod == "" {
+		p.Unbound = true
+	} else if at, found := slices.BinarySearch(p.Pods, pod); !found {
+		p.Pods = slices.Insert(slices.Clip(p.Pods), at, pod)
+	}
+	return p
+}
+
+// Merge adds every pod covered by other and keeps Unbound from either set of stops.
+func (p PauseStopPods) Merge(other PauseStopPods) PauseStopPods {
+	for _, pod := range other.Pods {
+		p = p.With(pod)
+	}
+	p.Unbound = p.Unbound || other.Unbound
+	return p
+}
+
+// Covers is whether a stop covers pod: pod names a pod, and a stop names it, or a stop names none
+// yet (Unbound).
+func (p PauseStopPods) Covers(pod string) bool {
+	return pod != "" && (p.Unbound || slices.Contains(p.Pods, pod))
+}
 
 // Standing is where one issue stands in the plain fields the pod gate reads: its phase, its
 // Dispatch status, whether it lingers after a close, and whether a retro after its close holds its
@@ -655,14 +711,22 @@ func (c ReleaseConfirmation) Holds(pod string, claims []IdleClaim) bool {
 // same count of commits and the same change) keeps At and tells nobody (store's
 // DeclineIssueRelease): the role was told at At, and telling it again would start another turn for
 // nothing.
+//
+// ControllerTold is whether the row is the project's controller's, which told the controller of
+// the pod the row names: its role is the controller, and the pod the row told of is that pod, or
+// one the runtime could not name (store's recordDecline, which queues the controller's
+// update-stalled notice in the transaction that writes such a row). Every other decline told the
+// controller nothing, the silent keep of a read of every head (internal/daemon's
+// silentKeptDecline), which told nobody, among them.
 type IdleDecline struct {
-	At           time.Time
-	CheckedAt    time.Time
-	Reason       string
-	StartedRow   int64
-	PodUID       string
-	Work         bool
-	Confirmation ReleaseConfirmation
+	At             time.Time
+	CheckedAt      time.Time
+	Reason         string
+	StartedRow     int64
+	PodUID         string
+	Work           bool
+	ControllerTold bool
+	Confirmation   ReleaseConfirmation
 }
 
 // Stands is whether the decline still holds the pod at now, so that the pass marks no release,
@@ -733,19 +797,19 @@ func (d IdleDecline) StartedSince(startRow int64) bool { return startRow > d.Sta
 
 // TurnedSince is whether a claim whose newest turn started at turnStart started that turn after the
 // decline's last check (StartedSince).
-func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.checked()) }
+func (d IdleDecline) TurnedSince(turnStart time.Time) bool { return turnStart.After(d.Checked()) }
 
 // CheckedSince is whether the decline's last check began at at or after it, read against the
 // moment the oldest start or claim that waits on the pod began to wait: a decline checked before
 // every such wait began was read for nothing that waits now, so it holds back no update round for
 // them. A check at the very moment the wait began is read as one made for it.
-func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.checked().Before(at) }
+func (d IdleDecline) CheckedSince(at time.Time) bool { return !d.Checked().Before(at) }
 
 // RetryDue is whether the decline is of a read that failed (DeclineWorkspaceUnread) and
 // DeclineUnreadRetry has passed at now since its last check (Stands). A decline of a pod no path
 // can read (DeclineWorkspaceNoReader) is never due: the same read gets the same answer.
 func (d IdleDecline) RetryDue(now time.Time) bool {
-	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.checked().Add(DeclineUnreadRetry))
+	return d.Reason == DeclineWorkspaceUnread && !now.Before(d.Checked().Add(DeclineUnreadRetry))
 }
 
 // Confirmed is whether the decline is of a pod no path can read (DeclineWorkspaceNoReader), names
@@ -768,9 +832,10 @@ func (d IdleDecline) podMoved(v IdleView) bool {
 	return d.PodUID != "" && v.PodUID != "" && d.PodUID != v.PodUID
 }
 
-// checked is the moment of the decline's last check, which is its first moment where no later
-// check has read the same work.
-func (d IdleDecline) checked() time.Time {
+// Checked is the moment of the decline's last check, which is its first moment where no later
+// check has read the same work: a turn that ends the decline starts after it (TurnedSince), and
+// the retry of a read that failed is due DeclineUnreadRetry after it (RetryDue).
+func (d IdleDecline) Checked() time.Time {
 	if d.CheckedAt.Before(d.At) {
 		return d.At
 	}

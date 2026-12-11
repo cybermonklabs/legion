@@ -202,6 +202,15 @@ type Runtime struct {
 	// issue pod, with what the read of its workspace found (relaunch, R7 of
 	// #5285), nil for a runtime that tells nobody.
 	launchTook runtime.LaunchTook
+	// pauseStopCovers is Options.PauseStopCovers: the daemon's reading of whether a stop of a
+	// project's pause covers a pod of the issue that a launch would end for a reason of its own,
+	// live or not (relaunch, ensureSandbox, pauseStopRead), nil for a runtime that reads no pod as
+	// covered.
+	pauseStopCovers runtime.PauseStopCovers
+	// pauseStopKept is Options.PauseStopKept: the daemon's record of a launch's keep of a pod a
+	// stop of a project's pause covers over a read of every head that found work or could not be
+	// made (pauseStopRead), nil for a runtime that records nothing.
+	pauseStopKept runtime.PauseStopKept
 	// podShapes is the configuration each kind of pod is built from now in each sandbox it can
 	// run in (podShape), by kind and sandbox (podShapeKey), encoded once here (podShapes). Every
 	// input of a shape — the image, the kind's reservation, the operator's volumes and mounts, the
@@ -563,7 +572,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		gitHubSessionRESTBudget: opts.GitHubSessionRESTBudget,
-		launchTakes:             opts.LaunchTakes, launchTook: opts.LaunchTook,
+		launchTakes:             opts.LaunchTakes, launchTook: opts.LaunchTook, pauseStopCovers: opts.PauseStopCovers, pauseStopKept: opts.PauseStopKept,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,

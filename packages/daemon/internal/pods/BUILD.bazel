@@ -14,7 +14,10 @@ go_library(
 
 go_test(
     name = "pods_test",
-    srcs = ["idle_decline_test.go"],
+    srcs = [
+        "idle_decline_test.go",
+        "pods_test.go",
+    ],
     embed = [":pods"],
     deps = [
         "//packages/daemon/internal/claim",

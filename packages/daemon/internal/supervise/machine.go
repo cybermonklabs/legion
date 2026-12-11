@@ -1185,6 +1185,16 @@ type ClaimView struct {
 	// claimInTurn, supervise's Deps.IssueInTurn): two roles of one issue that each read the other
 	// as idle would otherwise adopt it at the same moment (dispatch://INFRA-314).
 	SendInFlight bool
+	// OwedStops are the project pause's stops the machine owes the store (owedClaimWrite.stops,
+	// persistStop), oldest first, one per pause, and nil for none: each a stop whose transaction
+	// did not land, so the store holds neither its row nor the hold of its pod, with the pod it
+	// stopped the role in (PauseStop.PodUID) and when (PauseStop.At). A stop leaves it once its
+	// transaction lands (putStops). The daemon reads it to count such a stop as a hold of the
+	// pod while a pause stands and as covering that pod after (Machine.OwedPauseStops), without
+	// waiting on the decision in flight: that decision may be the one that owes the stop. No
+	// publish shows the claim stopped by a pause whose stop is owed without that stop here
+	// (persistStop).
+	OwedStops []PauseStop
 	// WakeWaiting is the wake the pacing holds over this claim until its turn (reserveWake), or
 	// the launch held out of the pacing for the claim's failed launches (WakeLaunchHeld), nil while
 	// neither waits. It travels on the published view rather than behind the machine's lock
@@ -3660,7 +3670,8 @@ func (m *Machine) Claim() Claim {
 // as the decision in flight last tried to write it to the store. It never waits, where Claim waits
 // out a decision that holds the machine through its runtime call — a Sandbox relaunch waits minutes
 // for its pods — so a reader of every claim, like the operator's listing, reads View. The waiting
-// wake's moment is the pacer's estimate for its place as of this read (publishedView.due).
+// wake's moment is the pacer's estimate for its place as of this read (publishedView.due), and the
+// owed stops are a copy of the published ones (ClaimView.OwedStops).
 func (m *Machine) View() ClaimView {
 	p := m.view.Load()
 	v := p.ClaimView
@@ -3668,6 +3679,7 @@ func (m *Machine) View() ClaimView {
 	if p.WakeWaiting != nil {
 		v.WakeWaiting = &WakeWaiting{Kind: p.WakeWaiting.Kind, At: p.due()}
 	}
+	v.OwedStops = slices.Clone(p.OwedStops)
 	return v
 }
 
@@ -3793,10 +3805,14 @@ func StoredClaim(c Claim) Claim {
 // (the start and load-end lines are its record). A launch held
 // for its claim's failed launches (waitOutLaunchFailures) is published as a wake of its own kind,
 // WakeLaunchHeld, with the moment the hold ends (publishedView.until), which nothing moves: it is
-// the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
-// holds mu.
+// the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The pause
+// stops the machine owes the store go with it as a copy of the mark's (ClaimView.OwedStops), which
+// oweStop and putStops change in place. The caller holds mu.
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
+	if owed := m.owedStops(); len(owed) > 0 {
+		view.OwedStops = slices.Clone(owed)
+	}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {

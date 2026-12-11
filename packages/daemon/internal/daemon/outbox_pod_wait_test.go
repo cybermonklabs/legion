@@ -31,21 +31,24 @@ import (
 // as the Sandbox runtime reads it (runtime.IssuePodMergedHeads, sandboxContracts,
 // sandbox.Contracts.BelowMergedHeads), and slotsDrift, where a test sets it, is the pod's drift
 // from the slots the issue's plan names (runtime.PlanSlotsDrift); nil answers nothing, which every
-// sweep test that sets no slots reads. The zero value is a pod built with every role, with
-// task-branch adoption and by this daemon: a made that names no pod lacks nothing.
+// sweep test that sets no slots reads. disk, where a test sets it, is what the disks of the issue's
+// pods hold that only the launcher's read of every head counts, and when the API server made each
+// pod (podDisk). The zero value is a pod built with every role, with task-branch adoption and by
+// this daemon: a made that names no pod lacks nothing.
 type podFacts struct {
 	lacks           map[claim.Role]string
 	lacksTaskBranch string
 	made            sandbox.PodContract
 	slotsDrift      func(issue, podUID string) (runtime.DriftReasons, error)
+	disk            *podDisk
 }
 
 // over is the runtime rt answering f (podRolesRuntime), and rt itself where f names no lacked role,
-// no pod that lacks task-branch adoption, no pod a contract records and no plan-slot drift.
-// newPodUpdateRigWith and the rig's restart both read it, so the two build the sweep's runtime the
-// one way.
+// no pod that lacks task-branch adoption, no pod a contract records, no plan-slot drift and no
+// disk. newPodUpdateRigWith and the rig's restart both read it, so the two build the sweep's
+// runtime the one way.
 func (f podFacts) over(rt *fake.Runtime) runtime.Runtime {
-	if f.lacks == nil && f.lacksTaskBranch == "" && f.made.Pod == "" && f.slotsDrift == nil {
+	if f.lacks == nil && f.lacksTaskBranch == "" && f.made.Pod == "" && f.slotsDrift == nil && f.disk == nil {
 		return rt
 	}
 	return podRolesRuntime{Runtime: rt, podFacts: f}
@@ -716,7 +719,7 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 		return declineOf(claim.RoleImplementer, "pod-1", at, runtime.WorkspaceWork{}, unread)
 	}
 	noReader := func(at time.Time) store.IdleReleaseDecline {
-		decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, at, noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{})
+		decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, at, noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{}, false)
 		if err != nil {
 			t.Fatal(err)
 		}

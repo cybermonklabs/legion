@@ -71,7 +71,8 @@ const (
 	IdleHoldNoPod
 	// IdleHoldReleasing: a release of this pod is already in progress. It is the idle tick's own
 	// word for "my release is already running", never a release that stopped short: a release
-	// cancelled at one of its own rows records IdleHoldOvertaken or IdleHoldUnauthorized.
+	// cancelled at one of its own rows records the hold of its cancel, IdleHoldOvertaken,
+	// IdleHoldUnauthorized, IdleHoldPaused or IdleHoldPauseStoppedAfterCheck.
 	IdleHoldReleasing
 	// IdleHoldUnpushedWork: the release's check read the issue's workspace and found a commit on a
 	// working copy or a local bookmark that no branch or tag on origin holds, or a working-copy
@@ -188,6 +189,16 @@ const (
 	// until a start of a claim of the issue, another pod, or pods.DeclineUnreadRetry.
 	IdleHoldUnownedWorkspaceUnread
 
+	// IdleHoldPauseStoppedAfterCheck: a project's pause stopped a role in the pod after the
+	// release's workspace check read the disk, and that read was not the read of every head, so the
+	// teardown cancelled the release before it took the pod (internal/daemon's releaseIssue):
+	// a stop covers its pod until the pod goes, and such a pod goes only
+	// after a read of every head of its disk finds nothing that origin lacks. The teardown of either
+	// rule's release records it; no pass decides it. The next pass decides the pod afresh, and since
+	// the stop covers the pod, its check is the pod's launcher's read of every head
+	// (pods.IdleView.PauseStopCovers).
+	IdleHoldPauseStoppedAfterCheck
+
 	// The two holds below are a pod no path can read (pods.DeclineWorkspaceNoReader): the read of
 	// its workspace found no role shim that answers the read and no launcher that makes it
 	// (runtime.ErrNoWorkspaceReader). The first is the idle rule's and the close's of a left pod
@@ -245,6 +256,8 @@ var idleHoldNames = map[IdleHold]string{
 
 	IdleHoldUnownedUnpushedWork:    "unowned_unpushed_work",
 	IdleHoldUnownedWorkspaceUnread: "unowned_workspace_unread",
+
+	IdleHoldPauseStoppedAfterCheck: "pause_stopped_after_check",
 
 	// Named by the reason the decline records, as the two decline holds above are.
 	IdleHoldWorkspaceNoReader:        pods.DeclineWorkspaceNoReader,
@@ -490,6 +503,10 @@ func IdleRelease(view pods.IdleView, now time.Time, idle time.Duration, image ru
 	since, ok := view.QuietSince()
 	if !ok || now.Sub(since) < idle {
 		return IdleDecision{Hold: IdleHoldNotIdle}
+	}
+	// A confirmation is not the clean read of every head that a pause stop requires.
+	if view.PauseStopCovers() {
+		view.Declined.Confirmation = pods.ReleaseConfirmation{}
 	}
 	if view.Declined.Stands(view, now) {
 		return IdleDecision{Hold: declineHold(view.Declined)}
@@ -877,6 +894,10 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	}
 	if since, ok := view.QuietSince(); !ok || now.Sub(since) < idle {
 		return IdleDecision{Hold: IdleHoldUnownedNotIdle}
+	}
+	// This release is subject to the pause stop's clean-read rule; a left-pod close is not.
+	if view.PauseStopCovers() {
+		view.Declined.Confirmation = pods.ReleaseConfirmation{}
 	}
 	if hold := NoRoleDiskHold(view, now); hold != IdleHoldNone {
 		return IdleDecision{Hold: hold}

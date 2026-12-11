@@ -393,6 +393,13 @@ func commitOf(t *testing.T, dir, rev string) string {
 // returns the commit's id.
 func pushRemoteBranch(t *testing.T, remote, branch, file string) string {
 	t.Helper()
+	return pushRemoteCommit(t, remote, branch, file, "pushed from another clone")
+}
+
+// pushRemoteCommit is pushRemoteBranch with the commit's message chosen by the caller, and env
+// added to the environment of the commit alone, not of the clone or the push.
+func pushRemoteCommit(t *testing.T, remote, branch, file, message string, env ...string) string {
+	t.Helper()
 	scratch := t.TempDir()
 	runSetup(t, scratch, "git", "clone", "--quiet", remote, "other")
 	other := filepath.Join(scratch, "other")
@@ -411,7 +418,7 @@ func pushRemoteBranch(t *testing.T, remote, branch, file string) string {
 		t.Fatal(err)
 	}
 	runSetup(t, other, "git", "add", file)
-	runSetup(t, other, "git", "commit", "--quiet", "-m", "pushed from another clone")
+	runSetupWith(t, other, env, "git", "commit", "--quiet", "-m", message)
 	runSetup(t, other, "git", "push", "--quiet", "origin", branch)
 	return strings.TrimSpace(runSetup(t, other, "git", "rev-parse", "HEAD"))
 }

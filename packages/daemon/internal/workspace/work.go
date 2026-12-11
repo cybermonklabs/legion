@@ -178,9 +178,15 @@ const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | rem
 // A commit a fetch left visible counts, though WorkRevset leaves it out: after origin rewrote or
 // deleted a branch and a role fetched, jj keeps the branch's old commits visible with no bookmark
 // (git.abandon-unreachable-commits = false), and the read does not tell them from a side head a
-// role made. So a pod whose disk holds such commits is kept, never deleted: the post-pause release
-// holds it as unowned_unpushed_work, and a round keeps it, until a role of the issue runs again and
-// the ordinary read applies.
+// role made. So a pod whose disk holds such commits is kept, never deleted, wherever the daemon
+// asks for this read: the release of a pod no claim owns holds it as unowned_unpushed_work, the idle
+// release as unpushed_work, and an update round keeps it and ends with no replacement, whatever
+// drift opened the round (internal/daemon's roundKeeps). The daemon asks for this read of a pod a
+// pause's hold stands over unused, and of a pod in which a project's pause stopped a role for as
+// long as that pod runs, however many roles of the issue have run since (internal/daemon's
+// roundClock.needsAllHeads, pods.IdleView.PauseStopCovers). So a pod in which a pause stopped a
+// role, and whose disk holds such a commit, stays until an act that does not wait for this read,
+// such as a close of the issue's tree, takes it.
 //
 // mergedHeads, refused before any command as ReadWork refuses them (CheckMergedHeads), are left out
 // with their ancestors from both halves, for the reason lessMerged gives: from jj's (allWorkRevset

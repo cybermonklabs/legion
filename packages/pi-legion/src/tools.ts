@@ -1201,6 +1201,9 @@ export function createLegionTool(deps: {
         "through the same read of it. " +
         "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records a person's confirmation that the " +
         "workspace of the issue's exact pod may go. That confirmation lets the daemon delete a disk that no reader could read. " +
+        "It does not let the idle release, an update round or a launch delete the disk of a pod in which a project's pause " +
+        "stopped a role: the daemon records it, and only the close of that pod, once its issue has left the workflow, uses it. " +
+        "The workspace-no-reader notice of such a pod says so. " +
         "Run it only on a person's Done in Dispatch, on an ask that names that exact pod uid. " +
         "Give that person as confirmed_by. Give the reference to that answer as source, such as dispatch://<KEY>/ask/<id>. " +
         "All five arguments are required. The tool refuses a missing or blank argument before it asks the daemon. " +

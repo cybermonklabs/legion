@@ -176,6 +176,8 @@ go_test(
         "operatorpod_test.go",
         "out_of_memory_test.go",
         "overlay_holding_test.go",
+        "pause_stopped_launch_test.go",
+        "pause_stopped_merged_heads_test.go",
         "plain_cause_test.go",
         "plan_read_test.go",
         "plugins_test.go",
