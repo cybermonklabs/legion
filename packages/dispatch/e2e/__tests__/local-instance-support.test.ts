@@ -225,7 +225,7 @@ describe("Supervisor.stop", () => {
       // the run is killed. It opens the FIFO for reading and writing, so its open waits for no
       // writer, and the row's write finds a reader as long as the held leader runs. It writes
       // its pid once it ignores SIGTERM.
-      const hold = `mkfifo ${release}; exec 3<> ${release}; trap '' TERM; echo $$ > ${heldPidFile}; read -t ${outlastsRow} _ <&3`;
+      const hold = `mkfifo ${shellQuote(release)}; exec 3<> ${shellQuote(release)}; trap '' TERM; echo $$ > ${shellQuote(heldPidFile)}; read -t ${outlastsRow} _ <&3`;
       const made = supervisor();
       const leaderRunning = made.start(
         "leader",
@@ -233,7 +233,7 @@ describe("Supervisor.stop", () => {
           "bash",
           "-c",
           // The sleep starts ahead of the trap, so it does not ignore SIGTERM too.
-          `sleep ${outlastsRow} & echo $! > ${pidFile}; ${hold}`,
+          `sleep ${outlastsRow} & echo $! > ${shellQuote(pidFile)}; ${hold}`,
         ],
         "/"
       );
@@ -334,7 +334,10 @@ describe("Supervisor.stop", () => {
     async () => {
       const pidFile = join(makeDirectory(), "step.pid");
       const made = supervisor();
-      const step = made.run(["bash", "-c", `echo $$ > ${pidFile}; exec sleep ${outlastsRow}`], "/");
+      const step = made.run(
+        ["bash", "-c", `echo $$ > ${shellQuote(pidFile)}; exec sleep ${outlastsRow}`],
+        "/"
+      );
       let pid: number | undefined;
       try {
         pid = await pidFrom(pidFile);
@@ -441,15 +444,16 @@ const supportModule = new URL("../local-instance-support.ts", import.meta.url).p
 
 describe("agentViewRefusal", () => {
   const SESSION = "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01";
+  const WEB_BUILD = "/assets/index-test.js";
   const servers: FakeDispatchServer<unknown>[] = [];
   afterEach(() => {
     for (const server of servers.splice(0)) server.stop();
   });
 
-  /** The answer `agentViewRefusal` gives for `sessionId` against `baseUrl` with `boundMs`, read
-   *  from a process with the runtime's own WebSocket: its refusal, or null for none, and how long
-   *  the call took there, in whole milliseconds rounded up. `prelude` is script that process runs
-   *  before it imports `agentViewRefusal`. */
+  /** The answer `agentViewRefusal` gives for `sessionId` against `baseUrl` within `boundMs`,
+   *  read from a process with the runtime's own WebSocket: its refusal, or null for none,
+   *  and how long the call took there, in whole milliseconds rounded up. `prelude` is script
+   *  that process runs before it imports `agentViewRefusal`. */
   async function answerFrom(
     baseUrl: string,
     headers: Record<string, string>,
@@ -462,7 +466,7 @@ describe("agentViewRefusal", () => {
       `const { agentViewRefusal } = await import(${JSON.stringify(supportModule)});\n` +
       "const started = performance.now();\n" +
       `const answer = await agentViewRefusal(${JSON.stringify(baseUrl)}, ` +
-      `${JSON.stringify(headers)}, ${JSON.stringify(sessionId)}, ${boundMs});\n` +
+      `${JSON.stringify(headers)}, ${JSON.stringify(sessionId)}, ${JSON.stringify(WEB_BUILD)}, ${boundMs});\n` +
       "const elapsedMs = Math.ceil(performance.now() - started);\n" +
       "process.stdout.write(JSON.stringify({ elapsedMs, refusal: answer ?? null }));\n";
     const { code, named, stderr, stdout } = await runBounded({
@@ -509,7 +513,6 @@ describe("agentViewRefusal", () => {
   ): Promise<string | null> {
     return (await answerFrom(baseUrl, headers, sessionId, bounds.short)).refusal;
   }
-
   /** A Dispatch whose live socket answers the agent view's subscribe with `answer`, recording the
    *  headers of the upgrade and every frame it was sent. */
   function dispatchAnswering(

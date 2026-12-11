@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  A daemon that boots with many live sessions no longer sends every pod-session registration to
+  the secrets broker at once. Ordinary first writes, retries and renewals now share one client
+  limit of 50 writes a second and read their token only when their turn comes, while the write
+  that binds a new process key still runs before that process's hello is answered. Each write's
+  outcome and each stopped registration's cancellation are logged. The store migration
+  `20261210175931_claim_pod_session_registered` adds the nullable column
+  `claims.agent_secrets_registered_incarnation`, which records the process incarnation whose
+  registration the broker last took; its header carries its way back.
+time: 2026-12-11T03:07:13Z
+custom:
+    Issue: pod-session-registration-pacing
