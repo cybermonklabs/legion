@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -17,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func newAcceptanceGateRig(t *testing.T, acceptance bool) (gateRig, *mergewindowtest.Harness) {
@@ -159,7 +159,7 @@ func TestTheMergeBotLeavesOutAHeadWhenItsAcceptanceReadFails(t *testing.T) {
 	}
 	now := passAt
 	records := mergebotstore.New(pool)
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	bot := &mergebot.Bot{Modes: mergebot.Modes{r.repo: mergebot.ModePrint}, GroupSizes: mergebot.GroupSizes{r.repo: 4},
 		Store: records, Results: r.gate.ResultsAt, Now: func() time.Time { return now },
 		Log: slog.New(slog.NewJSONHandler(&logged, nil))}
