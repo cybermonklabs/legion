@@ -42,7 +42,7 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 		testwait.Eventually(t, "one wake to launch and another to wait", func() bool {
 			return len(r.rt.launchesOf(first))+len(r.rt.launchesOf(second)) > beforeFirst+beforeSecond && len(r.state().WakesWaiting) > 0
 		})
-		pauseProofRecord(t, r, issue)
+		pauseProofRecord(t, r, issue, claim.RoleArchitect, claim.RoleImplementer)
 		secondPause := r.pauseProject()
 		if secondPause.ID == paused.ID {
 			t.Fatal("the second pause reused the first pause")
@@ -81,48 +81,80 @@ func TestTheWholeDaemonKeepsPauseHoldsAndOwedLaunches(t *testing.T) {
 		if err != nil || len(holds) == 0 {
 			t.Fatalf("the sweep's hold for %s = %+v, %v", issue, holds, err)
 		}
-		pauseProofRecord(t, r, issue)
+		pauseProofRecord(t, r, issue, claim.RoleArchitect, claim.RoleImplementer)
 		if len(r.rt.launchesOf(first)) < beforeFirst+1 || len(r.rt.launchesOf(second)) < beforeSecond+1 {
 			t.Fatal("a role the pause owed a launch was not launched")
 		}
 		t.Logf("pause %d then %d: launches %s=%d %s=%d; sweep holds=%d", paused.ID, secondPause.ID, first, len(r.rt.launchesOf(first)), second, len(r.rt.launchesOf(second)), len(holds))
 	})
 	t.Run("queued claim keeps its pod", func(t *testing.T) {
-		r := newPauseDaemonRig(t, func(cfg *config.Config) { cfg.AdmissionCap = 8 })
+		r := newPauseDaemonRig(t, func(cfg *config.Config) {
+			cfg.AdmissionCap = 8
+			cfg.ControllerLaunch = config.ControllerLaunchOperator
+		})
+		r.o.orphanSweep = time.Second
+		r.o.controllerFirstWake = time.Hour
 		issue := r.issue(1)
+		owner := r.token(issue, claim.RoleArchitect)
 		token := r.token(issue, claim.RoleImplementer)
-		r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
+		worker := inPodRound(r.running(issue, claim.RoleArchitect, supervise.StateIdle), r.clock.Now())
+		r.seed(r.root(issue, phase.Implementing), worker)
+		r.rt.ScriptIssuePod(issue, worker.Locator.Sandbox.PodUID)
 		r.boot()
 		r.pauseProject()
-		r.awaitState(token, supervise.StateSuspended, "the pause stops the role")
+		r.awaitState(owner, supervise.StateSuspended, "the pause stops the round owner")
 		r.resumeProject()
 		if !r.openPodHold(issue) {
 			t.Fatal("the resumed pause did not leave its pod hold")
 		}
-		if _, err := r.pool.Exec(r.ctx, `delete from pod_wake_backstops where issue = $1`, issue); err != nil {
+		// A never-launched claim remains queued across the restart. The stopped
+		// architect keeps the existing round's identity without keeping a process.
+		r.d.stop()
+		queued := supervise.Claim{Token: token, Project: r.project, Tree: issue, Issue: issue,
+			Role: claim.RoleImplementer, State: supervise.StateQueued}
+		if err := r.st.PutClaim(r.ctx, queued); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.pool.Exec(r.ctx, `update claims set state = 'queued', suspended_by = '', locator = null,
-			updated_at = $2 where token = $1`, string(token), r.clock.Now().Add(-time.Hour)); err != nil {
-			t.Fatal(err)
+		if n := r.count(`select count(*) from claims where token = $1 and state = 'suspended' and update_round <> ''`, string(owner)); n != 1 {
+			t.Fatalf("suspended round owner = %d, want 1", n)
 		}
-		r.advance(2 * pauseRigIdleMinutes * time.Minute)
-		if deleted, _ := r.rt.podReads(); len(deleted) != 0 {
-			t.Fatalf("the queued claim's held pod was deleted: %v", deleted)
+		r.clock.advance(2 * pauseRigIdleMinutes * time.Minute)
+		rebindHeldPorts(t, &r.cfg)
+		r.boot()
+		r.awaitFullSweep()
+		r.awaitFullSweep()
+		if replaced := r.replacedPods(issue); replaced != 0 {
+			t.Fatalf("the queued claim's held pod was replaced %d times", replaced)
 		}
 		if !r.openPodHold(issue) {
 			t.Fatal("the queued claim's pause hold ended")
 		}
-		pauseProofRecord(t, r, issue)
+		served := pauseProofRecord(t, r, issue, claim.RoleImplementer)
+		if got := served.Workers[claim.RoleImplementer].Claim.State; got != string(supervise.StateQueued) {
+			t.Fatalf("record route serves implementer state %q, want queued", got)
+		}
 	})
 	t.Run("completed historical resume protects the round bound", TestARoundsBoundCountsTheHeldPodOnToTheLetOutOfItsLastHeldLaunch)
 }
 
-func pauseProofRecord(t *testing.T, r *pauseDaemonRig, issue string) {
+func pauseProofRecord(t *testing.T, r *pauseDaemonRig, issue string, roles ...claim.Role) api.Issue {
 	t.Helper()
 	status, body := r.d.request(http.MethodGet, "/legion/v1/issues/"+issue+"/record", nil, false)
 	var got api.Issue
 	if status != http.StatusOK || json.Unmarshal(body, &got) != nil || got.Key != issue || got.Tree != issue || got.Generation != 1 {
 		t.Fatalf("record route for %s = %d %s, want its root record at generation 1", issue, status, body)
 	}
+	for _, role := range roles {
+		if role == claim.RoleArchitect {
+			if got.Architect == nil || got.Architect.State == "" {
+				t.Fatalf("record route for %s has no architect state: %s", issue, body)
+			}
+			continue
+		}
+		worker, ok := got.Workers[role]
+		if !ok || worker.Claim.State == "" {
+			t.Fatalf("record route for %s has no state for %s: %s", issue, role, body)
+		}
+	}
+	return got
 }
