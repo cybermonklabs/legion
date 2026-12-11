@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Browser fixture resets also clear the e2e agent-stream source's replay, responder and
+  interrupt answers beside its history, so a browser row cannot inherit another row's
+  transcript or answering session. Credit: the cause and this reset come from pull request #8221.
+time: 2026-12-11T16:15:00Z
+custom:
+    Issue: INFRA-8971

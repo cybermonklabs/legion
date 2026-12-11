@@ -90,11 +90,15 @@ func (m *Memory) SetHistory(sessionID, before string, frame Frame) {
 	m.history[key] = frame
 }
 
-// ResetHistory removes all fixture history between browser tests.
-func (m *Memory) ResetHistory() {
+// ResetAnswers clears fixture history, replay, responder and interrupt answers so each browser row
+// starts with no session answering, as on a fresh stack.
+func (m *Memory) ResetAnswers() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	clear(m.history)
+	clear(m.replay)
+	clear(m.responder)
+	clear(m.interrupt)
 }
 
 func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID string) (Frame, error) {
