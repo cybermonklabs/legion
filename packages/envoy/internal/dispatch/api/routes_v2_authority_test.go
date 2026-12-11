@@ -123,7 +123,7 @@ func TestV2DeclaredAuthority(t *testing.T) {
 		assertGateRefused(t, "the session token setting the default assignee", tour.send(t, route, tourRequest{
 			Path: map[string]string{"key": project}, Query: asSession,
 			Body: map[string]any{"default_assignee": "bob"}, As: scopeless,
-		}, ""), model.ScopePerson, "the member default_assignee")
+		}, ""), model.ScopeSettings, "the member default_assignee")
 	})
 
 	t.Run("an approval without approve, and a dismissal with person alone", func(t *testing.T) {

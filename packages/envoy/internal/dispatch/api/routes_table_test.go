@@ -798,6 +798,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	personal := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove)
 	personOnly := personalTokenHolding(t, database, model.ScopePerson)
 	withP0 := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeP0)
+	withSettings := personalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove, model.ScopeSettings)
 	// A probe ends on its route's answer, waited for through the shared wait, whose one bound is
 	// the test binary's deadline: a fixed deadline on the request ended a probe whose token read a
 	// loaded machine held past it, and the route then answered 5xx where it would have refused.
@@ -858,6 +859,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					if slices.Contains(route.OAuthScopes, model.ScopeApprove) {
 						expectScopeRefusal(t, route, personOnly)
 					}
+					// A settings write refuses every token without the settings scope.
+					if slices.Contains(route.OAuthScopes, model.ScopeSettings) {
+						expectScopeRefusal(t, route, personal)
+						expectScopeRefusal(t, route, withP0)
+						expectAdmitted(t, route, withSettings)
+						return
+					}
 					expectAdmitted(t, route, personal)
 					expectAdmitted(t, route, withP0)
 					return
@@ -875,8 +883,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 
 // Every route Dispatch refused a bearer token on before INFRA-1017, and each later row the list
 // below names with its reason, names the `person` scope now, and no other route of the /api/v1
-// table declares a scope: the routes that declare one are exactly the list's, read from the
-// declarations alone with nothing mounted. The one exception is
+// table declares it: the routes that declare it are exactly the list's, read from the
+// declarations alone with nothing mounted. Every other route of the table that declares a scope
+// writes a setting and declares `settings` alone (the contracts' settings-scope test holds every
+// settings write to it). The one exception is
 // `PATCH /api/v1/comments/{id}`, which names no scope since INFRA-1523: an agent's comment has an
 // author of kind session, so a person scope would shut every author of one out of its own edit, and
 // the route holds the caller to that author instead (editComment).
@@ -884,15 +894,6 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{
 		"GET /api/v1/settings/project-default-assignees",
-		"PUT /api/v1/projects/{key}/default-assignee",
-		// Turning a project's proven-sessions setting off is INFRA-4764's own row, and the
-		// person's as the default assignee above is: it weakens a check, which no credential the
-		// deployment configured may do.
-		"DELETE /api/v1/projects/{key}/proven-sessions",
-		// Removing a project's spec source is #6380's own row, and the person's as turning the
-		// proven-sessions setting off is: it can take a repository's issues out of the person
-		// gate, which no credential the deployment configured may do.
-		"DELETE /api/v1/projects/{key}/spec-sources/{owner}/{repo}",
 		"GET /api/v1/me/agent-tokens",
 		"POST /api/v1/me/agent-tokens",
 		"DELETE /api/v1/me/agent-tokens/{id}",
@@ -992,11 +993,14 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	}
 	scoped := 0
 	for _, route := range routeRegistry {
-		if len(route.OAuthScopes) > 0 {
+		switch {
+		case slices.Contains(route.OAuthScopes, model.ScopePerson):
 			scoped++
+		case len(route.OAuthScopes) > 0 && !slices.Equal(route.OAuthScopes, settingsScope):
+			t.Errorf("%s %s declares %v, which is neither the person scope nor settings alone", route.Method, route.Pattern, route.OAuthScopes)
 		}
 	}
 	if scoped != len(browserOnly) {
-		t.Errorf("%d routes declare OAuth scopes, want exactly the %d above", scoped, len(browserOnly))
+		t.Errorf("%d routes declare the person scope, want exactly the %d above", scoped, len(browserOnly))
 	}
 }

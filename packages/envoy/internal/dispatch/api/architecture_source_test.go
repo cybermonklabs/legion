@@ -615,22 +615,31 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 }
 
 // Every source route is authAny: an agent session lists, saves, refreshes and removes sources,
-// and a bearer save or removal is attributed to the session its body names.
+// and a bearer save or removal is attributed to the session its body names. A save and a removal
+// are writes of a setting, so the agent's token holds the settings scope; the shared token, which
+// holds none, is refused the save and still lists and refreshes the sources.
 func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	t.Parallel()
 	handler, database := newArchitectureSourceServer(t, twoSourceFake())
 	createTestProject(t, handler, "CORE")
 	session := func(id string) map[string]string { return map[string]string{"kind": "session", "id": id} }
+	writer := personalTokenHolding(t, database, model.ScopeSettings)
 
+	shared := agentRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]any{
+		"branch": "main", "actor": session("agent-architecture-put"),
+	}, "agent-token")
+	if shared.Code != http.StatusForbidden || shared.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopeSettings) {
+		t.Fatalf("the shared token's put: status=%d body=%s, want 403 naming settings", shared.Code, shared.Body.String())
+	}
 	// A bearer write names its acting session, as every bearer write does.
-	unnamed := agentRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]any{"branch": "main"}, "agent-token")
+	unnamed := agentRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]any{"branch": "main"}, writer)
 	if unnamed.Code != http.StatusBadRequest || decodeBody[map[string]string](t, unnamed)["code"] != "ACTOR_KIND" {
 		t.Fatalf("agent put without an actor: status=%d body=%s", unnamed.Code, unnamed.Body.String())
 	}
 	for _, repo := range []string{"legion/arch", "acme/infra"} {
 		saved := agentRequest(t, handler, http.MethodPut, sourcePath("CORE", repo), map[string]any{
 			"branch": "main", "actor": session("agent-architecture-put"),
-		}, "agent-token")
+		}, writer)
 		if saved.Code != http.StatusOK {
 			t.Fatalf("agent put %s: status=%d body=%s", repo, saved.Code, saved.Body.String())
 		}
@@ -670,7 +679,7 @@ func TestAgentUsesEveryArchitectureSourceRoute(t *testing.T) {
 	}
 	removed := agentRequest(t, handler, http.MethodDelete, sourcePath("CORE", "acme/infra"), map[string]any{
 		"actor": session("agent-architecture-delete"),
-	}, "agent-token")
+	}, writer)
 	if removed.Code != http.StatusNoContent {
 		t.Fatalf("agent delete acme/infra: status=%d body=%s", removed.Code, removed.Body.String())
 	}

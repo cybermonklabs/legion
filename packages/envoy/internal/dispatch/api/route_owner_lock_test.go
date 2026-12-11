@@ -658,16 +658,16 @@ func readyProjectGatedSteps(t *testing.T, base routeFixture) lockedItemWrite {
 	return write
 }
 
-// readyProjectProvenSessionsOn drives PUT /api/v1/projects/{key}/proven-sessions on the shared
-// token, on a project whose setting is off, which updates the project's row under the project's
-// owner lock it takes before the update (storeProjectProvenSessions).
+// readyProjectProvenSessionsOn drives PUT /api/v1/projects/{key}/proven-sessions by a person, whose
+// browser credential holds the settings scope the route needs, on a project whose setting is off,
+// which updates the project's row under the project's owner lock it takes before the update
+// (storeProjectProvenSessions).
 func readyProjectProvenSessionsOn(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Proven sessions on")
 	write := fixture.routeWrite(t, "the project's proven-sessions setting",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return agentRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/proven-sessions",
-				map[string]any{"actor": sessionActor()}, "agent-token")
+			return dispatchRequest(t, handler, http.MethodPut, "/api/v1/projects/LOCK/proven-sessions", nil, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusOK {

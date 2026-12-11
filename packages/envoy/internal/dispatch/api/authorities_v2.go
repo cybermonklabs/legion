@@ -140,7 +140,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 						r = admitted
 						continue
 					}
-					refuseMissingScope(w, r, scope, controllerRuleRefusal(scope))
+					refuseMissingScope(w, r, scope, controllerRuleRefusal(scope, rule.String()))
 					return
 				}
 				refuseMissingScope(w, r, scope, fmt.Sprintf(

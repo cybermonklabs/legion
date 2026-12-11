@@ -16,10 +16,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// The rank order is a setting, so a credential named for one project writes it only as that
+// project's registered controller (controllerRule): the binding names the scoped token's session,
+// and the token writes its own project's order in both versions and is refused the private project
+// it does not name.
 func TestDeliveryRankOrderWritesPersistAndRespectProjectScope(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	rig.makePrivate(t)
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into project_controllers (project_key, session, written_at) values ($1, $2, clock_timestamp())
+	`, brokerTestProject, brokerTestSession); err != nil {
+		t.Fatalf("bind %s's controller: %v", brokerTestProject, err)
+	}
 	issue := rig.issue(t, brokerTestProject, "Rank setting read", map[string]any{"priority": 1})
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/projects/" + brokerTestProject + "/delivery-rank-order"

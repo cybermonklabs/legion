@@ -95,10 +95,12 @@ type controllerAdmission struct {
 type controllerAdmissionKey struct{}
 
 // controllerRuleRefusal is the message of the 403 OAUTH_SCOPE_REQUIRED a route that names the
-// controller rule answers a credential that lacks scope and that the rule does not admit.
-func controllerRuleRefusal(scope string) string {
-	return fmt.Sprintf("this request's credential does not hold the %s scope, which this route requires, "+
-		"and it proves no session of the registered Legion controller of the project this route writes", scope)
+// controller rule answers a credential that lacks scope and that the rule does not admit; needer
+// names what needs the scope, as the gate's other refusals name it: "this route", or an authority
+// rule (`the member default_assignee`).
+func controllerRuleRefusal(scope, needer string) string {
+	return fmt.Sprintf("this request's credential does not hold the %s scope, which %s requires, "+
+		"and it proves no session of the registered Legion controller of the project this route writes", scope, needer)
 }
 
 // controllerRuleText is the sentence the description of every route that names the controller
@@ -174,7 +176,7 @@ func (s *server) gateControllerRule(route apiRoute, handler http.HandlerFunc) ht
 			return
 		}
 		if !ok {
-			refuseMissingScope(w, r, missing, controllerRuleRefusal(missing))
+			refuseMissingScope(w, r, missing, controllerRuleRefusal(missing, "this route"))
 			return
 		}
 		handler(w, admitted)

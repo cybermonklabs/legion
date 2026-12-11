@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -202,29 +203,39 @@ func TestNewIssueSettingsWritesAreSharedAndValidateInput(t *testing.T) {
 			t.Fatalf("%s reset absent row: %d %s", version, again.Code, again.Body.String())
 		}
 
-		withoutActor := agentRequest(t, first, http.MethodDelete, path, nil, "agent-token")
+		// A bearer that proves no session and holds the settings scope names its session in actor.
+		writer := personalTokenHolding(t, database, model.ScopeSettings)
+		withoutActor := agentRequest(t, first, http.MethodDelete, path, nil, writer)
 		if code, _ := refusalOf(t, withoutActor); withoutActor.Code != http.StatusBadRequest || code != "ACTOR_KIND" {
 			t.Fatalf("%s reset without actor: %d %s", version, withoutActor.Code, withoutActor.Body.String())
 		}
-		withActor := agentRequest(t, first, http.MethodDelete, path, map[string]any{"actor": map[string]string{"kind": "session", "id": "session-2"}}, "agent-token")
+		withActor := agentRequest(t, first, http.MethodDelete, path, map[string]any{"actor": map[string]string{"kind": "session", "id": "session-2"}}, writer)
 		if withActor.Code != http.StatusNoContent {
 			t.Fatalf("%s reset with actor: %d %s", version, withActor.Code, withActor.Body.String())
 		}
 	}
 }
 
+// A credential named for one project holds no settings scope, so the gate refuses it the
+// deployment's new-issue defaults before the project check would: 403 OAUTH_SCOPE_REQUIRED naming
+// settings, and nothing is written.
 func TestNewIssueSettingsRefuseProjectScopedCredentials(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/settings/new-issue"
+		before := decodeBody[newIssueSettings](t, rig.asPerson(t, http.MethodGet, path, nil))
 		response := rig.send(t, scopedToken, http.MethodPut, path, map[string]any{"label": "x", "session": ""})
-		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != "PROJECT_SCOPE_DEPLOYMENT" {
+		if code, _ := refusalOf(t, response); response.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() ||
+			response.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopeSettings) {
 			t.Fatalf("%s scoped write: %d %s", version, response.Code, response.Body.String())
 		}
 		deleted := rig.send(t, scopedToken, http.MethodDelete, path, nil)
-		if code, _ := refusalOf(t, deleted); deleted.Code != http.StatusForbidden || code != "PROJECT_SCOPE_DEPLOYMENT" {
+		if code, _ := refusalOf(t, deleted); deleted.Code != http.StatusForbidden || code != apicode.OAuthScopeRequired.V1Name() {
 			t.Fatalf("%s scoped delete: %d %s", version, deleted.Code, deleted.Body.String())
+		}
+		if after := decodeBody[newIssueSettings](t, rig.asPerson(t, http.MethodGet, path, nil)); after != before {
+			t.Fatalf("%s scoped writes changed the defaults from %+v to %+v", version, before, after)
 		}
 	}
 }
@@ -273,7 +284,8 @@ func TestNewIssueSettingsKeyedWritesSurviveLostAnswers(t *testing.T) {
 
 func TestNewIssueSettingsWritesLogTheActor(t *testing.T) {
 	// Not parallel: captureLog replaces the process-wide logger.
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
+	writer := personalTokenHolding(t, database, model.ScopeSettings)
 	logged := captureLog(t)
 	for _, tc := range []struct {
 		version, method, actorKind, actorID string
@@ -293,7 +305,7 @@ func TestNewIssueSettingsWritesLogTheActor(t *testing.T) {
 			path := "/api/" + tc.version + "/settings/new-issue"
 			var response *httptest.ResponseRecorder
 			if tc.bearer {
-				response = agentRequest(t, handler, tc.method, path, body, "agent-token")
+				response = agentRequest(t, handler, tc.method, path, body, writer)
 			} else {
 				response = dispatchRequest(t, handler, tc.method, path, body, "alice")
 			}

@@ -107,7 +107,8 @@ func TestLegionDaemonDeletePreservesSessionBoundLegacyBodies(t *testing.T) {
 	rig := newBrokerTokenRig(t)
 	caller := newBrokerCaller(t)
 	const token = "a-session-bound-token"
-	rig.broker.Says(token, personScopedTokenAnswer(caller.jkt))
+	// A Dispatch sign-in's token, bound to its session, holding the settings scope the DELETE needs.
+	rig.broker.Says(token, consentedToken(caller.jkt, model.ScopePerson+" "+model.ScopeSettings))
 	seedProject(t, rig, brokerTestProject, "Broker")
 	logged := captureLog(t)
 	for _, version := range []string{"v1", "v2"} {
@@ -348,33 +349,36 @@ func TestLegionDaemonDeleteReadsBoundSessionBodyForWarning(t *testing.T) {
 	}
 }
 
+// A bearer that proves no session, a personal token holding the settings scope alone, names its
+// acting session in the DELETE's actor: one with none is 400 ACTOR_KIND and leaves the daemon set.
 func TestLegionDaemonBearerRoundTripsThroughDatabase(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	seedLegionProjects(t, handler, "CONFIG")
+	token := personalTokenHolding(t, database, model.ScopeSettings)
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			path := "/api/" + version + "/projects/CONFIG/legion/daemon"
 			actor := map[string]string{"kind": "session", "id": "config-session"}
 			written := agentRequest(t, handler, http.MethodPut, path, map[string]any{
 				"state_url": "https://daemon.internal.example", "actor": actor,
-			}, "agent-token")
+			}, token)
 			if written.Code != http.StatusOK {
 				t.Fatalf("set: status=%d body=%s", written.Code, written.Body.String())
 			}
-			refused := agentRequest(t, handler, http.MethodDelete, path, map[string]any{}, "agent-token")
+			refused := agentRequest(t, handler, http.MethodDelete, path, map[string]any{}, token)
 			if refused.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, refused).Code != "ACTOR_KIND" {
 				t.Fatalf("delete without actor: status=%d body=%s", refused.Code, refused.Body.String())
 			}
-			still := agentRequest(t, handler, http.MethodGet, path, nil, "agent-token")
+			still := agentRequest(t, handler, http.MethodGet, path, nil, token)
 			if still.Code != http.StatusOK || decodeBody[legionSettingResponse](t, still).StateURL != "https://daemon.internal.example" {
 				t.Fatalf("read after refused delete: status=%d body=%s", still.Code, still.Body.String())
 			}
-			removed := agentRequest(t, handler, http.MethodDelete, path, map[string]any{"actor": actor}, "agent-token")
+			removed := agentRequest(t, handler, http.MethodDelete, path, map[string]any{"actor": actor}, token)
 			if removed.Code != http.StatusNoContent {
 				t.Fatalf("delete with actor: status=%d body=%s", removed.Code, removed.Body.String())
 			}
-			after := agentRequest(t, handler, http.MethodGet, path, nil, "agent-token")
+			after := agentRequest(t, handler, http.MethodGet, path, nil, token)
 			if after.Code != http.StatusOK || strings.TrimSpace(after.Body.String()) != "null" {
 				t.Fatalf("read after delete: status=%d body=%s", after.Code, after.Body.String())
 			}
@@ -386,7 +390,7 @@ func TestSettingsPersonWritesRecordNamedSession(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	createDefaultAssigneeProject(t, handler, "CONFIG", "Config")
-	token := personalTokenHolding(t, database, model.ScopePerson)
+	token := personalTokenHolding(t, database, model.ScopePerson, model.ScopeSettings)
 	actor := map[string]string{"kind": "session", "id": "config-session"}
 
 	without := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/default-assignee",
@@ -414,7 +418,7 @@ func TestSettingsPersonWritesRecordNamedSession(t *testing.T) {
 		t.Fatalf("default actor session = %q, want config-session", got)
 	}
 	on := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/CONFIG/proven-sessions",
-		map[string]any{"actor": actor}, "agent-token")
+		map[string]any{"actor": actor}, token)
 	if on.Code != http.StatusOK {
 		t.Fatalf("turn on: status=%d body=%s", on.Code, on.Body.String())
 	}
@@ -472,9 +476,10 @@ func TestAnUnknownProjectAndABadStateURLAreRefused(t *testing.T) {
 	}
 }
 
-// TestALegionSettingIsRefusedToAProjectScopedToken: pointing Dispatch at a host belongs to the
-// deployment, so a credential that names one project is refused both writes by name, though
-// the path names that very project.
+// TestALegionSettingIsRefusedToAProjectScopedToken: pointing Dispatch at a host is a write of a
+// setting that belongs to the deployment, and a credential that names one project holds no settings
+// scope, so both writes are refused 403 OAUTH_SCOPE_REQUIRED naming settings, though the path names
+// that very project, and the project keeps naming no daemon.
 func TestALegionSettingIsRefusedToAProjectScopedToken(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRig(t)
@@ -482,26 +487,27 @@ func TestALegionSettingIsRefusedToAProjectScopedToken(t *testing.T) {
 	const token = "a-token-that-may-not-point-dispatch-at-a-daemon"
 	rig.broker.Says(token, liveNamedToken(caller.jkt))
 	seedProject(t, rig, brokerTestProject, "Broker")
+	path := "/api/v1/projects/" + brokerTestProject + "/legion/daemon"
 
 	for _, write := range []struct {
 		method string
-		path   string
 		body   any
 	}{
-		{http.MethodPut, "/api/v1/projects/" + brokerTestProject + "/legion/daemon", map[string]any{"state_url": "https://legion.internal"}},
-		{http.MethodDelete, "/api/v1/projects/" + brokerTestProject + "/legion/daemon", nil},
+		{http.MethodPut, map[string]any{"state_url": "https://legion.internal"}},
+		{http.MethodDelete, nil},
 	} {
-		refused := rig.serve(caller.presenting(t, write.method, write.path, token, write.body))
+		refused := rig.serve(caller.presenting(t, write.method, path, token, write.body))
 		if refused.Code != http.StatusForbidden {
 			t.Fatalf("%s %s under a project-scoped token: status=%d body=%s, want 403",
-				write.method, write.path, refused.Code, refused.Body.String())
+				write.method, path, refused.Code, refused.Body.String())
 		}
 		refusal := decodeBody[refusalAnswer](t, refused)
-		if refusal.Code != apicode.ProjectScopeDeployment.V1Name() {
-			t.Errorf("%s %s refusal = %+v, want %s", write.method, write.path, refusal, apicode.ProjectScopeDeployment.V1Name())
+		if refusal.Code != apicode.OAuthScopeRequired.V1Name() || refused.Header().Get("WWW-Authenticate") != insufficientScopeChallenge(model.ScopeSettings) {
+			t.Errorf("%s %s refusal = %+v under %q, want %s naming settings", write.method, path, refusal,
+				refused.Header().Get("WWW-Authenticate"), apicode.OAuthScopeRequired.V1Name())
 		}
-		if !strings.Contains(refusal.Error, write.method+" ") {
-			t.Errorf("%s %s refusal %q does not name the route", write.method, write.path, refusal.Error)
-		}
+	}
+	if read := rig.asPerson(t, http.MethodGet, path, nil); read.Code != http.StatusOK || strings.TrimSpace(read.Body.String()) != "null" {
+		t.Fatalf("read after the refused writes: status=%d body=%s, want null", read.Code, read.Body.String())
 	}
 }
