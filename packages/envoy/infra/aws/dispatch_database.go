@@ -67,6 +67,25 @@ func percentEncode(s string) string {
 	return out.String()
 }
 
+// rdsHostSuffix is the domain every RDS endpoint is under.
+const rdsHostSuffix = ".rds.amazonaws.com"
+
+// rdsHostRegion is the region of host when the RDS CA bundle holds a root for its certificate, an
+// RDS instance's or cluster's endpoint, <name>.<id>.<region>.rds.amazonaws.com, and "" for any other
+// host. An RDS Proxy's endpoint (<name>.proxy-<id>.<region>...) serves a certificate from AWS
+// Certificate Manager, whose roots the bundle does not hold; an Aurora global database's writer
+// endpoint (<name>.global-<id>.global...) names no region whose roots to take; and a host outside
+// RDS has no root the component holds. The region is the host's own, which may differ from the
+// provider's.
+func rdsHostRegion(host string) string {
+	labels := strings.Split(strings.TrimSuffix(host, rdsHostSuffix), ".")
+	if !strings.HasSuffix(host, rdsHostSuffix) || len(labels) < 3 || strings.HasPrefix(labels[len(labels)-2], "proxy-") ||
+		labels[len(labels)-1] == "global" {
+		return ""
+	}
+	return labels[len(labels)-1]
+}
+
 // dispatchBootstrapTemplate is the bootstrap task's shell, kept in a file of its own: it is
 // production's database bootstrap, not a Go test's database, so the module's textcheck rules for
 // a database a Go test creates do not read it.
@@ -81,8 +100,10 @@ var dispatchBootstrapTemplate = template.Must(template.New("dispatch_bootstrap.s
 // enabling pgvector in it. Each role is a psql variable named by its index, never by the role's own
 // name: a role named dispatch_password, dispatch_username or dispatch_database would otherwise take
 // the variable the template sets after it, and the GRANT would name the login's password as a role,
-// which PostgreSQL prints back in the error the bootstrap's log keeps.
-func bootstrapScript(connectRoles []string) string {
+// which PostgreSQL prints back in the error the bootstrap's log keeps. bundle, the RDS roots of the
+// host's region, is empty for a host outside RDS, which the component holds no CA for: the session
+// is then encrypted and unverified rather than refused.
+func bootstrapScript(bundle string, connectRoles []string) string {
 	sets, vars, places := "", make([]string, len(connectRoles)), make([]string, len(connectRoles))
 	for i, r := range connectRoles {
 		name := "connect_role_" + strconv.Itoa(i)
@@ -94,9 +115,17 @@ func bootstrapScript(connectRoles []string) string {
 		grant = "SELECT format('GRANT CONNECT ON DATABASE %I TO " + strings.Join(places, ", ") + "', :'dispatch_database', " +
 			strings.Join(vars, ", ") + ") \\gexec\n"
 	}
+	// psql's default, sslmode=prefer, falls back to plain text, and this session sends the login's
+	// password in its CREATE and ALTER ROLE: it is encrypted on every server, and verified on one
+	// whose roots the component holds.
+	tls := "export PGSSLMODE=require\n"
+	if bundle != "" {
+		tls = "cat > " + rdsCABundleFile + " <<'PEM'\n" + bundle + "\nPEM\n" +
+			"export PGSSLMODE=verify-full PGSSLROOTCERT=" + rdsCABundleFile + "\n"
+	}
 	var out strings.Builder
-	if err := dispatchBootstrapTemplate.Execute(&out, struct{ Sets, Grant string }{sets, grant}); err != nil {
-		panic(err) // the template takes two strings and calls nothing, so it cannot fail
+	if err := dispatchBootstrapTemplate.Execute(&out, struct{ Bundle, Sets, Grant string }{tls, sets, grant}); err != nil {
+		panic(err) // the template takes three strings and calls nothing, so it cannot fail
 	}
 	return out.String()
 }
@@ -166,12 +195,22 @@ func (b *dispatchBuild) newBootstrap() error {
 					return "", fmt.Errorf("%s %s: existingDatabaseServer.connectRoles holds %q, which is not a PostgreSQL role name", dispatchType, s.name, r)
 				}
 			}
+			// The bootstrap signs in as the master, so its session carries that password: on an RDS
+			// host it verifies the server with that region's roots, which this task's image, a
+			// plain postgres image, does not ship.
+			bundle := ""
+			if region := rdsHostRegion(v[0].(string)); region != "" {
+				var err error
+				if bundle, err = regionCABundle(dispatchType, region); err != nil {
+					return "", err
+				}
+			}
 			return core.PyJSON([]core.Object{{
 				{Key: "name", Value: container},
 				{Key: "image", Value: postgresImage},
 				{Key: "essential", Value: true},
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
-				{Key: "command", Value: []string{bootstrapScript(roles)}},
+				{Key: "command", Value: []string{bootstrapScript(bundle, roles)}},
 				{Key: "environment", Value: []core.Object{
 					environment("DISPATCH_DB_HOST", v[0].(string)),
 					environment("DISPATCH_DATABASE", s.databaseName),
@@ -210,31 +249,51 @@ func (b *dispatchBuild) newBootstrap() error {
 func (b *dispatchBuild) runOnce(part string, task *ecs.TaskDefinition, logs *cloudwatch.LogGroup, t onceTask,
 	timeout string, triggers pulumi.Array, opts ...pulumi.ResourceOption,
 ) (*local.Command, error) {
-	script := pulumi.All(b.cluster, task.Arn, b.taskGroup, logs.Name, b.subnetIds, b.region).ApplyT(func(v []any) string {
+	return newRunOnce(b.ctx, b.s.logical(part), onceTaskPlace{
+		cluster: b.cluster, securityGroup: b.taskGroup, subnets: b.subnetIds, region: b.region,
+		passingFamily: b.s.physical(""),
+		waits:         append(slices.Clip(b.network.egress()), b.groupRules...),
+	}, task, logs, t, timeout, triggers, withOpts(b.child, opts...)...)
+}
+
+// onceTaskPlace is where a run-once task runs: its cluster, security group, subnets and region,
+// the family no task of which may run for a passing exit, and what the task waits for before it
+// starts: the egress of a network the component made and the rules of a group it made, which the
+// provider leaves the group without until they exist.
+type onceTaskPlace struct {
+	cluster, securityGroup, region pulumi.StringOutput
+	subnets                        pulumi.StringArrayOutput
+	passingFamily                  string
+	waits                          []pulumi.Resource
+}
+
+// newRunOnce registers logical, the Command that runs task once at place (runOnceScript) whenever
+// triggers change, within timeout.
+func newRunOnce(ctx *pulumi.Context, logical string, place onceTaskPlace, task *ecs.TaskDefinition,
+	logs *cloudwatch.LogGroup, t onceTask, timeout string, triggers pulumi.Array, opts ...pulumi.ResourceOption,
+) (*local.Command, error) {
+	script := pulumi.All(place.cluster, task.Arn, place.securityGroup, logs.Name, place.subnets, place.region).ApplyT(func(v []any) string {
 		t.cluster, t.taskDefinitionArn, t.securityGroup, t.logGroup, t.subnets, t.region =
 			v[0].(string), v[1].(string), v[2].(string), v[3].(string), v[4].([]string), v[5].(string)
 		if t.passing != nil {
-			t.passing = whileNoTaskRuns(t.cluster, b.s.physical(""), t.region)
+			t.passing = whileNoTaskRuns(t.cluster, place.passingFamily, t.region)
 		}
 		return runOnceScript(t)
 	}).(pulumi.StringOutput)
-	all := withOpts(b.child, opts...)
-	if waits := append(slices.Clip(b.network.egress()), b.groupRules...); len(waits) > 0 {
-		all = append(all, pulumi.DependsOn(waits))
+	if len(place.waits) > 0 {
+		opts = append(opts, pulumi.DependsOn(place.waits))
 	}
 	if timeout != "" {
-		all = append(all, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: timeout, Update: timeout}))
+		opts = append(opts, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: timeout, Update: timeout}))
 	}
-	return local.NewCommand(b.ctx, b.s.logical(part), &local.CommandArgs{
+	return local.NewCommand(ctx, logical, &local.CommandArgs{
 		Create: script, Update: script, Interpreter: pulumi.ToStringArray([]string{"/bin/bash", "-c"}), Triggers: triggers,
-	}, all...)
+	}, opts...)
 }
 
 // logGroup registers <name>-<part>, the log group /ecs/<group> kept days days.
 func (b *dispatchBuild) logGroup(part, group string, days int, service string) (*cloudwatch.LogGroup, error) {
-	return cloudwatch.NewLogGroup(b.ctx, b.s.logical(part), &cloudwatch.LogGroupArgs{
-		Name: pulumi.String("/ecs/" + group), RetentionInDays: pulumi.Int(days), Tags: b.tags(service),
-	}, b.child...)
+	return newLogGroup(b.ctx, b.s.logical(part), "/ecs/"+group, days, b.tags(service), b.child)
 }
 
 // environment, secretFrom, awslogs and mountAt are a container definition's parts, as json.dumps
