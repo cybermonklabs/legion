@@ -151,6 +151,9 @@ Both steps also pass `--test_output=all`: `.bazelrc` sets `test --test_output=er
 ci.yaml's call runs the legs of its job's shard unit, and of its alone unit, where the first job listed it; a caller that passes no ci-ok-changes (the nightly) lists no unit and runs every leg.
 The alone job's unit is its four projects' targets, which hold the same data, so ci.yaml's first job lists all four legs or none; each project runs the leg its target is at in the unit's sorted labels.
 
+Both browser job-step targets include `.github/scripts/dispatch-browser-start-store.sh`, which their shard job runs.
+The full-lane target also includes `.github/scripts/dispatch-browser-retention-pair.sh` and its existing `retention-pair.ts` input; the pull-request lane runs no multiprocess job.
+
 ## The third lane, references
 
 The reference rows are a second selection of the pull-request lane's shard legs: the `chromium`
