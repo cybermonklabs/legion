@@ -23,6 +23,11 @@ var graphViewRoute string
 //go:embed testdata/graph_inheritance_route.sql
 var graphInheritanceRoute string
 
+const graphHiddenWriterWrapperChain = `create function w() returns void language sql as $$ select v() $$;
+create function v() returns void language sql as $$ select h() $$;
+create function h() returns void language sql as $$ delete from graph_tuples where false $$;
+select w();`
+
 func TestTheGraphReaderReadsAProtocolCallWithItsBounds(t *testing.T) {
 	t.Parallel()
 	const file = "20261211120000_graph_fixture.up.sql"
@@ -51,7 +56,7 @@ func TestTheGraphReaderReadsAProtocolCallWithItsBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := Migration{Version: 20261211120000, Name: file, SQL: tc.sql}
-			refusals := GraphMigrationRefusals(m, 20261210183000, false)
+			refusals := GraphMigrationRefusals(m, 20261210183000, false, nil)
 			if (len(refusals) != 0) != tc.refused {
 				t.Fatalf("refusals=%v, want refused=%v", refusals, tc.refused)
 			}
@@ -135,7 +140,7 @@ func TestTheGraphReaderRefusesEveryOperationAboveItsBound(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := Migration{Version: 20261211120000, Name: file, SQL: graphProtocolMarker + tc.body + close}
-			refusals := GraphMigrationRefusals(m, 20261210183000, false)
+			refusals := GraphMigrationRefusals(m, 20261210183000, false, nil)
 			if tc.refusal == "" {
 				if len(refusals) != 0 {
 					t.Fatalf("within-bound migration refused: %v", refusals)
@@ -155,7 +160,7 @@ func TestTheGraphReaderRefusesARawZeroRowWriter(t *testing.T) {
 		`delete from graph_nodes where false`,
 	} {
 		m := Migration{Version: 20261211120000, Name: "20261211120000_zero_row_control.up.sql", SQL: sql}
-		if refusals := GraphMigrationRefusals(m, 20261210183000, false); len(refusals) == 0 {
+		if refusals := GraphMigrationRefusals(m, 20261210183000, false, nil); len(refusals) == 0 {
 			t.Fatalf("raw zero-row writer was admitted: %s", sql)
 		}
 	}
@@ -168,14 +173,15 @@ func TestTheGraphReaderRefusesAViewOverAGraphTable(t *testing.T) {
 	t.Parallel()
 	m := Migration{Version: 20261211120000, Name: "20261211120000_graph_view_route.up.sql", SQL: graphViewRoute}
 	want := []string{"statement 1: a view that reads graph/protocol table graph_tuples routes a write past the reader"}
-	if refusals := GraphMigrationRefusals(m, 20261210183000, false); !slices.Equal(refusals, want) {
+	if refusals := GraphMigrationRefusals(m, 20261210183000, false, nil); !slices.Equal(refusals, want) {
 		t.Fatalf("refusals=%q; want %q", refusals, want)
 	}
 }
 
 // A later file may create a view that reads a graph table where a clause of its query keeps
 // PostgreSQL from writing through it: graph_edges, the UNION earlier migrations restate, a join, more
-// than one table or a subquery in FROM, GROUP BY, HAVING, DISTINCT, LIMIT, OFFSET, WINDOW and WITH.
+// than one table or a subquery in FROM, GROUP BY, HAVING, DISTINCT, LIMIT, OFFSET, WITH, and a window
+// function at the view query's level, even inside an expression.
 // Each is admitted with no refusal, so a refusal widened back to every view that reads a graph table
 // fails here.
 func TestTheGraphReaderAdmitsAViewPostgreSQLCannotWriteThrough(t *testing.T) {
@@ -202,18 +208,19 @@ func TestTheGraphReaderAdmitsAViewPostgreSQLCannotWriteThrough(t *testing.T) {
 		{"DISTINCT", `create view graph_route_distinct as select distinct kind from graph_tuples`},
 		{"LIMIT", `create view graph_route_limited as select * from graph_tuples limit 10`},
 		{"OFFSET", `create view graph_route_offset as select * from graph_tuples offset 10`},
-		{"WINDOW", `create view graph_route_window as select row_number() over w from graph_tuples window w as (order by seq)`},
+		{"a window function", `create view graph_route_window as select row_number() over w from graph_tuples window w as (order by seq)`},
+		{"a window function inside CASE", `create view graph_route_case_window as select case when true then row_number() over () else 0 end as r from graph_tuples`},
 		{"WITH", `create view graph_route_with as with recent as (select * from graph_tuples) select * from recent`},
 	} {
 		m := Migration{Version: 20261211120000, Name: "20261211120000_graph_view_admitted.up.sql", SQL: tc.sql}
-		if refusals := GraphMigrationRefusals(m, 20261210183000, false); len(refusals) != 0 {
+		if refusals := GraphMigrationRefusals(m, 20261210183000, false, nil); len(refusals) != 0 {
 			t.Errorf("%s: a view PostgreSQL cannot write through was refused: %q", tc.name, refusals)
 		}
 	}
 }
 
-// WHERE, ORDER BY, ONLY, qualification, aliases and check options leave a simple graph view's
-// write path intact.
+// WHERE, ORDER BY, an unused WINDOW clause, ONLY, qualification, aliases, check options and a
+// window function in a scalar subquery leave a simple graph view's write path intact.
 func TestTheGraphReaderRefusesAnUpdatableViewWithReadClauses(t *testing.T) {
 	t.Parallel()
 	want := []string{"statement 1: a view that reads graph/protocol table graph_tuples routes a write past the reader"}
@@ -222,9 +229,11 @@ func TestTheGraphReaderRefusesAnUpdatableViewWithReadClauses(t *testing.T) {
 		{"ORDER BY", `create view graph_route_ordered as select * from graph_tuples order by seq`},
 		{"ONLY, a schema and an alias", `create view graph_route_only as select t.* from only public.graph_tuples t`},
 		{"a check option", `create or replace view graph_route_checked as select * from graph_tuples where asserted with check option`},
+		{"an unused WINDOW clause", `create view graph_route_unused_window as select * from graph_tuples window w as (order by seq)`},
+		{"a window function in a scalar subquery", `create view graph_route_subquery_window as select t.*, (select row_number() over () from graph_nodes limit 1) as r from graph_tuples t`},
 	} {
 		m := Migration{Version: 20261211120000, Name: "20261211120000_graph_view_refused.up.sql", SQL: tc.sql}
-		if refusals := GraphMigrationRefusals(m, 20261210183000, false); !slices.Equal(refusals, want) {
+		if refusals := GraphMigrationRefusals(m, 20261210183000, false, nil); !slices.Equal(refusals, want) {
 			t.Errorf("%s: refusals=%q; want %q", tc.name, refusals, want)
 		}
 	}
@@ -240,15 +249,13 @@ func TestTheGraphReaderRefusesAnInheritanceChildOfAGraphTable(t *testing.T) {
 		"statement 1: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
 		"statement 3: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
 	}
-	if refusals := GraphMigrationRefusals(m, 20261210183000, false); !slices.Equal(refusals, want) {
+	if refusals := GraphMigrationRefusals(m, 20261210183000, false, nil); !slices.Equal(refusals, want) {
 		t.Fatalf("refusals=%q; want %q", refusals, want)
 	}
 }
 
-// A version below the foundation admits only the pinned historical files: an unlisted file with
-// an earlier timestamp is read for every write the protocol would refuse later, a data write in a
-// DO branch, one through a function it defines and calls, a view and an inheritance child, while
-// its schema creation on a graph table stays admitted and a pinned file stays exempt.
+// A historical schema receipt does not exempt a file from writer, body-read or routing checks.
+// The pinned graph-writing files retain their exemption only with an exact receipt.
 func TestAnUnlistedFileBelowTheFoundationIsReadForEveryWrite(t *testing.T) {
 	t.Parallel()
 	const version, foundation = 20261201120000, 20261210183000
@@ -257,22 +264,261 @@ func TestAnUnlistedFileBelowTheFoundationIsReadForEveryWrite(t *testing.T) {
 		name, sql string
 		want      []string
 	}{
-		{"a DO branch", `do $$ begin if false then delete from graph_nodes where kind = 'person' and id = 'p'; end if; end $$;`, []string{writer}},
+		{"TRUNCATE directly", `truncate graph_tuples;`, []string{writer}},
+		{"TRUNCATE in DO", `do $$ begin truncate graph_tuples; end $$;`, []string{
+			writer, "statement 1: DO body hides a graph/protocol writer",
+		}},
+		{"TRUNCATE in a called function", `create function unlisted_writer() returns void language sql as $$ truncate graph_tuples $$;
+select unlisted_writer();`, []string{
+			writer,
+			"statement 1: function or procedure body hides a graph/protocol writer",
+			"statement 2 calls unlisted_writer, whose body hides a graph/protocol writer",
+		}},
+		{"TRUNCATE in a trigger function", `create function unlisted_writer() returns trigger language plpgsql as $$ begin truncate graph_tuples; return new; end $$;
+create trigger unlisted_trigger after insert on unlisted_target for each row execute function unlisted_writer();`, []string{
+			writer,
+			"statement 1: function or procedure body hides a graph/protocol writer",
+			"statement 2 calls unlisted_writer, whose body hides a graph/protocol writer",
+		}},
+		{"a protocol call", `select graph_tx_seal();`, []string{writer}},
+		{"a DO branch", `do $$ begin if false then delete from graph_nodes where kind = 'person' and id = 'p'; end if; end $$;`, []string{
+			writer, "statement 1: DO body hides a graph/protocol writer",
+		}},
 		{"a function it defines and calls", `create function unlisted_writer() returns void language sql as $$ delete from graph_tuples where false $$;
-select unlisted_writer();`, []string{writer}},
+select unlisted_writer();`, []string{
+			writer,
+			"statement 1: function or procedure body hides a graph/protocol writer",
+			"statement 2 calls unlisted_writer, whose body hides a graph/protocol writer",
+		}},
+		{"a function definition without a call", `create function unlisted_writer() returns void language sql as $$ delete from graph_tuples where false $$;`, []string{
+			"statement 1: function or procedure body hides a graph/protocol writer",
+		}},
+		{"a computed EXECUTE in DO", `do $$ begin execute 'delete from ' || 'graph_tuples'; end $$;`, []string{
+			"statement 1: PL/pgSQL EXECUTE computes its SQL",
+		}},
+		{"a computed EXECUTE in a function", `create function unlisted_writer() returns void language plpgsql as $$ begin execute 'delete from ' || 'graph_tuples'; end $$;`, []string{
+			"statement 1: PL/pgSQL EXECUTE computes its SQL",
+		}},
+		{"a computed EXECUTE in a procedure", `create procedure unlisted_writer() language plpgsql as $$ begin execute 'delete from ' || 'graph_tuples'; end $$;`, []string{
+			"statement 1: PL/pgSQL EXECUTE computes its SQL",
+		}},
+		{"a SQL body that does not parse", `create function unlisted_writer() returns void language sql as $$ delete from $$;`, []string{
+			"statement 1: SQL function body does not parse",
+		}},
+		{"a PLpgSQL body that does not parse", `do $$ begin if then end $$;`, []string{
+			"statement 1: PL/pgSQL body does not parse",
+		}},
+		{"a body with two strings", `create function unlisted_writer() returns void language c as 'library', 'symbol';`, []string{
+			"statement 1: function body is not one readable SQL string",
+		}},
+		{"a wrapper chain defined before its writer", graphHiddenWriterWrapperChain, []string{
+			writer,
+			"statement 3: function or procedure body hides a graph/protocol writer",
+			"statement 1 calls v, whose body hides a graph/protocol writer",
+			"statement 2 calls h, whose body hides a graph/protocol writer",
+			"statement 4 calls w, whose body hides a graph/protocol writer",
+		}},
+		{"a trigger function", `create function h() returns trigger language plpgsql as $$ begin delete from graph_tuples where false; return new; end $$;
+create trigger unlisted_trigger after insert on unlisted_target for each row execute function h();`, []string{
+			writer,
+			"statement 1: function or procedure body hides a graph/protocol writer",
+			"statement 2 calls h, whose body hides a graph/protocol writer",
+		}},
+		{"a trigger function calling a hidden writer", `create function h() returns void language sql as $$ delete from graph_tuples where false $$;
+create function w() returns trigger language plpgsql as $$ begin perform h(); return new; end $$;
+create trigger unlisted_trigger after insert on unlisted_target for each row execute function w();`, []string{
+			writer,
+			"statement 1: function or procedure body hides a graph/protocol writer",
+			"statement 2 calls h, whose body hides a graph/protocol writer",
+			"statement 3 calls w, whose body hides a graph/protocol writer",
+		}},
 		{"a view", graphViewRoute, []string{"statement 1: a view that reads graph/protocol table graph_tuples routes a write past the reader"}},
+		{"a view in DO", `do $$ begin create view graph_route as select * from graph_tuples; end $$;`, []string{
+			"statement 1: a view that reads graph/protocol table graph_tuples routes a write past the reader",
+		}},
+		{"a view in a function", `create function unlisted_route() returns void language sql as $$ create view graph_route as select * from graph_tuples $$;`, []string{
+			"statement 1: a view that reads graph/protocol table graph_tuples routes a write past the reader",
+		}},
+		{"a view with an unused WINDOW clause", `create view graph_route_unused_window as select * from graph_tuples window w as (order by seq)`, []string{
+			"statement 1: a view that reads graph/protocol table graph_tuples routes a write past the reader",
+		}},
+		{"a view with a window function", `create view graph_route_window as select row_number() over w from graph_tuples window w as (order by seq)`, nil},
 		{"an inheritance child", graphInheritanceRoute, []string{
 			"statement 1: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
 			"statement 3: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
 		}},
+		{"an inheritance child in DO", `do $$ begin create table graph_child () inherits (graph_tuples); end $$;`, []string{
+			"statement 1: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
+		}},
+		{"an inheritance child in a function", `create function unlisted_route() returns void language sql as $$ create table graph_child () inherits (graph_tuples) $$;`, []string{
+			"statement 1: an inheritance child of graph/protocol table graph_tuples routes a write past the reader",
+		}},
 		{"schema creation", `create index graph_tuples_unlisted on graph_tuples (kind);`, nil},
+		{"DDL directly", `alter table graph_tuples add column unlisted_note text;`, nil},
+		{"DDL in DO", `do $$ begin alter table graph_tuples add column unlisted_note text; end $$;`, nil},
+		{"DDL in a called function", `create function unlisted_schema() returns void language sql as $$ alter table graph_tuples add column unlisted_note text $$;
+select unlisted_schema();`, nil},
+		{"DDL in a trigger function", `create function unlisted_schema() returns trigger language plpgsql as $$ begin alter table graph_tuples add column unlisted_note text; return new; end $$;
+create trigger unlisted_trigger after insert on unlisted_target for each row execute function unlisted_schema();`, nil},
+		{"CREATE INDEX in DO", `do $$ begin create index graph_tuples_unlisted on graph_tuples (kind); end $$;`, nil},
+		{"CREATE INDEX in a called function", `create function unlisted_schema() returns void language sql as $$ create index graph_tuples_unlisted on graph_tuples (kind) $$;
+select unlisted_schema();`, nil},
+		{"CREATE INDEX in a trigger function", `create function unlisted_schema() returns trigger language plpgsql as $$ begin create index graph_tuples_unlisted on graph_tuples (kind); return new; end $$;
+create trigger unlisted_trigger after insert on unlisted_target for each row execute function unlisted_schema();`, nil},
+		{"later-file protections stay out of scope", graphProtocolMarker + `set track_counts = off;
+select pg_stat_reset();
+select set_config('track_' || 'counts', 'off', true);
+drop schema public;
+grant usage on schema public to public;
+alter schema public rename to unlisted_public;`, nil},
 	} {
 		m := Migration{Version: version, Name: "20261201120000_unlisted.up.sql", SQL: tc.sql}
-		if refusals := GraphMigrationRefusals(m, foundation, false); !slices.Equal(refusals, tc.want) {
+		historical := map[string]string{m.Name: sha256Hex(m.SQL)}
+		if refusals := GraphMigrationRefusals(m, foundation, false, historical); !slices.Equal(refusals, tc.want) {
 			t.Errorf("%s: refusals=%q; want %q", tc.name, refusals, tc.want)
 		}
-		if refusals := GraphMigrationRefusals(m, foundation, true); len(refusals) != 0 {
+		if refusals := GraphMigrationRefusals(m, foundation, true, historical); len(refusals) != 0 {
 			t.Errorf("%s, pinned: refusals=%q; want none", tc.name, refusals)
+		}
+	}
+}
+
+// Hidden writers propagate through calls regardless of definition order or call cycles. A trigger
+// names its function in CreateTrigStmt, and a nested DO body is read like a direct call.
+func TestTheGraphReaderFollowsHiddenWritersInBothVersionModes(t *testing.T) {
+	t.Parallel()
+	const foundation = 20261210183000
+	for _, tc := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"wrappers", graphHiddenWriterWrapperChain, []string{
+			"statement 3: function or procedure body hides a graph/protocol writer",
+			"statement 1 calls v, whose body hides a graph/protocol writer",
+			"statement 2 calls h, whose body hides a graph/protocol writer",
+			"statement 4 calls w, whose body hides a graph/protocol writer",
+		}},
+		{"a call cycle with a writer", `create function w() returns void language sql as $$ select v() $$;
+create function v() returns void language sql as $$ select w(); delete from graph_tuples where false $$;
+select w();`, []string{
+			"statement 2: function or procedure body hides a graph/protocol writer",
+			"statement 1 calls v, whose body hides a graph/protocol writer",
+			"statement 2 calls w, whose body hides a graph/protocol writer",
+			"statement 3 calls w, whose body hides a graph/protocol writer",
+		}},
+		{"a trigger through a wrapper", `create function h() returns void language sql as $$ delete from graph_tuples where false $$;
+create function w() returns trigger language plpgsql as $$ begin perform h(); return new; end $$;
+create trigger graph_route_trigger after insert on ordinary_table for each row execute function w();`, []string{
+			"statement 1: function or procedure body hides a graph/protocol writer",
+			"statement 2 calls h, whose body hides a graph/protocol writer",
+			"statement 3 calls w, whose body hides a graph/protocol writer",
+		}},
+		{"a nested DO call", `create function h() returns void language sql as $$ delete from graph_tuples where false $$;
+do $outer$ begin do $inner$ begin perform h(); end $inner$; end $outer$;`, []string{
+			"statement 1: function or procedure body hides a graph/protocol writer",
+			"statement 2 calls h, whose body hides a graph/protocol writer",
+		}},
+	} {
+		for _, mode := range []struct {
+			name    string
+			version int
+		}{{"below", foundation - 1}, {"above", foundation + 1}} {
+			t.Run(tc.name+"/"+mode.name, func(t *testing.T) {
+				m := Migration{Version: mode.version, Name: "hidden_writer.up.sql", SQL: tc.sql}
+				historical := map[string]string{m.Name: sha256Hex(m.SQL)}
+				refusals := GraphMigrationRefusals(m, foundation, false, historical)
+				for _, want := range tc.want {
+					if !slices.Contains(refusals, want) {
+						t.Errorf("refusals=%q; want %q", refusals, want)
+					}
+				}
+				if mode.version < foundation {
+					if !slices.Contains(refusals, "unlisted graph-writing migration predates the graph transaction protocol") {
+						t.Errorf("refusals=%q; want unlisted graph-writing refusal", refusals)
+					}
+					if refusals := GraphMigrationRefusals(m, foundation, true, historical); len(refusals) != 0 {
+						t.Errorf("pinned: refusals=%q; want none", refusals)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTheGraphReaderRequiresExactHistoricalReceipts(t *testing.T) {
+	t.Parallel()
+	const foundation = 20261210183000
+	const file = "20261201120000_unlisted.up.sql"
+	unlisted := []string{"unlisted migration " + file + " predates the graph transaction protocol; give it a version after foundation 20261210183000"}
+	for _, sql := range []string{
+		`create index graph_tuples_unlisted on graph_tuples (kind);`,
+		`create table ordinary_table (id integer);`,
+		``,
+		`not readable SQL`,
+	} {
+		m := Migration{Version: foundation - 1, Name: file, SQL: sql}
+		for _, legacy := range []bool{false, true} {
+			if got := GraphMigrationRefusals(m, foundation, legacy, nil); !slices.Equal(got, unlisted) {
+				t.Errorf("SQL=%q, pinned=%v: refusals=%q; want %q", sql, legacy, got, unlisted)
+			}
+		}
+	}
+	const original = `create index graph_tuples_unlisted on graph_tuples (kind);`
+	m := Migration{Version: foundation - 1, Name: file, SQL: original}
+	historical := map[string]string{file: sha256Hex(original)}
+	for _, legacy := range []bool{false, true} {
+		if got := GraphMigrationRefusals(m, foundation, legacy, historical); len(got) != 0 {
+			t.Errorf("exact receipt, pinned=%v: refusals=%q; want none", legacy, got)
+		}
+	}
+	m.SQL += "\n-- changed bytes\n"
+	changed := []string{"historical migration " + file + " has sha256 " + sha256Hex(m.SQL) + "; receipt requires sha256 " + historical[file]}
+	for _, legacy := range []bool{false, true} {
+		if got := GraphMigrationRefusals(m, foundation, legacy, historical); !slices.Equal(got, changed) {
+			t.Errorf("changed receipt, pinned=%v: refusals=%q; want %q", legacy, got, changed)
+		}
+	}
+	// A reviewed receipt update admits the changed schema text, not merely its old file name.
+	historical[file] = sha256Hex(m.SQL)
+	if got := GraphMigrationRefusals(m, foundation, false, historical); len(got) != 0 {
+		t.Errorf("updated receipt: refusals=%q; want none", got)
+	}
+}
+
+func TestTheGraphReaderReadsExplicitSQLStandardBodies(t *testing.T) {
+	t.Parallel()
+	const foundation = 20261210183000
+	for _, version := range []int{foundation - 1, foundation + 1} {
+		for _, tc := range []struct {
+			name, definition string
+			writer           bool
+		}{
+			{"writer", `create function h() returns void %s begin atomic delete from graph_tuples where false; end; select h();`, true},
+			{"ordinary body", `create function h() returns integer %s begin atomic select 1; end;`, false},
+		} {
+			var control []string
+			for _, language := range []string{"", "language sql"} {
+				m := Migration{Version: version, Name: "sql_standard.up.sql", SQL: strings.Replace(tc.definition, "%s", language, 1)}
+				historical := map[string]string{m.Name: sha256Hex(m.SQL)}
+				got := GraphMigrationRefusals(m, foundation, false, historical)
+				if language == "" {
+					control = got
+				} else if !slices.Equal(got, control) {
+					t.Errorf("%s at version %d: explicit LANGUAGE SQL refusals=%q; implicit SQL control=%q", tc.name, version, got, control)
+				}
+				if tc.writer {
+					for _, want := range []string{
+						"statement 1: function or procedure body hides a graph/protocol writer",
+						"statement 2 calls h, whose body hides a graph/protocol writer",
+					} {
+						if !slices.Contains(got, want) {
+							t.Errorf("%s at version %d, %q: refusals=%q; want %q", tc.name, version, language, got, want)
+						}
+					}
+				} else if len(got) != 0 {
+					t.Errorf("%s at version %d, %q: refusals=%q; want none", tc.name, version, language, got)
+				}
+			}
 		}
 	}
 }

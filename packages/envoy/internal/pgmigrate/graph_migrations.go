@@ -15,10 +15,11 @@ import (
 // GraphMigrationRefusals is the graph migration reader: it reads one migration's text, with
 // Postgres's own parser (graphStatements, through parseTree and statementsOf), for the store's CI
 // test of every embedded migration (TestEveryGraphWritingMigrationOpensAndSealsItsTransaction).
-// No runner, boot or deploy calls it. foundation is the version that creates the protocol; legacy
-// is true only for an exact, pinned historical file (the caller owns that inventory). A legacy file
-// is never rewritten or given a transaction association. Every other graph writer must follow the
-// direct-literal open/append/seal/close protocol after foundation. A later migration also cannot
+// No runner, boot or deploy calls it. foundation is the version that creates the protocol.
+// historical maps each approved pre-foundation file name to the SHA256 of its whole text; an
+// unlisted or changed file is refused before its SQL is read. legacy is true only for one of the
+// pinned historical graph writers, whose receipt must still match. Every other graph writer must
+// follow the direct-literal open/append/seal/close protocol after foundation. A later migration cannot
 // hide a writer in executable code, branch around one, compute a protocol argument, modify the
 // marker helper or its schema, read or write the migration file setting elsewhere, or create a
 // view that reads a graph or protocol table or a table that inherits one, through which a write
@@ -28,36 +29,34 @@ import (
 // The reader reads every statement whether or not a database would run it, so it refuses an untaken branch,
 // a wrapper and a nonliteral argument, which a lock observer of the statements that ran cannot
 // see. The foundation's own files are checked separately by the catalog and migration-lock tests.
-func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
+func GraphMigrationRefusals(m Migration, foundation int, legacy bool, historical map[string]string) []string {
+	beforeFoundation := m.Version < foundation
+	if beforeFoundation {
+		want, listed := historical[m.Name]
+		if !listed {
+			return []string{fmt.Sprintf("unlisted migration %s predates the graph transaction protocol; give it a version after foundation %d", m.Name, foundation)}
+		}
+		if got := Checksum([]byte(m.SQL)); got != want {
+			return []string{fmt.Sprintf("historical migration %s has sha256 %s; receipt requires sha256 %s", m.Name, got, want)}
+		}
+	}
 	statements, parsed := graphStatements(m.SQL)
 	if !parsed {
 		return []string{"migration does not parse; its graph writers cannot be read"}
 	}
-	if m.Version < foundation {
-		if legacy {
-			return nil
-		}
-		// A version below the foundation exempts no writer: the loader runs a new file whose
-		// version precedes the tip. An unlisted file keeps its historical schema creation, which
-		// the frozen inventory does not describe, but it may not write a graph or protocol table's
-		// data or call the protocol, directly, in a DO branch or through a function it defines and
-		// calls, nor create a view or an inheritance child through which a write would reach one.
-		var refusals []string
-		if writesGraph(statements, hiddenGraphWriters(statements), false) {
-			refusals = append(refusals, "unlisted graph-writing migration predates the graph transaction protocol")
-		}
-		for i, s := range statements {
-			for _, why := range routedGraphWrites(s) {
-				refusals = append(refusals, fmt.Sprintf("statement %d: %s", i+1, why))
-			}
-		}
-		return refusals
+	if beforeFoundation && legacy {
+		return nil
 	}
-	hidden := hiddenGraphWriters(statements)
-	graph := writesGraph(statements, hidden, true)
+	// Exact historical receipts admit schema history, not data or protocol writes. Executable
+	// bodies and routes through another relation use the same reader in both version modes.
+	hidden := hiddenGraphWriters(statements, !beforeFoundation)
+	graph := writesGraph(statements, hidden, !beforeFoundation)
 	var refusals []string
 	refuse := func(format string, args ...any) { refusals = append(refusals, fmt.Sprintf(format, args...)) }
-	scope := graphSafetyScope{afterFoundation: m.Version > foundation, graphWriting: graph && m.Version > foundation}
+	scope := graphSafetyScope{beforeFoundation: beforeFoundation, afterFoundation: m.Version > foundation, graphWriting: graph && m.Version > foundation}
+	if beforeFoundation && graph {
+		refuse("unlisted graph-writing migration predates the graph transaction protocol")
+	}
 	for i, s := range statements {
 		marker := i == 0 && migrationFileMarker(s, m.Name)
 		for _, why := range graphStatementSafety(s, marker, false, scope) {
@@ -71,6 +70,9 @@ func GraphMigrationRefusals(m Migration, foundation int, legacy bool) []string {
 		if name := callOfHiddenWriter(s, hidden); name != "" {
 			refuse("statement %d calls %s, whose body hides a graph/protocol writer", i+1, name)
 		}
+	}
+	if beforeFoundation {
+		return refusals
 	}
 	if !graph {
 		if len(statements) > 0 && migrationFileMarker(statements[0], m.Name) {
@@ -239,13 +241,7 @@ func writesGraph(statements []sqlStatement, hidden map[string]bool, includeDDL b
 		}
 		if s.node == "DoStmt" {
 			bodies, _ := executableBodies(s)
-			nested := hiddenGraphWriters(bodies)
-			if len(nested) == 0 {
-				nested = hidden
-			} else {
-				maps.Copy(nested, hidden)
-			}
-			if writesGraph(bodies, nested, includeDDL) {
+			if writesGraph(bodies, hidden, includeDDL) {
 				return true
 			}
 		} else if callOfHiddenWriter(s, hidden) != "" {
@@ -255,52 +251,47 @@ func writesGraph(statements []sqlStatement, hidden map[string]bool, includeDDL b
 	return false
 }
 
-// routedGraphWrites names each view (graphViewTable) and inheritance child (graphParentTable) that s
-// creates, or the DO branch or function body it holds creates, through which a write would reach a
-// graph or protocol table under a name the reader does not match.
-func routedGraphWrites(s sqlStatement) []string {
-	var routes []string
-	if _, msg, ok := nodeOf(s.tree); ok {
-		walk(msg, func(m protoreflect.Message) {
-			if table := graphViewTable(m); table != "" {
-				routes = append(routes, "a view that reads graph/protocol table "+table+" routes a write past the reader")
-			}
-			if table := graphParentTable(m); table != "" {
-				routes = append(routes, "an inheritance child of graph/protocol table "+table+" routes a write past the reader")
-			}
-		})
+// hiddenGraphWriters names functions and procedures whose executable bodies write graph data,
+// call the protocol, or reach another hidden writer. includeDDL also counts graph-table DDL;
+// only that mode exempts approved protocol replacements.
+func hiddenGraphWriters(statements []sqlStatement, includeDDL bool) map[string]bool {
+	type definition struct {
+		name   string
+		bodies []sqlStatement
 	}
-	if s.node == "DoStmt" || s.node == "CreateFunctionStmt" {
-		bodies, _ := executableBodies(s)
-		for _, body := range bodies {
-			routes = append(routes, routedGraphWrites(body)...)
+	var definitions []definition
+	var collect func([]sqlStatement)
+	collect = func(statements []sqlStatement) {
+		for _, s := range statements {
+			if s.node != "CreateFunctionStmt" && s.node != "DoStmt" {
+				continue
+			}
+			bodies, _ := executableBodies(s)
+			if s.node == "CreateFunctionStmt" {
+				function := s.tree.GetCreateFunctionStmt()
+				parts := names(function.GetFuncname())
+				if len(parts) == 0 || (includeDDL && protocolReplacement(function, parts[len(parts)-1])) {
+					continue
+				}
+				definitions = append(definitions, definition{parts[len(parts)-1], bodies})
+			}
+			collect(bodies)
 		}
 	}
-	return routes
-}
-
-// hiddenGraphWriters names each function or procedure statements define, other than an admitted
-// protocol replacement, whose executable body writes a graph or protocol table or calls the
-// protocol (graphStatement).
-func hiddenGraphWriters(statements []sqlStatement) map[string]bool {
+	collect(statements)
 	hidden := map[string]bool{}
-	for _, s := range statements {
-		if s.node != "CreateFunctionStmt" {
-			continue
-		}
-		function := s.tree.GetCreateFunctionStmt()
-		parts := names(function.GetFuncname())
-		if len(parts) == 0 || protocolReplacement(function, parts[len(parts)-1]) {
-			continue
-		}
-		bodies, _ := executableBodies(s)
-		for _, body := range bodies {
-			if graphStatement(body.tree) {
-				hidden[parts[len(parts)-1]] = true
+	for {
+		changed := false
+		for _, definition := range definitions {
+			if !hidden[definition.name] && writesGraph(definition.bodies, hidden, includeDDL) {
+				hidden[definition.name] = true
+				changed = true
 			}
 		}
+		if !changed {
+			return hidden
+		}
 	}
-	return hidden
 }
 
 // callOfHiddenWriter names the first function of hidden that s calls, in its own parse tree or,
@@ -309,28 +300,37 @@ func callOfHiddenWriter(s sqlStatement, hidden map[string]bool) string {
 	if len(hidden) == 0 {
 		return ""
 	}
-	trees := []*pg_query.Node{s.tree}
 	if s.node == "DoStmt" || s.node == "CreateFunctionStmt" {
-		trees = nil
 		bodies, _ := executableBodies(s)
 		for _, body := range bodies {
-			trees = append(trees, body.tree)
+			if called := callOfHiddenWriter(body, hidden); called != "" {
+				return called
+			}
 		}
+		return ""
+	}
+	_, msg, ok := nodeOf(s.tree)
+	if !ok {
+		return ""
 	}
 	called := ""
-	for _, tree := range trees {
-		_, msg, ok := nodeOf(tree)
-		if !ok {
-			continue
+	walk(msg, func(m protoreflect.Message) {
+		if called != "" {
+			return
 		}
-		walk(msg, func(m protoreflect.Message) {
-			if call, ok := m.Interface().(*pg_query.FuncCall); ok && called == "" {
-				if parts := names(call.GetFuncname()); len(parts) > 0 && hidden[parts[len(parts)-1]] {
-					called = parts[len(parts)-1]
-				}
+		var function []*pg_query.Node
+		switch n := m.Interface().(type) {
+		case *pg_query.FuncCall:
+			function = n.GetFuncname()
+		case *pg_query.CreateTrigStmt:
+			function = n.GetFuncname()
+		}
+		if len(function) > 0 {
+			if name := function[len(function)-1].GetString_().GetSval(); hidden[name] {
+				called = name
 			}
-		})
-	}
+		}
+	})
 	return called
 }
 
@@ -515,9 +515,9 @@ func graphRawWriteTable(m protoreflect.Message) string {
 }
 
 // graphViewTable names the graph or protocol base table of a simple, single-relation CREATE VIEW,
-// or "" when the query has a clause that prevents automatic updates. A write through such a view
-// names only the view, so the reader would miss its graph target. Non-updatable queries, including
-// graph_edges' UNION, do not provide that write path.
+// or "" when the query has a clause, or a window function at its own level, that prevents
+// automatic updates. A write through such a view names only the view, so the reader would miss its
+// graph target. Non-updatable queries, including graph_edges' UNION, do not provide that write path.
 func graphViewTable(m protoreflect.Message) string {
 	view, ok := m.Interface().(*pg_query.ViewStmt)
 	if !ok {
@@ -526,8 +526,32 @@ func graphViewTable(m protoreflect.Message) string {
 	query := view.GetQuery().GetSelectStmt()
 	if query == nil || query.GetOp() != pg_query.SetOperation_SETOP_NONE || query.GetWithClause() != nil ||
 		len(query.GetDistinctClause()) != 0 || len(query.GetGroupClause()) != 0 || query.GetHavingClause() != nil ||
-		query.GetLimitCount() != nil || query.GetLimitOffset() != nil || len(query.GetWindowClause()) != 0 ||
-		len(query.GetFromClause()) != 1 {
+		query.GetLimitCount() != nil || query.GetLimitOffset() != nil || len(query.GetFromClause()) != 1 {
+		return ""
+	}
+	windowFunction := false
+	var nestedCalls map[*pg_query.FuncCall]bool
+	for _, target := range query.GetTargetList() {
+		walk(target.ProtoReflect(), func(m protoreflect.Message) {
+			switch n := m.Interface().(type) {
+			case *pg_query.SubLink:
+				// A subquery's window functions do not prevent updates to the view.
+				walk(n.GetSubselect().ProtoReflect(), func(m protoreflect.Message) {
+					if call, ok := m.Interface().(*pg_query.FuncCall); ok {
+						if nestedCalls == nil {
+							nestedCalls = map[*pg_query.FuncCall]bool{}
+						}
+						nestedCalls[call] = true
+					}
+				})
+			case *pg_query.FuncCall:
+				if !nestedCalls[n] && n.GetOver() != nil {
+					windowFunction = true
+				}
+			}
+		})
+	}
+	if windowFunction {
 		return ""
 	}
 	if name := query.GetFromClause()[0].GetRangeVar().GetRelname(); graphTable(name) {
@@ -540,7 +564,7 @@ func graphViewTable(m protoreflect.Message) string {
 // another table, and "" for any other node: a parent in a CREATE TABLE's INHERITS or PARTITION OF
 // list, a CREATE FOREIGN TABLE's among them, or the parent of an ALTER TABLE … INHERIT. A row
 // written to the child is a row its parent's readers read, under a name the reader does not match,
-// so a later file is refused for the link itself, as for a view (graphViewTable).
+// so graphWriteRoute refuses the link itself in both version modes, as for a view (graphViewTable).
 func graphParentTable(m protoreflect.Message) string {
 	switch n := m.Interface().(type) {
 	case *pg_query.CreateStmt:
@@ -559,9 +583,22 @@ func graphParentTable(m protoreflect.Message) string {
 	return ""
 }
 
+// graphWriteRoute names a view or inheritance link through which a write reaches a graph table
+// under a relation name the reader does not match.
+func graphWriteRoute(m protoreflect.Message) string {
+	if table := graphViewTable(m); table != "" {
+		return "a view that reads graph/protocol table " + table + " routes a write past the reader"
+	}
+	if table := graphParentTable(m); table != "" {
+		return "an inheritance child of graph/protocol table " + table + " routes a write past the reader"
+	}
+	return ""
+}
+
 type graphSafetyScope struct {
-	afterFoundation bool
-	graphWriting    bool
+	beforeFoundation bool
+	afterFoundation  bool
+	graphWriting     bool
 }
 
 // graphStatementSafety compares decoded names in statements and executable bodies. Strings in a
@@ -580,27 +617,30 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 	if !ok {
 		return []string{"unreadable statement"}
 	}
-	allowedHelper := map[*pg_query.String]bool{}
-	walk(msg, func(m protoreflect.Message) {
-		if call, ok := m.Interface().(*pg_query.FuncCall); ok {
-			parts := names(call.GetFuncname())
-			if len(parts) > 0 && parts[len(parts)-1] == graphTxMigrationFile {
-				if protocolBody && (len(parts) != 2 || parts[0] != "public") {
-					refuse("protocol functions must call public.graph_tx_migration_file() by its qualified name")
-				}
-				for _, part := range call.GetFuncname() {
-					allowedHelper[part.GetString_()] = true
+	var allowedHelper map[*pg_query.String]bool
+	if !scope.beforeFoundation {
+		allowedHelper = map[*pg_query.String]bool{}
+		walk(msg, func(m protoreflect.Message) {
+			if call, ok := m.Interface().(*pg_query.FuncCall); ok {
+				parts := names(call.GetFuncname())
+				if len(parts) > 0 && parts[len(parts)-1] == graphTxMigrationFile {
+					if protocolBody && (len(parts) != 2 || parts[0] != "public") {
+						refuse("protocol functions must call public.graph_tx_migration_file() by its qualified name")
+					}
+					for _, part := range call.GetFuncname() {
+						allowedHelper[part.GetString_()] = true
+					}
 				}
 			}
-		}
-	})
+		})
+	}
 	walk(msg, func(m protoreflect.Message) {
-		if len(m.GetUnknown()) > 0 {
+		if !scope.beforeFoundation && len(m.GetUnknown()) > 0 {
 			refuse("parse tree has an unreadable field")
 		}
 		// Every message's own string fields, a String's sval among them, so each name is
 		// compared in one place; a part of a graph_tx_migration_file() call's name is skipped.
-		if helper, isString := m.Interface().(*pg_query.String); !isString || !allowedHelper[helper] {
+		if helper, isString := m.Interface().(*pg_query.String); !scope.beforeFoundation && (!isString || !allowedHelper[helper]) {
 			m.Range(func(field protoreflect.FieldDescriptor, value protoreflect.Value) bool {
 				if field.Kind() == protoreflect.StringKind && !field.IsList() {
 					if value.String() == graphTxMigrationFile {
@@ -625,12 +665,14 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 					refuse("S4: raw graph/protocol DML is forbidden: " + table)
 				}
 			}
-			if table := graphViewTable(m); table != "" {
-				refuse("a view that reads graph/protocol table " + table + " routes a write past the reader")
+		}
+		if scope.beforeFoundation || scope.afterFoundation {
+			if why := graphWriteRoute(m); why != "" {
+				refuse(why)
 			}
-			if table := graphParentTable(m); table != "" {
-				refuse("an inheritance child of graph/protocol table " + table + " routes a write past the reader")
-			}
+		}
+		if scope.beforeFoundation {
+			return
 		}
 		switch n := m.Interface().(type) {
 		case *pg_query.TransactionStmt:
@@ -702,18 +744,18 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 		if len(parts) > 0 {
 			name = parts[len(parts)-1]
 		}
-		allowed := protocolReplacement(function, name)
+		allowed := !scope.beforeFoundation && protocolReplacement(function, name)
 		bodies, why := executableBodies(s)
 		if why != "" {
 			refuse(why)
 		}
 		for _, body := range bodies {
 			refusals = append(refusals, graphStatementSafety(body, false, allowed, scope)...)
-			if !allowed && graphStatement(body.tree) {
+			if !allowed && graphStatementWithDDL(body.tree, !scope.beforeFoundation) {
 				refuse("function or procedure body hides a graph/protocol writer")
 			}
 		}
-		if strings.HasPrefix(name, "graph_tx_") && !allowed {
+		if !scope.beforeFoundation && strings.HasPrefix(name, "graph_tx_") && !allowed {
 			refuse("only the approved protocol functions may be replaced, with their final signatures")
 		}
 	}
@@ -724,7 +766,7 @@ func graphStatementSafety(s sqlStatement, marker, protocolBody bool, scope graph
 		}
 		for _, body := range bodies {
 			refusals = append(refusals, graphStatementSafety(body, false, false, scope)...)
-			if graphStatement(body.tree) {
+			if graphStatementWithDDL(body.tree, !scope.beforeFoundation) {
 				refuse("DO body hides a graph/protocol writer")
 			}
 		}
@@ -817,7 +859,7 @@ func executableBodies(s sqlStatement) ([]sqlStatement, string) {
 	if language == "" && s.node == "DoStmt" {
 		language = "plpgsql"
 	}
-	if language == "" && s.node == "CreateFunctionStmt" && s.tree.GetCreateFunctionStmt().GetSqlBody() != nil {
+	if s.node == "CreateFunctionStmt" && (language == "" || language == "sql") && s.tree.GetCreateFunctionStmt().GetSqlBody() != nil {
 		node := s.tree.GetCreateFunctionStmt().GetSqlBody()
 		kind, _, ok := nodeOf(node)
 		if !ok {

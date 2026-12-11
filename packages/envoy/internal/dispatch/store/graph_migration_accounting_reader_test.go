@@ -32,7 +32,7 @@ func TestGraphMigrationAccountingReaderFixturesNameEveryRequiredRule(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := pgmigrate.GraphMigrationRefusals(pgmigrate.Migration{Version: 20261211190000, Name: row.file, SQL: string(text)}, graphProtocolFoundation, false)
+			got := pgmigrate.GraphMigrationRefusals(pgmigrate.Migration{Version: 20261211190000, Name: row.file, SQL: string(text)}, graphProtocolFoundation, false, nil)
 			joined := strings.Join(got, "; ")
 			for statement := row.first; statement <= row.last; statement++ {
 				want := fmt.Sprintf("statement %d: %s", statement, row.rule)
@@ -60,7 +60,7 @@ func TestGraphMigrationAccountingReaderFixturesNameEveryRequiredRule(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := pgmigrate.GraphMigrationRefusals(pgmigrate.Migration{Version: 20261211190000, Name: file, SQL: string(text)}, graphProtocolFoundation, false); len(got) != 0 {
+		if got := pgmigrate.GraphMigrationRefusals(pgmigrate.Migration{Version: 20261211190000, Name: file, SQL: string(text)}, graphProtocolFoundation, false, nil); len(got) != 0 {
 			t.Errorf("source data/non-graph scope control %s refused: %v", file, got)
 		}
 	}

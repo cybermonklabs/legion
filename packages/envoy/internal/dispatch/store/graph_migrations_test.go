@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"slices"
 	"strings"
@@ -66,6 +68,86 @@ var legacyGraphMigrationHashes = map[string]string{
 //go:embed testdata/graph_migration/* testdata/graph_migration_census/*
 var graphMigrationFixtures embed.FS
 
+//go:embed testdata/graph_migration_history.json
+var graphMigrationHistoryJSON []byte
+
+func graphMigrationHistory(t *testing.T) map[string]string {
+	t.Helper()
+	var historical map[string]string
+	if err := json.Unmarshal(graphMigrationHistoryJSON, &historical); err != nil {
+		t.Fatal(err)
+	}
+	return historical
+}
+
+// graphMigrationHistoryRefusals compares the committed receipts with every embedded forward
+// migration below the foundation. Neither a missing receipt nor an unused receipt is history.
+func graphMigrationHistoryRefusals(migrations []pgmigrate.Migration, historical map[string]string) []string {
+	var refusals []string
+	found := map[string]bool{}
+	for _, migration := range migrations {
+		if migration.Version >= graphProtocolFoundation {
+			continue
+		}
+		found[migration.Name] = true
+		want, listed := historical[migration.Name]
+		if !listed {
+			refusals = append(refusals, "missing historical receipt for "+migration.Name)
+		} else if got := pgmigrate.Checksum([]byte(migration.SQL)); got != want {
+			refusals = append(refusals, fmt.Sprintf("historical migration %s has sha256 %s; receipt requires sha256 %s", migration.Name, got, want))
+		}
+	}
+	for name := range historical {
+		if !found[name] {
+			refusals = append(refusals, "historical receipt has no pre-foundation migration: "+name)
+		}
+	}
+	slices.Sort(refusals)
+	return refusals
+}
+
+func TestGraphMigrationHistoryReceiptsCoverEveryEmbeddedPreFoundationFile(t *testing.T) {
+	t.Parallel()
+	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	historical := graphMigrationHistory(t)
+	if len(historical) != 541 {
+		t.Fatalf("historical receipts=%d; want the 541 files at base 401c644ab0bad18ea2ef87aebd462c9db13e3da9", len(historical))
+	}
+	if refusals := graphMigrationHistoryRefusals(migrations, historical); len(refusals) != 0 {
+		t.Fatal(strings.Join(refusals, "; "))
+	}
+}
+
+func TestGraphMigrationHistoryInventoryRefusesMissingChangedAndExtraReceipts(t *testing.T) {
+	t.Parallel()
+	m := pgmigrate.Migration{Version: graphProtocolFoundation - 1, Name: "historical.up.sql", SQL: "select 1;"}
+	checksum := pgmigrate.Checksum([]byte(m.SQL))
+	changed := pgmigrate.Checksum([]byte(m.SQL + "\n-- changed\n"))
+	for _, tc := range []struct {
+		name       string
+		historical map[string]string
+		want       []string
+	}{
+		{"exact", map[string]string{m.Name: checksum}, nil},
+		{"missing", nil, []string{"missing historical receipt for historical.up.sql"}},
+		{"changed", map[string]string{m.Name: changed}, []string{
+			"historical migration historical.up.sql has sha256 " + checksum + "; receipt requires sha256 " + changed,
+		}},
+		{"extra", map[string]string{m.Name: checksum, "unembedded.up.sql": checksum}, []string{
+			"historical receipt has no pre-foundation migration: unembedded.up.sql",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := graphMigrationHistoryRefusals([]pgmigrate.Migration{m}, tc.historical); !slices.Equal(got, tc.want) {
+				t.Fatalf("refusals=%q; want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 	t.Parallel()
 	if len(legacyGraphMigrations) != 16 || len(legacyGraphMigrationHashes) != 16 {
@@ -84,13 +166,14 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	historical := graphMigrationHistory(t)
 	found := map[string]bool{}
 	for _, migration := range migrations {
 		found[migration.Name] = true
 		if migration.Name == graphProtocolFoundationFile || migration.Name == graphProtocolArrivalsFile {
 			continue
 		}
-		if refusals := pgmigrate.GraphMigrationRefusals(migration, graphProtocolFoundation, slices.Contains(legacyGraphMigrations, migration.Name)); len(refusals) != 0 {
+		if refusals := pgmigrate.GraphMigrationRefusals(migration, graphProtocolFoundation, slices.Contains(legacyGraphMigrations, migration.Name), historical); len(refusals) != 0 {
 			t.Errorf("%s: %s", migration.Name, strings.Join(refusals, "; "))
 		}
 	}
@@ -99,10 +182,11 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 			t.Errorf("pinned graph migration %s is absent", name)
 		}
 	}
-	// An unlisted historical writer is not admitted by its timestamp.
+	// A pre-foundation file without a receipt is refused by name, not admitted by its timestamp.
 	control := pgmigrate.Migration{Version: 20261203111021, Name: "20261203111021_unlisted.up.sql", SQL: `update graph_nodes set state='gone' where kind='person' and id='unlisted'`}
-	if got := pgmigrate.GraphMigrationRefusals(control, graphProtocolFoundation, false); len(got) == 0 || !strings.Contains(strings.Join(got, ";"), "unlisted") {
-		t.Fatalf("unlisted historical writer was not refused by name: %v", got)
+	want := []string{fmt.Sprintf("unlisted migration %s predates the graph transaction protocol; give it a version after foundation %d", control.Name, graphProtocolFoundation)}
+	if got := pgmigrate.GraphMigrationRefusals(control, graphProtocolFoundation, false, historical); !slices.Equal(got, want) {
+		t.Fatalf("unlisted historical file refusals=%q; want %q", got, want)
 	}
 	for _, dir := range []string{"testdata/graph_migration", "testdata/graph_migration_census"} {
 		entries, err := fs.ReadDir(graphMigrationFixtures, dir)
@@ -118,7 +202,7 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 				t.Fatal(err)
 			}
 			m := pgmigrate.Migration{Version: 20261211190000, Name: entry.Name(), SQL: string(text)}
-			refusals := pgmigrate.GraphMigrationRefusals(m, graphProtocolFoundation, false)
+			refusals := pgmigrate.GraphMigrationRefusals(m, graphProtocolFoundation, false, nil)
 			wantRefused := strings.Contains(entry.Name(), "refuse_")
 			if (len(refusals) > 0) != wantRefused {
 				t.Errorf("%s: refusals=%v; want refused=%v", entry.Name(), refusals, wantRefused)

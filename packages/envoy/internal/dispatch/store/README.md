@@ -104,11 +104,37 @@ It reads every embedded migration, including untaken branches, through `pgmigrat
 In graph-writing files it refuses transaction/savepoint controls and PL/pgSQL EXCEPTION blocks.
 Every file above the foundation is refused for statistics resets or a write/reset of `track_counts`, including decoded setting names in executable bodies and role/database/system settings.
 The reader also refuses graph-table DDL in graph-writing files, protocol-table DDL in every later file, changes to the close trigger or protocol functions, and raw protocol-table DML, even when it would match no row.
-In every later file, and in an unlisted file whatever its version, it refuses a view whose query reads one graph or protocol table with no set operation, `WITH`, `DISTINCT`, `GROUP BY`, `HAVING`, `LIMIT`, `OFFSET` or `WINDOW` clause, and a table made an inheritance child of one (`CREATE TABLE … INHERITS` or `PARTITION OF`, `ALTER TABLE … INHERIT`): a write through either reaches that table under a name the reader does not match, so the file would pass as one that writes no graph table, and an untaken branch's write would pass the observer too.
-It admits a view with one of those clauses or with more than one relation in `FROM`, including the `graph_edges` UNION view: PostgreSQL does not write through such a view.
-Below the foundation an unlisted file keeps its graph-table schema creation, but not a data or protocol write, whether direct, in a `DO` branch or through a function it defines and calls.
-Its only exceptions are the sixteen historical files, read as pinned legacy writers, and the foundation's two files, which the test skips.
-Only that CI test calls it: no runner, boot or deployment path does.
+In every later file and every receipt-matched historical file outside the pinned graph writers, it refuses a view whose query reads one graph or protocol table with no set operation, `WITH`, `DISTINCT`, `GROUP BY`, `HAVING`, `LIMIT` or `OFFSET` clause and no select-list window function at the view query's own level.
+An unused `WINDOW` clause does not prevent writes through the view.
+A window function inside a scalar subquery does not prevent writes through the view either.
+The reader also refuses a table made an inheritance child of a graph or protocol table (`CREATE TABLE … INHERITS` or `PARTITION OF`, `ALTER TABLE … INHERIT`).
+A write through either route reaches the graph table under a name the reader does not match, so the file would pass as one that writes no graph table, and an untaken branch's write would pass the observer too.
+It admits a view with one of those blocking clauses, a select-list window function at the view query's own level or more than one relation in `FROM`, including the `graph_edges` UNION view: PostgreSQL does not write through such a view.
+Below the foundation, `testdata/graph_migration_history.json` pins every forward migration's name and whole-text SHA256 at base `401c644ab0bad18ea2ef87aebd462c9db13e3da9`.
+An unlisted file is refused by name, whatever its contents, with an instruction to give it a version after the foundation.
+A listed file whose bytes differ is refused with its name, actual checksum and receipt checksum; a reviewed edit under `-- replaces:` updates its receipt in the same change.
+An exact receipt match admits graph-table DDL, including `CREATE INDEX`, directly, in `DO` or through a defined function or trigger.
+It does not permit graph-data or protocol writes: both version modes use one classifier for writers and view or inheritance routes.
+The reader refuses an unreadable executable body or a definition whose body hides a graph or protocol writer, even without a call.
+It reads SQL-standard bodies with or without explicit `LANGUAGE SQL`, and follows calls through wrapper and trigger functions at any depth.
+Only the sixteen pinned historical graph writers are exempt from those writer checks, after their receipt matches.
+`TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` skips the foundation's two files.
+`TestGraphMigrationHistoryReceiptsCoverEveryEmbeddedPreFoundationFile` compares the committed receipts with every embedded historical file.
+`TestGraphMigrationHistoryInventoryRefusesMissingChangedAndExtraReceipts` runs missing, changed and extra receipt controls through the same comparison.
+To generate the original receipt file from the authoritative base, run this command from the repository root, not in CI:
+
+```sh
+(
+  set -o pipefail
+  out=$(mktemp) || exit
+  trap 'rm -f -- "$out"' EXIT
+  git archive 401c644ab0bad18ea2ef87aebd462c9db13e3da9 packages/envoy/internal/dispatch/store/migrations |
+    python3 -c 'import hashlib,json,sys,tarfile; t=tarfile.open(fileobj=sys.stdin.buffer,mode="r|"); print(json.dumps({m.name.rsplit("/",1)[-1]:hashlib.sha256(t.extractfile(m).read()).hexdigest() for m in t if m.isfile() and m.name.endswith(".up.sql") and int(m.name.rsplit("/",1)[-1].split("_",1)[0])<20261210183000},indent=2,sort_keys=True))' > "$out" &&
+    mv -- "$out" packages/envoy/internal/dispatch/store/testdata/graph_migration_history.json
+)
+```
+
+Only CI tests call it: no runner, boot or deployment path does.
 The marker is set by the file itself, never by its Go applier.
 The reader's sole private name constant may only compare decoded SQL setting names; the Go source census refuses using it to construct or execute a setting operation.
 

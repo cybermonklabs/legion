@@ -43,7 +43,8 @@ func accountingReaderAppend(n int) string {
 }
 
 func accountingReaderRefusals(sql string, version int) []string {
-	return GraphMigrationRefusals(Migration{Version: version, Name: accountingReaderFile, SQL: sql}, 20261210183000, false)
+	return GraphMigrationRefusals(Migration{Version: version, Name: accountingReaderFile, SQL: sql}, 20261210183000, false,
+		map[string]string{accountingReaderFile: sha256Hex(sql)})
 }
 
 func TestGraphMigrationReaderKeepsTupleAndHeadBudgetsIndependent(t *testing.T) {
