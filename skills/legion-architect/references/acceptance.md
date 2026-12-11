@@ -80,7 +80,7 @@ When the merger reports:
 
 - a required check that fails on the base too:
   the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
-  Have your tree's implementer fix it as "A check that fails on the base" in acceptance-steps.md says.
+  The base's fix is yours to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
 
 - a squash into a base other than the default branch:
   tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.

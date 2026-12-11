@@ -1,7 +1,6 @@
 kind: Fixed
 body: |-
   The merger sets a deadline for an active holder fixing a failing base check and tells the architect when that deadline passes or no active holder exists.
-  The required-check merge hold stays in place.
 time: 2026-12-11T10:53:51Z
 custom:
     Issue: pr8858
