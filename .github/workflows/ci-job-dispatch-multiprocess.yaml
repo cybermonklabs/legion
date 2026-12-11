@@ -11,24 +11,14 @@ name: CI job dispatch-multiprocess
 # service of the same shape, read its settings back and check its connection ceiling first, and
 # restore the go-envoy-test cache family.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap. A change to
-# this file reaches both jobs' Bazel units; a change to ci.yaml runs every job whole.
-# dispatch-multiprocess runs on a pull request under its lane label, while
-# dispatch-migration-locks has no lane gate.
+# The split is for the filters. Each job's filter names this file beside ci.yaml. So a change to
+# these steps selects these two jobs alone, where a change to ci.yaml selects every job.
 #
 # Each job's last step reports ci-ok for its caller. On a merge-group run that job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
-    # why: .github/ci-notes/ci-caches.md#the-remote-cache
-    secrets:
-      LEGION_CACHE_BUCKET:
-        required: false
-      LEGION_CACHE_REGION:
-        required: false
-      LEGION_CACHE_WRITER_ROLE:
-        required: false
     inputs:
       job:
         description: >-
@@ -39,9 +29,10 @@ on:
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
-          (.github/actions/ci-ok-report), as every job of ci.yaml ends.
+          (.github/actions/ci-ok-report), as every job of ci.yaml ends. Empty for the temporary
+          proof-only manual caller, which has no changes job and reports no check.
         type: string
-        required: true
+        default: ""
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -77,10 +68,6 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: dispatch-multiprocess/dispatch-multiprocess
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/dispatch:dispatch_test
-        //.github/ci/jobs:dispatch-multiprocess_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,6 +79,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -111,30 +100,19 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: dispatch-multiprocess
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          export-go-env: 'true'
-      # Only what the multiprocess tag adds: envoy-go runs cmd/dispatch's untagged tests, so the
-      # filter comes from go-tagged-tests.sh at run time
-      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
-      - name: List the multiprocess-tagged tests to run
-        id: tagged-tests
-        run: |
-          filter=$(.github/scripts/go-tagged-tests.sh multiprocess packages/envoy/cmd/dispatch)
-          echo "filter=$filter" >> "$GITHUB_OUTPUT"
       - name: Two-process tests of the Dispatch server
-        uses: ./.github/actions/bazel-test
+        run: |
+          pattern=$(../../.github/scripts/go-tagged-tests.sh multiprocess ./cmd/dispatch)
+          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess -count=1 -timeout 20m -v -run "$pattern" ./cmd/dispatch
+        working-directory: packages/envoy
+
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
         with:
-          workflow: ${{ job.workflow_file_path }}
-          job: dispatch-multiprocess
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: dispatch-multiprocess
-          flags: --config=multiprocess --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=1200
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -171,10 +149,6 @@ jobs:
       # The server the check makes and drops its own databases on, as the superuser postgres, which
       # its event triggers need.
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: dispatch-migration-locks/dispatch-migration-locks
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/dispatch-migration-locks:dispatch-migration-locks_test
-        //.github/ci/jobs:dispatch-migration-locks_steps
     steps:
       # This commit alone, then main's history and the release tags with none of their files, as
       # dispatch-two-builds checks out and fetches them: that job's comment in
@@ -206,7 +180,24 @@ jobs:
           persist-credentials: false
       - name: Fetch main's history and the release tags, without their files
         timeout-minutes: 2
-        run: .github/scripts/fetch-main-history.sh
+        run: |
+          for attempt in 1 2 3; do
+            args=(--no-tags --filter=blob:none)
+            [[ -f .git/shallow ]] && args+=(--unshallow)
+            if timeout -k 5 30 git fetch "${args[@]}" origin "$(git rev-parse HEAD)" \
+              '+refs/heads/main:refs/remotes/origin/main' \
+              '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'; then
+              echo "attempt $attempt: $(git rev-list --count HEAD) commits in the history of HEAD, $(git tag --list 'legion-envoy-v*' | wc -l) release tags"
+              exit 0
+            fi
+            echo "attempt $attempt did not complete within 30 s"
+            pkill -KILL -x git || true
+            pkill -KILL -f git-remote-http || true
+            while pgrep -x git > /dev/null || pgrep -f git-remote-http > /dev/null; do sleep 1; done
+            find .git -name '*.lock' -delete
+          done
+          echo "::error::Three fetches of main's history and the release tags did not complete within 30 s each."
+          exit 1
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -214,6 +205,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -233,14 +226,6 @@ jobs:
         run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: dispatch-migration-locks
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-          export-go-env: 'true'
       - name: Build the migration lock check
         id: build
         run: go build -o "$RUNNER_TEMP/dispatch-migration-locks" ./cmd/dispatch-migration-locks
@@ -257,13 +242,24 @@ jobs:
       # change to the check and to a migration gets both verdicts.
       - name: Test the migration lock check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        uses: ./.github/actions/bazel-test
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-migration-locks.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 30m -v ./cmd/dispatch-migration-locks
+        working-directory: packages/envoy
+      # Temporary proof only; never merge this instrumentation. After the permanent tests above,
+      # complete control, hold and replay baselines surround thirteen isolated program mutations,
+      # M1, M3-M11 and R1-R3. Each must fail its original assertions and restore every source byte.
+      - name: Prove the remaining and replay migration lock negative controls
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: python3 ../../.github/scripts/dispatch-migration-locks-negative-controls.py --binary "$RUNNER_TEMP/dispatch-migration-locks"
+        working-directory: packages/envoy
+
+      - name: Upload the temporary negative-control proof
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          workflow: ${{ job.workflow_file_path }}
-          job: dispatch-migration-locks
-          changes: ${{ inputs.ci-ok-changes }}
-          unit: dispatch-migration-locks
-          flags: --test_timeout=1800
+          name: dispatch-migration-locks-negative-controls-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/dispatch-migration-locks-negative-controls/
+          if-no-files-found: error
+          retention-days: 7
 
       # Keep each Go run's test2json events, including on failure.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
@@ -274,7 +270,7 @@ jobs:
           check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: dispatch-migration-locks
