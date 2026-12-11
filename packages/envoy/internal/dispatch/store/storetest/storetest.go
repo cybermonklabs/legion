@@ -219,6 +219,7 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
+	withBuildDeadline(database)
 	defer database.Pool.Close()
 	return write(ctx, database)
 }
@@ -232,9 +233,9 @@ func throughStore(databaseURL string, write func(ctx context.Context, database *
 //
 // Each pool records a connection as it closes it (pgxpool's BeforeClose). store.Open builds the
 // production configuration and takes no hook, so the store fill is given is a second pool opened
-// from the configuration of throughStore's, with the record added. The pools the given store opens
-// on demand (store.Pool.Rooms and the rest) copy its configuration, record included, as does a
-// pool fill opens from database.Pool.Config(); a pool fill leaves open closes nothing, so its
+// from the configuration of throughStore's, with the record added. The pools the given store
+// opens on demand (store.Pool.Rooms and the rest) copy its configuration, record included, as does
+// a pool fill opens from database.Pool.Config(); a pool fill leaves open closes nothing, so its
 // connections are in no record. throughStore's own pool holds only the connection store.Open
 // pinged on, recorded before fill runs, and closes as throughStore returns. A connection no pool
 // closes and the count below does not see is in no record either: one fill opens otherwise and
@@ -288,7 +289,7 @@ func fillThroughStore(key, databaseURL string, fill func(ctx context.Context, da
 		if err != nil {
 			return fmt.Errorf("open the Fill's pool: %w", err)
 		}
-		database := &store.Store{Pool: store.NewPool(pool)}
+		database := withBuildDeadline(&store.Store{Pool: store.NewPool(pool)})
 		// Deferred, so the store is closed after a fill that ends its test (t.Fatal) too.
 		defer func() {
 			open, takenOut := held.split()
@@ -484,7 +485,9 @@ func serverFromEnv() (raw string, set bool, err error) {
 // or -json, or where t failed: which test of a process opened a database first, and what one
 // clone cost. It releases the admin connection used to create the database and disable JIT before
 // opening the store's pool. After t ends, the pool closes before the drop runs
-// (closeThroughTheSharedWait). The forced drop ends any connections still held (dropDatabase).
+// (closeThroughTheSharedWait). The forced drop ends any connections still held (dropDatabase). The
+// store ends the settings restore and the lock-holder diagnosis of its migrations at t's give-up
+// (withTestDeadline).
 //
 // again, where not nil, answers template once more, for Open's template, the server's: where the
 // clone fails because template does not exist (SQLSTATE 3D000), clone has again resolve it, once,
@@ -508,7 +511,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 		t.Fatalf("open isolated database: %v", err)
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
-	return database
+	return withTestDeadline(t, database)
 }
 
 // createFrom runs create, a create database that copies from, and answers what it copied and its

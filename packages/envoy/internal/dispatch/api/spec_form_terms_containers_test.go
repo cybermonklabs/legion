@@ -246,8 +246,9 @@ func olderUnreadLine(document string, version int, issue string) string {
 // defines lease in its first two approved versions, and B, approved outside the root with another
 // definition, moves in. When B moves in after A's second approval, A keeps lease. When B moves in
 // before it, A's definition joins at its second approval once its first version cannot be read,
-// so B's governs: the choice that the README states ("an older approved version that Dispatch
-// cannot read holds no term"). Then A's next version that keeps lease is a second definition. The
+// so B's governs. The description of POST /api/v1/artifacts/{id}/approval-requests states the
+// rule: Dispatch treats an unreadable older approved version as having no terms when it orders
+// definitions. Then A's next version that keeps lease is a second definition. The
 // way out that keeps A's definition is B's next version without lease: once the person approves
 // it, A's definition governs again. The root's terms.md is no way out, since a definition of lease
 // there is a second definition too. The control of each row: before the first version is made

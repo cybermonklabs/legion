@@ -269,7 +269,7 @@ func shotRead(t *testing.T, handler http.Handler, served *server, statements *sh
 	request.Header.Set(displayTreesHeader, "1")
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, request)
-	testwait.Returns(t, "the work the read of "+target+" detached to end", served.detached.wait)
+	testwait.Returns(t, "the work the read of "+target+" detached to end", served.detached.Wait)
 	return response, statements.take()
 }
 
@@ -562,7 +562,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		if err := read(context.Background()); err != nil {
 			t.Errorf("the sign-in read %s: %v", route, err)
 		}
-		testwait.Returns(t, "the work the sign-in read "+route+" detached to end", served.detached.wait)
+		testwait.Returns(t, "the work the sign-in read "+route+" detached to end", served.detached.Wait)
 		ran := statements.stop()
 		// Both halves of the read are seen: the cookie's resolution reads the person's session
 		// generation, and the feed's head marks the event log (events.Horizon.Mark), so a write by
@@ -633,7 +633,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		statements.watch()
 		client.send(t, LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
 		liveAnswer(t, client, kind)
-		testwait.Returns(t, "the work the live view "+kind+" detached to end", served.detached.wait)
+		testwait.Returns(t, "the work the live view "+kind+" detached to end", served.detached.Wait)
 		ran := statements.stop()
 		violations, seen := shotWriteViolations(shotLiveChannel, "the live view "+kind, ran)
 		for _, violation := range violations {
@@ -667,7 +667,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	}
 	page.connect(t)
 	page.closeAndWait(t)
-	testwait.Returns(t, "the work the room's open and close detached to end", served.detached.wait)
+	testwait.Returns(t, "the work the room's open and close detached to end", served.detached.Wait)
 	awaitSettledOn(t, "the room's open and close to leave no document owed a settlement (the documents owed one)", noneOwed, serverClock, roomClock)
 	watched := statements.stop()
 	if len(watched) == 0 {
@@ -689,7 +689,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	// ServeHTTP, which runs ygo's disconnect for the last peer, and that flushes the room's updates
 	// and then runs its settlement (settleLastPeer). So this wait's first read finds the row.
 	awaitStoredUpdates(t, database, corpus.spec, stored+1)
-	testwait.Returns(t, "the work the room's keystroke and close detached to end", served.detached.wait)
+	testwait.Returns(t, "the work the room's keystroke and close detached to end", served.detached.Wait)
 	// settleLastPeer took the settlement timer the keystroke armed on roomClock and settled before
 	// the close returned; this wait checks that no document is still owed a settlement.
 	awaitSettledOn(t, "the room's keystroke to leave no document owed a settlement (the documents owed one)", noneOwed, serverClock, roomClock)
