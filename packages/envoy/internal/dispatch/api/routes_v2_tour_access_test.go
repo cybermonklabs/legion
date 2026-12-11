@@ -76,6 +76,14 @@ func accessTourSteps() []tourStep {
 				tourAccessSetup(t, tour, http.MethodPut, "/api/v1/members/"+email, map[string]any{"member_kind": "limited"})
 				return tourRequest{As: alice, Path: map[string]string{"email": email}}
 			}},
+		{Method: http.MethodPost, Pattern: "/members/{email}/passkey-link", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{As: alice, Path: map[string]string{"email": accessTourRegistered(t, tour)}}
+			}},
+		{Method: http.MethodDelete, Pattern: "/members/{email}/passkeys", Status: http.StatusNoContent,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				return tourRequest{As: alice, Path: map[string]string{"email": accessTourRegistered(t, tour)}}
+			}},
 		{Method: http.MethodGet, Pattern: "/projects/{key}/access", Status: http.StatusOK, Setup: project, Missing: []tourMissing{projectMissing}},
 		{Method: http.MethodPut, Pattern: "/projects/{key}/access", Status: http.StatusOK, Missing: []tourMissing{projectMissing},
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
@@ -134,6 +142,38 @@ func accessTourLimited(t *testing.T, tour *routeTour, request tourRequest) tourR
 	tourAccessSetup(t, tour, http.MethodPut, "/api/v1/members/"+email, map[string]any{"member_kind": "limited"})
 	request.As = tourPerson(email)
 	return request
+}
+
+// accessTourRegistered is an address outside any Workspace that an administrator registered, which
+// invites it: an email a passkey link may be made for.
+func accessTourRegistered(t *testing.T, tour *routeTour) string {
+	t.Helper()
+	email := uuid.NewString() + "@outside.example"
+	tourAccessSetup(t, tour, http.MethodPut, "/api/v1/members/"+email, map[string]any{"member_kind": "limited"})
+	return email
+}
+
+// passkeyLinkNotInvited is the code a passkey link for an email nothing invites is refused with,
+// found in apicode's declared list by its /api/v2 name: the zero Code while the list declares none.
+var passkeyLinkNotInvited = declaredV2Code("PASSKEY_LINK_NOT_INVITED")
+
+// declaredV2Code is the code apicode declares under the /api/v2 name name, or the zero Code.
+func declaredV2Code(name string) apicode.Code {
+	for _, code := range apicode.All() {
+		if code.Name() == name {
+			return code
+		}
+	}
+	return apicode.Code{}
+}
+
+// accessTourUninvited is a tourRefusal's change that names in the path an address nothing invites.
+func accessTourUninvited(t *testing.T, tour *routeTour, request tourRequest) tourRequest {
+	t.Helper()
+	if passkeyLinkNotInvited.IsZero() {
+		t.Fatal("apicode declares no /api/v2 code PASSKEY_LINK_NOT_INVITED, the refusal of a passkey link for an email nothing invites")
+	}
+	return refusalPath("email", uuid.NewString()+"@outside.example")(t, tour, request)
 }
 
 func accessTourLimitedAssignee(t *testing.T, tour *routeTour, request tourRequest) tourRequest {

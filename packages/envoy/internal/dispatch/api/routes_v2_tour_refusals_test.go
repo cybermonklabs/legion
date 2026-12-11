@@ -78,6 +78,13 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.MemberInput},
 		{Name: "a registration whose row would go owns a project", Change: accessTourRegisteredOwner, Code: apicode.MemberOwns},
 	},
+	"POST /api/v2/members/{email}/passkey-link": {
+		{Name: "not an administrator", Change: accessTourOtherPerson, Code: apicode.AdminRequired},
+		{Name: "an email nothing invites", Change: accessTourUninvited, Code: passkeyLinkNotInvited},
+	},
+	"DELETE /api/v2/members/{email}/passkeys": {
+		{Name: "not an administrator", Change: accessTourOtherPerson, Code: apicode.AdminRequired},
+	},
 	"PUT /api/v2/projects/{key}/access": {
 		{Name: "not the owner", Change: accessTourOtherPerson, Code: apicode.ProjectOwnerRequired},
 		{Name: "private visibility", Change: refusalBody("visibility", "private"), Code: apicode.PrivateProjectsOff},
