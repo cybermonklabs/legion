@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func newAcceptanceGateRig(t *testing.T, acceptance bool) (gateRig, *mergewindowtest.Harness) {
@@ -250,7 +251,7 @@ func TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken(t *testing.T) {
 	passOwnerAcceptance(t, r, accepted)
 	writeHead(t, r.served.deps.Store, r.repo, 70, head, "open", r.issue)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	t.Cleanup(transport.CloseIdleConnections)
+	testcleanup.Add(t, transport.CloseIdleConnections)
 	mints := &acceptanceMintTransport{base: transport}
 	r.gate.s.deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: mints}))
 	var workerCalls atomic.Int64
@@ -277,7 +278,7 @@ func TestTheAcceptanceCarryUsesOnlyARepositoryContentsToken(t *testing.T) {
 			t.Error(err)
 		}
 	}))
-	t.Cleanup(worker.Close)
+	testcleanup.Add(t, worker.Close)
 	r.gate.worker = conflicts.NewClient(worker.URL, worker.Client())
 	for range 3 {
 		requireAcceptanceReadiness(t, r, head, true)
