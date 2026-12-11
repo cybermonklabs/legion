@@ -78,8 +78,13 @@ export function PopoverTrigger<Payload = unknown>({
   );
 }
 
+const POPOVER_COLLISION_AVOIDANCE = { fallbackAxisSide: "none" } as const;
+
 export type PopoverPopupProps = Omit<BasePopover.Popup.Props, "className" | "finalFocus"> &
-  Pick<BasePopover.Positioner.Props, "side" | "align" | "sideOffset" | "alignOffset" | "anchor"> & {
+  Pick<
+    BasePopover.Positioner.Props,
+    "side" | "align" | "sideOffset" | "alignOffset" | "anchor" | "collisionAvoidance"
+  > & {
     className?: string;
     ref?: Ref<HTMLDivElement>;
     keepFocus?: boolean;
@@ -101,6 +106,7 @@ export function PopoverPopup({
   sideOffset = 4,
   alignOffset,
   anchor,
+  collisionAvoidance = POPOVER_COLLISION_AVOIDANCE,
   ref,
   ...props
 }: PopoverPopupProps) {
@@ -209,6 +215,7 @@ export function PopoverPopup({
         sideOffset={sideOffset}
         alignOffset={alignOffset}
         collisionPadding={8}
+        collisionAvoidance={collisionAvoidance}
         anchor={anchor}
         className={layer}
       >

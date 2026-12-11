@@ -850,17 +850,39 @@ test("opening a panel puts the focus on its first control that takes the focus, 
   }
 });
 
-/** Lays out what happy-dom does not: `trigger` drawn 28 px tall from `top`, and every panel
- *  holding `panelHeight` px of content, which is what the placement reads of it (`scrollHeight`,
- *  with no border). Answers what puts happy-dom's own layout back. */
+/** Lays out what happy-dom does not: a window of `innerWidth` by `innerHeight`, `trigger` drawn
+ *  28 px tall from `top`, and every panel holding `panelHeight` px of content. The panel's
+ *  positioner is as tall as that content, or as the height its placement leaves it
+ *  (`--available-height`, which the panel's own class caps it to in a browser) where that is
+ *  less. Answers what puts happy-dom's own layout back. */
 function layOut(trigger: HTMLElement, top: number, panelHeight: number): () => void {
-  const own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
-  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+  const root = document.documentElement;
+  const own = {
+    offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
+    offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
+  };
+  const holdsPanel = (element: HTMLElement) =>
+    Array.from(element.children).some((child) => child.getAttribute("role") === "dialog");
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
     configurable: true,
     get(this: HTMLElement) {
-      return this.getAttribute("role") === "dialog" ? panelHeight : 0;
+      if (!holdsPanel(this)) return 0;
+      // Before its first placement the positioner holds Base UI's seed, `100vh`.
+      const value = this.style.getPropertyValue("--available-height").trim();
+      const left = value.endsWith("vh")
+        ? (Number.parseFloat(value) / 100) * window.innerHeight
+        : Number.parseFloat(value);
+      return Number.isNaN(left) ? panelHeight : Math.min(panelHeight, Math.max(left, 0));
     },
   });
+  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return holdsPanel(this) ? 200 : 0;
+    },
+  });
+  Object.defineProperty(root, "clientHeight", { configurable: true, value: window.innerHeight });
+  Object.defineProperty(root, "clientWidth", { configurable: true, value: window.innerWidth });
   trigger.getBoundingClientRect = () =>
     ({
       bottom: top + 28,
@@ -873,9 +895,20 @@ function layOut(trigger: HTMLElement, top: number, panelHeight: number): () => v
       y: top,
     }) as DOMRect;
   return () => {
-    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
+    for (const [name, descriptor] of Object.entries(own)) {
+      if (descriptor === undefined) Reflect.deleteProperty(HTMLElement.prototype, name);
+      else Object.defineProperty(HTMLElement.prototype, name, descriptor);
+    }
+    Reflect.deleteProperty(root, "clientHeight");
+    Reflect.deleteProperty(root, "clientWidth");
   };
+}
+
+/** Where the placement put the top of the panel's box: its positioner's vertical translation. */
+function placedTop(positioner: HTMLElement): number {
+  const translation = /translate\(\s*-?[\d.]+px,\s*(-?[\d.]+)px\)/.exec(positioner.style.transform);
+  if (translation === null) throw new Error(`no translation in "${positioner.style.transform}"`);
+  return Number(translation[1]);
 }
 
 // A panel low in the window must not open over its own trigger to fit: a press on the trigger
@@ -890,9 +923,11 @@ test("a panel with no room under its trigger opens over it, never on it", async 
     await user.click(trigger);
     const panel = screen.getByRole("dialog", { name: "Columns" });
     const positioner = panel.parentElement as HTMLElement;
-    await waitFor(() => {
-      expect(positioner.dataset.side).toBe("top");
-    });
+    // Wholly over the trigger, its 200 px uncut, 4 px above it.
+    await waitFor(() => expect(placedTop(positioner)).toBe(triggerTop - 4 - 200));
+    expect(
+      Number.parseFloat(positioner.style.getPropertyValue("--available-height"))
+    ).toBeGreaterThanOrEqual(200);
   } finally {
     restore();
     view.unmount();
@@ -909,9 +944,11 @@ test("a panel with room on neither side of its trigger is cut to the roomier sid
     await user.click(trigger);
     const panel = screen.getByRole("dialog", { name: "Columns" });
     const positioner = panel.parentElement as HTMLElement;
-    await waitFor(() => {
-      expect(positioner.dataset.side).toBe("top");
-    });
+    // Over the trigger, from the window's 8 px margin to 4 px above the trigger.
+    await waitFor(() => expect(placedTop(positioner)).toBe(8));
+    expect(positioner.style.getPropertyValue("--available-height")).toBe(
+      `${triggerTop - 4 - 8}px`
+    );
     expect(panel.className).toContain("var(--available-height)");
   } finally {
     restore();
