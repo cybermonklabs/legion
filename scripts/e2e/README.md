@@ -23,6 +23,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)
 
+## [review-clone-refs-job.sh](docs/review-clone-refs-job.md)
+
 ## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
@@ -169,6 +171,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)
 
+## [Forward-only scored runs](docs/forward-only-scored-runs.md)
+
+## [forward-count-control.sh](docs/forward-count-control.md)
+
 ## [forward-count.sh](docs/forward-count.md)
 
 ## [lib/loopback-dsn.py](docs/lib/loopback-dsn.md)
@@ -178,6 +184,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/held-port.py](docs/lib/held-port.md)
 
 ## [lib/port-file.sh](docs/lib/port-file.md)
+
+## [lib/report-port.sh](docs/lib/report-port.md)
 
 ## [lib/built-from.sh](docs/lib/built-from.md)
 

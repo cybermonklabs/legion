@@ -985,7 +985,7 @@ func MetadataGeneration(metadata map[string]string, key string) int {
 func OwnMetadata(deployed map[string]string, extra int) map[string]string {
 	metadata := make(map[string]string, len(deployed)+extra)
 	for key, value := range deployed {
-		if !strings.HasPrefix(key, "_nats.") {
+		if !strings.HasPrefix(key, topology.ServerMetadataPrefix) {
 			metadata[key] = value
 		}
 	}

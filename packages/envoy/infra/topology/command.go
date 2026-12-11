@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -30,9 +29,9 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     updates toward the declared settings without deleting anything, setting a byte limit below
     the bytes a store holds or lowering another limit. It sends nothing for a table whose
     streams' subjects overlap.
-  check reads the declared stores and consumers without changing anything; each difference is
-    printed on its own line. A missing fresh-mode durable of Dispatch's is reported as owed to
-    Dispatch, not as a difference.
+  check reads every raw configuration key without changing anything; each difference is printed
+    on its own line by its JSON key. A missing fresh-mode durable of Dispatch's is reported as
+    owed to Dispatch, not as a difference.
   list prints every declared store as JSON, with the table's version, the inputs' digest and the
     file store each hub member needs, in bytes. It connects to no server and reads no credential.
   apply and check take every store and declared consumer at one copy on a server in no cluster,
@@ -133,18 +132,8 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 	defer conn.Close()
 	rows, copies := reconcile.Rows(conn, inputs)
 	fmt.Fprintln(stderr, copiesLine(program, copies, conn.ConnectedClusterName() != ""))
-	js, err := conn.JetStream()
-	if err != nil {
-		printErrors(stderr, program, err)
-		return 1
-	}
 	if word == "apply" {
-		updater, err := jetstream.New(conn)
-		if err != nil {
-			printErrors(stderr, program, err)
-			return 1
-		}
-		changes, err := reconcile.Apply(work, js, updater, rows, names)
+		changes, err := reconcile.Apply(work, conn, rows, names)
 		for _, change := range changes {
 			fmt.Fprintln(stdout, change.String())
 		}
@@ -154,7 +143,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, geten
 		}
 		return 0
 	}
-	differences, owed, err := reconcile.Check(work, js, rows, names)
+	differences, owed, err := reconcile.Check(work, conn, rows, names)
 	for _, difference := range differences {
 		fmt.Fprintln(stdout, difference.String())
 	}

@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -71,15 +70,11 @@ func TestApplyTakesOneCopyOfEveryStoreOnAServerInNoCluster(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	if err != nil {
-		t.Fatalf("open the jetstream client: %v", err)
-	}
 	rows, copies := reconcile.Rows(conn, topology.DefaultInputs())
 	if copies != 1 {
 		t.Fatalf("the table takes %d copies on a server in no cluster, want 1", copies)
 	}
-	changes, err := reconcile.Apply(testwait.Context(t), js, updater, rows, reconcile.FixedNames)
+	changes, err := reconcile.Apply(testwait.Context(t), conn, rows, reconcile.FixedNames)
 	if err != nil {
 		t.Fatalf("apply on a server in no cluster: %v", err)
 	}
@@ -99,7 +94,7 @@ func TestApplyTakesOneCopyOfEveryStoreOnAServerInNoCluster(t *testing.T) {
 			t.Errorf("stream %s holds the inputs digest %q, want the digest at one copy %q", row.Name(), got, digest)
 		}
 	}
-	differences, owed, err := reconcile.Check(testwait.Context(t), js, rows, reconcile.FixedNames)
+	differences, owed, err := reconcile.Check(testwait.Context(t), conn, rows, reconcile.FixedNames)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -166,7 +161,7 @@ func TestApplyAsksThreeCopiesWithOneServerOfThreeStopped(t *testing.T) {
 
 	watch := h.watchWrites(t)
 	rows, copies := reconcile.Rows(h.conn, topology.DefaultInputs())
-	_, applyErr := reconcile.Apply(testwait.Context(t), h.js, h.updater, rows, reconcile.FixedNames)
+	_, applyErr := reconcile.Apply(testwait.Context(t), h.api, rows, reconcile.FixedNames)
 	requests := watch.requests(t)
 	created := false
 	for _, msg := range requests {

@@ -1552,7 +1552,7 @@ An `envoyImage` whose `envoy-dispatch` predates the two settings ignores them, a
 It renders `DISPATCH_TRUSTED_PROXY_RANGES` on the app's container, the entries comma-joined in the order given, in every mode that runs the app, after `DISPATCH_SERVER_URL`, the two address lists, `DISPATCH_OUTSIDE_ORIGIN` and `DISPATCH_SIGNIN_PASSKEY` where those render.
 For a request whose connection comes from inside a listed range, Dispatch takes the client address that the proxy appended, the second entry from the right of the one `X-Forwarded-For` line, and an IPv6 client by its /64.
 That address keys the broker token's introspection limit and is the `address` of the request's log line.
-A request from such a proxy whose header the proxy could not have written is answered `400 FORWARDED_FOR_INVALID` (`packages/envoy/cmd/dispatch/README.md`, `DISPATCH_TRUSTED_PROXY_RANGES`).
+A request from such a proxy whose header the proxy could not have written is answered `400 FORWARDED_FOR_INVALID` (see [`DISPATCH_TRUSTED_PROXY_RANGES`](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/#dispatch_trusted_proxy_ranges)).
 Every other connection keeps the rightmost entry.
 Each entry is a CIDR written as the network it names (`10.0.0.0/8`, not `10.0.0.1/8`), with a prefix longer than `/0`, as Dispatch refuses to start on any other.
 An IPv4-mapped IPv6 prefix (`::ffff:10.129.0.0/119`) is refused too: Dispatch reads each peer's address as the IPv4 address it holds, so no peer is ever inside one; write it as an IPv4 prefix.
@@ -1563,7 +1563,7 @@ An `envoyImage` whose `envoy-dispatch` predates the setting ignores it.
 
 `conversationFrameOrigins`, unset by default, lists the sites that may frame an issue's conversation page (`/issues/<key>/conversation`), such as a dashboard that shows that page in a panel.
 It renders `DISPATCH_CONVERSATION_FRAME_ORIGINS` on the app's container, the entries comma-joined in the order given with one trailing slash trimmed, in every mode that runs the app, right after `DISPATCH_TRUSTED_PROXY_RANGES`, or after the last of Dispatch's address settings where no range renders.
-That page then answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, and every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the input holds (`packages/envoy/cmd/dispatch/README.md`, `DISPATCH_CONVERSATION_FRAME_ORIGINS`).
+That page then answers `Content-Security-Policy: frame-ancestors` with these origins alone and no `X-Frame-Options`, and every other page answers `frame-ancestors 'none'` and `X-Frame-Options: DENY` whatever the input holds (the `DISPATCH_CONVERSATION_FRAME_ORIGINS` row of `packages/envoy/cmd/dispatch/settings_server.go`).
 Each entry is an `https` origin written as a browser writes it, on a host of none of Dispatch's own addresses (the canonical address, the front door's name, `servedOrigins` and `formerOrigins`, compared by name at any port), as Dispatch refuses to start on any other.
 Each refusal names `conversationFrameOrigins` and the entry's index, and `clusterOnly` refuses the input.
 Unset, it renders nothing, and the conversation page carries no frame protection, as before the input existed.
@@ -4636,8 +4636,8 @@ changes no hub's users and no decision of the auth service. `gcp:ClusteredNatsHu
 
 `envoy-infra topology apply` makes the stores in `topology.Declared()` and compares
 existing stores with their declared settings.
-The table contains `ENVOY_CI_REVISIONS`, its pull durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`.
+The table declares every store of the hub, including `ENVOY_NOTIFICATIONS`, `ENVOY_CI_EVENTS`,
+`ENVOY_CI_REVISIONS` with `dispatch-ci-revisions`, the listener's buckets and intake's stores.
 The revisions stream uses interest retention, file storage, three replicas and discard new.
 It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
@@ -4671,18 +4671,25 @@ cluster)`. The inputs' digest each store records (`envoy.topology.inputs`) names
 three, so a store made at one copy differs on a clustered hub: `check` names its copies and its
 digest, and a serving process reports it `stale`.
 
-`apply` prints one line per item it creates and per field it changes.
-It changes nothing when the hub matches the table and never deletes a store or consumer.
-It refuses a byte limit below the stored bytes, and refuses to lower a message limit, bucket history, age or replica count.
-An unlimited byte, message or age limit counts as greater than a finite one.
-It also refuses a retention change or a change the server cannot make in place.
-`check` sends no create, update or delete and prints one line per difference.
-A source, mirror, republish or subject transform is a difference.
+`check` reads the raw configuration of each declared store and consumer and compares every key.
+A declared key is compared with its row; every other non-metadata key is compared with the server's default.
+Both commands ignore server-owned `_nats.*` metadata and preserve every existing stream's `envoy_stream_id`, including bucket and object store streams.
+Every other undeclared custom metadata key is reported as a difference from absence.
+Each difference is printed by its JSON key, with metadata names and values escaped; the check sends no mutation.
+
+`apply` prints each create and change, and sends nothing when the hub matches the table.
+It moves a differing key to its declaration or server default, but deletes no store or consumer.
+It refuses a byte limit below the stored bytes and any lowering of another limit or replica count.
+It also refuses a retention change, a change the server cannot make in place, or an unknown key.
+It refuses and preserves undeclared custom metadata while applying other permitted changes.
+Any refusal makes `apply` exit `1`.
+A refused declared stream-field change keeps the stream's old topology stamps; an undeclared custom metadata refusal alone does not prevent stamp updates.
+Overlapping stream subjects refuse the whole apply before it sends any request.
 
 Both commands read `ENVOY_CONSUMER_NAMES` once.
 Unset or `fixed` selects fixed names: `apply` creates the declared durable when absent.
 With `fresh`, Dispatch creates its durable under a fresh name and records that selection.
-The topology command creates no consumer in that mode.
+Other declared consumers keep their fixed names and are created in either mode.
 `check` still compares an existing fixed-name durable.
 When it is absent, `check` prints one line saying it is owed to its fresh-mode creator, Dispatch,
 without counting it as a difference.
@@ -6239,21 +6246,21 @@ either entry, as an entry of an unknown kind.
 
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
 checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,
-below): `ENVOY_CI_REVISIONS` with its durable `dispatch-ci-revisions`, the bucket
-`envoy_listener`, `ENVOY_MEASURE` and the bucket `legion_tasks`. Its lists are built from that
-table (`topology.Declared()`), so a store reaches the grant only through a row of the table. It
-publishes `$JS.API.INFO`; for each declared stream, a bucket's `KV_<bucket>` included,
-`$JS.API.STREAM.INFO.<name>`, `$JS.API.STREAM.CREATE.<name>` and `$JS.API.STREAM.UPDATE.<name>`
-by the stream's exact name; and for each declared consumer,
+below). The table declares every stream, bucket and object store, including the notification
+stream, the CI revisions stream with its pull durable, and intake's stores.
+Its lists come from that table (`topology.Declared()`), so a store reaches the grant only through
+a row. It publishes `$JS.API.INFO`; for each declared backing stream, by its exact name, its info,
+create, update and restore, plus the restore's chunks (`$JS.SNAPSHOT.RESTORE.<name>.*`); and for
+each declared consumer,
 `$JS.API.CONSUMER.INFO.<stream>.<durable>`, `$JS.API.CONSUMER.CREATE.<stream>.<durable>` and
 `$JS.API.CONSUMER.CREATE.<stream>.<durable>.>`, the last because nats.go sends the create of a
 consumer with one filter subject on the subject that ends in that filter. It subscribes its own
 inbox prefix alone, `_INBOX_envoy._topology.>` (`natsgrant.TopologyInbox`, under the reply root),
 so the commands connect with that prefix, never `_INBOX.>`; it has no deny list. It names no
-wildcard over a stream or a consumer and nothing of `ENVOY_NOTIFICATIONS`, and it holds no pull,
-no acknowledgement, no delete of a stream or a consumer, no stored-message get and no direct get.
-What its names do not hold back: a stream create or update carries a configuration of the caller's
-choosing, whose source or republish can read any stream of the account (`released`, above), and a
+wildcard over a stream or a consumer. It holds no pull, acknowledgement, snapshot, delete of a
+stream or consumer, stored-message get or direct get.
+A stream create, update or restore carries a configuration of the caller's choosing, whose source
+or republish can read any stream of the account (`released`, above), and a
 consumer create carries one too, so while `dispatch-ci-revisions` is absent a holder can create it
 as a push consumer that delivers each revision to a subject of its choosing. NATS checks no
 request's body, so only the provisioning Job's service account holds the kind, and its token

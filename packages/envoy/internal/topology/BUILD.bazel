@@ -14,7 +14,6 @@ go_library(
     deps = [
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nuid//:nuid",
     ],
 )
@@ -25,15 +24,16 @@ go_test(
         "copies_test.go",
         "inventory_test.go",
         "isolation_test.go",
+        "show_internal_test.go",
         "topology_test.go",
     ],
+    embed = [":topology"],
     # Its isolation tests build calloutd with the host go in the checkout (cmdtest), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
     deps = [
-        ":topology",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testnats",
@@ -41,6 +41,7 @@ go_test(
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/cipher/config",

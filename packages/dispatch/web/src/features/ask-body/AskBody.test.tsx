@@ -458,7 +458,7 @@ test("the first line draws the kind, the author and the time on a line of its ow
   }
 });
 
-test("a rewrite's badge stands under the first line's end, outside it, so it takes no width from the words", async () => {
+test("a rewrite's badge stands in the first line's end, in who asked and when, after the time", async () => {
   const rewritten = openAsk({
     rewrite: {
       at: "2026-10-08T00:05:00Z",
@@ -475,10 +475,15 @@ test("a rewrite's badge stands under the first line's end, outside it, so it tak
       .getByText("question", { exact: true })
       .closest<HTMLElement>("[data-ask-card-end]");
     if (end === null) throw new Error("the kind stands in no line");
-    // Not inside the header line, whose width it would take, but on its own row under it.
-    expect(end.contains(badge)).toBe(false);
-    expect(end.parentElement?.contains(badge)).toBe(true);
-    expect(precedes(end, badge)).toBe(true);
+    const asked = end.querySelector("[data-ask-card-asked]");
+    if (asked === null) throw new Error("the line draws no who asked and when");
+    const time = asked.querySelector("time");
+    if (time === null) throw new Error("who asked and when draw no time");
+    // On the line itself, in the part that holds who asked and when, after the time: not on a
+    // row of its own under the line, which would move the question's words down.
+    expect(end.contains(badge)).toBe(true);
+    expect(asked.contains(badge)).toBe(true);
+    expect(precedes(time, badge)).toBe(true);
   } finally {
     card.unmount();
   }

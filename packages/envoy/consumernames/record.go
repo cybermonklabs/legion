@@ -14,16 +14,18 @@ import (
 	"unicode"
 
 	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/topology"
 )
 
 // LogicalMetadataKey is the consumer metadata every physical consumer carries, naming its logical
 // name, so a list of the stream's consumers maps each one to its record without a name pattern.
 const LogicalMetadataKey = "envoy.logical"
 
-// StreamIdentityMetadataKey is the stream metadata that holds a stream's identity (the listener
-// writes it on ENVOY_NOTIFICATIONS when it creates the stream). A last floor counts only on the
-// stream whose identity it carries, so every family passes the same identity (StreamIdentity).
-const StreamIdentityMetadataKey = "envoy_stream_id"
+// StreamIdentityMetadataKey is the canonical stream identity metadata key. A last floor counts
+// only on the stream whose identity it carries, so every family passes the same identity
+// (StreamIdentity).
+const StreamIdentityMetadataKey = topology.StreamIDMetadataKey
 
 // StreamIdentity is info's stream identity (StreamIdentityMetadataKey), "" when it carries none.
 func StreamIdentity(info *jetstream.StreamInfo) string {

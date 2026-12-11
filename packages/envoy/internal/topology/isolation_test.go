@@ -24,7 +24,6 @@ import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/nats-io/nuid"
 	"github.com/stretchr/testify/require"
 
@@ -112,9 +111,7 @@ func startIsolationHub(t *testing.T, binary string, services []isolationService,
 	process.WaitForOutput(t, "calloutd: ready")
 	conn, _ := connectIsolationStatic(t, cluster.Servers[0].URL(), admin)
 	js := isolationJetStream(t, conn)
-	updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	require.NoError(t, err)
-	return &isolationHub{hub: &hub{cluster: cluster, js: js, updater: updater, admin: js}, adminConn: conn, adminUser: admin}
+	return &isolationHub{hub: &hub{cluster: cluster, conn: conn, js: js, api: conn, admin: js}, adminConn: conn, adminUser: admin}
 }
 
 // applied applies as the admin and waits for the declared copies through authorized clients.
@@ -233,14 +230,11 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	control := staticIdentity(t, "topology-without-consumer-create", natsgrant.TopologyInbox, restricted)
 	h := startIsolationHub(t, binary, []isolationService{service}, control)
 	conn, _ := service.connect(t, h.cluster.Servers[0].URL())
-	js := isolationJetStream(t, conn)
-	updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	require.NoError(t, err)
-	changes, err := reconcile.Apply(testwait.Context(t), js, updater, topology.Declared(), reconcile.FixedNames)
+	changes, err := reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)
 	require.NoError(t, err)
 	require.Equal(t, madeOnEmptyHub(topology.Declared(), reconcile.FixedNames), changes)
 	h.settle(t, topology.Declared())
-	differences, owed, err := reconcile.Check(testwait.Context(t), js, topology.Declared(), reconcile.FixedNames)
+	differences, owed, err := reconcile.Check(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)
 	require.NoError(t, err)
 	require.Empty(t, differences)
 	require.Empty(t, owed)
@@ -249,14 +243,11 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	// consumer create rather than fail on a stream request or on an unreadable inbox.
 	require.NoError(t, h.admin.DeleteConsumer(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t))))
 	limited, errs := connectIsolationStatic(t, h.cluster.Servers[0].URL(), control)
-	limitedJS := isolationJetStream(t, limited)
-	limitedUpdater, err := jetstream.New(limited, testnats.RequestTimeout(t))
-	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	returned := make(chan error, 1)
 	go func() {
-		_, err := reconcile.Apply(ctx, limitedJS, limitedUpdater, topology.Declared(), reconcile.FixedNames)
+		_, err := reconcile.Apply(ctx, limited, topology.Declared(), reconcile.FixedNames)
 		returned <- err
 	}()
 	create := revisionsRequests(t, 1)[0].subject

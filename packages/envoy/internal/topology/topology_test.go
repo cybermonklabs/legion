@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -93,9 +94,8 @@ type hub struct {
 	conn *nats.Conn
 	// js is the topology's connection's JetStream context.
 	js nats.JetStreamContext
-	// updater is the jetstream client on the same connection as js, through which the topology
-	// reads and updates existing stores and consumers.
-	updater reconcile.Updater
+	// api sends the topology's raw JetStream API requests on conn.
+	api reconcile.Requester
 	// admin is the test's own JetStream context, through which it makes the state it starts from
 	// and reads what the topology made.
 	admin nats.JetStreamContext
@@ -111,11 +111,7 @@ func startHub(t *testing.T) *hub {
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	if err != nil {
-		t.Fatalf("open the jetstream client: %v", err)
-	}
-	return &hub{cluster: cluster, conn: conn, js: js, updater: updater, admin: jetStreamOn(t, cluster.URL())}
+	return &hub{cluster: cluster, conn: conn, js: js, api: conn, admin: jetStreamOn(t, cluster.URL())}
 }
 
 // jetStreamOn is a JetStream context of a connection of its own to url, closed when t ends.
@@ -139,7 +135,7 @@ func (h *hub) apply(t *testing.T, stores []topology.Store) ([]reconcile.Change, 
 // applyIn applies stores to the hub in the consumer-name mode names.
 func (h *hub) applyIn(t *testing.T, stores []topology.Store, names reconcile.ConsumerNames) ([]reconcile.Change, error) {
 	t.Helper()
-	return reconcile.Apply(testwait.Context(t), h.js, h.updater, stores, names)
+	return reconcile.Apply(testwait.Context(t), h.api, stores, names)
 }
 
 // applied applies stores to the hub, fails t on an error, and waits until every member answers
@@ -168,7 +164,7 @@ func (h *hub) check(t *testing.T, stores []topology.Store) []reconcile.Differenc
 // checkIn checks the hub against stores in the consumer-name mode names, and fails t on an error.
 func (h *hub) checkIn(t *testing.T, stores []topology.Store, names reconcile.ConsumerNames) ([]reconcile.Difference, []reconcile.Owed) {
 	t.Helper()
-	differences, owed, err := reconcile.Check(testwait.Context(t), h.js, stores, names)
+	differences, owed, err := reconcile.Check(testwait.Context(t), h.api, stores, names)
 	if err != nil {
 		t.Fatalf("check in the %s mode: %v", names, err)
 	}
@@ -216,7 +212,7 @@ func (h *hub) remakeStream(t *testing.T, stream string, change func(*nats.Stream
 		t.Fatalf("delete stream %s: %v", stream, err)
 	}
 	for key := range config.Metadata {
-		if strings.HasPrefix(key, "_nats.") {
+		if strings.HasPrefix(key, topology.ServerMetadataPrefix) {
 			delete(config.Metadata, key)
 		}
 	}
@@ -527,12 +523,6 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"allow msg ttl, a bucket made before its row declared it", remade("KV_"+topology.SessionConsumersBucket, func(c *nats.StreamConfig) { c.AllowMsgTTL = false }), "KV_" + topology.SessionConsumersBucket, "", "allow_msg_ttl", true},
 		{"metadata envoy.topology.version", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["envoy.topology.version"] = "0" }), revisions, "", "metadata.envoy.topology.version", true},
 		{"metadata envoy.topology.inputs", updated(revisions, func(c *nats.StreamConfig) { c.Metadata["envoy.topology.inputs"] = "sha256:00" }), revisions, "", "metadata.envoy.topology.inputs", true},
-		{"durable name", durableRemade(func(c *nats.ConsumerConfig) {
-			c.Durable, c.Name, c.InactiveThreshold = "", durable, time.Hour
-		}), revisions, durable, "durable_name", true},
-		{"deliver subject", durableRemade(func(c *nats.ConsumerConfig) {
-			c.DeliverSubject, c.MaxWaiting, c.MaxRequestBatch, c.MaxRequestExpires = "envoy-test.deliver", 0, 0, 0
-		}), revisions, durable, "deliver_subject", true},
 		{"ack policy", durableRemade(func(c *nats.ConsumerConfig) { c.AckPolicy = nats.AckAllPolicy }), revisions, durable, "ack_policy", true},
 		{"filter subject", durableUpdated(func(c *nats.ConsumerConfig) { c.FilterSubject = "envoy.ci.revisions.other.>" }), revisions, durable, "filter_subject", true},
 		{"ack wait", durableUpdated(func(c *nats.ConsumerConfig) { c.AckWait = time.Minute }), revisions, durable, "ack_wait", true},
@@ -559,11 +549,59 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		stores[i] = withStream(stores[i], func(c *nats.StreamConfig) { c.Retention = nats.LimitsPolicy })
 		runCheckRow(t, checkRow{"consumer replicas", durableUpdated(func(c *nats.ConsumerConfig) { c.Replicas = 1 }), revisions, durable, "num_replicas", true}, stores)
 	})
+	t.Run("an undeclared metadata key whose name holds a newline", func(t *testing.T) {
+		t.Parallel()
+		got := runCheckRow(t, checkRow{"an undeclared metadata key whose name holds a newline", updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" }), revisions, "", "metadata." + forgedMetadataKey, true}, topology.Declared())
+		if line := got.String(); strings.Contains(line, "\n") || !strings.Contains(line, forgedMetadataField) {
+			t.Fatalf("Check printed %q, want one line that names the key as %s", line, forgedMetadataField)
+		}
+	})
+	for _, row := range []checkRow{
+		{"a declared consumer metadata key at another value", durableUpdated(func(c *nats.ConsumerConfig) { c.Metadata[durableMetadataKey] = "other" }), revisions, durable, "metadata." + durableMetadataKey, true},
+		{"a declared consumer metadata key lacked", durableUpdated(func(c *nats.ConsumerConfig) { delete(c.Metadata, durableMetadataKey) }), revisions, durable, "metadata." + durableMetadataKey, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			stores := topology.Declared()
+			i := rowIndex(t, stores, revisions)
+			stores[i] = withDurableMetadata(stores[i])
+			runCheckRow(t, row, stores)
+		})
+	}
+	for _, row := range []struct {
+		name   string
+		change func(*nats.ConsumerConfig)
+		fields []string
+	}{
+		{"durable name", func(c *nats.ConsumerConfig) {
+			c.Durable, c.Name, c.InactiveThreshold = "", durable, time.Hour
+		}, []string{"durable_name", "inactive_threshold"}},
+		{"deliver subject", func(c *nats.ConsumerConfig) {
+			c.DeliverSubject, c.MaxWaiting, c.MaxRequestBatch, c.MaxRequestExpires = "envoy-test.deliver", 0, 0, 0
+		}, []string{"deliver_subject", "max_waiting"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			h.applied(t, topology.Declared())
+			durableRemade(row.change)(t, h)
+			watch := h.watchWrites(t)
+			differences := h.check(t, topology.Declared())
+			watch.requireNone(t, "Check")
+			want := make([]changeKey, len(row.fields))
+			for i, field := range row.fields {
+				want[i] = changeKey{revisions, durable, field}
+			}
+			if got := differenceKeys(differences); !slices.Equal(got, want) {
+				t.Fatalf("Check returned %v, want differences of exactly %v", differences, want)
+			}
+		})
+	}
 }
 
 // runCheckRow applies stores to a hub of its own, makes row's change, and requires Check of stores
 // to name row's difference alone and send no write.
-func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) {
+func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) reconcile.Difference {
 	t.Helper()
 	h := startHub(t)
 	h.applied(t, stores)
@@ -575,7 +613,7 @@ func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) {
 		if len(differences) > 0 {
 			t.Fatalf("Check returned %v, want nothing", differences)
 		}
-		return
+		return reconcile.Difference{}
 	}
 	if len(differences) != 1 {
 		t.Fatalf("Check returned %d differences %v, want exactly one, %s of %s", len(differences), differences, row.field, describe(row.stream, row.consumer))
@@ -584,6 +622,7 @@ func runCheckRow(t *testing.T, row checkRow, stores []topology.Store) {
 	if got.Stream != row.stream || got.Consumer != row.consumer || got.Field != row.field {
 		t.Fatalf("Check returned %v, naming field %q of %s, want field %q of %s", got, got.Field, describe(got.Stream, got.Consumer), row.field, describe(row.stream, row.consumer))
 	}
+	return got
 }
 
 // describe names a stream, or a consumer on it, as a failure names it.
@@ -854,6 +893,22 @@ func TestApplyKeepsTheStampsOfAStreamItRefusesToChange(t *testing.T) {
 // changeKey is what TestApplyUpdatesTowardTheDeclaredValues compares of a change: what it changed.
 type changeKey struct{ stream, consumer, field string }
 
+func changeKeys(changes []reconcile.Change) []changeKey {
+	keys := make([]changeKey, len(changes))
+	for i, change := range changes {
+		keys[i] = changeKey{change.Stream, change.Consumer, change.Field}
+	}
+	return keys
+}
+
+func differenceKeys(differences []reconcile.Difference) []changeKey {
+	keys := make([]changeKey, len(differences))
+	for i, difference := range differences {
+		keys[i] = changeKey{difference.Stream, difference.Consumer, difference.Field}
+	}
+	return keys
+}
+
 // Apply moves each state the admin makes toward the row's declared values: it makes a missing
 // durable alone, updates an existing durable in fresh mode, raises a byte limit, removes a planted
 // source, republish or mirror, the last in place with every message the mirror copied, and restores
@@ -903,6 +958,10 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
 			return 0
 		}, []changeKey{{topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, "ack_wait"}}},
+		{"a durable's declared metadata key at another value", func(t *testing.T) topology.Store { return withDurableMetadata(revisionsRow(t)) }, reconcile.FixedNames, func(t *testing.T, h *hub) uint64 {
+			h.durableMade(t, func(c *nats.ConsumerConfig) { c.Metadata = map[string]string{durableMetadataKey: "other"} })
+			return 0
+		}, []changeKey{{topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, "metadata." + durableMetadataKey}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1003,13 +1062,8 @@ func modernConfig[M any](t *testing.T, name string, legacy any) M {
 	return modern
 }
 
-// An update Apply sends keeps each setting the hub holds that Apply does not compare, a setting
-// nats.go's legacy configuration types have no field for among them: a durable whose ack wait
-// Apply sets keeps its priority policy, groups and pinned TTL, and a stream whose byte limit Apply
-// raises keeps its atomic and batched publish. nats-server v2.15.1 turns each of them off on an
-// update that omits it: it checks none of them against the consumer's or the stream's
-// configuration (checkNewConsumerConfig, configUpdateCheckLocked).
-func TestApplyKeepsTheSettingsItDoesNotCompare(t *testing.T) {
+// An update resets undeclared modern settings while it updates the declared ack wait or byte limit.
+func TestApplyResetsUndeclaredSettingsWhileUpdatingDeclaredFields(t *testing.T) {
 	t.Parallel()
 	const (
 		revisions = topology.CIRevisionsStream
@@ -1029,31 +1083,39 @@ func TestApplyKeepsTheSettingsItDoesNotCompare(t *testing.T) {
 			t.Fatalf("make consumer %s on %s: %v", durable, revisions, err)
 		}
 		h.settle(t, []topology.Store{row})
-		// read reads the durable and fails t where it holds another priority setting than made.
-		read := func(when string) jetstream.ConsumerConfig {
+		read := func(when string, reset bool) jetstream.ConsumerConfig {
 			t.Helper()
 			consumer, err := admin.Consumer(testwait.Context(t), revisions, durable)
 			if err != nil {
 				t.Fatalf("read the durable %s: %v", when, err)
 			}
 			c := consumer.CachedInfo().Config
-			if c.PriorityPolicy != made.PriorityPolicy || !slices.Equal(c.PriorityGroups, made.PriorityGroups) || c.PinnedTTL != made.PinnedTTL {
+			want := made
+			if reset {
+				want.PriorityPolicy, want.PriorityGroups, want.PinnedTTL = 0, nil, 0
+			}
+			if c.PriorityPolicy != want.PriorityPolicy || !slices.Equal(c.PriorityGroups, want.PriorityGroups) || c.PinnedTTL != want.PinnedTTL {
 				t.Fatalf("%s the durable holds priority policy %d, groups %v and pinned TTL %s, want %d, %v and %s",
-					when, c.PriorityPolicy, c.PriorityGroups, c.PinnedTTL, made.PriorityPolicy, made.PriorityGroups, made.PinnedTTL)
+					when, c.PriorityPolicy, c.PriorityGroups, c.PinnedTTL, want.PriorityPolicy, want.PriorityGroups, want.PinnedTTL)
 			}
 			return c
 		}
-		read("before the apply")
+		read("before the apply", false)
 
 		changes, err := h.apply(t, []topology.Store{row})
 		if err != nil {
 			t.Fatalf("apply: %v", err)
 		}
-		want := []reconcile.Change{{Stream: revisions, Consumer: durable, Field: "ack_wait", From: "1m0s", To: "2m0s"}}
-		if !slices.Equal(changes, want) {
-			t.Fatalf("apply returned %v, want exactly %v", changes, want)
+		want := []changeKey{
+			{revisions, durable, "ack_wait"},
+			{revisions, durable, "priority_groups"},
+			{revisions, durable, "priority_policy"},
+			{revisions, durable, "priority_timeout"},
 		}
-		if after := read("after the apply"); after.AckWait != 2*time.Minute {
+		if !slices.Equal(changeKeys(changes), want) || changes[0].From != "1m0s" || changes[0].To != "2m0s" {
+			t.Fatalf("apply returned %v, want changes of %v and the declared ack wait", changes, want)
+		}
+		if after := read("after the apply", true); after.AckWait != 2*time.Minute {
 			t.Fatalf("after the apply the durable's ack wait is %s, want the row's 2m0s", after.AckWait)
 		}
 	})
@@ -1066,30 +1128,33 @@ func TestApplyKeepsTheSettingsItDoesNotCompare(t *testing.T) {
 		made.MaxBytes = 512 << 10
 		made.AllowAtomicPublish, made.AllowBatchPublish = true, true
 		h.modernStreamMade(t, admin, made)
-		// read reads the stream and fails t where it allows atomic or batched publish no more.
-		read := func(when string) jetstream.StreamConfig {
+		read := func(when string, want bool) jetstream.StreamConfig {
 			t.Helper()
 			stream, err := admin.Stream(testwait.Context(t), measure)
 			if err != nil {
 				t.Fatalf("read stream %s %s: %v", measure, when, err)
 			}
 			c := stream.CachedInfo().Config
-			if !c.AllowAtomicPublish || !c.AllowBatchPublish {
-				t.Fatalf("%s %s allows atomic publish %t and batched publish %t, want both true", when, measure, c.AllowAtomicPublish, c.AllowBatchPublish)
+			if c.AllowAtomicPublish != want || c.AllowBatchPublish != want {
+				t.Fatalf("%s %s allows atomic publish %t and batched publish %t, want both %t", when, measure, c.AllowAtomicPublish, c.AllowBatchPublish, want)
 			}
 			return c
 		}
-		read("before the apply")
+		read("before the apply", true)
 
 		changes, err := h.apply(t, []topology.Store{row})
 		if err != nil {
 			t.Fatalf("apply: %v", err)
 		}
-		want := []reconcile.Change{{Stream: measure, Field: "max_bytes", From: "524288", To: "1048576"}}
+		want := []reconcile.Change{
+			{Stream: measure, Field: "max_bytes", From: "524288", To: "1048576"},
+			{Stream: measure, Field: "allow_atomic", From: "true", To: "absent"},
+			{Stream: measure, Field: "allow_batched", From: "true", To: "absent"},
+		}
 		if !slices.Equal(changes, want) {
 			t.Fatalf("apply returned %v, want exactly %v", changes, want)
 		}
-		if after := read("after the apply"); after.MaxBytes != 1<<20 {
+		if after := read("after the apply", false); after.MaxBytes != 1<<20 {
 			t.Fatalf("after the apply %s's byte limit is %d, want the row's 1048576", measure, after.MaxBytes)
 		}
 	})
@@ -1206,9 +1271,7 @@ func (h *hub) durableMade(t *testing.T, change func(*nats.ConsumerConfig)) {
 	h.settle(t, []topology.Store{row})
 }
 
-// In the fresh consumer-name mode Check compares an existing fixed-name durable as in the fixed
-// mode. Apply reconciles a differing ack wait in place, keeping the consumer's creation time and
-// every other setting, and Check then reports neither a difference nor an owed consumer.
+// Fresh mode reconciles permitted keys in place, preserving unknown metadata and creation time.
 func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 	t.Parallel()
 	t.Run("the row's settings", func(t *testing.T) {
@@ -1222,17 +1285,17 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 			t.Fatalf("Check in the fresh mode returned the differences %v and owed %v, want neither", differences, owed)
 		}
 	})
-	t.Run("an ack wait of 1 minute", func(t *testing.T) {
+	t.Run("an ack wait of 1 minute and settings no row declares", func(t *testing.T) {
 		t.Parallel()
 		h := startHub(t)
 		h.durableMade(t, func(c *nats.ConsumerConfig) {
 			c.AckWait = time.Minute
-			c.Description = "kept through an in-place update"
-			c.MaxWaiting, c.MaxAckPending = 17, 23
+			c.Description = "moved back through an in-place update"
+			c.MaxAckPending = 23
 			c.MaxRequestBatch, c.MaxRequestMaxBytes = 31, 4096
 			c.MaxRequestExpires = time.Minute
 			c.HeadersOnly = true
-			c.Metadata = map[string]string{"topology-test": "kept"}
+			c.Metadata = map[string]string{"topology-test": "moved back"}
 		})
 		watch := h.watchWrites(t)
 		differences, owed := h.checkIn(t, []topology.Store{revisionsRow(t)}, reconcile.FreshNames)
@@ -1240,12 +1303,16 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 		if len(owed) > 0 {
 			t.Fatalf("Check in the fresh mode owed %v, want nothing owed for a durable the hub holds", owed)
 		}
-		want := reconcile.Difference{
+		ackWait := reconcile.Difference{
 			Stream: topology.CIRevisionsStream, Consumer: topology.DispatchCIRevisionsDurable,
 			Field: "ack_wait", Declared: "2m0s", Deployed: "1m0s",
 		}
-		if len(differences) != 1 || differences[0] != want {
-			t.Fatalf("Check in the fresh mode returned the differences %v, want exactly %v", differences, want)
+		var want []changeKey
+		for _, field := range []string{"ack_wait", "description", "headers_only", "max_ack_pending", "max_batch", "max_bytes", "max_expires", "metadata.topology-test"} {
+			want = append(want, changeKey{topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, field})
+		}
+		if !slices.Equal(differenceKeys(differences), want) || differences[0] != ackWait {
+			t.Fatalf("Check returned %v, want %v, first %v", differences, want, ackWait)
 		}
 
 		before, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable)
@@ -1253,15 +1320,21 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 			t.Fatalf("read the durable before Apply: %v", err)
 		}
 		changes, err := h.applyIn(t, []topology.Store{revisionsRow(t)}, reconcile.FreshNames)
-		if err != nil {
-			t.Fatalf("Apply in the fresh mode: %v", err)
+		metadataDifference := reconcile.Difference{
+			Stream: ackWait.Stream, Consumer: ackWait.Consumer, Field: "metadata.topology-test",
+			Declared: "absent", Deployed: strconv.Quote("moved back"),
+		}
+		var refusal *reconcile.Refusal
+		if !errors.As(err, &refusal) || refusal.Difference != metadataDifference {
+			t.Fatalf("Apply in the fresh mode returned %v, want a refusal of %v", err, metadataDifference)
 		}
 		wantChange := reconcile.Change{
-			Stream: want.Stream, Consumer: want.Consumer, Field: want.Field,
-			From: want.Deployed, To: want.Declared,
+			Stream: ackWait.Stream, Consumer: ackWait.Consumer, Field: ackWait.Field,
+			From: ackWait.Deployed, To: ackWait.Declared,
 		}
-		if !slices.Equal(changes, []reconcile.Change{wantChange}) {
-			t.Fatalf("Apply in the fresh mode returned %v, want only %v", changes, wantChange)
+		wantChanges := want[:len(want)-1]
+		if !slices.Equal(changeKeys(changes), wantChanges) || changes[0] != wantChange {
+			t.Fatalf("Apply returned %v, want changes of %v, first %v", changes, wantChanges, wantChange)
 		}
 		after, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable)
 		if err != nil {
@@ -1272,31 +1345,41 @@ func TestTheFreshModeChecksAnExistingFixedNameDurable(t *testing.T) {
 		}
 		wantConfig := before.Config
 		wantConfig.AckWait = revisionsRow(t).Consumers[0].Config.AckWait
+		wantConfig.Description, wantConfig.HeadersOnly, wantConfig.MaxAckPending = "", false, 1000
+		wantConfig.MaxRequestBatch, wantConfig.MaxRequestMaxBytes, wantConfig.MaxRequestExpires = 0, 0, 0
 		if !reflect.DeepEqual(after.Config, wantConfig) {
-			t.Fatalf("after Apply the durable holds %+v, want the row's ack wait with every other field kept: %+v", after.Config, wantConfig)
+			t.Fatalf("after Apply the durable holds %+v, want the row's ack wait and the server's defaults with every other field kept: %+v", after.Config, wantConfig)
 		}
 		differences, owed = h.checkIn(t, []topology.Store{revisionsRow(t)}, reconcile.FreshNames)
-		if len(differences) > 0 || len(owed) > 0 {
-			t.Fatalf("after Apply Check returned differences %v and owed %v, want neither", differences, owed)
+		if !slices.Equal(differences, []reconcile.Difference{metadataDifference}) || len(owed) > 0 {
+			t.Fatalf("after Apply Check returned differences %v and owed %v, want only %v and nothing owed", differences, owed, metadataDifference)
 		}
 	})
 }
 
-// deleteBeforeUpdate removes the durable after Apply's read and before forwarding its update.
-// The admin's acknowledged delete fixes the order without a sleep or a scheduling race.
+// deleteBeforeUpdate removes the durable immediately before the update-only request.
 type deleteBeforeUpdate struct {
-	reconcile.Updater
+	reconcile.Requester
 	admin  nats.JetStreamContext
 	called bool
 }
 
-func (u *deleteBeforeUpdate) UpdateConsumer(ctx context.Context, stream string, cfg jetstream.ConsumerConfig) (jetstream.Consumer, error) {
-	u.called = true
-	if err := u.admin.DeleteConsumer(stream, cfg.Durable, nats.Context(ctx)); err != nil {
-		return nil, fmt.Errorf("delete the durable before its update: %w", err)
+func (u *deleteBeforeUpdate) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	var update struct {
+		Stream string              `json:"stream_name"`
+		Config nats.ConsumerConfig `json:"config"`
+		Action string              `json:"action"`
 	}
-	return u.Updater.UpdateConsumer(ctx, stream, cfg)
+	if strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.") && json.Unmarshal(data, &update) == nil && update.Action == "update" {
+		u.called = true
+		if err := u.admin.DeleteConsumer(update.Stream, update.Config.Durable, nats.Context(ctx)); err != nil {
+			return nil, fmt.Errorf("delete the durable before its update: %w", err)
+		}
+	}
+	return u.Requester.RequestWithContext(ctx, subject, data)
 }
+
+const consumerDoesNotExist = 10149
 
 // A fresh-mode consumer update never recreates a durable that vanishes at the read/update
 // boundary. The fixed-mode row enforces the same update-only behavior; a subsequent fresh-mode
@@ -1308,14 +1391,15 @@ func TestFreshConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 			t.Parallel()
 			h := startHub(t)
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
-			updater := &deleteBeforeUpdate{Updater: h.updater, admin: h.admin}
-			h.updater = updater
+			hook := &deleteBeforeUpdate{Requester: h.api, admin: h.admin}
+			h.api = hook
 			stores := []topology.Store{revisionsRow(t)}
 			changes, err := h.applyIn(t, stores, names)
-			if !updater.called {
-				t.Errorf("Apply never called the update-only client: changes %v, error %v", changes, err)
+			if !hook.called {
+				t.Errorf("Apply never sent the update-only request: changes %v, error %v", changes, err)
 			}
-			if !errors.Is(err, jetstream.ErrConsumerDoesNotExist) || !strings.Contains(err.Error(), topology.DispatchCIRevisionsDurable) ||
+			var refused *reconcile.APIError
+			if !errors.As(err, &refused) || refused.ErrCode != consumerDoesNotExist || !strings.Contains(err.Error(), topology.DispatchCIRevisionsDurable) ||
 				!strings.Contains(err.Error(), "vanished") || !strings.Contains(err.Error(), "nothing was made under its name") {
 				t.Errorf("Apply returned %v, want the vanished-consumer error naming %s and saying nothing was made under its name", err, topology.DispatchCIRevisionsDurable)
 			}
@@ -1749,8 +1833,8 @@ const buildGeneration = 5
 // The apply stamps topology.StreamGeneration, 1000 plus the table's version, on the notification
 // stream, a generation above every build's. On a stream an owning build made at its own
 // generation, with its identity, the apply sets the generation, the inputs' digest and the table's
-// version, a change for each, and keeps the identity and every other metadata key; on an empty
-// hub it makes the stream at that generation.
+// version, a change for each, keeps the runtime identity and refuses and preserves undeclared
+// metadata; on an empty hub it makes the stream at that generation.
 func TestApplyStampsAGenerationAboveEveryBuild(t *testing.T) {
 	t.Parallel()
 	generation, err := strconv.Atoi(topology.StreamGeneration)
@@ -1777,8 +1861,13 @@ func TestApplyStampsAGenerationAboveEveryBuild(t *testing.T) {
 		h.cluster.CreateStream(t, made)
 		h.cluster.AwaitStream(t, made.Name, literalSubject(made.Subjects[0]))
 		changes, err := h.apply(t, []topology.Store{row})
-		if err != nil {
-			t.Fatalf("apply: %v", err)
+		metadataDifference := reconcile.Difference{
+			Stream: topology.Stream, Field: "metadata.envoy-test.kept",
+			Declared: "absent", Deployed: strconv.Quote("kept"),
+		}
+		var refusal *reconcile.Refusal
+		if !errors.As(err, &refusal) || refusal.Difference != metadataDifference {
+			t.Fatalf("apply returned %v, want a refusal of %v", err, metadataDifference)
 		}
 		got := make([]changeKey, len(changes))
 		for i, change := range changes {
@@ -1804,6 +1893,9 @@ func TestApplyStampsAGenerationAboveEveryBuild(t *testing.T) {
 				t.Errorf("after the apply %s holds metadata %s %q, want %q", topology.Stream, key, metadata[key], want)
 			}
 		}
+		if differences := h.check(t, []topology.Store{row}); !slices.Equal(differences, []reconcile.Difference{metadataDifference}) {
+			t.Fatalf("after the apply Check returned %v, want only %v", differences, metadataDifference)
+		}
 	})
 	t.Run("an empty hub", func(t *testing.T) {
 		t.Parallel()
@@ -1814,6 +1906,199 @@ func TestApplyStampsAGenerationAboveEveryBuild(t *testing.T) {
 			t.Fatalf("the apply made %s with the metadata %v, want the generation %s and an identity", topology.Stream, metadata, topology.StreamGeneration)
 		}
 	})
+}
+
+// Existing identities survive updates on streams, backed-up buckets and object stores.
+func TestApplyKeepsEveryStreamsIdentity(t *testing.T) {
+	t.Parallel()
+	names := []string{
+		topology.Stream,
+		topology.CIRevisionsStream,
+		"KV_" + topology.SessionBucket,
+		topology.ObjectStoreStream(topology.IntakeBodiesObjectStore),
+	}
+	var stores []topology.Store
+	for _, name := range names {
+		stores = append(stores, rowNamed(t, name))
+	}
+	h := startHub(t)
+	h.applied(t, stores)
+	var wantDifferences []reconcile.Difference
+	var wantChanges []reconcile.Change
+	for _, name := range names {
+		h.updateStream(t, name, func(c *nats.StreamConfig) {
+			c.Metadata[topology.StreamIDMetadataKey] = "restored-" + name
+			c.Metadata[topology.VersionMetadataKey] = "1"
+		})
+		field := "metadata." + topology.VersionMetadataKey
+		wantDifferences = append(wantDifferences, reconcile.Difference{
+			Stream: name, Field: field, Declared: strconv.Quote(topology.Version), Deployed: strconv.Quote("1"),
+		})
+		wantChanges = append(wantChanges, reconcile.Change{
+			Stream: name, Field: field, From: strconv.Quote("1"), To: strconv.Quote(topology.Version),
+		})
+	}
+	watch := h.watchWrites(t)
+	if differences := h.check(t, stores); !slices.Equal(differences, wantDifferences) {
+		t.Fatalf("Check returned %v, want only version differences %v", differences, wantDifferences)
+	}
+	watch.requireNone(t, "Check of existing stream identities")
+	changes, err := h.apply(t, stores)
+	if err != nil || !slices.Equal(changes, wantChanges) {
+		t.Fatalf("Apply returned %v, %v, want only version changes %v", changes, err, wantChanges)
+	}
+	for _, name := range names {
+		if identity := h.stream(t, name).Metadata[topology.StreamIDMetadataKey]; identity != "restored-"+name {
+			t.Errorf("%s's identity changed to %q", name, identity)
+		}
+	}
+	watch = h.watchWrites(t)
+	if differences := h.check(t, stores); len(differences) > 0 {
+		t.Fatalf("Check after the version updates returned %v, want nothing", differences)
+	}
+	changes, err = h.apply(t, stores)
+	if err != nil || len(changes) > 0 {
+		t.Fatalf("the second Apply returned %v, %v, want no change or error", changes, err)
+	}
+	watch.requireNone(t, "Check and Apply of current stores with existing identities")
+}
+
+// Only the exact stream identity key is exempt, never a lookalike or a consumer's identity key.
+func TestApplyRefusesIdentityLookalikesAndConsumerIdentityMetadata(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, key, consumer string
+	}{
+		{"a stream identity suffix", topology.StreamIDMetadataKey + "2", ""},
+		{"a stream identity dotted suffix", topology.StreamIDMetadataKey + ".x", ""},
+		{"a consumer identity key", topology.StreamIDMetadataKey, topology.DispatchCIRevisionsDurable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			stores := []topology.Store{revisionsRow(t)}
+			h.applied(t, stores)
+			if row.consumer == "" {
+				h.updateStream(t, topology.CIRevisionsStream, func(c *nats.StreamConfig) {
+					c.Metadata[row.key] = "kept"
+				})
+			} else {
+				h.updateConsumer(t, topology.CIRevisionsStream, row.consumer, func(c *nats.ConsumerConfig) {
+					c.Metadata = map[string]string{row.key: "kept"}
+				})
+			}
+			want := reconcile.Difference{
+				Stream: topology.CIRevisionsStream, Consumer: row.consumer, Field: "metadata." + row.key,
+				Declared: "absent", Deployed: strconv.Quote("kept"),
+			}
+			watch := h.watchWrites(t)
+			if differences := h.check(t, stores); !slices.Equal(differences, []reconcile.Difference{want}) {
+				t.Fatalf("Check returned %v, want only %v", differences, want)
+			}
+			changes, err := h.apply(t, stores)
+			var refusal *reconcile.Refusal
+			if !errors.As(err, &refusal) || refusal.Difference != want || len(changes) > 0 {
+				t.Fatalf("Apply returned %v, %v, want no change and a refusal of %v", changes, err, want)
+			}
+			watch.requireNone(t, "Check and refused Apply of unowned metadata")
+			metadata := h.stream(t, topology.CIRevisionsStream).Metadata
+			if row.consumer != "" {
+				metadata = h.consumer(t, topology.CIRevisionsStream, row.consumer).Metadata
+			}
+			if metadata[row.key] != "kept" {
+				t.Fatalf("Apply changed metadata %q to %q", row.key, metadata[row.key])
+			}
+			if differences := h.check(t, stores); !slices.Equal(differences, []reconcile.Difference{want}) {
+				t.Fatalf("Check after the refused Apply returned %v, want only %v", differences, want)
+			}
+		})
+	}
+}
+
+// Declared metadata is corrected while server-owned keys are ignored and unknown keys are refused.
+func TestApplyCorrectsDeclaredMetadataAndKeepsUnknownKeys(t *testing.T) {
+	t.Parallel()
+	for _, consumer := range []string{"", topology.DispatchCIRevisionsDurable} {
+		name := "stream"
+		if consumer != "" {
+			name = "consumer"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const unknownKey = "envoy.test.unknown"
+			row := withDurableMetadata(revisionsRow(t))
+			row.Stream.Metadata = maps.Clone(row.Stream.Metadata)
+			if row.Stream.Metadata == nil {
+				row.Stream.Metadata = map[string]string{}
+			}
+			row.Stream.Metadata[durableMetadataKey] = "declared"
+			stores := []topology.Store{row}
+			h := startHub(t)
+			h.applied(t, stores)
+			readMetadata := func() map[string]string {
+				if consumer == "" {
+					return h.stream(t, row.Name()).Metadata
+				}
+				return h.consumer(t, row.Name(), consumer).Metadata
+			}
+			before := readMetadata()
+			serverKey := ""
+			for _, key := range slices.Sorted(maps.Keys(before)) {
+				if strings.HasPrefix(key, topology.ServerMetadataPrefix) {
+					serverKey = key
+					break
+				}
+			}
+			if serverKey == "" {
+				t.Fatal("the server supplied no metadata key, so its exemption would not be exercised")
+			}
+			if consumer == "" {
+				row.Stream.Metadata[serverKey] = "not-the-server-value"
+				h.updateStream(t, row.Name(), func(c *nats.StreamConfig) {
+					c.Metadata[durableMetadataKey], c.Metadata[unknownKey] = "drift", "kept"
+				})
+			} else {
+				row.Consumers[0].Config.Metadata[serverKey] = "not-the-server-value"
+				h.updateConsumer(t, row.Name(), consumer, func(c *nats.ConsumerConfig) {
+					c.Metadata[durableMetadataKey], c.Metadata[unknownKey] = "drift", "kept"
+				})
+			}
+			want := []reconcile.Difference{
+				{Stream: row.Name(), Consumer: consumer, Field: "metadata." + durableMetadataKey, Declared: strconv.Quote("declared"), Deployed: strconv.Quote("drift")},
+				{Stream: row.Name(), Consumer: consumer, Field: "metadata." + unknownKey, Declared: "absent", Deployed: strconv.Quote("kept")},
+			}
+			watch := h.watchWrites(t)
+			if differences := h.check(t, stores); !slices.Equal(differences, want) {
+				t.Fatalf("Check returned %v, want only declared and unknown metadata differences %v", differences, want)
+			}
+			watch.requireNone(t, "Check of declared, server-owned and unknown metadata")
+			changes, err := h.apply(t, stores)
+			var refusal *reconcile.Refusal
+			if !errors.As(err, &refusal) || refusal.Difference != want[1] {
+				t.Fatalf("Apply returned %v, want a refusal of %v", err, want[1])
+			}
+			wantChanges := []reconcile.Change{{
+				Stream: row.Name(), Consumer: consumer, Field: "metadata." + durableMetadataKey,
+				From: strconv.Quote("drift"), To: strconv.Quote("declared"),
+			}}
+			if !slices.Equal(changes, wantChanges) {
+				t.Fatalf("Apply returned %v, want only the declared metadata correction %v", changes, wantChanges)
+			}
+			after := readMetadata()
+			for key, value := range map[string]string{
+				durableMetadataKey: "declared",
+				unknownKey:         "kept",
+				serverKey:          before[serverKey],
+			} {
+				if after[key] != value {
+					t.Errorf("metadata %q is %q after Apply, want %q", key, after[key], value)
+				}
+			}
+			if differences := h.check(t, stores); !slices.Equal(differences, want[1:]) {
+				t.Fatalf("Check after Apply returned %v, want only the preserved unknown metadata %v", differences, want[1:])
+			}
+		})
+	}
 }
 
 // recordBytes is the size of each record the limit tests below write, and recordsFullAfter how
@@ -1930,5 +2215,372 @@ func TestAStreamAtItsCountLimitRefusesAPublishAndKeepsEveryMessage(t *testing.T)
 		if !slices.Equal(msg.Data, data) {
 			t.Fatalf("stored delivery %d holds other bytes than it was published with", sequence)
 		}
+	}
+}
+
+const (
+	forgedMetadataKey   = "envoy.test\nforged"
+	forgedMetadataField = `metadata."envoy.test\nforged"`
+	durableMetadataKey  = "envoy.test.declared"
+)
+
+func withDurableMetadata(row topology.Store) topology.Store {
+	row.Consumers = slices.Clone(row.Consumers)
+	row.Consumers[0].Config.Metadata = map[string]string{durableMetadataKey: "declared"}
+	return row
+}
+
+// Every server configuration key has a rule, and every applied value satisfies it.
+func TestEveryConfigKeyHasARule(t *testing.T) {
+	t.Parallel()
+	streamRules, consumerRules := reconcile.StreamRules(), reconcile.ConsumerRules()
+	for _, table := range []struct {
+		name  string
+		typ   reflect.Type
+		rules map[string]reconcile.Rule
+	}{
+		{"server.StreamConfig", reflect.TypeFor[server.StreamConfig](), streamRules},
+		{"server.ConsumerConfig", reflect.TypeFor[server.ConsumerConfig](), consumerRules},
+	} {
+		for _, key := range configJSONKeys(t, table.typ) {
+			if _, ok := table.rules[key]; !ok {
+				t.Errorf("the key %s of nats-server's %s has no rule", key, table.name)
+			}
+		}
+		for key, rule := range table.rules {
+			if rule.Kind != reconcile.RuleDeclared && rule.Kind != reconcile.RuleServerDefault {
+				t.Errorf("the rule of %s's key %s is of no kind (%d)", table.name, key, rule.Kind)
+			}
+		}
+	}
+
+	h := startHub(t)
+	h.applied(t, topology.Declared())
+	h.updateStream(t, "KV_"+topology.SessionBucket, func(c *nats.StreamConfig) {
+		c.Metadata[topology.StreamIDMetadataKey] = "restored-bucket"
+	})
+	for _, store := range topology.Declared() {
+		declared := streamAsCreated(store.Config())
+		held := h.rawConfig(t, "$JS.API.STREAM.INFO."+store.Name())
+		var metadata map[string]string
+		if err := json.Unmarshal(held["metadata"], &metadata); err != nil {
+			t.Fatal(err)
+		}
+		identity, hasIdentity := metadata[topology.StreamIDMetadataKey]
+		if store.Name() == topology.Stream && identity == "" {
+			t.Fatal("the notification stream has no runtime identity")
+		}
+		if hasIdentity {
+			declared.Metadata = maps.Clone(declared.Metadata)
+			declared.Metadata[topology.StreamIDMetadataKey] = identity
+		}
+		requireRules[nats.StreamConfig](t, describe(store.Name(), ""), held, streamRules, declared, declared.Metadata)
+		for _, consumer := range store.Consumers {
+			config := consumerAsCreated(consumer.Config, declared.Replicas)
+			held := h.rawConfig(t, "$JS.API.CONSUMER.INFO."+store.Name()+"."+config.Durable)
+			rules := consumerRules
+			if config.MaxAckPending != 0 {
+				rules = maps.Clone(rules)
+				rule := rules["max_ack_pending"]
+				rule.Default = json.RawMessage(fmt.Appendf(nil, "%d", config.MaxAckPending))
+				rules["max_ack_pending"] = rule
+			}
+			requireRules[nats.ConsumerConfig](t, describe(store.Name(), config.Durable), held, rules, config, config.Metadata)
+		}
+	}
+}
+
+func configJSONKeys(t *testing.T, typ reflect.Type) []string {
+	t.Helper()
+	var keys []string
+	for field := range typ.Fields() {
+		if field.Anonymous {
+			t.Fatalf("%s embeds %s, whose keys this test does not read", typ, field.Type)
+		}
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if !field.IsExported() || name == "-" {
+			continue
+		}
+		if name == "" {
+			name = field.Name
+		}
+		keys = append(keys, name)
+	}
+	return keys
+}
+
+func (h *hub) rawConfig(t *testing.T, subject string) map[string]json.RawMessage {
+	t.Helper()
+	msg, err := h.api.RequestWithContext(testwait.Context(t), subject, nil)
+	if err != nil {
+		t.Fatalf("request %s: %v", subject, err)
+	}
+	var answer struct {
+		Config map[string]json.RawMessage `json:"config"`
+		Error  json.RawMessage            `json:"error"`
+	}
+	if err := json.Unmarshal(msg.Data, &answer); err != nil || answer.Error != nil || answer.Config == nil {
+		t.Fatalf("the answer on %s is %s (%v), want a config", subject, msg.Data, err)
+	}
+	return answer.Config
+}
+
+func streamAsCreated(config nats.StreamConfig) nats.StreamConfig {
+	if config.Replicas == 0 {
+		config.Replicas = 1
+	}
+	for _, limit := range []*int64{&config.MaxMsgs, &config.MaxMsgsPerSubject, &config.MaxBytes} {
+		if *limit <= 0 {
+			*limit = -1
+		}
+	}
+	if config.MaxMsgSize <= 0 {
+		config.MaxMsgSize = -1
+	}
+	if config.MaxConsumers <= 0 {
+		config.MaxConsumers = -1
+	}
+	if config.Duplicates == 0 && config.Mirror == nil && len(config.Sources) == 0 {
+		config.Duplicates = 2 * time.Minute
+		if config.MaxAge > 0 && config.MaxAge < config.Duplicates {
+			config.Duplicates = config.MaxAge
+		}
+	}
+	return config
+}
+
+func consumerAsCreated(config nats.ConsumerConfig, streamReplicas int) nats.ConsumerConfig {
+	if config.Name == "" {
+		config.Name = config.Durable
+	}
+	if config.MaxDeliver <= 0 {
+		config.MaxDeliver = -1
+	}
+	if config.AckWait == 0 && (config.AckPolicy == nats.AckExplicitPolicy || config.AckPolicy == nats.AckAllPolicy) {
+		config.AckWait = 30 * time.Second
+	}
+	if config.Replicas == 0 {
+		config.Replicas = streamReplicas
+	}
+	return config
+}
+
+func requireRules[C any](t *testing.T, what string, held map[string]json.RawMessage, rules map[string]reconcile.Rule, declared C, declaredMetadata map[string]string) {
+	t.Helper()
+	heldLegacy := legacyObject[C](t, what, held)
+	declaredLegacy := legacyObject[C](t, what, declared)
+	keys := slices.Collect(maps.Keys(held))
+	for key := range rules {
+		if _, ok := held[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	for _, key := range keys {
+		rule, ok := rules[key]
+		switch {
+		case !ok:
+			t.Errorf("%s holds the key %s at %s, which has no rule", what, key, held[key])
+		case rule.Kind == reconcile.RuleDeclared && key == "metadata":
+			var metadata map[string]string
+			if held[key] != nil {
+				if err := json.Unmarshal(held[key], &metadata); err != nil {
+					t.Fatalf("decode the metadata of %s: %v", what, err)
+				}
+			}
+			for _, name := range slices.Sorted(maps.Keys(metadata)) {
+				value, declared := declaredMetadata[name]
+				switch {
+				case declared && metadata[name] == value:
+					t.Logf("%s: metadata.%s: declared, %q", what, name, value)
+				case declared:
+					t.Errorf("%s holds metadata.%s at %q, want the row's %q", what, name, metadata[name], value)
+				case strings.HasPrefix(name, topology.ServerMetadataPrefix):
+					t.Logf("%s: metadata.%s: server-filled", what, name)
+				default:
+					t.Errorf("%s holds metadata.%s, which the row does not declare and the server does not set", what, name)
+				}
+			}
+			for name := range declaredMetadata {
+				if _, ok := metadata[name]; !ok {
+					t.Errorf("%s lacks the declared metadata.%s", what, name)
+				}
+			}
+		case rule.Kind == reconcile.RuleDeclared:
+			if !sameJSONValue(heldLegacy[key], declaredLegacy[key]) {
+				t.Errorf("%s holds the declared key %s at %s, want the row's %s", what, key, showJSON(heldLegacy[key]), showJSON(declaredLegacy[key]))
+			}
+			t.Logf("%s: %s: declared, %s", what, key, showJSON(declaredLegacy[key]))
+		default:
+			if !sameJSONValue(held[key], rule.Default) {
+				t.Errorf("%s holds the key %s at %s, want its server default %s", what, key, showJSON(held[key]), showJSON(rule.Default))
+			}
+			t.Logf("%s: %s: server default, %s", what, key, showJSON(rule.Default))
+		}
+	}
+}
+
+func legacyObject[C any](t *testing.T, what string, value any) map[string]json.RawMessage {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("marshal the configuration of %s: %v", what, err)
+	}
+	var legacy C
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		t.Fatalf("decode the configuration of %s: %v", what, err)
+	}
+	if data, err = json.Marshal(legacy); err != nil {
+		t.Fatalf("marshal the configuration of %s: %v", what, err)
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
+		t.Fatalf("decode the configuration of %s: %v", what, err)
+	}
+	return object
+}
+
+func sameJSONValue(a, b json.RawMessage) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	var va, vb any
+	return json.Unmarshal(a, &va) == nil && json.Unmarshal(b, &vb) == nil && reflect.DeepEqual(va, vb)
+}
+
+func showJSON(value json.RawMessage) string {
+	if value == nil {
+		return "absent"
+	}
+	return string(value)
+}
+
+func TestCheckNamesADriftThroughWhichARevisionLeavesUnacknowledged(t *testing.T) {
+	t.Parallel()
+	const (
+		revisions = topology.CIRevisionsStream
+		durable   = topology.DispatchCIRevisionsDurable
+	)
+	rows := []checkRow{
+		{"per-message TTLs", updated(revisions, func(c *nats.StreamConfig) { c.AllowMsgTTL = true }), revisions, "", "allow_msg_ttl", true},
+		{"no publish acknowledgement", updated(revisions, func(c *nats.StreamConfig) { c.NoAck = true }), revisions, "", "no_ack", true},
+		{"inactive threshold", durableUpdated(func(c *nats.ConsumerConfig) { c.InactiveThreshold = time.Hour }), revisions, durable, "inactive_threshold", true},
+		{"headers only", durableUpdated(func(c *nats.ConsumerConfig) { c.HeadersOnly = true }), revisions, durable, "headers_only", true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			runCheckRow(t, row, []topology.Store{revisionsRow(t)})
+		})
+	}
+}
+
+func appliedThen(change func(*testing.T, *hub)) func(*testing.T, *hub, []topology.Store) {
+	return func(t *testing.T, h *hub, stores []topology.Store) {
+		h.applied(t, stores)
+		change(t, h)
+	}
+}
+
+// Undeclared raw keys return to their defaults, or are refused without any write.
+func TestApplyMovesAnUndeclaredKeyBackToItsDefault(t *testing.T) {
+	t.Parallel()
+	const (
+		revisions = topology.CIRevisionsStream
+		durable   = topology.DispatchCIRevisionsDurable
+		measure   = topology.MeasureStream
+	)
+	measureRow := func(t *testing.T) topology.Store { return rowNamed(t, measure) }
+	for _, row := range []struct {
+		name     string
+		store    func(t *testing.T) topology.Store
+		make     func(t *testing.T, h *hub, stores []topology.Store)
+		consumer string
+		keys     []string
+		refusal  string
+	}{
+		{"atomic and batched publish", measureRow, func(t *testing.T, h *hub, _ []topology.Store) {
+			made := modernConfig[jetstream.StreamConfig](t, measure, rowNamed(t, measure).Config())
+			made.AllowAtomicPublish, made.AllowBatchPublish = true, true
+			h.modernStreamMade(t, h.modernAdmin(t), made)
+		}, "", []string{"allow_atomic", "allow_batched"}, ""},
+		{"a pinned-client priority policy", revisionsRow, func(t *testing.T, h *hub, stores []topology.Store) {
+			h.cluster.CreateStream(t, stores[0].Config())
+			made := modernConfig[jetstream.ConsumerConfig](t, durable, stores[0].Consumers[0].Config)
+			made.PriorityPolicy, made.PriorityGroups, made.PinnedTTL = jetstream.PriorityPolicyPinned, []string{"dispatch"}, 3*time.Minute
+			if _, err := h.modernAdmin(t).CreateConsumer(testwait.Context(t), revisions, made); err != nil {
+				t.Fatalf("make consumer %s on %s: %v", durable, revisions, err)
+			}
+			h.settle(t, stores)
+		}, durable, []string{"priority_groups", "priority_policy", "priority_timeout"}, ""},
+		{"no publish acknowledgement", revisionsRow, appliedThen(updated(revisions, func(c *nats.StreamConfig) { c.NoAck = true })),
+			"", []string{"no_ack"}, ""},
+		{"an inactive threshold", revisionsRow, appliedThen(durableUpdated(func(c *nats.ConsumerConfig) { c.InactiveThreshold = time.Hour })),
+			durable, []string{"inactive_threshold"}, ""},
+		{"headers only", revisionsRow, appliedThen(durableUpdated(func(c *nats.ConsumerConfig) { c.HeadersOnly = true })),
+			durable, []string{"headers_only"}, ""},
+		{"a metadata key whose name holds a newline", revisionsRow, appliedThen(updated(revisions, func(c *nats.StreamConfig) { c.Metadata[forgedMetadataKey] = "set" })),
+			"", []string{"metadata." + forgedMetadataKey}, "declared metadata"},
+		{"per-message TTLs", revisionsRow, appliedThen(updated(revisions, func(c *nats.StreamConfig) { c.AllowMsgTTL = true })),
+			"", []string{"allow_msg_ttl"}, "message TTL status can not be disabled"},
+		{"waiting requests", revisionsRow, func(t *testing.T, h *hub, _ []topology.Store) {
+			h.durableMade(t, func(c *nats.ConsumerConfig) { c.MaxWaiting = 17 })
+		}, durable, []string{"max_waiting"}, "max waiting can not be updated"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			stores := []topology.Store{row.store(t)}
+			row.make(t, h, stores)
+			want := make([]changeKey, len(row.keys))
+			for i, key := range row.keys {
+				want[i] = changeKey{stores[0].Name(), row.consumer, key}
+			}
+			watch := h.watchWrites(t)
+			if differences := h.check(t, stores); !slices.Equal(differenceKeys(differences), want) {
+				t.Fatalf("Check returned %v, want differences of exactly %v", differences, want)
+			}
+			changes, err := h.apply(t, stores)
+			if row.refusal != "" {
+				watch.requireNone(t, "an apply of a refused key")
+				var refusal *reconcile.Refusal
+				if !errors.As(err, &refusal) || (changeKey{refusal.Stream, refusal.Consumer, refusal.Field}) != want[0] || !strings.Contains(refusal.Reason, row.refusal) {
+					t.Fatalf("apply returned the error %v, want a refusal of %v with reason containing %q", err, want[0], row.refusal)
+				}
+				if len(changes) > 0 {
+					t.Fatalf("apply returned the changes %v with its refusal, want none", changes)
+				}
+				if differences := h.check(t, stores); !slices.Equal(differenceKeys(differences), want) {
+					t.Fatalf("after the refused apply Check returned %v, want differences of exactly %v", differences, want)
+				}
+				if row.keys[0] == "metadata."+forgedMetadataKey {
+					if value := h.stream(t, stores[0].Name()).Metadata[forgedMetadataKey]; value != "set" {
+						t.Fatalf("the refused apply changed metadata %q to %q", forgedMetadataKey, value)
+					}
+					if line := refusal.Error(); strings.Contains(line, "\n") || !strings.Contains(line, forgedMetadataField) {
+						t.Fatalf("the refusal printed %q, want one line naming %s", line, forgedMetadataField)
+					}
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			if !slices.Equal(changeKeys(changes), want) {
+				t.Fatalf("apply returned %v, want changes of exactly %v", changes, want)
+			}
+			for _, change := range changes {
+				if change.To != "absent" {
+					t.Fatalf("apply set %s to %s, want it removed, its server default", change.Field, change.To)
+				}
+				if line := change.String(); strings.Contains(line, "\n") || (change.Field == "metadata."+forgedMetadataKey && !strings.Contains(line, forgedMetadataField)) {
+					t.Fatalf("apply printed %q, want one line, a metadata key %q shown as %s", line, forgedMetadataKey, forgedMetadataField)
+				}
+			}
+			h.settle(t, stores)
+			if differences := h.check(t, stores); len(differences) > 0 {
+				t.Fatalf("after the apply Check returned %v, want nothing", differences)
+			}
+		})
 	}
 }

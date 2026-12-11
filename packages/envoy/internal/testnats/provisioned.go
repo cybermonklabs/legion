@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
@@ -211,9 +209,7 @@ func ProvisionedConn(t testing.TB, conn *natsgo.Conn, opts ...ProvisionOption) {
 // runs it on a script's own server, and natsd on its own behind the auth callout. Its error names
 // no part of the server's URL, which can carry a credential.
 //
-// ctx bounds each request: where ctx reports a deadline, the JetStream context Apply makes the
-// missing stores through and the jetstream client it reads and updates the others through each
-// wait for an answer until that deadline, in place of nats.go's five seconds.
+// Each raw JetStream API request is bounded within ctx by the reconciler.
 //
 // A cluster's stores are there once Apply returns, but a member that does not host one may route
 // no publish to it yet: a test that publishes through any member waits for that first
@@ -230,22 +226,7 @@ func Provision(ctx context.Context, conn *natsgo.Conn, opts ...ProvisionOption) 
 	if err != nil {
 		return nil, fmt.Errorf("provision the table: %w", err)
 	}
-	var legacyOpts []natsgo.JSOpt
-	var clientOpts []jetstream.JetStreamOpt
-	if deadline, bounded := ctx.Deadline(); bounded {
-		wait := time.Until(deadline)
-		legacyOpts = append(legacyOpts, natsgo.MaxWait(wait))
-		clientOpts = append(clientOpts, jetstream.WithDefaultTimeout(wait))
-	}
-	js, err := conn.JetStream(legacyOpts...)
-	if err != nil {
-		return nil, fmt.Errorf("provision the table: open JetStream: %w", err)
-	}
-	updater, err := jetstream.New(conn, clientOpts...)
-	if err != nil {
-		return nil, fmt.Errorf("provision the table: open the jetstream client: %w", err)
-	}
-	changes, err := reconcile.Apply(ctx, js, updater, rows, reconcile.FixedNames)
+	changes, err := reconcile.Apply(ctx, conn, rows, reconcile.FixedNames)
 	if err != nil {
 		return changes, fmt.Errorf("provision the table at %d copies: %w", replicas, err)
 	}

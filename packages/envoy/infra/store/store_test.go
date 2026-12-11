@@ -1234,11 +1234,10 @@ func TestARegionRestoreRestoresBeforeTheProvisioningApply(t *testing.T) {
 		})
 		require.Empty(t, left, "the hub still holds streams")
 	}
-	_, err = reconcile.Apply(testwait.Context(t), js, updater, declared, reconcile.FixedNames)
+	_, err = reconcile.Apply(testwait.Context(t), admin, declared, reconcile.FixedNames)
 	require.NoError(t, err, "the lost region's provisioning apply")
 	settle()
-	// The update goes through the jetstream client, which keeps every field the server holds, as
-	// the apply's own updates do.
+	// The fixture's administrative update keeps every field the server holds.
 	notifications, err := updater.Stream(testwait.Context(t), topology.Stream)
 	require.NoError(t, err)
 	older := notifications.CachedInfo().Config
@@ -1280,11 +1279,11 @@ func TestARegionRestoreRestoresBeforeTheProvisioningApply(t *testing.T) {
 		ids[restored.Store] = restored.StreamID
 	}
 	require.Len(t, ids, len(rows), "a restore of each backed-up store")
-	differences, _, err := reconcile.Check(testwait.Context(t), js, declared, reconcile.FixedNames)
+	differences, _, err := reconcile.Check(testwait.Context(t), admin, declared, reconcile.FixedNames)
 	require.NoError(t, err)
 	require.Contains(t, differences, reconcile.Difference{Stream: topology.CIRevisionsStream}, "the check before the apply finds no missing revisions stream")
 
-	changes, err := reconcile.Apply(testwait.Context(t), js, updater, declared, reconcile.FixedNames)
+	changes, err := reconcile.Apply(testwait.Context(t), admin, declared, reconcile.FixedNames)
 	require.NoError(t, err, "the provisioning apply after the restore")
 	var made []string
 	for _, change := range changes {
@@ -1305,7 +1304,7 @@ func TestARegionRestoreRestoresBeforeTheProvisioningApply(t *testing.T) {
 	require.Contains(t, changes, reconcile.Change{Stream: topology.Stream, Field: "metadata." + topology.VersionMetadataKey,
 		From: strconv.Quote(previousVersion(t)), To: strconv.Quote(topology.Version)}, "the apply did not move the restored version stamp to the table's")
 	settle()
-	differences, owed, err := reconcile.Check(testwait.Context(t), js, declared, reconcile.FixedNames)
+	differences, owed, err := reconcile.Check(testwait.Context(t), admin, declared, reconcile.FixedNames)
 	require.NoError(t, err)
 	require.Empty(t, differences, "the check after the restore and the apply")
 	require.Empty(t, owed)
@@ -1318,7 +1317,7 @@ func TestARegionRestoreRestoresBeforeTheProvisioningApply(t *testing.T) {
 
 	t.Run("control: the apply first", func(t *testing.T) {
 		emptyHub()
-		_, err := reconcile.Apply(testwait.Context(t), js, updater, declared, reconcile.FixedNames)
+		_, err := reconcile.Apply(testwait.Context(t), admin, declared, reconcile.FixedNames)
 		require.NoError(t, err)
 		settle()
 		_, err = RestoreRun(testwait.Context(t), admin, fake.storage(), opts, io.Discard)

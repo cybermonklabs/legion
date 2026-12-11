@@ -44,6 +44,8 @@ const (
 	// streams update fills a missing one. A restore or explicit new-epoch command changes it,
 	// so readers can report a gap even where the recovered sequence reaches an old cursor.
 	StreamIDMetadataKey = "envoy_stream_id"
+	// ServerMetadataPrefix names metadata owned by nats-server, not the declaration.
+	ServerMetadataPrefix = "_nats."
 	// StreamGenerationMetadataKey holds the notification stream's settings generation.
 	// Older owning builds read it before changing the stream and leave a higher generation alone.
 	StreamGenerationMetadataKey = "dispatch.stream-generation"

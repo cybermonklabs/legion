@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,13 +18,13 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
 	command "github.com/sjawhar/envoy/infra/topology"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -99,9 +98,7 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
 		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
 	if prepare {
-		updater, err := jetstream.New(conn, testnats.RequestTimeout(t))
-		require.NoError(t, err)
-		_, err = reconcile.Apply(testwait.Context(t), js, updater, topology.Declared(), reconcile.FixedNames)
+		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared(), reconcile.FixedNames)
 		require.NoError(t, err)
 		h.settle(t, reconcile.FixedNames)
 	}
@@ -475,9 +472,8 @@ func TestApplyStampsTheVersionAndTheInputsOnEveryStore(t *testing.T) {
 	require.Empty(t, stdout.String())
 }
 
-// Apply makes the notification stream with an identity under envoy_stream_id, and keeps the one
-// the hub holds: where the stream holds another identity, an unrelated metadata key and an older
-// version, the next apply sets the version alone and keeps the identity and the key.
+// Apply preserves existing stream and bucket identities, correcting versions even when it refuses
+// and preserves an unrelated metadata key. A clean identity alone causes no difference or write.
 func TestApplyKeepsTheStreamID(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
@@ -487,26 +483,68 @@ func TestApplyKeepsTheStreamID(t *testing.T) {
 	info, err := h.admin.StreamInfo(topology.Stream)
 	require.NoError(t, err)
 	require.NotEmpty(t, info.Config.Metadata[topology.StreamIDMetadataKey], "the apply made %s with no identity", topology.Stream)
-	info.Config.Metadata[topology.StreamIDMetadataKey] = "stream-id-before-the-table"
-	info.Config.Metadata["envoy-test.kept"] = "kept"
-	info.Config.Metadata[topology.VersionMetadataKey] = "1"
-	testnats.UpdateStream(t, h.admin, info.Config)
-	stdout.Reset()
-	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
-	require.Equal(t, []string{fmt.Sprintf("stream %s: set metadata.%s from %q to %q", topology.Stream, topology.VersionMetadataKey, "1", topology.Version)}, lines(stdout.String()))
-	info, err = h.admin.StreamInfo(topology.Stream)
-	require.NoError(t, err)
-	for key, want := range map[string]string{
-		topology.StreamIDMetadataKey:         "stream-id-before-the-table",
-		"envoy-test.kept":                    "kept",
-		topology.VersionMetadataKey:          topology.Version,
-		topology.StreamGenerationMetadataKey: topology.StreamGeneration,
-	} {
-		require.Equal(t, want, info.Config.Metadata[key], key)
+
+	names := []string{topology.Stream, "KV_" + topology.SessionBucket}
+	var wantChanges []string
+	for _, name := range names {
+		info, err := h.admin.StreamInfo(name)
+		require.NoError(t, err)
+		info.Config.Metadata[topology.StreamIDMetadataKey] = "existing-" + name
+		info.Config.Metadata[topology.VersionMetadataKey] = "1"
+		testnats.UpdateStream(t, h.admin, info.Config)
+		wantChanges = append(wantChanges, fmt.Sprintf("stream %s: set metadata.%s from %q to %q", name, topology.VersionMetadataKey, "1", topology.Version))
 	}
 	stdout.Reset()
+	stderr.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
-	require.Empty(t, stdout.String())
+	require.Equal(t, wantChanges, lines(stdout.String()))
+	require.Empty(t, besideCopiesLog(stderr.String()))
+	for _, name := range names {
+		info, err := h.admin.StreamInfo(name)
+		require.NoError(t, err)
+		require.Equal(t, "existing-"+name, info.Config.Metadata[topology.StreamIDMetadataKey], name)
+		require.Equal(t, topology.Version, info.Config.Metadata[topology.VersionMetadataKey], name)
+		if name == topology.Stream {
+			require.Equal(t, topology.StreamGeneration, info.Config.Metadata[topology.StreamGenerationMetadataKey])
+		}
+	}
+	for _, word := range []string{"apply", "check"} {
+		stdout.Reset()
+		stderr.Reset()
+		require.Equal(t, 0, run(testwait.Context(t), h.args(word), "", &stdout, &stderr), stderr.String())
+		require.Empty(t, stdout.String())
+		require.Empty(t, besideCopiesLog(stderr.String()))
+	}
+
+	for _, name := range names {
+		info, err := h.admin.StreamInfo(name)
+		require.NoError(t, err)
+		info.Config.Metadata["envoy-test.kept"] = "kept"
+		info.Config.Metadata[topology.VersionMetadataKey] = "1"
+		testnats.UpdateStream(t, h.admin, info.Config)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	require.Equal(t, 1, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
+	require.Equal(t, wantChanges, lines(stdout.String()))
+	refusals := besideCopiesLog(stderr.String())
+	require.Len(t, refusals, len(names))
+	var wantDifferences []string
+	for i, name := range names {
+		difference := fmt.Sprintf("stream %s: metadata.envoy-test.kept is %q, declared absent", name, "kept")
+		require.Contains(t, refusals[i], difference)
+		wantDifferences = append(wantDifferences, difference)
+		info, err := h.admin.StreamInfo(name)
+		require.NoError(t, err)
+		require.Equal(t, "existing-"+name, info.Config.Metadata[topology.StreamIDMetadataKey], name)
+		require.Equal(t, "kept", info.Config.Metadata["envoy-test.kept"], name)
+		require.Equal(t, topology.Version, info.Config.Metadata[topology.VersionMetadataKey], name)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	require.Equal(t, 1, run(testwait.Context(t), h.args("check"), "", &stdout, &stderr), stderr.String())
+	require.Equal(t, wantDifferences, lines(stdout.String()))
+	require.Empty(t, besideCopiesLog(stderr.String()))
 }
 
 // listed is list's JSON as a reader decodes it.
@@ -704,10 +742,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					case "A4":
 						args = append(args, "--admit-wait", "25s")
 					case "A5":
-						listener, err := net.Listen("tcp", "127.0.0.1:0")
-						require.NoError(t, err)
-						url := "nats://" + listener.Addr().String()
-						require.NoError(t, listener.Close())
+						url := "nats://" + testport.Refused(t)
 						args = []string{word, "--servers", url, "--token-file", h.tokenFile, "--admit-wait", "1m"}
 						// A retry-every-error fault must fail this row without making the test wait a minute.
 						var stop context.CancelFunc
@@ -804,7 +839,7 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 // command returns. Closing and joining it proves no connect without a guessed quiet interval.
 func connectionProbe(t *testing.T) (string, func()) {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	require.NoError(t, err)
 	count := make(chan int, 1)
 	go func() {
