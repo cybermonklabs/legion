@@ -75,7 +75,8 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 // needs, and discloses them when its first step can start, through a later wait for children too.
 // A changed task keeps a at pass 1; a replacement starts b at pass 0. Neither starts before its
 // need finishes, and neither tells the fixing worker another generation's defect or a request.
-// The need's implementer names none of those reports.
+// The need's implementer and an unrelated sibling that also waits for the need name none of those
+// reports or the request.
 //
 // The faults it catches are disclosure lost at no act or a child wait, and disclosure rebuilt
 // from generation-wide responsibility and given to an unrelated task.
@@ -127,7 +128,8 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					// The internal fact exercises needs without changing register_plan's public gate.
 					given := laterVersion(t, root.Key, root.Generation, 2,
 						keyed(t, selection.task, " Fix the retry.", []string{"implementer:" + selection.task, "tester:" + selection.task}, "need"),
-						keyed(t, "need", "", []string{"implementer:need"}))
+						keyed(t, "need", "", []string{"implementer:need"}),
+						keyed(t, "sibling", "", []string{"implementer:sibling"}, "need"))
 					mustTake(t, "version 2", apply("version-2", given))
 
 					identity := func() map[string]record.PlanTask {
@@ -135,8 +137,9 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 						issue := issueOf(t, pool, engine, root.Key)
 						tasks := tasksOf(t, pool, engine, root.Key)
 						if issue.Generation != root.Generation || issue.NextChange != root.NextChange ||
-							len(tasks) != 2 || tasks[selection.task].Task != selection.task || tasks[selection.task].Counts.Pass != selection.pass {
-							t.Fatalf("the fixing issue = %+v, tasks %+v; want generation %d, no next change, task %s pass %d and its need",
+							len(tasks) != 3 || tasks[selection.task].Task != selection.task || tasks[selection.task].Counts.Pass != selection.pass ||
+							tasks["need"].Task != "need" || tasks["sibling"].Task != "sibling" {
+							t.Fatalf("the fixing issue = %+v, tasks %+v; want generation %d, no next change, task %s pass %d, its need and unrelated sibling",
 								issue, tasks, root.Generation, selection.task, selection.pass)
 						}
 						return tasks
@@ -156,6 +159,10 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 					}
 					if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, selection.task); len(starts) != 0 {
 						t.Fatalf("the fixing starts before the need finishes = %+v, want none", starts)
+					}
+					assertTask(t, tasks, "sibling", record.TaskWaiting, record.TaskPlace{})
+					if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "sibling"); len(starts) != 0 {
+						t.Fatalf("the sibling starts before the need finishes = %+v, want none", starts)
 					}
 					var carried []record.Defect
 					seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -197,7 +204,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 						wait := tasks[selection.task].HeldStart
 						if issue.Phase != phase.AwaitingChildren || issue.ChildrenWait == nil || wait.Start != phase.Implementing ||
 							tasks["need"].HeldStart != (record.HeldStart{}) {
-							t.Fatalf("the ready task's child wait = %+v, tasks %+v; want only task %s's implementing start held",
+							t.Fatalf("the ready task's child wait = %+v, tasks %+v; want task %s's implementing start held and no held start for its need",
 								issue, tasks, selection.task)
 						}
 						if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, selection.task); len(starts) != 0 {
@@ -218,6 +225,11 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 						t.Fatalf("the eventual fixing starts = %+v, want one implementing start at generation %d", starts, root.Generation)
 					}
 					discloses(starts[0].Task)
+					siblingStarts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "sibling")
+					if len(siblingStarts) != 1 || siblingStarts[0].Generation != root.Generation || siblingStarts[0].Phase != phase.Implementing {
+						t.Fatalf("the eventual sibling starts = %+v, want one implementing start at generation %d", siblingStarts, root.Generation)
+					}
+					lacks(t, "later-ready sibling implementer", siblingStarts[0].Task, text, earlier, request)
 
 					taskMoves(t, pool, engine, root.Key, selection.task, TriggerImplementationReady, "")
 					testers := startsOfTask(t, pool, root.Key, claim.RoleTester, selection.task)
