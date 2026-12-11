@@ -23,6 +23,9 @@ body: |-
   Supplemental check-run bodies provide 2 MiB and 25 MiB minute templates and
   exactly 604,604,194 bytes for a 61-minute CI-lane phase, padded only in
   output.text and signed with the manifest's test secret.
+  Refusals hide URL userinfo and token-shaped values, and the input scan accepts
+  scrubbed URLs next to punctuation. Vendored octokit examples and schemas
+  include their upstream MIT notices.
 time: 2026-12-11T08:17:40Z
 custom:
     Issue: webhook-corpus

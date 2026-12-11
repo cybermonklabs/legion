@@ -23,8 +23,13 @@
 #   5. an input that is not one JSON object fails with exit 1, and a usage error with exit 2;
 #   6. git addresses: an `ssh://git@<host>` URL, with a port and without, keeps its `git@` and
 #      takes `example.invalid` for its host; GitHub's SSH address for an organization,
-#      `org-<digits>@<host>:<path>`, keeps its user and takes `example.invalid` for its host; and
-#      a login before `.git` in a clone URL is rewritten as the login's word.
+#      `org-<digits>@<host>:<path>`, maps its id and takes `example.invalid` for its host; and
+#      a login before `.git` in a clone URL is rewritten as the login's word;
+#   7. ids in strings: field ids and recognized path, query and address forms share fixed
+#      values, whole node ids map, and issue, pull, milestone and attempt URL numbers, avatar
+#      versions, ports, SPDX license URL versions, head SHAs, compare SHA references and diff
+#      hunk headers stay; an unknown digits-only URL path segment or query value is refused,
+#      as is an id-equal token outside a recognized id form in a field a consumer reads.
 #
 # It prints a PASS: or FAIL: line per property and then `scrub-github-fixture.test.sh: passed` or
 # `scrub-github-fixture.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
@@ -160,7 +165,8 @@ cat >"$WORK/recorded.json" <<'EOF'
 EOF
 
 # The logins are numbered in the order of the body's login values (the App's owner first), the
-# ids and node ids in the order the body holds them; a number inside a URL is kept.
+# ids and node ids in the order the body holds them; URL id paths take their field ids' values,
+# while pull request numbers and avatar versions stay.
 cat >"$WORK/expected.json" <<'EOF'
 {
   "action": "completed",
@@ -171,7 +177,7 @@ cat >"$WORK/expected.json" <<'EOF'
     "head_sha": "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
     "status": "completed",
     "conclusion": "success",
-    "url": "https://example.invalid/repos/scrubbed-login-2/Hello-World/check-suites/118578147",
+    "url": "https://example.invalid/repos/scrubbed-login-2/Hello-World/check-suites/1000001",
     "before": "6113728f27ae82c7b1a177c8d03f9e96e0adf246",
     "after": "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
     "pull_requests": [
@@ -197,7 +203,7 @@ cat >"$WORK/expected.json" <<'EOF'
         "login": "scrubbed-login-1",
         "id": 1000005,
         "node_id": "SCRUBBED_NODE_ID_3",
-        "avatar_url": "https://example.invalid/u/38302899?v=4",
+        "avatar_url": "https://example.invalid/u/1000005?v=4",
         "gravatar_id": "",
         "url": "https://example.invalid/users/scrubbed-login-1",
         "html_url": "https://example.invalid/scrubbed-login-1",
@@ -234,7 +240,7 @@ cat >"$WORK/expected.json" <<'EOF'
       "login": "scrubbed-login-2",
       "id": 1000006,
       "node_id": "SCRUBBED_NODE_ID_5",
-      "avatar_url": "https://example.invalid/u/21031067?v=4",
+      "avatar_url": "https://example.invalid/u/1000006?v=4",
       "html_url": "https://example.invalid/scrubbed-login-2",
       "type": "User"
     },
@@ -280,7 +286,7 @@ cat >"$WORK/text.expected" <<'EOF'
       "id": 1000001,
       "type": "Bot"
     },
-    "body": "@scrubbed-login-1 rebase; cc @scrubbed-login-2 (scrubbed-login-2@example.invalid), https://example.invalid/scrubbed-login-2/Hello-World/pull/2#issuecomment-1"
+    "body": "@scrubbed-login-1 rebase; cc @scrubbed-login-2 (scrubbed-login-2@example.invalid), https://example.invalid/scrubbed-login-2/Hello-World/pull/2#issuecomment-1000003"
   },
   "sender": {
     "login": "scrubbed-login-2",
@@ -328,10 +334,10 @@ judge "$(refused bare-host '.pull_request.body: a host outside a URL or an email
 # userinfo holds a password, this test's own placeholder included.
 password=not-a-real-password
 at='@'
-jq -nc --arg url "https://Codertocat:${password}${at}github.com/Codertocat/Hello-World.git" '{repository: {clone_url: $url}}' >"$WORK/userinfo.in"
+jq -nc --arg url "https://Codertocat:${password}${at}github.com/Codertocat/Hello-World.git" --arg ported "https://Codertocat:${password}${at}example.invalid:8443/path" '{repository: {clone_url: $url, mirror_url: $ported}}' >"$WORK/userinfo.in"
 scrub userinfo
-judge "$([ "$(refused userinfo '.repository.clone_url: a URL that carries userinfo')" = 0 ] && ! grep -q 'not-a-real-password' "$WORK/userinfo.err" && echo 0 || echo 1)" \
-  "4: a URL that carries userinfo is refused, naming its field and printing no password" "$(seen userinfo)"
+judge "$([ "$(refused userinfo '.repository.clone_url: a URL that carries userinfo')" = 0 ] && [ "$(refused userinfo '.repository.mirror_url: a URL that carries userinfo')" = 0 ] && ! grep -q 'not-a-real-password' "$WORK/userinfo.err" && echo 0 || echo 1)" \
+  "4: a URL that carries userinfo, with a port or without, is refused, naming its field and printing no password" "$(seen userinfo)"
 printf '%s\n' '{"repository":{"ssh_url":"ssh://deploy@github.com/Codertocat/Hello-World.git"}}' >"$WORK/ssh-user.in"
 scrub ssh-user
 judge "$(refused ssh-user '.repository.ssh_url: a URL that carries userinfo')" \
@@ -397,13 +403,13 @@ cat >"$WORK/org-ssh.expected" <<'EOF'
     "owner": {
       "login": "scrubbed-login-1"
     },
-    "ssh_url": "org-6811672@example.invalid:scrubbed-login-1/octo-repo.git"
+    "ssh_url": "org-1000001@example.invalid:scrubbed-login-1/octo-repo.git"
   }
 }
 EOF
 scrub org-ssh
 judge "$([ "$(cat "$WORK/org-ssh.exit")" = 0 ] && cmp -s "$WORK/org-ssh.out" "$WORK/org-ssh.expected" && echo 0 || echo 1)" \
-  "6: an organization's org-<digits>@<host>: address keeps its user and takes example.invalid for its host" \
+  "6: an organization's org-<digits>@<host>: address maps its id and takes example.invalid for its host" \
   "$(seen org-ssh); diff: $(diff "$WORK/org-ssh.expected" "$WORK/org-ssh.out" | tr '\n' '|')"
 printf '%s\n' '{"repository":{"name":"electron","full_name":"electron/electron","owner":{"login":"electron"},"clone_url":"https://github.com/electron/electron.git","ssh_url":"git@github.com:electron/electron.git","description":"electron.gitkeep stays"}}' >"$WORK/login-git.in"
 cat >"$WORK/login-git.expected" <<'EOF'
@@ -424,6 +430,179 @@ scrub login-git
 judge "$([ "$(cat "$WORK/login-git.exit")" = 0 ] && cmp -s "$WORK/login-git.out" "$WORK/login-git.expected" && echo 0 || echo 1)" \
   "6: a login before .git in a clone URL is rewritten, and before .gitkeep is not" \
   "$(seen login-git); diff: $(diff "$WORK/login-git.expected" "$WORK/login-git.out" | tr '\n' '|')"
+
+echo "scrub-github-fixture.test.sh: 7, ids in strings and numbers that stay" >&2
+cat >"$WORK/string-ids.in" <<'EOF'
+{
+  "installation": {
+    "id": 1
+  },
+  "workflow_job": {
+    "runner_id": 5,
+    "runner_name": "GitHub Actions 5",
+    "check_run_url": "https://api.github.com/check-runs/4?id=4"
+  },
+  "user": {
+    "id": 21031067,
+    "node_id": "MDQ6VXNlcjIxMDMxMDY3",
+    "login": "octocat",
+    "avatar_url": "https://avatars1.githubusercontent.com/u/21031067?v=1"
+  },
+  "check_run_id": 4,
+  "check_suite_id": 2,
+  "links": "org-6811672@github.com:o/r.git https://avatars1.githubusercontent.com/u/38302899?v=1 https://github.com/o/r/actions/runs/1291536064 https://api.github.com/repos/o/r/jobs/1291536064",
+  "query_url": "https://api.github.com/x?id=77&repository_id=77&owner_id=21031067&other=21031067&v=1",
+  "ssh_url": "org-21031067@github.com:o/r.git",
+  "number_paths": "https://api.github.com/repos/o/r/milestones/1 https://github.com/o/r/milestone/1 https://github.com/o/r/issues/1 https://github.com/o/r/pull/1 https://api.github.com/repos/o/r/pulls/1 https://api.github.com/repos/o/r/actions/runs/1291536064/attempts/1",
+  "discussion_url": "https://github.com/o/r/discussions/1",
+  "port_url": "ssh://git@localhost:5/o/r.git",
+  "head_sha": "d6fde92930d4715a2b49857d24b940956b26d2d3",
+  "compare_url": "https://github.com/o/r/compare/6113728f27ae82c7b1a177c8d03f9e96e0adf246...0000000000000000000000000000000000000000",
+  "short_compare_url": "https://github.com/o/r/compare/000000000000...d6fde92930d4",
+  "diff_hunk": "@@ -1 +1 @@",
+  "text": "1 5 21031067 v1.0 avatars1 a5 5a",
+  "node_text": "MDQ6VXNlcjIxMDMxMDY3",
+  "email": "999+octocat@users.noreply.github.com",
+  "noreply_id_text": "999",
+  "number": 1,
+  "run_number": 5,
+  "run_attempt": 1,
+  "size": 5
+}
+EOF
+cat >"$WORK/string-ids.expected" <<'EOF'
+{
+  "installation": {
+    "id": 1000001
+  },
+  "workflow_job": {
+    "runner_id": 1000002,
+    "runner_name": "GitHub Actions 1000002",
+    "check_run_url": "https://example.invalid/check-runs/1000004?id=1000004"
+  },
+  "user": {
+    "id": 1000003,
+    "node_id": "SCRUBBED_NODE_ID_1",
+    "login": "scrubbed-login-1",
+    "avatar_url": "https://example.invalid/u/1000003?v=1"
+  },
+  "check_run_id": 1000004,
+  "check_suite_id": 1000005,
+  "links": "org-1000008@example.invalid:o/r.git https://example.invalid/u/1000006?v=1 https://example.invalid/o/r/actions/runs/1000007 https://example.invalid/repos/o/r/jobs/1000007",
+  "query_url": "https://example.invalid/x?id=1000009&repository_id=1000009&owner_id=1000003&other=1000003&v=1",
+  "ssh_url": "org-1000003@example.invalid:o/r.git",
+  "number_paths": "https://example.invalid/repos/o/r/milestones/1 https://example.invalid/o/r/milestone/1 https://example.invalid/o/r/issues/1 https://example.invalid/o/r/pull/1 https://example.invalid/repos/o/r/pulls/1 https://example.invalid/repos/o/r/actions/runs/1000007/attempts/1",
+  "discussion_url": "https://example.invalid/o/r/discussions/1000001",
+  "port_url": "ssh://git@example.invalid:5/o/r.git",
+  "head_sha": "d6fde92930d4715a2b49857d24b940956b26d2d3",
+  "compare_url": "https://example.invalid/o/r/compare/6113728f27ae82c7b1a177c8d03f9e96e0adf246...0000000000000000000000000000000000000000",
+  "short_compare_url": "https://example.invalid/o/r/compare/000000000000...d6fde92930d4",
+  "diff_hunk": "@@ -1 +1 @@",
+  "text": "1000001 1000002 1000003 v1.0 avatars1 a5 5a",
+  "node_text": "SCRUBBED_NODE_ID_1",
+  "email": "scrubbed-login-1@example.invalid",
+  "noreply_id_text": "1000010",
+  "number": 1,
+  "run_number": 5,
+  "run_attempt": 1,
+  "size": 5
+}
+EOF
+scrub string-ids
+judge "$([ "$(cat "$WORK/string-ids.exit")" = 0 ] && cmp -s "$WORK/string-ids.out" "$WORK/string-ids.expected" && echo 0 || echo 1)" \
+  "7: string ids share their field or form value, while number paths, versions, ports, SHAs, diff hunks and non-id numbers stay" \
+  "$(seen string-ids); diff: $(diff "$WORK/string-ids.expected" "$WORK/string-ids.out" | tr '\n' '|')"
+printf '%s\n' '{"url":"https://api.github.com/repos/o/r/widgets/77"}' >"$WORK/unknown-id.in"
+scrub unknown-id
+judge "$(refused unknown-id '.url: a number the scrub cannot tell is an id (widgets/77)')" \
+  "7: an unknown digits-only URL path segment is refused, naming its field and writing nothing" \
+  "$(seen unknown-id)"
+printf '%s\n' '{"url":"https://api.github.com/x?mystery=77"}' >"$WORK/unknown-query-id.in"
+scrub unknown-query-id
+judge "$(refused unknown-query-id '.url: a number the scrub cannot tell is an id (mystery=77)')" \
+  "7: an unknown numeric URL query token is refused, naming its field and writing nothing" \
+  "$(seen unknown-query-id)"
+printf '%s\n' '{"url":"https://api.github.com/widgets/version-77?other=value-77&path=/77"}' >"$WORK/mixed-url.in"
+cat >"$WORK/mixed-url.expected" <<'EOF'
+{
+  "url": "https://example.invalid/widgets/version-77?other=value-77&path=/77"
+}
+EOF
+scrub mixed-url
+judge "$([ "$(cat "$WORK/mixed-url.exit")" = 0 ] && cmp -s "$WORK/mixed-url.out" "$WORK/mixed-url.expected" && echo 0 || echo 1)" \
+  "7: unknown numbers inside mixed URL path segments or query values are kept" \
+  "$(seen mixed-url); diff: $(diff "$WORK/mixed-url.expected" "$WORK/mixed-url.out" | tr '\n' '|')"
+
+cat >"$WORK/license.in" <<'EOF'
+{"repository":{"id":3,"license":{"id":0,"node_id":"LICENSE_NODE","url":"https://api.github.com/licenses/gpl-3.0"}},"avatar_url":"https://avatars1.githubusercontent.com/u/3?v=3","zero_url":"https://api.github.com/repositories/0","body":"3 0"}
+EOF
+cat >"$WORK/license.expected" <<'EOF'
+{
+  "repository": {
+    "id": 1000001,
+    "license": {
+      "id": 1000002,
+      "node_id": "SCRUBBED_NODE_ID_1",
+      "url": "https://example.invalid/licenses/gpl-3.0"
+    }
+  },
+  "avatar_url": "https://example.invalid/u/1000001?v=3",
+  "zero_url": "https://example.invalid/repositories/1000002",
+  "body": "1000001 1000002"
+}
+EOF
+scrub license
+judge "$([ "$(cat "$WORK/license.exit")" = 0 ] && cmp -s "$WORK/license.out" "$WORK/license.expected" && echo 0 || echo 1)" \
+  "7: an SPDX version in repository.license.url stays despite id collisions, while id and node_id fields and id forms map" \
+  "$(seen license); diff: $(diff "$WORK/license.expected" "$WORK/license.out" | tr '\n' '|')"
+jq '.mystery_url = "https://api.github.com/x?mystery=77"' "$WORK/license.in" >"$WORK/license-unknown.in"
+scrub license-unknown
+judge "$(refused license-unknown '.mystery_url: a number the scrub cannot tell is an id (mystery=77)')" \
+  "7: the body with a protected SPDX version still refuses an unknown numeric URL query" \
+  "$(seen license-unknown)"
+printf '%s\n' '{"id":3,"other_id":0,"url":"https://api.github.com/licenses/gpl-3.0"}' >"$WORK/not-license-field.in"
+cat >"$WORK/not-license-field.expected" <<'EOF'
+{
+  "id": 1000001,
+  "other_id": 1000002,
+  "url": "https://example.invalid/licenses/gpl-1000001.1000002"
+}
+EOF
+scrub not-license-field
+judge "$([ "$(cat "$WORK/not-license-field.exit")" = 0 ] && cmp -s "$WORK/not-license-field.out" "$WORK/not-license-field.expected" && echo 0 || echo 1)" \
+  "7: the SPDX version context does not exempt id-equal numbers outside repository.license.url" \
+  "$(seen not-license-field); diff: $(diff "$WORK/not-license-field.expected" "$WORK/not-license-field.out" | tr '\n' '|')"
+
+printf '%s\n' '{"action":"opened","pull_request":{"id":1,"title":"1"}}' >"$WORK/consumer-title.in"
+scrub consumer-title
+judge "$(refused consumer-title '.pull_request.title: a number in a field a consumer reads equals an id (1)')" \
+  "7: an id-equal number in a pull request title refuses the body rather than change a consumer field" \
+  "$(seen consumer-title)"
+printf '%s\n' '{"workflow_job":{"runner_id":6,"runner_name":"GitHub Actions 5"},"other":{"id":5}}' >"$WORK/consumer-runner.in"
+scrub consumer-runner
+judge "$(refused consumer-runner '.workflow_job.runner_name: a number in a field a consumer reads equals an id (5)')" \
+  "7: a runner name whose number differs from its own runner_id refuses even when another field has that id" \
+  "$(seen consumer-runner)"
+printf '%s\n' '{"Action":"opened","Pull_Request":{"id":1,"Title":"1"}}' >"$WORK/consumer-case.in"
+scrub consumer-case
+judge "$(refused consumer-case '.Pull_Request.Title: a number in a field a consumer reads equals an id (1)')" \
+  "7: consumer field paths match without ASCII letter case" \
+  "$(seen consumer-case)"
+printf '%s\n' '{"pull_request":{"id":1,"number":{"nested":["1"]}}}' >"$WORK/consumer-number.in"
+scrub consumer-number
+judge "$(refused consumer-number '.pull_request.number.nested[0]: a number in a field a consumer reads equals an id (1)')" \
+  "7: strings anywhere under a number field that consumers stringify are protected" \
+  "$(seen consumer-number)"
+printf '%s\n' '{"workflow_job":{"runner_id":5,"labels":["5"]}}' >"$WORK/consumer-label.in"
+scrub consumer-label
+judge "$(refused consumer-label '.workflow_job.labels[0]: a number in a field a consumer reads equals an id (5)')" \
+  "7: workflow job label strings are protected consumer fields" \
+  "$(seen consumer-label)"
+printf '%s\n' '{"workflow_job":{"runner_id":5,"check_run_url":"https://api.github.com/widgets/5?other=5"}}' >"$WORK/consumer-url.in"
+scrub consumer-url
+judge "$(refused consumer-url '.workflow_job.check_run_url: a number in a field a consumer reads equals an id (5)')" \
+  "7: a known id in an unrecognized URL path or query form still refuses in a consumer field" \
+  "$(seen consumer-url)"
 
 if [ "$FAILED" -ne 0 ]; then
   echo "scrub-github-fixture.test.sh: failed ($FAILED of $((PASSED + FAILED)))"
