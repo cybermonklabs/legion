@@ -16,17 +16,17 @@ import (
 // The stand-ins and helpers the visibility tests share: visibility_graphql_test.go's reads of
 // GraphQL and visibility_lsremote_test.go's reads with no credential, beside visibility_cache_test.go.
 
-// stopBound is the bound, in whole seconds, that a child (git or gh) was stopped by, read from the
-// *stoppedError err carries, and fails the test where err carries none or a cancel stopped the
-// child. The bound is read against a ceiling, not for its exact seconds: on a loaded machine the
-// child can start late in its bound, which then gives it less than the whole.
-func stopBound(t *testing.T, err error) int64 {
+// stopBound is the bound that a child (git or gh) was stopped by, read from the *stoppedError err
+// carries, and fails the test where err carries none or a cancel stopped the child. The bound is
+// read against a ceiling, not for its exact value: on a loaded machine the child can start late in
+// its bound, which then gives it less than the whole. A test says it as the guard does (spoken).
+func stopBound(t *testing.T, err error) time.Duration {
 	t.Helper()
 	var stopped *stoppedError
 	if !errors.As(err, &stopped) || stopped.cancelled {
 		t.Fatalf("the failure %q is no stop of a child by its bound", err)
 	}
-	return wholeSeconds(stopped.bound)
+	return stopped.bound
 }
 
 // theRepo is the repository these tests read the visibility of, theURL the HTTPS URL the read

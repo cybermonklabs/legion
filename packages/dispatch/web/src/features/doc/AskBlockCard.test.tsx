@@ -1,4 +1,13 @@
-import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  expect,
+  type Mock,
+  spyOn,
+  test,
+} from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the answer form's own submit, which user-event has no form for
@@ -7,8 +16,20 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { api } from "../../api/client";
-import type { Ask, AskRead, Comment, TextAsk } from "../../api/types";
+import {
+  answerArtifactComments,
+  answerAskAnswers,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
+import { api, type WriteBounds } from "../../api/client";
+import type {
+  AnswerAskInput,
+  Ask,
+  AskRead,
+  Comment,
+  CreateCommentInput,
+  TextAsk,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
@@ -158,28 +179,33 @@ function threadRead(of: Ask, replies: Comment[] = []): AskRead {
 }
 
 // The block reaches the API only through the shared card; each test says what the server answers.
-// Every test file shares one process and one `api`, so these spies are put back once the file is
-// done: a spy left on `api.getAsk` answers every later file's card, and a later `spyOn` of the
-// same method hands back this spy with those calls already counted.
-const answerAsk = spyOn(api, "answerAsk");
+// Its writes are routes set before each test (`answerAskAnswers`, `answerIssueComments`,
+// `answerArtifactComments`), which the preload lets go after each one. Its read is a spy on
+// `api.getAsk`, and every test file shares one process and one `api`, so that spy is put back once
+// the file is done: one left on `api.getAsk` answers every later file's card, and a later `spyOn`
+// of the same method hands back this spy with those calls already counted.
+let answerAsk: Mock<(id: string, input: AnswerAskInput, bounds: WriteBounds) => Promise<Ask>>;
 const getAsk = spyOn(api, "getAsk");
-const createComment = spyOn(api, "createComment");
-const createArtifactComment = spyOn(api, "createArtifactComment");
+/** Ask back's comment, of the ask's issue or of its document, by what the route is called with. */
+type PostComment = (on: string, input: CreateCommentInput, bounds: WriteBounds) => Promise<Comment>;
+let createComment: Mock<PostComment>;
+let createArtifactComment: Mock<PostComment>;
 /** The bounds every write the card makes carries: its press's key, which a retry reuses. */
 const keyedAttempt = expect.objectContaining({ key: expect.any(String) });
 
+beforeEach(() => {
+  answerAsk = answerAskAnswers();
+  // Ask back is a comment of the ask's issue, or of its document, which each test answers.
+  createComment = answerIssueComments();
+  createArtifactComment = answerArtifactComments();
+});
+
 afterEach(() => {
-  answerAsk.mockReset();
   getAsk.mockReset();
-  createComment.mockReset();
-  createArtifactComment.mockReset();
 });
 
 afterAll(() => {
-  answerAsk.mockRestore();
   getAsk.mockRestore();
-  createComment.mockRestore();
-  createArtifactComment.mockRestore();
 });
 
 function renderCard({

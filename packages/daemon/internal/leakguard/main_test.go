@@ -16,13 +16,20 @@ import (
 // GIT_DIR its environment carries. It also points roleStateBase at a temporary directory so no
 // test reaches the pod's real /var/run/legion/state volume; a test that keeps a visibility answer
 // gives its guard a directory of its own (Options.RoleState), since the tests beside it share
-// roleStateBase.
+// roleStateBase. It also makes PrepushHarnessDir, which it removes once every test has run.
 func TestMain(m *testing.M) {
 	fixtureenv.MustGuard()
-	os.Exit(runWithTempRoleState(m))
+	os.Exit(runWithTempDirs(m))
 }
 
-func runWithTempRoleState(m *testing.M) int {
+// PrepushHarnessDir is the directory of the push step's harness (prepush_step_test.go, of package
+// leakguard_test, which this test binary holds beside this package): the legion it builds once for
+// the whole binary, and the trusted list, hooks directory and wrappers that build names, which
+// outlive every test that pushes through them, so no test's own directory can hold them. TestMain
+// makes it and removes it.
+var PrepushHarnessDir string
+
+func runWithTempDirs(m *testing.M) int {
 	dir, err := os.MkdirTemp("", "legion-leakguard-role-state")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "TestMain:", err)
@@ -30,5 +37,12 @@ func runWithTempRoleState(m *testing.M) int {
 	}
 	defer os.RemoveAll(dir)
 	roleStateBase = dir
+	harness, err := os.MkdirTemp("", "legion-leakguard-prepush-harness")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "TestMain:", err)
+		return 1
+	}
+	defer os.RemoveAll(harness)
+	PrepushHarnessDir = harness
 	return m.Run()
 }

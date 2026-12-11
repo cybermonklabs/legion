@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"fmt"
 	"path"
 	"slices"
@@ -252,9 +253,9 @@ func ResultSession(repository, workflow string) string {
 }
 
 // Open builds the GitHub provider from this configuration: the issuer
-// BROKER_EXCHANGE_GITHUB_ISSUER names, read only where it is set, its audience, and the exchange's
-// workflow entries.
-func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
+// BROKER_EXCHANGE_GITHUB_ISSUER names, read through keys only where it is set, which refuses the
+// boot where it cannot be read, its audience, and the exchange's workflow entries.
+func (c Config) Open(_ context.Context, keys identity.Keys) (identity.Opened, error) {
 	if c.Issuer != "" {
 		var err error
 		if c.Keys, err = keys(c.Issuer); err != nil {
@@ -266,6 +267,17 @@ func (c Config) Open(keys identity.Keys) (identity.Opened, error) {
 		return identity.Opened{}, err
 	}
 	return identity.Opened{Provider: p}, nil
+}
+
+// ExchangeListings is this configuration's exchange listing, validated and spelled by the same
+// constructor Open uses, without reading issuer keys. The settings loader reads its fixed
+// names before opening providers so a declared handover cannot name an entry's fixed session.
+func (c Config) ExchangeListings() ([]exchange.Listing, error) {
+	provider, err := New(c)
+	if err != nil {
+		return nil, err
+	}
+	return provider.Listings(), nil
 }
 
 // WithShared is this configuration carrying the airlock's profiles file, which Check reads: a

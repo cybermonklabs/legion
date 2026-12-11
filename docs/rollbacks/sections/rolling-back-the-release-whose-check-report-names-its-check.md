@@ -18,20 +18,19 @@ A late phase completion needs this run's started task (`EntryTask`), not merely 
 A carried run keeps its task; a cleared generation removes it.
 A task's stop records the first late report only if that step had started, and still returns `TASK_STOPPED`.
 
-Before returning to a daemon that chooses a check report from the claim's state, stop the new daemon and, for each project being rolled back, run the SQL below with `<PROJECT>` replaced by that project's key.
+Before returning to a daemon that chooses a check report from the claim's state, stop the new daemon and, for each project being rolled back, run [check_look_way_back.sql](../../../packages/daemon/internal/store/check_look_way_back.sql) with `<PROJECT>` replaced by that project's key.
 Without this reset the old daemon can mistake a later phase completion for a check report, because a phase task no longer clears the kept look.
 Clear only kept looks on claims whose issues still run.
 Done issues keep their looks so the old daemon can attribute their production reports, and another project's claims stay unchanged.
 Then start the previous daemon with its matching plugin and worker image.
 This step is needed only when that previous daemon lacks the explicit `checkOpenedAt` request field.
 
-```sql
-UPDATE claims AS c
-SET serving_check_look = 0, serving_check_opened_at = NULL
-FROM issues AS i
-WHERE c.issue = i.key
-  AND i.project = '<PROJECT>'
-  AND i.phase <> 'done';
+From the repository root, print the procedure for inspection with the project's key in place of `LEGION`, then run it through the credential-free URL and `PGPASSFILE` described in [Reaching the daemon's database by hand](../../kubernetes.md#reaching-the-daemons-database-by-hand):
+
+```sh
+sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/check_look_way_back.sql
+sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/check_look_way_back.sql |
+  PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1
 ```
 
 `TestTheWayBackClearsTheKeptLookOfAClaimOfARunningIssueAlone` runs this exact SQL against a running issue, a done issue and an issue of another project.

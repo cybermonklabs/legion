@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // tupleColumns is what every tuple read answers, in the order scanTuples takes them.
@@ -57,7 +59,7 @@ func CurrentTupleReadIn(table, relation, columns, narrow string) string {
 // kind. graph_tuples_current leaves delivered_to out, and neither every kind nor a list a caller
 // hands in proves that kind absent, so the statement reads through graph_tuples_as_of_out, the
 // index that keys every tuple out of a node by kind, and sorts the node's tuples it reaches.
-func CurrentOut(ctx context.Context, q Queryer, fromKind, fromID string, kinds []string) ([]Tuple, error) {
+func CurrentOut(ctx context.Context, q store.Queryer, fromKind, fromID string, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			`+CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, tupleColumns,
@@ -77,7 +79,7 @@ func CurrentOut(ctx context.Context, q Queryer, fromKind, fromID string, kinds [
 // that newest one asserts (CurrentTupleRead). It reads through graph_tuples_as_of_in, which holds
 // a node's inbound tuples by kind, and sorts the node's tuples it reaches; no index keys the far
 // end with the near end after it. A value is no node, so nothing points into one.
-func CurrentIn(ctx context.Context, q Queryer, toKind, toID string, kinds []string) ([]Tuple, error) {
+func CurrentIn(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			`+CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, tupleColumns,
@@ -98,7 +100,7 @@ func CurrentIn(ctx context.Context, q Queryer, toKind, toID string, kinds []stri
 // read index that keys no column a value can reach. The second result is false where the node
 // never carried the attribute and where its newest tuple retracts it, which are one thing to a
 // reader: the node has no such attribute now.
-func CurrentValue(ctx context.Context, q Queryer, fromKind, fromID, attribute string) (string, bool, error) {
+func CurrentValue(ctx context.Context, q store.Queryer, fromKind, fromID, attribute string) (string, bool, error) {
 	var value string
 	var asserted bool
 	err := q.QueryRow(ctx, `
@@ -124,7 +126,7 @@ func CurrentValue(ctx context.Context, q Queryer, fromKind, fromID, attribute st
 // or before at, asserted ones alone. It reads through graph_tuples_as_of_out, which carries
 // every tuple out of a node in time order, attributes among them, so this answers an attribute's
 // value at that moment beside the relations.
-func AsOfOut(ctx context.Context, q Queryer, fromKind, fromID string, at time.Time, kinds []string) ([]Tuple, error) {
+func AsOfOut(ctx context.Context, q store.Queryer, fromKind, fromID string, at time.Time, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select distinct on (kind, to_kind, to_id) `+tupleColumns+`
@@ -144,7 +146,7 @@ func AsOfOut(ctx context.Context, q Queryer, fromKind, fromID string, at time.Ti
 
 // AsOfIn answers the state into one node at a moment, as AsOfOut answers it out of one, through
 // graph_tuples_as_of_in.
-func AsOfIn(ctx context.Context, q Queryer, toKind, toID string, at time.Time, kinds []string) ([]Tuple, error) {
+func AsOfIn(ctx context.Context, q store.Queryer, toKind, toID string, at time.Time, kinds []string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+` from (
 			select distinct on (kind, from_kind, from_id) `+tupleColumns+`
@@ -172,7 +174,7 @@ func AsOfIn(ctx context.Context, q Queryer, toKind, toID string, at time.Time, k
 //
 // Naming no kind leaves the statement with no kind to scan by and falls to that scan, so a
 // caller names the kinds it wants.
-func TuplesIntoNode(ctx context.Context, q Queryer, toKind, toID string, kinds []string, limit int) ([]Tuple, error) {
+func TuplesIntoNode(ctx context.Context, q store.Queryer, toKind, toID string, kinds []string, limit int) ([]Tuple, error) {
 	if limit < 1 {
 		return nil, fmt.Errorf("read tuples into %s/%s: limit %d is below one row", toKind, toID, limit)
 	}
@@ -219,7 +221,7 @@ func inboxBranch(kind string) string {
 // read for an attribute and a relation alike: an attribute's history is three values under one
 // name, a relation's is the asserting and retracting of far ends, and the rows have one shape, so
 // a caller cannot tell from the answer which of the two it asked for.
-func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
+func History(ctx context.Context, q store.Queryer, fromKind, fromID, kind string) ([]Tuple, error) {
 	rows, err := q.Query(ctx, `
 		select `+tupleColumns+`
 		from graph_tuples
@@ -233,12 +235,27 @@ func History(ctx context.Context, q Queryer, fromKind, fromID, kind string) ([]T
 }
 
 // ReadNode answers one node row, the projection of its tuples, and whether the store holds it.
-func ReadNode(ctx context.Context, q Queryer, kind, id string) (Node, bool, error) {
-	node, err := ScanNode(q.QueryRow(ctx, `
+// Its attributes are decoded into A, strictly unless options hold AllowUnknownAttributes (scanNode).
+func ReadNode[A Attributes](ctx context.Context, q store.Queryer, kind, id string, options ...AttributeReadOption) (Node, bool, error) {
+	return readNode(ctx, q, kind, id, pickShapeOf[A], slices.Contains(options, AllowUnknownAttributes))
+}
+
+// ReadAnyNode is ReadNode of a node whose supertag the reader does not know in advance - a node a
+// request writes the state of by its address - its attributes decoded strictly into the struct of
+// this package that declares its supertag (storeAttributeShapes), as ReadNode of that struct
+// decodes them.
+func ReadAnyNode(ctx context.Context, q store.Queryer, kind, id string) (Node, bool, error) {
+	return readNode(ctx, q, kind, id, pickStoreShape, false)
+}
+
+// readNode is ReadNode and ReadAnyNode, each decoding the attributes through the shape pick
+// answers for the node's supertag (scanNode).
+func readNode(ctx context.Context, q store.Queryer, kind, id string, pick shapePick, allowUnknown bool) (Node, bool, error) {
+	node, err := scanNode(q.QueryRow(ctx, `
 		select `+nodeColumns+`
 		from graph_nodes
 		where kind = $1 and id = $2
-	`, kind, id))
+	`, kind, id), pick, allowUnknown)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Node{}, false, nil
 	}
@@ -265,20 +282,23 @@ func NodeColumnsOf(alias string) string {
 // read this way (pmdoc/schemanodes), which is why the read takes a kind and no node id: a kind
 // the build knows nothing of is a row this answers and the caller skips, never a read that has
 // to name every node in advance.
-func NodesOfKind(ctx context.Context, q Queryer, kind string) ([]Node, error) {
+func NodesOfKind[A Attributes](ctx context.Context, q store.Queryer, kind string, options ...AttributeReadOption) ([]Node, error) {
 	rows, err := q.Query(ctx, nodesOfKind, kind)
 	if err != nil {
 		return nil, fmt.Errorf("read nodes of kind %s: %w", kind, err)
 	}
-	return scanNodesOfKind(rows, kind)
+	return scanNodesOfKind[A](rows, kind, slices.Contains(options, AllowUnknownAttributes))
 }
 
 // QueueNodesOfKind queues NodesOfKind's read of kind on batch, for a reader that sends it in one
 // round trip beside reads of its own, and sets nodes to what it answers once the caller's batch
-// results are read (pgx.BatchResults.Close), which answers its error.
-func QueueNodesOfKind(batch *pgx.Batch, kind string, nodes *[]Node) {
+// results are read (pgx.BatchResults.Close), which answers its error. Each node's attributes are
+// decoded into A as NodesOfKind decodes them under the options options answers when this read's
+// result is read, after the result of every read queued before it on batch, so such a read can
+// decide them (pmdoc/schemanodes' StoreTypesIn reads the block schema's version so).
+func QueueNodesOfKind[A Attributes](batch *pgx.Batch, kind string, nodes *[]Node, options func() []AttributeReadOption) {
 	batch.Queue(nodesOfKind, kind).Query(func(rows pgx.Rows) error {
-		read, err := scanNodesOfKind(rows, kind)
+		read, err := scanNodesOfKind[A](rows, kind, slices.Contains(options(), AllowUnknownAttributes))
 		*nodes = read
 		return err
 	})
@@ -304,13 +324,14 @@ const nodesOfKind = `
 // start too. The statement binds `to_kind <> 'value'` as a literal, as CurrentIn does, so the
 // planner proves the predicate of graph_tuples_as_of_in for an end the walk reads off a row it
 // reached, and walks that index from each such end. WriteState reads what stands beneath each node
-// it takes gone so, through withBeneath.
-func nodesBeneath(ctx context.Context, q Queryer, kind, id string) ([]Node, error) {
+// it takes gone so, through withBeneath. Each node's attributes are read into the struct its
+// supertag has (ScanAnyNode), so the write into gone writes them back as the store holds them.
+func nodesBeneath(ctx context.Context, q store.Queryer, kind, id string) ([]Node, error) {
 	rows, err := q.Query(ctx, nodesBeneathStatement, kind, id, StateGone)
 	if err != nil {
 		return nil, fmt.Errorf("read the nodes beneath %s/%s: %w", kind, id, err)
 	}
-	beneath, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) { return ScanNode(row) })
+	beneath, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) { return ScanAnyNode(row) })
 	if err != nil {
 		return nil, fmt.Errorf("read the nodes beneath %s/%s: %w", kind, id, err)
 	}
@@ -323,7 +344,7 @@ func nodesBeneath(ctx context.Context, q Queryer, kind, id string) ([]Node, erro
 // answer keeps it where it was first met, as that read answered it. It reads beneath every root, one
 // nodesBeneath each, whether or not it met the root already. It is WriteState's read of what a
 // write into gone takes with it.
-func withBeneath(ctx context.Context, q Queryer, roots []Node) ([]Node, error) {
+func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, error) {
 	var nodes []Node
 	taken := map[[2]string]bool{}
 	take := func(node Node) {
@@ -371,12 +392,13 @@ var nodesBeneathStatement = `
 		where held.state <> $3 and not (held.kind = $1 and held.id = $2)
 		order by held.kind, held.id`
 
-// scanNodesOfKind reads every node row of kind a read of nodesOfKind answers.
-func scanNodesOfKind(rows pgx.Rows, kind string) ([]Node, error) {
+// scanNodesOfKind reads every node row of kind a read of nodesOfKind answers, each node's
+// attributes into A (scanNode).
+func scanNodesOfKind[A Attributes](rows pgx.Rows, kind string, allowUnknown bool) ([]Node, error) {
 	defer rows.Close()
 	var nodes []Node
 	for rows.Next() {
-		node, err := ScanNode(rows)
+		node, err := scanNode(rows, pickShapeOf[A], allowUnknown)
 		if err != nil {
 			return nil, err
 		}
@@ -391,8 +413,23 @@ func scanNodesOfKind(rows pgx.Rows, kind string) ([]Node, error) {
 // ScanNode reads one node row, as ReadNode, NodesOfKind and nodesBeneath take it: a row whose
 // first columns are nodeColumns, in their order, as a statement of another package selects them
 // through NodeColumnsOf, and whose columns after those, where it selects any, it reads into more.
-// A null project_key is the empty Project, and a null parties nil Parties.
-func ScanNode(row pgx.Row, more ...any) (Node, error) {
+// A null project_key is the empty Project, and a null parties nil Parties. Its attributes are
+// decoded strictly into A (scanNode).
+func ScanNode[A Attributes](row pgx.Row, more ...any) (Node, error) {
+	return scanNode(row, pickShapeOf[A], false, more...)
+}
+
+// ScanAnyNode is ScanNode of a node whose supertag the reader does not know in advance, its
+// attributes decoded strictly into the struct of this package that declares its supertag, as
+// ReadAnyNode decodes them.
+func ScanAnyNode(row pgx.Row, more ...any) (Node, error) {
+	return scanNode(row, pickStoreShape, false, more...)
+}
+
+// scanNode is ScanNode and ScanAnyNode, its attributes decoded through the shape pick answers for
+// the node's supertag (decodeNodeAttributes); allowUnknown lets the decode skip a key the shape
+// does not declare (AllowUnknownAttributes).
+func scanNode(row pgx.Row, pick shapePick, allowUnknown bool, more ...any) (Node, error) {
 	var node Node
 	var attributes, madeBy []byte
 	var project *string
@@ -403,9 +440,11 @@ func ScanNode(row pgx.Row, more ...any) (Node, error) {
 	if project != nil {
 		node.Project = *project
 	}
-	if err := json.Unmarshal(attributes, &node.Attributes); err != nil {
+	decoded, err := decodeNodeAttributes(pick, node.Supertag, attributes, allowUnknown)
+	if err != nil {
 		return Node{}, fmt.Errorf("decode attributes of node %s/%s: %w", node.Kind, node.ID, err)
 	}
+	node.Attributes = decoded
 	if err := json.Unmarshal(madeBy, &node.MadeBy); err != nil {
 		return Node{}, fmt.Errorf("decode writer of node %s/%s: %w", node.Kind, node.ID, err)
 	}

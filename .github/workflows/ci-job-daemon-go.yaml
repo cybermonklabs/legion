@@ -258,6 +258,7 @@ jobs:
       - name: Test the Go daemon
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
@@ -451,6 +452,7 @@ jobs:
       - name: Test internal/daemon under the race detector
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: race-daemon
@@ -595,7 +597,8 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Install tmux
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux
+        timeout-minutes: 5
+        uses: ./.github/actions/install-tmux
       # why: .github/ci-notes/ci-job-daemon-go.md#why-the-postgresql-installer-avoids-the-llvm-dependency-chain
       - name: Install PostgreSQL 18, pgvector and pg_textsearch (the launcher's TestPGDisk tests)
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
@@ -668,6 +671,7 @@ jobs:
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: race
@@ -710,6 +714,7 @@ jobs:
         timeout-minutes: 8
         uses: ./.github/actions/bazel-test
         with:
+          workflow: ${{ job.workflow_file_path }}
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: merge-order

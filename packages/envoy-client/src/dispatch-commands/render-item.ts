@@ -162,7 +162,7 @@ function partReferenceLines(at: Map<string, GraphEdge[]>, id: string | undefined
   return ["  Referenced by:", ...edges.map((edge) => `  ${edgeLine(edge, "in")}`)];
 }
 
-function openAskAge(ageSeconds: number): string {
+export function openAskAge(ageSeconds: number): string {
   const seconds = Math.max(0, Math.floor(ageSeconds));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
@@ -183,7 +183,7 @@ export function namedPerson(person: string | undefined): string | undefined {
  *  answers of the two writes that carry a question, the ask create's and the approval request's.
  *  It is the server's `waiting_on_person`, the one rule every read of that person shares
  *  (`askedOfPersonExpression` in `packages/envoy/internal/dispatch/api/ask_rows.go`): the person
- *  the question was handed to, else the issue's assignee, else the project's default assignee.
+ *  explicitly named for the question, else the issue's assignee, else the project's default assignee.
  *  Every project names a default assignee, so the server names a person for every question it
  *  stores. It is undefined only from a Dispatch older than that rule, and the line then names
  *  nobody rather than claiming a person. */
@@ -193,7 +193,7 @@ export function waitsOnPerson(ask: { readonly waiting_on_person?: string }): str
 
 /** One row of `dispatch open-asks`, in both of the listing's groups: the person it is asked of
  *  is on every row, since one row renderer is one rule. That person is the server's
- *  `waiting_on_person`, resolved as the ask is read: the person it was handed to, else the
+ *  `waiting_on_person`, resolved as the ask is read: the explicit recipient, else the
  *  assignee of its issue, else the default assignee of its project, which every project names,
  *  so the server names a person for every ask, an ask on a project document included. The word
  *  is the ask card's own, `asked of`, rather than `waiting on`, because a row under `Waiting on

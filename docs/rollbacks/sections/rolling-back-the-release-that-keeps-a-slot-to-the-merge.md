@@ -5,11 +5,7 @@ Re-pinning an image asks for part of that back, and which part follows the relea
 Pull request cybermonklabs/legion#2989 added `awaiting_slot_notice_at`, and the commit it merged as, `6c72aaee111c`, is release `legion-v19.45.0`: every release from `legion-v19.45.0` on carries the column.
 The newest, `legion-v19.47.0`, names it three times in `packages/daemon/internal/record/store.go` — in the `issueColumns` select list, in the `PutIssue` insert and its values, and in that insert's `on conflict ... do update set` — and scans it in `scanIssue`.
 So once this migration has dropped the column, pinning any release from `legion-v19.45.0` on fails every issue read and every `PutIssue` with `column "awaiting_slot_notice_at" does not exist`, which is every fact, tick and boot pass that daemon makes, until the column is back.
-Run this with the daemon stopped, before that image is pinned:
-
-```sql
-alter table issues add column if not exists awaiting_slot_notice_at timestamptz;
-```
+The way back in the header of `20261109060737_drop_awaiting_slot_notice.up.sql` puts the column back: run it with the daemon stopped, in its place among [the ways back of the rollback](../../kubernetes.md#the-ways-back-a-rollback-runs), before that image is pinned.
 
 Nothing else of #2989 need come back.
 That daemon reads and writes the column and asks nothing else of the shape: the trigger only cleared a mark a write had left standing, and the two clauses this migration took out of `issues_awaiting_shape` only refused a mark outside an answered wait, so the constraint without them refuses nothing that daemon writes.

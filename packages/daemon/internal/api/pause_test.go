@@ -447,7 +447,7 @@ func TestPauseRoutes(t *testing.T) {
 		controllerClaim, _ := h.launchController()
 
 		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
-		before, err := h.store.Claims(h.ctx)
+		before, err := h.store.EveryClaimOfProject(h.ctx, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -477,7 +477,7 @@ func TestPauseRoutes(t *testing.T) {
 				t.Fatalf("%s refused %+v, want it to name pause %d", request.name, failure, began.ID)
 			}
 		}
-		after, err := h.store.Claims(h.ctx)
+		after, err := h.store.EveryClaimOfProject(h.ctx, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -554,7 +554,7 @@ func TestPauseRoutes(t *testing.T) {
 		}
 
 		began := beganPause(t, h.pauseOK(operatorPauseRoute, OperatorPauseRequest{Reason: "a provider outage"}, bearer))
-		before, err := h.store.Claims(h.ctx)
+		before, err := h.store.EveryClaimOfProject(h.ctx, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -578,7 +578,7 @@ func TestPauseRoutes(t *testing.T) {
 				t.Fatalf("%s of a claim of another project's issue refused %+v, want it to name pause %d", request.name, failure, began.ID)
 			}
 		}
-		after, err := h.store.Claims(h.ctx)
+		after, err := h.store.EveryClaimOfProject(h.ctx, testProject)
 		if err != nil {
 			t.Fatal(err)
 		}
