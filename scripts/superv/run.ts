@@ -124,7 +124,7 @@ function cachedPrs(db:Store,issue:string):CachedPr[] {
   const rows = db.query<{facts:string},[string]>('SELECT facts FROM pr_cache WHERE issue=? ORDER BY number').all(issue);
   return rows.map(row => {
     const entry=JSON.parse(row.facts) as CachedPr;
-    if (entry.heads?.some(head => !head.push_kind)) entry.heads=null;
+    if (entry.heads?.some(head => !head.push_kind || head.checks_state === 'pending' || head.checks_state === 'unknown' || (head.checks_state === 'none' && entry.pr.state === 'OPEN'))) entry.heads=null;
     return entry;
   });
 }

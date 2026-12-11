@@ -110,3 +110,27 @@ test('removes same-day account rows for issues outside a new full population', (
   expect(() => discardOutsidePopulation(db,'2026-12-11',[])).toThrow('empty population');
   db.close();
 });
+
+test('does not reuse a cached pending check as a settled head', async () => {
+  const db=openStore(':memory:');
+  const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01',updatedAt:'2026-12-02',state:'MERGED',mergedAt:'2026-12-02',closedAt:'2026-12-02'};
+  const head={sha:'abc',pushed_at:'2026-12-01',push_kind:'ordinary',checks_started_at:'2026-12-01',checks_settled_at:null,checks_state:'pending',conclusion:null};
+  db.query('INSERT INTO pr_cache(issue,repo,number,facts) VALUES(?,?,?,?)').run('ACME-1',pr.repo,pr.number,JSON.stringify({pr,heads:[head]}));
+  db.run("INSERT INTO pr_read_state(issue,complete) VALUES('ACME-1',1)");
+  const issue={key:'ACME-1',project:'ACME',repo:'example/app',status:'done',parent:null,root:null,sessions:[],linkedPrs:[],children:[],updatedAt:null,closedAt:null};
+  const result=await pullRequests(db,{graphql:async () => {throw Error('unexpected network');}},[{issue,steps:[]}]);
+  expect(result.values.get('ACME-1')?.[0].heads).toBeNull();
+  db.close();
+});
+
+test('refreshes an open pull request that had no checks yet', async () => {
+  const db=openStore(':memory:');
+  const pr={repo:'example/app',number:42,headRefName:'legion/ACME-1',body:'',openedAt:'2026-12-01',updatedAt:'2026-12-02',state:'OPEN',mergedAt:null,closedAt:null};
+  const head={sha:'abc',pushed_at:null,push_kind:'unknown',checks_started_at:null,checks_settled_at:null,checks_state:'none',conclusion:null};
+  db.query('INSERT INTO pr_cache(issue,repo,number,facts) VALUES(?,?,?,?)').run('ACME-1',pr.repo,pr.number,JSON.stringify({pr,heads:[head]}));
+  db.run("INSERT INTO pr_read_state(issue,complete) VALUES('ACME-1',1)");
+  const issue={key:'ACME-1',project:'ACME',repo:'example/app',status:'done',parent:null,root:null,sessions:[],linkedPrs:[],children:[],updatedAt:null,closedAt:null};
+  const result=await pullRequests(db,{graphql:async () => {throw Error('unexpected network');}},[{issue,steps:[]}]);
+  expect(result.values.get('ACME-1')?.[0].heads).toBeNull();
+  db.close();
+});
