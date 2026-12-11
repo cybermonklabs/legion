@@ -6,7 +6,7 @@
   each document's one version is seeded by a direct write to the database, as a write from before line endings were normalized could have stored it;
   the version read with its blocks, the issue and project block reads at a past time (`as_of`) and the text read at a past time, with and without its blocks, each answer 200;
   each read with blocks answers the same blocks, types, attributes, ranges and named ids as the copy with line feeds alone, and the same rendering once each minted id is set aside;
-  the text read without blocks answers each document's stored bytes;
+  the text read without blocks answers each document's stored bytes, except a read that takes an attribute off an ask block, as the asks form takes off `state`, which renders the version again as it renders the copy with line feeds alone;
   the ids minted for blocks that name none are named from the stored bytes;
   and a malformed typed block stays refused 409 `DOC_SCHEMA`.
   Run with `--commit` naming a commit from before the server read such versions, each read of the CR LF document with blocks answers 409 `DOC_SCHEMA`, the text read without blocks still answers 200 with the stored bytes, since it parses nothing, and the CHECK result is a fail, which is the change's negative control
@@ -31,8 +31,8 @@ Each item below names an input and its default, then what it means.
 
 - `--out` — `out` inside the run's work directory
 
-  the directory the run writes its evidence to.
-  The run creates it, and keeps it and the work directory, a new directory under `TMPDIR`, printing both when it starts and when it ends.
+  the directory the run writes its evidence to, which must not exist or must be empty, so every file in it is this run's: the run refuses any other before it writes.
+  The run keeps it and the work directory, a new directory under `TMPDIR`, printing both when it starts and when it ends.
 
 ## The guard
 
@@ -52,20 +52,20 @@ The probe, the Python program at the end of the script, prints one line per asse
 
 - `CHECK PASS|FAIL <name> :: <detail>`
 
-  a CR LF version against its copy with line feeds alone, on the issue: every read of each answers 200;
+  a CR LF version against its copy with line feeds alone, on the issue: each of the seven reads of each answers 200 (the version read twice, the blocks read at a past time, and the text read at that time in both forms, with and without blocks);
   each read with blocks answers the same blocks, types, attributes, ranges and named ids, and the same rendering once each minted id is set aside;
   each range of each document slices the rendering it indexes at its block;
   the text read without blocks of each answers its stored bytes;
   each document's two version reads answer the same bytes;
   the minted ids are named from the stored bytes;
-  and no read writes a version
+  and no read writes a version of either
 
 - `PROBE PASS|FAIL <name> :: <detail>`
 
-  lone carriage returns, mixed line endings, versions that hold an ask block, the project block read, concurrent and conditional reads, and a malformed typed block that stays refused 409 `DOC_SCHEMA`
+  lone carriage returns, mixed line endings, versions that hold an ask block, the project block read, concurrent and conditional reads, a malformed typed block that stays refused 409 `DOC_SCHEMA`, and that no read writes a version of any other seeded document
 
 A `RESULT` line follows for each kind.
-Once every read is made, `answers.json` in the evidence directory holds each document's reads, so the answers of two builds can be compared.
+Once every read is made, `answers.json` in the evidence directory holds the status and body of every GET the probe made of a seeded document, so the answers of two builds can be compared.
 A probe that stops before then writes none.
 
 ## Its exit status

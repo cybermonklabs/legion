@@ -15,9 +15,10 @@
 # holds. Its tree is taken with `git archive` into the run's own work directory, so the checkout is
 # never touched. To check a change before its merge, make the merge of its head with the default
 # branch in this checkout and name that merge; to check a deployment, check out the commit it
-# serves and name it. --out names the directory the run writes its evidence to, which it creates;
-# by default that is `out` inside the run's work directory, a new directory under TMPDIR. The run
-# prints both directories when it starts and when it ends, and keeps both.
+# serves and name it. --out names the directory the run writes its evidence to, which must not
+# exist or must be empty, so every file in it is this run's; by default that is `out` inside the
+# run's work directory, a new directory under TMPDIR. The run prints both directories when it
+# starts and when it ends, and keeps both.
 #
 # It needs a full checkout of this repository that holds the commit it builds, which it takes with
 # `git archive` from --commit (a CI checkout is shallow and carries none but its own head, and which
@@ -40,21 +41,25 @@
 #
 # The probe prints one line per assertion:
 #   CHECK PASS|FAIL <name> :: <detail>  a CR LF version against its copy with line feeds alone, on
-#                                       the issue: every read of each answers 200; each read with
-#                                       blocks answers the same blocks, types, attributes, ranges
-#                                       and named ids, and the same rendering once each minted id is
-#                                       set aside; each range of each document slices the rendering
-#                                       it indexes at its block; the text read without blocks of each
-#                                       answers its stored bytes; each document's two version reads
-#                                       answer the same bytes; the minted ids are named from the
-#                                       stored bytes; and no read writes a version
+#                                       the issue: each of the seven reads of each answers 200 (the
+#                                       version read twice, the blocks read at a past time, and the
+#                                       text read at that time in both forms, with and without
+#                                       blocks); each read with blocks answers the same blocks,
+#                                       types, attributes, ranges and named ids, and the same
+#                                       rendering once each minted id is set aside; each range of
+#                                       each document slices the rendering it indexes at its block;
+#                                       the text read without blocks of each answers its stored
+#                                       bytes; each document's two version reads answer the same
+#                                       bytes; the minted ids are named from the stored bytes; and
+#                                       no read writes a version of either
 #   PROBE PASS|FAIL <name> :: <detail>  lone carriage returns, mixed line endings, versions that
 #                                       hold an ask block, the project block read, concurrent and
-#                                       conditional reads, and a malformed typed block that stays
-#                                       refused 409 DOC_SCHEMA
+#                                       conditional reads, a malformed typed block that stays
+#                                       refused 409 DOC_SCHEMA, and that no read writes a version of
+#                                       any other seeded document
 # and a RESULT line for each kind. Once every read is made, answers.json in the evidence directory
-# holds each document's reads, so the answers of two builds can be compared; a probe that stops
-# before then writes none.
+# holds the status and body of every GET the probe made of a seeded document, so the answers of two
+# builds can be compared; a probe that stops before then writes none.
 #
 # Exit 0: every assertion passed. Exit 1 otherwise: a guard or an argument refused the run, a step
 # stopped it, or an assertion failed. exit-status in the evidence directory keeps the status the
@@ -111,6 +116,11 @@ commit=$(git -C "$root" rev-parse --verify --quiet "$commit_arg^{commit}") ||
 for tool in git tar go bun python3 psql createdb pg_isready flock; do
   command -v "$tool" >/dev/null || fail "prerequisites: $tool is not on PATH"
 done
+# Every file in the evidence directory is this run's: an --out that already holds anything, such
+# as an earlier run's statuses or answers.json, is refused before the run writes there.
+if [ -n "$OUT" ] && [ -e "$OUT" ] && { [ ! -d "$OUT" ] || [ -n "$(ls -A -- "$OUT")" ]; }; then
+  fail "arguments: --out $OUT exists and is not an empty directory; name a new one"
+fi
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/version-line-feeds-reads.XXXXXX") || fail "setup: mktemp could not make a work directory"
 [ -n "$OUT" ] || OUT=$work/out
@@ -198,8 +208,8 @@ Seeds, by a direct write to artifact_versions after an upload, pairs of document
 version with line feeds alone. Reads each over HTTP. Prints one line per assertion:
   CHECK PASS|FAIL <name> :: <detail>   assertions about a CR LF version and its line-feed copy
   PROBE PASS|FAIL <name> :: <detail>   assertions beyond them (other line endings, wrong inputs)
-and, once every read is made, writes each document's reads to answers.json, so two builds' answers
-can be compared offline.
+and, once every read is made, writes the status and body of every GET it made of a seeded document
+to answers.json, so two builds' answers can be compared offline.
 Exits 1 when any CHECK fails, or when it stops before its results (a refused setup request, an
 exception); 2 when only a PROBE fails.
 """
@@ -534,14 +544,14 @@ def main():
 
     # The minted ids are named from the stored bytes, on the version read and on the blocks read.
     for name in ("crlf", "lonecr", "mixed"):
+        assert_ = check if name == "crlf" else probe
         version, lf = body(answers[name]["version1"]), body(answers[name + "-lf"]["version1"])
         if version is None or lf is None:
-            check(f"{name}: minted ids compare", False, "a version read did not answer 200")
+            assert_(f"{name}: minted ids compare", False, "a version read did not answer 200")
             continue
         minted = {b["id"] for b in version.get("blocks") or [] if b.get("id") not in NAMED}
         lf_minted = {b["id"] for b in lf.get("blocks") or [] if b.get("id") not in NAMED}
         print(f"OBSERVED {name} minted ids {sorted(minted)}; line-feed copy {sorted(lf_minted)}", flush=True)
-        assert_ = check if name == "crlf" else probe
         assert_(f"{name}: each minted id is named from the stored bytes' SHA-256",
                 bool(minted) and minted <= minted_names(docs[name]["stored"]), str(minted))
         assert_(f"{name}: no minted id is one named from the line-feed text",
@@ -568,34 +578,39 @@ def main():
     # The second and the concurrent read: eight reads at once answer one body.
     with ThreadPoolExecutor(8) as pool:
         bodies = list(pool.map(lambda _: call("GET", f"/api/v1/artifacts/{docs['crlf']['id']}/versions/1?blocks=true"), range(8)))
+    for index, answer in enumerate(bodies, 1):
+        answers["crlf"][f"concurrent{index}"] = answer
     probe("crlf: eight concurrent version reads answer 200 and one body",
           all(b[0] == 200 for b in bodies) and len({b[1] for b in bodies}) == 1 and bodies[0][1] == answers["crlf"]["version1"][1],
           f"{[b[0] for b in bodies]} {len({b[1] for b in bodies})} bodies")
 
     # The display tree beside the version read.
-    status, raw, decoded, _ = call("GET", f"/api/v1/artifacts/{docs['crlf']['id']}/versions/1?blocks=true",
-                                   headers={"Dispatch-Trees": "1"})
+    answers["crlf"]["trees"] = call("GET", f"/api/v1/artifacts/{docs['crlf']['id']}/versions/1?blocks=true",
+                                    headers={"Dispatch-Trees": "1"})
+    status, raw, decoded, _ = answers["crlf"]["trees"]
     probe("crlf: version read with Dispatch-Trees answers 200 with a tree", status == 200 and bool((decoded or {}).get("markdown_tree")),
           f"{status} {raw[:160]!r}")
 
     # /api/v2's version read: the same bytes on each read, so the conditional-read layer answers 304.
     for name in ("crlf", "crlf-lf"):
         path = f"/api/v2/artifacts/{docs[name]['id']}/versions/1?include=blocks"
-        first = call("GET", path)
-        second = call("GET", path)
+        first = answers[name]["v2"] = call("GET", path)
+        second = answers[name]["v2-again"] = call("GET", path)
         tag = first[3].get("ETag") or first[3].get("Etag")
         print(f"OBSERVED v2 {name}: {first[0]} ETag {tag} {first[1][:160]!r}", flush=True)
-        answers[name]["v2"] = first
         probe(f"{name}: v2 version read with blocks answers 200 with an ETag, the same on a second read",
               first[0] == 200 and bool(tag) and first[1] == second[1] and (second[3].get("ETag") or second[3].get("Etag")) == tag,
               f"{first[0]} {second[0]} {tag}")
         if tag:
-            third = call("GET", path, headers={"If-None-Match": tag})
+            third = answers[name]["v2-if-none-match"] = call("GET", path, headers={"If-None-Match": tag})
             probe(f"{name}: v2 version read naming its ETag answers 304", third[0] == 304, str(third[0]))
 
+    # No read writes a version: a CHECK for the CR LF pair, a PROBE for every other seeded document.
     after = {name: stored(doc["id"]) for name, doc in docs.items()}
-    check("the reads left every stored version as seeded and wrote no other version", after == before,
-          f"{before} -> {after}")
+    for name in docs:
+        assert_ = check if name in ("crlf", "crlf-lf") else probe
+        assert_(f"{name}: the reads left its stored version as seeded and wrote no other version",
+                after[name] == before[name], f"{before[name]!r} -> {after[name]!r}")
 
     with open(OUT_JSON, "w") as out:
         json.dump({"cut": cut, "key": key,
