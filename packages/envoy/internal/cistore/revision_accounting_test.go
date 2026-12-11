@@ -1718,3 +1718,57 @@ func TestTheAccountingStateTable(t *testing.T) {
 		}
 	})
 }
+
+// An expiry whose read of the evidence stream's leader draws no answer, as a read sent across a
+// leader election does, sends that read again and writes the due series' receipt within its
+// RecordWait: the lost read costs one read limit (bus.ReadAgain), not the whole wait. The sweep's
+// store reaches the server through a relay that drops its first STREAM.MSG.GET of the evidence
+// stream once the series is due. The rig's store and its loop keep a direct connection, so the
+// loop's watch counts the receipt as it counts any other, and no read of theirs is the one dropped.
+func TestAnExpiryWhoseEvidenceReadIsLostStillWritesItsReceipt(t *testing.T) {
+	o := capturedRunAt(t, "queued")
+	head, repo := evidenceHead(o), repoOf(o)
+	r, a := newStateRig(t, evidenceBucketConfig(), 2*time.Second)
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.STREAM.MSG.GET."+evidenceStream)
+	relayed := testnats.Connect(t, relay.URL())
+	t.Cleanup(relayed.Close)
+	legacy, err := relayed.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handle, err := bus.OpenKeyValue(t.Context(), relayed, legacy, cievidence.EvidenceBucketName)
+	if err != nil {
+		t.Fatalf("open the evidence bucket through the relay: %v", err)
+	}
+	sweeper := openStore(t, relayed, WithEvidenceBucket(handle))
+	sweeper.logger = logging.NewWithWriter("test", r.logs)
+	sweeper.lifetime = r.store.lifetime
+	observeEvidence(t, r.store, o)
+	old := r.awaitPast(t, r.store, head)
+
+	relay.Arm(1)
+	start := time.Now()
+	outcome, err := sweeper.expireHead(testwait.Context(t), head)
+	took := time.Since(start)
+	if err != nil || outcome != expiryWritten {
+		t.Fatalf("the sweep whose first read of the evidence stream was lost answered %v, %v after %s; want its receipt written", outcome, err, took)
+	}
+	if took >= RecordWait {
+		t.Fatalf("the sweep took %s, want it within its RecordWait of %s", took, RecordWait)
+	}
+	resent := loggedLines(r.logs, "envoy nats stream request unanswered; sending it again")
+	if sends := relay.Sent(); sends < 2 || len(resent) != 1 || num(resent[0], "sent") != 1 {
+		t.Fatalf("the relay saw %d reads of the evidence stream and the sweep logged %v; want the dropped read sent again once", sends, resent)
+	}
+	receipt := r.receiptOf(t, head, old.source.Series)
+	if receipt.Series != old.source.Series || receipt.Excluded != nil || receipt.Count != 1 || len(receipt.Revisions) != 1 ||
+		receipt.Revisions[0] != (owedRange{old.source.Seq, old.source.Seq}) || receipt.Seq != old.source.Seq ||
+		receipt.Ledger.Changes != 1 || receipt.Ledger.Expired != 1 || !receipt.ExpiredAt.Equal(old.due) {
+		t.Fatalf("the receipt is %+v, want the series' one revision counted expired once at its deadline %s", receipt, old.due)
+	}
+	testwait.Until(t, "the expiry line", func() (bool, bool) { return true, len(expiryLines(r.logs, head)) == 1 })
+	if line := a.endHour(t)[repo]; num(line, "changes") != 1 || num(line, "expired") != 1 || num(line, "owed_end") != 0 || line["complete"] != true ||
+		!balanced(line) || len(expiryLines(r.logs, head)) != 1 {
+		t.Fatalf("the hour is %v with %d expiry lines, want the one change expired once", line, len(expiryLines(r.logs, head)))
+	}
+}
