@@ -898,6 +898,9 @@ type AgentStart struct {
 // is the frame that arrives chunked.
 type AgentEnd struct{}
 
+// PromptStatusCompleted names the status a successfully ended prompt reports.
+const PromptStatusCompleted = "completed"
+
 // PromptResult is Oh My Pi reporting how one prompt's work ended, and the only frame that names
 // the prompt a turn belonged to: ID is the `prompt` command's own request id, where AgentEnd
 // carries no prompt identity at all ("that frame carries no prompt identity, so correlate

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -3159,7 +3160,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	m.completedTask = ""
-	if r.Status == "completed" && r.Error == "" {
+	if r.Status == shimwire.PromptStatusCompleted && r.Error == "" {
 		m.completedTask = m.claim.Pending.ID
 	}
 	if r.Error != "" {

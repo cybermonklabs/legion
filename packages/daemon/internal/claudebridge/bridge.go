@@ -955,8 +955,8 @@ func (b *bridge) result(res resultLine) {
 		// none (testdata/refusal-turn.jsonl:5). Retryable stays false: the daemon decides from
 		// the status alone (supervise's classifyProviderError).
 		b.promptRun = ""
-		status := "completed"
-		if aborted {
+		status := shimwire.PromptStatusCompleted
+		if res.interrupted() {
 			status = "aborted"
 		} else if res.isError {
 			status = "error"
