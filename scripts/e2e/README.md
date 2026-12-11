@@ -109,6 +109,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [handoff-records.sh](docs/handoff-records.md)
 
+## [issue-branch-after-merge.sh](docs/issue-branch-after-merge.md)
+
 ## [left-session-claims.sh](docs/left-session-claims.md)
 
 ## [register-gate-basis.sh](docs/register-gate-basis.md)

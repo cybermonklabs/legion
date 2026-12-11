@@ -56,6 +56,15 @@ const (
 // on the first issue until on moves them.
 func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project) *ownerStepsRig {
 	t.Helper()
+	return newOwnerStepsRigSeeded(t, proof, dispatch, issues, project, nil)
+}
+
+// newOwnerStepsRigSeeded is newOwnerStepsRig whose seed of each issue goes on with seed, called with
+// the walk on that issue once seedAdmitted has recorded it and before the daemon boots: it adds to
+// the store, or to the stand-ins the daemon reads, what the test needs of the issue before the
+// boot. A nil seed adds nothing.
+func newOwnerStepsRigSeeded(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, seed func(*ownerStepsRig)) *ownerStepsRig {
+	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "OS" + randomSuffix(t)[:6]
@@ -93,6 +102,9 @@ func newOwnerStepsRig(t *testing.T, proof liveProof, dispatch *scratchDispatch, 
 		r.issues = append(r.issues, walkIssue{key: created.Key, title: walkTitles[place], number: int(number) + 1 + place})
 		r.on(created.Key)
 		r.seedAdmitted(created.Rank, created.LastSeq)
+		if seed != nil {
+			seed(r)
+		}
 	}
 	r.boot()
 	for _, issue := range r.issues {
