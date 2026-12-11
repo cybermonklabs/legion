@@ -26,9 +26,6 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   The fixture's own module body registers no hook, and cannot:
   Bun evaluates an imported module once per process, so a hook there would take the scope of whichever test file imported the fixture first, and every other file's directories would outlive their tests.
 
-- Put temporary bundles, preloads and child scripts under `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`), passed as the temporary-directory fixture's `root` or to an `mkdtemp` whose cleanup the caller already owns.
-  It selects a writable ancestor of the real `tmpdir()` whose path holds neither `?` nor `\`, then `/tmp`, and `{ outsideRepository: true }` keeps standalone bundles and plugin build output outside the repository.
-
 - `temporaryTmpdir(prefix)` (`@legion/test-fixtures/temporary-tmpdir`) is the same shape for a whole file's `TMPDIR`:
   it reserves one root, and makes it and points `TMPDIR` at it in a `beforeAll` whose `afterAll` puts the name back and removes the root.
   Anything staged under that root is staged in a hook too, since the name holds the caller's value until that `beforeAll` has run.
@@ -40,6 +37,10 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   tmpfs charges a page for each file that holds data, so a suite that removes files it has read holds less.
   Both remove a tree a test left read-only:
   the removal chmods `u+rwX` down the tree first, following no symlink out of it and leaving a file's own mode alone, because `rmSync` alone fails on the 0555 directories and 0444 files a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
+
+- When a test writes temporary files Bun loads as modules, pass `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`) as the `root` of `temporaryDirectory` or `temporaryDirectories`.
+  It picks the nearest non-root directory at or above the real `tmpdir()` whose path holds neither `?` nor `\`, when writable and searchable, else `/tmp`.
+  `{ outsideRepository: true }` also refuses any root inside the repository.
 
 - Put a variable back with `restoreEnvironment` or `captureEnvironment` (`@legion/test-fixtures/environment`), which set and delete the names themselves.
   A name that held no value is captured as unset and the restore deletes it again;

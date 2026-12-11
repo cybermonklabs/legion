@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
-import { cp, lstat, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { lstat, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
@@ -25,7 +25,9 @@ let scratch = ""
 let out = ""
 
 beforeAll(async () => {
-  scratch = await mkdtemp(join(tmpdir(), "claude-envoy-build-out-"))
+  scratch = await mkdtemp(
+    join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-build-out-"),
+  )
   out = join(scratch, "plugin")
   const result = await build("--out", out)
   expect(result).toMatchObject({ exitCode: 0 })
@@ -44,23 +46,13 @@ test("--out copies the skills as files, not links, and generates the Legion plug
 test("--out keeps bin/dispatch executable, and it runs the built CLI", async () => {
   const shim = join(out, "bin", "dispatch")
   expect((await stat(shim)).mode & 0o111).toBe(0o111)
-  // Bun runs the CLI the shim names, and `--out` refuses a directory inside the repository, where
-  // `bunModuleRoot` may name one: the shim runs from a copy of the build's bin/ and dist/.
-  const copy = await mkdtemp(join(bunModuleRoot(), "claude-envoy-build-out-run-"))
-  try {
-    for (const part of ["bin", "dist"]) {
-      await cp(join(out, part), join(copy, part), { recursive: true })
-    }
-    const run = Bun.spawn([join(copy, "bin", "dispatch"), "--help"], {
-      cwd: scratch,
-      env: { PATH: process.env["PATH"] ?? "", HOME: scratch, ...NO_TRANSPILER_CACHE },
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    expect(await run.exited).toBe(0)
-  } finally {
-    await rm(copy, { recursive: true, force: true })
-  }
+  const run = Bun.spawn([shim, "--help"], {
+    cwd: scratch,
+    env: { PATH: process.env["PATH"] ?? "", HOME: scratch, ...NO_TRANSPILER_CACHE },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  expect(await run.exited).toBe(0)
 }, 30_000)
 
 // A shell profile may export CDPATH=.:<dirs>; a `cd` whose operand CDPATH resolves prints the

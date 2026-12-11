@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
@@ -182,21 +182,20 @@ const BOOT_TOKEN = fixtureSecret("boot")
 /** The package root, whose `scripts/build.ts` builds the plugin a worker loads. */
 const PACKAGE = resolve(import.meta.dir, "..")
 
-/** The scratch directories of the plugin build and of the copy a worker loads, removed after the
- * last case. */
+/** The scratch directory of the plugin a worker loads, removed after the last case. */
 let pluginScratch: string | undefined
-let pluginCopy: string | undefined
 let pluginBuild: Promise<string> | undefined
 
 /** The plugin a worker loads, built once by the first case that runs: a fresh `--out` build of
  * this tree, whose `legion/` is the generated plugin tree and whose `dist/` holds the built MCP
  * server. A pull request's tree carries main's last build of these, never its own, and a
- * hand-written copy of either would prove nothing. Bun runs its dist/, and `--out` refuses a
- * directory inside the repository, where `bunModuleRoot` may name one: the build is made in
- * the temporary directory and copied to where Bun can load a module from. */
+ * hand-written copy of either would prove nothing. The build goes outside the repository, where
+ * `--out` permits it, under a clean module root so Bun can run its dist/. */
 function builtPlugin(): Promise<string> {
   pluginBuild ??= (async () => {
-    pluginScratch = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-plugin-"))
+    pluginScratch = await mkdtemp(
+      join(bunModuleRoot({ outsideRepository: true }), "claude-envoy-phase-hook-plugin-"),
+    )
     const out = join(pluginScratch, "plugin")
     const script = join(PACKAGE, "scripts", "build.ts")
     const build = Bun.spawn([process.execPath, script, "--out", out], {
@@ -206,18 +205,13 @@ function builtPlugin(): Promise<string> {
     })
     const [exitCode, stderr] = await Promise.all([build.exited, new Response(build.stderr).text()])
     if (exitCode !== 0) throw new Error(`scripts/build.ts --out exited ${exitCode}: ${stderr}`)
-    pluginCopy = await mkdtemp(join(bunModuleRoot(), "claude-envoy-phase-hook-plugin-"))
-    const plugin = join(pluginCopy, "plugin")
-    await cp(out, plugin, { recursive: true })
-    return plugin
+    return out
   })()
   return pluginBuild
 }
 
 afterAll(async () => {
-  for (const directory of [pluginScratch, pluginCopy]) {
-    if (directory !== undefined) await rm(directory, { recursive: true, force: true })
-  }
+  if (pluginScratch !== undefined) await rm(pluginScratch, { recursive: true, force: true })
 })
 
 /** The reminders stay far away: nothing in these cases waits for a timer, and the architect is

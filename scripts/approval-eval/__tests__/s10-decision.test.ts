@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { CLAIM_RUN_VARIABLE, RESERVE_VARIABLE } from "../reserve";
 import {
   closureDigestOf,
@@ -36,19 +37,11 @@ const HERE = join(import.meta.dir, "..");
 /** The digest of the pinned closure at this head, as `sha256sum` over its seven files prints it. */
 const PINNED_DIGEST = "2e5a4ae5518cbf49b9037a2e043804d7b461e6cac6d17c196fa3793a99da8e1e";
 
-let scratch: string | undefined;
-
-beforeAll(async () => {
-  scratch = await realpath(await mkdtemp(join(bunModuleRoot(), "s10-decision-")));
-});
-
-afterAll(async () => {
-  if (scratch !== undefined) await rm(scratch, { recursive: true, force: true });
-});
+const scratch = temporaryDirectory("s10-decision", { root: bunModuleRoot() });
 
 /** A directory under this file's scratch directory, by its real path, as Bun resolves imports. */
 async function directory(name: string): Promise<string> {
-  return mkdtemp(join(scratch as string, `${name}-`));
+  return mkdtemp(join(scratch, `${name}-`));
 }
 
 /**

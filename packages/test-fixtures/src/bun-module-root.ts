@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
 /**
  * A writable root for temporary files Bun loads as modules: a bundle, a preload or a child
  * script. Bun reads '?' as a query and '\\' as a separator, so neither may occur in the path.
- * Takes the nearest clean ancestor of the real `tmpdir()`, then `/tmp` if that root is unusable.
+ * Takes the nearest clean non-root ancestor of the real `tmpdir()`, then `/tmp` if unusable.
  * It creates nothing: pass the root to `temporaryDirectory`, `temporaryDirectories` or `mkdtemp`
  * with the caller's existing cleanup.
  *
@@ -22,6 +22,10 @@ export function bunModuleRoot(options: { readonly outsideRepository?: boolean } 
     try {
       let root = realpathSync(candidate);
       while (/[?\\]/.test(root)) root = dirname(root);
+      if (root === dirname(root)) {
+        refusals.push(`${candidate}'s clean module root is the filesystem root (${root})`);
+        continue;
+      }
       if (repository !== undefined) {
         const fromRepository = relative(repository, root);
         if (
