@@ -62,7 +62,7 @@ func TestAFailedKeepDoesNotStartARole(t *testing.T) {
 				return
 			}
 			body, err := json.Marshal(map[string]any{"topic": "notifications.role." + string(tester), "message": text, "source": "agent",
-				"source_session": "rig-launch", "idempotency_key": "keep-denied-" + issue, "keep": true})
+				"source_session": "rig-launch", "idempotency_key": "keep-denied-" + issue, "keep": true, "handoff": false})
 			if err != nil {
 				t.Fatal(err)
 			}
