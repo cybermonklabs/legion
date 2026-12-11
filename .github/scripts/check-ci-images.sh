@@ -382,6 +382,7 @@ REACH = (
     "packages/envoy/internal/testnats/nats.go",
     "packages/envoy/internal/testpg/testpg.go",
     "packages/envoy/internal/tests3/seaweedfs.go",
+    "packages/envoy/infra/aws/dispatch_scripts_live_test.go",
     "packages/envoy-client/test/nats-server.ts",
     ".github/scripts/dispatch-browser-visual-suite.sh",
     "packages/dispatch/e2e/visual-run.sh",
@@ -404,7 +405,7 @@ IMAGE_FROM = {
         "each image is read from a Go string constant the caller's `consts:` input names "
         "(packages/daemon/internal/testnats/nats.go, packages/daemon/internal/ompsessions/searchpath_test.go, "
         "packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
-        "packages/envoy/internal/tests3/seaweedfs.go), "
+        "packages/envoy/internal/tests3/seaweedfs.go, packages/envoy/infra/aws/dispatch_scripts_live_test.go), "
         "or comes from the `images:` input, which this check reads in the calling step."
     ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (

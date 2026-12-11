@@ -85,6 +85,7 @@ jobs:
         //packages/envoy/infra/core:core_test
         //packages/envoy/infra/seed:seed_test
         //packages/envoy/infra/gcp:gcp_test
+        //packages/envoy/infra/aws:aws_test
         //.github/ci/jobs:envoy-infra-go_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,13 +111,16 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Pull the NATS and Postgres test container images
+      - name: Pull the NATS, Postgres and Dispatch script test container images
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testpg/testpg.go Image
+            packages/envoy/infra/aws/dispatch_scripts_live_test.go PgvectorImage
+            packages/envoy/infra/aws/dispatch_scripts_live_test.go PostgresClientImage
+            packages/envoy/infra/aws/dispatch_scripts_live_test.go AWSCLIImage
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -125,7 +129,7 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
-      # Only what the natslive tag adds: envoy-infra-build runs core, seed and gcp's untagged tests
+      # Only what the natslive tag adds: envoy-infra-build runs core, seed, gcp and aws's untagged tests
       # under -race, so the filter comes from go-tagged-tests.sh at run time.
       - name: List the natslive-tagged tests to run
         id: tagged-tests
@@ -133,7 +137,8 @@ jobs:
           f1=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/core)
           f2=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/seed)
           f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/gcp)
-          echo "filter=$f1,$f2,$f3" >> "$GITHUB_OUTPUT"
+          f4=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/infra/aws)
+          echo "filter=$f1,$f2,$f3,$f4" >> "$GITHUB_OUTPUT"
       - name: Live tests of envoy-infra against nats-server (natslive)
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-workspace-and-its-live-tests
         uses: ./.github/actions/bazel-test

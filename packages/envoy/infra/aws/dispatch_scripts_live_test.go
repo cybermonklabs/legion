@@ -1,0 +1,713 @@
+//go:build natslive
+
+package aws_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/docker/docker/api/types/container"
+	"github.com/stretchr/testify/require"
+	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
+	"github.com/testcontainers/testcontainers-go/network"
+	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+)
+
+// The images aws:Dispatch's scripts run in, as the CI package holds them (.github/ci-images.yaml).
+// PgvectorImage is PostgreSQL 16.15 with pgvector, the server; PostgresClientImage is
+// postgres:16.11-alpine and AWSCLIImage the AWS CLI image, each at the digest the component's
+// containers name (requireRenderedImage holds them to it).
+const PgvectorImage = "ghcr.io/cybermonklabs/legion/ci@sha256:7b822b0aac60967beb1ea5e576b8602c94c300a157d187f385ae3e0da199b90a"
+
+const PostgresClientImage = "ghcr.io/cybermonklabs/legion/ci@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
+
+const AWSCLIImage = "ghcr.io/cybermonklabs/legion/ci@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
+
+// imagePath is the PATH each script runs under: the stand-ins of /work/bin first, then the
+// image's own directories.
+const imagePath = "/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// The master and the two people's roles the oracle's server holds: the bootstrap's master
+// (masterUsername) and its connectRoles.
+const (
+	masterRole   = "exampledb"
+	masterSecret = "master"
+)
+
+var connectRoles = []string{"exampledb_admin_iam", "exampledb_readonly"}
+
+// requireRenderedImage holds the image a rendered container runs to the copy a test runs it in:
+// the copy's digest, or the tag the backup's dump container names with that digest (the bootstrap
+// and the restore name the client image by its tag alone).
+func requireRenderedImage(t *testing.T, children map[string]pulumitest.Registration, c renderedContainer, copy string) {
+	t.Helper()
+	_, digest, _ := strings.Cut(copy, "@")
+	tag, dumpDigest, _ := strings.Cut(renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup-dump").Image, "@")
+	require.True(t, strings.HasSuffix(c.Image, "@"+digest) || (dumpDigest == digest && c.Image == tag),
+		"%s runs %s, which the copy %s is not", c.Name, c.Image, copy)
+}
+
+// rig is one PostgreSQL 16 server with pgvector on a network of its own, and one long-running
+// container of each client image beside it, all sharing the volumes /work and /dump.
+type rig struct {
+	server, client, awscli testcontainers.Container
+}
+
+// limits is the host configuration every container of the rig runs under: two CPUs and 1 GiB.
+func limits(hc *container.HostConfig) {
+	hc.NanoCPUs = 2_000_000_000
+	hc.Memory = 1 << 30
+}
+
+// newRig starts the rig. The server's master is NOSUPERUSER CREATEROLE CREATEDB, as a managed
+// server's master is, so it cannot SET ROLE to a role it creates until the bootstrap's GRANT;
+// pgvector is marked trusted, which lets that master create the extension, as a managed server's
+// master may; and the two people's roles exist.
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	ctx := context.Background()
+	net, err := network.New(ctx)
+	testcontainers.CleanupNetwork(t, net)
+	require.NoError(t, err)
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+	work, dump := "dispatch-work-"+suffix, "dispatch-dump-"+suffix
+	mounts := testcontainers.ContainerMounts{
+		testcontainers.VolumeMount(work, "/work"),
+		testcontainers.VolumeMount(dump, "/dump"),
+	}
+	var roles strings.Builder
+	fmt.Fprintf(&roles, "CREATE ROLE %s LOGIN CREATEROLE CREATEDB NOSUPERUSER PASSWORD '%s';\n", masterRole, masterSecret)
+	for _, r := range connectRoles {
+		fmt.Fprintf(&roles, "CREATE ROLE %s LOGIN PASSWORD '%s';\n", r, r)
+	}
+	start := func(req testcontainers.ContainerRequest, removeVolumes bool) testcontainers.Container {
+		t.Helper()
+		req.Networks = []string{net.Name}
+		req.HostConfigModifier = limits
+		c, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true})
+		if removeVolumes {
+			testcontainers.CleanupContainer(t, c, testcontainers.RemoveVolumes(work, dump))
+		} else {
+			testcontainers.CleanupContainer(t, c)
+		}
+		require.NoError(t, err)
+		return c
+	}
+	idle := []string{"/bin/sh", "-c", "trap 'exit 0' TERM; while :; do sleep 1; done"}
+	r := &rig{}
+	r.server = start(testcontainers.ContainerRequest{
+		Image:          PgvectorImage,
+		NetworkAliases: map[string][]string{net.Name: {"pg"}},
+		Env:            map[string]string{"POSTGRES_PASSWORD": "root"},
+		Tmpfs:          map[string]string{"/var/lib/postgresql/data": "rw"},
+		Entrypoint: []string{"/bin/sh", "-c",
+			"echo 'trusted = true' >> /usr/share/postgresql/16/extension/vector.control && exec docker-entrypoint.sh postgres"},
+		Files: []testcontainers.ContainerFile{{
+			Reader: strings.NewReader(roles.String()), ContainerFilePath: "/docker-entrypoint-initdb.d/roles.sql", FileMode: 0o644,
+		}},
+		WaitingFor: wait.ForLog("database system is ready to accept connections").WithOccurrence(2).WithStartupTimeout(3 * time.Minute),
+	}, false)
+	// Cleanups run last first, so the client started first is removed after the other and removes
+	// the volumes once no container mounts them.
+	r.awscli = start(testcontainers.ContainerRequest{Image: AWSCLIImage, Entrypoint: idle, Mounts: mounts}, true)
+	r.client = start(testcontainers.ContainerRequest{Image: PostgresClientImage, Entrypoint: idle, Mounts: mounts}, false)
+	r.run(t, r.client, []string{"/bin/sh", "-ec", "mkdir -p /work/bin /work/s3"}, nil)
+	return r
+}
+
+// run runs argv in c with env added and returns its exit code and its combined output.
+func (r *rig) run(t *testing.T, c testcontainers.Container, argv []string, env map[string]string) (int, string) {
+	t.Helper()
+	pairs := []string{"PATH=" + imagePath}
+	for k, v := range env {
+		pairs = append(pairs, k+"="+v)
+	}
+	code, out, err := c.Exec(context.Background(), argv, tcexec.WithEnv(pairs), tcexec.Multiplexed())
+	require.NoError(t, err)
+	text, err := io.ReadAll(out)
+	require.NoError(t, err)
+	return code, string(text)
+}
+
+// script runs a rendered container's command in c exactly as ECS runs it, its entry point and its
+// one command argument, with the container's rendered environment and the secrets ECS would add.
+func (r *rig) script(t *testing.T, c testcontainers.Container, rendered renderedContainer, env map[string]string) (int, string) {
+	t.Helper()
+	require.Len(t, rendered.Command, 1, "%s's command is one script", rendered.Name)
+	all := rendered.env()
+	for k, v := range env {
+		all[k] = v
+	}
+	return r.run(t, c, append(append([]string{}, rendered.EntryPoint...), rendered.Command[0]), all)
+}
+
+// stub writes an executable stand-in for a command under /work/bin.
+func (r *rig) stub(t *testing.T, name, body string) {
+	t.Helper()
+	require.NoError(t, r.client.CopyToContainer(context.Background(), []byte("#!/bin/sh\n"+body), "/work/bin/"+name, 0o755))
+}
+
+// sql runs statements on the server as its superuser in database db and returns the output.
+func (r *rig) sql(t *testing.T, db, statements string) string {
+	t.Helper()
+	code, out := r.run(t, r.server, []string{"psql", "-U", "postgres", "-d", db, "-v", "ON_ERROR_STOP=1", "--no-align", "--tuples-only", "-c", statements}, nil)
+	require.Zero(t, code, out)
+	return strings.TrimSpace(out)
+}
+
+// credentials is the login the oracle's credentials secret holds, with the host it names replaced
+// by the rig's server and TLS off: its username, its password and its percent-encoded URL.
+type credentials struct{ username, password, url string }
+
+func renderedCredentials(t *testing.T, children map[string]pulumitest.Registration) credentials {
+	t.Helper()
+	secret, _ := plainValue(t, "secretString", children["dispatch-database-credentials-value"].Inputs["secretString"]).(string)
+	var c struct {
+		Username, Password string
+		URL                string `json:"database_url"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(secret), &c))
+	host := regexp.MustCompile(`@[^:/]+:5432/`)
+	require.Regexp(t, host, c.URL)
+	url := strings.Replace(host.ReplaceAllString(c.URL, "@pg:5432/"), "sslmode=require", "sslmode=disable", 1)
+	return credentials{username: c.Username, password: c.Password, url: url}
+}
+
+// bootstrapEnv is the bootstrap container's secrets for login, database db and user user, its
+// host the rig's server.
+func bootstrapEnv(login credentials, db, user string) map[string]string {
+	return map[string]string{
+		"DISPATCH_DB_HOST": "pg", "DISPATCH_MASTER_PASSWORD": masterSecret,
+		"DISPATCH_DATABASE": db, "DISPATCH_DB_USERNAME": user, "DISPATCH_DB_PASSWORD": login.password,
+	}
+}
+
+// connects reports whether role, with password, can run a query on database db.
+func (r *rig) connects(t *testing.T, role, password, db string) (bool, string) {
+	t.Helper()
+	code, out := r.run(t, r.client, []string{"psql", "-h", "pg", "-U", role, "-d", db, "-tAc", "SELECT current_user"},
+		map[string]string{"PGPASSWORD": password, "PGSSLMODE": "disable"})
+	return code == 0 && strings.TrimSpace(out) == role, out
+}
+
+// The database bootstrap, run as rendered against PostgreSQL 16 by a master that is no
+// superuser: it creates the login and a database the login owns, installs pgvector there, keeps
+// CONNECT from PUBLIC and grants it to the two people's roles, and runs again cleanly. It
+// completes from the state a failed first run left (the role made, the database not), refuses a
+// database another role owns without changing it, and fails naming a connect role that is gone.
+func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
+	children := renderedDispatch(t)
+	bootstrap := renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap")
+	requireRenderedImage(t, children, bootstrap, PostgresClientImage)
+	login := renderedCredentials(t, children)
+	r := newRig(t)
+	owner := func(db string) string {
+		return r.sql(t, "postgres", "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = '"+db+"'")
+	}
+
+	t.Run("a fresh server", func(t *testing.T) {
+		code, out := r.script(t, r.client, bootstrap, bootstrapEnv(login, "dispatch", login.username))
+		require.Zero(t, code, out)
+		require.Equal(t, login.username, owner("dispatch"))
+		require.Equal(t, "vector", r.sql(t, "dispatch", "SELECT extname FROM pg_extension WHERE extname = 'vector'"))
+		acl := r.sql(t, "postgres", "SELECT datacl::text FROM pg_database WHERE datname = 'dispatch'")
+		require.NotRegexp(t, `(^|[{,])=[A-Za-z]*[cT]`, acl, "PUBLIC keeps no CONNECT or TEMPORARY")
+		for _, role := range connectRoles {
+			require.Regexp(t, `(^|[{,])`+role+`=c/`, acl, "%s has CONNECT alone", role)
+			ok, out := r.connects(t, role, role, "dispatch")
+			require.True(t, ok, out)
+		}
+		code, out = r.script(t, r.client, bootstrap, bootstrapEnv(login, "dispatch", login.username))
+		require.Zero(t, code, "a second run: %s", out)
+		code, out = r.run(t, r.client, []string{"psql", login.url, "-tAc", "SELECT current_user"}, nil)
+		require.Zero(t, code, out)
+		require.Equal(t, login.username, strings.TrimSpace(out), "the service's percent-encoded URL logs in with the password the bootstrap set")
+		r.sql(t, "postgres", "CREATE ROLE stranger LOGIN PASSWORD 'stranger'")
+		ok, out := r.connects(t, "stranger", "stranger", "dispatch")
+		require.False(t, ok)
+		require.Contains(t, out, `permission denied for database "dispatch"`)
+	})
+
+	t.Run("the state a failed first run left", func(t *testing.T) {
+		r.sql(t, "postgres", "SET ROLE "+masterRole+"; CREATE ROLE half_done LOGIN PASSWORD 'old'")
+		require.Empty(t, owner("half_done_db"))
+		code, out := r.script(t, r.client, bootstrap, bootstrapEnv(login, "half_done_db", "half_done"))
+		require.Zero(t, code, out)
+		require.Equal(t, "half_done", owner("half_done_db"))
+		ok, out := r.connects(t, "half_done", login.password, "half_done_db")
+		require.True(t, ok, "the run sets the login's password over the earlier one: %s", out)
+	})
+
+	t.Run("a database another role owns", func(t *testing.T) {
+		r.sql(t, "postgres", "CREATE ROLE earlier LOGIN")
+		r.sql(t, "postgres", "CREATE DATABASE taken_db OWNER earlier")
+		code, out := r.script(t, r.client, bootstrap, bootstrapEnv(login, "taken_db", "newcomer"))
+		require.NotZero(t, code)
+		require.Contains(t, out, "Dispatch's database is owned by another role: databaseUser cannot change once the database exists")
+		require.Equal(t, "earlier", owner("taken_db"))
+		require.Equal(t, "0", r.sql(t, "postgres", "SELECT count(*) FROM pg_roles WHERE rolname = 'newcomer'"), "the guard runs before anything is created")
+	})
+
+	t.Run("a connect role that is gone", func(t *testing.T) {
+		r.sql(t, "postgres", "DROP OWNED BY "+connectRoles[1]+" CASCADE; DROP ROLE "+connectRoles[1])
+		code, out := r.script(t, r.client, bootstrap, bootstrapEnv(login, "dispatch", login.username))
+		require.NotZero(t, code)
+		require.Contains(t, out, `role "`+connectRoles[1]+`" does not exist`)
+	})
+}
+
+// The schema an earlier release wrote, which a later release's migrations then change in ways a
+// plain drop-and-restore cannot undo, and the read of everything either leaves behind.
+const (
+	beforeTheHop = `
+CREATE TABLE issues (id bigserial PRIMARY KEY, title text NOT NULL, embedding vector(3));
+CREATE INDEX issues_title ON issues (title);
+CREATE TABLE schema_migrations (version text PRIMARY KEY);
+INSERT INTO schema_migrations VALUES ('0114');
+INSERT INTO issues (title, embedding) VALUES ('before the dump', '[1,2,3]');
+SELECT lo_from_bytea(0, 'kept');`
+	theHop = `
+CREATE SCHEMA audit;
+CREATE TABLE audit.log (id bigserial PRIMARY KEY);
+CREATE TABLE comments (id bigserial PRIMARY KEY, issue_id bigint NOT NULL REFERENCES issues (id));
+ALTER TABLE issues ADD COLUMN assignee text;
+CREATE TYPE mood AS ENUM ('calm');
+INSERT INTO schema_migrations VALUES ('20261105152945');
+INSERT INTO issues (title) VALUES ('after the dump');
+INSERT INTO comments (issue_id) VALUES (1);
+SELECT lo_from_bytea(0, 'written after the dump');`
+	stateQuery = `
+SELECT concat_ws(' | ',
+  (SELECT string_agg(schemaname || '.' || tablename, ',' ORDER BY schemaname, tablename)
+     FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')),
+  (SELECT string_agg(column_name, ',' ORDER BY column_name) FROM information_schema.columns
+     WHERE table_schema = 'public' AND table_name = 'issues'),
+  (SELECT string_agg(title || coalesce(' ' || embedding::text, ''), ',' ORDER BY id) FROM issues),
+  (SELECT string_agg(version, ',' ORDER BY version) FROM schema_migrations),
+  (SELECT string_agg(typname, ',') FROM pg_type WHERE typname = 'mood'),
+  (SELECT string_agg(indexname, ',' ORDER BY indexname) FROM pg_indexes WHERE schemaname = 'public'),
+  (SELECT string_agg(convert_from(lo_get(oid), 'UTF8'), ',' ORDER BY oid) FROM pg_largeobject_metadata),
+  (SELECT extowner::regrole::text FROM pg_extension WHERE extname = 'vector'),
+  (SELECT datacl::text FROM pg_database WHERE datname = current_database()))`
+)
+
+// dataRig is a rig whose server the rendered bootstrap prepared, and the rendered containers that
+// read and write Dispatch's data.
+type dataRig struct {
+	*rig
+	login                     credentials
+	dump, upload, restore     renderedContainer
+	assetSource, assetUpload  renderedContainer
+	assetBucket, backupBucket string
+}
+
+func newDataRig(t *testing.T) *dataRig {
+	t.Helper()
+	children := renderedDispatch(t)
+	d := &dataRig{
+		rig:         newRig(t),
+		login:       renderedCredentials(t, children),
+		dump:        renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup-dump"),
+		upload:      renderedContainerOf(t, children, "dispatch-backup-task", "dispatch-backup"),
+		restore:     renderedContainerOf(t, children, "dispatch-restore-task", "dispatch-restore"),
+		assetSource: renderedContainerOf(t, children, "dispatch-asset-copy-task", "dispatch-asset-source"),
+		assetUpload: renderedContainerOf(t, children, "dispatch-asset-copy-task", "dispatch-asset-copy"),
+	}
+	requireRenderedImage(t, children, d.dump, PostgresClientImage)
+	requireRenderedImage(t, children, d.restore, PostgresClientImage)
+	requireRenderedImage(t, children, d.upload, AWSCLIImage)
+	requireRenderedImage(t, children, d.assetUpload, AWSCLIImage)
+	bootstrap := renderedContainerOf(t, children, "dispatch-bootstrap-task", "dispatch-database-bootstrap")
+	code, out := d.script(t, d.client, bootstrap, bootstrapEnv(d.login, "dispatch", d.login.username))
+	require.Zero(t, code, out)
+	// The stand-in aws records each call's arguments and answers `s3 cp` by copying between the
+	// volume and /work/s3, failing when /work/s3-fails exists; apk installs nothing.
+	d.stub(t, "aws", `printf '%s\n' "$*" >> /work/aws-calls
+[ -e /work/s3-fails ] && { echo "upload failed: AccessDenied" >&2; exit 1; }
+case "$1 $2" in
+"s3 cp")
+  shift 2
+  recursive=; while [ "$1" = --recursive ]; do recursive=1; shift; done
+  src=$1 dst=$2
+  case "$src" in s3://*) src=/work/s3/${src#s3://} ;; esac
+  case "$dst" in s3://*) dst=/work/s3/${dst#s3://} ;; esac
+  mkdir -p "$(dirname "$dst")"
+  if [ -n "$recursive" ]; then mkdir -p "$dst" && cp -a "$src/." "$dst"; else cp "$src" "$dst"; fi ;;
+esac
+`)
+	d.stub(t, "apk", "exit 0\n")
+	return d
+}
+
+// state is everything stateQuery reads of Dispatch's database.
+func (d *dataRig) state(t *testing.T) string { return d.sql(t, "dispatch", stateQuery) }
+
+// asService runs statements as Dispatch's login.
+func (d *dataRig) asService(t *testing.T, statements string) {
+	t.Helper()
+	code, out := d.run(t, d.client, []string{"psql", d.login.url, "-v", "ON_ERROR_STOP=1", "-c", statements}, nil)
+	require.Zero(t, code, out)
+}
+
+// awsCalls are the stand-in aws's calls since the last reset, and reset clears them.
+func (d *dataRig) awsCalls(t *testing.T) []string {
+	t.Helper()
+	_, out := d.run(t, d.client, []string{"/bin/sh", "-c", "cat /work/aws-calls 2>/dev/null; rm -f /work/aws-calls"}, nil)
+	if strings.TrimSpace(out) == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSpace(out), "\n")
+}
+
+// backupDump runs the backup's dump container as rendered and leaves its dump in /work as name.
+func (d *dataRig) backupDump(t *testing.T, name string) (int, string) {
+	t.Helper()
+	code, out := d.script(t, d.client, d.dump, map[string]string{"DATABASE_URL": d.login.url})
+	if code == 0 {
+		d.run(t, d.client, []string{"cp", "/dump/dispatch.dump", "/work/s3/" + name}, nil)
+	}
+	return code, out
+}
+
+// restoreFrom runs the restore container as rendered, its RESTORE_S3_URI naming name.
+func (d *dataRig) restoreFrom(t *testing.T, name string) (int, string) {
+	t.Helper()
+	return d.script(t, d.client, d.restore, map[string]string{"DATABASE_URL": d.login.url, "RESTORE_S3_URI": "s3://" + name})
+}
+
+// The backup, run as rendered: the dump container dumps Dispatch's database and refuses a database
+// with no issues table; the upload container uploads the dump under a timestamped key and then
+// publishes its size, and refuses an empty dump, uploading and publishing nothing.
+func TestTheBackupAsRendered(t *testing.T) {
+	d := newDataRig(t)
+
+	t.Run("a database with no issues table", func(t *testing.T) {
+		code, out := d.backupDump(t, "empty.dump")
+		require.Equal(t, 1, code, out)
+		require.Contains(t, out, "refusing to upload a dump with no issues table")
+	})
+
+	d.asService(t, beforeTheHop)
+	t.Run("a migrated database", func(t *testing.T) {
+		code, out := d.backupDump(t, "nightly.dump")
+		require.Zero(t, code, out)
+		match := regexp.MustCompile(`dumped (\d+) bytes`).FindStringSubmatch(out)
+		require.NotNil(t, match, out)
+		bytes := match[1]
+
+		d.awsCalls(t)
+		code, out = d.script(t, d.awscli, d.upload, nil)
+		require.Zero(t, code, out)
+		env := d.upload.env()
+		calls := d.awsCalls(t)
+		require.Len(t, calls, 2, "one upload, then one metric")
+		key := regexp.MustCompile(`^s3 cp /dump/dispatch\.dump s3://` + regexp.QuoteMeta(env["DISPATCH_BACKUP_BUCKET"]+"/"+env["DISPATCH_BACKUP_PREFIX"]) +
+			`/dispatch_(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.dump$`).FindStringSubmatch(calls[0])
+		require.NotNil(t, key, calls[0])
+		stamp, err := time.Parse("2006-01-02T15:04:05", key[1])
+		require.NoError(t, err)
+		require.WithinDuration(t, time.Now().UTC(), stamp, 10*time.Minute, "the key is stamped with the upload's UTC time")
+		require.Equal(t, "cloudwatch put-metric-data --namespace "+env["DISPATCH_BACKUP_METRIC_NAMESPACE"]+
+			" --metric-name DumpBytes --unit Bytes --value "+bytes+" --dimensions Environment="+env["DISPATCH_ENV"], calls[1])
+		require.Contains(t, out, "uploaded s3://"+env["DISPATCH_BACKUP_BUCKET"]+"/")
+	})
+
+	t.Run("an empty dump", func(t *testing.T) {
+		d.run(t, d.client, []string{"/bin/sh", "-c", ": > /dump/dispatch.dump"}, nil)
+		code, out := d.script(t, d.awscli, d.upload, nil)
+		require.Equal(t, 1, code, out)
+		require.Contains(t, out, "refusing to upload an empty dump")
+		require.Empty(t, d.awsCalls(t), "nothing is uploaded or published")
+	})
+
+	t.Run("an upload that fails", func(t *testing.T) {
+		d.backupDump(t, "again.dump")
+		d.run(t, d.client, []string{"touch", "/work/s3-fails"}, nil)
+		defer d.run(t, d.client, []string{"rm", "-f", "/work/s3-fails"}, nil)
+		code, out := d.script(t, d.awscli, d.upload, nil)
+		require.NotZero(t, code, out)
+		calls := d.awsCalls(t)
+		require.Len(t, calls, 1, "no metric follows a failed upload")
+		require.True(t, strings.HasPrefix(calls[0], "s3 cp "), calls[0])
+	})
+}
+
+// The restore, run as rendered: it puts a database a later release migrated back to the dump in
+// one transaction, keeping the master's pgvector and the CONNECT grants; a dump it cannot read
+// whole, a restore that fails after the large objects, a dump with no issues table and another
+// role's session on the database each leave the database as it was.
+func TestTheRestoreAsRendered(t *testing.T) {
+	d := newDataRig(t)
+	d.asService(t, beforeTheHop)
+	dumped := d.state(t)
+	code, out := d.backupDump(t, "nightly.dump")
+	require.Zero(t, code, out)
+	d.asService(t, theHop)
+	require.Contains(t, d.state(t), "comments")
+
+	t.Run("a dump it cannot read whole", func(t *testing.T) {
+		d.run(t, d.client, []string{"/bin/sh", "-ec", `head -c "$(($(stat -c %s /work/s3/nightly.dump) - 1))" /work/s3/nightly.dump > /work/s3/cut.dump`}, nil)
+		migrated := d.state(t)
+		code, out := d.restoreFrom(t, "cut.dump")
+		require.NotZero(t, code)
+		require.Contains(t, out, "end of file")
+		require.Equal(t, migrated, d.state(t))
+	})
+
+	t.Run("a restore that fails after the large objects", func(t *testing.T) {
+		d.sql(t, "dispatch", "DROP INDEX issues_title; CREATE TABLE blocker (x int); CREATE INDEX issues_title ON blocker (x); ALTER TABLE blocker OWNER TO "+masterRole)
+		migrated := d.state(t)
+		code, out := d.restoreFrom(t, "nightly.dump")
+		require.NotZero(t, code)
+		require.Contains(t, out, `relation "issues_title" already exists`)
+		require.Equal(t, migrated, d.state(t))
+		d.sql(t, "dispatch", "DROP TABLE blocker; CREATE INDEX issues_title ON issues (title)")
+	})
+
+	t.Run("a dump with no issues table", func(t *testing.T) {
+		code, out := d.run(t, d.client, []string{"pg_dump", "--format=custom", "--schema=audit", "--file=/work/s3/audit.dump", d.login.url}, nil)
+		require.Zero(t, code, out)
+		migrated := d.state(t)
+		code, out = d.restoreFrom(t, "audit.dump")
+		require.Equal(t, 1, code, out)
+		require.Contains(t, out, "refusing restore: the dump has no issues table")
+		require.Equal(t, migrated, d.state(t))
+	})
+
+	t.Run("another role's session", func(t *testing.T) {
+		const held = "SELECT pg_sleep(120)"
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go func() { _, _, _ = d.server.Exec(ctx, []string{"psql", "-U", "postgres", "-d", "dispatch", "-c", held}) }()
+		deadline := time.Now().Add(30 * time.Second)
+		for d.sql(t, "dispatch", "SELECT count(*) FROM pg_stat_activity WHERE query = '"+held+"'") != "1" {
+			require.True(t, time.Now().Before(deadline), "the held session never connected")
+			time.Sleep(200 * time.Millisecond)
+		}
+		migrated := d.state(t)
+		code, out := d.restoreFrom(t, "nightly.dump")
+		d.sql(t, "dispatch", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query = '"+held+"'")
+		require.Equal(t, 1, code, out)
+		require.Contains(t, out, "refusing: Dispatch database has 1 live client connection(s)")
+		require.Equal(t, migrated, d.state(t))
+	})
+
+	t.Run("a later release's database", func(t *testing.T) {
+		code, out := d.restoreFrom(t, "nightly.dump")
+		require.Zero(t, code, out)
+		require.Contains(t, out, "restored the dump's 2 tables")
+		require.Equal(t, dumped, d.state(t))
+		require.Contains(t, dumped, "before the dump [1,2,3]")
+		require.Contains(t, dumped, "| "+masterRole+" |", "the master keeps pgvector")
+	})
+}
+
+// The asset copy, run as rendered: the source container copies every file of the web app's
+// assets, hidden and nested ones included, onto the shared volume, and the upload container
+// copies all of it to the asset bucket with `s3 cp --recursive` (no size or time condition, so a
+// file of the same size is written again), and fails when the upload fails.
+func TestTheAssetCopyAsRendered(t *testing.T) {
+	d := newDataRig(t)
+	source := d.assetSource.Command[0]
+	match := regexp.MustCompile(`^cp -a (\S+)/assets/\. /assets$`).FindStringSubmatch(source)
+	require.NotNil(t, match, "the source container copies a web dist's assets: %q", source)
+	webDist := match[1]
+	// The source runs in Dispatch's image; its shell and cp are the client image's busybox here,
+	// which /assets mounts as the task's shared volume does.
+	code, out := d.run(t, d.client, []string{"/bin/sh", "-ec", "mkdir -p " + webDist + "/assets/nested /work/assets && " +
+		"echo app > " + webDist + "/assets/app.js && echo map > " + webDist + "/assets/nested/app.js.map && " +
+		"echo hidden > " + webDist + "/assets/.vite && ln -sfn /work/assets /assets"}, nil)
+	require.Zero(t, code, out)
+	code, out = d.script(t, d.client, d.assetSource, nil)
+	require.Zero(t, code, out)
+	_, listed := d.run(t, d.client, []string{"/bin/sh", "-c", "cd /work/assets && find . -type f | sort"}, nil)
+	require.Equal(t, "./.vite\n./app.js\n./nested/app.js.map\n", listed)
+
+	code, out = d.run(t, d.awscli, []string{"/bin/sh", "-ec", "ln -sfn /work/assets /assets"}, nil)
+	require.Zero(t, code, out)
+	d.awsCalls(t)
+	code, out = d.script(t, d.awscli, d.assetUpload, nil)
+	require.Zero(t, code, out)
+	calls := d.awsCalls(t)
+	require.Len(t, calls, 1)
+	require.Regexp(t, `^s3 cp --recursive /assets s3://[^ ]+/assets --no-progress$`, calls[0])
+	bucket := strings.TrimSuffix(strings.Fields(calls[0])[4], "/assets")
+	_, uploaded := d.run(t, d.client, []string{"/bin/sh", "-c", "cd /work/s3/" + strings.TrimPrefix(bucket, "s3://") + "/assets && find . -type f | sort"}, nil)
+	require.Equal(t, listed, uploaded)
+
+	d.run(t, d.client, []string{"touch", "/work/s3-fails"}, nil)
+	code, out = d.script(t, d.awscli, d.assetUpload, nil)
+	require.NotZero(t, code, "a failed upload fails the copy: %s", out)
+}
+
+// brokerStubs are the stand-ins the broker-caller loop meets: aws answers `eks get-token` with
+// /work/eks/<n>.json for its nth call (the last one again past the end), or fails when that file
+// is absent; curl answers the TokenRequest with /work/tr/<n>.json and the status in
+// /work/tr/<n>.status, and records each call's arguments.
+const brokerStubs = `n=$(( $(cat /work/eks/count 2>/dev/null || echo 0) + 1 )); echo "$n" > /work/eks/count
+file=/work/eks/$n.json; [ -e "$file" ] || file=$(ls /work/eks/*.json 2>/dev/null | sort -V | tail -1)
+[ "$1 $2" = "eks get-token" ] || { echo "unexpected aws $*" >&2; exit 2; }
+[ -e /work/eks/fail-$n ] && { echo "Unable to locate credentials" >&2; exit 255; }
+cat "$file"
+`
+
+const curlStub = `n=$(( $(cat /work/tr/count 2>/dev/null || echo 0) + 1 )); echo "$n" > /work/tr/count
+printf '%s\n' "$*" >> /work/tr/calls
+out=; prev=
+for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
+file=/work/tr/$n.json; [ -e "$file" ] || file=$(ls /work/tr/*.json | sort -V | tail -1)
+cp "$file" "$out"; status=${file%.json}.status
+cat "$status"
+`
+
+// The broker-caller loop, run as rendered: it mints a token with the EKS token aws gives it and
+// writes it where Dispatch reads it, readable by Dispatch; a mint that fails keeps the last token
+// and retries after RETRY_SECONDS, not REFRESH_SECONDS; an EKS answer whose token is null is no
+// token and sends no TokenRequest; a setup step that fails (the cluster CA does not decode) is
+// retried rather than ending the loop; and a TERM ends it with 0.
+func TestTheBrokerCallerLoopAsRendered(t *testing.T) {
+	children := renderedDispatch(t)
+	loop := renderedContainerOf(t, children, "dispatch-task", "broker-caller")
+	requireRenderedImage(t, children, loop, AWSCLIImage)
+	r := newRig(t)
+	writeFile := func(path, content string) {
+		t.Helper()
+		require.NoError(t, r.client.CopyToContainer(context.Background(), []byte(content), path, 0o644))
+	}
+	r.stub(t, "aws", brokerStubs)
+	r.stub(t, "curl", curlStub)
+	token := func(v string) string { return `{"status":{"token":` + v + `}}` }
+
+	// run starts the loop as rendered, with REFRESH_SECONDS and RETRY_SECONDS shortened so that
+	// within seconds is one rule and the other cannot be taken for it, waits seconds, sends TERM,
+	// and returns the loop's exit code, its output, the token Dispatch reads and the
+	// TokenRequests sent.
+	run := func(t *testing.T, env map[string]string, seconds int) (string, string, string, []string) {
+		t.Helper()
+		all := loop.env()
+		all["REFRESH_SECONDS"], all["RETRY_SECONDS"] = "60", "1"
+		all["TOKEN_DIR"] = "/work/token"
+		for k, v := range env {
+			all[k] = v
+		}
+		pairs := ""
+		for k, v := range all {
+			pairs += k + "=" + shellQuote(v) + " "
+		}
+		driver := fmt.Sprintf(`mkdir -p /work/token && chmod 0700 /work/token
+env %s %s %s &
+pid=$!; sleep %d; kill -TERM $pid; wait $pid; echo "exit=$?"
+echo "mode=$(stat -c %%a /work/token) $(stat -c %%a /work/token/token 2>/dev/null)"
+echo "token=$(cat /work/token/token 2>/dev/null)"`, pairs, shellQuote(loop.EntryPoint[0]), shellQuote(loop.EntryPoint[1])+" "+shellQuote(loop.Command[0]), seconds)
+		_, out := r.run(t, r.awscli, []string{"/bin/bash", "-c", driver}, nil)
+		_, calls := r.run(t, r.client, []string{"/bin/sh", "-c", "cat /work/tr/calls 2>/dev/null; rm -rf /work/tr/calls /work/tr/count /work/eks/count"}, nil)
+		var tokenLine string
+		for _, line := range strings.Split(out, "\n") {
+			if v, ok := strings.CutPrefix(line, "token="); ok {
+				tokenLine = v
+			}
+		}
+		var requests []string
+		for _, c := range strings.Split(strings.TrimSpace(calls), "\n") {
+			if c != "" {
+				requests = append(requests, c)
+			}
+		}
+		return out, regexp.MustCompile(`exit=(\d+)`).FindStringSubmatch(out)[1], tokenLine, requests
+	}
+	ca := "Q0EgQlVORExF"
+
+	t.Run("a mint", func(t *testing.T) {
+		r.run(t, r.client, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr /work/token; mkdir -p /work/eks /work/tr"}, nil)
+		writeFile("/work/eks/1.json", token(`"eks-bearer"`))
+		writeFile("/work/tr/1.json", token(`"sa-token-1"`))
+		writeFile("/work/tr/1.status", "201")
+		out, code, got, requests := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 3)
+		require.Equal(t, "0", code, out)
+		require.Equal(t, "sa-token-1", got, out)
+		require.Contains(t, out, "mode=755 644", "Dispatch's user reads the token")
+		require.Contains(t, out, "dispatch-broker-caller: token written")
+		require.Len(t, requests, 1, "the next mint waits REFRESH_SECONDS: %s", out)
+		require.Contains(t, requests[0], "-H @/")
+		require.Contains(t, requests[0], `"audiences":["`+loop.env()["TOKEN_AUDIENCE"]+`"],"expirationSeconds":`+loop.env()["TOKEN_SECONDS"])
+		require.Contains(t, requests[0], loop.env()["EKS_CLUSTER_ENDPOINT"]+"/api/v1/namespaces/"+loop.env()["TOKEN_NAMESPACE"]+
+			"/serviceaccounts/"+loop.env()["TOKEN_SERVICE_ACCOUNT"]+"/token")
+	})
+
+	t.Run("a mint that fails keeps the last token", func(t *testing.T) {
+		r.run(t, r.client, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr; mkdir -p /work/eks /work/tr"}, nil)
+		writeFile("/work/eks/1.json", token(`"eks-bearer"`))
+		writeFile("/work/tr/1.json", `{"kind":"Status","message":"forbidden"}`)
+		writeFile("/work/tr/1.status", "403")
+		out, code, got, requests := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 4)
+		require.Equal(t, "0", code, out)
+		require.Equal(t, "sa-token-1", got, "the token of the earlier mint stays")
+		require.Contains(t, out, "dispatch-broker-caller: the TokenRequest answered HTTP 403; retrying in 1 s")
+		require.GreaterOrEqual(t, len(requests), 2, "a failure retries after RETRY_SECONDS: %s", out)
+		require.NotContains(t, out, "token written")
+	})
+
+	t.Run("a null EKS token", func(t *testing.T) {
+		r.run(t, r.client, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr; mkdir -p /work/eks /work/tr"}, nil)
+		writeFile("/work/eks/1.json", token("null"))
+		writeFile("/work/tr/1.json", token(`"never"`))
+		writeFile("/work/tr/1.status", "201")
+		out, code, got, requests := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 3)
+		require.Equal(t, "0", code, out)
+		require.Contains(t, out, "dispatch-broker-caller: aws eks get-token returned no token; retrying in 1 s")
+		require.Empty(t, requests, "no TokenRequest is sent without a token")
+		require.Equal(t, "sa-token-1", got)
+	})
+
+	t.Run("a setup that fails, then recovers", func(t *testing.T) {
+		r.run(t, r.client, []string{"/bin/sh", "-c", "rm -rf /work/eks /work/tr; mkdir -p /work/eks /work/tr"}, nil)
+		writeFile("/work/eks/1.json", token(`"eks-bearer"`))
+		writeFile("/work/tr/1.json", token(`"sa-token-2"`))
+		writeFile("/work/tr/1.status", "201")
+		out, code, got, _ := run(t, map[string]string{"EKS_CLUSTER_CA_DATA": "not base64!"}, 3)
+		require.Equal(t, "0", code, out)
+		require.Contains(t, out, "dispatch-broker-caller: the cluster CA did not decode; retrying in 1 s")
+		require.GreaterOrEqual(t, strings.Count(out, "the cluster CA did not decode"), 2, "the loop retries rather than exit: %s", out)
+		require.Equal(t, "sa-token-1", got)
+		out, code, got, _ = run(t, map[string]string{"EKS_CLUSTER_CA_DATA": ca}, 3)
+		require.Equal(t, "0", code, out)
+		require.Equal(t, "sa-token-2", got)
+	})
+}
+
+// shellQuote is s as one single-quoted sh word.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+// Dispatch's start command, run as rendered: it writes DISPATCH_LEGION_ENVOY_CONFIG to the
+// envoy.json Dispatch reads, followed by one newline, and runs nothing between that write and the
+// exec of the server, so a failed write stops the start rather than starting a server without it.
+func TestTheStartCommandAsRendered(t *testing.T) {
+	children := renderedDispatch(t)
+	start := renderedContainerOf(t, children, "dispatch-task", "dispatch")
+	config := start.env()["DISPATCH_LEGION_ENVOY_CONFIG"]
+	require.NotEmpty(t, config)
+	r := newRig(t)
+	// The server stands in for envoy-dispatch: it prints the file it was started after.
+	r.run(t, r.client, []string{"/bin/sh", "-ec", "mkdir -p /usr/local/bin && printf '#!/bin/sh\\necho started; cat /home/envoy/.config/legion/envoy.json\\n' > /usr/local/bin/envoy-dispatch && chmod +x /usr/local/bin/envoy-dispatch && rm -rf /home/envoy"}, nil)
+	code, out := r.script(t, r.client, start, nil)
+	require.Zero(t, code, out)
+	require.Equal(t, "started\n"+config+"\n", out)
+	_, written := r.run(t, r.client, []string{"cat", "/home/envoy/.config/legion/envoy.json"}, nil)
+	require.Equal(t, config+"\n", written)
+
+	// A write that fails stops the start: the server is never run.
+	r.run(t, r.client, []string{"/bin/sh", "-ec", "rm -rf /home/envoy && mkdir -p /home/envoy/.config/legion/envoy.json"}, nil)
+	code, out = r.script(t, r.client, start, nil)
+	require.NotZero(t, code)
+	require.NotContains(t, out, "started")
+}

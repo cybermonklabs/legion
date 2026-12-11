@@ -61,7 +61,10 @@ go_test(
     name = "aws_test",
     srcs = [
         "dispatch_defaults_test.go",
+        "dispatch_log_filters_test.go",
         "dispatch_oracle_test.go",
+        "dispatch_scripts_live_test.go",
+        "dispatch_scripts_test.go",
         "dispatch_seeds_test.go",
         "export_test.go",
         "natsservice_callout_test.go",
@@ -74,11 +77,24 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":aws"],
+    # Under --config=natslive its live tests start PostgreSQL and the scripts' images through
+    # testcontainers.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/testexec",
+        "@com_github_docker_docker//api/types/container",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/ec2",
         "@com_github_pulumi_pulumi_aws_sdk_v7//go/aws/secretsmanager",
@@ -91,5 +107,21 @@ go_test(
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi",
         "@com_github_pulumi_pulumi_sdk_v3//go/pulumi/internals",
         "@com_github_stretchr_testify//require",
+        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
+        "@com_github_testcontainers_testcontainers_go//exec",
+        "@com_github_testcontainers_testcontainers_go//network",
+        "@com_github_testcontainers_testcontainers_go//wait",
+    ],
+)
+
+# The image pins of the Dispatch script tests, which the envoy-infra-go job's pull-test-images step
+# reads (its consts input), for its step target (//.github/ci/jobs).
+# keep
+exports_files(
+    [
+        "dispatch_scripts_live_test.go",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
     ],
 )
