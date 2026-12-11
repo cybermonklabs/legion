@@ -1035,6 +1035,8 @@ linters:
             - '**/packages/envoy/dispatchwire/events/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/**.go'
             - '**/packages/envoy/internal/dispatch/text/**.go'
+            - '**/packages/envoy/internal/dispatch/text/mentions/**.go'
+            - '**/packages/envoy/internal/dispatch/text/nuljson/**.go'
             - '!**/packages/envoy/dispatchwire/events/agents.go'
             - '!**/packages/envoy/dispatchwire/events/architecture.go'
             - '!**/packages/envoy/dispatchwire/events/asks.go'
@@ -1199,6 +1201,8 @@ linters:
             - '**/packages/envoy/dispatchwire/events/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/**.go'
             - '**/packages/envoy/internal/dispatch/text/**.go'
+            - '**/packages/envoy/internal/dispatch/text/mentions/**.go'
+            - '**/packages/envoy/internal/dispatch/text/nuljson/**.go'
             - '!**/packages/envoy/dispatchwire/events/agents.go'
             - '!**/packages/envoy/dispatchwire/events/architecture.go'
             - '!**/packages/envoy/dispatchwire/events/asks.go'
@@ -1302,6 +1306,8 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$
             - github.com/sjawhar/envoy/internal/dispatch/text$
+            - github.com/sjawhar/envoy/internal/dispatch/text/mentions$
+            - github.com/sjawhar/envoy/internal/dispatch/text/nuljson$
             - github.com/sjawhar/envoy/dispatchwire/live$
             - github.com/sjawhar/envoy/loadtest$
             - github.com/sjawhar/envoy/loadtest/browsertype$
@@ -1450,6 +1456,8 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/text$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/text/mentions$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/text/nuljson$
             - pkg: github.com/sjawhar/envoy/loadtest$
             - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
             - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
@@ -2177,6 +2185,8 @@ linters:
             - '**/packages/envoy/dispatchwire/events/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/**.go'
             - '**/packages/envoy/internal/dispatch/text/**.go'
+            - '**/packages/envoy/internal/dispatch/text/mentions/**.go'
+            - '**/packages/envoy/internal/dispatch/text/nuljson/**.go'
             - '**/packages/envoy/dispatchwire/live/**.go'
             - '**/packages/envoy/loadtest/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
@@ -2327,6 +2337,8 @@ linters:
             - '**/packages/envoy/dispatchwire/events/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/**.go'
             - '**/packages/envoy/internal/dispatch/text/**.go'
+            - '**/packages/envoy/internal/dispatch/text/mentions/**.go'
+            - '**/packages/envoy/internal/dispatch/text/nuljson/**.go'
             - '**/packages/envoy/dispatchwire/live/**.go'
             - '**/packages/envoy/loadtest/**.go'
             - '**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'
