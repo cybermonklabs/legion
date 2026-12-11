@@ -889,6 +889,11 @@ func TestAnImageAddressEndingInABackslashRendersAndReadsBack(t *testing.T) {
 // (packages/proof-editor/tests/inline-unicode-boundaries.test.ts).
 const inlineUnicodeBoundariesPath = "../../../../proof-editor/tests/fixtures/inline-unicode-boundaries.json"
 
+// inlineWriterTreesPath is the paragraphs the Proof editor's tests share as the trees the editor
+// holds, each with the reading both readers must give back
+// (packages/proof-editor/tests/inline-unicode-boundaries.test.ts).
+const inlineWriterTreesPath = "../../../../proof-editor/tests/fixtures/inline-writer-trees.json"
+
 // A word under strong, emphasis or strikethrough that starts or ends with Unicode whitespace other
 // than a space - a tab (U+0009), U+00A0, U+3000 or U+FEFF - puts its delimiter run beside that
 // whitespace, where CommonMark's flanking rules open or close no run: written as it is, the run
@@ -987,11 +992,11 @@ func TestRenderAstralSymbolRunEdges(t *testing.T) {
 	t.Parallel()
 	marks := []struct {
 		name string
-		mark jsonMark
+		mark treeMark
 	}{
-		{"strong", jsonMark{Type: "strong", Attrs: map[string]any{"marker": "*"}}},
-		{"emphasis", jsonMark{Type: "emphasis", Attrs: map[string]any{"marker": "*"}}},
-		{"strikethrough", jsonMark{Type: "strike_through"}},
+		{"strong", treeMark{Type: "strong", Marker: "*"}},
+		{"emphasis", treeMark{Type: "emphasis", Marker: "*"}},
+		{"strikethrough", treeMark{Type: "strike_through"}},
 	}
 	var names []string
 	var trees []*Node
@@ -1003,7 +1008,8 @@ func TestRenderAstralSymbolRunEdges(t *testing.T) {
 			}
 			for _, edge := range edges {
 				name := fmt.Sprintf("%s U+%X %s", mark.name, symbol, edge.name)
-				names, trees = append(names, name), append(trees, markedParagraph(t, name, edge.before, edge.marked, edge.after, mark.mark))
+				runs := []treeRun{{Text: edge.before}, {Text: edge.marked, Marks: []treeMark{mark.mark}}, {Text: edge.after}}
+				names, trees = append(names, name), append(trees, runsParagraph(t, name, runs))
 			}
 		}
 	}
@@ -1018,14 +1024,35 @@ func TestRenderAstralSymbolRunEdges(t *testing.T) {
 	everyWriterReadsBack(t, names, seeds, trees)
 }
 
-// markedParagraph is a document of one paragraph: plain before, marked under mark, plain after.
-func markedParagraph(t *testing.T, name, before, marked, after string, mark jsonMark) *Node {
+// treeRun is a run of a paragraph as the editor holds it, as the shared trees
+// (inlineWriterTreesPath) write it: its text and the marks over it.
+type treeRun struct {
+	Text  string     `json:"text"`
+	Marks []treeMark `json:"marks"`
+}
+
+// treeMark is a mark of a treeRun: its schema type, and the marker a strong or emphasis mark is
+// held with, `*` or `_`.
+type treeMark struct {
+	Type   string `json:"type"`
+	Marker string `json:"marker"`
+}
+
+// runsParagraph is a document of one paragraph whose text nodes are runs, in order.
+func runsParagraph(t *testing.T, name string, runs []treeRun) *Node {
 	t.Helper()
-	encoded, err := json.Marshal(&jsonNode{Type: "doc", Content: []*jsonNode{{Type: "paragraph", Content: []*jsonNode{
-		{Type: "text", Text: before},
-		{Type: "text", Text: marked, Marks: []jsonMark{mark}},
-		{Type: "text", Text: after},
-	}}}})
+	content := make([]*jsonNode, len(runs))
+	for index, run := range runs {
+		content[index] = &jsonNode{Type: "text", Text: run.Text}
+		for _, mark := range run.Marks {
+			encoded := jsonMark{Type: mark.Type}
+			if mark.Marker != "" {
+				encoded.Attrs = map[string]any{"marker": mark.Marker}
+			}
+			content[index].Marks = append(content[index].Marks, encoded)
+		}
+	}
+	encoded, err := json.Marshal(&jsonNode{Type: "doc", Content: []*jsonNode{{Type: "paragraph", Content: content}}})
 	if err != nil {
 		t.Fatalf("%s: the input tree's JSON: %v", name, err)
 	}
@@ -1101,53 +1128,45 @@ func TestAByteOrderMarkOutsideADelimiterRunReadsBackInBothParsers(t *testing.T) 
 // delimiter run that a reference, punctuation to the flanking rules, would open or close
 // (flanksAsReference). Both readers take U+000B for whitespace; goldmark takes U+0085 for
 // whitespace where the browser editor's engine takes it for a letter; both take the noncharacter
-// U+1FFFE for a letter. Each row is one paragraph: plain `Alpha`, then a strong, emphasis or
+// U+1FFFE for a letter. Each row is a paragraph of the `replaced` set of the shared trees
+// (inlineWriterTreesPath), built as its tree: plain `Alpha`, then a strong, emphasis or
 // strikethrough mark over U+000B or U+0085 and `text`, or over the mark's word (`Bold`, `em`,
-// `del`) and that character, then plain `Omega`; or the character right before a strong run over
-// `!Zed` or `!x`, or right after one over `Zed!` or `x!`. Its rendering must hold no numeric
-// reference that both readers decode as U+FFFD, and each reader must read it back as one
-// paragraph whose text holds the character once and no U+FFFD. The mark may be lost.
+// `del`) and that character, then plain `Omega`; U+000B, U+0085 or U+1FFFE right before a strong
+// run over `!Zed` or `!x`, or right after one over `Zed!` or `x!`; or the noncharacter U+10FFFF
+// right before a strong run over U+00A0 and `text`, where a letter would be written as a
+// reference beside the no-break space's. Its rendering must hold no numeric reference that both
+// readers decode as U+FFFD, and each reader must read it back as one paragraph whose text holds
+// the row's character once and no U+FFFD. The mark may be lost.
 func TestRenderWritesNoReplacementReference(t *testing.T) {
 	t.Parallel()
-	strong := jsonMark{Type: "strong", Attrs: map[string]any{"marker": "*"}}
-	marks := []struct {
-		name, word string
-		mark       jsonMark
-	}{
-		{"strong", "Bold", strong},
-		{"emphasis", "em", jsonMark{Type: "emphasis", Attrs: map[string]any{"marker": "*"}}},
-		{"strikethrough", "del", jsonMark{Type: "strike_through"}},
+	raw, err := os.ReadFile(inlineWriterTreesPath)
+	if err != nil {
+		t.Fatalf("read the trees: %v", err)
 	}
-	type row struct {
-		name                  string
-		character             rune
-		before, marked, after string
-		mark                  jsonMark
+	var shared struct {
+		Replaced []struct {
+			Name      string    `json:"name"`
+			Character string    `json:"character"`
+			Runs      []treeRun `json:"runs"`
+		} `json:"replaced"`
 	}
-	var rows []row
-	for _, character := range []rune{0x0B, 0x85} {
-		for _, mark := range marks {
-			rows = append(rows,
-				row{fmt.Sprintf("%s %U leading", mark.name, character), character, "Alpha", string(character) + "text", "Omega", mark.mark},
-				row{fmt.Sprintf("%s %U trailing", mark.name, character), character, "Alpha", mark.word + string(character), "Omega", mark.mark})
-		}
+	if err := json.Unmarshal(raw, &shared); err != nil {
+		t.Fatalf("decode the trees: %v", err)
 	}
-	for _, character := range []rune{0x0B, 0x85} {
-		rows = append(rows,
-			row{fmt.Sprintf("%U before strong", character), character, "x" + string(character), "!Zed", " y", strong},
-			row{fmt.Sprintf("%U after strong", character), character, "y ", "Zed!", string(character) + "x", strong})
-	}
-	rows = append(rows,
-		row{"U+1FFFE before strong", 0x1FFFE, "a\U0001FFFE", "!x", "b", strong},
-		row{"U+1FFFE after strong", 0x1FFFE, "a", "x!", "\U0001FFFEb", strong})
+	rows := shared.Replaced
 	names := make([]string, len(rows))
+	characters := make([]rune, len(rows))
 	trees := make([]*Node, len(rows))
 	for index, row := range rows {
-		names[index], trees[index] = row.name, markedParagraph(t, row.name, row.before, row.marked, row.after, row.mark)
+		character := []rune(row.Character)
+		if len(character) != 1 {
+			t.Fatalf("%s: the character %+q is not one code point", row.Name, row.Character)
+		}
+		names[index], characters[index], trees[index] = row.Name, character[0], runsParagraph(t, row.Name, row.Runs)
 	}
 	writings := renderings(t, names, trees)
 	readings := engineReadings(t, writings)
-	for index, row := range rows {
+	for index, name := range names {
 		var faults []string
 		if references := replacementReferences(writings[index]); len(references) > 0 {
 			faults = append(faults, fmt.Sprintf("the writing holds %s, which both readers decode as U+FFFD", strings.Join(references, ", ")))
@@ -1156,8 +1175,8 @@ func TestRenderWritesNoReplacementReference(t *testing.T) {
 		if err != nil {
 			faults = append(faults, fmt.Sprintf("Parse: %v", err))
 		}
-		goText, goFault := keptCharacterText(goRead, row.character)
-		engineText, engineFault := keptCharacterText(readings[index], row.character)
+		goText, goFault := keptCharacterText(goRead, characters[index])
+		engineText, engineFault := keptCharacterText(readings[index], characters[index])
 		if goFault != "" {
 			faults = append(faults, "Go reads "+goFault)
 		}
@@ -1165,7 +1184,7 @@ func TestRenderWritesNoReplacementReference(t *testing.T) {
 			faults = append(faults, "the engine reads "+engineFault)
 		}
 		if len(faults) > 0 {
-			t.Errorf("%s: %s\nwriting %+q\nGo reads %s\nthe engine reads %s", row.name, strings.Join(faults, "; "),
+			t.Errorf("%s: %s\nwriting %+q\nGo reads %s\nthe engine reads %s", name, strings.Join(faults, "; "),
 				writings[index], codePoints(goText), codePoints(engineText))
 		}
 	}

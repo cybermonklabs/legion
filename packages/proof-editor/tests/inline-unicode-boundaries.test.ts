@@ -27,6 +27,11 @@
  * that decode as U+FFFD are written raw` holds this writer to writing no reference that either
  * reader decodes as U+FFFD, and the browser row of the same name reads its Markdown, and the live
  * editor's, with Go's reader too.
+ *
+ * That row and `touching underscore marks keep both marks` take their paragraphs from
+ * `tests/fixtures/inline-writer-trees.json`, each the tree the editor holds and the reading both
+ * readers must give back, which Go's `TestRenderWritesNoReplacementReference` and the browser
+ * rows of `packages/dispatch/e2e/inline-writer-boundaries.e2e.ts` read too.
  */
 
 import { beforeAll, expect, test } from "bun:test";
@@ -69,6 +74,31 @@ const { fixtures }: { readonly fixtures: readonly Fixture[] } = JSON.parse(
   readFileSync(new URL("./fixtures/inline-unicode-boundaries.json", import.meta.url), "utf8")
 );
 
+/** A run of a paragraph of `tests/fixtures/inline-writer-trees.json`: its text, and its marks,
+ *  each by its schema type and, for strong and emphasis, the marker it is held with. */
+interface TreeRun {
+  readonly text: string;
+  readonly marks: readonly { readonly type: string; readonly marker?: string }[];
+}
+
+/** A paragraph of `tests/fixtures/inline-writer-trees.json`: its name, its runs as the editor
+ *  holds them, in order, and the reading both readers must give back. */
+interface WriterTree {
+  readonly name: string;
+  readonly runs: readonly TreeRun[];
+  readonly reading: Reading;
+}
+
+/** The shared trees this file reads: the paragraphs of `characters that decode as U+FFFD are
+ *  written raw`, each with the character it must hold once, and of `touching underscore marks
+ *  keep both marks`. */
+const trees: {
+  readonly replaced: readonly (WriterTree & { readonly character: string })[];
+  readonly touching: readonly WriterTree[];
+} = JSON.parse(
+  readFileSync(new URL("./fixtures/inline-writer-trees.json", import.meta.url), "utf8")
+);
+
 /** Each mark's schema mark, the word its trailing case marks, and its delimiter. */
 const MARKS: Record<
   MarkName,
@@ -107,15 +137,23 @@ function plainNodes(text: string): DocumentJSON[] {
     ]);
 }
 
-/** A text node of `text` with no mark. */
-const plain = (text: string): DocumentJSON => ({ type: "text", text });
-
-/** A text node of `text` under strong or emphasis held with `marker`. */
-const marked = (text: string, type: "strong" | "emphasis", marker: string): DocumentJSON => ({
-  type: "text",
-  text,
-  marks: [{ type, attrs: { marker } }],
-});
+/** `runs` as a document of one paragraph: each run a text node under its marks, a strong or
+ *  emphasis mark held with its marker. */
+function paragraphDocument(runs: readonly TreeRun[]): DocumentJSON {
+  const content = runs.map(
+    ({ text, marks }): DocumentJSON =>
+      marks.length === 0
+        ? { type: "text", text }
+        : {
+            type: "text",
+            text,
+            marks: marks.map(({ type, marker }) =>
+              marker === undefined ? { type } : { type, attrs: { marker } }
+            ),
+          }
+  );
+  return { type: "doc", content: [{ type: "paragraph", content }] };
+}
 
 /** Each code point of `text` as its hexadecimal numeric character reference, and each line feed,
  *  a hard break, as a backslash before a line feed. */
@@ -224,11 +262,6 @@ test("headless Unicode boundary fixtures retain text and marks", () => {
   );
 });
 
-/** The characters whose numeric character reference both readers decode as U+FFFD
- *  (micromark-util-decode-numeric-character-reference, and Go's reader alike): a vertical tab and
- *  the next-line control. */
-const REPLACED = [0xb, 0x85];
-
 /** `point` as `U+` and at least four upper-case hexadecimal digits. */
 function codePointName(point: number): string {
   return `U+${point.toString(16).toUpperCase().padStart(4, "0")}`;
@@ -245,82 +278,19 @@ function holdsReplacedReference(markdown: string): boolean {
 }
 
 test("characters that decode as U+FFFD are written raw", () => {
-  // Plain `Alpha`, the mark over the character and `text` (leading) or over the mark's word and
-  // the character (trailing), and plain `Omega`, built as the document: no Markdown spelling of
-  // such a run reads as this tree in both readers.
-  const inside = (Object.keys(MARKS) as MarkName[]).flatMap((mark) =>
-    REPLACED.flatMap((point) =>
-      (["leading", "trailing"] as const).map((edge) => {
-        const char = String.fromCodePoint(point);
-        const words = MARKED[edge](char, MARKS[mark].leftWord);
-        return {
-          name: `${mark} ${codePointName(point)} ${edge}`,
-          char,
-          content: [
-            plain("Alpha"),
-            { type: "text", text: words, marks: [MARKS[mark].mark] },
-            plain("Omega"),
-          ],
-          declared: {
-            text: `Alpha${words}Omega`,
-            marks: [[MARKS[mark].mark.type, 5, 5 + [...words].length]],
-          } satisfies Reading,
-        };
-      })
-    )
-  );
-  // The character right outside a strong run whose words start or end with punctuation, where a
-  // letter would be written as a reference: each of `REPLACED`, and U+1FFFE, which the writer
-  // meets one half of its surrogate pair at a time. And U+10FFFF right before a run whose words
-  // start with a no-break space, where both would be written as references.
-  const outside = [
-    ...REPLACED.flatMap((point) => {
-      const char = String.fromCodePoint(point);
-      return [
-        {
-          name: `${codePointName(point)} before strong`,
-          char,
-          content: [plain(`x${char}`), marked("!Zed", "strong", "*"), plain(" y")],
-          declared: { text: `x${char}!Zed y`, marks: [["strong", 2, 6]] } satisfies Reading,
-        },
-        {
-          name: `${codePointName(point)} after strong`,
-          char,
-          content: [plain("y "), marked("Zed!", "strong", "*"), plain(`${char}x`)],
-          declared: { text: `y Zed!${char}x`, marks: [["strong", 2, 6]] } satisfies Reading,
-        },
-      ];
-    }),
-    {
-      name: "U+1FFFE before strong",
-      char: "\u{1FFFE}",
-      content: [plain("a\u{1FFFE}"), marked("!x", "strong", "*"), plain("b")],
-      declared: { text: "a\u{1FFFE}!xb", marks: [["strong", 2, 4]] } satisfies Reading,
-    },
-    {
-      name: "U+1FFFE after strong",
-      char: "\u{1FFFE}",
-      content: [plain("a"), marked("x!", "strong", "*"), plain("\u{1FFFE}b")],
-      declared: { text: "ax!\u{1FFFE}b", marks: [["strong", 1, 3]] } satisfies Reading,
-    },
-    {
-      name: "U+10FFFF before strong U+00A0 leading",
-      char: "\u{10FFFF}",
-      content: [plain("Alpha\u{10FFFF}"), marked("\u00A0text", "strong", "*"), plain("Omega")],
-      declared: {
-        text: "Alpha\u{10FFFF}\u00A0textOmega",
-        marks: [["strong", 6, 11]],
-      } satisfies Reading,
-    },
-  ];
-  const rows = [...inside, ...outside].map(({ name, char, content, declared }) => ({
+  // The paragraphs of the shared trees' `replaced` set, each built as the document: no Markdown
+  // spelling of such a run reads as its tree in both readers. Twelve hold plain `Alpha`, the mark
+  // over U+000B or U+0085 and `text` (leading) or over the mark's word and the character
+  // (trailing), and plain `Omega`. Six hold the character right outside a strong run whose words
+  // start or end with punctuation, where a letter would be written as a reference: U+000B, U+0085,
+  // and U+1FFFE, which the writer meets one half of its surrogate pair at a time. And one holds
+  // U+10FFFF right before a run whose words start with a no-break space, where both would be
+  // written as references.
+  const rows = trees.replaced.map(({ name, character, runs, reading }) => ({
     name,
-    char,
-    declared,
-    doc: documentFromJSON(engine.schema, {
-      type: "doc",
-      content: [{ type: "paragraph", content }],
-    }),
+    char: character,
+    declared: reading,
+    doc: documentFromJSON(engine.schema, paragraphDocument(runs)),
   }));
 
   // Each input tree first reads as declared, so the writer is held only to the paragraph it is
@@ -353,110 +323,18 @@ test("characters that decode as U+FFFD are written raw", () => {
 });
 
 test("touching underscore marks keep both marks", () => {
-  // Words under strong or emphasis held with the marker `_` or `*`, built as the document: `Zed`
-  // under a first mark directly followed by `More` under a second, two marks of one kind and one
-  // marker being one mark over `ZedMore`; `b` alone under a mark held with `_`, between the
-  // letters `a` and `c`; and a mark held with `_` whose run cannot open or close where it stands,
-  // beside a literal `*` or a mark whose marker is `*`. The writer writes each mark with the
-  // marker it holds, and with `*` where a run of `_` could not open or close where it stands,
-  // save beside a mark of its own kind whose marker is `*`.
-  type Kind = "strong" | "emphasis";
-  const touching: [Kind, string, Kind, string][] = [
-    ["strong", "_", "emphasis", "_"],
-    ["emphasis", "_", "strong", "_"],
-    ["strong", "_", "strong", "_"],
-    ["emphasis", "_", "emphasis", "_"],
-    ["strong", "_", "strong", "*"],
-    ["strong", "*", "strong", "_"],
-    ["emphasis", "_", "emphasis", "*"],
-    ["emphasis", "*", "emphasis", "_"],
-  ];
-  const rows = [
-    ...touching.map(([first, firstMarker, second, secondMarker]) => ({
-      name: `${first} ${firstMarker} then ${second} ${secondMarker}`,
-      content: [marked("Zed", first, firstMarker), marked("More", second, secondMarker)],
-      declared: {
-        text: "ZedMore",
-        marks:
-          first === second
-            ? [[first, 0, 7]]
-            : [
-                [first, 0, 3],
-                [second, 3, 7],
-              ],
-      } satisfies Reading,
-    })),
-    ...(["strong", "emphasis"] as const).map((kind) => ({
-      name: `${kind} _ alone`,
-      content: [plain("a"), marked("b", kind, "_"), plain("c")],
-      declared: { text: "abc", marks: [[kind, 1, 2]] } satisfies Reading,
-    })),
-    {
-      name: "emphasis _ after a literal *",
-      content: [plain("a*"), marked("b", "emphasis", "_"), plain("c")],
-      declared: { text: "a*bc", marks: [["emphasis", 2, 3]] } satisfies Reading,
-    },
-    {
-      name: "emphasis _ before strong *",
-      content: [plain("a"), marked("b", "emphasis", "_"), marked("c", "strong", "*")],
-      declared: {
-        text: "abc",
-        marks: [
-          ["emphasis", 1, 2],
-          ["strong", 2, 3],
-        ],
-      } satisfies Reading,
-    },
-    {
-      name: "emphasis _ after strong * before a letter",
-      content: [marked("Zed", "strong", "*"), marked("More", "emphasis", "_"), plain("x")],
-      declared: {
-        text: "ZedMorex",
-        marks: [
-          ["strong", 0, 3],
-          ["emphasis", 3, 7],
-        ],
-      } satisfies Reading,
-    },
-    {
-      name: "emphasis _ after a letter before strong *",
-      content: [plain("x"), marked("Zed", "emphasis", "_"), marked("More", "strong", "*")],
-      declared: {
-        text: "xZedMore",
-        marks: [
-          ["emphasis", 1, 4],
-          ["strong", 4, 8],
-        ],
-      } satisfies Reading,
-    },
-    {
-      name: "strong _ after emphasis _ before a letter",
-      content: [marked("Zed", "emphasis", "_"), marked("More", "strong", "_"), plain("x")],
-      declared: {
-        text: "ZedMorex",
-        marks: [
-          ["emphasis", 0, 3],
-          ["strong", 3, 7],
-        ],
-      } satisfies Reading,
-    },
-    {
-      name: "emphasis _ after emphasis * before a letter",
-      content: [marked("Zed", "emphasis", "*"), marked("More", "emphasis", "_"), plain("x")],
-      declared: { text: "ZedMorex", marks: [["emphasis", 0, 7]] } satisfies Reading,
-    },
-    {
-      name: "strong _ after a literal * before a letter",
-      content: [plain("see a*"), marked("Zed", "strong", "_"), plain("b here")],
-      declared: { text: "see a*Zedb here", marks: [["strong", 6, 9]] } satisfies Reading,
-    },
-  ].map(({ name, content, declared }) => ({
+  // The paragraphs of the shared trees' `touching` set, each built as the document: words under
+  // strong or emphasis held with the marker `_` or `*`, `Zed` under a first mark directly
+  // followed by `More` under a second, two marks of one kind and one marker being one mark over
+  // `ZedMore`; `b` alone under a mark held with `_`, between the letters `a` and `c`; and a mark
+  // held with `_` whose run cannot open or close where it stands, beside a literal `*` or a mark
+  // whose marker is `*`. The writer writes each mark with the marker it holds, and with `*` where
+  // a run of `_` could not open or close where it stands, save beside a mark of its own kind whose
+  // marker is `*`.
+  const rows = trees.touching.map(({ name, runs, reading }) => ({
     name,
-    declared,
-    doc: documentFromJSON(engine.schema, {
-      type: "doc",
-      content: [{ type: "paragraph", content }],
-    }),
+    declared: reading,
+    doc: documentFromJSON(engine.schema, paragraphDocument(runs)),
   }));
 
   const inputs = rows.flatMap(({ name, doc, declared }) => {

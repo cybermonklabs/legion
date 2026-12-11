@@ -260,6 +260,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
         "//packages/proof-editor:tests/fixtures/inline-unicode-boundaries.json",  # keep
+        "//packages/proof-editor:tests/fixtures/inline-writer-trees.json",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],

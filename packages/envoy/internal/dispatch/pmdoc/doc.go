@@ -95,15 +95,20 @@
 //     puts under a mark from whitespace written as it is - and its seed is that
 //     tree's spelling as references: the tree comes first and the seed from it,
 //     where a corpus file's tree is the engine's parse of its markdown.
-//   - the paragraphs of `characters that decode as U+FFFD are written raw` and
-//     TestRenderWritesNoReplacementReference - a control character or a
-//     noncharacter inside or right beside a strong, emphasis or strikethrough
-//     run - which TestRenderWritesNoReplacementReference,
-//     packages/proof-editor/tests/inline-unicode-boundaries.test.ts and the
-//     browser row of the same name in
-//     packages/dispatch/e2e/inline-writer-boundaries.e2e.ts each build as a
-//     tree, because no Markdown spelling of such a run reads as its tree in both
-//     readers.
+//   - packages/proof-editor/tests/fixtures/inline-writer-trees.json keeps three
+//     sets of paragraphs, each as the tree the editor holds, run by run, with
+//     the reading both readers must give back: this package's
+//     TestRenderWritesNoReplacementReference reads `replaced`,
+//     packages/proof-editor/tests/inline-unicode-boundaries.test.ts reads
+//     `replaced` and `touching`, and the browser rows of
+//     packages/dispatch/e2e/inline-writer-boundaries.e2e.ts read all three. No
+//     parse gives such a tree, where a corpus file's tree is the engine's parse
+//     of its markdown: `replaced` holds a control character or a noncharacter
+//     inside or right beside a strong, emphasis or strikethrough run, and no
+//     Markdown spelling of such a run reads as its tree in both readers;
+//     `touching` holds marks held with `_`, which no parse gives, since a parse
+//     holds every mark with `*`; and `astral` holds paragraphs as a paste
+//     leaves them, a space under strong among them.
 //
 // testdata/fixtures.json and testdata/splices.json are generated, not
 // hand-written. To add a document fixture, drop a markdown file in

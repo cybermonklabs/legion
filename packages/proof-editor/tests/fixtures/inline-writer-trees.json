@@ -1,0 +1,517 @@
+{
+  "replaced": [
+    {
+      "name": "strong U+000B leading",
+      "character": "\u000b",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "\u000btext", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "Alpha\u000btextOmega", "marks": [["strong", 5, 10]] }
+    },
+    {
+      "name": "strong U+000B trailing",
+      "character": "\u000b",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "Bold\u000b", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "AlphaBold\u000bOmega", "marks": [["strong", 5, 10]] }
+    },
+    {
+      "name": "strong U+0085 leading",
+      "character": "\u0085",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "\u0085text", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "Alpha\u0085textOmega", "marks": [["strong", 5, 10]] }
+    },
+    {
+      "name": "strong U+0085 trailing",
+      "character": "\u0085",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "Bold\u0085", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "AlphaBold\u0085Omega", "marks": [["strong", 5, 10]] }
+    },
+    {
+      "name": "emphasis U+000B leading",
+      "character": "\u000b",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "\u000btext", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "Alpha\u000btextOmega", "marks": [["emphasis", 5, 10]] }
+    },
+    {
+      "name": "emphasis U+000B trailing",
+      "character": "\u000b",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "em\u000b", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "Alphaem\u000bOmega", "marks": [["emphasis", 5, 8]] }
+    },
+    {
+      "name": "emphasis U+0085 leading",
+      "character": "\u0085",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "\u0085text", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "Alpha\u0085textOmega", "marks": [["emphasis", 5, 10]] }
+    },
+    {
+      "name": "emphasis U+0085 trailing",
+      "character": "\u0085",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "em\u0085", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "Alphaem\u0085Omega", "marks": [["emphasis", 5, 8]] }
+    },
+    {
+      "name": "strikethrough U+000B leading",
+      "character": "\u000b",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "\u000btext", "marks": [{ "type": "strike_through" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "Alpha\u000btextOmega", "marks": [["strike_through", 5, 10]] }
+    },
+    {
+      "name": "strikethrough U+000B trailing",
+      "character": "\u000b",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "del\u000b", "marks": [{ "type": "strike_through" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "Alphadel\u000bOmega", "marks": [["strike_through", 5, 9]] }
+    },
+    {
+      "name": "strikethrough U+0085 leading",
+      "character": "\u0085",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "\u0085text", "marks": [{ "type": "strike_through" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "Alpha\u0085textOmega", "marks": [["strike_through", 5, 10]] }
+    },
+    {
+      "name": "strikethrough U+0085 trailing",
+      "character": "\u0085",
+      "runs": [
+        { "text": "Alpha", "marks": [] },
+        { "text": "del\u0085", "marks": [{ "type": "strike_through" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "Alphadel\u0085Omega", "marks": [["strike_through", 5, 9]] }
+    },
+    {
+      "name": "U+000B before strong",
+      "character": "\u000b",
+      "runs": [
+        { "text": "x\u000b", "marks": [] },
+        { "text": "!Zed", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": " y", "marks": [] }
+      ],
+      "reading": { "text": "x\u000b!Zed y", "marks": [["strong", 2, 6]] }
+    },
+    {
+      "name": "U+000B after strong",
+      "character": "\u000b",
+      "runs": [
+        { "text": "y ", "marks": [] },
+        { "text": "Zed!", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "\u000bx", "marks": [] }
+      ],
+      "reading": { "text": "y Zed!\u000bx", "marks": [["strong", 2, 6]] }
+    },
+    {
+      "name": "U+0085 before strong",
+      "character": "\u0085",
+      "runs": [
+        { "text": "x\u0085", "marks": [] },
+        { "text": "!Zed", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": " y", "marks": [] }
+      ],
+      "reading": { "text": "x\u0085!Zed y", "marks": [["strong", 2, 6]] }
+    },
+    {
+      "name": "U+0085 after strong",
+      "character": "\u0085",
+      "runs": [
+        { "text": "y ", "marks": [] },
+        { "text": "Zed!", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "\u0085x", "marks": [] }
+      ],
+      "reading": { "text": "y Zed!\u0085x", "marks": [["strong", 2, 6]] }
+    },
+    {
+      "name": "U+1FFFE before strong",
+      "character": "\ud83f\udffe",
+      "runs": [
+        { "text": "a\ud83f\udffe", "marks": [] },
+        { "text": "!x", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "b", "marks": [] }
+      ],
+      "reading": { "text": "a\ud83f\udffe!xb", "marks": [["strong", 2, 4]] }
+    },
+    {
+      "name": "U+1FFFE after strong",
+      "character": "\ud83f\udffe",
+      "runs": [
+        { "text": "a", "marks": [] },
+        { "text": "x!", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "\ud83f\udffeb", "marks": [] }
+      ],
+      "reading": { "text": "ax!\ud83f\udffeb", "marks": [["strong", 1, 3]] }
+    },
+    {
+      "name": "U+10FFFF before strong U+00A0 leading",
+      "character": "\udbff\udfff",
+      "runs": [
+        { "text": "Alpha\udbff\udfff", "marks": [] },
+        { "text": "\u00a0text", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "Omega", "marks": [] }
+      ],
+      "reading": { "text": "Alpha\udbff\udfff\u00a0textOmega", "marks": [["strong", 6, 11]] }
+    }
+  ],
+  "touching": [
+    {
+      "name": "strong _ then emphasis _",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "_" }] },
+        { "text": "More", "marks": [{ "type": "emphasis", "marker": "_" }] }
+      ],
+      "reading": { "text": "ZedMore", "marks": [["strong", 0, 3], ["emphasis", 3, 7]] }
+    },
+    {
+      "name": "emphasis _ then strong _",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "More", "marks": [{ "type": "strong", "marker": "_" }] }
+      ],
+      "reading": { "text": "ZedMore", "marks": [["emphasis", 0, 3], ["strong", 3, 7]] }
+    },
+    {
+      "name": "strong _ then strong _",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "_" }] },
+        { "text": "More", "marks": [{ "type": "strong", "marker": "_" }] }
+      ],
+      "reading": { "text": "ZedMore", "marks": [["strong", 0, 7]] }
+    },
+    {
+      "name": "emphasis _ then emphasis _",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "More", "marks": [{ "type": "emphasis", "marker": "_" }] }
+      ],
+      "reading": { "text": "ZedMore", "marks": [["emphasis", 0, 7]] }
+    },
+    {
+      "name": "strong _ then strong *",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "_" }] },
+        { "text": "More", "marks": [{ "type": "strong", "marker": "*" }] }
+      ],
+      "reading": { "text": "ZedMore", "marks": [["strong", 0, 7]] }
+    },
+    {
+      "name": "strong * then strong _",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "More", "marks": [{ "type": "strong", "marker": "_" }] }
+      ],
+      "reading": { "text": "ZedMore", "marks": [["strong", 0, 7]] }
+    },
+    {
+      "name": "emphasis _ then emphasis *",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "More", "marks": [{ "type": "emphasis", "marker": "*" }] }
+      ],
+      "reading": { "text": "ZedMore", "marks": [["emphasis", 0, 7]] }
+    },
+    {
+      "name": "emphasis * then emphasis _",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "More", "marks": [{ "type": "emphasis", "marker": "_" }] }
+      ],
+      "reading": { "text": "ZedMore", "marks": [["emphasis", 0, 7]] }
+    },
+    {
+      "name": "strong _ alone",
+      "runs": [
+        { "text": "a", "marks": [] },
+        { "text": "b", "marks": [{ "type": "strong", "marker": "_" }] },
+        { "text": "c", "marks": [] }
+      ],
+      "reading": { "text": "abc", "marks": [["strong", 1, 2]] }
+    },
+    {
+      "name": "emphasis _ alone",
+      "runs": [
+        { "text": "a", "marks": [] },
+        { "text": "b", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "c", "marks": [] }
+      ],
+      "reading": { "text": "abc", "marks": [["emphasis", 1, 2]] }
+    },
+    {
+      "name": "emphasis _ after a literal *",
+      "runs": [
+        { "text": "a*", "marks": [] },
+        { "text": "b", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "c", "marks": [] }
+      ],
+      "reading": { "text": "a*bc", "marks": [["emphasis", 2, 3]] }
+    },
+    {
+      "name": "emphasis _ before strong *",
+      "runs": [
+        { "text": "a", "marks": [] },
+        { "text": "b", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "c", "marks": [{ "type": "strong", "marker": "*" }] }
+      ],
+      "reading": { "text": "abc", "marks": [["emphasis", 1, 2], ["strong", 2, 3]] }
+    },
+    {
+      "name": "emphasis _ after strong * before a letter",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "More", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "ZedMorex", "marks": [["strong", 0, 3], ["emphasis", 3, 7]] }
+    },
+    {
+      "name": "emphasis _ after a letter before strong *",
+      "runs": [
+        { "text": "x", "marks": [] },
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "More", "marks": [{ "type": "strong", "marker": "*" }] }
+      ],
+      "reading": { "text": "xZedMore", "marks": [["emphasis", 1, 4], ["strong", 4, 8]] }
+    },
+    {
+      "name": "strong _ after emphasis _ before a letter",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "More", "marks": [{ "type": "strong", "marker": "_" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "ZedMorex", "marks": [["emphasis", 0, 3], ["strong", 3, 7]] }
+    },
+    {
+      "name": "emphasis _ after emphasis * before a letter",
+      "runs": [
+        { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "More", "marks": [{ "type": "emphasis", "marker": "_" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "ZedMorex", "marks": [["emphasis", 0, 7]] }
+    },
+    {
+      "name": "strong _ after a literal * before a letter",
+      "runs": [
+        { "text": "see a*", "marks": [] },
+        { "text": "Zed", "marks": [{ "type": "strong", "marker": "_" }] },
+        { "text": "b here", "marks": [] }
+      ],
+      "reading": { "text": "see a*Zedb here", "marks": [["strong", 6, 9]] }
+    }
+  ],
+  "astral": [
+    {
+      "name": "strong U+1F600 alone",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": "\ud83d\ude00", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "A\ud83d\ude00x", "marks": [["strong", 1, 2]] }
+    },
+    {
+      "name": "emphasis U+1F600 alone",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": "\ud83d\ude00", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "A\ud83d\ude00x", "marks": [["emphasis", 1, 2]] }
+    },
+    {
+      "name": "strikethrough U+1F600 alone",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": "\ud83d\ude00", "marks": [{ "type": "strike_through" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "A\ud83d\ude00x", "marks": [["strike_through", 1, 2]] }
+    },
+    {
+      "name": "strong and emphasis Mid U+1F600 after a strong space",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": " ", "marks": [{ "type": "strong", "marker": "*" }] },
+        {
+          "text": "Mid\ud83d\ude00",
+          "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+        },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "A Mid\ud83d\ude00x", "marks": [["emphasis", 2, 6], ["strong", 2, 6]] }
+    },
+    {
+      "name": "strong and emphasis U+1F600 alone after a space",
+      "runs": [
+        { "text": "A ", "marks": [] },
+        {
+          "text": "\ud83d\ude00",
+          "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+        },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "A \ud83d\ude00x", "marks": [["emphasis", 2, 3], ["strong", 2, 3]] }
+    },
+    {
+      "name": "strong U+1F1EBU+1F1F7 alone",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": "\ud83c\uddeb\ud83c\uddf7", "marks": [{ "type": "strong", "marker": "*" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "A\ud83c\uddeb\ud83c\uddf7x", "marks": [["strong", 1, 3]] }
+    },
+    {
+      "name": "emphasis U+1F1EBU+1F1F7 alone",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": "\ud83c\uddeb\ud83c\uddf7", "marks": [{ "type": "emphasis", "marker": "*" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "A\ud83c\uddeb\ud83c\uddf7x", "marks": [["emphasis", 1, 3]] }
+    },
+    {
+      "name": "strikethrough U+1F1EBU+1F1F7 alone",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": "\ud83c\uddeb\ud83c\uddf7", "marks": [{ "type": "strike_through" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "A\ud83c\uddeb\ud83c\uddf7x", "marks": [["strike_through", 1, 3]] }
+    },
+    {
+      "name": "strong and emphasis Mid U+1F1EBU+1F1F7 after a strong space",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": " ", "marks": [{ "type": "strong", "marker": "*" }] },
+        {
+          "text": "Mid\ud83c\uddeb\ud83c\uddf7",
+          "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+        },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": {
+        "text": "A Mid\ud83c\uddeb\ud83c\uddf7x",
+        "marks": [["emphasis", 2, 7], ["strong", 2, 7]]
+      }
+    },
+    {
+      "name": "strong and emphasis U+1F1EBU+1F1F7 alone after a space",
+      "runs": [
+        { "text": "A ", "marks": [] },
+        {
+          "text": "\ud83c\uddeb\ud83c\uddf7",
+          "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+        },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": {
+        "text": "A \ud83c\uddeb\ud83c\uddf7x",
+        "marks": [["emphasis", 2, 4], ["strong", 2, 4]]
+      }
+    },
+    {
+      "name": "strong U+1F469U+200DU+1F4BB alone",
+      "runs": [
+        { "text": "A", "marks": [] },
+        {
+          "text": "\ud83d\udc69\u200d\ud83d\udcbb",
+          "marks": [{ "type": "strong", "marker": "*" }]
+        },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "A\ud83d\udc69\u200d\ud83d\udcbbx", "marks": [["strong", 1, 4]] }
+    },
+    {
+      "name": "emphasis U+1F469U+200DU+1F4BB alone",
+      "runs": [
+        { "text": "A", "marks": [] },
+        {
+          "text": "\ud83d\udc69\u200d\ud83d\udcbb",
+          "marks": [{ "type": "emphasis", "marker": "*" }]
+        },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "A\ud83d\udc69\u200d\ud83d\udcbbx", "marks": [["emphasis", 1, 4]] }
+    },
+    {
+      "name": "strikethrough U+1F469U+200DU+1F4BB alone",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": "\ud83d\udc69\u200d\ud83d\udcbb", "marks": [{ "type": "strike_through" }] },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": { "text": "A\ud83d\udc69\u200d\ud83d\udcbbx", "marks": [["strike_through", 1, 4]] }
+    },
+    {
+      "name": "strong and emphasis Mid U+1F469U+200DU+1F4BB after a strong space",
+      "runs": [
+        { "text": "A", "marks": [] },
+        { "text": " ", "marks": [{ "type": "strong", "marker": "*" }] },
+        {
+          "text": "Mid\ud83d\udc69\u200d\ud83d\udcbb",
+          "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+        },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": {
+        "text": "A Mid\ud83d\udc69\u200d\ud83d\udcbbx",
+        "marks": [["emphasis", 2, 8], ["strong", 2, 8]]
+      }
+    },
+    {
+      "name": "strong and emphasis U+1F469U+200DU+1F4BB alone after a space",
+      "runs": [
+        { "text": "A ", "marks": [] },
+        {
+          "text": "\ud83d\udc69\u200d\ud83d\udcbb",
+          "marks": [{ "type": "strong", "marker": "*" }, { "type": "emphasis", "marker": "*" }]
+        },
+        { "text": "x", "marks": [] }
+      ],
+      "reading": {
+        "text": "A \ud83d\udc69\u200d\ud83d\udcbbx",
+        "marks": [["emphasis", 2, 5], ["strong", 2, 5]]
+      }
+    }
+  ]
+}
