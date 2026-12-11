@@ -912,6 +912,17 @@ harness_test(
     data = ["//:.github/workflows/worker-image.yaml"],
 )
 
+# Job test: the worker image's kept step, which keeps or replaces the image its commit's tag names
+# (a stand-in docker and gh).
+harness_test(
+    name = "worker_image_keep_tag_test",
+    src = "worker-image-keep-tag.test.sh",
+    data = [
+        "test-lib.sh",
+        "worker-image-keep-tag.sh",
+    ],
+)
+
 # Job test: e2e.yaml's head-worker-image job, which dispatches the worker image's build of the
 # run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
 # captured answers under testdata/dispatch-worker-image, and the script sources gh-read.sh.
@@ -1317,6 +1328,7 @@ exports_files(
         "tool-fallback-nowhere-controls.sh",
         "tool-fallback-package-blobs.sh",
         "tool-fallback-row-call-sites.sh",
+        "worker-image-keep-tag.sh",
         "workflow_paths.py",
     ],
     visibility = [

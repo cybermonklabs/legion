@@ -1371,6 +1371,7 @@ job_steps_test(
         ":action_setup_bazel",
         "//:.github/workflows/worker-image.yaml",
         "//.github/scripts:repo-paths.sh",
+        "//.github/scripts:worker-image-keep-tag.sh",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/api:version.go",
         "//scripts:daemon-contract-order.sh",

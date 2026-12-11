@@ -3764,9 +3764,10 @@ single refusal. The steps, and why those hosts, are in the called file.
 GitHub refuses a run whose calling job grants less than the called workflow's jobs declare,
 whatever their `if:`
 (.github/ci-notes/release.md#why-the-worker-image-call-declares-every-scope-worker-imageyaml-names
-says the same): its workflow-level block
-(the build's packages: write, and the actions: read and checks: write of its ci-ok-report
-step) and its `attest` job's id-token and attestations: write. A merge-group run skips `attest`,
+says the same): its workflow-level block, which applies to the build (packages: write, the
+actions: read and checks: write of its ci-ok-report step, and attestations: read for its kept
+step's read of the image's attestations), and the id-token and attestations: write of the block
+its `attest` job declares for itself. A merge-group run skips `attest`,
 whose `if:` requires `github.event_name != 'merge_group'`
 (.github/ci-notes/ci-job-worker-image.md#why-a-merge-group-pushes-and-attests-nothing), and,
 passing no `attest_digest`, leaves it empty, so the build job runs.
