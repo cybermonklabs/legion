@@ -3007,8 +3007,8 @@ const (
 	SessionAnswerKindDeclined = "declined"
 )
 
-// SessionAnswer relations: what an item is to the session Dispatch delivered it to, spelled as
-// SESSION_ANSWER_RELATIONS in packages/contracts/src/dispatch-api.ts spells them.
+// SessionAnswer relations tell what an item is to the session that received it.
+// packages/contracts/src/dispatch-api-limits.ts defines SESSION_ANSWER_RELATIONS.
 // answered_your_ask, declined_your_ask and replied_on_your_ask are for a session that owns the
 // ask: it wrote the ask or follows it (ask_followers). Any other session the same answer or
 // decline reached reads answered_an_ask or declined_an_ask.
@@ -4520,7 +4520,7 @@ type ArtifactReferences struct {
 // every node of another kind. A block of a comment or a message carries its post's EditedAt and
 // mark too, so a block quoted from a corrected post says so.
 type GraphNode struct {
-	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,risk,role,session"`
+	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
 	ID             string      `json:"id"`
 	BlockID        string      `json:"block_id,omitempty"`
 	IssueKey       *string     `json:"issue_key,omitempty"`

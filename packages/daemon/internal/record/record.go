@@ -2115,23 +2115,11 @@ type PullRequest struct {
 	//
 	// The store keeps it in a table of its own, pull_request_settled_heads, one row for each head
 	// of the pull request's repository and number (migration 20261120144241 says why, and
-	// 20261204192929 keys it by the repository and number), which only the whole reads load:
-	// PullRequest, PullRequestOfTask, MergePullRequest, TaskPullRequests, PullRequestOnBranch,
-	// PullRequestByNumber and OpenPullRequestsOnBranch. A list read and a row read (PullRequestRow,
-	// PullRequestRowOfTask, MergePullRequestRow, TaskPullRequestRows, TaskPullRequestRowsOf,
-	// PullRequestRowOnBranch, PullRequestRowByNumber, OpenPullRequestRowsOnBranch, LeftPullRequests,
-	// PullRequestsOf, PullRequestSetsOf, PullRequestSetsAndMergesOf, OpenPullRequests,
-	// OpenPullRequestsOnBase) load none of it and mark their records (readBy), which PutPullRequest
-	// refuses.
+	// 20261204192929 keys it by the repository and number), which only the whole reads load.
 	SettledHeads []Settlement
-	// readBy names the read that made the record with none of what it remembers - the list reads
-	// OpenPullRequests, OpenPullRequestsOnBase, OpenPullRequestRowsOnBranch, PullRequestsOf,
-	// PullRequestSetsOf, PullRequestSetsAndMergesOf, TaskPullRequestRows, TaskPullRequestRowsOf and
-	// LeftPullRequests, and the row reads PullRequestRow, PullRequestRowOfTask, MergePullRequestRow,
-	// PullRequestRowOnBranch and PullRequestRowByNumber - and is "" for a record one of the whole
-	// reads made, or that no read made. Such a read loads neither SettledHeads nor HeadRun.Settled,
-	// so a write of its record would delete every remembered head: PutPullRequest refuses it,
-	// naming the read.
+	// readBy names the read that made the record with none of what it remembers, and is "" for a
+	// record a whole read made, or that no read made. A write of such a record would delete every
+	// remembered head, so PutPullRequest refuses it, naming the read.
 	readBy string
 	// Pushes are the branch's pushes the daemon still reads: every push whose own move, its two
 	// heads, the record has not made (Moves) - a push still on its way from the head, a link of a
@@ -2328,12 +2316,30 @@ type PullRequest struct {
 	// which refuses a completion at MergeForward.Head once the record's head has moved off it, or
 	// at the head of any merge forward of Earlier the record's head is not
 	// (HANDOFF_HEAD_MERGED_FORWARD); and the merger's start task, which names the landed head as
-	// the head to merge once the checks the repository requires pass.
+	// the head to merge as MergedHeadApproval says.
 	//
 	// It is no part of a head run's judgement (Judgement), so a replay of the run and a move of
 	// the head leave it as it is (classify's replayRun, withJudgement and advance): the arrival of
 	// a new head is what Landed records, not a reason to drop the ask.
 	MergeForward *MergeForward
+	// ForwardRead is the newest head observed in merging and its one Dispatch forward-merge
+	// answer, nil while none was observed in this stretch of work. It is independent of the
+	// merge-forward ask: making, replacing, withdrawing or landing an ask never changes it,
+	// and recording a read or its answer never changes the ask.
+	//
+	// Who writes it: Engine.readForwardMerge, after a synchronize or changed-head reopen in
+	// merging, which replaces the observation with a new identity even at a previously observed
+	// head; and Engine.forwardMergeComputed, which records its answer and frozen Clean verdict
+	// once, only while its generation, task, repository, number, base, head and identity still
+	// match and the issue still stands in merging in a tree that does not linger.
+	// What clears it: any transition into implementing (dropMergeForward), a move into
+	// awaiting_children, the issue leaving the workflow (clearMergeForward), and a new generation
+	// (Store.ClearGeneration), which end the stretch of work. A close and same-head reopen keep it.
+	//
+	// Who reads it: workflow's ForwardMergeReadAt, the outbox executor's fence before a read,
+	// and Engine.forwardMergeComputed, which applies the same fence before recording the answer.
+	// Neither pending nor answered observations move a phase, start a role or send a message.
+	ForwardRead *ForwardRead
 	// ConflictNotice is the delivery state of the notice of a confirmed conflict that no merge
 	// forward covers (workflow's tellConfirmedConflict), nil while no notice was assigned. It
 	// names the head and the issue generation it is of, and stands for that head and generation
@@ -2758,6 +2764,16 @@ func LetsImplementationMove(pr *PullRequest) bool {
 // columns it scans of a row (Postgres.PutPullRequest, clearPullRequests).
 func IssueMerged(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
+}
+
+// MergedIntoIssueBranch reports whether pr records a merge into another Legion issue's branch
+// (MergedIntoIssueBase): merged, but no merge of the issue (IssueMerged). It is nil-safe: no pull
+// request recorded is no such merge. A retro of such an issue sends its findings to the tree's
+// root architect, since the issue never reaches a next change, and the two readers that say so
+// ask it: the task of the retro beside the merge (workflow's handRetroTask) and the report of a
+// start in retro (workflow's startReport).
+func MergedIntoIssueBranch(pr *PullRequest) bool {
+	return pr != nil && pr.State == PullRequestMerged && pr.MergedIntoIssueBase
 }
 
 // Mergeability is GitHub's lazily computed verdict for whether a pull request's head can be merged
@@ -3913,6 +3929,10 @@ type Store interface {
 	// and regardless of its set, for workflow.endsSlotBinding's number-only approval lookup.
 	PullRequestRepositoriesOfNumber(ctx context.Context, tx pgx.Tx, issue string, number int) ([]string, error)
 	OpenPullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
+	// PullRequestRowsOnBranch is each pull request of repo recorded on branch, whatever its state
+	// and its issue, open ones first, then the newest merge first, then in number order, repo
+	// compared without case, as rows alone.
+	PullRequestRowsOnBranch(ctx context.Context, tx pgx.Tx, repo, branch string) ([]PullRequest, error)
 	// ClearedPullRequestClock is the clock (updated_at) of the newest lifecycle event pull request
 	// number of repo had applied when a new generation's clear deleted its row (ClearGeneration),
 	// repo compared without case as PullRequestByNumber compares it, and the zero time when no clear

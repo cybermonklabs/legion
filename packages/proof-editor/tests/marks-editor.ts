@@ -8,8 +8,9 @@ import {
   type ProofEditorHandle,
 } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
+import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import { withDomGlobals } from "./paste";
+import { type Clipboard, cellHolding, copySelection, selectCells, withDomGlobals } from "./paste";
 
 /**
  * The keydown each chord `press` sends, as a browser reports it. A browser reports Shift+Z as key
@@ -160,4 +161,36 @@ export async function withMarksEditor(
       await handle.destroy();
     }
   });
+}
+
+/** The clipboard a reader's copy of a table's cells writes: `markdown` loaded by `setMarkdown`
+ *  into an editor of the document service's block schema, and the cell selection a drag from the
+ *  cell holding `from` to the cell holding `to` makes, copied (`copySelection`). */
+export async function clipboardOfCells(
+  markdown: string,
+  from: string,
+  to: string
+): Promise<Required<Clipboard>> {
+  const ydoc = new Y.Doc();
+  try {
+    let copied: Required<Clipboard> = { html: "", text: "" };
+    await withMarksEditor(
+      ydoc,
+      ({ handle, view }) => {
+        handle.setMarkdown(markdown);
+        const { doc } = view.state;
+        selectCells(view, cellHolding(doc, from), cellHolding(doc, to));
+        copied = copySelection(view);
+      },
+      { access: "edit", blockSchema: serverBlockSchema }
+    );
+    if (!copied.html.includes(`>${to}<`)) {
+      throw new Error(
+        `the copy of the cells from ${JSON.stringify(from)} to ${JSON.stringify(to)} wrote no clipboard HTML holding them`
+      );
+    }
+    return copied;
+  } finally {
+    ydoc.destroy();
+  }
 }
