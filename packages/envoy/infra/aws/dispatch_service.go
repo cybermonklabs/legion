@@ -17,15 +17,15 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The broker-caller container: its name, where it writes its token and the line each write logs;
-// and the tailnet sidecar's state volume and the directory it mounts at.
+// The broker-caller container: its name and where it writes its token (each write logs
+// rendering.BrokerCallerWrittenLine); and the tailnet sidecar's state volume and the directory it
+// mounts at.
 const (
-	brokerCallerContainer   = "broker-caller"
-	tailnetStateVolume      = "tsnet-state"
-	tailnetStateDir         = "/var/lib/tailscale"
-	brokerCallerTokenDir    = "/run/dispatch-broker-caller"
-	brokerCallerTokenFile   = brokerCallerTokenDir + "/token"
-	brokerCallerWrittenLine = "dispatch-broker-caller: token written"
+	brokerCallerContainer = "broker-caller"
+	tailnetStateVolume    = "tsnet-state"
+	tailnetStateDir       = "/var/lib/tailscale"
+	brokerCallerTokenDir  = "/run/dispatch-broker-caller"
+	brokerCallerTokenFile = brokerCallerTokenDir + "/token"
 )
 
 // dispatchTargetGroup is the listener's target group: its ARN and its CloudWatch dimension.
@@ -480,12 +480,12 @@ func (b *dispatchBuild) newPrivateDns() error {
 	return err
 }
 
-// logAlarm is one Dispatch log line that pages: its filter's part and pattern, its metric, its
-// alarm's part and description, and how the alarm reads the metric.
+// logAlarm is the alarm on one of Dispatch's log metric filters: its part and description, and how
+// it reads the filter's metric.
 type logAlarm struct {
-	filter, pattern, metric, alarm, description string
-	period, evaluations, datapoints             int
-	operator, missing                           string
+	alarm, description              string
+	period, evaluations, datapoints int
+	operator, missing               string
 }
 
 // newAlarms registers the filters and alarms on Dispatch's log lines and, behind a listener, on its
@@ -493,39 +493,35 @@ type logAlarm struct {
 func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	s := b.s
 	logGroup := "/ecs/" + s.physical("")
+	// One alarm for each of rendering.DispatchMetricFilters, in its order.
 	alarms := []logAlarm{
 		{
-			filter:  "stream-subject-dropped-filter",
-			pattern: "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one*, ...]",
-			metric:  "StreamSubjectsDropped", alarm: "stream-subject-dropped",
+			alarm:       "stream-subject-dropped",
 			description: "A Dispatch start dropped another deployment's `ENVOY_NOTIFICATIONS` subject because it overlaps one of its own (`envoy nats stream subject replaced by an overlapping one`) — that deployment receives nothing on the dropped subject until it starts again; read " + logGroup + " for the dropped and kept subjects, then reconcile the subject lists across the deployments.",
 			period:      300, evaluations: 1, operator: "GreaterThanOrEqualToThreshold", missing: "notBreaching",
 		},
 		{
-			filter:  "nested-pool-acquire-filter",
-			pattern: "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second, w3=pooled, w4=connection, w5=requested, w6=while, w7=one, w8=is, w9=held*, ...]",
-			metric:  "NestedPoolAcquire", alarm: "nested-pool-acquire",
+			alarm:       "nested-pool-acquire",
 			description: "A Dispatch caller asked the shared connection pool for a second connection while holding one (`dispatch: second pooled connection requested while one is held`). That is the shape that wedged the pool on 2026-09-24: the second acquire waits for a connection only the callers queued behind the first one's lock can release. The pool guard refuses it rather than deadlocking, so this is a caller that still needs converting, not an outage in progress; read " + logGroup + " for the stack it logs and move that read onto the transaction it is already inside.",
 			period:      300, evaluations: 1, operator: "GreaterThanOrEqualToThreshold", missing: "notBreaching",
 		},
 	}
 	if b.args.Broker != nil {
 		alarms = append(alarms, logAlarm{
-			filter: "broker-caller-token-written-filter", pattern: `"` + brokerCallerWrittenLine + `"`,
-			metric: "BrokerCallerTokenWritten", alarm: "broker-caller-token-stale",
+			alarm:       "broker-caller-token-stale",
 			description: "Dispatch's `broker-caller` container wrote no ServiceAccount token for 30 minutes, so its calls to the agent-secrets broker fail once the last token expires (people cannot approve or list credential requests). Read " + logGroup + ", stream prefix `broker-caller`: `aws eks get-token failed` is the task role's credentials; HTTP 401 or 403 is the EKS access entry, the Role binding or the Legion daemon guard; a TokenRequest that did not complete is the network path to the cluster's endpoint; no lines at all means the container stopped (Dispatch keeps running without it) or Dispatch is stopped.",
 			period:      900, evaluations: 2, datapoints: 2, operator: "LessThanThreshold", missing: "breaching",
 		})
 	}
-	for _, a := range alarms {
-		if err := newMetricFilter(b.ctx, rendering.MetricFilter{
-			LogicalName: s.logical(a.filter), Pattern: a.pattern, MetricName: a.metric, MetricNamespace: s.metricNamespace,
-		}, logs.Name, b.child); err != nil {
+	filters := rendering.DispatchMetricFilters(s.name, s.metricNamespace, b.args.Broker != nil)
+	for i, a := range alarms {
+		f := filters[i]
+		if err := newMetricFilter(b.ctx, f, logs.Name, b.child); err != nil {
 			return err
 		}
 		args := &cloudwatch.MetricAlarmArgs{
 			Name: pulumi.String(s.physical(a.alarm)), AlarmDescription: pulumi.String(a.description),
-			Namespace: pulumi.String(s.metricNamespace), MetricName: pulumi.String(a.metric), Statistic: pulumi.String("Sum"),
+			Namespace: pulumi.String(s.metricNamespace), MetricName: pulumi.String(f.MetricName), Statistic: pulumi.String("Sum"),
 			Period: pulumi.Int(a.period), EvaluationPeriods: pulumi.Int(a.evaluations), Threshold: pulumi.Float64(1),
 			ComparisonOperator: pulumi.String(a.operator), TreatMissingData: pulumi.String(a.missing),
 		}

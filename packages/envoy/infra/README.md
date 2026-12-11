@@ -4371,14 +4371,15 @@ and exits 2.
 ### metric-filters
 
 ```text
-envoy-infra render metric-filters --component nats-service|webhook-listener --metric-namespace <ns> --logical-name-prefix <p> --json
+envoy-infra render metric-filters --component nats-service|webhook-listener|dispatch --metric-namespace <ns> --logical-name-prefix <p> [--broker] --json
 ```
 
 Prints a component's log metric filters as a JSON array, in the order the component registers
 them, each with its `logicalName`, `pattern`, `metricName` and `metricNamespace`.
 `--logical-name-prefix` is what their logical names start with: an `aws:NatsService`'s
-`metricFilterLogicalNamePrefix`, an `aws:WebhookListener`'s own name. `--json` is required: JSON is
-the one output format. The listener's first filter, for a listener named `example-listener`:
+`metricFilterLogicalNamePrefix`, an `aws:WebhookListener`'s or an `aws:Dispatch`'s own name.
+`--broker`, for `dispatch` alone, prints the filters of a Dispatch whose `broker` input is set,
+which adds its broker-caller's. `--json` is required: JSON is the one output format. The listener's first filter, for a listener named `example-listener`:
 
 ```json
 {
