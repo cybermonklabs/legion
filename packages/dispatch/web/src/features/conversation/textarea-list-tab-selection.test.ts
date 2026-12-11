@@ -673,6 +673,100 @@ for (const [key, before, after, items] of [
   });
 }
 
+// A selection over an item whose marker line holds nothing but its marker, and a task's box, with
+// its words on the lines under it, moves it as the caret does (`listTabEdit`): where Tab, or
+// Shift+Tab on the item before it, puts it right under an item's words, its first line of words
+// goes on its marker line, as the Proof editor stores `* Zero\n  * more even\n* Bravo`, and a
+// sublist's first line as `* Zero\n  * * kid\n* Bravo`. An end before the words on the marker line
+// ends at their start, before the inner marker for a sublist, and an end in the words stays on
+// the same characters. GFM reads the box's item with the line break the editor holds as a space.
+// `|` marks the selection's ends, before and after the key.
+for (const [key, before, after, items] of [
+  [
+    "Tab",
+    "- Zero\n|- \n  more\n  ev|en\n- Bravo",
+    "- Zero\n  - |more\n    ev|en\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n|- \n  more|\n  even\n- Bravo",
+    "- Zero\n  - |more|\n    even\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n|-\n  mo|re\n- Bravo",
+    "- Zero\n  - |mo|re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "1. Zero\n|2. \n   mo|re\n3. Bravo",
+    "1. Zero\n   1. |mo|re\n3. Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- [ ] Zero\n|- [x] \n  mo|re\n- [ ] Bravo",
+    "- [ ] Zero\n  - [x] |mo|re\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["more", "Zero", 2, true],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n|- \n  - ki|d\n- Bravo",
+    "- Zero\n  - |- ki|d\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["", "Zero", 2, null],
+      ["kid", "", 3, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n  - |Alpha|\n  - \n    more\n- Bravo",
+    "- Zero\n- |Alpha|\n  - more\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["more", "Alpha", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${key} over an item it puts under words writes its words on its marker line: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const [from, to] = [field.selectionStart, field.selectionEnd];
+    const edit = listSelectionTabEdit(field.value, from, to, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(field.value, edit);
+    field.setSelectionRange(edit.map(from), edit.map(to));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual(items);
+  });
+}
+
 // Lists, items and quotes count toward the editor's shared block limit. Tab may reach the limit,
 // but not cross it, including when only a descendant would cross it or no parent item exists.
 for (const [levels, child, quotes, moves] of [

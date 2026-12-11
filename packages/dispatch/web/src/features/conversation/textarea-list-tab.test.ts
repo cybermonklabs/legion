@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { maxBlockNesting } from "@legion/proof-editor/block-nesting";
 
-import { gfmItems } from "../../__tests__/markdown-list-items";
+import { gfmItems, gfmTree } from "../../__tests__/markdown-list-items";
 import {
   applyEdit,
   applyListKey,
@@ -681,6 +681,392 @@ for (const [key, before, after, items] of [
     field.setSelectionRange(edit.map(caret), edit.map(caret));
     expectMarked(field, after);
     expect(gfmItems(field.value)).toEqual(items);
+  });
+}
+
+// An item whose marker line holds nothing but its marker, and a task's box, with its words on the
+// lines under it, cannot stand right under an item's words: CommonMark reads such a marker as more
+// of those words, or `-` as a setext underline that makes them a heading. Where Tab, or Shift+Tab
+// on the item before it, puts it there, the box writes it as the Proof editor does, its first line
+// of words on the marker line: the editor stores the first row as `* Zero\n  * more even\n* Bravo`,
+// the row Shift+Tab lifts Alpha in as `* Zero\n* Alpha\n  * more even\n* Bravo`, in a bullet, `*`,
+// `+`, numbered, task and quoted list alike, also after a bare marker. A caret before the words on
+// the marker line ends at their start, where the editor's caret stands, also where the key moves
+// the item elsewhere or not at all; a caret in the words, on their first line too, stays where the
+// person put it, moved with them. GFM reads the box's item with the line break the editor holds as
+// a space. `|` marks the caret, before and after the key.
+for (const [key, before, after, items] of [
+  [
+    "Tab",
+    "- Zero\n- |\n  more\n  even\n- Bravo",
+    "- Zero\n  - |more\n    even\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n|- \n  more\n  even\n- Bravo",
+    "- Zero\n  - |more\n    even\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- \n  mo|re\n  even\n- Bravo",
+    "- Zero\n  - mo|re\n    even\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- \n  more\n  ev|en\n- Bravo",
+    "- Zero\n  - more\n    ev|en\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "* Zero\n* |\n  more\n  even\n* Bravo",
+    "* Zero\n  * |more\n    even\n* Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "+ Zero\n+ \n  mo|re\n+ Bravo",
+    "+ Zero\n  + mo|re\n+ Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "1. Zero\n2. |\n   more\n   even\n3. Bravo",
+    "1. Zero\n   1. |more\n      even\n3. Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "1) Zero\n2) \n   more\n   ev|en\n3) Bravo",
+    "1) Zero\n   1) more\n      ev|en\n3) Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more\neven", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- [ ] Zero\n- [x] |\n  more\n  even\n- [ ] Bravo",
+    "- [ ] Zero\n  - [x] |more\n    even\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["more\neven", "Zero", 2, true],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "Tab",
+    "- [ ] Zero\n- [ ] \n  mo|re\n- [ ] Bravo",
+    "- [ ] Zero\n  - [ ] mo|re\n- [ ] Bravo",
+    [
+      ["Zero", null, 1, false],
+      ["more", "Zero", 2, false],
+      ["Bravo", null, 1, false],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n-|\n  more\n- Bravo",
+    "- Zero\n  - |more\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "> - Zero\n> - |\n>   more\n> - Bravo",
+    "> - Zero\n>   - |more\n> - Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["more", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n  - Al|pha\n  - \n    more\n    even\n- Bravo",
+    "- Zero\n- Al|pha\n  - more\n    even\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["more\neven", "Alpha", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "* Zero\n  * Al|pha\n  * \n    more\n* Bravo",
+    "* Zero\n* Al|pha\n  * more\n* Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["more", "Alpha", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "1. Zero\n   1. Al|pha\n   2. \n      more\n2. Bravo",
+    "1. Zero\n1. Al|pha\n   1. more\n2. Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["more", "Alpha", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n  - Al|pha\n  - [x] \n    more\n- Bravo",
+    "- Zero\n- Al|pha\n  - [x] more\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["more", "Alpha", 2, true],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n  - Alpha\n  - |\n    more\n- Bravo",
+    "- Zero\n  - Alpha\n- \n  |more\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", "Zero", 2, null],
+      ["more", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n  - Alpha\n  - \n    mo|re\n- Bravo",
+    "- Zero\n  - Alpha\n- \n  mo|re\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", "Zero", 2, null],
+      ["more", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- |\n  more\n- Bravo",
+    "- \n  |more\n- Bravo",
+    [
+      ["more", null, 1, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${key} writes the words of an item it puts under words on its marker line: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const caret = field.selectionStart;
+    const edit = listTabEdit(field.value, caret, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(field.value, edit);
+    field.setSelectionRange(edit.map(caret), edit.map(caret));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual(items);
+  });
+}
+
+// Words that open with a mark keep it: the caret from the marker line ends past its opening
+// delimiters, where the editor's caret takes the mark, and the editor stores `* Zero\n  *
+// **more**\n* Bravo`.
+test("Tab puts an item's marked words on its marker line and the caret inside the mark", () => {
+  const field = markedBox("- Zero\n|- \n  **more**\n- Bravo");
+  const caret = field.selectionStart;
+  const edit = listTabEdit(field.value, caret, false);
+  if (edit === undefined) throw new Error("The key was not taken");
+  field.value = applyEdit(field.value, edit);
+  field.setSelectionRange(edit.map(caret), edit.map(caret));
+  expectMarked(field, "- Zero\n  - **|more**\n- Bravo");
+  expect(itemRuns(field.value)).toEqual([
+    [null, [["Zero", ""]]],
+    [null, [["more", "strong"]]],
+    [null, [["Bravo", ""]]],
+  ]);
+});
+
+// The shapes whose first block is no paragraph, each one's bare marker line Tab or Shift+Tab puts
+// right under the words of the item before it, written as the editor writes them: a sublist that
+// can interrupt a paragraph goes on the marker line, as the editor stores `* Zero\n  * * kid\n*
+// Bravo`, and the caret from the marker line ends before its marker, the item's own place, where
+// words typed go before the sublist (`listTypingEdit`); fenced code and a quote keep the bare
+// marker after a blank line, as the editor stores `* Zero\n\n  *\n    > q\n* Bravo`. The editor
+// stores a heading on the marker line, `* Zero\n  * # h\n* Bravo`, while the item's first
+// paragraph is empty, and the box writes the blank line instead: on the marker line the heading
+// would leave no place for words typed into that paragraph, which the editor writes before the
+// heading, `* Zed\n    # h`. GFM reads the items as the editor's. `|` marks the caret, before and
+// after the key.
+for (const [key, before, after, items] of [
+  [
+    "Tab",
+    "- Zero\n- |\n  - kid\n- Bravo",
+    "- Zero\n  - |- kid\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["", "Zero", 2, null],
+      ["kid", "", 3, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "* Zero\n* |\n  * kid\n* Bravo",
+    "* Zero\n  * |* kid\n* Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["", "Zero", 2, null],
+      ["kid", "", 3, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "1. Zero\n2. |\n   1. kid\n3. Bravo",
+    "1. Zero\n   1. |1. kid\n3. Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["", "Zero", 2, null],
+      ["kid", "", 3, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Shift+Tab",
+    "- Zero\n  - Al|pha\n  - \n    - kid\n- Bravo",
+    "- Zero\n- Al|pha\n  - - kid\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Alpha", null, 1, null],
+      ["", "Alpha", 2, null],
+      ["kid", "", 3, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- |\n  ```\n  x\n  ```\n- Bravo",
+    "- Zero\n\n  - |\n    ```\n    x\n    ```\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- |\n  > q\n- Bravo",
+    "- Zero\n\n  - |\n    > q\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "Tab",
+    "- Zero\n- |\n  # h\n- Bravo",
+    "- Zero\n\n  - |\n    # h\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`${key} writes an item that opens with another block under words as the editor does: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const caret = field.selectionStart;
+    const edit = listTabEdit(field.value, caret, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(field.value, edit);
+    field.setSelectionRange(edit.map(caret), edit.map(caret));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual(items);
+  });
+}
+
+// An empty item that opens with a blank line holds nothing more: a paragraph after the blank line
+// is no part of it, in GFM and in the editor, but a block of what holds the list. Tab moves only
+// its marker line, whether it lands under Zero's words or after Zero's sublist, and the paragraph
+// stays where GFM read it, written at the column of the blocks that hold the list, where the item
+// Tab makes the list's last does not take it in: the editor stores the first row as `* Zero\n\n
+// *\n\nmore\n\n* Bravo`. While the moved item is empty, GFM reads its marker under Zero's words as a
+// heading underline, where the editor writes a blank line before it; `typed` is GFM's reading with
+// `Zed` typed at the caret, the editor's, and `blocks` the kinds of the blocks of the text.
+for (const [before, after, typed] of [
+  [
+    "- Zero\n- |\n\n  more\n- Bravo",
+    "- Zero\n  - |\n\nmore\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Zed", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+  [
+    "- Zero\n  - Kid\n- |\n\n  more\n- Bravo",
+    "- Zero\n  - Kid\n  - |\n\nmore\n- Bravo",
+    [
+      ["Zero", null, 1, null],
+      ["Kid", "Zero", 2, null],
+      ["Zed", "Zero", 2, null],
+      ["Bravo", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`Tab leaves the paragraph after an empty item where GFM reads it: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const caret = field.selectionStart;
+    const edit = listTabEdit(field.value, caret, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(field.value, edit);
+    field.setSelectionRange(edit.map(caret), edit.map(caret));
+    expectMarked(field, after);
+    const end = field.selectionEnd;
+    const words = `${field.value.slice(0, end)}Zed${field.value.slice(end)}`;
+    expect(gfmItems(words)).toEqual(typed);
+    expect(gfmTree(words).children?.map((block) => block.type)).toEqual([
+      "list",
+      "paragraph",
+      "list",
+    ]);
   });
 }
 

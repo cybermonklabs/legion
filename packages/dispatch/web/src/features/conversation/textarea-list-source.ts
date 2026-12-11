@@ -8,7 +8,9 @@ import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 /**
  * How the list keys read a list's Markdown source: the tree they read (`ITEM_WORDS`), the item a
  * line or a caret stands in (`locateLine`, `caretLineItem`), the item whose words a line goes on
- * with (`continuedLine`) and that item on its own line (`ownLineItem`), a marker and its columns
+ * with (`continuedLine`) and that item on its own line (`ownLineItem`), where the Proof editor's
+ * caret enters an item from its marker line (`itemPlace`), on the next line where the marker line
+ * holds none of its words (`openingWords`, `itemWordsPlace`), a marker and its columns
  * (`markerLine`, `marker`, `selectionMarker`), the probes that show a bare marker's list context
  * (`withProbes`, `nestedByTab`), the paragraph an item's line opens right after or continues
  * (`lineParagraph`, `lineContinuesParagraph`), and the blank line inside a line's quotes
@@ -48,8 +50,9 @@ export interface Located {
   readonly previous: Item | undefined;
   readonly parent: Item | undefined;
   readonly list: List;
-  /** The block right before `list` in the blocks that hold it. */
+  /** The block right before `list` in the blocks that hold it, and the blocks after it there. */
   readonly before: Block | undefined;
+  readonly after: readonly Block[];
   readonly quotes: number;
   readonly depth: number;
   /** The item whose marker opens `item`'s line, where `item`'s marker follows others on it
@@ -75,6 +78,7 @@ function locate(
       const item = node.children[index];
       if (item.position?.start.line === line) {
         return {
+          after: nodes.slice(nodes.indexOf(node) + 1),
           before: nodes[nodes.indexOf(node) - 1],
           depth: depth + 2,
           item,
@@ -466,6 +470,73 @@ export function atBareMarker(text: string, head: ListMarker, place: number): boo
   return item.empty && item.padding === "" && place === item.end;
 }
 
+/** Where the words of `item`, whose marker `head` reads, start where its marker line holds none,
+ *  a task's box aside, and its first paragraph goes on past that line: at that paragraph's start
+ *  on the next line, or, after a box alone on the marker line, where GFM's words start on the next
+ *  line (`afterTaskBox`). The Proof editor holds those words as the item's first paragraph, and
+ *  its caret has no place on the marker line before them. Undefined for any other item: one with
+ *  words on its marker line, one that holds nothing more, a bare marker a probe fills
+ *  (`probeAfter`), and one that opens with another block. `original` maps an offset of the source
+ *  `item` was parsed from onto `text`. */
+export function openingWords(
+  text: string,
+  item: Item,
+  head: ListMarker,
+  original: (offset: number) => number
+): number | undefined {
+  const first = item.children[0];
+  const start = first?.type === "paragraph" ? first.position?.start.offset : undefined;
+  const end = first?.position?.end.offset;
+  if (!head.empty || start === undefined || end === undefined || original(end) <= head.end) {
+    return undefined;
+  }
+  const words = head.at + head.token.length + head.padding.length;
+  // In a task the paragraph CommonMark reads opens with the box, on the marker line.
+  const opening =
+    words < head.end && original(start) === words ? afterTaskBox(text, words) : original(start);
+  return opening > head.end ? opening : undefined;
+}
+
+/** The list item of `nodes` whose marker stands at `at`, where `original` maps an offset of the
+ *  source the nodes were parsed from onto `text`'s. */
+function itemAt(
+  nodes: readonly Block[],
+  at: number,
+  original: (offset: number) => number
+): Item | undefined {
+  for (const node of nodes) {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (start === undefined || end === undefined) continue;
+    if (original(start) > at || original(end) < at) continue;
+    if (node.type === "listItem" && original(start) === at) return node;
+    if (node.type === "blockquote" || node.type === "list" || node.type === "listItem") {
+      const found = itemAt(node.children, at, original);
+      if (found !== undefined) return found;
+    }
+  }
+  return undefined;
+}
+
+/** Where `offset`, on the marker line whose marker `head` reads, stands in the Proof editor, as
+ *  `itemPlace` reads it, but at the start of the words of an item whose marker line holds none and
+ *  whose first paragraph goes on past it (`openingWords`), where the editor's caret enters that
+ *  item. `tree` holds the item, and `original` maps an offset of the source it was parsed from
+ *  onto `text`. */
+export function itemWordsPlace(
+  text: string,
+  head: ListMarker,
+  offset: number,
+  tree: readonly Block[],
+  original: (offset: number) => number
+): number {
+  const place = itemPlace(text, head, offset);
+  const item = placeMarker(text, head, offset);
+  if (!item.empty || place !== item.end) return place;
+  const node = itemAt(tree, item.at, original);
+  return (node === undefined ? undefined : openingWords(text, node, item, original)) ?? place;
+}
+
 /** For each line an item starts on, whether the first item there in document order, the one
  *  `locate` finds, stands in another item. */
 export function itemLines(
@@ -636,6 +707,7 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
     const innerHead = innerMarker(text, start, words, found.quotes);
     if (innerHead === undefined) break;
     item = {
+      after: item.item.children.slice(1),
       before: undefined,
       depth: item.depth + 2,
       item: inner,
