@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -504,9 +505,10 @@ func TestTheReturnStartsTheHeldPhaseOrTesting(t *testing.T) {
 
 // A same-tree child's recorded close ends a started parent's wait even while the mirror still
 // shows testing: the daemon's own close changes neither the record's Dispatch status nor its
-// sequence. The active child is the control. A newer mirror reading with the same status keeps the
-// parent released. A mirror reading of the reopen holds the parent again before intake applies the
-// reopen's event, and that event restores the child's workflow record in the next generation.
+// sequence. The active child is the control. A newer reading with the same status, whose complete
+// event-log read holds no status change after the record, keeps the parent released. A mirror
+// reading of the reopen holds the parent again before intake applies the reopen's event, and that
+// event restores the child's workflow record in the next generation.
 func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -550,8 +552,16 @@ func TestARecordedClosedChildReleasesAStartedParentUntilItReopens(t *testing.T) 
 		t.Fatalf("the parent's starts after its child's recorded close = %+v, want implementing's held task waiting for a slot", got)
 	}
 
-	// Dispatch moved on with the same status, as a comment moves it.
-	spMirror(t, pool, spChild, "testing", spParent, 2)
+	// Dispatch moved on with the same status, as a comment moves it. The controller's turn reads it
+	// with its source: the complete read of the child's event log after the record holds no status
+	// change, which the daemon's reader certifies. The workflow records that reading with the close
+	// kept before admission's pass in the same fact reads the mirror.
+	reading := intake.ObservedIssue(dispatch.Issue{Key: spChild, Project: testProject, Title: spChild, Parent: record.ParentOf(spParent),
+		Status: "testing", Rank: spChild, ResolvedRepo: "acme/widgets", LastSeq: 2})
+	source := intake.ReadingSource{Reading: reading, LinksAfter: closed.LastDispatchSeq, NoStatusChange: true}
+	applyUnsettled(t, pool, "controller", "child-comment-reading", intake.ControllerTick{Observed: []intake.IssueStatus{
+		{Key: spChild, Project: testProject, Status: reading.Status, Seq: reading.Seq, Parent: spParent, Rank: spChild, Source: &source},
+	}}, Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 	spPass(t, pool, admission)
 
 	if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
