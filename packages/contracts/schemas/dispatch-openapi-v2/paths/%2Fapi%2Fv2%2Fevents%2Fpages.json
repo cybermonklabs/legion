@@ -1,0 +1,114 @@
+{
+  "get": {
+    "description": "Read independent event pages for the repeated issue parameter, 1 to 50 distinct issue keys, in the request's order. issue_before=\u003ckey\u003e:\u003cseq\u003e, repeatable once per requested issue, keeps that issue's events below the exclusive seq cursor; no cursor reads its newest events. events_limit is one integer from 1 to 200 (default 200), applied to each issue. Each page equals GET /api/v2/issues/{key}/events with sort=-seq, the same before and limit, projected to only seq, type, created_at and actor, in descending seq order. actor is rendered as on that route, including its proven mark. {pages, events_limit}, each page {issue_key, events, error}; error is null on success, and an absent issue gets empty events and {code: ISSUE_NOT_FOUND, error: no issue \u003ckey\u003e} without changing its peers. A page shorter than events_limit is its issue's last page. No payload, trees or total are read or returned. No issues, more than 50, a repeated or empty key, an invalid events_limit, or a cursor naming an unrequested issue or naming one twice is 400 INVALID_QUERY before any event read. A malformed issue_before or a seq outside 0 to 2147483647 is 400 POSITION_INVALID before any event read. Like the per-issue v2 route, this read admits read-only tokens without a cut, refuses as_of as 400 QUERY_KEY_UNKNOWN and refuses a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED.",
+    "operationId": "getApiV2EventsPages",
+    "parameters": [
+      {
+        "name": "issue",
+        "in": "query",
+        "required": true,
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "issue_before",
+        "in": "query",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "events_limit",
+        "in": "query",
+        "schema": {
+          "default": 200,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorBody"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/EventPagesV2"
+            }
+          }
+        }
+      },
+      "304": {
+        "description": "The answer the caller holds under the ETag it sent in If-None-Match stands: this answer carries that ETag and no body."
+      },
+      "400": {
+        "description": "Bad Request",
+        "content": {
+          "application/json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                },
+                {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_TOKEN_NOT_SERVED": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "POSITION_INVALID": 400,
+      "QUERY_KEY_UNKNOWN": 400,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_REVOKED": 401,
+      "UNAUTHORIZED": 401
+    }
+  }
+}
