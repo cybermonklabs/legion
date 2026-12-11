@@ -307,15 +307,18 @@ for (const view of [
   "graph",
 ] as const) {
   test(`the live ${view} surface draws canonical text threads exactly once`, async () => {
-    stubs.push(spyOn(api, "fetch").mockResolvedValue(featureAnswer(view)));
-    const route: IssueRoute = { key: issue.key, kind: view === "conversation" ? "issue" : view };
+    const fetch = spyOn(api, "fetch").mockResolvedValue(featureAnswer(view));
+    stubs.push(fetch);
+    const route: IssueRoute = { key: issue.key, kind: view };
     const drawn = draw(route);
     await waitFor(() =>
       expect(drawn.container.querySelector('[data-margin-item="canonical-thread"]')).not.toBeNull()
     );
-    expect(
-      drawn.container.querySelectorAll('[data-margin-item="canonical-thread"]')
-    ).toHaveLength(1);
+    const request = new URL(fetch.mock.calls[0]?.[0] ?? "", "https://dispatch.test");
+    expect(request.searchParams.get("view")).toBe(view);
+    expect(drawn.container.querySelectorAll('[data-margin-item="canonical-thread"]')).toHaveLength(
+      1
+    );
     expect(drawn.container.querySelector("[data-inline-threads]")).not.toBeNull();
     expect(drawn.container.querySelector("[data-margin-column]")).toBeNull();
     expect(

@@ -18,16 +18,16 @@ import {
   ReadingRow,
   type ReadingRowProps,
 } from "../criteria-view/CriterionRows";
-import { WriteCriterionBox } from "../criteria-view/WriteCriterionBox";
 import {
   criterionNodeAuthor,
   projectChildPlanTasks,
   projectCriteria,
   projectReadings,
 } from "../criteria-view/criteria-model";
+import { WriteCriterionBox } from "../criteria-view/WriteCriterionBox";
 import { CanonicalLenses, useCanonicalLensControls } from "../lenses-view/CanonicalLenses";
-import { LensControl } from "../lenses-view/LensControl";
 import { canonicalNodeAddress } from "../lenses-view/canonical-lenses";
+import { LensControl } from "../lenses-view/LensControl";
 import { NodeMarks, SharedNodeRow } from "../NodeRow";
 import { shortDay } from "../node-time";
 import { neutralKindMark, resolveNodeMarks } from "../outline/node-marks";

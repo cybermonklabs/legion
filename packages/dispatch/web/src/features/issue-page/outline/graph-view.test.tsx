@@ -1013,12 +1013,16 @@ describe("Graph as drawn", () => {
       expect(view.container.querySelector('[role="menu"], [role="menuitem"]')).toBeNull();
       // On a node-mode owner the admission is the kind's, and the view still draws no control
       // that writes structure.
-      redraw(
-        graph([node(STATEMENT, "requirement", ISSUE), node("result-1", "result", ISSUE)], {
-          converted: true,
-        })
+      const native = graph(
+        [node(STATEMENT, "requirement", ISSUE), node("result-1", "result", ISSUE)],
+        { converted: true }
       );
+      redraw(native);
       expect([...admissions()].sort()).toEqual(["read-only", "structural"]);
+      for (const name of STRUCTURAL_ACTIONS) expect(drawnControls()).not.toContain(name);
+      // Live hosts can conservatively override even a positively converted source.
+      redraw(native, { ownerMode: "document" });
+      expect([...admissions()].sort()).toEqual(["lens-only"]);
       for (const name of STRUCTURAL_ACTIONS) expect(drawnControls()).not.toContain(name);
     } finally {
       close();

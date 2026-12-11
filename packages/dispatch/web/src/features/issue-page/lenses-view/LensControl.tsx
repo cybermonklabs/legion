@@ -64,9 +64,7 @@ export function LensControl(props: LensControlProps): ReactNode {
 }
 
 /** Graph owns the surrounding menu; mounting these items is the lazy catalogue read. */
-export function LensMenuItems(
-  props: LensControlProps & { readonly close: () => void }
-): ReactNode {
+export function LensMenuItems(props: LensControlProps & { readonly close: () => void }): ReactNode {
   return lensControlEligible(props.target) ? (
     <EligibleLensControl {...props} menuItemsOnly />
   ) : null;
@@ -305,19 +303,28 @@ function EligibleLensControl({
           {LENS_WORDS.act}
         </button>
       )}
-      {open || menuItemsOnly ? (
+      {menuItemsOnly ? (
+        <div
+          aria-busy={catalogue.isFetching || undefined}
+          data-lens-catalogue-state={catalogueState.phase}
+          ref={menu}
+          role="group"
+        >
+          {catalogueItems}
+        </div>
+      ) : open ? (
         <div
           aria-busy={catalogue.isFetching || undefined}
           aria-label={LENS_WORDS.act}
-          className={menuItemsOnly ? undefined : `${pageMenu} right-0 max-w-[calc(100vw-32px)]`}
+          className={`${pageMenu} right-0 max-w-[calc(100vw-32px)]`}
           data-lens-catalogue-state={catalogueState.phase}
           onBlur={(event) => {
             const to = event.relatedTarget;
             if (to instanceof Node && !wrapper.current?.contains(to)) setOpen(false);
           }}
-          onKeyDown={menuItemsOnly ? undefined : menuKeys}
+          onKeyDown={menuKeys}
           ref={menu}
-          role={menuItemsOnly ? "none" : "menu"}
+          role="menu"
         >
           {catalogueItems}
         </div>

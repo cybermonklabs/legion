@@ -8,10 +8,10 @@ import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, type WriteBounds, type WriteRequest } from "../../../api/client";
 import { ConstrainedBy, ConstraintList } from "../lenses-view/Constraints";
+import { canonicalNodeAddress } from "../lenses-view/canonical-lenses";
 import { LensControl, type LensControlProps } from "../lenses-view/LensControl";
 import { LensList, type LensListProps } from "../lenses-view/LensList";
 import type { LensTextRenderer } from "../lenses-view/LensRow";
-import { canonicalNodeAddress } from "../lenses-view/canonical-lenses";
 import {
   createLensApi,
   createLensTransport,
@@ -233,13 +233,9 @@ describe("Task 23's exact v2 lens boundary", () => {
       "comment/comment-one"
     );
     expect(canonicalNodeAddress({ id: `${KEY}/spec#r1`, kind: "block" })).toBe(`${KEY}/spec#r1`);
-    expect(canonicalNodeAddress({ id: "lens-one", kind: "lens" })).toBe(
-      "dispatch://lens/lens-one"
-    );
+    expect(canonicalNodeAddress({ id: "lens-one", kind: "lens" })).toBe("dispatch://lens/lens-one");
     expect(lensNodeId("lens/lens-one#finding-one")).toBe("lens/lens-one#finding-one");
-    expect(lensNodeId("dispatch://lens/lens-one#b-finding-one")).toBe(
-      "lens/lens-one#finding-one"
-    );
+    expect(lensNodeId("dispatch://lens/lens-one#b-finding-one")).toBe("lens/lens-one#finding-one");
   });
 
   test("uses the catalogue, node, chain-only selector and the existing keyed writer", async () => {

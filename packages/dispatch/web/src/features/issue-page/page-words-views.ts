@@ -17,7 +17,6 @@ export const TEXT_THREAD_WORDS = freeze({
   composer: "Comment composer",
   onText: "Comments on text",
   send: "Send",
-  sending: "Sending…",
   suggest: "Suggest",
   threads: "Threads",
 });

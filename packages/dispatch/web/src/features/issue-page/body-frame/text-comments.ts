@@ -547,9 +547,7 @@ export function canonicalTextCommentThreads(source: OutlineSource): readonly Tex
     const node = source.nodes.get(id);
     if (node === undefined) continue;
     const anchor = anchors.get(id);
-    const tuple = source.tuples.find(
-      (held) => held.kind === "anchored_to" && held.from.id === id
-    );
+    const tuple = source.tuples.find((held) => held.kind === "anchored_to" && held.from.id === id);
     const quotedNode = anchor?.node;
     let nodeId =
       typeof anchor?.container_node_id === "string" ? anchor.container_node_id : undefined;
@@ -564,9 +562,7 @@ export function canonicalTextCommentThreads(source: OutlineSource): readonly Tex
     }
     if (nodeId === undefined) {
       nodeId =
-        tuple?.to.kind !== "artifact" && tuple?.to.id !== undefined
-          ? tuple.to.id
-          : node.parent?.id;
+        tuple?.to.kind !== "artifact" && tuple?.to.id !== undefined ? tuple.to.id : node.parent?.id;
     }
     if (nodeId === undefined || source.nodes.get(nodeId)?.kind === "issue") continue;
     const replies: ThreadComment[] = [];
@@ -585,7 +581,8 @@ export function canonicalTextCommentThreads(source: OutlineSource): readonly Tex
         ? { nodeQuote: { orphaned: anchor.orphaned === true, quote: anchor.quote } }
         : {}),
       orphaned: anchor?.orphaned === true,
-      rootKind: node.kind === "message" ? "message" : root.reply_block === null ? "comment" : "reply",
+      rootKind:
+        node.kind === "message" ? "message" : root.reply_block === null ? "comment" : "reply",
       thread: {
         anchor: root.anchor,
         key: id,

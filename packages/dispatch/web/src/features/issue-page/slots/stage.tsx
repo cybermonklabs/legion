@@ -129,11 +129,7 @@ export function StageSlot({
   return (
     <DocumentStages>
       <ReaderActsWatch into={acts} key={following} />
-      {canonical ? (
-        <CanonicalBodyThreads issue={props.issue}>{body}</CanonicalBodyThreads>
-      ) : (
-        body
-      )}
+      {canonical ? <CanonicalBodyThreads issue={props.issue}>{body}</CanonicalBodyThreads> : body}
     </DocumentStages>
   );
 }

@@ -34,13 +34,13 @@ import { graphNodeFacts, pendingWords } from "../graph-editing/graph-editing-mod
 import { useGraphEditing } from "../graph-editing/useGraphEditing";
 import { CanonicalLenses, useCanonicalLensControls } from "../lenses-view/CanonicalLenses";
 import { ConstraintList } from "../lenses-view/Constraints";
+import { canonicalConstraint, canonicalNodeAddress } from "../lenses-view/canonical-lenses";
 import { LensControl, LensMenuItems } from "../lenses-view/LensControl";
 import type { LensActionsRenderer } from "../lenses-view/LensList";
-import { canonicalConstraint, canonicalNodeAddress } from "../lenses-view/canonical-lenses";
 import { lensNodeId } from "../lenses-view/lens-model";
+import { SharedNodeRow } from "../NodeRow";
 import { NodeEditor } from "../node-editor/NodeEditor";
 import type { NodeEditorTransport } from "../node-editor/node-editor-state";
-import { SharedNodeRow } from "../NodeRow";
 import { shortDay } from "../node-time";
 import { MemoSurface } from "../outline/MemoSurface";
 import { type NodeDispositionContext, outlineKind } from "../outline/node-kind-tables";
@@ -204,7 +204,9 @@ export function GraphViewBody({
   const [zoomId, setZoomId] = useState<string | undefined>(undefined);
   const lenses = useCanonicalLensControls(issueKey, view);
   const writer = useOutlineWriter();
-  const ownerMode = givenOwnerMode ?? "document";
+  // Only an explicit conversion flag can infer native ownership; absent metadata stays read-only.
+  const ownerMode =
+    givenOwnerMode ?? (source?.pages[0]?.converted === true ? "node" : "document");
   const whole = useMemo(
     () =>
       source === undefined

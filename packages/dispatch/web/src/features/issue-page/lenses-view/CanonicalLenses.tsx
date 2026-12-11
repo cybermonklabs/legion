@@ -4,9 +4,13 @@ import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { canonicalOutlineKey } from "../outline/outline-client";
 import type { OutlineHost, OutlineNode, OutlineSource } from "../outline/outline-source";
 import { ConstrainedBy } from "./Constraints";
+import {
+  canonicalConstraints,
+  canonicalNodeAddress,
+  canonicalNodeLenses,
+} from "./canonical-lenses";
 import type { LensControlProps } from "./LensControl";
 import { type LensActionsRenderer, LensList } from "./LensList";
-import { canonicalConstraints, canonicalNodeAddress, canonicalNodeLenses } from "./canonical-lenses";
 import { lensQueryKeys, type NodeLenses, nodeLensesQuery } from "./lens-api";
 
 export interface CanonicalLensControls {

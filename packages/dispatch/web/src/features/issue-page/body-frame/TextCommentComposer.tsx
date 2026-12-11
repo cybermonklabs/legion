@@ -18,7 +18,7 @@ import { createPortal } from "react-dom";
 import { card, focusVisibleRing, linkText } from "../../../theme/shell-classes";
 import type { ComposerKind } from "../../conversation/composer-model";
 import { authorText, pageChrome } from "../page-structure";
-import { TEXT_COMMENT_ANSWERS, TEXT_THREAD_WORDS } from "../page-words";
+import { ANSWER_LINES, TEXT_COMMENT_ANSWERS, TEXT_THREAD_WORDS } from "../page-words";
 import { useReadOnlyTextCaret } from "./read-only-caret";
 import {
   admitTextSelection,
@@ -360,7 +360,7 @@ export function TextCommentComposer({
         {state.announcement === "" ? null : <p role="status">{state.announcement}</p>}
         <div className="flex flex-wrap gap-3">
           <button disabled={pending || state.draft.trim() === ""} type="submit" {...pageChrome}>
-            {pending ? TEXT_THREAD_WORDS.sending : TEXT_THREAD_WORDS.send}
+            {pending ? ANSWER_LINES.sending : TEXT_THREAD_WORDS.send}
           </button>
           <button
             className={linkText}
