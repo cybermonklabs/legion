@@ -61,7 +61,7 @@ func HeldPortImage(t testing.TB) string {
 	t.Helper()
 	image := os.Getenv("ENVOY_SMOKE_HELD_PORT_IMAGE")
 	if image == "" {
-		t.Fatal("ENVOY_SMOKE_HELD_PORT_IMAGE is unset, and this test never builds the image itself.\n" + localRun)
+		t.Fatalf("%s", "ENVOY_SMOKE_HELD_PORT_IMAGE is unset, and this test never builds the image itself.\n"+localRun)
 	}
 	return image
 }

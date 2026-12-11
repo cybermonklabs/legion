@@ -161,7 +161,7 @@ func startSmokeStack(t *testing.T) (*tcnats.NATSContainer, string) {
 	t.Helper()
 	image := os.Getenv("ENVOY_SMOKE_IMAGE")
 	if image == "" {
-		t.Fatal("ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself.\n" +
+		t.Fatalf("%s", "ENVOY_SMOKE_IMAGE is unset, and this test never builds the image itself.\n"+
 			"From the repository root:\n" +
 			"  img=$(docker buildx build --load -q " +
 			"--build-arg DISPATCH_BUILD=\"$(git rev-parse HEAD)\" " +
