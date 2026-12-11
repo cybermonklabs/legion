@@ -194,6 +194,18 @@ for (const row of [
     id: 2,
   },
   {
+    name: "readiness refusal with the channel-starting code and an unrelated message",
+    replies: [
+      initialize,
+      {
+        ...whoami,
+        result: undefined,
+        error: { code: -32603, message: "internal error: identity lookup failed" },
+      },
+    ],
+    id: 2,
+  },
+  {
     name: "readiness refusal outside JSON-RPC 2.0",
     replies: [initialize, { ...whoami, result: undefined, error: starting, jsonrpc: "1.0" }],
     id: 2,
