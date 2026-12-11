@@ -1035,187 +1035,184 @@ func TestAnIssueThatComesBackIsNotStrandedByTheStartFence(t *testing.T) {
 	// Door two. The whole tree stopped, so what must come back is a member standing in a worker
 	// phase, and what this door reads is which rows the re-admission wrote for it and which claim
 	// each one brought back — nothing of a pod or a disk — so it takes the lighter rig
-	// TestAClosedTreeSetBackToTodoRelaunchesItsArchitect builds, the stand-in runtime over a
+	// TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted builds, the stand-in runtime over a
 	// supervisor of its own, with a member added beneath that test's root.
-	t.Run("a re-admitted tree starts its mid-phase member again", func(t *testing.T) {
-		ctx := context.Background()
-		pool := isolatedOutboxPool(t)
-		records := record.NewStore()
-		clock := time.Now()
-		root := record.Issue{Key: "LEGION-308", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-308", Title: "root", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
-		parent := root.Key
-		member := record.Issue{Key: "LEGION-309", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "member", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "V", LastDispatchSeq: 3}
-		for _, issue := range []record.Issue{root, member} {
-			putOutboxIssue(t, pool, records, issue)
-		}
-		sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-		engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-			Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger())
-		admission := admit.New(records, engine, 2, "LEGION", quietLogger())
-		trees := outboxTreeStore(t, pool, root.Key)
-		runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
-			trees: trees, tokens: outboxTokens{}, stateDir: t.TempDir(),
-			githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
-			dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}},
-			handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: func() time.Time { return clock },
-			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
-			},
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
-		}
-		run := func(what string) {
-			t.Helper()
-			// The engine here takes this clock, but admission does not: admit.New always reads
-			// time.Now (admit.New's `now: time.Now`) and writes its rows with it, so the promotion's rows carry
-			// the real clock whatever the engine's is. A row is due only when the runner's clock
-			// is at or past its next_at, so this clock may not simply advance: left behind the
-			// real one on a slow runner, it leaves those rows undue and the drain acts on nothing.
-			clock = clock.Add(2 * time.Second)
-			if now := time.Now(); clock.Before(now) {
-				clock = now
-			}
-			if err := runner.RunOnce(ctx); err != nil {
-				t.Fatalf("%s: %v", what, err)
-			}
-		}
-		// The tree as it ran: its architect, the member's implementer working the phase the member
-		// stands in, and the member's planner, a role of an earlier phase left live with its
-		// session so that a person can still talk to it. Each is spawned and registered on the
-		// supervisor itself rather than through a start row of its own, so that every start the
-		// outbox runs in this door is one the way back wrote, and the arrangement stands whatever
-		// the fence does with a start.
-		started := func(issue string, role claim.Role, generation uint64, session string) claim.Token {
-			t.Helper()
-			tok := mustClaimToken(t, issue, role)
-			machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: tok, Project: "legion", Tree: root.Tree, Issue: issue,
-				Role: role, State: supervise.StateQueued, Generation: generation}, "")
-			if err != nil {
-				t.Fatalf("create the %s of %s: %v", role, issue, err)
-			}
-			if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: tok}); err != nil {
-				t.Fatalf("spawn the %s of %s: %v", role, issue, err)
-			}
-			machine.Wait()
-			if err := machine.Handle(ctx, supervise.RequestRegister{Claim: tok, Generation: machine.Claim().Generation,
-				Session: "ses-" + string(role), SessionFile: session}); err != nil {
-				t.Fatalf("register the %s of %s: %v", role, issue, err)
-			}
-			return tok
-		}
-		started(root.Key, claim.RoleArchitect, root.Generation, "/tmp/architect.jsonl")
-		worker := started(member.Key, claim.RoleImplementer, member.Generation, "/tmp/implementer.jsonl")
-		earlier := started(member.Key, claim.RolePlanner, member.Generation, "/tmp/planner.jsonl")
+	t.Run("a re-admitted tree starts its mid-phase member again", checkReopenedMembers)
+}
 
-		// A person parks the root, which begins the tree's linger and suspends every member's
-		// claims where they stand (workflow's beginLinger). A root parked rather than finished
-		// hands no member to Legion when the linger ends (workflow's unfinishedHandOvers), so the
-		// member is still this tree's when the tree comes back.
-		if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank}, engine, admission); err != nil {
-			t.Fatal(err)
+func checkReopenedMembers(t *testing.T) {
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	clock := time.Now()
+	root := record.Issue{Key: "LEGION-308", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-308", Title: "root", Phase: phase.Implementing, Generation: 3, Status: "in_progress", Rank: "U", LastDispatchSeq: 5}
+	parent := root.Key
+	member := record.Issue{Key: "LEGION-309", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "member", Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "V", LastDispatchSeq: 3}
+	for _, issue := range []record.Issue{root, member} {
+		putOutboxIssue(t, pool, records, issue)
+	}
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	engine := workflow.New(records, workflow.Config{Project: "legion", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		Linger: time.Hour, Clock: func() time.Time { return clock }}, quietLogger())
+	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+	trees := outboxTreeStore(t, pool, root.Key)
+	sup.store, sup.deps.Store = trees, trees
+	runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", supervisor: sup,
+		trees: trees, tokens: outboxTokens{}, stateDir: t.TempDir(),
+		githubAPI: newBranchGitHub(t, nil, branchExists).url, notices: &outboxPublisher{},
+		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: root.Key, Status: "todo"}},
+		handlers: []intake.Handler{engine, admission}, log: quietLogger(), now: func() time.Time { return clock },
+		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + member.Key}, nil
+		},
+		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
+	}
+	run := func(what string) {
+		t.Helper()
+		// The engine here takes this clock, but admission does not: admit.New always reads
+		// time.Now (admit.New's `now: time.Now`) and writes its rows with it, so the promotion's rows carry
+		// the real clock whatever the engine's is. A row is due only when the runner's clock
+		// is at or past its next_at, so this clock may not simply advance: left behind the
+		// real one on a slow runner, it leaves those rows undue and the drain acts on nothing.
+		clock = clock.Add(2 * time.Second)
+		if now := time.Now(); clock.Before(now) {
+			clock = now
 		}
-		run("the root's park")
-		// The linger runs out: every role of every member is retired, keeping its session, and the
-		// tree's workspaces go.
-		if _, err := intake.ApplyFact(ctx, pool, "outbox", "linger:LEGION-308:3", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admission); err != nil {
-			t.Fatal(err)
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatalf("%s: %v", what, err)
 		}
-		run("the linger's close of the tree")
-		// The supervisor of this door keeps its claims in a stand-in store of its own
-		// (outboxClaimStore), so the two roles that ran leave no claim row behind. Each is
-		// written to the record here, in the state the close left it: the claim row is the
-		// durable record that a role has run, which a re-admission reads to decide which of a
-		// member's sessions to bring back (admit's startMidPhaseMembers), and it survives the
-		// close and the new generation.
-		for _, tok := range []claim.Token{worker, earlier} {
-			machine, found := sup.Machine(tok)
-			if !found {
-				t.Fatalf("no machine for %s after the linger closed the tree", tok)
-			}
-			machine.Wait()
-			stopped := machine.Claim()
-			if stopped.State != supervise.StateRetired || stopped.SessionFile == "" {
-				t.Fatalf("%s after the linger closed the tree = %s with session file %q, want it retired with its session kept", tok, stopped.State, stopped.SessionFile)
-			}
-			if err := trees.PutClaim(ctx, stopped); err != nil {
-				t.Fatalf("record the retired claim of %s: %v", tok, err)
-			}
+	}
+	// The tree as it ran: its architect, the member's implementer working the phase the member
+	// stands in, and the member's planner, a role of an earlier phase left live with its
+	// session so that a person can still talk to it. Each is spawned and registered on the
+	// supervisor itself rather than through a start row of its own, so that every start the
+	// outbox runs in this door is one the way back wrote, and the arrangement stands whatever
+	// the fence does with a start.
+	started := func(issue string, role claim.Role, generation uint64, session string) claim.Token {
+		t.Helper()
+		tok := mustClaimToken(t, issue, role)
+		machine, release, _, err := sup.Create(ctx, supervise.Claim{Token: tok, Project: "legion", Tree: root.Tree, Issue: issue,
+			Role: role, State: supervise.StateQueued, Generation: generation}, "")
+		if err != nil {
+			t.Fatalf("create the %s of %s: %v", role, issue, err)
 		}
-
-		// The person sets the closed root back to todo. It is a queued root again
-		// (record.QueuedRoot), and its promotion opens the tree and starts its members.
-		applyFact(t, pool, "dispatch", "root-todo", intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
-		carried := readIssue(t, pool, member.Key)
-		if carried == nil {
-			t.Fatalf("the member %s is gone from the records after the re-admission", member.Key)
+		defer release()
+		if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: tok}); err != nil {
+			t.Fatalf("spawn the %s of %s: %v", role, issue, err)
 		}
-		if carried.Phase != phase.Implementing || carried.Generation != member.Generation {
-			t.Fatalf("the member after the re-admission = %s at generation %d, want it still standing where the linger left it", carried.Phase, carried.Generation)
-		}
-		// The rows admit.startMidPhaseMembers wrote for the member, which is the only pass that
-		// wrote a start of it here: the phase's own role, the implementer, through
-		// workflow.StartOrOwe, which writes one row carrying the phase's resume task (workflow's
-		// Engine.ResumeTask), marked ResumeTask and held unclaimable until the member holds a
-		// slot — and, beside it, one start with no task at all for each other role of the member
-		// that has run, since a role with nothing to do comes back and is told nothing. The
-		// planner is the one such role here: the claim row it kept through the close is the
-		// durable record that it ran, and the tester, the reviewer, the merger and the member's
-		// own sub-architect hold none, so the re-admission starts no session for them at all.
-		resume := resumeTaskOf(t, pool, engine, member.Key)
-		taskless := map[claim.Role]bool{}
-		var owed *record.SuperviseRequest
-		for _, row := range startRequestsOf(t, pool, member.Key) {
-			if row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
-				t.Fatalf("the re-admission queued %+v for the member, want every start to serve its own run and the phase it stands in", row)
-			}
-			if row.Role != claim.RoleImplementer {
-				taskless[row.Role] = row.Task == "" && !row.NeedsSlot && !row.ResumeTask
-				continue
-			}
-			if owed != nil {
-				t.Fatalf("the re-admission queued a second start of the member's implementer, %+v: its start is one row that carries the task", row)
-			}
-			owed = &row
-		}
-		if len(taskless) != 1 || !taskless[claim.RolePlanner] {
-			t.Fatalf("the re-admission wrote the task-less starts %v of the member, want the planner's alone: it is the only role beside the phase's own that has run", taskless)
-		}
-		if owed == nil || owed.Task != resume || !owed.ResumeTask || !owed.NeedsSlot {
-			t.Fatalf("the member's start row = %+v, want the one StartOrOwe writes: the phase's resume task %q, held for the member's slot", owed, resume)
-		}
-
-		run("the re-admitted tree's branches and relaunches")
-		run("the relaunches left over the branches")
-		// The member's start row waits for a slot of its own, which the next admission pass grants;
-		// the controller's tick is that pass here.
-		applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
-		run("the member's resume task, once its slot came")
-		for _, tc := range []struct {
-			token   claim.Token
-			session string
-		}{{worker, "/tmp/implementer.jsonl"}, {earlier, "/tmp/planner.jsonl"}} {
-			machine, _ := sup.Machine(tc.token)
-			machine.Wait()
-			resumes := resumesOf(rt, tc.token)
-			if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != tc.session {
-				t.Fatalf("%s came back on %+v, want its kept session %s relaunched exactly once", tc.token, resumes, tc.session)
-			}
-		}
-		machine, _ := sup.Machine(worker)
 		machine.Wait()
-		if got := machine.Claim(); got.Pending == nil || got.Pending.Task != resume || got.Pending.Phase != carried.Phase {
-			t.Fatalf("the member's implementer holds %+v, want the phase's resume task carried by the row that waited for the slot", got.Pending)
+		if err := machine.Handle(ctx, supervise.RequestRegister{Claim: tok, Generation: machine.Claim().Generation,
+			Session: "ses-" + string(role), SessionFile: session}); err != nil {
+			t.Fatalf("register the %s of %s: %v", role, issue, err)
 		}
-		if got, _ := sup.Machine(earlier); got.Claim().Pending != nil {
-			t.Fatalf("the member's planner holds %+v, want a role with nothing to do brought back and told nothing", got.Claim().Pending)
+		release()
+		return tok
+	}
+	started(root.Key, claim.RoleArchitect, root.Generation, "/tmp/architect.jsonl")
+	worker := started(member.Key, claim.RoleImplementer, member.Generation, "/tmp/implementer.jsonl")
+	earlier := started(member.Key, claim.RolePlanner, member.Generation, "/tmp/planner.jsonl")
+
+	// A person parks the root, which begins the tree's linger and suspends every member's
+	// claims where they stand (workflow's beginLinger). A root parked rather than finished
+	// hands no member to Legion when the linger ends (workflow's unfinishedHandOvers), so the
+	// member is still this tree's when the tree comes back.
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: root.Title, Rank: root.Rank}, engine, admission); err != nil {
+		t.Fatal(err)
+	}
+	run("the root's park")
+	// The linger runs out: every role of every member is retired, keeping its session, and the
+	// tree's workspaces go.
+	if _, err := intake.ApplyFact(ctx, pool, "outbox", "linger:LEGION-308:3", intake.LingerExpired{Issue: root.Key, Generation: root.Generation}, engine, admission); err != nil {
+		t.Fatal(err)
+	}
+	run("the linger's close of the tree")
+	for _, tok := range []claim.Token{worker, earlier} {
+		if _, found := sup.Machine(tok); found {
+			t.Fatalf("the retired claim %s still has a machine", tok)
 		}
-		var left int
-		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'`, member.Key).Scan(&left); err != nil {
-			t.Fatal(err)
+		stopped, found, err := trees.ClaimOfProject(ctx, "legion", tok)
+		if err != nil || !found || stopped.State != supervise.StateRetired || stopped.SessionFile == "" {
+			t.Fatalf("%s after close = %+v, found=%t err=%v; want its retired stored claim and session", tok, stopped, found, err)
 		}
-		if left != 0 {
-			t.Fatalf("%d supervise rows of the re-admitted member remain, want every start of the new run run", left)
+	}
+
+	// The person sets the closed root back to todo. It is a queued root again
+	// (record.QueuedRoot), and its promotion opens the tree and starts its members.
+	applyFact(t, pool, "dispatch", "root-todo", intake.DispatchIssue{Key: root.Key, ResolvedRepo: root.Repo, Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: true}, engine, admission)
+	carried := readIssue(t, pool, member.Key)
+	if carried == nil {
+		t.Fatalf("the member %s is gone from the records after the re-admission", member.Key)
+	}
+	if carried.Phase != phase.Implementing || carried.Generation != member.Generation {
+		t.Fatalf("the member after the re-admission = %s at generation %d, want it still standing where the linger left it", carried.Phase, carried.Generation)
+	}
+	// The rows admit.startMidPhaseMembers wrote for the member, which is the only pass that
+	// wrote a start of it here: the phase's own role, the implementer, through
+	// workflow.StartOrOwe, which writes one row carrying the phase's resume task (workflow's
+	// Engine.ResumeTask), marked ResumeTask and held unclaimable until the member holds a
+	// slot — and, beside it, one start with no task at all for each other role of the member
+	// that has run, since a role with nothing to do comes back and is told nothing. The
+	// planner is the one such role here: the claim row it kept through the close is the
+	// durable record that it ran, and the tester, the reviewer, the merger and the member's
+	// own sub-architect hold none, so the re-admission starts no session for them at all.
+	resume := resumeTaskOf(t, pool, engine, member.Key)
+	taskless := map[claim.Role]bool{}
+	var owed *record.SuperviseRequest
+	for _, row := range startRequestsOf(t, pool, member.Key) {
+		if row.Generation != carried.Generation || row.Phase != carried.Phase || row.Tree != root.Tree {
+			t.Fatalf("the re-admission queued %+v for the member, want every start to serve its own run and the phase it stands in", row)
 		}
-	})
+		if row.Role != claim.RoleImplementer {
+			taskless[row.Role] = row.Task == "" && !row.NeedsSlot && !row.ResumeTask
+			continue
+		}
+		if owed != nil {
+			t.Fatalf("the re-admission queued a second start of the member's implementer, %+v: its start is one row that carries the task", row)
+		}
+		owed = &row
+	}
+	if len(taskless) != 1 || !taskless[claim.RolePlanner] {
+		t.Fatalf("the re-admission wrote the task-less starts %v of the member, want the planner's alone: it is the only role beside the phase's own that has run", taskless)
+	}
+	if owed == nil || owed.Task != resume || !owed.ResumeTask || !owed.NeedsSlot {
+		t.Fatalf("the member's start row = %+v, want the one StartOrOwe writes: the phase's resume task %q, held for the member's slot", owed, resume)
+	}
+
+	run("the re-admitted tree's branches and relaunches")
+	run("the relaunches left over the branches")
+	// The member's start row waits for a slot of its own, which the next admission pass grants;
+	// the controller's tick is that pass here.
+	applyFact(t, pool, "controller", "tick-after-the-readmission", intake.ControllerTick{}, engine, admission)
+	run("the member's resume task, once its slot came")
+	for _, tc := range []struct {
+		token   claim.Token
+		session string
+	}{{worker, "/tmp/implementer.jsonl"}, {earlier, "/tmp/planner.jsonl"}} {
+		machine, found := sup.Machine(tc.token)
+		if !found {
+			t.Fatalf("re-admission did not restore %s", tc.token)
+		}
+		machine.Wait()
+		resumes := resumesOf(rt, tc.token)
+		if len(resumes) != 1 || resumes[0].Spec.ResumeSessionFile != tc.session {
+			t.Fatalf("%s came back on %+v, want its kept session %s relaunched exactly once", tc.token, resumes, tc.session)
+		}
+	}
+	machine, _ := sup.Machine(worker)
+	machine.Wait()
+	if got := machine.Claim(); got.Pending == nil || got.Pending.Task != resume || got.Pending.Phase != carried.Phase {
+		t.Fatalf("the member's implementer holds %+v, want the phase's resume task carried by the row that waited for the slot", got.Pending)
+	}
+	if got, _ := sup.Machine(earlier); got.Claim().Pending != nil {
+		t.Fatalf("the member's planner holds %+v, want a role with nothing to do brought back and told nothing", got.Claim().Pending)
+	}
+	var left int
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = 'supervise'`, member.Key).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Fatalf("%d supervise rows of the re-admitted member remain, want every start of the new run run", left)
+	}
 }
 
 // startRequestsOf is every start the outbox holds for issue, oldest first, decoded as the pass
