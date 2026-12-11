@@ -23,8 +23,9 @@
 -- walks on from that step as a first walk does: the steps after it run again.
 --
 -- The way back is the transaction that ends this header (migrations.WayBack), run with every daemon
--- on the database stopped, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1, in a rollback to a
--- release that does not hold this migration, where the store recorded it. The ways back of each
+-- on the database stopped, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1,
+-- using a password-free URL, in a rollback to a release that does not hold this migration, where
+-- the store recorded it. The ways back of each
 -- release after this one that the target release does not hold run first, newest release first, as
 -- each one's own rollback section orders them; this one runs next, before every remaining way back
 -- the target release needs, whatever its migration stamp, those of 20261209233918_plan_task_attests

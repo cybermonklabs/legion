@@ -13,7 +13,7 @@ A roll forward adds the column again, empty on every task: a task whose block na
 Where such a task runs, its owner stops it with `stop_task` before that later version, because a change of `attests` is a change of more than the text of a running task.
 The block can run twice before a roll forward with no error, also after the way back of 20261117034837_issue_plans has dropped `plan_tasks`.
 
-Run the block with `psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1`:
+Run the block with `PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1`, using a password-free URL:
 
 ```sql
 begin;
