@@ -437,9 +437,10 @@ func embeddingSignals(entered chan<- struct{}) func(context.Context) ([][]float3
 	}
 }
 
-// renameMessages takes messages away from the search's statements, so the keyword statement, whose
-// message arm reads it (holdKeywordStatements), fails with SQLSTATE 42P01 on this test's own
-// database: a failure of the statement that is no bound and no cancel.
+// renameMessages takes messages away from the search's statements, so a keyword search of the
+// present fails with SQLSTATE 42P01 on this test's own database: its bm25 read names messages to
+// leave out deleted posts (searchBM25PostStands), and its keyword statement's message arm names it
+// too. It is a failure of a statement that is no bound and no cancel.
 func renameMessages(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `alter table messages rename to messages_taken_away`); err != nil {
@@ -845,15 +846,15 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
 	// longest fallback reason and its time, the longest shape, a vector set beside it, a route's
 	// status and the whole time.
-	for _, step := range []string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepStatement, searchStepKeywordFallback,
-		searchStepRarestWords, searchStepBroadenedStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
+	for _, step := range []string{searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepStatement, searchStepKeywordFallback,
+		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
 		if step == searchStepEmbed {
 			trace.start(step).endEmbedding(searchFallbackEmbedCancelled)
 			continue
 		}
 		trace.start(step).end(searchOutcomeTimedOut)
 	}
-	trace.noteShape(searchShapeKeywordDegraded + searchShapeBroadened)
+	trace.noteShape(searchShapeMeaningAsOfScoped)
 	trace.noteVectorSet(embed.BedrockModel)
 	trace.settle(context.Background(), answered, nil)
 	status503 := http.StatusServiceUnavailable
@@ -1623,9 +1624,9 @@ func TestOnlyAMeaningSearchNamesItsVectorSet(t *testing.T) {
 
 // A search's record lists each step that ran, in order, each with its time and outcome: a full
 // search's embedding is a step, and its time is the record's embed_us; a keyword-only search has
-// no embedding; a query the words as typed match nothing of is run again over its rarest words; a
-// search at a cut reads what it leaves out of its asks; and a query of no lexeme runs the key and
-// numnode reads alone, and nothing for display. In each, the steps take no more than total_us.
+// no embedding; a search at a cut reads what it leaves out of its asks; and a query of no lexeme
+// runs the key and numnode reads alone, and nothing for display. In each, the steps take no more
+// than total_us.
 func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: &fakeEmbedder{}})
@@ -1643,8 +1644,6 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
 			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
-		{"a broadened search", "claude-envoy/1.4.0 (steps-broadened)", url.Values{"q": {"lighthouse zebraquill"}, "keywords_only": {"true"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepRarestWords, searchStepBroadenedStatement, searchStepPostMarks, searchStepDisplay}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, asOfParameter: {cut.String()}},
 			[]string{searchStepKeys, searchStepNumnode, searchStepStatement, searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay}},
 		{"a query of no lexeme", "Bun/1.3.0", url.Values{"q": {"the of"}},

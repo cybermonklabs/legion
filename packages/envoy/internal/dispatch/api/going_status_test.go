@@ -595,39 +595,35 @@ func TestAScopedRunsMeaningSearchFindsAPublicIssuePastAHiddenCrowd(t *testing.T)
 	}
 }
 
-// A scoped run's fallback keeps the searchBroadenWords rarest words of a query nothing answers,
-// rarest by their counts in the projects its author's scope covers alone
-// (goingCoveredRarestWordsSQL), so a private project the author does not name cannot make a word
-// common and push it out of the pick. No one issue holds the query's six words: DEMO-3 and DEMO-4
-// each hold five, and gnomon is held by OTHER-2, of a public project, and by three issues of
-// HIDDEN. Counted where the scope reaches, gnomon is the rarest word and is kept, and OTHER-2 is
-// found; counted in HIDDEN too, it is the commonest and the one word dropped, which the control,
-// the same search by an author scoped to no project, shows.
-func TestAScopedRunsFallbackPicksTheRarestWordsWhereItsScopeReaches(t *testing.T) {
+// A scoped run's keyword search takes its candidates and its count from the projects its
+// author's scope covers alone (goingCoveredBM25Read), so a private project the author does not
+// name cannot take them: contracts.SearchKindDepth+1 issues of HIDDEN, one more than the bm25 read
+// keeps of a kind in each of its lists and every one scored above OTHER-2, of a public project,
+// leave OTHER-2 found. The control is the same search by an author scoped to no project, whose
+// answer the crowd fills, as the scoped search's would were its scope applied above the read alone.
+func TestAScopedRunsKeywordSearchFindsAPublicIssuePastAHiddenCrowd(t *testing.T) {
 	t.Parallel()
-	const query = "astrolabe sextant quadrant alidade orrery gnomon"
+	const query = "quadrantix"
 	rig := newBlockRig(t, testServerOptions{})
 	seedActivityFixture(t, rig.database)
 	rig.seedHiddenProject(t)
 	rig.seed(t,
-		`insert into issues (key, project_key, number, title, status, created_by, rank) values
-			('DEMO-3', 'DEMO', 3, 'Astrolabe sextant quadrant alidade orrery', 'todo', '{"kind":"system","id":"test"}', 'W'),
-			('DEMO-4', 'DEMO', 4, 'Astrolabe sextant quadrant alidade orrery', 'todo', '{"kind":"system","id":"test"}', 'X'),
-			('OTHER-2', 'OTHER', 2, 'Gnomon', 'todo', '{"kind":"system","id":"test"}', 'V')`,
+		fmt.Sprintf(`insert into issues (key, project_key, number, title, status, created_by, rank)
+			select 'HIDDEN-' || n, 'HIDDEN', n, 'Quadrantix', 'todo', '{"kind":"system","id":"test"}', lpad(n::text, 4, '0')
+			from generate_series(1, %d) n`, contracts.SearchKindDepth+1),
 		`insert into issues (key, project_key, number, title, status, created_by, rank)
-			select 'HIDDEN-' || n, 'HIDDEN', n, 'Gnomon', 'todo', '{"kind":"system","id":"test"}', lpad(n::text, 4, '0')
-			from generate_series(1, 3) n`,
+			values ('OTHER-2', 'OTHER', 2, 'A quadrantix of brass beside the sextant', 'todo', '{"kind":"system","id":"test"}', 'V')`,
 	)
-	RefreshEverySearchTermStats(t.Context(), rig.database.Pool)
 
 	unscoped := model.BrowserActor("alice")
-	if ids := goingSearchIDs(t, rig, unscoped, query); !slices.Equal(ids, []string{"DEMO-3", "DEMO-4"}) {
-		t.Fatalf("the unscoped search matched %v, want DEMO-3 and DEMO-4 alone: HIDDEN's counts are to make gnomon the word the fallback drops, or this test proves nothing", ids)
+	if ids := goingSearchIDs(t, rig, unscoped, query); slices.Contains(ids, "OTHER-2") {
+		t.Fatalf("the unscoped search found OTHER-2 among %v, so the crowd of %d does not fill the read's %d candidates of a kind and this test proves nothing",
+			ids, contracts.SearchKindDepth+1, contracts.SearchKindDepth)
 	}
 	scoped := model.Actor{Kind: "session", ID: "ses-scoped", Owner: new("alice"), Project: new("DEMO"), Proven: true,
 		Credential: &model.Credential{Session: "ses-scoped", Projects: []string{"DEMO"}}}
-	if ids := goingSearchIDs(t, rig, scoped, query); !slices.Equal(ids, []string{"DEMO-3", "DEMO-4", "OTHER-2"}) {
-		t.Errorf("the scoped search matched %v, want DEMO-3, DEMO-4 and OTHER-2: HIDDEN's counts, which the scope does not cover, pushed gnomon out of the fallback's words", ids)
+	if ids := goingSearchIDs(t, rig, scoped, query); !slices.Equal(ids, []string{"OTHER-2"}) {
+		t.Errorf("the scoped search matched %v, want OTHER-2 alone: HIDDEN's issues, which the scope does not cover, took the bm25 read's candidates", ids)
 	}
 }
 

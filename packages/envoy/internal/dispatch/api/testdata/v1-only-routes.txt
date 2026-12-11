@@ -193,7 +193,9 @@ GET /api/v1/me/going-runs # #3924, the command bar's agent runs, plans, settings
 GET /api/v1/me/going/settings # #3924, the command bar's agent runs, plans, settings and project activity (post-freeze, awaiting /api/v2)
 PUT /api/v1/me/going/settings # #3924, the command bar's agent runs, plans, settings and project activity (post-freeze, awaiting /api/v2)
 POST /api/v1/me/inbox/dismiss
+POST /api/v1/me/inbox/dismiss-by-type # INFRA-8695, the Inbox's Mark all read and its dismissal by the list's narrowing follow its Type filter (post-freeze, awaiting /api/v2)
 POST /api/v1/me/inbox/read
+POST /api/v1/me/inbox/read-by-type # INFRA-8695, the Inbox's Mark all read and its dismissal by the list's narrowing follow its Type filter (post-freeze, awaiting /api/v2)
 PUT /api/v1/me/issues/{key}/state
 GET /api/v1/me/replies
 GET /api/v1/me/reviews # filtered direct document reviews (post-freeze, awaiting /api/v2)
