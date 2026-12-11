@@ -41,6 +41,7 @@ go_library(
 go_test(
     name = "store_test",
     srcs = [
+        "bucket_wrap_nohooks_test.go",
         "conditional_interest_write_test.go",
         "conditional_role_claim_test.go",
         "delete_history_clock_test.go",

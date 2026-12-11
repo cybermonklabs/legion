@@ -1365,6 +1365,7 @@ go_test(
         "lock_level_test.go",
         "login_check_test.go",
         "lone_cr_actor_writes_test.go",
+        "lone_cr_identifier_writes_hooks_test.go",
         "lone_cr_identifier_writes_test.go",
         "lone_cr_metadata_writes_test.go",
         "lone_cr_model_writes_test.go",

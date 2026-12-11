@@ -87,4 +87,3 @@ func TestSessionAndGateIdentifierWritesWarnOfALoneCR(t *testing.T) {
 		})
 	}
 }
-

@@ -408,7 +408,7 @@ A hook's `/api/v1` path ends with `/api/v1` (`DISPATCH_API_V1_END`).
 `dispatchd-test openapi` writes the hooks' own OpenAPI document beside the two public ones.
 
 A test hook, and each `…ForTest` seam of the server's packages, is in a file under `//go:build testhooks`, and where production code calls it, a `!testhooks` twin beside it does nothing or answers a zero value; a seam that is a plain field a test sets, such as those of the API server (`internal/dispatch/api/server.go`), is in both builds.
-The bucket wrappers of `internal/store` and `internal/session` are testhooks-only options whose production twins hold no callback state and return the original handle.
+The bucket wrappers of `internal/store` and `internal/session`, and the parse counter of `refs.VersionTexts`, are testhooks-only; their production twins hold no state, pass the handle through and count nothing.
 Pass `-tags testhooks` to the module's test and vet commands (Tests, below).
 CI's production actions omit it: the untagged build and vet, the production OpenAPI check, the production test unit and the generated Darwin tag sets without it (`.github/ci-notes/ci.md`, "How the changes job selects jobs and targets with Bazel").
 The untagged vet fails if a file names a tag-only symbol without the tag.
