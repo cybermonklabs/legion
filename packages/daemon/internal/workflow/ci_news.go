@@ -298,6 +298,48 @@ func (e *Engine) reportRuns(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	})
 }
 
+// reportRunsWithoutTask queues a marked run's new observations when no one task of its plan
+// merges. It keeps settlementReach's issue view and ciReceivers' addressing, but names no reader,
+// fix assignment or next act: none can be chosen without a task. Workers get ordinary role
+// messages, which take no wake and end undelivered for released claims outside a project's pause.
+// When the head holds a failed or cancelled run or a failing commit status, the owner instead gets
+// a ci-failed notice through the existing notice delivery route, to decide which task holds the
+// failure. A head with no failure gives the owner no copy. The processed fact mark and
+// newObservations suppress replay and repeated observations, not genuinely new runs or statuses.
+func (e *Engine) reportRunsWithoutTask(ctx context.Context, tx pgx.Tx, issue record.Issue, before, pr record.PullRequest) error {
+	_, head := taskHead(&pr)
+	if head == "" || pr.CheckedHead != head {
+		return nil
+	}
+	runs, statuses := newObservations(before, pr, head)
+	if len(runs) == 0 && len(statuses) == 0 {
+		return nil
+	}
+	recipients, err := e.ciReceivers(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	const noFix = "Legion starts no fix: the plan holds no one task that merges."
+	body := runsBody(issue.Key, pr.Number, head, runs, statuses, ciNextOf{}) + " " + noFix
+	message := settlementMessage("", pr, body)
+	failed := len(pr.Failing) > 0 || len(pr.Cancelled) > 0 || slices.ContainsFunc(pr.Statuses, func(status record.CommitStatus) bool {
+		return status.StampedWith(head) && status.Failed()
+	})
+	return e.eachRecipient(ctx, tx, issue.Project, recipients, func(to roleRecipient, token claim.Token) error {
+		if to.role == claim.RoleArchitect {
+			if !failed {
+				return nil
+			}
+			return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "ci-failed", Role: claim.RoleArchitect, Phase: record.StandsAt(issue),
+				Reason: fmt.Sprintf("Pull request %s: %s. These are GitHub's conclusions; Dispatch's state of each check decides. "+
+					noFix+" The owner must decide which task holds the failure.",
+					prName(pr.Repo, pr.Number), settledChecks(pr))})
+		}
+		message.Role = string(token)
+		return e.enqueue(ctx, tx, to.row, message)
+	})
+}
+
 // promptReaders is the prompt to read Dispatch again (record.CINewsState) of a change that fact,
 // one of Dispatch's state events of issue, made to what the daemon holds at its head: states, the
 // snapshot of the check whose state changed, and checks, the head's new set of checks, nil where

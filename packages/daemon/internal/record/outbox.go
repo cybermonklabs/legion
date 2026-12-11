@@ -2328,11 +2328,12 @@ func (WorkspaceRemove) OutboxKind() OutboxKind { return OutboxKindWorkspaceRemov
 // for the recipient's session, wakes a released role, and is checked against the current issue,
 // pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
 //
-// A CI message names, beside its body, the values its body is written from: the pull request and
-// the head it is of, and either the one check whose CI job failed there and the job's case (Check,
-// CICase) or a settlement's checks as name=word in name order (Checks) and its commit statuses as
-// context=state in context order (Statuses), as workflow's settlementMessage writes them for a
-// settlement. The outbox publishes the body alone (internal/daemon's outbox.roleMessage), so no
+// A CI message names, beside its body, the pull request and head it is of, and either the one
+// check whose CI job failed there and the job's case (Check, CICase) or the head's whole settled
+// snapshot: checks as name=word in name order (Checks) and commit statuses as context=state in
+// context order (Statuses), as workflow's settlementMessage writes them. A report of new
+// observations can name only part of that snapshot in its body. The outbox publishes the body
+// alone (internal/daemon's outbox.roleMessage), so no
 // role receives a field: the fields keep those values on the queued row, where
 // validateOutboxPayload holds them to a pull request and a head and to one kind of message, and
 // where a reader of the outbox reads each without parsing the sentence. Every other role message
@@ -5027,9 +5028,14 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // session was not lost: nothing of it was deleted. No earlier release decodes it, so the way back
 // of migration 20261120042902 deletes its unsent rows.
 //
-// `ci-failed` is a CI-proven check failing at a task's head with no fix taking it. The task's
-// owner is told once for that check and head (Store.TellOwnerOnce, workflow's ciFailedNotice).
-// The reason names the check, head and why no fix takes it, and what the owner can decide.
+// `ci-failed` is a CI-proven check failing at a task's head with no fix taking it, or an observed
+// failed or cancelled run or failing commit status at a head whose plan holds no one merging task.
+// A task's owner is told once for its check and head (Store.TellOwnerOnce, workflow's
+// ciFailedNotice). Without a resolved task, each new observation at a failing head can tell the
+// owner again (workflow's reportRunsWithoutTask); the processed fact mark and newObservations
+// suppress replay and repeated observations. A head with no failure gives the owner no copy.
+// The reason names the failure, head and why no fix takes it, and what the owner can decide,
+// including which task holds a failure observed without a resolved task. It stops no task.
 // The way back of 20261210194455_fix_beside_steps deletes unsent notices of this kind.
 //
 // `next-change-workspace` is a next change's branch or working copy the owning architect must look

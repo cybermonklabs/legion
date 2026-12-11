@@ -576,10 +576,14 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // skills/legion-worker/references/results.md says, even where its line is the one told already
 // and checks tells no role of it.
 //
-// On a task that takes a fix (record.Store.RunFixesCI) it wakes nobody itself: the listener's
-// report of the settlement (reportRuns) names each current reader, and the outbox wakes a released
-// one as it delivers the row. On every other task the settlement wakes the roles whose business it
-// is (settlementWakeRoles): the worker of each step that takes work (OpenStepsOf) of the task
+// On a task that takes a fix (record.Store.RunFixesCI) it wakes nobody itself: where a task
+// resolves, the listener's report (reportRuns) names each current reader, and the outbox wakes a
+// released one as it delivers the row. Without a resolved task, reportRunsWithoutTask queues
+// ordinary worker messages, which wake nobody and end undelivered for released claims outside a
+// project's pause. The owner gets a ci-failed notice through the existing notice delivery route
+// when the head holds a failure, and no copy when it holds none.
+// On every other task the settlement wakes the roles whose business it is (settlementWakeRoles):
+// the worker of each step that takes work (OpenStepsOf) of the task
 // whose branch the pull request is on (settlementReach, ownSteps), and, where that task stands at
 // the owner's acceptance in accepting, a step no worker runs, the architect that owns that
 // acceptance, which reads the settlement as the evidence its sign_off or its move back weighs.

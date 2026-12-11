@@ -25,8 +25,8 @@ import (
 // phase decides on - rerun, wait, or fix - and not the daemon's to read the semantics of
 // (dispatch://INFRA-714/spec R1). A failed check that a CI job runs is judged by Dispatch's check
 // states instead, and for a task that takes a fix the fix rule starts the fix (fixRule). The
-// record as it stood before the settlement is kept for the report of a task that takes a fix,
-// which names only what the settlement newly put on it (reportRuns).
+// record as it stood before the settlement is kept for reports of a marked run's new
+// observations, with or without a resolved task (reportRuns, reportRunsWithoutTask).
 //
 // It runs for every settlement fact, after the wake (wakeOnSettlement), and each settlement it
 // does not apply is named by one INFO line once the fact commits, since a pull request whose head
@@ -723,9 +723,11 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // whose branch the pull request is on and the copy of the issue for that task, and no step of
 // another task: every step of an issue of one task, of a run with no plan rows, and of an issue
 // whose plan holds no one task on that branch, as before tasks held branches of their own. A run
-// that takes a fix requires its task scope (pullRequestScopeIn). If that scope cannot be resolved
-// because the plan holds no one merging task, an unmarked run has no next act and a marked run
-// returns the scope error. The receivers
+// that takes a fix uses its task scope (pullRequestScopeIn) where it can be resolved. Without one
+// merging task it still commits, starts no fix and reports that reason by ordinary worker
+// messages (reportRunsWithoutTask). The owner gets a ci-failed notice to decide which task holds
+// a failure at the head, and no copy when the head holds no failure. An unmarked run has no next
+// act without that scope. The receivers
 // (ciReceivers) are the worker of each running step of that task where its copy stands (ownSteps)
 // and, for a copy held for its stopped task, the worker of the step the stop ended, which is no
 // running step (record.Store.StoppedStep of record.StandsAt), the implementer, whose code the
@@ -830,13 +832,10 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, before record.PullRe
 	if err != nil {
 		return err
 	}
-	// A run that takes no fix still reaches its recipients without one merging task, as its
-	// wakes do. Only the next-act detail needs that scope; a run that takes a fix requires it.
+	// Only a resolved task scope can name a next act or a task's CI news. Otherwise ordinary
+	// role messages use ciReceivers on settlementReach's issue view, without inventing a task.
 	var issue record.Issue
-	if fixesCI {
-		if scopeErr != nil {
-			return scopeErr
-		}
+	if fixesCI && scopeErr == nil {
 		issue = s.issue
 	} else {
 		issue, _ = settlementReach(*recorded, stored, *pr)
@@ -848,6 +847,9 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, before record.PullRe
 		return err
 	}
 	if fixesCI {
+		if scopeErr != nil {
+			return e.reportRunsWithoutTask(ctx, tx, issue, before, *pr)
+		}
 		return e.reportRuns(ctx, tx, issue, s.walk, before, *pr)
 	}
 	if settled == "" || settled == told.line() {
@@ -873,7 +875,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, before record.PullRe
 			if slices.Contains(woken, token) {
 				return nil
 			}
-			row = settlementMessage(string(token), *pr)
+			row = settlementMessage(string(token), *pr, "")
 			tokens = append(tokens, row.Role)
 			return e.enqueue(ctx, tx, to.row, row)
 		}
@@ -2098,6 +2100,7 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	case intake.PullRequestChecks:
 		// The listener settles a head only once every check it observed there is terminal.
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
+		cause = causeChecksSettled
 		settled = fact.HeadSHA
 	case intake.PullRequestReview:
 		pr, err = e.pullRequestRow(ctx, tx, fact.Repo, fact.Number)
@@ -2149,18 +2152,20 @@ func (e *Engine) askMergeState(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 type mergeStateCause int
 
 const (
-	// causeOther moves neither the head nor the base and settles no checks of the head the record
-	// stands at: a push, a review, a review request, a reviewer's completion, or a CI settlement
-	// of another head. It owes a read where a technical review at a confirmed conflict or the
-	// review round waits on GitHub.
+	// causeOther moves neither the head nor the base and settles no checks: a push, a review,
+	// a review request or a reviewer's completion. It owes a read where a technical review at
+	// a confirmed conflict or the review round waits on GitHub.
 	causeOther mergeStateCause = iota
 	// causeMove moves the head (an opened, a reopen, a synchronize) or the base (basePush). It
 	// owes a read for every issue in the workflow.
 	causeMove
 	// causeHeadSettled is a CI settlement of the head the record stands at
-	// (intake.PullRequestChecks). It owes what causeOther owes, and the read
-	// settlementRedecidesConflict owes.
+	// (intake.PullRequestChecks). It owes what causeOther and settlementRedecidesConflict owe,
+	// and commits without a task where no one task merges.
 	causeHeadSettled
+	// causeChecksSettled is a settlement of another head. It owes what causeOther owes,
+	// but, like causeHeadSettled, commits without a task where no one task merges.
+	causeChecksSettled
 )
 
 // mergeStateOwed reports whether the pull request needs a read, and returns the issue it read,
@@ -2168,12 +2173,27 @@ const (
 // the head or base moves, when a new fact can change whether a reviewed conflict needs a merge,
 // when a settlement owes one (settlementRedecidesConflict), or when a review needs an updated
 // merge state to advance. cause is what the fact did to the pull request (mergeStateCause).
+// A settlement with no resolvable task owes no task's read, but still commits. Other facts keep
+// their scope error, and real record reads remain errors for every cause.
 func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, cause mergeStateCause) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
 		return false, nil, nil
 	}
-	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
-	if err != nil || !ok {
+	recorded, err := e.store.Issue(ctx, tx, pr.Issue)
+	if err != nil || recorded == nil {
+		return false, nil, err
+	}
+	stored, err := e.store.Plan(ctx, tx, recorded.Key, recorded.Generation)
+	if err != nil {
+		return false, nil, err
+	}
+	s, err := pullRequestScopeIn(*recorded, stored, *pr)
+	if err != nil {
+		// This pure scope lookup fails only where the plan holds no one merging task.
+		// No read error is discarded, and a settlement never invents a task to read on.
+		if cause == causeHeadSettled || cause == causeChecksSettled {
+			return false, recorded, nil
+		}
 		return false, nil, err
 	}
 	issue := &s.issue

@@ -148,9 +148,9 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "A finding of the retro waits on your role topic.", WakeKind: pods.WakeRoleMessage, RetroWake: true},
 		RetroBound{Generation: 3},
 		RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: "Pull request #42: CI settled at c0de: unit failed."},
-		// A CI message carries the values its body is written from: a settlement's the pull
-		// request, the head, its checks and its commit statuses; a failed CI job's the pull
-		// request, the head, the check and the job's case.
+		// A settled-head CI message retains the whole snapshot beside its body: the pull
+		// request, head, checks and commit statuses, even when the body reports only new
+		// observations. A failed-job message names the pull request, head, check and job's case.
 		RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.architect", Body: "Pull request #42: CI settled at c0de: unit failed.",
 			PullRequest: 42, Head: "c0de", Checks: []string{"build=succeeded", "unit=failed"}, Statuses: []string{"ci/lint=success"}},
 		RoleMessage{Role: "legion.sjawhar-legion.LEGION-208.implementer", Body: `Pull request #42: check "k3" fails at c0de.`,

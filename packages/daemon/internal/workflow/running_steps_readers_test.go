@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -70,14 +71,62 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 	return *read
 }
 
-// A settlement on a run that takes no fix commits through Apply even when no task of its plan
-// merges. Its released workers get one durable wake each, and its other recipients get the same
-// settlement message as a run with no plan. A task-owned branch still reaches only that task's
-// steps, and a run whose stored fix choice is enabled still refuses an unresolved scope, whatever
-// today's default.
+// settlementScopeReads injects record failures after the settlement is written and the
+// merge-state hook reads its row again, or while addressing a report. Earlier reads, including
+// putPullRequest's comparison with the previous row, still use the real store.
+type settlementScopeReads struct {
+	record.Store
+	written    bool
+	mergeRead  bool
+	issueErr   error
+	planErr    error
+	addressErr error
+}
+
+func (s *settlementScopeReads) PutPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
+	if err := s.Store.PutPullRequest(ctx, tx, pr); err != nil {
+		return err
+	}
+	s.written = true
+	return nil
+}
+
+func (s *settlementScopeReads) PullRequestRowByNumber(ctx context.Context, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {
+	if s.written {
+		s.mergeRead = true
+	}
+	return s.Store.PullRequestRowByNumber(ctx, tx, repo, number)
+}
+
+func (s *settlementScopeReads) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	if s.mergeRead && s.issueErr != nil {
+		return nil, s.issueErr
+	}
+	return s.Store.Issue(ctx, tx, key)
+}
+
+func (s *settlementScopeReads) Plan(ctx context.Context, tx pgx.Tx, key string, generation uint64) (*record.StoredPlan, error) {
+	if s.mergeRead && s.planErr != nil {
+		return nil, s.planErr
+	}
+	return s.Store.Plan(ctx, tx, key, generation)
+}
+
+func (s *settlementScopeReads) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[record.PhaseRole]record.PhaseEntry, error) {
+	if s.addressErr != nil {
+		return nil, s.addressErr
+	}
+	return s.Store.PhaseEntries(ctx, tx, issues)
+}
+
+// A settlement commits through the real Apply even when no task of its plan merges. Unmarked
+// runs keep their durable wakes and role messages; marked runs report each new run or status to
+// workers and send the owner a ci-failed notice only at a failing head, without inventing a task
+// or its next act. A task-owned branch still reaches only that task's steps and keeps its
+// merge-state and next-act behavior.
 //
-// The fault it catches is tellChecks requiring a merging task after wakeOnSettlement has queued
-// the wakes: Apply then fails and rolls both the settlement and those wakes back.
+// The faults it catches are tellChecks and Apply's merge-state post-hook requiring a merging
+// task and rolling the settlement and its outcomes back. Both hooks keep real read errors.
 func TestASettlementWithoutASingleMergingTaskCommitsItsWakeAndNews(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -85,6 +134,9 @@ func TestASettlementWithoutASingleMergingTaskCommitsItsWakeAndNews(t *testing.T)
 		task         string
 		selectedOff  bool
 		enabled      bool
+		succeeded    bool
+		status       record.CommitStatusState
+		wantNotice   bool
 		live         claim.Role
 		wantWakes    []claim.Role
 		wantMessages []claim.Role
@@ -95,20 +147,30 @@ func TestASettlementWithoutASingleMergingTaskCommitsItsWakeAndNews(t *testing.T)
 		{name: "a owns the branch", task: "a", wantWakes: []claim.Role{claim.RoleImplementer}, wantMessages: []claim.Role{claim.RoleArchitect}},
 		{name: "b owns the branch", task: "b", wantWakes: []claim.Role{claim.RoleReviewer}, wantMessages: []claim.Role{claim.RoleArchitect, claim.RoleImplementer}},
 		{name: "b owns the branch and its reviewer is live", task: "b", live: claim.RoleReviewer, wantMessages: []claim.Role{claim.RoleArchitect, claim.RoleReviewer, claim.RoleImplementer}},
-		{name: "enabled run refuses unresolved scope", enabled: true},
+		{name: "enabled run reports unresolved scope", enabled: true, wantNotice: true, wantMessages: []claim.Role{claim.RoleImplementer}},
+		{name: "enabled run reports to a live implementer", enabled: true, live: claim.RoleImplementer, wantNotice: true, wantMessages: []claim.Role{claim.RoleImplementer}},
+		{name: "enabled run reports commit statuses", enabled: true, status: record.CommitStatusFailure, wantNotice: true, wantMessages: []claim.Role{claim.RoleImplementer}},
+		{name: "enabled success-only run reports to workers without an owner copy", enabled: true, succeeded: true, status: record.CommitStatusSuccess, wantMessages: []claim.Role{claim.RoleImplementer}},
+		{name: "enabled failed-status-only run notifies the owner", enabled: true, succeeded: true, status: record.CommitStatusFailure, wantNotice: true, wantMessages: []claim.Role{claim.RoleImplementer}},
+		{name: "enabled run on a task branch keeps its merge-state read", enabled: true, task: "a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
 			const key = "LEGION-208"
-			twoRunningTasks(t, rig.pool, key, wakeIssueGeneration)
+			issueBefore := twoRunningTasks(t, rig.pool, key, wakeIssueGeneration)
 			seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
 			seedReleasedClaim(t, rig.pool, claim.RoleTester, "session-tester")
 			if tc.task != "" {
 				seedTaskBranch(t, rig.pool, key, "a", "legion/LEGION-208.a")
 				seedTaskBranch(t, rig.pool, key, "b", "legion/LEGION-208.b")
-				seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion",
-					Number: 42, Branch: "legion/LEGION-208." + tc.task, HeadSHA: "head1", Failing: []string{}})
+				pr := record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion",
+					Number: 42, Branch: "legion/LEGION-208." + tc.task, HeadSHA: "head1", Failing: []string{}}
+				if tc.task == "a" {
+					pr.ConflictingHead = "head1"
+					pr.HeadChecks = record.HeadChecksRunning
+				}
+				seedPR(t, rig.pool, pr)
 			}
 			if tc.live != "" {
 				tag, err := rig.pool.Exec(t.Context(), `update claims set state = 'idle', suspended_by = '' where token = $1`, string(wakeToken(t, tc.live)))
@@ -126,31 +188,53 @@ func TestASettlementWithoutASingleMergingTaskCommitsItsWakeAndNews(t *testing.T)
 			}
 			// Consumption reads the stored choice, not the opposite current default.
 			rig.engine.cfg.FixesCI = new(!tc.enabled)
-			var before map[int]record.PullRequest
-			if tc.enabled {
-				before = pullRequestsOf(t, rig.pool, key)
+			var reads []PullRequestKey
+			rig.engine.cfg.ReadMergeState = func(pr PullRequestKey, hasFix bool) {
+				if hasFix {
+					t.Error("the settlement's merge-state read names a fix, want none")
+				}
+				reads = append(reads, pr)
 			}
 			fact := settlement("head1", "build")
+			conclusion := record.RunFailed
+			if tc.succeeded {
+				fact.Failing = nil
+				conclusion = record.RunSucceeded
+			}
+			if tc.status != "" {
+				fact.Statuses = []record.CommitStatus{{Context: "legacy", State: tc.status, CreatedAt: wakeAt}}
+			}
+			var planBefore *record.StoredPlan
+			if tc.enabled && tc.task == "" {
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					var err error
+					planBefore, err = rig.engine.store.Plan(t.Context(), tx, key, wakeIssueGeneration)
+					return err
+				})
+			}
 			result, err := intake.ApplyFact(t.Context(), rig.pool, "github", "settled", fact, rig.engine, admissionStub{})
-			if tc.enabled {
-				const diagnostic = "read LEGION-208 at generation 7: its plan of 3 tasks holds no one task that merges"
-				if err == nil || !strings.Contains(err.Error(), diagnostic) {
-					t.Fatalf("enabled settlement error = %v, want %q", err, diagnostic)
-				}
-				if after := pullRequestsOf(t, rig.pool, key); !reflect.DeepEqual(after, before) {
-					t.Fatalf("the refused settlement changed its pull request: before %+v, after %+v", before, after)
-				}
-			} else {
-				if err != nil {
-					t.Fatalf("apply the settlement through Engine.Apply: %v", err)
-				}
-				mustTake(t, "the settlement", result)
-				pr := pullRequestsOf(t, rig.pool, key)[42]
-				if pr.Task != tc.task || pr.CheckedHead != fact.HeadSHA || pr.Generation != fact.Generation ||
-					pr.Snapshot != fact.Snapshot || !slices.Equal(pr.Failing, fact.Failing) ||
-					len(pr.CheckRuns) != 1 || pr.CheckRuns[0].Name != "build" || pr.CheckRuns[0].ID != 1 {
-					t.Fatalf("the committed settlement = %+v, want task %q at %s with snapshot %s and build failed", pr, tc.task, fact.HeadSHA, fact.Snapshot)
-				}
+			if err != nil {
+				t.Fatalf("apply the settlement through Engine.Apply: %v", err)
+			}
+			mustTake(t, "the settlement", result)
+			pr := pullRequestsOf(t, rig.pool, key)[42]
+			if pr.Repo != fact.Repo || pr.Number != fact.Number || pr.Task != tc.task || pr.HeadSHA != fact.HeadSHA ||
+				pr.CheckedHead != fact.HeadSHA || pr.Generation != fact.Generation || pr.Snapshot != fact.Snapshot || !slices.Equal(pr.Failing, fact.Failing) ||
+				len(pr.CheckRuns) != 1 || pr.CheckRuns[0].Name != "build" || pr.CheckRuns[0].ID != 1 ||
+				pr.CheckRuns[0].Head != fact.HeadSHA || pr.CheckRuns[0].Conclusion != conclusion {
+				t.Fatalf("the committed settlement = %+v, want task %q at %s with snapshot %s and build %s", pr, tc.task, fact.HeadSHA, fact.Snapshot, conclusion)
+			}
+			if tc.status != "" && (len(pr.Statuses) != 1 || pr.Statuses[0].Context != "legacy" ||
+				pr.Statuses[0].State != tc.status || pr.Statuses[0].Head != fact.HeadSHA ||
+				!pr.Statuses[0].CreatedAt.Equal(wakeAt)) {
+				t.Fatalf("the committed statuses = %+v, want legacy %s at head1 with its real timestamp", pr.Statuses, tc.status)
+			}
+			var wantReads []PullRequestKey
+			if tc.task == "a" {
+				wantReads = []PullRequestKey{{Repo: fact.Repo, Number: fact.Number}}
+			}
+			if !slices.Equal(reads, wantReads) {
+				t.Fatalf("the committed merge-state reads = %+v, want %+v for the reached task", reads, wantReads)
 			}
 			starts := superviseRowsOf(t, rig.pool, key, "start")
 			var started []claim.Role
@@ -174,13 +258,272 @@ func TestASettlementWithoutASingleMergingTaskCommitsItsWakeAndNews(t *testing.T)
 			var wantBodies, wantRows []record.RoleMessage
 			for _, role := range tc.wantMessages {
 				token := string(wakeToken(t, role))
-				wantBodies = append(wantBodies, record.RoleMessage{Role: token, Body: toldBody(`CI settled at head1: "build" failed`)})
-				wantRows = append(wantRows, settledHead("head1", "build=failed").to(token))
+				body := toldBody(`CI settled at head1: "build" failed`)
+				row := settledHead("head1", "build="+string(conclusion)).to(token)
+				if tc.enabled {
+					body = `Pull request #42 at head1: CI run "build" 1 ` + string(conclusion)
+					if tc.status != "" {
+						body += `, commit status "legacy" ` + string(tc.status)
+						row.Statuses = []string{"legacy=" + string(tc.status)}
+					}
+					body += ". These are GitHub's conclusions. Dispatch's state of each check decides: read it with dispatch results --issue LEGION-208." +
+						" Legion starts no fix: the plan holds no one task that merges."
+				}
+				wantBodies = append(wantBodies, record.RoleMessage{Role: token, Body: body})
+				wantRows = append(wantRows, row)
 			}
 			assertRoleMessages(t, rig.pool, key, wantBodies)
 			assertToldRows(t, rig.pool, key, wantRows)
-			if news := issueOutboxOf(t, rig.pool, key, string(record.OutboxKindCINews)); len(news) != 0 {
-				t.Fatalf("the settlement queued CI news %+v, want only the unmarked run's wake and role-message outcomes", news)
+			assertOwnerNotices := func(want int) {
+				t.Helper()
+				notices := noticesOf(t, rig.pool, key, "ci-failed")
+				if len(notices) != want {
+					t.Fatalf("the owner's ci-failed notices = %+v, want %d", notices, want)
+				}
+				for _, notice := range notices {
+					if !reflect.DeepEqual(notice, record.Notice{Kind: "ci-failed", Role: claim.RoleArchitect,
+						Phase: record.StandsAt(issueBefore), Reason: notice.Reason}) {
+						t.Fatalf("the owner's notice = %+v, want only the kind, role, current phase and reason, with no task or stop", notice)
+					}
+					failure := `"build" failed`
+					if tc.succeeded {
+						failure = `"legacy" failure`
+					}
+					assertNames(t, "the owner's failure notice", notice.Reason,
+						[]string{"sjawhar/legion#42", "head1", failure, "no fix", "no one task", "owner", "which task", "failure"})
+				}
+			}
+			wantNotices := 0
+			if tc.wantNotice {
+				wantNotices = 1
+			}
+			assertOwnerNotices(wantNotices)
+			fixes := &fixRig{t: t, pool: rig.pool, engine: rig.engine}
+			fixes.assertNoFixWork()
+			news := fixes.newsOf()
+			if tc.enabled && tc.task != "" {
+				var tokens []string
+				for _, n := range news {
+					if n.Purpose != record.CINewsRuns || n.Task != tc.task || n.Head != fact.HeadSHA || n.Next != record.CINextNone ||
+						len(n.Runs) != 1 || n.Runs[0].ID != 1 {
+						t.Fatalf("the scoped marked settlement's news = %+v, want the reached task's run without a next act", n)
+					}
+					tokens = append(tokens, n.Role)
+				}
+				if want := []string{string(wakeToken(t, claim.RoleArchitect)), string(wakeToken(t, claim.RoleImplementer))}; !slices.Equal(tokens, want) {
+					t.Fatalf("the scoped marked settlement reached %v, want %v once each", tokens, want)
+				}
+			} else if len(news) != 0 {
+				t.Fatalf("the settlement queued CI news %+v, want only its real wakes, ordinary worker messages and owner notice", news)
+			}
+			if !tc.enabled || tc.task != "" {
+				return
+			}
+			effects := func() []string {
+				return outboxStrings(t, rig.pool, `select kind || ':' || payload::text from outbox where issue = $1 order by id`, key)
+			}
+			beforeReplay := effects()
+			replay, err := intake.ApplyFact(t.Context(), rig.pool, "github", "settled", fact, rig.engine, admissionStub{})
+			if err != nil || !replay.Duplicate {
+				t.Fatalf("replay the same fact: %+v, %v, want a committed duplicate", replay, err)
+			}
+			if after := effects(); !slices.Equal(after, beforeReplay) {
+				t.Fatalf("replay emitted outcomes %v, want the same %v", after, beforeReplay)
+			}
+			assertOwnerNotices(wantNotices)
+			if after := pullRequestsOf(t, rig.pool, key)[42]; !reflect.DeepEqual(after, pr) {
+				t.Fatalf("the replay changed the committed settlement: before %+v, after %+v", pr, after)
+			}
+			same := fact
+			same.Generation++
+			same.Snapshot = "head1-same-observations"
+			result, err = intake.ApplyFact(t.Context(), rig.pool, "github", "same-observations", same, rig.engine, admissionStub{})
+			if err != nil {
+				t.Fatalf("apply a distinct fact with the same observations: %v", err)
+			}
+			mustTake(t, "the same observations under a new fact", result)
+			if after := effects(); !slices.Equal(after, beforeReplay) {
+				t.Fatalf("the same observations emitted outcomes %v, want the same %v", after, beforeReplay)
+			}
+			assertOwnerNotices(wantNotices)
+			if pr := pullRequestsOf(t, rig.pool, key)[42]; pr.Generation != same.Generation || pr.Snapshot != same.Snapshot {
+				t.Fatalf("the distinct fact's fence = %d/%s, want committed %d/%s without another report", pr.Generation, pr.Snapshot, same.Generation, same.Snapshot)
+			}
+			rerun := same
+			rerun.Generation++
+			rerun.Snapshot = "head1-rerun"
+			rerun.CheckRuns = []record.AttemptRun{{Name: "build", ID: 2}}
+			result, err = intake.ApplyFact(t.Context(), rig.pool, "github", "rerun", rerun, rig.engine, admissionStub{})
+			if err != nil {
+				t.Fatalf("apply a rerun with the same conclusion: %v", err)
+			}
+			mustTake(t, "the rerun with a new run identity", result)
+			for i, role := range tc.wantMessages {
+				body := `Pull request #42 at head1: CI run "build" 2 ` + string(conclusion) + `. These are GitHub's conclusions. Dispatch's state of each check decides: read it with dispatch results --issue LEGION-208.` +
+					" Legion starts no fix: the plan holds no one task that merges."
+				wantBodies = append(wantBodies, record.RoleMessage{Role: string(wakeToken(t, role)), Body: body})
+				wantRows = append(wantRows, wantRows[i])
+			}
+			assertRoleMessages(t, rig.pool, key, wantBodies)
+			assertToldRows(t, rig.pool, key, wantRows)
+			if tc.wantNotice {
+				wantNotices++
+			}
+			assertOwnerNotices(wantNotices)
+			if pr := pullRequestsOf(t, rig.pool, key)[42]; pr.Generation != rerun.Generation || pr.Snapshot != rerun.Snapshot ||
+				len(pr.CheckRuns) != 1 || pr.CheckRuns[0].ID != 2 || pr.CheckRuns[0].Conclusion != conclusion {
+				t.Fatalf("the committed rerun = %+v, want run 2 %s at head1 with its new fence", pr, conclusion)
+			}
+			if tc.status != "" {
+				status := rerun
+				status.Generation++
+				status.Snapshot = "head1-new-status"
+				status.Statuses = []record.CommitStatus{{Context: "legacy", State: tc.status, CreatedAt: wakeAt.Add(time.Second)}}
+				result, err = intake.ApplyFact(t.Context(), rig.pool, "github", "new-status", status, rig.engine, admissionStub{})
+				if err != nil {
+					t.Fatalf("apply a new commit status with the same state: %v", err)
+				}
+				mustTake(t, "the new commit status", result)
+				for i, role := range tc.wantMessages {
+					body := `Pull request #42 at head1: commit status "legacy" ` + string(tc.status) + `. These are GitHub's conclusions. Dispatch's state of each check decides: read it with dispatch results --issue LEGION-208.` +
+						" Legion starts no fix: the plan holds no one task that merges."
+					wantBodies = append(wantBodies, record.RoleMessage{Role: string(wakeToken(t, role)), Body: body})
+					wantRows = append(wantRows, wantRows[i])
+				}
+				assertRoleMessages(t, rig.pool, key, wantBodies)
+				assertToldRows(t, rig.pool, key, wantRows)
+				if tc.wantNotice {
+					wantNotices++
+				}
+				assertOwnerNotices(wantNotices)
+				if pr := pullRequestsOf(t, rig.pool, key)[42]; len(pr.Statuses) != 1 || !pr.Statuses[0].CreatedAt.Equal(status.Statuses[0].CreatedAt) {
+					t.Fatalf("the committed new status = %+v, want its newer real timestamp", pr.Statuses)
+				}
+			}
+			fixes.assertNoFixWork()
+			if news, starts, resumes := fixes.newsOf(), superviseRowsOf(t, rig.pool, key, "start"), wakeResumes(t, rig.pool); len(news) != 0 || len(starts) != 0 || len(resumes) != 0 {
+				t.Fatalf("unresolved marked settlements invented news %+v, starts %+v or resumes %+v", news, starts, resumes)
+			}
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				after, err := rig.engine.store.Plan(t.Context(), tx, key, wakeIssueGeneration)
+				if err != nil {
+					return err
+				}
+				if !reflect.DeepEqual(after, planBefore) {
+					t.Fatalf("the unresolved settlements changed the plan's tasks or steps: before %+v, after %+v", planBefore, after)
+				}
+				issue, err := rig.engine.store.Issue(t.Context(), tx, key)
+				if err == nil && (issue == nil || issue.Phase != issueBefore.Phase || !reflect.DeepEqual(issue.Hold, issueBefore.Hold) ||
+					issue.ViewTask != "" || !reflect.DeepEqual(issue.Running, issueBefore.Running)) {
+					t.Fatalf("the unresolved settlements changed the issue's phase, hold or running steps: before %+v, after %+v", issueBefore, issue)
+				}
+				return err
+			})
+			if stops := noticesOf(t, rig.pool, key, "task-stopped"); len(stops) != 0 {
+				t.Fatalf("the unresolved settlements stopped a task: %+v", stops)
+			}
+		})
+	}
+	for _, marked := range []bool{false, true} {
+		name := "unmarked"
+		if marked {
+			name = "marked"
+		}
+		t.Run(name+" old-head settlement commits through the hook", func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			const key = "LEGION-208"
+			twoRunningTasks(t, rig.pool, key, wakeIssueGeneration)
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				if marked {
+					return rig.engine.store.MarkRunFixesCI(t.Context(), tx, key, wakeIssueGeneration)
+				}
+				return rig.engine.store.SettleRunFixesCI(t.Context(), tx, key, wakeIssueGeneration)
+			})
+			rig.engine.cfg.ReadMergeState = func(pr PullRequestKey, hasFix bool) {
+				t.Errorf("an unresolved old-head settlement asked for a task's merge-state read: %+v, fix %t", pr, hasFix)
+			}
+			before := pullRequestsOf(t, rig.pool, key)
+			result, err := intake.ApplyFact(t.Context(), rig.pool, "github", "old-head", settlement("head0", "build"), rig.engine, admissionStub{})
+			if err != nil {
+				t.Fatalf("commit the old-head settlement through Engine.Apply: %v", err)
+			}
+			mustTake(t, "the old-head settlement", result)
+			if after := pullRequestsOf(t, rig.pool, key); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the old-head settlement changed the current pull request: before %+v, after %+v", before, after)
+			}
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				processed, err := rig.engine.store.Processed(t.Context(), tx, "github", "old-head")
+				if err == nil && !processed {
+					t.Error("the old-head settlement's processed mark did not commit")
+				}
+				return err
+			})
+			if outcomes := outboxStrings(t, rig.pool, `select kind from outbox where issue = $1 order by id`, key); len(outcomes) != 0 {
+				t.Fatalf("the old-head settlement emitted outcomes %v, want none", outcomes)
+			}
+			(&fixRig{t: t, pool: rig.pool, engine: rig.engine}).assertNoFixWork()
+			if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
+				t.Fatalf("the old-head settlement resumed %v, want nobody", resumes)
+			}
+		})
+		t.Run(name+" read and addressing errors still roll back", func(t *testing.T) {
+			t.Parallel()
+			for _, failure := range []string{"hook issue", "hook plan", "addressing"} {
+				t.Run(failure, func(t *testing.T) {
+					t.Parallel()
+					rig := newWakeRig(t)
+					const key = "LEGION-208"
+					twoRunningTasks(t, rig.pool, key, wakeIssueGeneration)
+					// Task a's branch resolves the scope, so these probes reach record read
+					// failures rather than the absence of a merging task.
+					seedTaskBranch(t, rig.pool, key, "a", "legion/LEGION-208.a")
+					seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion",
+						Number: 42, Branch: "legion/LEGION-208.a", HeadSHA: "head1", Failing: []string{}})
+					seedReleasedClaim(t, rig.pool, claim.RoleReviewer, "session-reviewer")
+					seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+						if marked {
+							return rig.engine.store.MarkRunFixesCI(t.Context(), tx, key, wakeIssueGeneration)
+						}
+						return rig.engine.store.SettleRunFixesCI(t.Context(), tx, key, wakeIssueGeneration)
+					})
+					wantErr := errors.New("the settlement's record read failed")
+					records := &settlementScopeReads{Store: rig.engine.store}
+					switch failure {
+					case "hook issue":
+						records.issueErr = wantErr
+					case "hook plan":
+						records.planErr = wantErr
+					case "addressing":
+						records.addressErr = wantErr
+					}
+					rig.engine.store = records
+					rig.engine.cfg.ReadMergeState = func(pr PullRequestKey, hasFix bool) {
+						t.Errorf("a failed settlement committed a merge-state read: %+v, fix %t", pr, hasFix)
+					}
+					before := pullRequestsOf(t, rig.pool, key)
+					_, err := intake.ApplyFact(t.Context(), rig.pool, "github", "unreadable", settlement("head1", "build"), rig.engine, admissionStub{})
+					if !errors.Is(err, wantErr) {
+						t.Fatalf("apply with a %s error = %v, want the original %v", failure, err, wantErr)
+					}
+					if after := pullRequestsOf(t, rig.pool, key); !reflect.DeepEqual(after, before) {
+						t.Fatalf("the read failure committed the settlement: before %+v, after %+v", before, after)
+					}
+					seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+						processed, err := records.Processed(t.Context(), tx, "github", "unreadable")
+						if err == nil && processed {
+							t.Error("the failed settlement's processed mark committed")
+						}
+						return err
+					})
+					if outcomes := outboxStrings(t, rig.pool, `select kind from outbox where issue = $1 order by id`, key); len(outcomes) != 0 {
+						t.Fatalf("the read failure committed outcomes %v, want none", outcomes)
+					}
+					(&fixRig{t: t, pool: rig.pool, engine: rig.engine}).assertNoFixWork()
+					if resumes := wakeResumes(t, rig.pool); len(resumes) != 0 {
+						t.Fatalf("the read failure committed pod resumes %v, want none", resumes)
+					}
+				})
 			}
 		})
 	}
@@ -188,11 +531,15 @@ func TestASettlementWithoutASingleMergingTaskCommitsItsWakeAndNews(t *testing.T)
 		t.Parallel()
 		engine := returnEngine()
 		engine.cfg.FixesCI = new(false)
+		engine.cfg.ReadMergeState = func(PullRequestKey, bool) {}
 		r := newFixRig(t, engine, []string{"implementer", "tester", "reviewer"}, TriggerImplementationReady)
 		r.testerCompletedAt(fixHead)
 		r.engine.cfg.FixesCI = new(true)
 		r.engine.cfg.Pods = wakePods(t, r.pool)
 		r.releasedBesideTheFix(claim.RoleTester)
+		r.engine.cfg.ReadMergeState = func(pr PullRequestKey, hasFix bool) {
+			t.Errorf("the next-act settlement unexpectedly asked for a merge-state read of %+v (fix %t)", pr, hasFix)
+		}
 		r.settles(settledAt(fixHead, 1))
 		assertStrings(t, "the committed next-act reports", r.news(record.CINewsRuns),
 			[]string{"architect next=testing-move", "implementer next=testing-move", "tester next=testing-move"})

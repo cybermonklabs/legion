@@ -41,7 +41,15 @@ body: |-
   runs, the fix's implementer and the owner in `accepting` a prompt to read Dispatch (outbox kind
   `ci_news`). On every task, a settlement that comes while Legion itself acts next, such as a
   testing step that waits for Dispatch's states, names that act in such a report and asks nothing.
-  Runs that take fixes require a resolved task scope.
+  A settlement still commits when the plan holds no one task that merges. An unmarked run keeps
+  its ordinary wakes and messages; a marked run queues ordinary worker messages reporting new
+  runs and statuses and that Legion starts no fix because no one task merges. At a head with a
+  failed or cancelled run or failing commit status, the owner instead gets a `ci-failed` notice
+  through the existing notice delivery route, asking which task holds the failure. Each genuinely
+  new observation can produce another notice; replay and repeated observations produce none.
+  A head with no failure sends the owner no copy. No task, reader, fix assignment or next act is
+  invented, and no task is stopped. Outside a project's pause, an ordinary worker message wakes
+  nobody and a released worker's row ends undelivered.
   The commits the daemon writes for each run of a step with Dispatch's
   `PUT /api/v1/issues/{key}/steps/{id}/commit-set` also name the check a fix fixes (`fixCheck`).
   Migration `20261210194455_fix_beside_steps` adds what records a fix, and
