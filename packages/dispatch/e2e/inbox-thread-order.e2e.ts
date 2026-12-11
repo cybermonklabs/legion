@@ -328,6 +328,7 @@ test("the thread order switch reorders the open thread with no reload", async ({
           folded: 1,
           name: "the open ask's thread",
           replies: replyLines("Ask", 3),
+          root: ASK_QUESTION,
           scope: paneCard,
         },
       ],
