@@ -47,4 +47,25 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 	if got.Crit == nil || got.Probe != "kept" || got.Progress.Probe != "kept" || got.Progress.Stage != "candidates" || got.Progress.Attempts != 1 || got.Progress.Refreshes != 3 {
 		t.Fatalf("checkpoint lost or miswrote data: %s", payload)
 	}
+	t.Run("retellStarts", func(t *testing.T) {
+		var start int64
+		if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('supervise', 'LEGION-208', '{"op":"start","role":"tester","task":"old","wakeKind":"checks","wakeDetail":"changed","crit":[],"probeKey":"kept"}', 0, now(), '') returning id`).Scan(&start); err != nil {
+			t.Fatal(err)
+		}
+		inTx(t, st, func(tx pgx.Tx) error {
+			return retellStarts(ctx, tx, "LEGION-208", func(_, _, _ string) string { return "new" }, `where outbox.id = $1`, start)
+		})
+		var result []byte
+		if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, start).Scan(&result); err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(result, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["crit"]) != `[]` || string(fields["probeKey"]) != `"kept"` || string(fields["task"]) != `"new"` {
+			t.Fatalf("retell lost or miswrote data: %s", result)
+		}
+	})
 }

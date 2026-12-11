@@ -96,4 +96,96 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			})
 		})
 	}
+	t.Run("ReleaseHeldCatchUp", func(t *testing.T) {
+		st := migratedStore(t)
+		var id int64
+		err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('notice', 'LEGION-208', '{"kind":"catch-up","crit":[],"probeKey":"kept"}', 0, $1, '') returning id`, CatchUpHeldAt).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inTx(t, st, func(tx pgx.Tx) {
+			changed, err := ReleaseHeldCatchUp(ctx, tx, id, CatchUpLetOut{At: now, Turns: 3})
+			if err != nil || !changed {
+				t.Fatalf("release held catch-up: changed=%v err=%v", changed, err)
+			}
+		})
+		var payload []byte
+		if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["crit"]) != `[]` || string(fields["probeKey"]) != `"kept"` || string(fields["paced_turns"]) != `3` {
+			t.Fatalf("release lost or miswrote data: %s", payload)
+		}
+	})
+	t.Run("RenameIssueRepository", func(t *testing.T) {
+		st := migratedStore(t)
+		var id int64
+		err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('merge_queue_read', 'LEGION-208', '{"repo":"acme/old","number":42,"head":"c0de","crit":[],"probeKey":"kept"}', 0, now(), '') returning id`).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inTx(t, st, func(tx pgx.Tx) {
+			written, err := RenameIssueRepository(ctx, tx, "LEGION-208", "acme/old", "acme/new")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if written.Rows[RenameTableOutbox] != 1 {
+				t.Fatalf("renamed %d outbox rows", written.Rows[RenameTableOutbox])
+			}
+		})
+		var payload []byte
+		if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if string(fields["crit"]) != `[]` || string(fields["probeKey"]) != `"kept"` || string(fields["repo"]) != `"acme/new"` {
+			t.Fatalf("rename lost or miswrote data: %s", payload)
+		}
+	})
+	t.Run("clearSlotBindings", func(t *testing.T) {
+		st := migratedStore(t)
+		s := NewStore()
+		inTx(t, st, func(tx pgx.Tx) {
+			_, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+				values ('LEGION-208', 'LEGION-208', 'LEGION', 'issue', 'accepting', 1, 'in_progress', 'A', 1)`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.BindSlot(ctx, tx, "LEGION-208", SlotBinding{Tree: "LEGION-208", Generation: 1, Task: "task", PullRequest: 42, ReviewEntry: 1, Head: "c0de", ApprovedAt: now}); err != nil {
+				t.Fatal(err)
+			}
+		})
+		var id int64
+		err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+			values ('supervise', 'LEGION-208', '{"op":"start","tree":"LEGION-208","role":"architect","phase":"accepting","task":"task","needsSlot":true,"crit":[],"probeKey":"kept"}', 0, now(), '') returning id`).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inTx(t, st, func(tx pgx.Tx) {
+			if err := s.ClearSlotBinding(ctx, tx, "LEGION-208"); err != nil {
+				t.Fatal(err)
+			}
+		})
+		var payload []byte
+		if err := st.Pool().QueryRow(ctx, `select payload from outbox where id = $1`, id).Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &fields); err != nil {
+			t.Fatal(err)
+		}
+		_, marked := fields["needsSlot"]
+		if string(fields["crit"]) != `[]` || string(fields["probeKey"]) != `"kept"` || marked {
+			t.Fatalf("clear lost or miswrote data: %s", payload)
+		}
+	})
 }
