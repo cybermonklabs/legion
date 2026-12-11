@@ -43,6 +43,10 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // refused here as a stale caller, as before, but where the route serves it, in a turn or out of
 // any relaunch's reach (staleClaim): there it reads the body whose keys it knows, and its
 // reminder names the fix as the work its claim owes.
+// The completion metadata of 20261207105549 places an implementer whose task's fix runs
+// (record.RunningFixOf) at implementing, whatever phase the issue stands in: the record's
+// `completionPhase` and the completion route's selection (selectCompletion) both read the fix in
+// completionStanding. No key or value is added, so no band of this entry narrows it.
 //
 // FixBesideReviewContract is the id of this entry, at whose number
 // (entryNumber(FixBesideReviewContract)) a failed CI check starts a fix beside the other steps:

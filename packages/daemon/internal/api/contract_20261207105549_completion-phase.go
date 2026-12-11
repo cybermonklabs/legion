@@ -15,8 +15,7 @@ import "github.com/sjawhar/legion/daemon/internal/phase"
 //     phase.Of names none, including the architect's fallback. completionStanding scopes a plan of
 //     several tasks to the running agent's task, else the latest phases row's task, else the task
 //     that merges. A plan of one task or no plan retains the issue's standing. The completion route
-//     uses its authorized grant.Role. Record metadata uses the stored claim's role. An implementer
-//     whose task's fix runs (record.RunningFixOf) completes implementing.
+//     uses its authorized grant.Role. Record metadata uses the stored claim's role.
 //   - completionRetroReport is true exactly when servedRetroRun identifies a no-phase retro for
 //     this claim: its served marker, or the retained turn's generation, entry and agent on an open
 //     retro. Without a served marker, that retained-turn fallback becomes false when the retro
