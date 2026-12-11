@@ -71,7 +71,7 @@ body: |-
   the item lands in the empty item, as a document does. Tab, Shift+Tab and the newline key keep a
   later line that the change would take in, such as an item of the outer list written two spaces
   in, where Markdown read it, changing only its leading spaces; where no change of leading spaces
-  keeps it, as for indented code after the list, Tab and Shift+Tab change nothing.
+  keeps it, as for indented code after the list, the key changes nothing.
   Tab and Shift+Tab with the caret before a list item's words in a writing box, such as at the
   start of its line or in its marker or task box, move that item, as a document does, and leave
   the caret at the start of the item's words, past the opening delimiters of formatting they
@@ -81,7 +81,8 @@ body: |-
   changes, where the keys moved it to the nearer edge of a picture, an autolink or a reference.
   In a writing box, a line of a heading, a quote, a table or code inside a list item, its marker
   line included, is no list line: Tab, Shift+Tab and the newline key act there as outside a
-  list, as the document editor's Tab moves only items whose own paragraphs the caret touches.
+  list, as the document editor's Tab moves only items whose own paragraphs the caret touches. A
+  list inside a quote keeps its items' lines as list lines.
   In a writing box, words typed, pasted, dropped or written with an input method right before the
   second marker of a line of two markers, such as after the first `- ` of `- - Bravo`, go on the
   first item's own line, and the second marker moves to a line of its own under them, after a

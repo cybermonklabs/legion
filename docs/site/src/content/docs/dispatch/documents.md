@@ -91,7 +91,8 @@ Use the Control key on a Mac too, not Command.
 Another key or leaving the box cancels that exit.
 The keyboard shortcuts list (`?`) names these list keys under **Writing**.
 Outside a list, both keys move focus as before.
-In a textarea, a line of a heading, a quote, a table or code is outside a list, also inside a list item or on an item's marker line, such as `- # Title` or `- > Quote`: `Tab` and `Shift+Tab` move focus there, and the newline key adds a new line, as outside a list.
+In a textarea, a line of a heading, a quote, a table or code inside a list item, its marker line included, such as `- # Title` or `- > Quote`, is outside a list: `Tab` and `Shift+Tab` move focus there, and the newline key adds a new line, as outside a list.
+A list inside a quote, such as `> - Bravo`, keeps its items' lines as list lines.
 The existing send and close keys do not change.
 
 ## Versions
