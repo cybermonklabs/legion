@@ -576,6 +576,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		switch found {
 		case registeredRecordGone:
 			m.registrations.mark(sessionID)
+			askAfterDelete()
 			// The session is gone: the bucket holds no record of it, so no heartbeat of it
 			// registers again and nothing sets a filter this repair leaves. Whether a pass of
 			// it left one is the fence's own to know and to report (filterWriteSessionGone).
@@ -588,6 +589,7 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 			return 0, filterWriteSettled
 		case registeredReadFailed:
 			m.registrations.mark(sessionID)
+			askAfterDelete()
 			// What the bucket holds went unread, so this pass plans nothing and puts no filter
 			// anywhere; what stands is what the pass before it left (registeredTarget).
 			return 0, filterWriteNotMade

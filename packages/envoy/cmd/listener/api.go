@@ -75,7 +75,10 @@ func stoppedLastSeen(sessions *session.SessionRegistry, sessionID string, entry 
 	if entry.UpdatedAt != 0 {
 		return entry.UpdatedAt
 	}
-	return max(sessions.LastSeen(sessionID), known.LastSeen)
+	if last := sessions.LastSeen(sessionID); last != 0 {
+		return last
+	}
+	return known.LastSeen
 }
 
 // roleSetResponse is POST /v1/roles/set's answer to a claim that landed: the claimant's interest
