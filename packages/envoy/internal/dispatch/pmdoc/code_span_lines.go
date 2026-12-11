@@ -128,20 +128,6 @@ func codeHoldsBlankLine(text string) bool {
 	return false
 }
 
-// writeCodeSpanText writes text, a part of a code span's text that starts at offset in the text of the
-// run's node index, recording each CR in it that ends a line alone (codeBreak) where record says
-// so: the CR at its end is a CRLF's where crlf says a line feed follows it.
-func (r *renderer) writeCodeSpanText(text string, index, offset int, crlf, record bool) {
-	if first := strings.IndexByte(text, '\r'); record && first >= 0 {
-		for at := first; at < len(text); at++ {
-			if text[at] == '\r' && (at+1 < len(text) || !crlf) {
-				r.codeBreaks = append(r.codeBreaks, codeBreak{at: r.b.Len() + at, width: 1, node: index, offset: offset + at})
-			}
-		}
-	}
-	r.writeText(text)
-}
-
 // codeLinesWritten writes nodes, a paragraph's or a setext heading's children holding a code line
 // ending, behind prefix, each writing of them in context. The run is first written with its
 // code's text as it is, and each line ending of its code is then decided against the markdown

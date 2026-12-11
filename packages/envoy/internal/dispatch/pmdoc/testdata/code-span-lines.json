@@ -320,6 +320,7 @@
       "name": "a carriage return between spaces",
       "value": " \r ",
       "writes": [
+        { "place": "at the top level", "by": "go", "markdown": "a ` \n `\n", "code": " \n " },
         { "place": "at the top level", "by": "browser", "markdown": "a `   `\n", "code": "   " }
       ]
     },

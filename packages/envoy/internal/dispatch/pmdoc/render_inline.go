@@ -715,16 +715,12 @@ func (r *renderer) endLine(continues bool) {
 }
 
 // shiftOffsets moves by bytes each offset the inline run being written recorded past after - a
-// text `<` written as it is (openers), a line ending in a code span's text (codeBreaks), a
-// delimiter run beside a text (markRuns) and a cut of a run whose segments are recorded
-// (runSegments.shift) - where the writer wrote by more bytes at after. Each is recorded in the
-// order it is written, so those past after are the last ones recorded.
+// text `<` written as it is (openers), a delimiter run beside a text (markRuns) and a cut of a run
+// whose segments are recorded (runSegments.shift) - where the writer wrote by more bytes at after.
+// Each is recorded in the order it is written, so those past after are the last ones recorded.
 func (r *renderer) shiftOffsets(after, by int) {
 	for index := len(r.openers) - 1; index >= 0 && r.openers[index].at > after; index-- {
 		r.openers[index].at += by
-	}
-	for index := len(r.codeBreaks) - 1; index >= 0 && r.codeBreaks[index].at > after; index-- {
-		r.codeBreaks[index].at += by
 	}
 	for index := len(r.markRuns) - 1; index >= 0 && r.markRuns[index].start > after; index-- {
 		r.markRuns[index].start += by
@@ -888,10 +884,11 @@ func (r *renderer) writeInlineText(node *Node, index int, spanEnds bool, positio
 		// A code span's text is written as it is; a line feed in it still ends a line. Outside a
 		// table cell each of its line endings is recorded where it is written (codeBreak), so the
 		// run can write it again as a space where the line after it changes the paragraph
-		// (codeLinesWritten). In a table cell each pipe is written `\|`, which both parsers read
-		// back as the code's pipe. Code holding an odd run of backslashes before a pipe has no
-		// spelling there, and tableRow takes each such pipe out of the code before it reaches here
-		// (codePipesOutOfCode).
+		// (codeLinesWritten). A lone CR is no line ending here: asWritten has written each one as
+		// a line feed before the writer (literalLineFeeds). In a table cell each pipe is written
+		// `\|`, which both parsers read back as the code's pipe. Code holding an odd run of
+		// backslashes before a pipe has no spelling there, and tableRow takes each such pipe out of
+		// the code before it reaches here (codePipesOutOfCode).
 		value := escapeTablePipes(node.Text, context.tableCell)
 		record := !context.tableCell
 		endsLine := false
@@ -901,7 +898,7 @@ func (r *renderer) writeInlineText(node *Node, index int, spanEnds bool, positio
 			if lineEnd < 0 {
 				break
 			}
-			r.writeCodeSpanText(value[:lineEnd], index, offset, true, record)
+			r.writeText(value[:lineEnd])
 			r.endLine(true)
 			at, width := r.b.Len(), 1
 			if lineEnd > 0 && value[lineEnd-1] == '\r' {
@@ -920,7 +917,7 @@ func (r *renderer) writeInlineText(node *Node, index int, spanEnds bool, positio
 			offset += lineEnd + 1
 			endsLine, position.afterLine = value == "", true
 		}
-		r.writeCodeSpanText(value, index, offset, false, record)
+		r.writeText(value)
 		position.atLineStart = endsLine
 		position.atTextStart = position.atLineStart
 		return

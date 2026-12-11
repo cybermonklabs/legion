@@ -27,7 +27,7 @@ import (
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
 // Version 10 writes a line ending inside a code span as a space, a CRLF as one space, where the
-// line after it would change the paragraph (writeCodeSpanText, codeLinesWritten); version 9 wrote
+// line after it would change the paragraph (writeInlineText, codeLinesWritten); version 9 wrote
 // each of those line endings as the tree holds it, so a reader read that line as a block of its
 // own or refused it.
 //

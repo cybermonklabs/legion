@@ -48,7 +48,7 @@ func TestCodeSpanOfSpacesAndATabReadsBackWithoutItsPadding(t *testing.T) {
 					}
 					if !back.Equal(want) {
 						got, _ := back.JSON()
-						t.Fatalf("write %d: Render() = %q reads back as %s, want the code %q", round, markdown, got, value)
+						t.Fatalf("write %d: Render() = %q reads back as %s, want the code %q", round, markdown, got, LoneCRLineFeeds(value))
 					}
 					tree = back
 				}
