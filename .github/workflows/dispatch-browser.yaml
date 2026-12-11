@@ -168,8 +168,7 @@ jobs:
         run: chmod +x packages/envoy/out/dispatch-e2e-broker/*
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
-      # visual-guard.e2e.ts reads the OpenAPI document assembled from the committed entries.
-      # The job's sum counts it at its measured maximum, 2 s.
+      # why: .github/ci-notes/dispatch-browser.md#openapi
       - name: Generate Dispatch API types
         run: bun packages/contracts/scripts/gen-api.ts
       # why: .github/ci-notes/dispatch-browser.md#why-every-job-that-runs-the-suite-builds-contracts-first
@@ -205,12 +204,7 @@ jobs:
         run: .github/scripts/dispatch-browser-postgres.sh 4
       # why: .github/ci-notes/dispatch-browser.md#file-store
       - name: Start an S3-compatible server for uploaded files
-        run: |
-          mkdir -p "$RUNNER_TEMP/weed"
-          nohup weed server -s3 -dir="$RUNNER_TEMP/weed" -ip=127.0.0.1 -s3.port=18333 \
-            -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-            -master.raftHashicorp -master.raftBootstrap \
-            > "$RUNNER_TEMP/weed.log" 2>&1 &
+        run: .github/scripts/dispatch-browser-start-store.sh
       - name: Wait for the S3-compatible server
         id: file-store
         # why: .github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object
@@ -557,15 +551,7 @@ jobs:
       - name: Find the retention pair the roll rows need
         id: retention
         timeout-minutes: 3 # 140 s × 1.15 = 161 s -> 3 min.
-        run: |
-          report="$RUNNER_TEMP/retention-pair.txt"
-          set +e
-          bun e2e/tools/retention-pair.ts --a web/dist --b "$RUNNER_TEMP/dispatch-previous/web" \
-            --out "$RUNNER_TEMP/dispatch-retention" | tee "$report"
-          status=${PIPESTATUS[0]}
-          set -e
-          [[ "$status" -eq 0 ]] || exit "$status"
-          echo "build=$(tail -n 1 "$report")" >> "$GITHUB_OUTPUT"
+        run: ../../.github/scripts/dispatch-browser-retention-pair.sh
         working-directory: packages/dispatch
       - name: Build the Dispatch server
         # why: .github/ci-notes/dispatch-browser.md#multiprocess-server
@@ -859,8 +845,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy, restored only, as the embedder job restores it and for the same reason:
-      # run-server.sh builds the Dispatch server, which the family's saving jobs do not.
+      # why: .github/ci-notes/dispatch-browser.md#stub-values-cache
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - id: go-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -987,8 +972,7 @@ jobs:
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) || '' }}
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
-      # visual.e2e.ts imports visual-guard.ts, which reads the assembled OpenAPI document.
-      # The job's sum counts it at its measured maximum, 2 s.
+      # why: .github/ci-notes/dispatch-browser.md#openapi
       - name: Generate Dispatch API types
         run: bun packages/contracts/scripts/gen-api.ts
       - name: Build contracts for dispatch e2e

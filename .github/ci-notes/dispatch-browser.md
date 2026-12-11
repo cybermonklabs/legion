@@ -721,6 +721,13 @@ It runs `build:dispatch`, the contracts entries Dispatch imports and no other.
 subpath the dashboard and the proof editor import, so it compiles no contracts module Dispatch does not import.
 packages/dispatch's `build:contracts` runs the same `build:dispatch`.
 
+## OpenAPI
+
+`visual-guard.e2e.ts` reads the OpenAPI document assembled from the committed entries.
+The shard job generates it before running the rows.
+The visual job generates it too: `visual.e2e.ts` imports `visual-guard.ts`, which reads the same document.
+Each job's sum counts generation at its measured maximum, 2 s.
+
 ## Shard Postgres
 
 What the stacks' databases are, and who runs them, read from the same binaries they use
@@ -752,6 +759,8 @@ container nor reach one, so that image's `weed` binary is baked into this job's 
 (.github/docker/browser.Dockerfile) and started here, in the background, on the same
 127.0.0.1:18333. Its data directory and its log go under $RUNNER_TEMP, which the run
 keeps and the checkout never sees.
+The startup body is `.github/scripts/dispatch-browser-start-store.sh`; the readiness wait and storage check remain separate workflow steps.
+
 
 The three flags after `-dir` are the image's, not weed's own defaults, and they come
 with the binary because its entrypoint does not: that image's /entrypoint.sh adds
@@ -1541,6 +1550,9 @@ with the pair's verdict as their reason. A walk the tool cannot finish - a candi
 failed, or none down to legion-envoy-v30.11.0 that qualifies - exits 1, which fails the step,
 and the tool's stderr names each candidate it tried. It stands after the dashboard's placement,
 which it reads, and after the go-envoy-test restore, since a build it starts runs go.
+The workflow runs `.github/scripts/dispatch-browser-retention-pair.sh` from `packages/dispatch`.
+The script preserves the tool's exit status through `tee`, keeps the report under `$RUNNER_TEMP`, and writes its final line to the `build` output only after success.
+
 
 The budget: the previous release paired with this tree measured witnesses both ways, so the tool
 built nothing and ended in under a second (legion-envoy-v35.108.1's dist against this tree's, in
@@ -1818,6 +1830,11 @@ at 136 s, the embedder job's measured maximum for them, placement included:
 Adding this job's measured Bazel setup and data build gives 736 + 6 + 52 = 794 s, 13 min 14 s, which is 14 s above the unchanged 13-minute ceiling ([Bazel budgets](#bazel-budgets)).
 If future measured runs pass ten minutes, the states and fresh setups can run over up to four
 stacks (`startStacks(4)`), which `packages/dispatch/e2e/stub/answers/values.ts` does not do yet.
+
+## Stub-values cache
+
+The stub-values job restores go-envoy without saving it, as the embedder job does.
+`run-server.sh` builds the Dispatch server, which the family's saving jobs do not.
 
 ## Why the stub-values job builds contracts
 
