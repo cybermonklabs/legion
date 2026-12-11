@@ -66,7 +66,8 @@ func TestHoldACreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testing
 	id := h.s.Prepare(t, holdrecord.WorkflowBucketsCreate)
 	h.s.HoldWithoutTheSteps(t, id)
 
-	// The bucket the create makes: deleted inside the hold, as a lost bucket would be.
+	// The bucket the create makes: deleted inside the hold, as a lost bucket would be
+	// (excludeOneMember deletes it before the probe).
 	nc, err := h.s.ConnectOperator(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -75,9 +76,6 @@ func TestHoldACreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testing
 	js, err := nc.JetStream(natsgo.MaxWait(10 * time.Second))
 	if err != nil {
 		t.Fatal(err)
-	}
-	if err := js.DeleteStream("KV_" + bus.InterestBucket); err != nil {
-		t.Fatalf("setup: delete KV_%s: %v", bus.InterestBucket, err)
 	}
 
 	member, config := excludeOneMember(t, js, h.s.Cluster.Servers)
@@ -117,14 +115,19 @@ func TestHoldACreateJetStreamCannotPlaceIsMadeOncePlacementIsPossible(t *testing
 	}
 }
 
-// excludeOneMember reloads the last of members with the server tag "!jetstream"
-// (jsExcludePlacement), which takes it out of placement, and makes a three-copy create of
-// KV_envoy_interests as the operator through js, with the configuration `buckets create` makes it
-// with (bucketConfig), until JetStream refuses it with code 10005, so the plant has taken; a create
+// excludeOneMember first deletes KV_envoy_interests as the operator through js, accepting a
+// stream already absent, so the probe below is always a new placement and never a create the
+// server answers from a bucket that is still there. Then it reloads the last of members with the
+// server tag "!jetstream" (jsExcludePlacement), which takes it out of placement, and makes a
+// three-copy create of KV_envoy_interests with the configuration `buckets create` makes it with
+// (bucketConfig), until JetStream refuses it with code 10005, so the plant has taken; a create
 // placed before the tag took is deleted again, so the bucket is absent after it. It answers the
 // member and its configuration, for the reload that lifts the tag.
 func excludeOneMember(t *testing.T, js natsgo.JetStreamContext, members []*testnats.Server) (*testnats.Server, string) {
 	t.Helper()
+	if err := js.DeleteStream("KV_" + bus.InterestBucket); err != nil && !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("setup: delete KV_%s before the placement probe: %v", bus.InterestBucket, err)
+	}
 	member := members[len(members)-1]
 	config := member.Config(t)
 	if err := member.Reload(t, config+"\nserver_tags: [\"!jetstream\"]\n"); err != nil {

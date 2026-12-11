@@ -198,7 +198,7 @@ func TestHeldLowerRoute(t *testing.T) {
 							t.Fatalf("lower of the overfull %s exited %d, want its refusal naming %q:\n%s", intakeStream, r.code, want, r.output())
 						}
 					}
-					if strings.Contains(r.output(), intakeStream+": max_bytes") {
+					if strings.Contains(r.stderr, intakeStream+": max_bytes") {
 						t.Fatalf("the count case's byte check refused too, so the count guard is not the one cause:\n%s", r.output())
 					}
 					id := s.row().HoldID

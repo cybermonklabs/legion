@@ -1532,7 +1532,7 @@ func (s *stack) variants() []variant {
 	return []variant{
 		{"listener", s.res.listener, listener(listenerAccount, listenerMachine, "ENVOY_API_TOKEN="+randomHex(s.t, 16))},
 		{"listener-github", s.res.listener, listener(githubAccount, githubMachine, "ENVOY_API_TOKEN="+randomHex(s.t, 16),
-			"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET="+randomHex(s.t, 16))},
+			"ENVOY_WEBHOOKS=github", "ENVOY_VERDICT_APP_ID=1", "ENVOY_GITHUB_WEBHOOK_SECRET="+randomHex(s.t, 16))},
 		{"listener-edge", s.res.listener, func(port int) []string {
 			return append(listener(edgeAccount, edgeMachine, "ENVOY_EDGE_PROJECTS="+edgeProject, "ENVOY_AGENT_SECRETS_URL="+s.brokerURL,
 				"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+s.edgeToken)(port), fmt.Sprintf("ENVOY_PUBLIC_URL=http://127.0.0.1:%d", port))
