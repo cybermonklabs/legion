@@ -95,7 +95,7 @@ type AppContext struct {
 	eventHead func(context.Context) (int64, error)
 	// apiV1End is AppContextOptions.APIV1End, the instant /api/v1 ends; zero is no end.
 	apiV1End time.Time
-	// now is the clock the router reads each request against, for the end of /api/v1 (endAPIV1)
+	// now is the clock the router reads each request against, for the end of /api/v1 (apiV1Ended)
 	// and the limit of POST /api/csp-reports (takeCSPReports): nil for time.Now, and a test's own
 	// clock where it moves the time past the end or holds it still.
 	now func() time.Time
@@ -494,9 +494,14 @@ type router struct {
 	// cspReportRate is the one limit of the reports POST /api/csp-reports takes from every caller
 	// of the process, cspReportsPerSecond with a burst of cspReportBurst (takeCSPReports).
 	cspReportRate *rate.Limiter
+	// apiV1Ending is the end of /api/v1 the context names (AppContext.apiV1End) and what the router
+	// writes for it, which endAPIV1 holds every path under /api/v1 to and gateAPIV1Member each single
+	// read a read of several records runs.
+	apiV1Ending apiV1Ending
 }
 
-// newRouter is the router mount serves ctx with: its caches empty and its report limit full.
+// newRouter is the router mount serves ctx with: its caches empty, its report limit full and the
+// end of /api/v1 written once (newAPIV1Ending).
 func newRouter(ctx *AppContext) *router {
 	return &router{
 		ctx:           ctx,
@@ -504,6 +509,7 @@ func newRouter(ctx *AppContext) *router {
 		assets:        newAssetCache(maxCachedAssetBytes),
 		pagePolicies:  pagePolicies{byTag: make(map[string]string)},
 		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
+		apiV1Ending:   newAPIV1Ending(ctx.apiV1End),
 	}
 }
 
@@ -552,7 +558,12 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	rumForwardRoute.HandleFunc(mux, accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
 	githubRESTPath.HandleFunc(mux, accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(r.apiGithubRest)))
-	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
+	// Each single read a read of several records runs passes the gate the router holds that read
+	// to when it is sent alone (gateAPIV1Member), so a member is refused as that read is. The
+	// gate goes on a copy: the context's own dependencies stay as BuildAppContext parsed them.
+	deps := r.ctx.apiDeps
+	deps.ReferenceReadGate = r.gateAPIV1Member
+	background := api.Register(mux, r.ctx.lifetime, deps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
@@ -1524,31 +1535,15 @@ const apiV1Index = `</api/v2>; rel="successor-version"`
 // endAPIV1 holds every path under /api/v1 - a route's, an unknown one, a test hook's - to the
 // version's deprecation and to its end, in front of next, which serves mux (R3.1, R3.4): each
 // answer carries Deprecation and the Link to /api/v2, and, while the instant AppContext.apiV1End
-// names is ahead, Sunset (RFC 8594) naming it; once it has passed, the path is answered 410
-// API_V1_ENDED, pointing to GET /api/v2, and no route runs. The clock is read on each request, so
-// the end takes effect at its instant on every process with no restart. Every other path passes
-// untouched.
+// names is ahead, Sunset (RFC 8594) naming it; once it has passed (apiV1Ended), the path is
+// answered 410 API_V1_ENDED, pointing to GET /api/v2 (answerAPIV1Ended), and no route runs. The
+// clock is read on each request, so the end takes effect at its instant on every process with no
+// restart. Every other path passes untouched.
 //
 // The 410 writes its access-log line, since after the end the log is where an operator sees who
 // still calls /api/v1: under the route mux would have served the request by, as that route's own
 // line names it, or unmatchedRoute, as the no-route answer's line does (endedRoute).
 func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
-	end := r.ctx.apiV1End
-	// Written once, so a request formats nothing: Sunset is an IMF-fixdate, which is UTC, and the
-	// 410 names the end as the setting gave it.
-	var sunset string
-	var ended map[string]string
-	if !end.IsZero() {
-		sunset = end.UTC().Format(http.TimeFormat)
-		ended = map[string]string{
-			"code":  apicode.APIV1Ended.V1Name(),
-			"error": "/api/v1 ended at " + end.Format(time.RFC3339Nano) + "; GET /api/v2 lists every route",
-			"hint":  "GET /api/v2",
-		}
-	}
-	answerEnded := func(w http.ResponseWriter, _ *http.Request) {
-		api.WriteJSON(w, apicode.APIV1Ended.V1Status(), ended)
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if !underAPIV1(req.URL.Path) {
 			next.ServeHTTP(w, req)
@@ -1557,15 +1552,71 @@ func (r *router) endAPIV1(mux *http.ServeMux, next http.Handler) http.Handler {
 		header := w.Header()
 		header.Set("Deprecation", apiV1Deprecation)
 		header.Set("Link", apiV1Index)
-		if !end.IsZero() {
-			if !r.now().Before(end) {
-				accesslog.HandlerFunc(endedRoute(mux, req), answerEnded)(w, req)
-				return
-			}
+		if r.apiV1Ended() {
+			accesslog.HandlerFunc(endedRoute(mux, req), r.answerAPIV1Ended)(w, req)
+			return
+		}
+		if sunset := r.apiV1Ending.sunset; sunset != "" {
 			header.Set("Sunset", sunset)
 		}
 		next.ServeHTTP(w, req)
 	})
+}
+
+// gateAPIV1Member is the gate mount hands the API for each single read a read of several records
+// runs (api.Deps.ReferenceReadGate), the hold endAPIV1 puts on that read sent alone: a read under
+// /api/v1, once its end has passed (apiV1Ended), is answered the same 410 API_V1_ENDED
+// (answerAPIV1Ended) and does not run; any other read runs. It writes that answer alone: no
+// access-log line, since the read of several writes the request's one line and its members write
+// none, and none of the version's Deprecation, Link or Sunset, since a member carries no header
+// but Retry-After.
+func (r *router) gateAPIV1Member(read http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if underAPIV1(req.URL.Path) && r.apiV1Ended() {
+			r.answerAPIV1Ended(w, req)
+			return
+		}
+		read.ServeHTTP(w, req)
+	})
+}
+
+// apiV1Ending is the end of /api/v1 that AppContext.apiV1End names (at, zero for none) and what
+// the router writes for it, each written once from the setting so a request formats nothing:
+// sunset, the Sunset header's IMF-fixdate, which is UTC, and ended, the 410's body, which names
+// the end as the setting gave it. Both are empty where no end is set.
+type apiV1Ending struct {
+	at     time.Time
+	sunset string
+	ended  map[string]string
+}
+
+// newAPIV1Ending is the ending of /api/v1 at end, zero for none.
+func newAPIV1Ending(end time.Time) apiV1Ending {
+	if end.IsZero() {
+		return apiV1Ending{}
+	}
+	return apiV1Ending{
+		at:     end,
+		sunset: end.UTC().Format(http.TimeFormat),
+		ended: map[string]string{
+			"code":  apicode.APIV1Ended.V1Name(),
+			"error": "/api/v1 ended at " + end.Format(time.RFC3339Nano) + "; GET /api/v2 lists every route",
+			"hint":  "GET /api/v2",
+		},
+	}
+}
+
+// apiV1Ended reports whether /api/v1 has ended: an end is set and the router's clock, read on
+// each call, stands at or past it. endAPIV1 and gateAPIV1Member decide by it alone.
+func (r *router) apiV1Ended() bool {
+	at := r.apiV1Ending.at
+	return !at.IsZero() && !r.now().Before(at)
+}
+
+// answerAPIV1Ended writes the 410 API_V1_ENDED of a path under /api/v1 whose end has passed: the
+// one answer endAPIV1 writes a request and gateAPIV1Member a member, so the two cannot differ.
+func (r *router) answerAPIV1Ended(w http.ResponseWriter, _ *http.Request) {
+	api.WriteJSON(w, apicode.APIV1Ended.V1Status(), r.apiV1Ending.ended)
 }
 
 // endedRoute is the access-log route of a request the end of /api/v1 answers: the path pattern of

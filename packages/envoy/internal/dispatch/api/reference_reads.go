@@ -60,9 +60,12 @@ const referenceReadsAtOnce = 6
 
 // referenceReadsMux is the mux of the single reads a read of several records answers: each route
 // of referenceReadRoutes at its own pattern, behind its own layers (routeLayers) and under its own
-// mount, so a member is answered as the route answers its single read. A name the table does not
-// hold refuses the table, as register's other checks do, so a route renamed or removed cannot
-// silently leave a page's reads unanswered.
+// mount, so a member is answered as the route answers its single read. Outside the mount each
+// passes the gate the router holds that read to when it is sent alone (Deps.ReferenceReadGate),
+// as the router's end of /api/v1 sits outside the mux that serves it, so a member the router
+// would refuse is refused with the same answer. A name the table does not hold refuses the table,
+// as register's other checks do, so a route renamed or removed cannot silently leave a page's
+// reads unanswered.
 func referenceReadsMux(s *server, routes []apiRoute) *http.ServeMux {
 	byName := make(map[string]apiRoute, len(routes))
 	for _, route := range routes {
@@ -74,7 +77,11 @@ func referenceReadsMux(s *server, routes []apiRoute) *http.ServeMux {
 		if !held {
 			panic("api.Register: the read of several records names " + name + ", a route the table does not hold")
 		}
-		mux.HandleFunc(name, withMountedRoute(route, s.routeLayers(route)))
+		var read http.Handler = withMountedRoute(route, s.routeLayers(route))
+		if gate := s.deps.ReferenceReadGate; gate != nil {
+			read = gate(read)
+		}
+		mux.Handle(name, read)
 	}
 	return mux
 }
