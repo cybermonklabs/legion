@@ -474,6 +474,12 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "no sign-in client ID", input: "signInClientId", edit: func(a *gcp.DispatchArgs) { a.SignInClientId = "" }, err: []string{"signInClientId", "required"}},
 		{name: "an invalid sign-in domain", input: "signInDomain", edit: func(a *gcp.DispatchArgs) { a.SignInDomain = "Example.COM" }, err: []string{"signInDomain", "lowercase DNS name"}},
 		{name: "an empty database version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("") }, err: []string{"databaseVersion", "empty"}},
+		{name: "a database version below PostgreSQL 17", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_16") }, err: []string{`databaseVersion "POSTGRES_16"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a PostgreSQL database version with a minor version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_9_6") }, err: []string{`databaseVersion "POSTGRES_9_6"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a non-PostgreSQL database version", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("MYSQL_8_0") }, err: []string{`databaseVersion "MYSQL_8_0"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with an extra suffix", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_17_1") }, err: []string{`databaseVersion "POSTGRES_17_1"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with a signed major", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_+17") }, err: []string{`databaseVersion "POSTGRES_+17"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
+		{name: "a database version with a leading zero", input: "databaseVersion", edit: func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_017") }, err: []string{`databaseVersion "POSTGRES_017"`, "POSTGRES_17", "cloudsql.enable_pg_textsearch"}},
 		{name: "an empty database tier", input: "databaseTier", edit: func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef("") }, err: []string{"databaseTier is empty", "leave it unset for db-custom-4-15360"}},
 		{name: "an invalid namespace", input: "namespace", edit: func(a *gcp.DispatchArgs) { a.Namespace = pulumi.StringRef("Dispatch") }, err: []string{"namespace", "DNS label"}},
 		{name: "an invalid allowed namespace", input: "allowedNamespaces", edit: func(a *gcp.DispatchArgs) { a.AllowedNamespaces = []string{"envoy", "Legion"} }, err: []string{"allowedNamespaces[1]", "DNS label"}},
@@ -2742,7 +2748,8 @@ func TestDispatchInstanceRunsTheDatabaseVersion(t *testing.T) {
 		want    string
 	}{
 		{"unset", nil, "POSTGRES_18"},
-		{"POSTGRES_16", pulumi.StringRef("POSTGRES_16"), "POSTGRES_16"},
+		{"POSTGRES_17", pulumi.StringRef("POSTGRES_17"), "POSTGRES_17"},
+		{"POSTGRES_19", pulumi.StringRef("POSTGRES_19"), "POSTGRES_19"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()

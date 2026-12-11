@@ -608,8 +608,8 @@ func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *Dispatch
 	// (20261208053027_pg_textsearch.up.sql), and a server that does not preload it refuses the
 	// create, so Dispatch's boot stops at that migration. Cloud SQL offers the flag on POSTGRES_17
 	// and POSTGRES_18 alone and marks it requiresRestart (`gcloud sql flags list
-	// --database-version=POSTGRES_N`, read 2026-12-10: POSTGRES_15 and POSTGRES_16 list no such
-	// flag), so the apply that sets it restarts an instance where it was off, once. The provider
+	// --database-version=POSTGRES_N` lists no such flag for POSTGRES_15 or POSTGRES_16), so the
+	// apply that sets it restarts an instance where it was off, once. The provider
 	// declares settings.database_flags as an optional set that is not computed
 	// (resource_sql_database_instance.go:558-563 at the commit above), and its settings update
 	// sends the whole set (:3067-3069 and :3149), so the component declares the instance's whole
