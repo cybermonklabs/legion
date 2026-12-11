@@ -374,12 +374,15 @@ export function joinsList(
  *  takes the first block's indent up to `parent`'s content column. Indented code keeps its
  *  blanks past that column after the marker; any other block but a paragraph moves left by them
  *  instead, its later lines as far as that column, so the marker keeps its own padding and the
- *  blocks after it stay in the new item, and a fence's code keeps its own. Past item 999999999,
- *  which no marker follows, no new item goes there, and the blocks stay in the lifted item, as
- *  Shift+Tab keeps them: the key still moves the item out. Where the lifted item goes on
- *  `parent`'s list, on a line of its own, the blank lines before it go too, so no blank line
- *  separates it from the item before it. Adds the changes to `edits` and returns where the last
- *  line it moves ends. */
+ *  blocks after it stay in the new item, and a fence's code keeps its own. Where the lifted item
+ *  comes after other items of its list, the editor's new item holds an empty item of that list
+ *  before the blocks: the new marker line holds the list's first marker after the new marker, and
+ *  each block moves to the new item's content column on the lines after it, as `keepBlocksOut`
+ *  moves blocks. Past item 999999999, which no marker follows, no new item goes there, and the
+ *  blocks stay in the lifted item, as Shift+Tab keeps them: the key still moves the item out.
+ *  Where the lifted item goes on `parent`'s list, on a line of its own, the blank lines before it
+ *  go too, so no blank line separates it from the item before it. Adds the changes to `edits` and
+ *  returns where the last line it moves ends. */
 export function liftItems(
   text: string,
   list: List,
@@ -484,10 +487,34 @@ export function liftItems(
     edits.push({ end: blocksStart, start: blocksStart, text: blank });
   }
   if (empty !== undefined) {
-    // The blank lines after the empty item's marker line go.
-    edits.push({ end: blocksStart - 1, start: text.indexOf("\n", empty.head.end), text: "" });
+    // The line after the empty item's marker line, where the blank lines after it start.
+    const afterEmpty = text.indexOf("\n", empty.head.end) + 1;
     const before = sameList(parent.token, empty.token) ? empty.token : parent.token;
     const token = apart ? nextMarker(before) : undefined;
+    if (token !== undefined && list.children.length > 1) {
+      // After other items of its list, the editor's split of the emptied item makes the new item
+      // hold an empty item of that list first, then the blocks: it copies the parent and the
+      // list, and the list keeps an empty item (ProseMirror's `splitListItem`). The new item's
+      // first paragraph is empty, which Markdown cannot write before a later block, so the box
+      // writes it as the server does: the new marker and the list's first marker on a line of
+      // their own, in place of the blank lines, and the blocks on the lines after it. Each block
+      // moves to the new item's content column, left of the empty item's, as Tab keeps blocks out
+      // of an item (`keepBlocksOut`), indented code as fenced code, as the editor writes it.
+      const first = selectionMarker(text, list.children[0], quotes, original);
+      if (first === undefined) return undefined;
+      const blocksLine = text.slice(blocksStart, lineEndAt(text, blocksStart));
+      const blocksIndent = indentation(blocksLine, quotes);
+      const prefix = blocksLine.slice(0, blocksIndent.prefixEnd);
+      const quoteSpace = blocksIndent.needsQuoteSpace ? " " : "";
+      const line = `${prefix}${quoteSpace}${" ".repeat(parent.indent)}${token} ${first.token} \n`;
+      edits.push({ end: blocksStart, start: afterEmpty, text: line });
+      const content = parent.indent + token.length + 1;
+      const parentContent = contentIndent(parent);
+      const kept = keepBlocksOut(text, after, parentContent, content, quotes, original, edits);
+      return Math.max(blocksEnd, kept ?? blocksEnd);
+    }
+    // The blank lines after the empty item's marker line go.
+    edits.push({ end: blocksStart - 1, start: afterEmpty - 1, text: "" });
     if (token !== undefined) {
       const parentWords = parent.at + parent.token.length + parent.padding.length;
       const paragraph = after[0].type === "paragraph";
