@@ -91,7 +91,7 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 			return 2
 		}
 	}
-	database, err := store.OpenServer(ctx, databaseURL, 0)
+	database, err := store.OpenServer(ctx, databaseURL)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: open database: %v\n", err)
 		return 1

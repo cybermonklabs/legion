@@ -272,7 +272,7 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 }
 
 // Sizes is how many connections each pool PoolSizes names may hold: production's, unless a test
-// process's connection budget scaled them (OpenServer). On a Pool NewPool wraps, Outbox's and
+// process's connection budget scaled them (WithPoolBudget). On a Pool NewPool wraps, Outbox's and
 // TextTrees' among them, it is productionPoolSizes whatever the wrapped pool holds, so it states no
 // wrapper's own limit.
 func (p *Pool) Sizes() PoolSizes { return p.sizes }
@@ -831,10 +831,10 @@ const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSi
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand. Only a test process given a connection budget
-// runs smaller sizes than productionPoolSizes (OpenServer, ScaledPoolSizes), so that the Dispatch
-// processes a test suite starts fit a test server too small for production's. The health probe's,
-// the transaction observer's and the registry's pools and the listener connections are the same
-// whatever the budget (unscaledConnections), so none of them is here.
+// runs smaller sizes than productionPoolSizes (WithPoolBudget, ScaledPoolSizes), so that the
+// Dispatch processes a test suite starts fit a test server too small for production's. The health
+// probe's, the transaction observer's and the registry's pools and the listener connections are
+// the same whatever the budget (unscaledConnections), so none of them is here.
 type PoolSizes struct {
 	Shared      int32
 	Rooms       int32
@@ -893,8 +893,8 @@ const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConne
 // connection per listener it may hold at once, the test hooks' included.
 const unscaledConnections = healthPoolSize + observerPoolSize + registryPoolSize + listenerConnections + testHooksListenerConnections
 
-// MinBudget is the fewest connections a test process can be given (OpenServer): every pool at its
-// minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
+// MinBudget is the fewest connections a test process can be given (WithPoolBudget): every pool at
+// its minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
 func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 
 // ScaledPoolSizes is the pool sizes of a test process that may open budget connections to Postgres
@@ -1075,8 +1075,9 @@ func (p *Pool) startObserver() error {
 // further. Its connections name themselves applicationName in pg_stat_activity, or keep the
 // shared pool's name when it is empty. The copy keeps the shared pool's tracer, so its connections
 // give back a large statement's arguments on release too (argumentReleaser), and on a serving
-// process's store the transaction watch follows them. Its caller holds mu and has checked the pool
-// is not closed for it.
+// process's store the transaction watch follows them. It keeps any MaxConnIdleTime and
+// HealthCheckPeriod configured on the shared pool (WithMaxConnIdleTime). Its caller holds mu and
+// has checked the pool is not closed for it.
 func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applicationName string, configure func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	if *field != nil {
 		return *field, nil

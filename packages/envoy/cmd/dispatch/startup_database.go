@@ -27,17 +27,29 @@ import (
 
 // openServerStore opens the server's database (store.OpenServer): the serving process's store,
 // whose transaction watch and observer write the transaction log's records and lifecycle records.
-// Its pools are at production's sizes, or for a test process given DISPATCH_TEST_POOL_BUDGET
-// within that budget, whose scaled pool sizes (store.PoolSizes) it logs so a test can read them.
+// It applies any test-only pool options boot carries: DISPATCH_TEST_POOL_BUDGET
+// (store.WithPoolBudget), whose scaled pool sizes (store.PoolSizes) it logs so a test can read
+// them, and DISPATCH_TEST_POOL_IDLE (store.WithMaxConnIdleTime). When neither is set it passes no
+// options and keeps production's pool sizes and DATABASE_URL's idle time and health-check period,
+// else pgxpool's 30m and 1m.
 func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
-	database, err := store.OpenServer(ctx, boot.DatabaseURL, boot.PoolBudget)
-	if err != nil || boot.PoolBudget == 0 {
-		return database, err
+	var opts []store.OpenOption
+	if boot.PoolBudget > 0 {
+		opts = append(opts, store.WithPoolBudget(boot.PoolBudget))
 	}
-	sizes := database.Pool.Sizes()
-	slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
-		"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
-		"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
+	if boot.PoolIdle > 0 {
+		opts = append(opts, store.WithMaxConnIdleTime(boot.PoolIdle))
+	}
+	database, err := store.OpenServer(ctx, boot.DatabaseURL, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if boot.PoolBudget > 0 {
+		sizes := database.Pool.Sizes()
+		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
+			"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
+	}
 	return database, nil
 }
 

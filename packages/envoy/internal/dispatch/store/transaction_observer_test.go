@@ -163,7 +163,7 @@ func TestFailedObservationsStayIncompleteAcrossAcknowledgements(t *testing.T) {
 		written = io.MultiWriter(text, capturedWriter{})
 	}
 	watch := newTransactionWatch(slog.New(slog.NewTextHandler(written, nil)), 200*time.Millisecond)
-	store, err := openStore(context.Background(), watchedDatabase(t), productionPoolSizes, watch)
+	store, err := openStore(context.Background(), watchedDatabase(t), productionPoolSizes, 0, watch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,7 +452,7 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 		written = io.MultiWriter(text, capturedWriter{})
 	}
 	logger := slog.New(slog.NewTextHandler(written, nil))
-	opened, err := openStore(context.Background(), database, productionPoolSizes, newTransactionWatch(logger, 200*time.Millisecond))
+	opened, err := openStore(context.Background(), database, productionPoolSizes, 0, newTransactionWatch(logger, 200*time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -489,7 +489,7 @@ func TestTheServerStoreWritesItsLifecycleAndShortWorkPasses(t *testing.T) {
 		}
 	}
 
-	held, err := openStore(context.Background(), database, productionPoolSizes, newTransactionWatch(logger, 200*time.Millisecond))
+	held, err := openStore(context.Background(), database, productionPoolSizes, 0, newTransactionWatch(logger, 200*time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}
