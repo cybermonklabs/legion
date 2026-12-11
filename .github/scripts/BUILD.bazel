@@ -1551,6 +1551,7 @@ exports_files(
         "go-tagged-tests.sh",
         "go_build_tags.py",
         "go_legs.py",
+        "go_name_lists.py",
         "harness-pool.sh",
         "harness_line_times.py",
         "install-frozen-bun.sh",

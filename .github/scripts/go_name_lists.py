@@ -191,9 +191,9 @@ TEST_GROUPS = "**/test_groups.bzl"
 GROUP_NAME = re.compile(r'^\s*"((?:Test|Fuzz|Example)\w*)",\s*$')
 
 
-def bazel_query(text: str, output: str = "label") -> list:
+def bazel_query(text: str, output: str = "label", options=()) -> list:
     try:
-        return bazel_patterns.query(text, output=output)
+        return bazel_patterns.query(text, output=output, options=options)
     except bazel_patterns.QueryFailed as error:
         raise SystemExit(f"go_name_lists.py: {error}") from None
 
@@ -201,10 +201,16 @@ def bazel_query(text: str, output: str = "label") -> list:
 def go_tests() -> dict:
     """Each go_test rule of the tree: label -> (package, name, args)."""
     rules = {}
-    for line in bazel_query('kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto"):
+    for line in bazel_query(
+        'kind("go_test rule", //packages/... + //tools/...)', "streamed_jsonproto",
+        options=("--noproto:locations", "--proto:output_rule_attrs=args"),
+    ):
         rule = json.loads(line).get("rule") or {}
         label = rule.get("name", "")
-        args = next((a.get("stringListValue", []) for a in rule.get("attribute", []) if a.get("name") == "args"), [])
+        attributes = {a.get("name"): a for a in rule.get("attribute", [])}
+        if "args" not in attributes:
+            raise SystemExit(f"go_name_lists.py: {label}: query rule is missing required attribute object 'args'")
+        args = attributes["args"].get("stringListValue", [])
         package, _, name = label[2:].partition(":")
         rules[label] = (package, name, args)
     return rules
@@ -358,7 +364,8 @@ def main():
                             "a plain part of the package (its _norace_test) that a plain unit runs")
 
 
-main()
-for problem in problems:
-    print(problem)
-sys.exit(1 if problems else 0)
+if __name__ == "__main__":
+    main()
+    for problem in problems:
+        print(problem)
+    sys.exit(1 if problems else 0)
