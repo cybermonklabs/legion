@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -485,11 +486,49 @@ func admissionRetiredConfiguration(t *testing.T, board *scratchDispatch, broker 
 	urgent := r.create(asSession, "Legacy config priority contender", map[string]any{"labels": []string{"legion"}, "force": true})
 	launcher.registerGateDocument(urgent)
 	r.setStatus(urgent.Key, "todo")
+	// Every grant line from here on is read from this mark. The launcher copies the daemon's output
+	// in chunks, so the buffer can end inside a line: the mark is the start of the line being
+	// written, and each read below stops at the last complete line (admissionSlotGrants).
+	mark := strings.LastIndexByte(launcher.logs.String(), '\n') + 1
 	edited := r.patch(urgent.Key, asPerson, map[string]any{"priority": 0})
 	r.applied(r.newestEvent(urgent.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == edited.LastSeq }))
-	_, full := settled(t, r.d, "the warned key grants P0 no capacity exception", func(s api.State) bool {
+	// The edit leaves the line with no current delivery rank decision, and a pass with no current
+	// decision starts no new run. The pass that could start P0 is the one that applies Dispatch's
+	// answer read after the edit: Admission.Apply applies the answer and runs that pass in one
+	// transaction. So once the committed rank state is current, has read the edit and lists the P0
+	// issue waiting, the pass that judged the line against that answer has committed with it.
+	// A pass that grants P0 a slot changes the holders, which leaves no current decision that lists
+	// P0 waiting, so this wait would never end; it ends at once on a logged grant of P0 instead, and
+	// the grant-line assertion below names it.
+	admissionWait(t, "a committed delivery rank decision reads the P0 edit and lists "+urgent.Key+" waiting", func() bool {
+		if len(admissionGrantsOf(admissionSlotGrants(t, launcher.logs, mark), urgent.Key)) != 0 {
+			return true
+		}
+		rank, err := store.ReadOnly(t.Context(), r.pool, "read the delivery rank state", func(ctx context.Context, tx pgx.Tx) (record.RankState, error) {
+			return record.NewStore().RankState(ctx, tx, r.cfg.Project)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decision := rank.Decision
+		return rank.Unread == nil && decision != nil && decision.ReadSet.Issues[urgent.Key] >= edited.LastSeq &&
+			slices.Contains(decision.Waiting, urgent.Key)
+	})
+	// Admission logs a slot taken only once the grant's transaction commits (Admission.logSlot), so
+	// each line is a grant that committed. The wait ended on its rank condition only where the pass
+	// that committed with the answer left P0 waiting; where that pass granted P0 a slot, the wait ran
+	// on until the grant's line was logged, and this names it.
+	if granted := admissionGrantsOf(admissionSlotGrants(t, launcher.logs, mark), urgent.Key); len(granted) != 0 {
+		t.Fatalf("the legacy configuration granted P0 a slot at a full ceiling: %v", granted)
+	}
+	fullState, full := settled(t, r.d, "the warned key grants P0 no capacity exception", func(s api.State) bool {
 		return slices.Equal(holders(s), []string{holder.Key}) && slices.Contains(s.Admission.Waiting, urgent.Key)
 	})
+	// This state is read after the pass that judged P0 against the current decision committed, so
+	// a slot it gave P0 would show here.
+	if slot := fullState.Issues[urgent.Key].Slot; slot != nil {
+		t.Fatalf("the legacy configuration gave P0 slot %+v at a full ceiling", *slot)
+	}
 	if got := r.record(urgent.Key); record.Continues(got) {
 		t.Fatalf("the legacy configuration let P0 start at a full ceiling: %+v", got.RunPermit)
 	}
@@ -498,7 +537,35 @@ func admissionRetiredConfiguration(t *testing.T, board *scratchDispatch, broker 
 	_, started := settled(t, r.d, "the retired zero bound cannot hold P0 below the ceiling", func(s api.State) bool {
 		return slices.Equal(holders(s), []string{urgent.Key}) && admissionTaskTaken(t, r.pool, urgent.Key, claim.RolePlanner)
 	})
+	// urgent started, so the pass that granted its slot committed and logged its line. The ceiling is
+	// 1 and both runs are new ones, which take a slot only below the ceiling: no grant since the mark
+	// may leave more holders than the cap, and one of them must be urgent's.
+	grants := admissionSlotGrants(t, launcher.logs, mark)
+	for _, line := range grants {
+		slots, counted := line["slots"].(float64)
+		ceiling, capped := line["cap"].(float64)
+		if !counted || !capped || slots > ceiling {
+			t.Fatalf("a slot taken under the legacy configuration left more holders than the cap: %v", line)
+		}
+	}
+	if len(admissionGrantsOf(grants, urgent.Key)) == 0 {
+		t.Fatalf("%s started, but no %q line since its P0 edit names it: %v", urgent.Key, slotTakenLine, grants)
+	}
+	trace.put("legacy-config-slot-grants", grants)
 	trace.put("legacy-config-ignored-after-real-boot", map[string]any{"warning": warning, "state": json.RawMessage(started)})
+}
+
+// admissionSlotGrants is every complete `admission: slot taken` line in logs from mark on,
+// decoded. A line still being copied in is left for a later read.
+func admissionSlotGrants(t *testing.T, logs *syncBuffer, mark int) []map[string]any {
+	t.Helper()
+	logged := logs.String()[mark:]
+	return loggedMessages(t, logged[:strings.LastIndexByte(logged, '\n')+1], slotTakenLine)
+}
+
+// admissionGrantsOf is the lines of grants that name issue.
+func admissionGrantsOf(grants []map[string]any, issue string) []map[string]any {
+	return slices.DeleteFunc(slices.Clone(grants), func(line map[string]any) bool { return line["issue"] != issue })
 }
 
 // Run the current tool itself with its real daemon client. A successful read_state proves

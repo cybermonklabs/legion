@@ -103,9 +103,12 @@ export LEGION_TEST_NATS_MONITOR_URL='http://127.0.0.1:<monitor-port>'
 export LEGION_E2E_ADMISSION_EVIDENCE_DIR="$TMPDIR/rollout-evidence"
 mkdir -p "$LEGION_E2E_ADMISSION_EVIDENCE_DIR"
 GOMAXPROCS=2 go -C packages/daemon test -p=1 -c -o "$TMPDIR/daemon-proof" ./internal/daemon
-timeout 180s "$TMPDIR/daemon-proof" -test.count=1 -test.v -test.timeout=170s \
+timeout 310s "$TMPDIR/daemon-proof" -test.count=1 -test.v -test.timeout=300s \
   -test.run '^TestAnOldAndANewDaemonOverOneDispatch$'
 ```
+
+The test runs for about two and a half minutes, and each of its waits gives up 30 seconds before the binary's deadline (`internal/testwait`).
+A 300-second deadline leaves its waits about twice that run time, so a slower machine does not end a passing run.
 
 The later-project legacy cutover has a separate admission-package check:
 
@@ -138,7 +141,14 @@ The new project's real idle tick, release outbox, workspace check and runtime re
 
 A third isolated project boots the current executable through the real YAML loader with `admission_p0_bound: 0`.
 The same file must pass `legion config check`, and both the check and the serving daemon's boot log must warn that the key changes nothing.
-P0 still waits at the full ceiling and starts below it despite that retired zero bound.
+After an ordinary P0 edit at the full ceiling, the step waits until the project's committed delivery rank state is current, has read that edit and lists the P0 issue as waiting.
+Dispatch's answer and the admission pass that judges the line against it commit in one transaction, so that pass has committed by then.
+P0 must then hold no slot and no run permit, and no `admission: slot taken` line the daemon logged since the edit may name it.
+A grant is logged only once its transaction commits, so each such line is a grant that committed.
+The wait ends on that rank state only where the pass left P0 waiting, since a pass that grants P0 a slot leaves no current decision that lists it waiting.
+After such a grant the wait runs on until the grant's line is logged, and the assertion then names that line.
+P0 still starts below the ceiling despite that retired zero bound.
+Every `admission: slot taken` line logged since the edit must then show `slots` at most `cap`, and one of them must name P0; the rollout trace keeps those lines.
 All four retired routes must return the standard 404 and write no setting, outbox row or fact.
 The actual `createLegionTool` and daemon client first read that reachable daemon successfully.
 Both removed operations must then be absent from the live schema and client, return the standard unavailable-operation error, mint no grant and make no HTTP request.
@@ -171,7 +181,7 @@ The admission package's lower-level named tests remain part of the check; the re
 | Count a waiting parent | In `record/slot_rule.go:HoldersOf`, add each `phase.AwaitingChildren` issue to `held.Count` without retaining a physical row. | At capacity 1 the child stays queued with no active row; the `child takes its parent's released capacity` snapshot fails. |
 | Release acceptance, retro or merging capacity | Remove that phase from `record/slot_rule.go:MainRule.KeepsSlotIn`. | The scenario's exact active-set snapshot for that phase fails: the still-runnable run must count once. |
 | Keep a permit on backlog or a new generation | Restore the old permit in `record.Postgres.PutIssue` where the workflow-leave/generation write clears its columns. | `TestEndsOfARunEndItsPermit`; the script's done-run assertion also rejects a live permit after a run ends. |
-| P0 outside-capacity start | Add a P0-only no-hold return in `capHold`, before the ordinary count/signal check. | The new daemon's ordinary P0 edit produces a forbidden start in the untagged rollout test. |
+| P0 outside-capacity start | Add a P0-only no-hold return in `capHold`, before the ordinary count/signal check. | Built into the driver, the fault fails the cross-project forbidden-start assertion on the new project's ordinary P0 edit in the untagged rollout test; built into the current `legion` executable alone, it fails the legacy-config step's no-grant-at-the-full-ceiling assertion, which names P0's `admission: slot taken` line. |
 | Retired route answers success | Register any retired `project/p0-bound` or `/clear` handler as a successful route in `api/server.go`. | The real-process rollout and `TestRetiredP0BoundOperationsAreNotFound` reject the success even if it writes nothing. |
 | Refuse the legacy config key or activate its bound | Move `admission_p0_bound` from `config/config.go:warnedKeys` to refused keys, or restore its descriptor and old admission use. | The real current executable fails config check/boot, omits its warning, starts P0 at a full ceiling or holds it below the ceiling under the retired zero bound. |
 | Restore a retired tool operation | Put `set_p0_bound` or `clear_p0_bound` back in `pi-legion/src/tools.ts:OPERATIONS` or its schema. | The current tool's live-schema/unavailable-operation assertions fail; the successful real-daemon read runs first. |

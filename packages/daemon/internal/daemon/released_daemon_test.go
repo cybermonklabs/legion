@@ -49,6 +49,9 @@ type releasedDaemon struct {
 	// every stand-in's default turn, which registers nothing.
 	documents  string
 	documented map[string]string
+	// logs is everything the daemon startBase launched last has written to its stdout and stderr,
+	// which a proof reads while that daemon runs. startBase replaces it at each launch.
+	logs *syncBuffer
 }
 
 func (p *releasedDaemon) note(format string, args ...any) { fmt.Printf("   "+format+"\n", args...) }
@@ -225,6 +228,7 @@ github_apps:
 	cmd.Env = env
 	cmd.ExtraFiles = []*os.File{fd}
 	logs := &syncBuffer{}
+	p.logs = logs
 	cmd.Stdout = logs
 	if p.daemonLog != nil {
 		cmd.Stdout = io.MultiWriter(logs, p.daemonLog)
