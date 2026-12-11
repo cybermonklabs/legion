@@ -409,8 +409,8 @@ ROLE_LABEL=dispatch-loadtest/role
 SESSION_LABEL=theorem.dev/omp-session
 LEGION_REPO=cybermonklabs/legion
 ENVOY_IMAGE_REPO=ghcr.io/cybermonklabs/legion/envoy
-# PostgreSQL 18 with pgvector and pg_textsearch 1.3.1 preloaded (.github/ci-images.yaml).
-PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2
+# PostgreSQL 18 with pgvector and pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml).
+PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
 SOCAT_IMAGE=mirror.gcr.io/alpine/socat:1.8.0.3
 RUNNER_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
 # Dispatch's identity token at the copy's listener (mint_identity): its audience, the listener's

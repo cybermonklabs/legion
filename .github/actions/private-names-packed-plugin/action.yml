@@ -17,10 +17,11 @@ description: >-
   just packed, public-only, since a pull request's own workflow files run it; release.yaml's
   claude_envoy_names calls it with artifact and the list, from the release Environment. Each
   keeps its own needs, conditions, permissions and checkout. This action passes over the Codex
-  plugin's tarball, which pull-request CI packs into the same directory after this check and the
-  release uploads as an artifact of its own: its dist/ is the checked dist/ this tarball carries,
-  copied byte for byte (scripts/build.ts --codex-out --dist), and the rest of it is written from
-  this tree's codex/, skills/ and scripts/build.ts, which the repository scan reads.
+  plugin's tarball, which pull-request CI packs into the same directory beside this one
+  (//packages/claude-envoy:pack) and the release uploads as an artifact of its own: its dist/ is
+  the checked dist/ this tarball carries, copied byte for byte (scripts/build.ts --codex-out
+  --dist), and the rest of it is written from this tree's codex/, skills/ and scripts/build.ts,
+  which the repository scan reads.
 
 inputs:
   artifact:

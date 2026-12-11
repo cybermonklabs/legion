@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // lookup answers the reads an event's destinations depend on: an ask's followers in the order they
@@ -245,10 +246,6 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 	return author, true, nil
 }
 
-type queryer interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
 // at most nine reads however many events it holds: ask followers, thread root authors, message
 // authors, document credits (loadDocumentSessionAuthors), mention deliveries and the fallback
@@ -279,7 +276,7 @@ type queryer interface {
 // credit list jsonb_array_elements refuses - backs off the events that read it and holds back
 // their owners' later session copies, and nothing else. A recipient read that fails for the stop
 // or for the connection fails every event that asked it, as each run alone would.
-func loadLookups(ctx context.Context, db queryer, want *wanted) (*lookups, error) {
+func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups, error) {
 	found := &lookups{
 		asks: map[string][]string{}, roots: map[string]json.RawMessage{},
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
@@ -370,7 +367,7 @@ func canonicalID(id string) string {
 	return id
 }
 
-type recipientRead[T any] func(ctx context.Context, db queryer, ids []string) (map[string][]T, error)
+type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []string) (map[string][]T, error)
 
 // loadRecipients runs read over ids in one statement and adds each id's sessions to into. A
 // statement Postgres refuses (refusedStatement) - over a row of one id no read can take, a credit
@@ -385,7 +382,7 @@ type recipientRead[T any] func(ctx context.Context, db queryer, ids []string) (m
 // yet run failed too and returns it in turn: every id not yet run is recorded failed, which
 // releases the events when the error is the stop (batchEvent.resolveLost). The error the outermost
 // run returns leaves nothing to record, and loadLookups drops it.
-func loadRecipients[T any](ctx context.Context, db queryer, read recipientRead[T], ids []string, kind string, into map[string][]T, failed map[string]error) error {
+func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipientRead[T], ids []string, kind string, into map[string][]T, failed map[string]error) error {
 	recipients, err := read(ctx, db, ids)
 	switch {
 	case err == nil:
@@ -436,7 +433,7 @@ func failRecipients(ids []string, kind string, err error, failed map[string]erro
 	}
 }
 
-func loadFollowers(ctx context.Context, db queryer, ids []string, found *lookups) error {
+func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -463,7 +460,7 @@ func loadFollowers(ctx context.Context, db queryer, ids []string, found *lookups
 // reply_to chain to the comment humans reply under. comments.reply_to has no acyclicity
 // constraint, so the walk unions on the visited row and stops at maxCommentThreadDepth: a cycle
 // then finds no reply_to-is-null row and reports no root rather than spinning.
-func loadRootCommentAuthors(ctx context.Context, db queryer, ids []string, found *lookups) error {
+func loadRootCommentAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -551,14 +548,14 @@ const threadLeavesQuery = `
 // (validIDs): an id that is no uuid names no thread and has no entry. It is run as a recipient read
 // is (loadRecipients), so a stop that cancels it releases the events that asked it rather than
 // failing the batch.
-func loadThreadLeaves(ctx context.Context, db queryer, ids []string) (map[string][]string, error) {
+func loadThreadLeaves(ctx context.Context, db store.Queryer, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {
 		return map[string][]string{}, nil
 	}
 	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadLeavesQuery, ids, maxCommentThreadDepth)
 }
 
-func loadMessageAuthors(ctx context.Context, db queryer, ids []string, found *lookups) error {
+func loadMessageAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -591,7 +588,7 @@ const documentSessionAuthorsQuery = `
 	order by key, min(rank)
 `
 
-func loadDocumentSessionAuthors(ctx context.Context, db queryer, ids []string) (map[string][]string, error) {
+func loadDocumentSessionAuthors(ctx context.Context, db store.Queryer, ids []string) (map[string][]string, error) {
 	if len(ids) == 0 {
 		return map[string][]string{}, nil
 	}
@@ -697,7 +694,7 @@ func (m settledMention) beats(current settledMention) bool {
 // (unpinnedRoleMentions.record), for as long as its send is still coming: that role is all there
 // is to say whose copies of the comment the attempt decides, and its holder is resolved once the
 // batch has read every comment (resolveUnpinnedRoleMentions).
-func loadMentionDeliveries(ctx context.Context, db queryer, ids []string, found *lookups) error {
+func loadMentionDeliveries(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -793,7 +790,7 @@ func loadMentionDeliveries(ctx context.Context, db queryer, ids []string, found 
 // is of every mention of that comment, not of that key's alone, which is what lets the pass key
 // a role destination's forward by the holder's own settled mention as the event's own publish
 // does (decideFallbackCopy, roleFallbackKey).
-func mentionDeliveriesOf(ctx context.Context, db queryer, commentID string) (mentionDeliveries, error) {
+func mentionDeliveriesOf(ctx context.Context, db store.Queryer, commentID string) (mentionDeliveries, error) {
 	found := &lookups{mentions: map[string]mentionDeliveries{}, failed: map[string]error{}}
 	id := canonicalID(commentID)
 	if err := loadMentionDeliveries(ctx, db, []string{id}, found); err != nil {

@@ -98,8 +98,9 @@ type intakeTuning struct {
 	// apart. Nil outside tests.
 	attempted atomic.Pointer[func(d *heldDurable)]
 	// retrying, when set, reports a take-over step's retry wait just before it sleeps
-	// (heldDurable.retryHeld), so a test can advance the hold clock to wake it. Each call names the
-	// durable whose step waits, as attempted's does. Nil outside tests.
+	// (heldDurable.retryHeld), so a test can advance the hold clock to wake it. It reports only a
+	// wait above zero: a try lost with its connection, which retryHeld tries again at once, reports
+	// nothing. Each call names the durable whose step waits, as attempted's does. Nil outside tests.
 	retrying atomic.Pointer[func(d *heldDurable, wait time.Duration)]
 	// checked, when set, runs after each of the intake's checks of its durable (heldDurable.run's
 	// check arm, heldDurable.check), once the check has ended and the run loop has armed its next
@@ -110,10 +111,10 @@ type intakeTuning struct {
 	// awaitingSettings, when set, runs as Intake.Run begins to wait for its settings cache's first
 	// read (SettingsCache.Read), so a test knows the intake is waiting for it. Nil outside tests.
 	awaitingSettings atomic.Pointer[func()]
-	// settingsWaiting, when set, runs each time a SettingsCache built with this tuning
-	// (newSettingsCache, which startIntakes calls with it) blocks in Run's wait, told whether a
-	// retry of a read that failed is armed there, so a test reads that the cache is idle and what
-	// can wake it. Nil outside tests.
+	// settingsWaiting, when set, runs after each reload of a SettingsCache built with this tuning
+	// (newSettingsCache, which startIntakes calls with it), told whether that read requested a retry.
+	// The loop arms a retry timer only after Pass returns. A test must observe the clock itself
+	// to synchronize with timer arming. Nil outside tests.
 	settingsWaiting atomic.Pointer[func(retrying bool)]
 	// log is where the intake side writes its lines: both intakes, their deliveries, callNATS,
 	// and the SettingsCache startIntakes builds for them. newIntakeTuning sets the default logger

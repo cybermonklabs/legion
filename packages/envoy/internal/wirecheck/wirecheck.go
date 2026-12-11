@@ -25,6 +25,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // Finding is one value a call to the other party encodes or decodes with a type the wire package
@@ -89,6 +91,12 @@ var requestBuilders = map[string]bool{
 // UNKNOWN, when any package of pkgs holds no party call: a check that saw nothing has not passed.
 func Check(t testing.TB, dir string, pkgs []string, wirePkg string, transport []string) []Finding {
 	t.Helper()
+	// The checkout's copy of dir under Bazel, whose runfiles hold no module to list (testcheckout).
+	dir, err := testcheckout.Path(dir)
+	if err != nil {
+		t.Fatalf("wirecheck: %v", err)
+		return nil
+	}
 	listed, err := goList(dir, pkgs)
 	if err != nil {
 		t.Fatalf("wirecheck: %v", err)

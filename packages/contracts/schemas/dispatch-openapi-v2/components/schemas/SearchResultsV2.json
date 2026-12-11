@@ -1,0 +1,53 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "degraded": {
+      "type": "string"
+    },
+    "filters": {
+      "$ref": "#/components/schemas/SearchFiltersV2"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/SearchResult"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "query": {
+      "$ref": "#/components/schemas/SearchQueryReading"
+    },
+    "reachable": {
+      "type": "integer"
+    },
+    "search_id": {
+      "type": "string"
+    },
+    "took_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "items",
+    "total",
+    "limit",
+    "offset",
+    "reachable",
+    "took_ms",
+    "query",
+    "filters"
+  ],
+  "type": "object"
+}

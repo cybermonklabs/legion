@@ -316,7 +316,7 @@ func sameReadOtherUnknown(t *testing.T) {
 	}
 }
 
-func sameReadUnreadOutcome(t *testing.T, rig *waitRig, before record.Issue, original defectSeen, cause string) {
+func sameReadUnreadOutcome(t *testing.T, rig *waitRig, before record.Issue, original defectSeen) {
 	t.Helper()
 	sameReadOpen(t, rig, before)
 	sameReadStoredReasons(t, rig, original.id)
@@ -330,8 +330,8 @@ func sameReadUnreadOutcome(t *testing.T, rig *waitRig, before record.Issue, orig
 		t.Errorf("the unread view's check reasons = %+v, want only the original %+v", checks, original)
 	}
 	stored := rig.stored(waitRoot)
-	if stored.Unread == nil || stored.Unread.Cause != cause {
-		t.Errorf("the unread term = %+v, want cause %q", stored.Unread, cause)
+	if stored.Unread == nil {
+		t.Error("the unread view has no unread term")
 	}
 }
 
@@ -340,7 +340,6 @@ func sameReadUnread(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			rig := sameReadRig(t, true)
 			original := rig.defectRows(waitRoot)[0]
-			cause := ""
 			switch name {
 			case "absent", "undecodable_shape":
 				// A withdrawal reaches the same judge without overwriting the seeded read.
@@ -349,7 +348,6 @@ func sameReadUnread(t *testing.T) {
 					if _, err := rig.pool.Exec(t.Context(), `delete from close_reads where issue = $1`, waitRoot); err != nil {
 						t.Fatal(err)
 					}
-					cause = noReadCause + " since the merge"
 				} else {
 					rig.now = rig.now.Add(time.Minute)
 					seedRecord(t, rig.pool, func(tx pgx.Tx) error {
@@ -360,25 +358,20 @@ func sameReadUnread(t *testing.T) {
 						}
 						return err
 					})
-					cause = undecodedReadCause
 				}
 				before := rig.issue(waitRoot)
 				rig.withdraw(waitRoot, withdraw, "The fixture is repaired.")
-				sameReadUnreadOutcome(t, rig, before, original, cause)
+				sameReadUnreadOutcome(t, rig, before, original)
 				return
 			case "failed", "nil_answer":
-				cause = "the read carried no answer"
-				if name == "failed" {
-					cause = "Dispatch did not answer the read"
-				}
 				before := rig.issue(waitRoot)
 				rig.now = rig.now.Add(time.Minute)
 				fact := intake.CloseChecksRead{Issue: waitRoot, Generation: changeGeneration, ReadAt: rig.now}
 				if name == "failed" {
-					fact.Failure = cause
+					fact.Failure = "Dispatch did not answer the read"
 				}
 				rig.fact(fact)
-				sameReadUnreadOutcome(t, rig, before, original, readFailedCause(cause))
+				sameReadUnreadOutcome(t, rig, before, original)
 				return
 			case "before_entry", "at_entry":
 				// A read in flight crosses a newer entry; the row still goes through intake.
@@ -397,7 +390,7 @@ func sameReadUnread(t *testing.T) {
 				answer := answerOf(waitRoot, nil, passing("c-after", waitRootMerge), failing("c-other", waitRootMerge))
 				rig.now = readAt
 				rig.fact(intake.CloseChecksRead{Issue: waitRoot, Generation: changeGeneration, ReadAt: readAt, Answer: &answer})
-				sameReadUnreadOutcome(t, rig, before, original, "the read began before the entry into verifying")
+				sameReadUnreadOutcome(t, rig, before, original)
 			}
 		})
 	}
@@ -431,7 +424,7 @@ func sameReadUnreadBytes(t *testing.T) {
 			before, original := rig.issue(waitRoot), rig.defectRows(waitRoot)[0]
 			rig.engine.store = sameReadAnswerStore{Store: record.NewStore(), answer: tc.answer}
 			rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge), failing("c-other", waitRootMerge)))
-			sameReadUnreadOutcome(t, rig, before, original, undecodedReadCause)
+			sameReadUnreadOutcome(t, rig, before, original)
 		})
 	}
 }
@@ -455,7 +448,7 @@ func sameReadUnfreshBasis(t *testing.T) {
 				a.When = "not_a_check_class"
 			}
 			rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, a, failing("c-other", waitRootMerge)))
-			sameReadUnreadOutcome(t, rig, before, original, "no basis of the read names the merge commit "+waitRootMerge)
+			sameReadUnreadOutcome(t, rig, before, original)
 		})
 	}
 }

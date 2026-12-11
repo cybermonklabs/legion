@@ -1,9 +1,67 @@
 # Committed patches, drop texts and replacement texts
 
-`rig.sh label-tree` applies a manifest's lines to a fresh tree of the label's commit (`patch`,
-`unpatch`, `drop`, `replace`; see `scored-runs-contracts.ts`, `parseManifest`). This file names the commits
-each committed patch and each drop text was read from. A path in a manifest is relative to the
-label's tree; a patch or a text file is relative to `packages/pi-legion/scripts/skill-scenarios/`.
+`rig.sh label-tree` applies a manifest's lines to a fresh tree of the label's commit (`patch`, `unpatch`, `drop`, `replace`;
+see `scored-runs-contracts.ts`, `parseManifest`).
+This file names the commits each committed patch and each drop text was read from.
+A path in a manifest is relative to the label's tree; a patch or a text file is relative to `packages/pi-legion/scripts/skill-scenarios/`.
+
+## Forward control labels
+
+A control manifest removes a rule that the label's instruction set actually contains.
+This checkout supplies three complete controls:
+
+| Label | Manifest in `controls/` | Removed rule |
+| --- | --- | --- |
+| `ctl-accept-return` | `forward-accept-return.txt` | Return work from acceptance instead of signing it off. |
+| `ctl-take-back` | `forward-take-back.txt` | Ask the merger to take an accepted ancestor back. |
+| `ctl-lane` | `forward-lane.txt` | Add the labels that the repository requires for held-back jobs. |
+
+The other fixed-path forward labels have no committed manifest in this checkout.
+Their complete arms require a different instruction set.
+An absent manifest makes `rig.sh label-tree` fail.
+`scored-job.sh` reports `UNKNOWN` and exits 3 before it profiles or launches an agent.
+An empty manifest, a no-op patch or a partial recipe is not a replacement control.
+
+`ctl-thread` uses the existing commit-based route instead of a committed manifest.
+`scored-job.sh` finds its named subject in the last 400 commits of the label checkout's first-parent history.
+It requires exactly one base-subject match and selects every exact `fixup! <subject>` match.
+It writes those commits newest first as `revert <commit>` lines.
+`rig.sh label-tree` applies them with `git revert --no-commit` in a fresh worktree.
+A missing or duplicate subject, or a failed revert, refuses the label before a run starts.
+A successful construction is usable only when it removes the corresponding rule from the label's actual instructions.
+
+### Retained drop inputs
+
+Every cut below uses bytes that occur once in its target at `605c67fb7612b3a945ad2430da92443a65069e6e`.
+Every target keeps those bytes in this checkout too, so each manifest builds here.
+Each input contains the exact bytes to remove once from the manifest's target.
+Inline cuts preserve their boundary spaces.
+Line cuts include their newline where needed.
+Code cuts also remove string concatenation or format arguments that belong to the removed text.
+The label directory records the manifest, its checksum, the label commit and `diff.numstat`.
+
+| Manifest | Drop input in `controls/drops/` | Removed instruction or code support |
+| --- | --- | --- |
+| `forward-accept-return.txt` | `forward-accept-owner-rule.txt` | The shared architect's acceptance-return choice. |
+| | `forward-accept-fault-return.txt` | The repeated `owner-step` instruction to sign off or return work. |
+| | `forward-accept-old-base.txt` | Return a parent whose pass names an older base commit or none. |
+| | `forward-accept-news-prompt.txt` | Return changed work after design news, naming the version and change. |
+| | `forward-accept-red-head.txt` | Refuse a head whose code the architect read red. |
+| | `forward-accept-retarget-red.txt` | Return retargeted work that conflicts or has a red check. |
+| | `forward-accept-role-root.txt` | The root architect role's acceptance-return choice and parent return. |
+| | `forward-accept-role-child.txt` | The child architect role's acceptance-return choice and parent return. |
+| | `forward-accept-role-child-news.txt` | Return a child after design news. |
+| | `forward-accept-catch-up-notice.txt` | The catch-up task's acceptance-return choice. |
+| | `forward-accept-news-task.txt` | The design-news task's acceptance-return choice. |
+| | `forward-accept-news-summary.txt`, `forward-accept-news-summary-arg.txt` | The root's instruction to answer another member's news and its format argument. |
+| | `forward-accept-settlement-task.txt` | The CI settlement task's acceptance-return choice. |
+| | `forward-accept-tool-signoff.txt` | The sign-off tool's acceptance conditions and integration-return description. |
+| | `forward-accept-tool-move.txt` | The backward-move tool's acceptance and review-count description. |
+| | `forward-accept-last-round.txt` | Return a parent for its last integration round. |
+| `forward-take-back.txt` | `forward-take-back-release.txt`, `forward-take-back-notice.txt` | The child-release and child-status instructions to ask the merger for the move. |
+| `forward-lane.txt` | `forward-lane-implementer.txt` | Follow the repository's instructions for held-back jobs and their labels. |
+| | `forward-lane-ci-checks-rule.txt`, `forward-lane-ci-checks-name.txt` | Add the required job label and start its run as the repository directs. |
+| | `forward-lane-acceptance.txt` | A held-back job without its label has no pass standing. |
 
 ## `owner-walk-D.patch` (`controls/owner-walk-D.txt`)
 
@@ -65,35 +123,36 @@ not apply at `main`'s head, since later pull requests changed both files.
 
 - The commit that added the line: `5dfd9cdbb0a745990017b4fe0894cf4ae368032b`; its parent:
   `54b78b717b125eea4baecd7876105187d706df1c`.
-- `main` when read: `0fb9ad305da072b310c2d6045783fb47d449bc6e`.
-- The command, in a checkout that holds both commits:
+- `main` when read: `ce5e30e7989318c62570aae89e738927e355656e`.
+- The command, in a checkout that holds both commits (the parent and `main`; the commit that added
+  the line itself need not be there):
 
   ```bash
   git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ \
-    5dfd9cdbb0a^ 0fb9ad305da072b310c2d6045783fb47d449bc6e \
+    54b78b717b125eea4baecd7876105187d706df1c ce5e30e7989318c62570aae89e738927e355656e \
     -- packages/daemon/internal/prompts/go/architect-common.md \
     packages/daemon/internal/prompts/go/worker-common.md
   ```
 
-- `git apply --numstat` of the patch reads `105 28` for `architect-common.md` and `56 16` for
+- `git apply --numstat` of the patch reads `107 28` for `architect-common.md` and `56 16` for
   `worker-common.md`. `--full-index` writes each blob's whole id on the patch's `index` lines, so
   the command gives the same bytes in any checkout; without it, git shortens those ids to a length
   that grows with the number of objects the checkout holds. Its sha256 is
-  `64accd0ea2d0831aa533301b781ac25f6855ef21df4398927895f1e04b96d172`.
+  `940743c74363dd8a4e9137e3972afb6ac7ddb3efae5a04b9fd04f67065adeb8e`.
 - The two files at `5dfd9cdbb0a^`: blobs `7f86d9fa1043c093ccfae515f0251478c2757401` and
   `bb96747f39007e898faabc6e8082b0abb800bb87`, sha256
   `00494136d1aa42bd95eafb3dcfb904e45702b920a4ffab8c0c15d2ea128761e4` and
   `7468c3dd5e65004a819af049c297c2cd26e0fb6fc67e3fdc67183c30a0e0370f`. `git apply -R --check` of
-  the patch on the two files at `main` passes; `git apply -R` gives these bytes, each checked with
-  `cmp` against `git show 5dfd9cdbb0a^:<path>`.
+  the patch on the two files at `main` passes; `git apply -R` gives these bytes: `git hash-object`
+  of each result names the blob above, and `sha256sum` prints the sha256 above.
 - The two files at `main` when read, copied to `controls/separate-pod-head/`: blobs
-  `b89f9d0bc45f7a96cb93bea89a4c63b5abf221ee` and `c45f5de43dceabc5b12fc3b67e646a52e208e69a`, sha256
-  `86f226b0aaa0a9b7b7aa3f205f876b25b1962ab6c6fd137f1b464ff954677a00` and
+  `f3b2b94ed06c8fb0449da435474c4353c8315c22` and `c45f5de43dceabc5b12fc3b67e646a52e208e69a`, sha256
+  `48f46e49059e7dd57af9c143e1d862c39abf7dfc67cd7ca9eb7876f4b999a02b` and
   `b9c797960049eda15aa738439defb9276bfdefef9e1b3584f537792ee252709f`.
 
 The rig holds the patch against the label's own commit when it builds the control's tree
 (scored-job.sh runs `rig.sh unpatch-holds` on it): the tree differs from that commit in the
-patch's lines alone. A change of either file on `main` after `0fb9ad305da0` stops that tree until
+patch's lines alone. A change of either file on `main` after `ce5e30e79893` stops that tree until
 the patch is made again (`../separate-pod-head/README.md`).
 
 ## The change's head's two files (`controls/pr-4902-head/`)
@@ -103,12 +162,13 @@ and `skills/legion-architect/references/plan.md` at the change's head, byte for 
 there are `e4b46dcc805f302ffa842bad10e2aa20d2f59824` and `99757a9cb97969c68da51b7f2af444bffe1f0d0c`,
 and their sha256 are `1fb2972732d9fef6c9a89c2867c35d21a9b81b8f91e0562495a1b661e68eff4a` and
 `e3c124fa893f5fea2f9af4afeb617145a909f7a5acfb9496b0397a482cf3f9ec`. They are the only files the
-three manifests (`owner-walk-head.txt`, `owner-walk-D.txt` and `owner-walk-E.txt`) change, and no
-manifest names a commit (no `file` or `reverse` line), so rig.test.ts's rows of the manifests ("the
-owner-walk manifests apply to the captured guidance files, committed as fixtures", and "D's tree
-differs from form A's tree in the patch's lines alone, using the captured guidance files") build a
-repository of one commit from them and hold each to its blob (`PR_4902_FILES`): the rows read no
-network and no ref that moves. The command, in a checkout that holds the commit:
+five manifests (`owner-walk-head.txt`, `owner-walk-D.txt`, `owner-walk-E.txt`, `owner-cases-D.txt`
+and `owner-cases-E.txt`) change, and no manifest names a commit (no `file` or `reverse` line), so
+rig.test.ts's rows of the manifests ("the owner-walk and owner-cases manifests apply to the
+captured guidance files, committed as fixtures", and "D's tree differs from form A's tree in the
+patch's lines alone, using the captured guidance files") build a repository of one commit from
+them and hold each to its blob (`PR_4902_FILES`): the rows read no network and no ref that moves.
+The command, in a checkout that holds the commit:
 
 ```bash
 git archive --format=tar <head> \
@@ -116,7 +176,7 @@ git archive --format=tar <head> \
   skills/legion-architect/references/plan.md | tar -x -C <dir>
 ```
 
-## The drop texts (`controls/drops/`)
+## The owner-walk drop texts (`controls/drops/`)
 
 Each file holds the exact bytes a `drop` line takes out, with no final newline. Where a text
 starts with one or two newlines, those are the end of the line before it and the blank line after
@@ -151,8 +211,8 @@ finds five lines, of `architect-common.md` and of three files in
 - `wake-routing-steps.md:7` and `wake-routing.md:22`, which name the fresh agent that runs a role
   after `session-lost` or `session-forgotten`. E keeps them too.
 
-At this checkout's two files, the row "(E) takes out only the owner's sentences on the choice of an agent" of rig.test.ts's "the owner-cases arms (D) and (E) of v-guidance-walk" holds E's two texts, since `owner-cases-E.txt` takes both, and the (D) row holds `owner-walk-E-choice-sentence.txt` too, in D's control with one drop line more.
-A change that deletes one of E's two texts fails the (E) row, as it stops the Job's build of E's tree: `label_tree` refuses a drop it finds other than once.
+`owner-cases-E.txt`, the manifest of the owner-cases arm (E) below, takes E's two texts too.
+A change that deletes one of them stops scored-job.sh's build of `ctl-e` and `rig.sh label-tree`'s build of the arm (E), since `label_tree` refuses a drop it finds other than once.
 
 | Drop text | Its file | What it takes out | Forms that take it | Count at the change's head | Count at the base `06e38f48` |
 | --- | --- | --- | --- | --- | --- |
@@ -186,14 +246,15 @@ E keeps the bullet's first sentence, "This release gives each role one agent for
 Unlike form E of owner-walk above, E takes the bullet's second line: the bullet stands at the head, and at a label that carries the skills trim (#5564) the drop would occur 0 times, so `label_tree` would build no tree of E there.
 At the head, `git grep -n -i -E 'dispatch plans|plans went|earlier plans|fresh agent|agent of an earlier|fresh or an earlier|which agent|agent the work needs'` over the two files finds seven lines, `architect-common.md:8` and `:10` and `plan.md:20`, `:41`, `:92`, `:95` and `:96`, and each is in a text that D or E takes out.
 
-rig.test.ts's rows of "the owner-cases arms (D) and (E) of v-guidance-walk" build a repository of one commit from this checkout's two files, so a change of either that breaks a drop fails them.
+No row of rig.test.ts reads this checkout's two files.
+A change of either that breaks a drop makes `rig.sh label-tree` refuse that arm's tree when a run of `v-guidance-walk` builds it, since `label_tree` refuses a drop it finds other than once.
+rig.test.ts's label_tree rows hold the `drop` verb on planted text, among them several drop lines of one file applied in order, and build both arms' manifests on the copies in `controls/pr-4902-head/`; the scored runs of `v-guidance-walk` and `v-guidance-judge` show what each arm's tree tells the owner.
 
 ## Controller step 3 (`controls/controller-p0-base-step3.txt`)
 
-`base-step3` replaces only step 3 of `skills/legion-controller/references/backlog-stewardship.md` in
-the `head` label's checkout. `replace` requires the #6622 text to occur exactly once; a checkout
-without that text cannot produce the control. The rest of the skill and the daemon launch are the
-same in both labels.
+`base-step3` replaces only step 3 of `skills/legion-controller/references/backlog-stewardship.md` in the `head` label's checkout.
+`replace` requires the #6622 text to occur exactly once; a checkout without that text cannot produce the control.
+The rest of the skill and the daemon launch are the same in both labels.
 
 Run both scored labels in the build Job image without the real `agent-secrets` client.
 The rig checks the final pane before listing plugins or starting the controller.
@@ -215,8 +276,8 @@ The rig does not hide installed clients or change their settings.
 | `controls/pr-6622-head/backlog-stewardship.md` | `ce99be98dcbd2ceae36e76297026805755e6283b` | `0b46eb5467602384408becfd67cdad5a6dca2fc7` |
 | `controls/pr-6622-base/backlog-stewardship.md` | `1862d4ccadf1c47abff48f41908be40651582d89` | `4e183bcf8912b75780634fee5814ab103e874277` |
 
-In a repository holding those commits, read the full files and extract step 3 up to, but not
-including, step 4. Keep the final newline of step 3.
+In a repository holding those commits, read the full files and extract step 3 up to, but not including, step 4.
+Keep the final newline of step 3.
 
 ```bash
 file=skills/legion-controller/references/backlog-stewardship.md
@@ -229,5 +290,5 @@ git show "1862d4ccadf1c47abff48f41908be40651582d89:$file"
 | `controller-p0-step3-6622.md` | `83f9e6c5bacdf801b11698a1a224275000e188a7ce3f5d7bf4e125cab3652fa6` |
 | `controller-p0-step3-base.md` | `b12e9eb772b9d38335ed79711631a30e5bb91563026fdd1e74d712aeb2cdb6ad` |
 
-The controller manifest test builds a repository from the frozen head file. It checks that the
-manifest produces the frozen base file byte for byte and changes only that path.
+The controller manifest test builds a repository from the frozen head file.
+It checks that the manifest produces the frozen base file byte for byte and changes only that path.

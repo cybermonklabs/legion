@@ -348,10 +348,10 @@ perm_bits() {
 
 # The suite's one wait, scripts/e2e/lib/proof-wait.sh's wait_for, which ends at once where its fact
 # can no longer come, naming the fact, through fail (above), and keeps its last poll in work; and
-# its guard, proof_guard_from_env, which is the pool's bound for the suite: envoy-go-checks queues
-# this suite in .github/scripts/harness-pool.sh with --minutes and hands it the pool's
-# HARNESS_POOL_DEADLINE_MS as LEGION_PROOF_DEADLINE_MS, the suite's start plus that bound less
-# 30 s, and each wait gives up at that moment, naming its fact, before the pool ends the suite.
+# its guard, proof_guard_from_env, which is Bazel's bound for the suite: the target cluster_test
+# runs each part through bazel/sh/harness.sh --deadline LEGION_PROOF_DEADLINE_MS, which exports the
+# part's start plus its test timeout less 30 s, and each wait gives up at that moment, naming its
+# fact, before Bazel ends the part.
 # Run anywhere else, with no such deadline set, the suite has no wall-time guard: each wait ends
 # on its fact, and whoever runs the suite owns its hang guard. Case (gg) holds both. The
 # stop_watchdog guards of cases (dd) and (ee), around calls of cluster.sh's own bounded waits, end
@@ -2149,7 +2149,7 @@ for key in holder-pod holder-uid issue run started heartbeat; do
   [ -n "$(jq -r --arg k "$key" '.data[$k] // empty' "$fake/lock.json")" ] || fail "the lock has no $key"
 done
 [ "$(stat -c %a "$run_dir/state.json")" = 600 ] || fail "state.json is not mode 600"
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:f3132e7720936689d36686dec48fda7c61e39e159391d729b5f3bd314caba3e2
+pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
 jq -e --arg image "$pg_image" '.pg_major == "18" and .images.postgres == $image' "$run_dir/state.json" >/dev/null ||
   fail "up did not record PostgreSQL 18 and its pinned pgvector-textsearch image"
 grep -qxF "          image: $pg_image" "$fake/applied.yaml" || fail "up did not apply the pinned Postgres image"

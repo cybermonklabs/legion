@@ -19,7 +19,7 @@
 # of mcr.microsoft.com/playwright:v1.64.1-noble, row playwright-v1.64.1-noble-2f05f8a7;
 # 990,220,611 bytes compressed in 7 layers for linux/amd64.
 #
-# PostgreSQL 18 carries pgvector and pg_textsearch 1.3.1, and the server's postgresql.conf.sample
+# PostgreSQL 18 carries pgvector and pg_textsearch 1.5.1, and the server's postgresql.conf.sample
 # preloads pg_textsearch, so every cluster the Dispatch browser harness's own initdb makes
 # preloads it (packages/dispatch/e2e/harness-postgres.ts).
 #
@@ -69,10 +69,10 @@ RUN set -eu; \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch
-# v1.3.1, packages/daemon/docker/worker.Dockerfile's ARG PG_TEXTSEARCH_COMMIT copied across. Fetch
+# v1.5.1, packages/daemon/docker/worker.Dockerfile's ARG PG_TEXTSEARCH_COMMIT copied across. Fetch
 # the commit, not a movable tag, and skip PGXS's LLVM bitcode.
 RUN git init \
-    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git 578ff529894992fb9e67cae4c69424e65c84868e \
+    && git fetch --depth 1 https://github.com/timescale/pg_textsearch.git fa142d049d08eac45a263f5abc250c8877ae076e \
     && git checkout --detach FETCH_HEAD \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
@@ -80,7 +80,7 @@ RUN git init \
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
-LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with PostgreSQL 18, pgvector and pg_textsearch 1.3.1, weed, jq, python3 with PyYAML, flock, a C/C++ toolchain and a DejaVu core font: the image every CI job that can launch WebKit or Firefox runs in"
+LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with PostgreSQL 18, pgvector and pg_textsearch 1.5.1, weed, jq, python3 with PyYAML, flock, a C/C++ toolchain and a DejaVu core font: the image every CI job that can launch WebKit or Firefox runs in"
 
 # What the base image already carries, read from its own config history and then from the built
 # image rather than guessed: node 26 and npm (NODE_VERSION=26, not 24), yarn, curl, wget, gpg,
@@ -96,13 +96,14 @@ LABEL org.opencontainers.image.description="Playwright v1.64.1-noble with Postgr
 # Read rather than inferred from an error: mcr.microsoft.com/playwright:v1.64.1-noble answers
 # today with this base's own digest, none of the seven layers of its linux/amd64 manifest holds
 # usr/bin/make, gcc, g++, cc or c++, and the 515 packages of its dpkg status hold no make, gcc,
-# g++, binutils or libc6-dev. build-essential below is what answers for that, and says why.
+# g++, binutils or libc6-dev. build-essential below is what answers for that.
 ARG DEBIAN_FRONTEND=noninteractive
 
 # PostgreSQL's own apt repository (apt.postgresql.org), because Ubuntu noble carries 16 and the
 # harness's migration 0072 needs a `vector` extension built against the server it runs
-# (packages/dispatch/e2e/harness-postgres.ts). noble-pgdg carries postgresql-18 18.6 and
-# postgresql-18-pgvector 0.8.7.
+# (packages/dispatch/e2e/harness-postgres.ts). The install pins postgresql-18-pgvector at the
+# pgvector of CI's Postgres service (packages/envoy/internal/testpg/testpg.go), so the build
+# fails once noble-pgdg stops serving that version.
 # pg_textsearch is built above for the same server major.
 ARG PG_MAJOR=18
 ARG PGDG_KEY_SHA256
@@ -139,7 +140,7 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends \
       "postgresql-${PG_MAJOR}" \
       "postgresql-client-${PG_MAJOR}" \
-      "postgresql-${PG_MAJOR}-pgvector" \
+      "postgresql-${PG_MAJOR}-pgvector=0.8.7-2.pgdg24.04+1" \
       python3 \
       # yaml, which .github/scripts/ci-tools.sh imports to read a row of
       # .github/ci-tools.yaml (its functions ci_tools__row and ci_tools_rows). GitHub's
@@ -168,18 +169,9 @@ RUN set -eux; \
       # extractZip execs `unzip` on Linux (dist/setup/index.js, extractZipNix). Without it
       # ./.github/actions/setup-bun fails in a container before anything else runs.
       unzip \
-      # A C and C++ toolchain, for the dependency whose prebuilt binary is not there to be
-      # downloaded: `bun install --frozen-lockfile` falls back to building that package from
-      # source with node-gyp, which runs make and a compiler. The bare ubuntu-24.04 runner
-      # these jobs ran on until this image carries build-essential, so that fallback compiled
-      # there and nobody had to think about it. This container had nothing to fall back to:
-      # job 128723749461 died inside `bun install` with
-      # `gyp ERR! stack Error: not found: make` before a browser started, because
-      # better-sqlite3 12.11.1's prebuilt download was answering 5xx through that run. No
-      # green leg's log holds `node-gyp` at all, so the source build is the exception -- which
-      # is what makes it worth carrying here rather than reading again at the next 5xx, since
-      # an image that is occasionally less survivable than the runner it replaces is this
-      # issue's own failure mode in a new coat.
+      # build-essential supplies C and C++ tools for Bazel's `rules_cc` toolchain, used by the
+      # `shard` and `alone` jobs of .github/workflows/dispatch-browser.yaml to build and test.
+      # Their `bun install` steps use --ignore-scripts, so installs build no dependency from source.
       #
       # build-essential and not a hand-picked `make gcc g++`: gcc pulls libc6-dev and g++
       # pulls libstdc++-13-dev either way, so the trio is 41 new packages and 236 MiB
@@ -226,14 +218,8 @@ RUN set -eux; \
         || { echo "::error::the GStreamer registry holds no $element"; exit 1; }; \
       echo "gst-inspect-1.0 --exists $element: present"; \
     done; \
-    # Every tool the Dispatch end-to-end harness and run-server.sh reach for, and the toolchain
-    # a source build of a dependency reaches for, proven here so a missing one fails the build
-    # rather than a job. make, gcc and g++ are what build-essential installs; cc and c++ are the
-    # update-alternatives links gcc's and g++'s own postinst registers. A node-gyp build reaches
-    # for both kinds: the Makefile gyp writes leaves CC and CXX to make's built-in rules, which
-    # are `cc` and `g++`, and its host compilers default to the literal `gcc` and `g++`
-    # (node-gyp's gyp/pylib/gyp/generator/make.py). All five, so the build fails on a package
-    # that went missing and on an alternative that was never registered alike.
+    # The Dispatch end-to-end harness, run-server.sh and Bazel's `rules_cc` toolchain need these
+    # tools on PATH. A missing tool fails the image build here.
     for tool in psql initdb pg_ctl pg_config python3 flock jq weed git openssl unzip tar curl \
       node fc-match make gcc g++ cc c++; do \
       command -v "$tool" >/dev/null || { echo "::error::the image holds no $tool"; exit 1; }; \
@@ -266,9 +252,9 @@ RUN set -eux; \
 RUN set -eu; \
     pgbin=/usr/lib/postgresql/18/bin; \
     sharedir=$("$pgbin/pg_config" --sharedir); \
-    grep -Eq "^default_version[[:space:]]*=[[:space:]]*'1[.]3[.]1'[[:space:]]*$" \
+    grep -Eq "^default_version[[:space:]]*=[[:space:]]*'1[.]5[.]1'[[:space:]]*$" \
       "$sharedir/extension/pg_textsearch.control" \
-      || { echo 'pg_textsearch.control: expected default_version 1.3.1' >&2; exit 1; }; \
+      || { echo 'pg_textsearch.control: expected default_version 1.5.1' >&2; exit 1; }; \
     test -f "$("$pgbin/pg_config" --pkglibdir)/pg_textsearch.so"; \
     grep -Fx "shared_preload_libraries = 'pg_textsearch'" "$sharedir/postgresql.conf.sample"; \
     test "$(id -u pwuser)" = "$RUNNER_UID"; \

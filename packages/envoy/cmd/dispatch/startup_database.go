@@ -25,9 +25,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// openServerStore opens the server's database at production's pool sizes (store.Open), or for a
+// test process given DISPATCH_TEST_POOL_BUDGET within that budget (store.OpenWithin), whose scaled
+// pool sizes (store.PoolSizes) it logs so a test can read them.
+func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
+	if boot.PoolBudget == 0 {
+		return store.Open(ctx, boot.DatabaseURL)
+	}
+	database, err := store.OpenWithin(ctx, boot.DatabaseURL, boot.PoolBudget)
+	if err != nil {
+		return nil, err
+	}
+	sizes := database.Pool.Sizes()
+	slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
+		"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+		"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
+	return database, nil
+}
+
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	database, err := openServerStore(ctx, boot)
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
@@ -274,12 +292,11 @@ func defaultWebDistDir(configured string) (string, error) {
 // extension before this Dispatch ever boots against this database - a one-time ops dependency,
 // not a bug in the migration retried. Every other migration failure passes through unchanged.
 // Classified the same way the rest of this codebase classifies a specific Postgres failure
-// (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go and census.go's own
-// errors.As(..., &pgErr) checks): by the stable SQLSTATE code (42501, insufficient_privilege),
-// not by matching the fully wrapped error's text, which a locale or Postgres version could
-// change; pgErr.Message is Postgres's own unwrapped message, so the extension-name check still
-// narrows to this specific failure rather than every insufficient-privilege error any migration
-// could ever raise.
+// (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go's errors.As(..., &pgErr)
+// checks): by the stable SQLSTATE code (42501, insufficient_privilege), not by matching the fully
+// wrapped error's text, which a locale or Postgres version could change; pgErr.Message is
+// Postgres's own unwrapped message, so the extension-name check still narrows to this specific
+// failure rather than every insufficient-privilege error any migration could ever raise.
 func explainMigrateError(err error) error {
 	if err == nil {
 		return nil

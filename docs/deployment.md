@@ -94,7 +94,7 @@ The accounts are the accounts of each secret's `github-owners` tag the daemon wo
       "accounts": ["example-org", "example-user"],
       "permissions": {
         "actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write",
-        "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read"
+        "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"
       },
       "value": "installations"
     }
@@ -208,7 +208,10 @@ repository its own installation holds, which the account chose when it installed
 daemon asks GitHub to narrow none of them to a repository. The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else
-(`ghconfig.PairsFile`). `legion gh` runs the real gh with the token from
+(`ghconfig.PairsFile`). A pod's bundle holds one more, `prepush-repositories.txt`, the
+deployment's `prepush_repositories` list, read-only to every role ([Anatomy of a Sandbox
+pod](kubernetes.md#anatomy-of-a-sandbox-pod)); a pane's bundle holds none, since no pre-push hook
+runs in a pane. `legion gh` runs the real gh with the token from
 the one directory every repository the command targets is routed to: its
 owner's, or for a repository a configured rename moved, the directory of the owner it moved to,
 each repository routed on its own and an owner the command names alone routed to its own
@@ -918,9 +921,9 @@ project from it. Whatever the bearer, the acting session is the one the request 
 (`bearerSessionActor`, `packages/envoy/internal/dispatch/api/server.go`). Dispatch takes any other
 bearer as a service token or a personal token (`optionalActor`, the same file), and every pane's
 session then carries that token's service or owner as well. A personal token acts for its owner,
-so Dispatch refuses it the routes only the daemon writes (a step record, its rating and its
-experiment, a plan, an issue's role holders) whatever session the body names (`isIssueDaemon`,
-`packages/envoy/internal/dispatch/api/issue_role_holders.go`): a daemon whose
+so Dispatch refuses it the routes only the daemon writes (a step record, its rating, its
+experiment and its commits, a plan, an issue's role holders) whatever session the body names
+(`isIssueDaemon`, `packages/envoy/internal/dispatch/api/issue_role_holders.go`): a daemon whose
 `dispatch_token_file` holds one records no step. `dispatch whoami` in a pane tells a shared token
 from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
@@ -1383,6 +1386,14 @@ provider_keys:
   `runtime.kubernetes.pod.env` are each refused for setting it.
   The loader refuses a name that is no `owner/name`, and a repository the list names twice,
   compared without case and through `repository_renames`.
+- **`prepush_repositories`**, a top-level list of repository URLs, names the repositories a push
+  from a Kubernetes pod runs the push step for, and a pane reads nothing of it: no pre-push hook
+  runs in a pane, and a pane's gh bundle holds no `prepush-repositories.txt`. A file that names no
+  key trusts no repository, as `prepush_repositories: []` does, so no push runs the step until a
+  repository is listed. The loader refuses an entry that is no repository URL, or that holds a
+  credential, under either runtime, naming the key and the entry's index and never the entry
+  (`docs/kubernetes.md`, "Anatomy of a Sandbox pod", says what a URL is, which credential it
+  refuses and how a push's URL matches one).
 - **`take_over: kubernetes`** lets this daemon take over the claims a daemon running the project
   under `runtime: kubernetes` recorded on the same store ([Moving a project onto
   tmux](#moving-a-project-onto-tmux)). `kubernetes` is the only accepted value. Without the key, a
@@ -1554,14 +1565,19 @@ head's merge bases with the default branch, the commits from them to the head (t
 the head, with a log line where there are more), the head, the default branch and each local
 branch with their parents, and the common ancestors jj merges for each merge among them; and
 only the blobs the review reads. git fetches any other tree or blob from the shared clone at its
-first read; jj fetches none. A refresh builds jj's index again (`jj debug reindex`) before it
-moves the working copy to the head: jj keeps each shallow root it imported as a root until then,
-and would neither show the history a refresh fetched below it nor find a common ancestor there.
+first read. Provisioning's jj fetches none: provisioning's runner gives every command it starts
+`GIT_ALLOW_PROTOCOL=https`, which only its git commands replace, so jj, and the git jj starts to
+fetch, may use https alone, and the shared clone is a local path, which git reaches over its file
+transport alone. So those trees, and the blobs of the head's tree, are fetched before
+provisioning's jj reads them. A refresh builds jj's index again (`jj debug
+reindex`) before it moves the working copy to the head: jj keeps each shallow root it imported as a
+root until then, and would neither show the history a refresh fetched below it nor find a common
+ancestor there.
 It then runs `jj workspace update-stale` before `jj new <head>`: a provision cut off after its jj
 recorded an operation and before it updated the working copy leaves that working copy stale, and
 jj refuses `jj new` there, so every later launch of the reviewer would fail. Where jj cannot update
-it, as where @ was moved to a commit whose files the clone lacks, which jj never fetches, the clone
-is made again beside it, with a log line, and replaces it once whole.
+it, as where @ was moved to a commit whose files the clone lacks, which provisioning's jj cannot
+fetch, the clone is made again beside it, with a log line, and replaces it once whole.
 The head is the head of the issue's pull request that the daemon records; a head the shared
 clone lacks is fetched from GitHub alone straight into a clone made for it, with the implement
 App's read token, and never through the shared clone's configuration, and so is each parent of

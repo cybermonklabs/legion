@@ -137,7 +137,7 @@ jobs:
 ` + job
 }
 
-// ciResultsCall is the body of the caller's one job that rule 27 (p) holds, word for word.
+// ciResultsCall is the body of the caller's one job that rule 19 (p) holds, word for word.
 const ciResultsCall = `    permissions:
       contents: read
     uses: acme/widgets/.github/workflows/ci-results.yaml@main
@@ -282,7 +282,7 @@ type ciResultsGitHub struct {
 }
 
 // newCIResultsGitHub is the GitHub of a completed push run of ci-results-push.yaml at
-// ciResultsHead whose caller has rule 27 (p)'s shape and whose referenced workflows name
+// ciResultsHead whose caller has rule 19 (p)'s shape and whose referenced workflows name
 // ci-results.yaml at refs/heads/main, at ciResultsMain: its one job ci-results / go-checks, whose
 // report passes TestWidget and fails TestGadget.
 func newCIResultsGitHub(t *testing.T) *ciResultsGitHub {
@@ -469,8 +469,8 @@ type ciResultsRig struct {
 	waits  *clocktest.Fake
 }
 
-// newCIResultsRig is a rig whose reader waits between the tries of its GitHub page reads
-// (waitBeforeRetry) on waits, a fake at the run's updated_at that nothing moves unless a row does.
+// newCIResultsRig is a rig whose reader waits between the tries of its GitHub page reads on waits,
+// a fake at the run's updated_at that nothing moves unless a row does.
 // On clock.Real, which NewCIResults gives a reader, a read GitHub answers 502 or 504, or that times
 // out, would hold its row 1 s and then 2 s of the real clock (githubPageRetryWait) before it asks
 // again; on the fake, the row that makes such a read moves the fake past each wait once the read
@@ -545,7 +545,7 @@ func resultsByCheck(results []model.SpecCheckResult) map[string]model.SpecCheckP
 }
 
 // TestACompletedPushRunRecordsEachResultOfItsReport: a completed push run of ci-results-push.yaml
-// whose caller has rule 27 (p)'s exact shape and whose referenced workflows name ci-results.yaml at
+// whose caller has rule 19 (p)'s exact shape and whose referenced workflows name ci-results.yaml at
 // refs/heads/main gives one result for each check of its report that gets one: the pass of
 // widget-passes and the fail of gadget-holds, and none for gizmo-passes, whose test the report does
 // not hold, or for lint-passes, whose job the attempt has none of. Each is at the run's head_sha
@@ -1028,7 +1028,7 @@ func TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused(t *testing.T) {
 // TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead: GitHub's 502 to the read of the run,
 // and a storage that does not answer the download of the report, are errors that write no row; the
 // next read, once GitHub answers, records the run. The read GitHub answers 502 asks it again after
-// githubPageRetryWait and then after twice that (waitBeforeRetry), each wait on the rig's fake
+// githubPageRetryWait and then after twice that (githubPageBackoff), each wait on the rig's fake
 // clock, which the row moves past once the read has armed it (movePastPageRetries), and gives up
 // at its third 502 (githubPageAttempts); the storage's dropped connection is no timeout
 // (retryGitHubPage), so that download is asked once and arms no wait.

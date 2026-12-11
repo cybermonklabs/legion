@@ -1390,6 +1390,43 @@ func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 	}
 }
 
+// Inline HTML on the line a hard break of the written tree opens, in each inline body, a heading's
+// included, reads back from an exchange as the written tree, and the tree read back writes the same
+// exchange (roundTripExchange).
+func TestExchangeKeepsAHardBreakBeforeInlineHTML(t *testing.T) {
+	t.Parallel()
+	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
+	html := func(value string) *Node {
+		return &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}}
+	}
+	onBreak := func(value string) []*Node {
+		return []*Node{text("x"), {Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}, html(value)}
+	}
+	var rows []namedTree
+	for _, container := range hardBreakGridContainers {
+		for _, shape := range []struct {
+			name     string
+			children []*Node
+		}{
+			{"a block-level tag", onBreak("<div>")},
+			{"a comment", onBreak("<!-- c -->")},
+			{"HTML whose second line opens a list", onBreak("<span a=\"\n- y\n\">")},
+			{"a block-level tag after a line feed in text", []*Node{text("x\n"), html("<div>")}},
+		} {
+			rows = append(rows, namedTree{shape.name + " " + container.name, hardBreakRowTree(t, container.before, shape.children...)})
+		}
+	}
+	rows = append(rows, namedTree{"a block-level tag in a heading of level 1", &Node{Type: "doc", Children: []*Node{
+		{Type: "heading", Attrs: Attrs{BlockID: Some("h"), Core: HeadingAttrs{ID: Some(""), Level: Some(1.0)}}, Children: onBreak("<div>")},
+	}}})
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			roundTripExchange(t, row.name, row.tree)
+		})
+	}
+}
+
 // withCore is a setter of a node's core attributes of type T: set changes a copy of them, which
 // the node then holds.
 func withCore[T CoreAttrs](set func(*T)) func(*Node) {

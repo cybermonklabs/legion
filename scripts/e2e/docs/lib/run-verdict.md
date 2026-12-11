@@ -51,7 +51,7 @@ Each item below names a function, then what it does.
 
 - `run_verdict STATUS PASSED FAILED`
 
-  the `EXIT` trap's last command: prints PASSED on stdout and exits 0 for a run that passed;
+  the `EXIT` trap's last command, or, where the trap still waits for its transcript after the line ([`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)'s `cleanup`), the last command of a subshell of the trap: prints PASSED on stdout and exits 0 for a run that passed;
   prints `the run stopped before its end, by a signal or an exit of its own: its status 0 is no pass`, then FAILED, on stderr and exits 1 for a status of 0 with no mark;
   prints FAILED on stderr and exits with STATUS otherwise.
   A shell a signal ended keeps that signal's status (129, 130, 143) whatever the trap exits with:

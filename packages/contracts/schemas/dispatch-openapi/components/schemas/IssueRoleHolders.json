@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "holders": {
+      "items": {
+        "$ref": "#/components/schemas/IssueRoleHolderRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "holders"
+  ],
+  "type": "object"
+}
