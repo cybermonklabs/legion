@@ -7,11 +7,13 @@
 // (`api.DaemonAPIVersion()`). Every step that packs a plugin writes the number into the manifest it
 // packs as `legion.daemonApiVersion` (`scripts/daemon-contract.sh` computes it there): pi-legion's
 // `bun pm pack` (release.yaml's pi_legion_build, worker.Dockerfile, scripts/e2e/lib/pack-plugin.sh),
-// claude-envoy's `scripts/build.ts --out` and the release's release-claude-envoy-version.sh. The
-// bundle inlines that manifest, so an installed plugin reads the field, the number the daemon's
-// boot gate holds the installed manifest to. Only code run from a checkout, a test or a plugin
-// linked from one, finds no field, and it counts the checkout's own fixtures; the merge order
-// changes no build's own number, so the count needs no history.
+// claude-envoy's `scripts/build.ts --out` and the release's release-claude-envoy-version.sh. One
+// writes another number: scripts/e2e/lib/pack-plugin.sh with `--daemon-contract <n>` writes n, as
+// relaunch-plugin-contract.sh runs it to pack the pi-legion of the contract before the tree's, the
+// plugin an older worker image carries. The bundle inlines that manifest, so an installed plugin
+// reads the field, the number the daemon's boot gate holds the installed manifest to. Only code run
+// from a checkout, a test or a plugin linked from one, finds no field, and it counts the checkout's
+// own fixtures; the merge order changes no build's own number, so the count needs no history.
 //
 // The entry fixture directory holds only regular files named `<14-digit id>_<slug>.json`, and the
 // daemon's `TestEveryEntryHasOneFixture` refuses any other entry there. This module, like

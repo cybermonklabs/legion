@@ -139,6 +139,11 @@ type idleWakeRig struct {
 	// clock is the supervisor's clock (overrides.clock); nil is stillClock, whose timers never
 	// fire, so a test sees only what it drove.
 	clock supervise.Clock
+	// launchTools changes the runtime's options after newRuntime has set the rig's own, before
+	// sandbox.New: a driver that starts the real `legion` and Oh My Pi in place of the rig's
+	// stand-ins names them there (the launch adapter, launch_adapter_rig_test.go), set through
+	// idleRigOptions.Tune. nil changes nothing.
+	launchTools func(*sandbox.Options)
 
 	// stop ends the running daemon, and done answers when it has.
 	stopMu sync.Mutex
@@ -197,7 +202,8 @@ func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string
 // a test shortens so a session it stops hearing from is unresponsive, then gone, and its role
 // claim freed within the test. Tune changes the rig after its parts are built, before the issues
 // are seeded and the daemon boots: its configuration (cfg), the daemon's sweep interval
-// (orphanSweep) and the supervisor's clock (clock); nil changes nothing.
+// (orphanSweep), the supervisor's clock (clock) and the runtime's tools (launchTools); nil changes
+// nothing.
 type idleRigOptions struct {
 	ListenerEnv []string
 	Tune        func(*idleWakeRig)
@@ -661,7 +667,8 @@ func (r *idleWakeRig) restart() {
 // newRuntime is the runtime factory the daemon boots with: the real Sandbox runtime
 // (sandbox.New) over the rig's Kubernetes API, with the worker stream, store and connection
 // directory the boot hands it, and the rig's own tools — a `legion` that is the role process
-// stand-in, and an agent command it never has to run.
+// stand-in, and an agent command it never has to run — which launchTools, where a test set it,
+// changes last.
 func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener, address string, tokens appauth.Source,
 	_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 ) (legionruntime.Runtime, error) {
@@ -707,6 +714,9 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 	opts.Agent = idleRigAgentTool(r.t, tools)
 	opts.DaemonURL = r.cfg.DaemonURL
 	opts.EnvoyURL = r.cfg.EnvoyURL
+	if r.launchTools != nil {
+		r.launchTools(&opts)
+	}
 	rt, err := sandbox.New(ctx, sandboxRESTConfig(r.kube.url), opts)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox.New: %w", err)
