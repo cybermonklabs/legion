@@ -833,7 +833,7 @@ gitHost.describe("the base", () => {
     });
     expect(git(run.checkout, "show", `HEAD:${workerPrompt}`)).not.toBe(basePrompt.trim());
     expect(run.last).toMatch(/^approved version news e2e: PASS in \d+s \(/);
-  }, 60_000);
+  });
 
   test("refuses a missing historical fixture with exit 2 and names the remedies", () => {
     const run = bothPartsRun({}, { full: fullPlan }, fullRun, "PASS", {}, true);
@@ -844,7 +844,7 @@ gitHost.describe("the base", () => {
     expect(run.out).toContain(remedy);
     expect(run.out).not.toContain("== plan");
     expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
-  }, 60_000);
+  });
 
   test("uses the resolved fixture for part one's --control", () => {
     const run = controlRun();
@@ -855,7 +855,7 @@ gitHost.describe("the base", () => {
         `^approved version news e2e: control bites at ${controlStep} against ${run.base} in \\d+s \\(assertions: \\d+/\\d+; part one alone, part two did not run, evidence: `
       )
     );
-  }, 60_000);
+  });
 
   test("refuses a missing historical fixture for part one's --control too", () => {
     const run = controlRun({ missingFixture: true });
@@ -866,7 +866,7 @@ gitHost.describe("the base", () => {
     expect(run.out).toContain(remedy);
     expect(run.out).not.toContain("== base-tree");
     expect(run.last).toMatch(/^approved version news e2e: FAIL at arguments after \d+s \(/);
-  }, 60_000);
+  });
 
   test("keeps an explicit --base-commit when the historical fixture is missing", () => {
     const run = controlRun({ missingFixture: true, explicitBase: true });
@@ -874,5 +874,5 @@ gitHost.describe("the base", () => {
     expect(run.out).toContain(`\n   the base: ${run.base}\n`);
     expect(run.out).toContain(`\n   part one's negative control against ${run.base}\n`);
     expect(run.last).toMatch(/^approved version news e2e: control bites at /);
-  }, 60_000);
+  });
 });
