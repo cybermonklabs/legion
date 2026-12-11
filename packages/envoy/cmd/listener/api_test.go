@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -43,11 +44,11 @@ type fakeStreamInfo struct {
 	err            error
 	stream         string
 	subjectsFilter string
-	calls          int
+	calls          atomic.Int64
 }
 
 func (f *fakeStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	f.calls++
+	f.calls.Add(1)
 	f.stream = stream
 	if len(opts) > 0 {
 		if request, ok := opts[0].(*nats.StreamInfoRequest); ok {
@@ -1133,7 +1134,7 @@ func TestTheInterestReaperWhoseSessionCacheTrailsTheBucketKeepsALiveSessionsInte
 
 	sweep, err := observer.registry.Reap(func(sessionID string) (bool, error) {
 		return sessionMayBeLive(clock.Real(), observer.sessions, sessionID)
-	}, 10*time.Minute)
+	}, interestLastWrite(observer.registry), 10*time.Minute)
 	if err != nil || sweep != (store.InterestSweep{Reaped: 1}) {
 		t.Fatalf("Reap = %+v, %v; want only the interest whose session left the bucket deleted", sweep, err)
 	}
@@ -1976,8 +1977,8 @@ func TestRoleSetHandlerSoftClaimPredecessorInstance(t *testing.T) {
 	)
 	claimant, observer := trailingListeners(t)
 	// route is POST /v1/roles/set on d, through a handler whose log is the row's own.
-	route := func(d *listenerDeps) (*bytes.Buffer, func(body string) *httptest.ResponseRecorder) {
-		logs := &bytes.Buffer{}
+	route := func(d *listenerDeps) (*logtest.Buffer, func(body string) *httptest.ResponseRecorder) {
+		logs := &logtest.Buffer{}
 		handler := roleSetHandler(d, "test-machine", logging.NewWithWriter("test", logs))
 		return logs, func(body string) *httptest.ResponseRecorder {
 			recorder := httptest.NewRecorder()
@@ -2271,8 +2272,8 @@ func TestSubscribeHandlerWarnsWhenGitHubRepositoryIsUnwired(t *testing.T) {
 	if inspector.stream != "notifications" || inspector.subjectsFilter != "notifications.github.example-org.example-repo.>" {
 		t.Fatalf("stream inspection = stream %q subjects_filter %q", inspector.stream, inspector.subjectsFilter)
 	}
-	if inspector.calls != 1 {
-		t.Fatalf("stream inspector calls = %d, want one per repository", inspector.calls)
+	if inspector.calls.Load() != 1 {
+		t.Fatalf("stream inspector calls = %d, want one per repository", inspector.calls.Load())
 	}
 }
 
@@ -2387,8 +2388,8 @@ func TestUnwiredRepositoryWarningSkipsWildcardRepositorySegment(t *testing.T) {
 	if warning := unwiredRepositoryWarning(context.Background(), deps, "notifications.github.*.example-repo.pr.>", logging.New("test")); warning != "" {
 		t.Fatalf("warning = %q, want no warning for invalid repository segment", warning)
 	}
-	if inspector.calls != 0 {
-		t.Fatalf("stream inspector calls = %d, want zero for invalid repository segment", inspector.calls)
+	if inspector.calls.Load() != 0 {
+		t.Fatalf("stream inspector calls = %d, want zero for invalid repository segment", inspector.calls.Load())
 	}
 }
 
@@ -2399,8 +2400,13 @@ func subscribeWarnings(t *testing.T, state *listenerDeps, topics ...string) []st
 	body := consumerRegistration("ses_subscriber", "e", topics...)
 	recorder := httptest.NewRecorder()
 	subscribeHandler(state, "test-machine", logging.New("test")).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+	return decodeSubscribeWarnings(t, recorder, fmt.Sprintf("subscribe %v", topics))
+}
+
+func decodeSubscribeWarnings(t *testing.T, recorder *httptest.ResponseRecorder, label string) []string {
+	t.Helper()
 	if recorder.Code != http.StatusOK {
-		t.Fatalf("subscribe %v: status %d, body %s", topics, recorder.Code, recorder.Body.String())
+		t.Fatalf("%s: status %d, body %s", label, recorder.Code, recorder.Body.String())
 	}
 	var response struct {
 		Warnings []string `json:"warnings"`
@@ -2525,12 +2531,12 @@ func TestSubscribeHandlerReadsADefaultBranchWorkflowTopicsRepositoryWithoutWarni
 			filter: "notifications.github.example-org.site_io.>",
 		},
 	} {
-		calls := inspector.calls
+		calls := inspector.calls.Load()
 		if got := subscribeWarnings(t, state, tc.topic); len(got) != 0 {
 			t.Errorf("subscribe %s: warnings %q, want none", tc.topic, got)
 		}
-		if inspector.calls != calls+1 || inspector.subjectsFilter != tc.filter {
-			t.Errorf("subscribe %s read the stream %d times, the last for %q; want once, for %q", tc.topic, inspector.calls-calls, inspector.subjectsFilter, tc.filter)
+		if inspector.calls.Load() != calls+1 || inspector.subjectsFilter != tc.filter {
+			t.Errorf("subscribe %s read the stream %d times, the last for %q; want once, for %q", tc.topic, inspector.calls.Load()-calls, inspector.subjectsFilter, tc.filter)
 		}
 	}
 }
@@ -2541,13 +2547,16 @@ func TestSubscribeHandlerReadsADefaultBranchWorkflowTopicsRepositoryWithoutWarni
 // (listenerDeps.clock), and the registration answers 200 with a warning that the wiring could not
 // be verified. The route runs on a fake clock: the lookup is issued with a deadline nats.go reads,
 // the bound is armed at exactly unwiredRepositoryWarningTimeout past the fake's start, and the
-// route answers once the fake moves past it, and not before. The lookup itself ends with the
-// check: once the route has answered, the context the lookup was issued on has ended, so no bound
-// other than the check's keeps the lookup running (a context of the lookup's own, detached from
-// the check's, would). The route has ended that context before it answers, so the read waits on no
-// clock. The deadline the lookup's context reports is, on the fake, the one
-// clock.WithShownDeadline shows, which bounds nothing (a fake keeps its own deadlines to itself),
-// so the row reads the lookup's end rather than how far off its deadline is.
+// route answers once the fake moves past it, and not before. The deps carry a repository warning
+// cache, so the lookup is the cache's shared one (repositoryWarningCache): it runs on a context of
+// its own, detached from the check's so that a registration ending first leaves it running for the
+// others, and bounded on the same route clock at the same bound, unwiredRepositoryWarningTimeout.
+// The one move of the fake past that bound ends both the check's context and the lookup's, and the
+// move returns only once it has ended each, so the lookup's context has ended before the test reads
+// the route's answer: no bound other than unwiredRepositoryWarningTimeout on the route's clock keeps
+// the lookup running, and the read waits on no clock. The deadline the lookup's context reports is,
+// on the fake, the one clock.WithShownDeadline shows, which bounds nothing (a fake keeps its own
+// deadlines to itself), so the row reads the lookup's end rather than how far off its deadline is.
 func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -2557,13 +2566,14 @@ func TestSubscribeHandlerDoesNotBlockOnUnwiredRepositoryCheck(t *testing.T) {
 	start := time.Now()
 	fake := clocktest.New(start)
 	state := &listenerDeps{
-		client:     client,
-		registry:   registry,
-		sessions:   sessions,
-		clock:      fake,
-		consumers:  setupSessionConsumers(t, client),
-		streamName: "notifications",
-		streamInfo: lookup,
+		client:             client,
+		registry:           registry,
+		sessions:           sessions,
+		clock:              fake,
+		consumers:          setupSessionConsumers(t, client),
+		streamName:         "notifications",
+		streamInfo:         lookup,
+		repositoryWarnings: &repositoryWarningCache{},
 	}
 
 	answered := serveOnItsOwn(subscribeHandler(state, "test-machine", logging.New("test")), httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(`{

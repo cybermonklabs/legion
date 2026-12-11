@@ -411,7 +411,9 @@ The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each 
 its licence), the faces CI resolves for them: the root's
 `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
 in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
-`JetBrains Mono` in DejaVu Sans Mono. A reading fails if any of them does not load. The rows run
+`JetBrains Mono` in DejaVu Sans Mono. A reading fails if a face its page draws does not load, if
+the sheet that declares them never reached the page, or if the root's `Inter` text is not drawn
+in DejaVu Sans; it loads no face its page does not draw. The rows run
 in `en-US` and UTC, so a run on any machine measures the text CI measures.
 `e2e/layout-measure.stub.e2e.ts` draws each defect and each allowed
 case, and holds the instrument to reporting the one and not the other.
