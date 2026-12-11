@@ -2,15 +2,23 @@ kind: Changed
 body: |-
   The skills this plugin ships no longer hold work for a wait that only another change's deploy
   needs, where the same deploy workflows apply both changes. The `dispatch` skill's "Choosing what
-  to work on" puts such a wait in no `blocked_by` link, since the waiting change's program reads
-  what the other change creates (such as a stack reference to its output) and that read fails its
-  deploy until the other change has deployed. The generated `legion-architect` skill's "Recording
-  a wait on other work" says such a wait holds no start, merge or acceptance, how the dependent
-  program reads the producer's output and refuses a missing or wrong value only at an update, how
-  the dependent of a new producer program previews, and which orders to report as defects of the
-  deploy workflow; a wait on another issue's code keeps its rules. The generated
-  `legion-controller` skill no longer asks to park a tree for such a deploy; a deploy those
-  workflows do not make, such as a vendor's, is still an event it asks about.
+  to work on" puts such a wait in no `blocked_by` link, and the generated `legion-architect`
+  skill's "Recording a wait on other work" says it holds no start, merge or acceptance. Both keep
+  a reviewed scoped provider or secret-store read within the existing credential authority
+  boundary, with its real preview, missing-value handling, secret marking and only its existing
+  credential-preview skips, and add no publication stack or broader producer-state or key access;
+  a future or unlisted read keeps that boundary, a common store or a plain output grants nothing,
+  and a separately reviewed stack reference is permitted within it. The read checks the actual
+  property: preview still performs it, and only the update refuses a stale value until the other
+  change applies. A real scoped read that fails preview on an absent resource keeps its red
+  preview: the defect is recorded and investigated, with no link, hold or defect-closure gate;
+  ordinary CI and merge rules apply, a preview that turns green once the other change deploys
+  closes no defect, and only an authorized repair whose preview passes with the resource still
+  absent does. The `legion-architect` skill also says how the dependent of a new producer program
+  previews and which orders to report as defects of the deploy workflow; a wait on another issue's
+  code keeps its rules. The generated `legion-controller` skill no longer asks to park a tree for
+  such a deploy; a deploy those workflows do not make, such as a vendor's, is still an event it
+  asks about.
 time: 2026-12-08T02:08:41Z
 custom:
   Issue: deploy-wait-holds-nothing

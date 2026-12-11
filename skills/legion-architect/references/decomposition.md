@@ -52,54 +52,30 @@ Your `gh` reads every repository your App is installed on (`-R owner/repo`).
 
 ## Recording a wait on other work
 
-When an issue must wait on a sibling's code in the same repository, set its `blocked_by` list as `skill://dispatch`, "Choosing what to work on", says.
-A blocker's close is its Dispatch issue reaching `done`.
-In the normal merged workflow, this follows merge and closing checks, including the production check where configured.
-That link fits code waits, never a wait on the blocker's deploy alone.
-Legion starts the issue once its blockers close.
+Link a wait on a sibling's code in the same repository by `blocked_by` as `skill://dispatch`, "Choosing what to work on", says, or, where deployment instructions allow, stack on its unmerged branch.
+A blocker closes when its Dispatch issue is `done`, normally after merge and closing checks, with the production check if configured; Legion then starts the issue.
+Cross-repository code follows "Across repositories" above.
 
-Where the deployment instructions allow it, a branch stacked on the sibling's unmerged branch takes the place of that link.
-Such a branch waits on the sibling's merge, never on its deploy.
-For cross-repository code, follow "Across repositories" above.
+A wait only another change's deploy needs, where one deployment's deploy workflows apply both, takes no `blocked_by` link or start, merge or acceptance hold: the dependent starts at once and merges when its work is done.
+Other deploys keep their routes; a data dependency within the existing credential authority boundary orders these.
+Keep a reviewed scoped provider or secret-store read: real preview, missing-value handling, secret marking, one mechanism in preview and update, only existing credential-preview skips.
+No publication stack or broader producer-state or key access replaces it; future or unlisted reads keep the boundary, and a common store or plain output grants nothing.
+An ordering read checks the actual resource property, not a literal or code marker: while stale, preview still reads it and only update refuses it until the producer applies, with no fake value or missing-resource fallback.
 
-A wait that only another change's deploy needs, where the deploy workflows of one deployment apply both changes, takes no `blocked_by` link and holds no start, merge or acceptance.
-The dependent's work starts at once and merges when its own work is done.
+A separately reviewed stack reference within that boundary is permitted across programs, never required, with a required getter such as `GetStringOutput`: an absent output is unknown at preview and refused at update.
+The producer exports the actual property: outputs can change even when an update fails.
+For a new producer, code waits keep their rules; the deployment initializes its empty stack, as an authorized identity with the declared secrets provider, before each dependent preview they permit, stacked work included.
+That preview has only reviewed reads, no stack write, every resource declared and no fake value.
+Report missing initialization as a deploy-workflow defect, as `skill://legion-worker/references/findings.md` says, adding no hold: the red preview is its symptom.
 
-The order comes from a data dependency, the standard Pulumi pattern:
+A real scoped read whose preview fails on an absent resource keeps the read and failure, with no unknown value, read skip, omitted resource, broader access, CI waiver, deploy-only link, park, scheduled wait, merge or acceptance hold, or defect-closure gate.
+Record and investigate the actual program or workflow defect by that route; if the producer's deploy turns preview green, ordinary CI and merge rules may merge the dependent, proving no preview independence.
+The defect stays open until an authorized repair passes the real preview with the resource still absent.
+Research the concrete path before escalating a concrete design, scope, authority or check choice; a hypothetical supplies none.
 
-1. The producer's change creates the resource the dependent needs, or adds the output the dependent reads.
-   The producer computes an output it adds from the resource's own output properties, such as an instance's machine type.
-   Never use a literal or a code marker: Pulumi keeps a new output even when the update that registered it failed.
-
-2. The dependent program reads the value through a stack reference to the producer's stack.
-   It reads it with a getter that refuses a missing value, such as `GetStringOutput`.
-   It checks that the value is the one it needs.
-   Refuse a wrong value only when `ctx.DryRun()`, the SDK's preview test, is false.
-
-The dependent's preview passes before the producer deploys: a missing output is unknown at preview and refused at update.
-The dependent's update fails until the producer has deployed, and a later deploy run applies it.
-Nothing else holds it.
-
-For a new producer program, code waits keep their rules.
-
-- The deployment creates the new program's empty stack before every dependent pull-request preview those rules permit.
-  This includes a preview on a branch stacked on the producer's unmerged code.
-  It creates that stack with an authorized identity and the producer's declared secrets provider.
-  The dependent's preview identity gets only the reads it needs, and no stack write.
-
-- The dependent declares every resource at the preview, and reads the absent output as unknown.
-  It refuses the missing output at the update until the producer applies.
-  It never omits a resource from the preview, supplies a fake value, or adds a hold for the deploy.
-
-- Where the deployment did not create that empty stack, the dependent's preview fails on the missing stack.
-  Report the missing initialization as a defect of the deploy workflow, as `skill://legion-worker/references/findings.md` says.
-  Add no hold for the deploy: the red preview is that defect's symptom, not a hold you add.
-
-Two changes of one program need no stack reference where one update can order them.
-The second builds on the first's code by the rules for code.
-Pulumi orders the update by its dependencies: an input, or `dependsOn` where no input shows the order.
-Where the second needs the first applied in an earlier, successful update, that order belongs to the deploy workflow alone.
-Report it as a defect of the deploy workflow, as `skill://legion-worker/references/findings.md` says, and add no hold for the deploy.
+Two changes of one program need no read where one update orders them: the second builds on the first's code by the code rules; Pulumi orders by an input, else `dependsOn`.
+If the second needs the first applied in an earlier, successful update, report it as a deploy-workflow defect by that route, with no hold.
+A reported defect's fix is its own delivery; ordinary CI, not the fix, decides the dependent's merge, and the dependent's acceptance does not wait on it.
 
 ## A root with no code of its own
 
