@@ -126,8 +126,7 @@ func buildListener(t *testing.T) string {
 // target, with the package's shared NATS: the listener the wrapper executes serves before it
 // connects, and once it has connected it stays up, so /healthz answers for as long as the row
 // reads it. A NATS that never answers ends the listener's start 60 s after its listening line
-// ("connect to NATS and reconcile the ENVOY_NOTIFICATIONS stream: ... i/o timeout"), which made
-// that 60 s the row's real bound (INFRA-3904, found by TesterHeldportLoadtest).
+// ("connect to NATS and reconcile the ENVOY_NOTIFICATIONS stream: ... i/o timeout").
 func startWrapper(t *testing.T, wrapper string, port int, target string) *cmdtest.Process {
 	t.Helper()
 	cmd := exec.Command(wrapper)
@@ -153,10 +152,8 @@ func listeningAddr(t *testing.T, process *cmdtest.Process) string {
 }
 
 // requireAnswers waits for /healthz on port to answer at all, and fails the test when the process
-// exits first or it never does. Each request carries the shared wait's context (testwait.Context),
-// so no request has a bound of its own: a 5 s client timeout here cut every request of an answer
-// that took longer, and the row then failed at the listener's own start bound rather than on its
-// fact (INFRA-3904, found by TesterHeldportLoadtest).
+// exits first or it never does. Each request carries testwait.Context: a shorter client timeout
+// would discard a slow answer while the row's shared wait is still live.
 func requireAnswers(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -217,11 +214,9 @@ func requireTheTestsAlone(t *testing.T, held net.Listener) {
 	}
 }
 
-// holdersOf returns each of this test's descendants that holds the socket of inode, with the
-// descriptors it holds it on. Only a process the test started, or one such a process started, can
-// have it: the test handed the socket to the wrapper alone, and a process the wrapper left behind
-// is still the test's, its subreaper's (TestMain). So it reads those processes and no other of the
-// machine.
+// holdersOf attributes descriptor leaks to this test's descendants, including
+// orphans adopted by TestMain. An unrelated process may retain an O_PATH descriptor
+// naming the inode after the TCP socket has gone; that is not a leak by this test.
 func holdersOf(t *testing.T, inode uint64) map[int][]int {
 	t.Helper()
 	descendants, err := descendantsOf(os.Getpid())
