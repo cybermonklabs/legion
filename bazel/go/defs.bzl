@@ -25,6 +25,7 @@ data. rules_go puts no source of the package in a test's runfiles, and a test ru
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
 either reaches every Go test.
+It prepends `-test.paniconexit0=true` to caller args.
 
 go_vet_darwin and go_vet_linux are the darwin and linux vets of one Go module, each a step_test
 that its job's Bazel unit runs.
@@ -37,6 +38,11 @@ load(
     _go_test = "go_test",
 )
 load("//bazel/sh:defs.bzl", "step_test", "test_tags")
+
+# Native go test passes -test.paniconexit0 to every test binary so os.Exit(0)
+# during a test fails. rules_go's generated test main omits it; without this
+# flag, Bazel would report such a test as passed.
+_PANIC_ON_EXIT0 = "-test.paniconexit0=true"
 
 # The files the root .dockerignore drops from an image build's context: testdata wherever it is
 # (`**/testdata/**`), and the Go test files of packages/daemon and packages/envoy
@@ -77,10 +83,11 @@ def go_binary(**kwargs):
     all_files()
     _go_binary(**kwargs)
 
-def go_test(name, data = [], tags = [], **kwargs):
+def go_test(name, data = [], tags = [], args = [], **kwargs):
     all_files()
     _go_test(
         name = name,
+        args = [_PANIC_ON_EXIT0] + args,
         data = data + [":all_files", "//:bazel_pins"],
         tags = test_tags(tags),
         **kwargs
@@ -99,7 +106,8 @@ _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"
 
 def go_test_part(name, of, args, data = None, **kwargs):
     """A second go_test of the go_test `of` written before it in this package: the same sources,
-    dependencies and embedded library, with its own args (a `-test.run` of the tests it takes).
+    dependencies and embedded library, with `-test.paniconexit0` first, then its own selection args
+    (a `-test.run` of the tests it takes).
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
     lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
 
@@ -119,14 +127,13 @@ def go_test_part(name, of, args, data = None, **kwargs):
         embed = base.get("embed", []),
         embedsrcs = base.get("embedsrcs", []),
         deps = base.get("deps", []),
-        args = args,
         **kwargs
     )
     if data == None:
         # `of`'s data already holds the package's all_files and //:bazel_pins.
-        _go_test(data = base["data"], **common)
+        _go_test(data = base["data"], args = [_PANIC_ON_EXIT0] + args, **common)
     else:
-        go_test(data = data, **common)
+        go_test(data = data, args = args, **common)
 
 def _go_vet(name, goos, goarch, race, data, tags):
     """The vet for goos of the Go module whose root is this package, the step_test of go_vet_darwin
