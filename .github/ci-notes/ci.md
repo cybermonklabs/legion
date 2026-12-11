@@ -2695,8 +2695,9 @@ remote cache's role (.github/ci-notes/ci-caches.md#the-remote-cache).
 ## What the lane input reads
 
 `.github/workflows/dispatch-browser.yaml#lane`, which each of its two callers here passes as a
-literal: dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub and stub-phone over
-the `@pr` rows and then, in the same legs, Chromium over the reference rows' spec files
+literal: dispatch-browser-pr `pull-request`, which runs chromium, iphone, stub, stub-phone and
+stub-layout over the `@pr` rows and then, in the same legs, Chromium over the reference rows'
+spec files
 (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs); and
 dispatch-browser `full`, which runs every project, the three `-alone` ones, the two-process job
 and the visual review over every row.
@@ -4329,8 +4330,8 @@ a script that runs one, or a test that starts one. A lookup (`lookup-only: true`
 and is not held to it.
 
 Each restore step carries a `# why:` line naming this section: those of ci.yaml's job workflows,
-ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml, dispatch-browser-nightly.yaml
-and release.yaml, and those of the architecture-note and spec-file actions. The restores of
+ci-caches.yaml, codeql.yaml, dispatch-browser.yaml, docs-site.yaml and release.yaml, and those of
+the architecture-note and spec-file actions. The restores of
 release-envoy-infra.yaml and release-envoy-listener.yaml (one restore step and four setup-go
 caches) follow the rule and carry no line, since each of those files names itself in its
 `on.push.paths`, so an edit of either starts that release workflow on main.

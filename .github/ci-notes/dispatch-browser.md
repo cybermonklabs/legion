@@ -197,7 +197,7 @@ of it is the red check `dispatch-browser-pr / merge-references` and nothing a ve
 
 ## The three inputs of this workflow
 
-`lane`: which projects run, and over which rows: `pull-request` for `chromium`, `iphone` and the two stubbed projects, held to the rows tagged `@pr`, and after them the reference rows, `chromium` alone over the spec files the `references)` arm of .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full` for every project, the `-alone` ones and the two-process job among them, over every row.
+`lane`: which projects run, and over which rows: `pull-request` for `chromium`, `iphone` and the three stubbed projects, held to the rows tagged `@pr`, and after them the reference rows, `chromium` alone over the spec files the `references)` arm of .github/scripts/dispatch-browser-shard-suite.sh names, which gate nothing; or `full` for every project, the `-alone` ones and the two-process job among them, over every row.
 Each caller passes it as a literal: ci.yaml's dispatch-browser-pr job `pull-request`, its dispatch-browser job and the nightly's `full`.
 The shard job reads it for the browser step of its lane, and the jobs only one lane runs read it to skip themselves; no job reads it to install a browser, since the image the shard and alone jobs run in carries all three engines.
 In a call that passes ci-ok-changes, the shard job's browser step runs the job's own unit whatever the value; in a call that passes none, the value names the leg's target, and a value that names no target fails that step before it starts a row.
