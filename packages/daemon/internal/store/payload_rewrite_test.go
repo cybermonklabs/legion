@@ -21,7 +21,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 	st := migratedStore(t)
 	var id int64
 	if err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)
-		values ('merge_read', 'LEGION-208', '{"crit":[],"probeKey":"kept","progress":{"stage":"links","probeNested":"kept","refreshes":3}}', 0, now(), '', 'lease') returning id`).Scan(&id); err != nil {
+		values ('merge_read', 'LEGION-208', '{"crit":[],"probeKey":"kept","progress":{"stage":"links","cursor":"old","probeNested":"kept","refreshes":3}}', 0, now(), '', 'lease') returning id`).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	inTx(t, st, func(tx pgx.Tx) error {
@@ -53,6 +53,17 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 	}
 	if got.Crit == nil || got.Probe != "kept" || got.Progress.Probe != "kept" || got.Progress.Stage != "candidates" || got.Progress.Attempts != 1 || got.Progress.Refreshes != 3 {
 		t.Fatalf("checkpoint lost or miswrote data: %s", payload)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var progress map[string]json.RawMessage
+	if err := json.Unmarshal(raw["progress"], &progress); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := progress["cursor"]; exists {
+		t.Fatalf("checkpoint retained an omitted known cursor: %s", payload)
 	}
 	t.Run("retellStarts", func(t *testing.T) {
 		var start int64

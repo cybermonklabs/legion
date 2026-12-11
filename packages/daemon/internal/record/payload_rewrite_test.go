@@ -53,6 +53,25 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 			}
 			fields["crit"] = json.RawMessage(`[]`)
 			fields["probeKey"] = json.RawMessage(`"kept"`)
+			switch tc.name {
+			case "countIntakeGiveUp":
+				var giveUps []map[string]json.RawMessage
+				if err := json.Unmarshal(fields["giveUps"], &giveUps); err != nil || len(giveUps) != 1 {
+					t.Fatalf("initial give-ups = %v, %v", giveUps, err)
+				}
+				giveUps[0]["probeNested"] = json.RawMessage(`"kept"`)
+				fields["giveUps"], err = json.Marshal(giveUps)
+			case "NameUndeliveredHookPrompt":
+				var prompts map[string]json.RawMessage
+				if err := json.Unmarshal(fields["hook_prompts"], &prompts); err != nil {
+					t.Fatal(err)
+				}
+				prompts["probeNested"] = json.RawMessage(`"kept"`)
+				fields["hook_prompts"], err = json.Marshal(prompts)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 			row.Payload, err = json.Marshal(fields)
 			if err != nil {
 				t.Fatal(err)
@@ -86,6 +105,13 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 					if string(got["count"]) != `2` {
 						t.Fatalf("count = %s", got["count"])
 					}
+					var giveUps []map[string]json.RawMessage
+					if err := json.Unmarshal(got["giveUps"], &giveUps); err != nil || len(giveUps) != 2 {
+						t.Fatalf("updated give-ups = %v, %v", giveUps, err)
+					}
+					if string(giveUps[0]["probeNested"]) != `"kept"` {
+						t.Fatalf("rewrite dropped nested give-up key: %s", payload)
+					}
 				case "NameUndeliveredHookPrompt":
 					var post MessagePost
 					if err := json.Unmarshal(payload, &post); err != nil {
@@ -93,6 +119,13 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 					}
 					if post.HookPrompts == nil || len(post.HookPrompts.Paragraphs) != 2 || post.HookPrompts.Paragraphs[1] != "second" {
 						t.Fatalf("prompts = %#v", post.HookPrompts)
+					}
+					var prompts map[string]json.RawMessage
+					if err := json.Unmarshal(got["hook_prompts"], &prompts); err != nil {
+						t.Fatal(err)
+					}
+					if string(prompts["probeNested"]) != `"kept"` {
+						t.Fatalf("rewrite dropped nested hook prompt key: %s", payload)
 					}
 				}
 			})

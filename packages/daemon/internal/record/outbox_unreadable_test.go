@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -201,6 +202,21 @@ func TestADesignGateStepTheBuildDoesNotKnowLeavesTheRowUnread(t *testing.T) {
 func TestThisBuildWritesNoCrit(t *testing.T) {
 	t.Parallel()
 	for kind, payload := range OnePayloadOfEachKind("LEGION-208", time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
+		for _, field := range reflect.VisibleFields(reflect.TypeOf(payload)) {
+			if field.PkgPath != "" {
+				continue
+			}
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name == "-" || field.Anonymous && name == "" {
+				continue
+			}
+			if name == "" {
+				name = field.Name
+			}
+			if strings.EqualFold(name, "crit") {
+				t.Errorf("%s declares critical JSON field %q", kind, name)
+			}
+		}
 		row, err := NewOutboxRow(exampleRowIssue(kind), payload, time.Time{})
 		if err != nil {
 			t.Fatalf("%s: %v", kind, err)
@@ -219,6 +235,7 @@ func TestThisBuildWritesNoCrit(t *testing.T) {
 	}
 	root := filepath.Clean(filepath.Join(filepath.Dir(testcheckout.Runfile(file)), "..", ".."))
 	seen := 0
+	criticalJSONKey := regexp.MustCompile(`(?i)"crit"\s*:`)
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -250,7 +267,7 @@ func TestThisBuildWritesNoCrit(t *testing.T) {
 			sql := strings.ToLower(value)
 			if strings.Contains(sql, "update outbox set payload") || strings.Contains(sql, "jsonb_set(payload") || strings.Contains(sql, "payload ||") || strings.Contains(sql, "insert into outbox") {
 				seen++
-				if strings.Contains(sql, "'crit'") || strings.Contains(sql, "{crit") {
+				if strings.Contains(sql, "'crit'") || strings.Contains(sql, "{crit") || criticalJSONKey.MatchString(sql) {
 					t.Errorf("%s writes crit", fset.Position(literal.Pos()))
 				}
 			}
