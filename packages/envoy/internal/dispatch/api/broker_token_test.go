@@ -859,7 +859,7 @@ func TestABrokerTokenRefusesABodyActorNamingAnotherSession(t *testing.T) {
 			}
 			who := decodeBody[whoamiAnswer](t, rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)))
 			if who.Session == nil || *who.Session != brokerTestSession {
-				t.Fatalf("whoami session = %v, want %s, the session the refusal sends the caller to read", who.Session, brokerTestSession)
+				t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", deref(who.Session), brokerTestSession)
 			}
 		})
 	}
