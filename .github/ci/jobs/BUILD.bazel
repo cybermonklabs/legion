@@ -1272,6 +1272,7 @@ job_steps_test(
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:bun_install_inputs",
+        "//:contracts_generation_inputs",
         "//.github/actions/bun-test-reports-upload:all_files",
         "//.github/actions/harness-times-upload:all_files",
         "//.github/scripts:bun_test_record.py",
@@ -1283,7 +1284,6 @@ job_steps_test(
         "//.github/scripts:harness_line_times.py",
         "//.github/scripts:test-lib.sh",
         "//:go_work",
-        "//:contracts_generation_inputs",
         "//packages/daemon:go.mod",
     ],
 )
