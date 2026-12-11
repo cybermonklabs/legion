@@ -15,8 +15,9 @@
 #
 # Acquisition RUNs keep network; all other RUNs use --network=none, including publishing builds.
 # Fetches verify their bytes against the declared SHA-256, commit, module sum or committed lock
-# before use. Two bindings remain incomplete: the tar stage's `apk add` and the go-modules
-# download's .info files. Mixed RUNs separate acquisition from offline configuration and assertions.
+# before use. One binding remains incomplete: the go-modules download's .info files. The tar stage
+# takes its Alpine packages from the tar-build image's digest and fetches none.
+# Mixed RUNs separate acquisition from offline configuration and assertions.
 # Corepack's pnpm/yarn calls are the one fetch-assertion, bound to ARG COREPACK_PNPM and
 # ARG COREPACK_YARN. The runtime-base offline RUN probes snapshot.debian.org with
 # packages/envoy/docker/netprobe.sh, so a build also checks that its network mode holds.
@@ -382,17 +383,17 @@ ARG TAR_DEBIAN_SHA256=25d8e50e31629e85baef5da32b3030e5ad0c9148ab3ee6b1428212a10e
 # pasted over.
 ARG UBUNTU_SNAPSHOT=20261203T000000Z
 # musl's release archive, read only for the COPYRIGHT that the notices stage ships for the musl
-# linked statically into tar and for jj's musl build. The version is the upstream part of Alpine's
-# musl-dev version in the tar stage. If Alpine serves another upstream version, the stage fails
-# and prints both versions. The SHA-256 of musl-<MUSL_VERSION>.tar.gz from
-# https://musl.libc.org/releases/ is taken only after its detached signature,
-# musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
+# linked statically into tar and for jj's musl build. The version is the upstream part of the
+# musl-dev version in the tar-build image the tar stage starts from. If that image carries another
+# upstream version, the stage fails and prints both versions. The SHA-256 of
+# musl-<MUSL_VERSION>.tar.gz from https://musl.libc.org/releases/ is taken only after its
+# detached signature, musl-<MUSL_VERSION>.tar.gz.asc, verifies against musl's release key
 # 836489290BB6B70F99FFDA0556BCDB593020450F (uid "musl libc <musl@libc.org>", published at
 # https://musl.libc.org/musl.pub). A bump repeats that signature check and moves both lines in one
 # commit. The tar stage fetches the archive from musl.libc.org. When that fails, it fetches it from
 # Alpine's distfiles: first the edge folder, then the folder of the stage's own Alpine branch, the
 # first two fields of /etc/alpine-release. The edge folder drops a musl version once edge's musl
-# moves on, while the branch's own folder keeps the version the stage's apk installs. The stage
+# moves on, while the branch's own folder keeps the version the tar-build image installed. The stage
 # checks the archive against MUSL_SHA256 whichever host served it.
 ARG MUSL_VERSION=1.2.6
 ARG MUSL_SHA256=d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a
@@ -1314,15 +1315,11 @@ RUN --network=none make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm
 # worker-image.yaml's cache uses mode=min, which exports only the final image's layers, so any
 # CI step that needs this stage's /out and reruns (the tar-control RUN, the runtime stage's tar
 # gate or its COPY of /out/tar) rebuilds this whole stage, its test suite included.
-# ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
-# hadolint ignore=DL3018
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh apk add --no-cache \
-      acl acl-dev acl-doc acl-static attr autoconf automake binutils bison build-base \
-      ca-certificates coreutils curl diffutils file findutils fortify-headers gettext-dev linux-headers \
-      lzip patch xz zstd \
-    && adduser -D -u 1000 builder \
+# ghcr.io/cybermonklabs/legion/ci, the tar-build image (.github/docker/tar-build.Dockerfile, the copy
+# of alpine:3.24.4 with this stage's Alpine packages, .github/ci-images.yaml): its digest binds the
+# packages, so this stage fetches none of them.
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:4cd996ae2b6b6f0b8486f4914bb3bc0336736092d7030d57fcf8ed73f40c8496 AS tar
+RUN --network=none adduser -D -u 1000 builder \
     && install -d -m 0755 -o 1000 -g 1000 /out /out/licenses /src
 ARG MUSL_VERSION
 ARG MUSL_SHA256

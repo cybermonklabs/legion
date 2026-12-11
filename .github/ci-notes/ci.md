@@ -3872,9 +3872,9 @@ The `tar-build-image` caller uses the same graph selection, event policy, permis
 Its `tar_build_image` output reads the selector's answer, with the same every-job override as the other image outputs.
 Its one registered platform is `linux/amd64`, built on `ubuntu-24.04` through the existing image workflow.
 
-The first publication has no `built:` row.
+The first publication had no `built:` row.
 `ci_images.build_outputs` emits an empty digest, so the shared workflow builds, publishes and reports the actual digest and tag.
-A later push records those observed values in `.github/ci-images.yaml` before moving the worker's tar stage to that digest.
+The next push recorded those observed values in `.github/ci-images.yaml`, and the worker's tar stage now starts from that digest, with no `apk add` of its own.
 No placeholder row or guessed digest is needed.
 
 The carrier shares `.github/docker` with the browser recipe.

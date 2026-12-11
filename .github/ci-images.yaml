@@ -185,11 +185,12 @@ images:
     tag: golang-1.27.3-alpine-d200d2dd
     digest: sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb
 
-  # The worker image's tar stage (packages/daemon/docker/worker.Dockerfile) builds static GNU tar
-  # on musl. scripts/e2e/tar-pin.sh compiles packages/daemon/docker/tar/openat2-enosys.c in this
-  # image. Rule 7 of check-ci-images.sh ties the golang row to ARG GO_VERSION, so sharing it
-  # would move tar's toolchain and change the binary's bytes with every Go bump. This row pins
-  # the multi-platform index digest. The build uses linux/amd64.
+  # The base of the tar-build image (.github/docker/tar-build.Dockerfile), in which the worker
+  # image's tar stage builds static GNU tar on musl. scripts/e2e/tar-pin.sh compiles
+  # packages/daemon/docker/tar/openat2-enosys.c in this image. Rule 7 of check-ci-images.sh ties
+  # the golang row to ARG GO_VERSION, so sharing it would move tar's toolchain and change the
+  # binary's bytes with every Go bump. This row pins the multi-platform index digest. The build
+  # uses linux/amd64.
   - upstream: docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
     tag: alpine-3.24.4-f59abe65
     digest: sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
