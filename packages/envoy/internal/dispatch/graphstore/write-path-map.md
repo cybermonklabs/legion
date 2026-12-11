@@ -534,7 +534,7 @@ One line per file. These judgments concern the #4193 change, not a claim that an
 
 - `packages/envoy/cmd/dispatch-seed/write_items.go:60` — #4193 only wraps the existing `CommentFacts` argument list; no `Created`, `PlanChangedForRun`, `Node.Changed` or `Tuple.Changes` marker is added there (`packages/envoy/cmd/dispatch-seed/write_items.go:691-694`). The seed's existing graph writes remain W49, without run attribution (`graphstore/changed_by_run.go:20-23`).
 - `packages/envoy/cmd/dispatch-seed/write_priorities.go:48-49`: replaces local `sqlStatusList` with `store.QuoteLiterals` (`:48-49`) for distribution reporting constants; no change to W49/W106 writes.
-- `packages/envoy/cmd/dispatch/README.md:2666-2672,3831-3837` — documents runs, maintenance and migrations; no executable write site.
+- `packages/envoy/cmd/dispatch/README.md` ("Background loops" and "Database migrations") — documents runs, maintenance and migrations; no executable write site.
 - `packages/envoy/cmd/dispatch/main.go:1477-1485` *(changed at the merge)* — comment only: the forms drain's start comment now names `refs_store_forms_owed`; the drain it starts (`:1486`) is W65/W127.
 - `packages/envoy/cmd/dispatch/subcommands.go:90-92`: subcommand dispatch table; adds `lens-kind-add` (`:90-92`, `W123`) and `premortem-convert` (`:93-95`, `W124`), and updates only the doc comment on `backfillGraphStore` (`:420-426`, W50); performs no write directly.
 - `api/apicode/codes.go:488-494,878-889` — refusal-code definitions only; no database write, with the actual guards mapped in R/S and the route rows.

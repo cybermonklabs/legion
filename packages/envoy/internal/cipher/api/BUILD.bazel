@@ -120,6 +120,7 @@ go_test(
         "limits_test.go",
         "machine_logins_test.go",
         "machine_redecide_test.go",
+        "marked_log_helpers_test.go",
         "member_kind_test.go",
         "metadata_paths_test.go",
         "metadata_test.go",

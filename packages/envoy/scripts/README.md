@@ -738,6 +738,10 @@ Without `DEV_BROKER_POSTGRES_URL`, the script uses the `dispatch-pg` container f
 It waits for TCP (`pg_isready -h 127.0.0.1`) before it creates its database.
 The image's temporary setup server can answer on the Unix socket while Postgres's TCP port, which the broker connects to, remains closed.
 
+`lib/rig-banner.sh` reads this script's banner, and `dev-stack.sh`'s and `dev-airlock.sh`'s, from the banner's own block of the log alone, once its last line is written, and refuses a log that holds the banner's first line twice.
+`approve-check.sh` reads its `dev-stack.sh` banner through that reader but leaves `PATH` unchanged.
+A refused banner stops that check with an `UNKNOWN` step: exit 3, or exit 1 if an earlier step failed.
+
 `dev-broker.test.sh` uses stand-in `docker`, `psql`, `go` and `curl` commands.
 CI runs this harness in `.github/workflows/ci-job-envoy-go-checks.yaml`.
 
@@ -1483,7 +1487,10 @@ DEV_BROKER_GCP_PREFIX=projects/<number>/secrets/<id prefix> DEV_BROKER_GCP_KMS_K
   packages/envoy/scripts/store-forms-check.sh --store gcp
 ```
 
-It starts `dev-broker.sh` in that store's mode, takes its banner's exports, enrolls a pod session
+It starts `dev-broker.sh` in that store's mode and waits for the banner's last line.
+The check then reads only that block through `lib/rig-banner.sh` and takes its exports, decoding `printf %q` path values without `eval`.
+The reader refuses a repeated opening line with status 3 before setting any value; the check then exits 1 without running a form.
+With those exports, the check enrolls a pod session
 under the stack's registrar (`dev-airlock-stands enroll-pod`, as the banner's own example does)
 whose key directory `AGENT_SECRETS_KEY_DIR` names, and with the `agent-secrets` the stack built
 runs, on a fresh name `STORE_CHECK_<hex>`: `secret create` (the value piped in), `show`, `list
