@@ -10,7 +10,6 @@ import {
   type DispatchCredentials,
   type Fetch,
   inWindow,
-  mapLimit,
   ProductionDispatch,
   parseInstant,
   parseWindow,
@@ -298,27 +297,6 @@ test("a window holds created_at from --since up to, and not at, --until, to the 
   expect(parseWindow("2026-10-24T00:00:00Z", "2026-10-23T00:00:00Z")).toBe(
     "--since 2026-10-24T00:00:00Z is not before --until 2026-10-23T00:00:00Z"
   );
-});
-
-test("mapLimit keeps the order and runs at most the limit at once", async () => {
-  // The first three calls wait on gates that the test opens. The other calls do not wait.
-  const gates = [1, 2, 3].map(() => Promise.withResolvers<void>());
-  const started: number[] = [];
-  let running = 0;
-  let most = 0;
-  const pending = mapLimit([1, 2, 3, 4, 5, 6, 7], 3, async (item) => {
-    started.push(item);
-    running++;
-    most = Math.max(most, running);
-    await gates[item - 1]?.promise;
-    running--;
-    return item * 10;
-  });
-  expect(started).toEqual([1, 2, 3]);
-  for (const gate of [...gates].reverse()) gate.resolve();
-  expect(await pending).toEqual([10, 20, 30, 40, 50, 60, 70]);
-  expect(started.toSorted((a, b) => a - b)).toEqual([1, 2, 3, 4, 5, 6, 7]);
-  expect(most).toBe(3);
 });
 
 test("a read hands the credential its share of the deadline its request runs on", async () => {

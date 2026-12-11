@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { StallCall, StallWatchdogLog } from "@legion/pi-shared/stall-watchdog";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import {
   boundedText,
   readStallProcesses,
@@ -122,10 +122,15 @@ test("the first step ends the stuck call's own processes, and only those", async
   // over do not respect lines, so the whole answer is gathered before it is read.
   const pids = new Map<string, number>();
   let printed = "";
-  for await (const chunk of agent.stdout as ReadableStream<Uint8Array>) {
-    printed += new TextDecoder().decode(chunk);
-    if (printed.includes("ready")) break;
-  }
+  await settled(
+    "the agent to print ready after starting its child processes",
+    (async () => {
+      for await (const chunk of agent.stdout as ReadableStream<Uint8Array>) {
+        printed += new TextDecoder().decode(chunk);
+        if (printed.includes("ready")) break;
+      }
+    })()
+  );
   for (const row of printed.split("\n")) {
     const [name, pid] = row.trim().split(/\s+/);
     if (name === undefined || pid === undefined) continue;

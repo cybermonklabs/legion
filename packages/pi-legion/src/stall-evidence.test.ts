@@ -26,7 +26,7 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 // The import above is this file's merge-base check: on the merge base there is no
 // `./stall-evidence`, so every test here fails to resolve rather than passing vacuously.
 import type { LegionSessionKind } from "./classify";
@@ -466,7 +466,7 @@ test("a notice whose claim ended while the publisher was built is not sent under
     return built.promise;
   };
   const telling = rig.teller.tellOverdue(evidenceOf());
-  await building.promise;
+  await settled("publisher construction to start before the claim ends", building.promise);
   rig.claim = undefined;
   built.resolve();
 
@@ -486,7 +486,7 @@ test("a notice whose claim changed while the publisher was built is not sent und
     return built.promise;
   };
   const telling = rig.teller.tellOverdue(evidenceOf());
-  await building.promise;
+  await settled("publisher construction to start before the claim changes", building.promise);
   rig.claim = claimOf({ issue: "INFRA-1275" });
   built.resolve();
 

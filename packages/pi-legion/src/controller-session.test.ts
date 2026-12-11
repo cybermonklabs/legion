@@ -9,6 +9,7 @@ import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi
 import { legionRoleClaimBridge, RoleNotHeldError } from "@legion/pi-shared/role-claim-bridge";
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping";
 import { hostAgentRegistryMock } from "@legion/pi-shared/test/host-registry";
+import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -257,7 +258,7 @@ test("a daemon-launched controller whose session stops while its claim waits aft
   const run = daemonLaunchedController({ claims: [answered503] });
   try {
     const claiming = run.controller.handleSessionStart(run.context);
-    while (run.lines.length === 0) await settled();
+    await until("the controller's role claim answered 503 to be logged", () => run.lines.length > 0);
     run.controller.stop();
     await claiming;
     await settled();
@@ -314,7 +315,7 @@ test("a daemon-launched controller whose session stops while claims/register is 
   });
   try {
     const claiming = run.controller.handleSessionStart(run.context);
-    await asked.promise;
+    await settledWithin("the controller's registration to reach the daemon", asked.promise);
     run.controller.stop();
     held.resolve(registerRefused());
     await claiming;
@@ -380,10 +381,13 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
   const run = daemonLaunchedController({ ready: readyRefused, hostStop: stop.hostStop, steps });
   try {
     const claiming = run.controller.handleSessionStart(run.context);
-    await Promise.race([stop.asked, run.exited]);
+    await settledWithin(
+      "the controller to ask for the host's stop or exit",
+      Promise.race([stop.asked, run.exited])
+    );
     stop.end();
     await claiming;
-    await run.exited;
+    await settledWithin("the controller's exit callback", run.exited);
 
     expect(steps).toEqual(["release", "delete", "exit 1"]);
     expect(run.lines.filter(({ level }) => level === "error")).toHaveLength(1);
@@ -415,7 +419,16 @@ test("a daemon-launched controller whose ready the daemon refuses while the host
   jest.useFakeTimers();
   try {
     const claiming = run.controller.handleSessionStart(run.context);
-    await Promise.race([stop.asked, run.exited]);
+    const deadline = realTimeDeadline("the controller to ask for the host's stop or exit");
+    await Promise.race([
+      stop.asked,
+      run.exited,
+      deadline.reached.then(() => {
+        throw new Error(
+          `gave up waiting for the controller to ask for the host's stop or exit, ${deadline.source}`
+        );
+      }),
+    ]);
     jest.advanceTimersByTime(HOST_STOP_GRACE_MS - 1);
     await Promise.resolve();
     expect(steps).toEqual(["release"]);
@@ -1653,7 +1666,10 @@ for (const { name, run, failed } of [
     });
     try {
       const claiming = run(operator.controller, operator.context);
-      await asked.promise;
+      await settledWithin(
+        "the operator controller's registration to reach the daemon",
+        asked.promise
+      );
       operator.controller.stop();
       held.resolve(registerRefused());
       await claiming;

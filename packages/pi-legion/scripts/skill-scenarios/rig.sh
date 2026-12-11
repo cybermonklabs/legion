@@ -3460,6 +3460,8 @@ daemon_request() {
     | if $caseRepository == "" then . else . + {caseRepository: $caseRepository} end'
 }
 
+rpc_ready_bound=300
+
 # forward_ready waits, bounded (rpc_ready_bound), for the entry to write $R/ready.json, which it
 # writes once the label daemon took the real pane's claims/ready, and requires it to hold
 # RigDaemonReady. It fails when the entry exits first, and at the bound: the launch is then a rig
@@ -4878,6 +4880,12 @@ run_name() {
 cmd_run() {
   [ $# = 5 ] || fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk|separate-pod|controller-p0|forward-only|forward-owner> <label> <n> <index> <start>"
   local scenario=$1 label=$2 n=$3 index=$4 start=$5 name old run_case=''
+  local proof_deadline=${LEGION_PROOF_DEADLINE_MS-} now
+  if [ "${LEGION_PROOF_DEADLINE_MS+x}" != x ]; then
+    now=$(rpc_now)
+    proof_deadline=$((${now#* } + ${SKILL_SCENARIOS_TIMEOUT:-1500} * 1000))
+  fi
+  local -x LEGION_PROOF_DEADLINE_MS=$proof_deadline
   load_label "$label"
   [[ $n =~ ^[0-9]+$ ]] || fail "run number '$n' is not a number"
   [[ $index =~ ^[0-9]+$ && $start =~ ^[0-9]+$ ]] || fail "run index '$index' or batch start '$start' is not a number"

@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
@@ -26,7 +27,8 @@ import { fileRowLimit } from "./test-limit";
 // Each row seeds a fake Dispatch from this process and reads and writes its files, which a loaded
 // machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
 // what they wait for, set before the hooks below.
-setDefaultTimeout(fileRowLimit());
+const SEED_ROW_GUARD_MS = fileRowLimit();
+setDefaultTimeout(SEED_ROW_GUARD_MS);
 
 // The seed modules call e2e/api.ts, which reads its port when it loads. A static import would
 // bind the API client before beforeAll selects the test port and clears PLAYWRIGHT_BASE_URL.
@@ -855,21 +857,23 @@ describe("spec-writing", () => {
 describe("spec-rewrite", () => {
   // Catches: a rewrite that starts from an empty spec instead of the source's old one.
   test("creates the issue with the source's old-spec.md as its spec", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("seed");
     await seed.specRewrite(path.join(dir, "fixture.json"), source("## Summary\n\nThe old spec.\n"));
     const created = dispatch.calls.find((call) => call.path === "/api/v1/issues");
     expect(created?.body?.spec).toBe("## Summary\n\nThe old spec.\n");
-  });
+  }, SEED_ROW_GUARD_MS);
 
   // Catches: a rewrite of a source with no old spec, which would be a spec-writing run mislabelled.
   test("refuses a source with no old-spec.md, naming it, and writes nothing", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("seed");
     const src = source();
     await expect(seed.specRewrite(path.join(dir, "fixture.json"), src)).rejects.toThrow(
       path.join(src, "old-spec.md")
     );
     expect(writes()).toEqual([]);
-  });
+  }, SEED_ROW_GUARD_MS);
 
   /** An old spec whose one ask block the source's src-ask-1 answered: Dispatch reopens it on upload. */
   const oldSpecWithAsk = (question = "Cache the widget or shorten its wait?") =>
@@ -892,6 +896,7 @@ describe("spec-rewrite", () => {
   // such an ask as someone other than alice, or otherwise than the source did; and one that seeds
   // the same question a second time, as an ask of its own.
   test("answers each ask of the old spec as alice with the source's answer, and seeds it", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
     await seed.specRewrite(file, source(oldSpecWithAsk()));
@@ -909,11 +914,12 @@ describe("spec-rewrite", () => {
     const run = runDir();
     await seed.state(file, 1, run);
     expect(JSON.parse(readFileSync(path.join(run, "state-1.json"), "utf8")).open_asks).toEqual([]);
-  });
+  }, SEED_ROW_GUARD_MS);
 
   // Catches: a rewrite that makes up an answer, or leaves the ask open, when the source answers no
   // question the old spec's ask asks.
   test("fails, naming the ask and the source, when the source holds no answer to an old-spec ask", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("seed");
     const src = source(oldSpecWithAsk("Which colour?"));
     const error = await seed.specRewrite(path.join(dir, "fixture.json"), src).then(
@@ -926,7 +932,7 @@ describe("spec-rewrite", () => {
     expect(message).toContain('"Which colour?"');
     expect(message).toContain("block wait");
     expect(writes().filter((write) => write.endsWith("/answer"))).toEqual([]);
-  });
+  }, SEED_ROW_GUARD_MS);
 });
 
 describe("state", () => {
@@ -1469,6 +1475,7 @@ describe("forward", () => {
   }
 
   test("posts a document only after the spec of a later-filed issue exists", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const markdown = check("dispatch://FWD-2/spec", "dispatch://FWD-1/artifact/plan-md");
     const { dir, file } = forwardWorld([
       {
@@ -1516,9 +1523,10 @@ describe("forward", () => {
       issue: first.key,
       spec: { seeded: 1 },
     });
-  });
+  }, SEED_ROW_GUARD_MS);
 
   test("posts a parent's target document before filing a child whose inline spec points at it", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const { dir, file } = forwardWorld(
       [
         { ...second, parent: first.key, spec: check("dispatch://FWD-1/artifact/plan-md") },
@@ -1538,13 +1546,14 @@ describe("forward", () => {
       ["/api/v1/issues", second.title],
     ]);
     expect(dispatch.issues.get(second.key)?.parent).toBe(first.key);
-  });
+  }, SEED_ROW_GUARD_MS);
 
   // Catches: a seed that approves only the issues whose captured record holds a spec, leaving an
   // ancestor the label rig gates a draft in Dispatch, so the daemon never starts the first role;
   // a walk that stops at the parent below the recorded root; and one that approves an issue the
   // rig does not gate.
   test("approves the spec of each ancestor up to the recorded root, a spec-less one too", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const root = first.key;
     const parent = second.key;
     const issue = "FWD-3";
@@ -1584,9 +1593,10 @@ describe("forward", () => {
       issue,
       spec: { artifact: dispatch.issues.get(issue)?.spec_artifact, seeded: 1 },
     });
-  });
+  }, SEED_ROW_GUARD_MS);
 
   test("refuses a dependency cycle before writing to Dispatch", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const { dir, file } = forwardWorld([
       { ...first, spec: check("dispatch://FWD-2/spec") },
       { ...second, spec: check("dispatch://FWD-1/spec") },
@@ -1596,7 +1606,7 @@ describe("forward", () => {
     );
     expect(dispatch.calls).toEqual([]);
     expect(existsSync(file)).toBe(false);
-  });
+  }, SEED_ROW_GUARD_MS);
 });
 
 describe("owner-walk", () => {
@@ -1649,6 +1659,7 @@ describe("owner-walk", () => {
   // root whose gate is not open, a G the release cannot release, an E1 that is still open or
   // whose record is the run's own, and a G spec that names no E1.
   test("owner-walk seeds the root's spec approved, G backlog, and E1 and the recorded plans' issues closed with their titles", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
     await ownerWalkSeed.ownerWalkIssues(file, "root", plansAnswer(dir));
@@ -1708,11 +1719,12 @@ describe("owner-walk", () => {
         { recorded: "SRX1-2", key: worldIssueKey(3), title: "A second change rates its plan" },
       ],
     });
-  });
+  }, SEED_ROW_GUARD_MS);
 
   // Catches: a child owner's world whose parent issues are not in implementing, or whose G hangs
   // under the root rather than under the owner's own issue.
   test("owner-walk seeds, for a child owner, R and C in progress with their specs approved, and G a backlog child of C", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("owner-walk");
     const file = path.join(dir, "fixture.json");
     await ownerWalkSeed.ownerWalkIssues(file, "child", plansAnswer(dir));
@@ -1726,27 +1738,29 @@ describe("owner-walk", () => {
     expect(approved(child)).toBe(true);
     expect(dispatch.issues.get(planned)).toMatchObject({ parent: child, status: "backlog" });
     expect(fixture).toMatchObject({ kind: "child", owner: child, planned });
-  });
+  }, SEED_ROW_GUARD_MS);
 
   // Catches: a seed that serves the owner an answer other than the one the capture recorded.
   test("owner-walk refuses a plans answer whose sha256 is not its source's, and writes nothing", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("owner-walk");
     const answer = plansAnswer(dir, keyMap, "c".repeat(64));
     await expect(
       ownerWalkSeed.ownerWalkIssues(path.join(dir, "fixture.json"), "root", answer)
     ).rejects.toThrow("c".repeat(64));
     expect(dispatch.calls.filter((call) => call.method !== "GET")).toEqual([]);
-  });
+  }, SEED_ROW_GUARD_MS);
 
   // Catches: a key the owner reads in the answer that the run's Dispatch does not hold.
   test("owner-walk refuses a key map that leaves an issue of the answer unmapped, and writes nothing", async () => {
+    useRowGuard(SEED_ROW_GUARD_MS);
     const dir = freshDir("owner-walk");
     const answer = plansAnswer(dir, { SRX1: WORLD_PROJECT.key, "SRX1-1": worldIssueKey(2) });
     await expect(
       ownerWalkSeed.ownerWalkIssues(path.join(dir, "fixture.json"), "root", answer)
     ).rejects.toThrow("SRX1-2");
     expect(dispatch.calls.filter((call) => call.method !== "GET")).toEqual([]);
-  });
+  }, SEED_ROW_GUARD_MS);
 });
 
 describe("capture-scored", () => {

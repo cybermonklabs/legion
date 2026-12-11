@@ -16,6 +16,7 @@ import { LegionCapabilityReport } from "@legion/contracts/legion-api";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { settled as settledWithin } from "@legion/test-fixtures/wait";
 import {
   CAPABILITY_CHECK_TIMEOUT_MS,
   CAPABILITY_REPORT_TIMEOUT_MS,
@@ -675,7 +676,7 @@ describe("mcp", () => {
     expect(mcp).toEqual({ name: "mcp", ok: false, detail: "did not finish within 20 ms" });
     // The check found its signal already aborted and tore the clients down before waiting on a
     // connection that never finishes; the finally that never runs would have.
-    await tornDown.promise;
+    await settledWithin("the late-created MCP manager to disconnect", tornDown.promise);
     expect(fake.calls).toEqual(["disconnectAll", "wait"]);
   });
 });

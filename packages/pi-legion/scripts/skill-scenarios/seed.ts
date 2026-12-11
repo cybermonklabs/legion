@@ -136,6 +136,7 @@ import {
   listIssueMessages,
   putIssueRoleHolders,
 } from "@legion/dispatch-e2e/api";
+import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { captureControllerP0, seedControllerP0 } from "./controller-p0-seed";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
@@ -169,11 +170,6 @@ const TesterFixture = z.object({
   issue: z.string(),
   implement: z.object({ id: z.string(), version: z.number().int() }).optional(),
 });
-
-/** How long spec-rewrite waits for Dispatch's settlement to open the old spec's ask blocks as asks
- * (it settles a seeded document 2 s after the issue is created), and how often it looks. */
-const BLOCK_ASKS_WAIT_MS = 30_000;
-const BLOCK_ASKS_POLL_MS = 250;
 
 /** Every entry header of a source's messages.md: fetch-spec-sources.ts's ENTRY_HEADER, every match. */
 const ENTRY = new RegExp(ENTRY_HEADER.source, "gm");
@@ -246,18 +242,20 @@ async function specBlockAsks(issue: string, spec: string): Promise<Ask[]> {
     await agentGet<ArtifactBlock[]>(`/api/v1/artifacts/${encodeURIComponent(spec)}/blocks`)
   ).filter((block) => block.type === "ask");
   if (blocks.length === 0) return [];
-  const deadline = Date.now() + BLOCK_ASKS_WAIT_MS;
-  for (;;) {
-    const asks = await listIssueAsks(issue, { as: "agent" });
-    const opened = blocks.map((block) => asks.find((ask) => ask.block_id === block.id));
-    if (opened.every((ask) => ask !== undefined)) return opened as Ask[];
-    if (Date.now() > deadline) {
-      const missing = blocks.filter((_, index) => opened[index] === undefined);
-      throw new Error(
-        `${issue}'s spec holds ask blocks ${missing.map((block) => block.id).join(", ")} that Dispatch opened no ask for within ${BLOCK_ASKS_WAIT_MS / 1000} s`
-      );
-    }
-    await Bun.sleep(BLOCK_ASKS_POLL_MS);
+  let missing = blocks;
+  try {
+    return await until(`Dispatch to open the ask blocks of ${issue}'s spec ${spec}`, async () => {
+      const asks = await listIssueAsks(issue, { as: "agent" });
+      const opened = blocks.map((block) => asks.find((ask) => ask.block_id === block.id));
+      missing = blocks.filter((_, index) => opened[index] === undefined);
+      return opened.every((ask) => ask !== undefined) ? (opened as Ask[]) : undefined;
+    });
+  } catch (error) {
+    throw new Error(
+      `${issue}'s spec holds ask blocks ${missing.map((block) => block.id).join(", ")} that ` +
+        `Dispatch opened no ask for: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    );
   }
 }
 

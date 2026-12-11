@@ -9,14 +9,12 @@
 # label's Oh My Pi and the sha256 of its release archive (rig.sh's load_label); omp_pid and rpc_fd,
 # which launch_rpc sets and rpc_end clears; rig.sh's fail and rig_omp, with the pinned_omp and
 # pinned_omp_sha256 it calls and the work directory the latter keeps its answer in (work); and
-# scripts/e2e/lib/rig.sh's start_process and stop_tree. A test sets rpc_poll and rpc_ready_bound
-# again after it sources this file.
+# scripts/e2e/lib/rig.sh's start_process and stop_tree. The caller supplies one absolute deadline,
+# LEGION_PROOF_DEADLINE_MS (epoch milliseconds). A test can set rpc_poll after sourcing this file.
 # A controller sets rpc_reports_activity=0 in its run; other claims report activity.
 
-# launch_rpc's clock: seconds between two looks at a run's end, and the bound on the claim's
-# claims/ready.
+# launch_rpc's clock: seconds between two looks at a run's end.
 rpc_poll=10
-rpc_ready_bound=300
 rpc_reports_activity=1
 
 # rpc_now prints the time now as `<UTC instant, microseconds> <epoch milliseconds>`.
@@ -109,17 +107,23 @@ rpc_settled() {
   [[ $activity == "false null"* ]]
 }
 
-# rpc_ready waits, bounded (rpc_ready_bound), for the stand-in's log to show the claim's
+# rpc_ready waits up to LEGION_PROOF_DEADLINE_MS for the stand-in's log to show the claim's
 # claims/ready, and fails when Oh My Pi exits first.
 rpc_ready() {
-  local i
-  for ((i = 0; i < rpc_ready_bound * 2; i++)); do
+  local now left
+  [[ ${LEGION_PROOF_DEADLINE_MS:-} =~ ^[1-9][0-9]*$ ]] ||
+    fail "rpc_ready needs LEGION_PROOF_DEADLINE_MS as epoch milliseconds"
+  while :; do
     [ -f "$R/daemon.log" ] &&
       jq -e -s 'any(.[]; .path == "/legion/v1/claims/ready" and .status < 300)' "$R/daemon.log" >/dev/null 2>&1 && return 0
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before its claim was ready; see $R/omp-stderr.txt"
-    sleep 0.5
+    now=$(rpc_now)
+    left=$((LEGION_PROOF_DEADLINE_MS - ${now#* }))
+    [ "$left" -gt 0 ] ||
+      fail "the session's claim was not ready at LEGION_PROOF_DEADLINE_MS=$LEGION_PROOF_DEADLINE_MS: $R/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
+    [ "$left" -lt 500 ] || left=500
+    sleep "$(printf '%d.%03d' "$((left / 1000))" "$((left % 1000))")"
   done
-  fail "the session's claim was not ready within ${rpc_ready_bound}s: $R/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
 }
 
 # rpc_prompt FILE DEADLINE sends FILE's text, unchanged, as one RPC prompt. A prompt Oh My Pi

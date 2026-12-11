@@ -106,6 +106,15 @@ bun run typecheck   # renders the Dispatch API types from the documents first, t
 bunx biome check extensions/ src/ preload/
 ```
 
+Fact waits use `@legion/test-fixtures/wait` under real timers and the fake-clock helpers while
+timers are fake.
+Each ends at its row's deadline and names the fact it waits for; rows with an existing native
+guard declare that same guard with `useRowGuard`.
+The scenario seeds and RPC readiness driver share one absolute `LEGION_PROOF_DEADLINE_MS`
+(epoch milliseconds).
+`rig.sh run` preserves a caller's deadline, or sets it once at run start from
+`${SKILL_SCENARIOS_TIMEOUT:-1500}`; a Bun test passes its row's remaining deadline to `rpcRun`.
+
 The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP` names an Oh My Pi
 binary and `LEGION_TEST_NATS_URL` a NATS server, except on GitHub Actions, where they never skip:
 

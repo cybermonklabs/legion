@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import path from "node:path";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 
 // R16 of dispatch://INFRA-3589, against Oh My Pi's own exit callbacks (`postmortem` of
@@ -89,8 +91,9 @@ describe("a claim the daemon refuses while Oh My Pi's stop runs", () => {
   test.each(["pane", "controller"] as const)(
     "a %s exits only after pi-envoy's stop has sent its DELETE",
     async (kind) => {
+      useRowGuard(ROW_TIMEOUT_MS);
       const claim = startClaim(kind, "at-stop");
-      await claim.ready;
+      await settled("the host-stop claim process to write its first line", claim.ready);
       claim.child.kill("SIGTERM");
       const status = await ended(claim.child);
 

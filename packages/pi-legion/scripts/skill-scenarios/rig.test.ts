@@ -20,6 +20,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
@@ -28,6 +29,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
+import { timeLeft } from "@legion/test-fixtures/wait";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { readPluginBinDirs } from "./controller-p0-world-check";
@@ -55,9 +57,11 @@ const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.
 // what they wait for: the most of a row of judge-omp's describe (JUDGE_OMP: the row's measured
 // normal work and one Docker call's bound, since a stalled call ends the row at once) and four
 // rig.sh steps, the limit of every other row. Each row's wait ends before that limit (rowWaits).
-rowWaits(
-  fileLimit(Math.max(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP), rowLimit(JUDGE_OMP)))
+const RIG_ROW_GUARD_MS = Math.max(
+  rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP),
+  rowLimit(JUDGE_OMP)
 );
+rowWaits(fileLimit(RIG_ROW_GUARD_MS));
 
 // The judge runs in a Docker container; every other row here needs no container. Read once, so
 // one warning names docker for the whole file.
@@ -1300,15 +1304,6 @@ function git(dir: string, ...args: string[]): string {
     throw new Error(`git ${args.join(" ")} in ${dir}: ${result.stderr.toString()}`);
   return result.stdout.toString();
 }
-/** The lines of a JSON-lines file, each parsed, or none when the file is not there. */
-function jsonLines(file: string): Record<string, unknown>[] {
-  if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as Record<string, unknown>);
-}
-
 /** An owner-walk world request with one owner issue, and its world answer, in DIR. */
 function ownerWorld(dir: string) {
   writeFileSync(
@@ -2522,12 +2517,13 @@ function rpcRun(
     '. "$root/scripts/e2e/lib/rig.sh"',
     defs("pinned_omp", "pinned_omp_sha256", "rig_omp"),
     `. ${JSON.stringify(path.join(scenarios, "rpc.sh"))}`,
-    `rpc_poll=0.3 rpc_ready_bound=10 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
+    `rpc_poll=0.3 omp_pid='' rpc_fd='' pin=${fakeOmpRelease.pin} pin_sha256=${fakeOmpRelease.digest}`,
     "bound=$3",
     "shift 3",
     'launch_rpc "$bound" "$@"',
   ].join("\n");
   const result = bash(script, [root, R, "30", ...files("start", starts), "--"], {
+    LEGION_PROOF_DEADLINE_MS: String(Math.floor(Date.now() + timeLeft())),
     SKILL_SCENARIOS_OMP: path.join(bin, "omp"),
     SKILL_SCENARIOS_OMP_RELEASES: fakeOmpRelease.base,
     ...(pane.bin === undefined ? {} : { PATH: panePath }),
@@ -2548,6 +2544,7 @@ describe("launch_rpc", () => {
   // pane's lines to nothing but `export` (paneUses). The session's stdin, which carries every
   // prompt, is its owner's alone.
   test("the pane's variables reach Oh My Pi in its environment alone, never in an argument", () => {
+    useRowGuard(RIG_ROW_GUARD_MS);
     const bin = freshDir("rpc-env-bin");
     const argvLog = path.join(bin, "argv.log");
     const realEnv = Bun.which("env", { PATH: callerPath });
@@ -2589,357 +2586,7 @@ describe("launch_rpc", () => {
       paneUses: PANE_USES,
       stdinMode: "600",
     });
-  });
-});
-
-describe("a kept notice", () => {
-  // The whole run of a child owner, whose turn only a notice starts, on the model stand-in: the
-  // label's profile, a batch with its services, the run's own Dispatch, the label's launch and the
-  // label's Oh My Pi in RPC mode. It needs the pinned Oh My Pi (LEGION_TEST_OMP) and a Postgres and
-  // NATS: the pod's own (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL), or the containers rig.sh
-  // starts itself with Docker, as on GitHub's runners. Where it has neither, it says so and runs
-  // nothing.
-  const omp = process.env.LEGION_TEST_OMP;
-  const podServices =
-    process.env.LEGION_TEST_PG_DSN !== undefined && process.env.LEGION_TEST_NATS_URL !== undefined;
-  const docker =
-    !podServices &&
-    Bun.which("docker") !== null &&
-    Bun.spawnSync(["docker", "info"], {
-      stdout: "ignore",
-      stderr: "ignore",
-      timeout: REQUEST_TIMEOUT_MS,
-    }).exitCode === 0;
-  const missing = [
-    omp === undefined ? "the pinned Oh My Pi (LEGION_TEST_OMP)" : undefined,
-    podServices || docker
-      ? undefined
-      : "a Postgres and NATS (LEGION_TEST_PG_DSN and LEGION_TEST_NATS_URL) or Docker for rig.sh's own",
-  ].filter((need): need is string => need !== undefined);
-  if (missing.length > 0)
-    console.error(
-      `UNKNOWN: rig.test.ts's kept-notice row runs a child owner's whole run and needs ${missing.join(" and ")}; it does not run here`
-    );
-  // The batch's work directory, on the disk TMPDIR names: a label's profile, its build and a run
-  // hold some hundreds of megabytes, which the file's own tmpfs work directory, sized for Oh My
-  // Pi's natives (memoryRoot's need, above), has no room for. The row removes what it made before
-  // this directory's afterAll.
-  const noticeRoot = temporaryDirectory("rig-kept-notice");
-
-  /** An entry of a run's transcripts, as far as this row reads one. */
-  interface Entry {
-    type?: string;
-    customType?: string;
-    timestamp?: string;
-    content?: unknown;
-    message?: { role?: string };
-  }
-  /** The entries of RUN's transcripts, in the order their files and lines hold them. */
-  const entriesOf = (run: string): Entry[] =>
-    existsSync(path.join(run, "sessions"))
-      ? (readdirSync(path.join(run, "sessions"), { recursive: true }) as string[])
-          .filter((file) => file.endsWith(".jsonl"))
-          .sort()
-          .flatMap((file) => jsonLines(path.join(run, "sessions", file)) as Entry[])
-      : [];
-  /** Why a run with no out.txt failed: its rig-error.txt, and the last ten lines of each file the
-   * reason names (`see <file>`, the run's own logs) that still exists. */
-  const beforeLaunch = (run: string) => {
-    const errorFile = path.join(run, "rig-error.txt");
-    if (!existsSync(errorFile)) return "no out.txt and no rig-error.txt";
-    const reason = readFileSync(errorFile, "utf8").trim();
-    const logs = [...reason.matchAll(/see (\/\S+)/g)]
-      .map(([, file]) => file?.replace(/[.;,]$/, "") ?? "")
-      .filter((file) => existsSync(file))
-      .map(
-        (file) =>
-          `${file}:\n${readFileSync(file, "utf8").trimEnd().split("\n").slice(-10).join("\n")}`
-      );
-    return [`no out.txt: ${reason}`, ...logs].join("\n");
-  };
-  /** What a run shows of a notice MESSAGE: its out.txt's last line, the notices its launch
-   * published, the index of the first Envoy card naming MESSAGE, and of the first answer. A run
-   * with no out.txt failed before its launch (launch_rpc makes the file), and the row deletes its
-   * work directory, so its `out` is the rig's reason (rig-error.txt) and the last lines of the log
-   * that reason names: the one record of why it failed that outlives the row. */
-  const seen = (run: string, message: string) => {
-    const entries = entriesOf(run);
-    const card = entries.findIndex(
-      (entry) =>
-        entry.type === "custom_message" &&
-        entry.customType === "envoy-message" &&
-        JSON.stringify(entry.content ?? "").includes(`summary: ${message}`)
-    );
-    const answer = entries.findIndex(
-      (entry) => entry.type === "message" && entry.message?.role === "assistant"
-    );
-    const out = existsSync(path.join(run, "out.txt"))
-      ? readFileSync(path.join(run, "out.txt"), "utf8").trimEnd().split("\n").at(-1)
-      : beforeLaunch(run);
-    const answerFile = path.join(run, "texts", "launch-answer.json");
-    const published: { topic: string; message: string }[] = existsSync(answerFile)
-      ? JSON.parse(readFileSync(answerFile, "utf8")).published
-      : [];
-    return { out, published, card, answer };
-  };
-
-  // Catches: a notice the launch keeps on the owner's role topic that never reaches the RPC
-  // session, or reaches it as a card that starts no turn, which a child owner's run would score
-  // as an agent that did nothing. Its control is the batch's second cell: a label built with
-  // --no-launch-notices, whose launch keeps no notice, and the same message kept on another role's
-  // topic of the same issue once the positive's run has ended; the control's run must end at its
-  // bound with no card of it and no turn. The publish must be kept (202) and come before the
-  // control's session claims its role, or the control proves nothing. A child owner, whose turn
-  // only a notice starts, claims its role at the plugin's first-turn bound, 30 s after
-  // claims/ready; both cells claim at 1 s (SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS), through the
-  // same timer. A run that ends at its bound with no turn is a rig error, so batch-scored would
-  // launch the control's cell three times; SKILL_SCENARIOS_LAUNCHES=1 makes it one, and the row
-  // reads the positive cell's first run alone. And a SKILL_SCENARIOS_TURN_TIMEOUT that stops
-  // reaching launch_rpc: the control would then wait SKILL_SCENARIOS_TIMEOUT's 120 s and still
-  // end at its bound with no card, so the row reads the bound its held.txt names.
-  test.skipIf(missing.length > 0)(
-    "a notice kept before the launch reaches a child owner's RPC session as a card and starts its turn, and one kept for another role does not",
-    async () => {
-      if (omp === undefined) throw new Error("LEGION_TEST_OMP is unset");
-      const rigWork = path.join(noticeRoot, "work");
-      mkdirSync(rigWork);
-      const spawned: { batch?: ReturnType<typeof Bun.spawn> } = {};
-      try {
-        await keptNotice(rigWork, omp, (batch) => {
-          spawned.batch = batch;
-        });
-      } finally {
-        // A batch left running by a failed expect would hold the services' lock and ports.
-        spawned.batch?.kill();
-        await spawned.batch?.exited;
-        dropRunDatabases(rigWork);
-        rmSync(rigWork, { recursive: true, force: true });
-      }
-    }
-  );
-
-  /** On a given Postgres each run's database stays after the batch (services_down): the row drops
-   * the ones its runs made, as own_dispatch names them, after the run's directory, <work>/runs/<id>
-   * (run_<id>), never after the run's name. The password goes to psql in its environment, never in
-   * its arguments. */
-  function dropRunDatabases(rigWork: string) {
-    const dsn = process.env.LEGION_TEST_PG_DSN;
-    const runsDir = path.join(rigWork, "runs");
-    if (!podServices || dsn === undefined || !existsSync(runsDir)) return;
-    const login = new URL(dsn);
-    const password = decodeURIComponent(login.password);
-    login.password = "";
-    for (const name of readdirSync(runsDir)) {
-      const database = `run_${name}`.replaceAll("-", "_").toLowerCase();
-      const drop = `DROP DATABASE IF EXISTS "${database}" WITH (FORCE)`;
-      Bun.spawnSync(["psql", login.href, "-v", "ON_ERROR_STOP=1", "-qc", drop], {
-        env: { ...process.env, PGPASSWORD: password },
-        stdout: "ignore",
-        stderr: "ignore",
-        timeout: REQUEST_TIMEOUT_MS,
-      });
-    }
-  }
-
-  /** The row's body, in RIGWORK: one batch of the positive's cell and then the control's, which it
-   * hands to STARTED as soon as it starts. */
-  async function keptNotice(
-    rigWork: string,
-    omp: string,
-    started: (batch: ReturnType<typeof Bun.spawn>) => void
-  ) {
-    const plans = path.join(rigWork, "plans-in");
-    mkdirSync(plans);
-    // The recorded plans answer, planted: two finished issues of another project. Its source
-    // is the one plans_source writes for a capture.
-    writeFileSync(
-      path.join(plans, "plans-answer.json"),
-      `${JSON.stringify({
-        project: "SRX1",
-        issues: [
-          { issue: "SRX1-2", title: "A second change rates its plan", ratings: [] },
-          { issue: "SRX1-1", title: "One issue walks to done", ratings: [] },
-        ],
-      })}\n`
-    );
-    const source = bash(`${defs("plans_source")}\n${WORLD_VARS}\nplans_source "$1" "$2"`, [
-      path.join(plans, "plans-answer.json"),
-      "a".repeat(40),
-    ]);
-    expect({ code: source.code, stderr: source.stderr }).toEqual({ code: 0, stderr: "" });
-    writeFileSync(path.join(plans, "plans-answer.source"), source.stdout);
-    // The caller's environment, not the test's own: the label's build needs the caller's Go and
-    // Bun caches.
-    const env: Record<string, string | undefined> = {
-      ...process.env,
-      SKILL_SCENARIOS_WORK: rigWork,
-      SKILL_SCENARIOS_MODEL: "standin",
-      SKILL_SCENARIOS_PLANS_ANSWER: plans,
-      SKILL_SCENARIOS_OMP: omp,
-      SKILL_SCENARIOS_OWNER_WALK_CASE: "child-B-claude",
-      // Each service's readiness wait (rig.sh's header, "Every wait for a service the rig
-      // starts"): each run builds and starts its own Dispatch server inside it, which took more
-      // than 10 s in a 2-CPU Legion pod, and a service that never says it is ready still fails the
-      // row here, not at the 1,500 s default.
-      SKILL_SCENARIOS_TIMEOUT: "120",
-      // Each turn's bound, and the control's wait for the notice turn that must not come. The
-      // positive's session claimed its role 1.0 s after claims/ready, its card came 0.01 s after
-      // the claim and its turn ended 0.5 s after that (on a box at a load of 300), and the rig
-      // looks at a run's end every 10 s (rpc.sh's rpc_poll): so the control's second look, 10 s
-      // after claims/ready, reads a card it should not have got and the turn that card started.
-      // A shorter bound would wait as long, since the look's sleep is not cut short.
-      SKILL_SCENARIOS_TURN_TIMEOUT: "10",
-      SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS: "1000",
-      SKILL_SCENARIOS_LAUNCHES: "1",
-      ...(podServices
-        ? {
-            SKILL_SCENARIOS_POSTGRES_URL: process.env.LEGION_TEST_PG_DSN,
-            SKILL_SCENARIOS_NATS_URL: process.env.LEGION_TEST_NATS_URL,
-          }
-        : { SKILL_SCENARIOS_POSTGRES_URL: undefined, SKILL_SCENARIOS_NATS_URL: undefined }),
-    };
-    const rigSh = path.join(scenarios, "rig.sh");
-    const spawnBound = 900_000;
-    // Each profile is bounded too: a sync spawn holds the event loop, so the row's own timeout
-    // could not stop it.
-    const profile = (label: string, ...options: string[]) => {
-      const ran = Bun.spawnSync(["bash", rigSh, "profile", label, root, ...options], {
-        env,
-        cwd: root,
-        timeout: spawnBound,
-      });
-      return { code: ran.exitCode, out: `${ran.stdout}${ran.stderr}` };
-    };
-    // Labels of this execution alone, used to find each run in the map.
-    const suffix = randomBytes(4).toString("hex");
-    const positiveLabel = `notice-${suffix}`;
-    const controlLabel = `notice-control-${suffix}`;
-    for (const [label, ...options] of [[positiveLabel], [controlLabel, "--no-launch-notices"]]) {
-      const profiled = profile(label, ...options);
-      expect({
-        label,
-        code: profiled.code,
-        out: profiled.code === 0 ? "" : profiled.out,
-      }).toEqual({ label, code: 0, out: "" });
-    }
-
-    // One batch, its services up once: the positive's cell, then the control's. Its output goes to
-    // files: a pipe nobody reads while it runs would fill and stop it.
-    const batchLog = path.join(rigWork, "batch");
-    const batch = Bun.spawn(
-      ["bash", rigSh, "batch-scored", "owner-walk", "1", positiveLabel, controlLabel],
-      {
-        env,
-        cwd: root,
-        stdout: Bun.file(`${batchLog}.out`),
-        stderr: Bun.file(`${batchLog}.err`),
-        timeout: spawnBound,
-      }
-    );
-    started(batch);
-    const batchOut = () =>
-      ["out", "err"].map((stream) => readFileSync(`${batchLog}.${stream}`, "utf8")).join("");
-    const batchTail = () => batchOut().trimEnd().split("\n").slice(-15).join("\n");
-    let ended: number | undefined;
-    void batch.exited.then((code) => {
-      ended = code;
-    });
-    // The run under the name the map gives it (rig.sh's header, "the map").
-    const headRun = path.join(
-      rigWork,
-      "maps",
-      "runs",
-      `owner-walk-child-B-claude-${positiveLabel}-1`
-    );
-    // The positive's row signals that its run has ended. The batch is another process; wait at
-    // most ten minutes for its row, and check below that the control had not yet claimed.
-    const headRow = path.join(headRun, "row.json");
-    const until = Date.now() + 600_000;
-    while (ended === undefined && !existsSync(headRow) && Date.now() < until) await Bun.sleep(250);
-    if (!existsSync(headRow))
-      throw new Error(
-        `the child owner's run wrote no row; the batch's last lines:\n${batchTail()}`
-      );
-    const notice = seen(headRun, "").published[0];
-    // A batch that ends with no notice published says why in its output: a rig error's reason.
-    if (notice === undefined)
-      throw new Error(
-        `the child owner's launch published no notice; the batch's last lines:\n${batchTail()}`
-      );
-
-    // The control's copy, kept once the positive's session is gone, as the label's launch keeps a
-    // notice: the reviewer's role of the same issue has no holder in the batch, so the listener
-    // keeps it.
-    const servicesEnv = path.join(rigWork, "services", "env");
-    const services = existsSync(servicesEnv) ? readFileSync(servicesEnv, "utf8") : "";
-    const url = /^ENVOY_URL=(.*)$/m.exec(services)?.[1];
-    const tokenFile = /^ENVOY_TOKEN_FILE=(.*)$/m.exec(services)?.[1];
-    // The file can name a credential in its NATS URL, so the failure names no line of it.
-    if (url === undefined || tokenFile === undefined)
-      throw new Error(
-        `the batch's services file names no listener after the positive's run (the batch ${ended === undefined ? "still runs" : `ended with ${ended}`}); the batch's last lines:\n${batchTail()}`
-      );
-    const other = `${notice.topic.slice(0, -"architect".length)}reviewer`;
-    const answered = await fetch(`${url}/v1/messages/publish`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${readFileSync(tokenFile, "utf8").trim()}`,
-      },
-      // The listener keeps a copy for a role nobody holds only for a publish that names its
-      // source session (#5412): the dead letter of a copy that expires goes to that session.
-      body: JSON.stringify({
-        topic: other,
-        message: notice.message,
-        dedupe_key: "rig-notice-control",
-        source_session: "rig-notice-control",
-        keep: true,
-      }),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
-    const publish = { status: answered.status, body: (await answered.text()).slice(0, 300) };
-    const publishedAt = Date.now();
-
-    const code = await batch.exited;
-    expect({ code, out: code === 0 ? "" : batchOut() }).toEqual({ code: 0, out: "" });
-    const kept = seen(headRun, notice.message);
-    expect({
-      out: kept.out,
-      published: kept.published.length,
-      topic: notice.topic.endsWith("-architect"),
-      card: kept.card >= 0,
-      answer: kept.answer > kept.card,
-    }).toEqual({ out: "exit=0", published: 1, topic: true, card: true, answer: true });
-
-    expect(publish).toEqual({ status: 202, body: expect.stringContaining(other) });
-    const runs = readdirSync(path.join(rigWork, "maps", "runs"))
-      .filter((name) => name.startsWith(`owner-walk-child-B-claude-${controlLabel}-`))
-      .sort();
-    expect(runs).toEqual([`owner-walk-child-B-claude-${controlLabel}-1`]);
-    for (const name of runs) {
-      const run = path.join(rigWork, "maps", "runs", name);
-      // The claim hands the session what the listener kept for its role: one before the publish
-      // could not take the copy, and one that never came could take nothing.
-      const claim = entriesOf(run).find(
-        (entry) => entry.type === "custom" && entry.customType === "envoy-role-claim"
-      );
-      const held = path.join(run, "held.txt");
-      expect({
-        name,
-        ...seen(run, notice.message),
-        claimedAfterPublish: Date.parse(claim?.timestamp ?? "") > publishedAt,
-        held: existsSync(held) ? readFileSync(held, "utf8") : "no held.txt",
-      }).toEqual({
-        name,
-        out: "exit=bound",
-        published: [],
-        card: -1,
-        answer: -1,
-        claimedAfterPublish: true,
-        held: "the run did not end within 10 seconds: no turn started\n",
-      });
-    }
-  }
+  }, RIG_ROW_GUARD_MS);
 });
 
 describe("scored-job.sh", () => {

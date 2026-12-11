@@ -15,6 +15,7 @@ import {
   withOpenedAsk,
 } from "@legion/dispatch-e2e/api";
 import { bearerCredential } from "@legion/envoy-client/bearer";
+import { until } from "@legion/test-fixtures/wait";
 import { ProductionDispatch, REQUEST_TIMEOUT_MS } from "./production-dispatch";
 
 /** The person who files the run's issue, posts the source's input and answers every ask. */
@@ -25,12 +26,6 @@ export const APPROVE = "Approve";
  * are written as it. */
 export const IMPLEMENTER = { kind: "session", id: "rig-implementer" } as const;
 
-/** How long a seed waits for Dispatch to settle a spec filed with its issue into its first
- * version, which an approval request needs (a request before it is refused `NO_VERSION`), and how
- * often it looks. */
-const SPEC_SETTLE_WAIT_MS = 30_000;
-const SPEC_SETTLE_POLL_MS = 250;
-
 /** A session a seed writes as: an earlier agent's, never the run's. */
 type SeedSession = { kind: "session"; id: string };
 
@@ -38,14 +33,9 @@ type SeedSession = { kind: "session"; id: string };
  * scenario's seeding session; never the run's) once the spec has a settled version, answered
  * Approve as the person. Answers the approved version. */
 export async function approveSpec(artifact: string, actor: SeedSession): Promise<number> {
-  const deadline = Date.now() + SPEC_SETTLE_WAIT_MS;
-  while (((await getArtifact(artifact, { as: "agent" })).versions ?? []).length === 0) {
-    if (Date.now() > deadline)
-      throw new Error(
-        `the spec ${artifact} has no settled version after ${SPEC_SETTLE_WAIT_MS} ms, so nobody can approve it`
-      );
-    await Bun.sleep(SPEC_SETTLE_POLL_MS);
-  }
+  await until(`the spec ${artifact} to have a settled version that can be approved`, async () =>
+    ((await getArtifact(artifact, { as: "agent" })).versions ?? []).length > 0
+  );
   const requested = withOpenedAsk(await requestApproval(artifact, {}, { as: "agent", actor }));
   await answerAsk(
     requested.ask.id,
