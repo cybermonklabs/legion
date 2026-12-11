@@ -3120,6 +3120,8 @@ unreadable-rules|with bazel/go/defs.bzl unreadable|real|unreadable
 not-utf8-trees|with bazel/tree-aggregates.sh not valid UTF-8|CONTEXT_TREES=(\n  packages/daemon\n)\n# \xff\n|real
 not-utf8-rules|with bazel/go/defs.bzl not valid UTF-8|real|CONTEXT_EXCLUDED = ["**/*_test.go"]\n# \xff\n
 uncompilable-exclusion|with a CONTEXT_EXCLUDED entry the check cannot compile, [z-a]|real|CONTEXT_EXCLUDED = ["[z-a]"]\n
+warned-exclusion|with a CONTEXT_EXCLUDED entry that warns before it fails to compile, [[z-a]|real|CONTEXT_EXCLUDED = ["[[z-a]"]\n
+warned-rules|with bazel/go/defs.bzl whose parse warns of an invalid escape sequence|real|CONTEXT_EXCLUDED = ["\\d"]\n
 empty-trees|with CONTEXT_TREES=(), which names no directory|CONTEXT_TREES=()\n|real
 ROWS
 

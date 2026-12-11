@@ -237,6 +237,7 @@ import posixpath
 import re
 import shlex
 import sys
+import warnings
 from pathlib import Path
 
 import bazel_patterns
@@ -371,14 +372,18 @@ def context_trees() -> tuple[list[str], list[re.Pattern]] | None:
     """(the directories CONTEXT_TREES names, CONTEXT_EXCLUDED's patterns as regexes), or None where
     either file or either list is missing, which leaves every refusal its remedy of the data. So
     does any failure to read, decode or parse either file, or to compile a pattern, whatever it
-    raises: the remedy is advice, and the refusal and every later problem must print without it."""
+    raises, and any warning those steps give, which this turns into a failure rather than print:
+    the remedy is advice, and the refusal and every later problem must print as they would without
+    it."""
     try:
-        trees = bash_array(Path(TREE_AGGREGATES).read_text(encoding="utf-8"), "CONTEXT_TREES")
-        rules = Path(CONTEXT_RULES).read_text(encoding="utf-8")
-        excluded = starlark_strings(rules, "CONTEXT_EXCLUDED")
-        if trees is None or excluded is None:
-            return None
-        return trees, [glob_regex(pattern) for pattern in excluded]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            trees = bash_array(Path(TREE_AGGREGATES).read_text(encoding="utf-8"), "CONTEXT_TREES")
+            rules = Path(CONTEXT_RULES).read_text(encoding="utf-8")
+            excluded = starlark_strings(rules, "CONTEXT_EXCLUDED")
+            if trees is None or excluded is None:
+                return None
+            return trees, [glob_regex(pattern) for pattern in excluded]
     except Exception:
         return None
 
