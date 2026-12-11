@@ -701,8 +701,8 @@ func TestAnApprovalEndsTheRoundWhateverCISays(t *testing.T) {
 					t.Fatalf("the issue is in %s, want accepting: the approval ends the round whatever CI says", got)
 				}
 				kinds := noticeKinds(t, pool, "LEGION-208")
-				if !containsNotice(kinds, "phase-finished") || containsNotice(kinds, "checks-red") {
-					t.Fatalf("notices %v, want the reviewer's phase-finished and no checks-red", kinds)
+				if !containsNotice(kinds, record.OwnerStepNotice) || containsNotice(kinds, "phase-finished") || containsNotice(kinds, "checks-red") {
+					t.Fatalf("notices %v, want the owner-step and no phase-finished or checks-red", kinds)
 				}
 				told, want := reviewStuckNotices(t, pool), 0
 				if completeFirst {

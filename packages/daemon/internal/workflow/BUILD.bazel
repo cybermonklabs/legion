@@ -283,6 +283,7 @@ go_test(
         "next_change_test.go",
         "next_change_write_test.go",
         "no_count_gates_test.go",
+        "no_phase_finished_test.go",
         "notice_writers_doc_test.go",
         "nul_test.go",
         "owed_start_test.go",

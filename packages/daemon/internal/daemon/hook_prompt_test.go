@@ -357,7 +357,7 @@ func TestARelaunchParkedOverALiveProcessHoldsNoRow(t *testing.T) {
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		parkedOverItsProcess(t, sup, "LEGION-1", claim.RoleArchitect)
 		publisher := &holderPublisher{}
-		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "phase-finished", Role: claim.RoleTester, Phase: phase.Testing}, time.Now()))
+		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing}, time.Now()))
 		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
 
 		if err := runner.execute(ctx, row); err != nil {

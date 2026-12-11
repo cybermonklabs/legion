@@ -92,7 +92,7 @@ send the command and its output to the architect's topic on your `Legion address
 
    A Dispatch comment or message never carries the `<!-- legion: … -->` footer. Dispatch records the session that wrote it, and only a pull-request comment or review needs it.
 
-6. **Complete** with the `legion` tool's `handoff_complete`, its summary two sentences for the architect.
+6. **Complete** with the `legion` tool's `handoff_complete`, its summary two sentences.
    In the same call, rate the plan the issue ran (its steps and the role that worked each, not the planner's `plan.md`):
    send both `plan_rating`, a whole number from 1 (the plan cost the work) to 5 (the plan fit the work), and `plan_reason`, one sentence of why from step 1's evidence, or neither where your `legion` tool's `handoff_complete` takes neither field.
    The daemon refuses a completion without them (`PLAN_RATING_REQUIRED`), with one alone, a rating off that scale or a reason blank or over 2,000 characters (`PLAN_RATING_INPUT`), and with both on any other completion (`PLAN_RATING_UNEXPECTED`).

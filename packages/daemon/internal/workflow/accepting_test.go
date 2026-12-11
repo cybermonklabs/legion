@@ -30,13 +30,7 @@ func seedAccepting(t *testing.T, pool *pgxpool.Pool) {
 		Decision: &record.ReviewDecision{State: "approved", Head: "head"}})
 }
 
-// R2: the reviewer's approval moves the issue to its task's next step, accepting in the default
-// steps this issue walks, and starts no worker, though accepting is a phase phase.RoleFor answers
-// the architect for. The board already reads needs_review, so no status is written; the
-// architect that owns the issue is already live, so no worker is started, no architect phases row
-// is written and no entry is raised (a start is what raises one); the reviewer's phase-finished
-// goes to the architect as before, and beside it the one owner-step that tells the owner its
-// acceptance (TestTheOwnersAcceptanceIsToldOnceAsAnOwnerStep).
+// An approval enters accepting without starting another worker and tells the owner once.
 func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -53,16 +47,9 @@ func TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody(t *testing.T) {
 	if err := pool.QueryRow(context.Background(), "select status from issues where key = 'LEGION-208'").Scan(&status); err != nil || status != "needs_review" {
 		t.Fatalf("status = %q, %v; want needs_review kept", status, err)
 	}
-	assertOutboxKinds(t, pool, []string{"notice", "notice"})
-	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}) {
-		t.Fatalf("the move into accepting told %v, want the owner-step and the reviewer's phase-finished", got)
-	}
-	var kind, role, from, summary string
-	if err := pool.QueryRow(context.Background(), "select payload->>'kind', payload->>'role', payload->>'phase', payload->>'summary' from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&kind, &role, &from, &summary); err != nil {
-		t.Fatalf("read the notice: %v", err)
-	}
-	if kind != "phase-finished" || role != string(claim.RoleReviewer) || from != string(phase.Reviewing) || summary != "looks right" {
-		t.Fatalf("notice = %s %s %s %q, want the reviewer's phase-finished for reviewing with its summary", kind, role, from, summary)
+	assertOutboxKinds(t, pool, []string{"notice"})
+	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{record.OwnerStepNotice}) {
+		t.Fatalf("the move into accepting told %v, want the owner-step alone", got)
 	}
 	var architectRows int
 	if err := pool.QueryRow(context.Background(),

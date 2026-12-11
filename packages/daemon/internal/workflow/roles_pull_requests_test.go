@@ -113,11 +113,11 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		mustSpend(t, "approve own", apply("approve-own", reviewerReview("sjawhar/legion", 42, headOne, "approved", 1)))
 		mustSpend(t, "approve linked", apply("approve-linked", reviewerReview(deployLink.Repo, deployLink.Number, linkedHeadSHA, "approved", 2)))
 		stillOpen(t, pool, root.Key, phase.Accepting, "both approvals")
-		finished := noticesOf(t, pool, root.Key, "phase-finished")
-		if len(finished) == 0 {
-			t.Fatalf("the move into accepting told the architect nothing, want the phase-finished notice of the reviewer's step")
+		finished := noticesOf(t, pool, root.Key, record.OwnerStepNotice)
+		if len(finished) != 1 {
+			t.Fatalf("the move into accepting told %+v, want one owner-step", finished)
 		}
-		reason := finished[len(finished)-1].Reason
+		reason := finished[0].Reason
 		namesBoth(t, "architect's acceptance notice", reason)
 		if !namesInOrder(reason, ownPR, headOne, linkedPR, linkedHeadSHA) {
 			t.Fatalf("the architect's acceptance notice = %q, want it to name %s at %s, then %s at %s: each open pull request of the issue at its head",

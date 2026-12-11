@@ -259,7 +259,7 @@ func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.
 			continue
 		}
 		notice, ok := payload.(record.Notice)
-		if !ok {
+		if !ok || record.RetiredNotice(notice.Kind) {
 			continue
 		}
 		issue, ok := tree.issues[other.Issue]

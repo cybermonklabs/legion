@@ -24,21 +24,33 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // ownerStepsPlan is the plan the owner of the driver's first issue gives: one task a, whose steps
@@ -53,7 +65,12 @@ var ownerStepsAnyOrder = []string{"implementer", "reviewer", "tester"}
 // person's CLI over the same rig (reads).
 type ownerStepsLive struct {
 	*ownerStepsRig
-	reads *stepRecordsLive
+	reads           *stepRecordsLive
+	noticesMu       sync.Mutex
+	noticesByTopic  map[string][]string
+	bus             *nats.Conn
+	positiveByTopic map[string]bool
+	barrierByTopic  map[string]bool
 }
 
 // TestOwnerStepsLive drives the proof's checks against one booted daemon and one Dispatch, over
@@ -65,6 +82,7 @@ type ownerStepsLive struct {
 func TestOwnerStepsLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newOwnerStepsLive).
 	l := newOwnerStepsLive(t, "scripts/e2e/owner-steps.sh", 5)
+	l.seedNoticeControls()
 	planned, byDefault, rowsDeleted, unplanned, anyOrder := l.issues[0].key, l.issues[1].key, l.issues[2].key, l.issues[3].key, l.issues[4].key
 	l.note("Dispatch %s (database of its own), project %s whose default repository is %s, issues %s, %s, %s, %s and %s; daemon at dispatch_url %s",
 		l.dispatch.base, l.cfg.Project, liveRepo, planned, byDefault, rowsDeleted, unplanned, anyOrder, l.cfg.DispatchURL)
@@ -87,6 +105,7 @@ func TestOwnerStepsLive(t *testing.T) {
 			l.t.Fatal(err)
 		}
 		l.stepsRead(byDefault, "default", ownerStepsDefault)
+		l.handoffsRead(byDefault)
 	})
 	l.check("control-default-rows-deleted", func() {
 		l.on(rowsDeleted)
@@ -96,6 +115,7 @@ func TestOwnerStepsLive(t *testing.T) {
 			l.t.Fatalf("control: the check of the default steps' rows on %s, whose rows were deleted, says %v, want it to say %q", rowsDeleted, err, want)
 		}
 		l.note("control: the check of the default steps' rows fails on %s: %v", rowsDeleted, err)
+		l.handoffsRead(rowsDeleted)
 	})
 	l.check("control-refused", func() {
 		l.on(unplanned)
@@ -120,6 +140,56 @@ func TestOwnerStepsLive(t *testing.T) {
 		l.note("%s walked implementing, reviewing, testing and merging, with its retro beside the merge, and left merging on its merge for verifying or done, launching its implementer, its reviewer and its tester in that order", anyOrder)
 		l.stepsRead(anyOrder, "a", ownerStepsAnyOrder)
 	})
+	l.check("control-handoff-deleted", func() {
+		ctx := context.Background()
+		db, err := pgx.Connect(ctx, l.dispatch.database)
+		if err != nil {
+			l.t.Fatalf("connect to Dispatch's test database: %v", err)
+		}
+		defer db.Close(ctx)
+		tag, err := db.Exec(ctx, "delete from handoffs where issue_key = $1 and phase = 'plan'", rowsDeleted)
+		if err != nil || tag.RowsAffected() != 1 {
+			l.t.Fatalf("delete %s's plan handoff: %d rows, %v; want one", rowsDeleted, tag.RowsAffected(), err)
+		}
+		if err := l.checkHandoffs(rowsDeleted); err == nil || !strings.Contains(err.Error(), "HANDOFF_NOT_FOUND") || !strings.Contains(err.Error(), "plan") {
+			l.t.Fatalf("the handoff check after deleting %s's plan handoff = %v, want HANDOFF_NOT_FOUND for plan", rowsDeleted, err)
+		}
+		l.on(rowsDeleted)
+		owner := l.worker(claim.RoleArchitect)
+		shell := cliShell{t: l.t, dir: l.reads.cliHome, session: owner.session, base: l.dispatch.base, token: l.dispatch.token}
+		out, code := shell.bun(nil, dispatchCLI(l.reads.root), "handoff-read", "--issue", rowsDeleted, "--phase", "implement")
+		if code != 0 || !strings.Contains(string(out.stdout), "written by "+l.worker(claim.RoleImplementer).session) {
+			l.t.Fatalf("UNKNOWN: the implementer handoff did not survive the control: exit %d, %s%s", code, out.stdout, out.stderr)
+		}
+	})
+	l.awaitNoticeBarrier()
+	l.check("no-phase-finished", func() {
+		l.noticesMu.Lock()
+		defer l.noticesMu.Unlock()
+		for _, issue := range l.issues {
+			l.on(issue.key)
+			topic := notify.RoleTopicPrefix + string(l.token(claim.RoleArchitect))
+			if !l.positiveByTopic[topic] {
+				l.t.Errorf("UNKNOWN: no control notice reached %s", topic)
+			}
+			owners := 0
+			for _, kind := range l.noticesByTopic[topic] {
+				if kind == "phase-finished" {
+					l.t.Errorf("%s received phase-finished on %s", issue.key, topic)
+				}
+				if kind == string(record.OwnerStepNotice) {
+					owners++
+				}
+			}
+			if issue.key == byDefault || issue.key == rowsDeleted {
+				if owners != 1 {
+					l.t.Errorf("UNKNOWN: %s received %d owner-steps, want one", issue.key, owners)
+				}
+			} else if owners != 0 {
+				l.t.Errorf("%s received %d owner-steps without an acceptance", issue.key, owners)
+			}
+		}
+	})
 }
 
 // newOwnerStepsLive is the run a live driver of an owner's plan makes around its checks: the broker
@@ -131,10 +201,134 @@ func newOwnerStepsLive(t *testing.T, script string, issues int) *ownerStepsLive 
 	fixtureenv.Live(t)
 	proof := newLiveProof(t, script)
 	root := liveCLICheckout(t)
+	l := &ownerStepsLive{reads: &stepRecordsLive{cliHome: t.TempDir()}, noticesByTopic: map[string][]string{},
+		positiveByTopic: map[string]bool{}, barrierByTopic: map[string]bool{}}
+	bus := testnats.Connect(t, proof.cfg.NatsURLs[0])
+	l.bus = bus
+	sub, err := bus.Subscribe(notify.RoleTopicPrefix+">", func(msg *nats.Msg) {
+		var payload record.Notice
+		if json.Unmarshal(msg.Data, &payload) == nil && payload.Kind != "" {
+			l.noticesMu.Lock()
+			l.noticesByTopic[msg.Subject] = append(l.noticesByTopic[msg.Subject], string(payload.Kind))
+			if payload.Kind == "held" && payload.Reason == ownerStepsControlReason {
+				l.positiveByTopic[msg.Subject] = true
+			}
+			if payload.Kind == ownerStepsBarrierKind {
+				l.barrierByTopic[msg.Subject] = true
+			}
+			l.noticesMu.Unlock()
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := bus.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	bridge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		reply := httptest.NewRecorder()
+		proof.notices.ServeHTTP(reply, r)
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish" && reply.Code == http.StatusOK {
+			var published listenerPublish
+			if json.Unmarshal(body, &published) == nil && strings.HasPrefix(published.Topic, notify.RoleTopicPrefix) {
+				if err := bus.Publish(published.Topic, []byte(published.Payload)); err != nil {
+					http.Error(w, err.Error(), http.StatusServiceUnavailable)
+					return
+				}
+			}
+		}
+		for k, values := range reply.Header() {
+			for _, value := range values {
+				w.Header().Add(k, value)
+			}
+		}
+		w.WriteHeader(reply.Code)
+		_, _ = w.Write(reply.Body.Bytes())
+	}))
+	t.Cleanup(bridge.Close)
+	proof.cfg.EnvoyURL = bridge.URL
 	rig := newOwnerStepsRig(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues, config.Project{})
-	l := &ownerStepsLive{ownerStepsRig: rig, reads: &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: t.TempDir()}}
+	l.ownerStepsRig = rig
+	l.reads = &stepRecordsLive{stepRecordsRig: rig.stepRecordsRig, root: root, cliHome: l.reads.cliHome}
 	l.reads.mintReader("owner-steps-reader")
 	return l
+}
+
+const (
+	ownerStepsControlReason                   = "owner-steps proof: observe this kept notice"
+	ownerStepsBarrierKind   record.NoticeKind = "owner-steps-observation-barrier"
+)
+
+// seedNoticeControls sends one retained notice through the daemon's outbox to each topic.
+func (l *ownerStepsLive) seedNoticeControls() {
+	l.t.Helper()
+	ctx := context.Background()
+	for _, issue := range l.issues {
+		row, err := record.NewOutboxRow(issue.key, record.Notice{Kind: "held", Role: claim.RolePlanner,
+			Reason: ownerStepsControlReason}, time.Now())
+		if err != nil {
+			l.t.Fatalf("build %s's control notice: %v", issue.key, err)
+		}
+		if err := store.Transact(ctx, l.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			return l.records.Enqueue(ctx, tx, row)
+		}); err != nil {
+			l.t.Fatalf("queue %s's control notice: %v", issue.key, err)
+		}
+	}
+	for _, issue := range l.issues {
+		l.on(issue.key)
+		topic := notify.RoleTopicPrefix + string(l.token(claim.RoleArchitect))
+		testwait.Eventually(l.t, "control notice on "+topic, func() bool {
+			l.noticesMu.Lock()
+			defer l.noticesMu.Unlock()
+			return l.positiveByTopic[topic]
+		})
+	}
+}
+
+// awaitNoticeBarrier waits for the daemon's notice rows and the subscription's ordered callbacks.
+func (l *ownerStepsLive) awaitNoticeBarrier() {
+	l.t.Helper()
+	ctx := context.Background()
+	testwait.Eventually(l.t, "the issues' notice rows to finish", func() bool {
+		for _, issue := range l.issues {
+			var pending int
+			err := l.st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind in ('notice', 'controller_notice')`, issue.key).Scan(&pending)
+			if err != nil {
+				l.t.Fatalf("read %s's notice rows: %v", issue.key, err)
+			}
+			if pending != 0 {
+				return false
+			}
+		}
+		return true
+	})
+	for _, issue := range l.issues {
+		l.on(issue.key)
+		topic := notify.RoleTopicPrefix + string(l.token(claim.RoleArchitect))
+		if err := l.bus.Publish(topic, []byte(`{"kind":"owner-steps-observation-barrier"}`)); err != nil {
+			l.t.Fatalf("publish the observation barrier to %s: %v", topic, err)
+		}
+	}
+	if err := l.bus.Flush(); err != nil {
+		l.t.Fatalf("flush the observation barriers: %v", err)
+	}
+	for _, issue := range l.issues {
+		l.on(issue.key)
+		topic := notify.RoleTopicPrefix + string(l.token(claim.RoleArchitect))
+		testwait.Eventually(l.t, "observation barrier on "+topic, func() bool {
+			l.noticesMu.Lock()
+			defer l.noticesMu.Unlock()
+			return l.barrierByTopic[topic]
+		})
+	}
 }
 
 // check runs one of the proof's checks between its `== <name>` line and its one line of outcome,
@@ -311,8 +505,33 @@ func taskLinesHold(issue, out, task string, want []stepWant) error {
 func (l *ownerStepsLive) walkDefault() {
 	l.t.Helper()
 	l.openGate(phase.Planning)
-	l.walkSteps(ownerStepsDefault)
+	for i, step := range ownerStepsDefault {
+		next := l.lastStepInto()
+		if i+1 < len(ownerStepsDefault) {
+			next = stepPhase(l.t, ownerStepsDefault[i+1])
+		}
+		if step == "reviewer" {
+			l.reviewWithHandoff(next)
+			continue
+		}
+		if step == "acceptance:owner" {
+			l.awaitOwnerStep()
+		}
+		l.runStep(step, answerPass, next)
+	}
+	l.retro()
+	l.merge()
 	l.note("%s, given no plan, walked planning, implementing, testing, reviewing, accepting (the architect's sign-off) and merging, with its retro beside the merge, and left merging on its merge for verifying or done", l.key)
+}
+
+func (l *ownerStepsLive) awaitOwnerStep() {
+	l.t.Helper()
+	topic := notify.RoleTopicPrefix + string(l.token(claim.RoleArchitect))
+	testwait.Eventually(l.t, "owner-step on "+topic, func() bool {
+		l.noticesMu.Lock()
+		defer l.noticesMu.Unlock()
+		return slices.Contains(l.noticesByTopic[topic], string(record.OwnerStepNotice))
+	})
 }
 
 // walkDefaultWithRowsDeleted is walkDefault with the issue's plan rows deleted from the daemon's
@@ -332,11 +551,63 @@ func (l *ownerStepsLive) walkDefaultWithRowsDeleted() {
 		if place+2 < len(ownerStepsDefault) {
 			next = stepPhase(l.t, ownerStepsDefault[place+2])
 		}
+		if step == "reviewer" {
+			l.reviewWithHandoff(next)
+			continue
+		}
+		if step == "acceptance:owner" {
+			l.awaitOwnerStep()
+		}
 		l.runStep(step, answerPass, next)
 	}
 	l.retro()
 	l.merge()
 	l.note("%s walked today's line to its merge", l.key)
+}
+
+// reviewWithHandoff has the reviewer complete its real handoff before approving the head.
+func (l *ownerStepsLive) reviewWithHandoff(next phase.Phase) {
+	l.t.Helper()
+	reviewer := l.worker(claim.RoleReviewer)
+	reviewer.take()
+	l.finish(reviewer, "review", api.HandoffCompleteRequest{Summary: "reviewed", Commit: stepRecordsHead}, phase.Reviewing)
+	l.approve(reviewer, l.number)
+	l.waitPhase(next)
+}
+
+// handoffsRead reads the records through the issue owner's real Dispatch session after the walk.
+func (l *ownerStepsLive) handoffsRead(issue string) {
+	l.t.Helper()
+	if err := l.checkHandoffs(issue); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+func (l *ownerStepsLive) checkHandoffs(issue string) error {
+	l.t.Helper()
+	l.on(issue)
+	owner := l.worker(claim.RoleArchitect)
+	shell := cliShell{t: l.t, dir: l.reads.cliHome, session: owner.session, base: l.dispatch.base, token: l.dispatch.token}
+	for _, step := range []struct {
+		word string
+		role claim.Role
+	}{{"plan", claim.RolePlanner}, {"implement", claim.RoleImplementer}, {"test", claim.RoleTester}, {"review", claim.RoleReviewer}} {
+		out, code := shell.bun(nil, dispatchCLI(l.reads.root), "handoff-read", "--issue", issue, "--phase", step.word)
+		_, body, found := bytes.Cut(out.stdout, []byte("\n"))
+		var handoff struct {
+			Phase   string `json:"phase"`
+			Issue   string `json:"issue"`
+			Summary string `json:"summary"`
+		}
+		if code != 0 || !found || json.Unmarshal(body, &handoff) != nil {
+			return fmt.Errorf("handoff-read of %s %s exited %d: %s%s", issue, step.word, code, out.stdout, out.stderr)
+		}
+		writer := l.worker(step.role).session
+		if handoff.Phase != step.word || handoff.Issue != issue || handoff.Summary != "written by "+writer {
+			return fmt.Errorf("handoff-read of %s %s = %+v, want the record written by %s", issue, step.word, handoff, writer)
+		}
+	}
+	return nil
 }
 
 // defaultRowsHold says whether the walk's issue, merged, holds the rows of the default steps: one

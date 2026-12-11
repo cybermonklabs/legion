@@ -2455,7 +2455,7 @@ func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testin
 	readLetOuts()
 
 	// The later notice of that tree, written while the catch-up waits and due at once.
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, woken, record.Notice{Kind: "phase-finished", Role: claim.RoleArchitect,
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, woken, record.Notice{Kind: "held", Role: claim.RoleArchitect,
 		Phase: phase.Planning, Summary: "the planner finished"}, clock.Now()))
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("drain the outbox while the catch-up waits: %v", err)
@@ -2469,7 +2469,7 @@ func TestAReadyAndALaterNoticeLeaveThePacedCatchUpWhereTheQueueHoldsIt(t *testin
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("drain the outbox at the catch-up's moment: %v", err)
 	}
-	if got := publishedTo(t, publisher, woken); fmt.Sprint(got) != "[catch-up phase-finished]" {
+	if got := publishedTo(t, publisher, woken); fmt.Sprint(got) != "[catch-up held]" {
 		t.Fatalf("published %v to the architect of %s, want the catch-up and then the notice written behind it", got, woken)
 	}
 	letOutCatchUps(t, clock, waveSize-20)

@@ -332,11 +332,8 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 	}
 }
 
-// R2: the notice that reports the move out of admitted carries no role. The gate's opening is
-// the one move out of that phase (Table), and admitted is the architect's own (phase.RoleFor), so
-// a role on the notice would tell the architect that its own phase ended. noticeFor writes the
-// notice of a move out of admitted with no role.
-func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
+// A gate opening starts the planner without a phase-finished notice.
+func TestTheGateOpeningStartsThePlannerWithoutANotice(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -354,16 +351,11 @@ func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	if got := phaseOf(t, pool, "LEGION-208"); got != phase.Planning {
 		t.Fatalf("the admitted root = %s when its tree's gate opened, want planning", got)
 	}
-	// The role is written only when there is one (record.Notice's own encoding), so an absent
-	// key and an empty one both read as "no role".
-	var kind, role, from string
-	if err := pool.QueryRow(t.Context(),
-		`select payload->>'kind', coalesce(payload->>'role', ''), payload->>'phase' from outbox
-		where kind = 'notice' and payload->>'kind' = 'phase-finished'`).Scan(&kind, &role, &from); err != nil {
-		t.Fatalf("read the phase-finished notice of the gate's opening: %v", err)
+	if notices := noticesOf(t, pool, "LEGION-208", "phase-finished"); len(notices) != 0 {
+		t.Fatalf("phase-finished notices = %+v, want none", notices)
 	}
-	if kind != "phase-finished" || role != "" || from != string(phase.Admitted) {
-		t.Fatalf("notice = %s role %q phase %s, want a phase-finished for admitted carrying no role", kind, role, from)
+	if starts := roleStartsOf(t, pool, "LEGION-208", claim.RolePlanner); len(starts) != 1 {
+		t.Fatalf("planner starts = %+v, want one", starts)
 	}
 }
 
