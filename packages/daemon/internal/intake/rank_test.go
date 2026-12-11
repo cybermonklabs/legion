@@ -28,12 +28,15 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := envelopeJSON(t, "dispatch-206", "dispatch", fmt.Sprintf(`{"id":206,"project":"CAPTURE","seq":6,"type":%q,"payload":%s}`, tc.typ, tc.payload))
-			got, err := decodeMessage("notifications.dispatch.project.CAPTURE."+tc.typ, "CAPTURE", nil, data, nil)
+			got, err := decodeMessage("notifications.dispatch.project.CAPTURE."+tc.typ, "CAPTURE", nil, nil, data, nil)
 			if err != nil || !reflect.DeepEqual(got.Fact, tc.want) {
 				t.Fatalf("decodeMessage = %v, %v, want %v and no error", got.Fact, err, tc.want)
 			}
 			if tc.want != nil && (got.EventID != "rank:CAPTURE:dispatch-206" || got.Source != "dispatch") {
 				t.Errorf("decoded event = %s/%s, want dispatch/rank:CAPTURE:dispatch-206", got.Source, got.EventID)
+			}
+			if tc.want != nil && (got.EnvelopeID != "dispatch-206" || got.ProjectKey != "CAPTURE" || got.ClaimedSeq != 6) {
+				t.Errorf("decoded delivery identity = %+v, want raw dispatch-206, subject project CAPTURE and claimed sequence 6", got)
 			}
 		})
 	}
@@ -46,7 +49,7 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 	const subject = "notifications.dispatch.issue.OTHER.OTHER-7.issue.updated"
 	for _, watched := range []bool{false, true} {
 		calls := 0
-		got, err := decodeMessage(subject, "CAPTURE", nil, data, func(key string, blockers []string) bool {
+		got, err := decodeMessage(subject, "CAPTURE", nil, nil, data, func(key string, blockers []string) bool {
 			calls++
 			if key != "OTHER-7" || !slices.Equal(blockers, []string{"CAPTURE-3"}) {
 				t.Errorf("RankWatch = %q, %v, want OTHER-7 and CAPTURE-3", key, blockers)
@@ -61,11 +64,14 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 		if err != nil || calls != 1 || got.EventID != eventID || !reflect.DeepEqual(got.Fact, want) {
 			t.Errorf("watched %t: decoded %+v, calls %d, error %v; want %v and one call", watched, got, calls, err, want)
 		}
+		if got.EnvelopeID != "dispatch-301" || watched && (got.IssueKey != "OTHER-7" || got.ClaimedSeq != 31) {
+			t.Errorf("decoded delivery identity = %+v, want raw dispatch-301 and the watched event's foreign key and sequence", got)
+		}
 	}
 	// Another project's message is never this daemon's give-up: one that does not decode is no
 	// fact, with or without the watch.
 	for _, watch := range []func(string, []string) bool{nil, func(string, []string) bool { return true }} {
-		if got, err := decodeMessage(subject, "CAPTURE", nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
+		if got, err := decodeMessage(subject, "CAPTURE", nil, nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
 			t.Errorf("watch %t: decoded %+v, %v, want no fact and no error", watch != nil, got, err)
 		}
 	}
@@ -74,30 +80,41 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 // A project's update and another project's watched issue event are applied by every daemon that
 // hears them, and the processed events of the daemons of one database share one table, so each
 // daemon's fact is recorded under an id of its own: the first daemon to apply the event does not
-// make it a duplicate for the next. Control: with Dispatch's own id kept, the second decode below
-// names the same id as the first.
+// make it a duplicate for the next. Both daemons consume the captured cues through their stored
+// event readers, then consume a duplicate with no further read.
 func TestARankInputIsProcessedOncePerDaemon(t *testing.T) {
 	t.Parallel()
-	update := envelopeJSON(t, "dispatch-406", "dispatch", `{"id":406,"project":"SHARED","seq":9,"type":"project.updated","payload":{"key":"SHARED"}}`)
-	issue := envelopeJSON(t, "dispatch-407", "dispatch",
-		`{"id":407,"issue_key":"SHARED-2","project":"SHARED","seq":12,"type":"issue.updated","payload":{"key":"SHARED-2","status":"todo","blocked_by":[]}}`)
-	watch := func(string, []string) bool { return true }
-	ids := map[string]string{}
-	for _, daemon := range []string{"ALPHA", "BETA"} {
-		heard, err := decodeMessage("notifications.dispatch.project.SHARED.project.updated", daemon, nil, update, watch)
-		if err != nil || heard.Fact == nil {
-			t.Fatalf("%s decoded the project update to %+v, %v; want a fact", daemon, heard, err)
-		}
-		foreign, err := decodeMessage("notifications.dispatch.issue.SHARED.SHARED-2.issue.updated", daemon, nil, issue, watch)
-		if err != nil || foreign.Fact == nil {
-			t.Fatalf("%s decoded the issue event to %+v, %v; want a fact", daemon, foreign, err)
-		}
-		for _, id := range []string{heard.EventID, foreign.EventID} {
-			if other, seen := ids[id]; seen {
-				t.Errorf("%s and %s record a rank input under one processed-event id %q", other, daemon, id)
+	alpha := newRankReadBack(t, "ALPHA")
+	beta := newRankReadBackOn(t, "BETA", alpha.raw)
+	subject, envelope := capturedProjectEnvelope(t)
+	pair := readBackPair(t, "issue-updated")
+	for i, r := range []*rankReadBack{alpha, beta} {
+		t.Run(r.run.spec.Project, func(t *testing.T) {
+			r.setProjectAnswer(readBackCapture(t, "project-updated.log.json"))
+			r.setIssueAnswer(readBackCapture(t, "issue-updated.ids.json"))
+			for _, cue := range []struct {
+				subject string
+				data    []byte
+			}{{subject, envelope}, {pair.subject, pair.envelope}} {
+				for _, seq := range []uint64{10, 11} {
+					d := r.deliver(r.message(cue.subject, cue.data, seq, readBackStored))
+					requireAsked(t, d, 1, 0, 0)
+				}
 			}
-			ids[id] = daemon
-		}
+			r.requireRankReads(t, []feedRead{{"ACME", 5}}, []feedRead{pair.asked()})
+			want := []Fact{ProjectUpdated{Project: "ACME", Seq: 2},
+				ForeignIssue{Key: pair.key, Seq: pair.seq, Status: "todo", Blockers: []string{}}}
+			read, applied := r.facts.handed()
+			if !reflect.DeepEqual(read, want) || !reflect.DeepEqual(applied, want) {
+				t.Errorf("%s read %v and applied %v, want each cue once: %v", r.run.spec.Project, read, applied, want)
+			}
+			for _, id := range []string{"dispatch-5", pair.eventID()} {
+				marker := rankEventID(r.run.spec.Project, id)
+				if all, these := r.processed(marker); all != 2*(i+1) || these != 1 {
+					t.Errorf("processed events = %d, %d for %s, want %d and 1", all, these, marker, 2*(i+1))
+				}
+			}
+		})
 	}
 }
 
