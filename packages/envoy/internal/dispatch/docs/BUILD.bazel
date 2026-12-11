@@ -99,6 +99,7 @@ go_library(
         "storedorder.go",
         "task_progress.go",
         "testhooks.go",
+        "testhooks_late_publication.go",
         "testhooks_rooms.go",
         "tree.go",
         "typed_sources.go",
