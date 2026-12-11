@@ -306,10 +306,10 @@ package's test binary under the `e2e` tag, and pi-legion; the test job restored
 it while it ran the daemon's Go suite and does not now), go-docs (docs, and the build job
 of docs-pages.yaml, which saves it), go-envoy (envoy-e2e-local, envoy-session-stall and
 envoy-refill, which build the same listener and natsd, listener-server-change and
-envoy-go-build, which build the listener, and envoy-go-checks, whose script tests run under the
-setup they had in envoy-go-build's job, whose readme-guard job builds the Dispatch server
-twice), go-envoy-test (envoy-go, whose Bazel tests start host go
-builds, the multiprocess
+envoy-go-build, which builds the listener and the paired architecture-check and spec-check commands,
+and envoy-go-checks, whose script tests run under the setup they had in envoy-go-build's job;
+envoy-go-build's readme-guard job builds the Dispatch server twice), go-envoy-test (envoy-go,
+whose Bazel tests start host go builds, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the dispatch-memory job of
@@ -387,11 +387,13 @@ standalone composite actions: `architecture-check-<os>-<arch>-go<version>-<hash>
 Without a `binary` input, each action restores its family and saves it itself, from
 $RUNNER_TEMP/architecture-check or $RUNNER_TEMP/spec-check and not from the Go caches above,
 keyed on the Go version and the SHA-256 of packages/envoy/go.sum (a miss restores the newest
-entry of that Go version). The ci-caches.yaml job of the action's name fills it on main.
+entry of that Go version).
 Each standalone action saves only on a miss of the exact key in a push, schedule or
 workflow_dispatch run, into the scope of the ref it ran on.
-envoy-go-build instead builds both commands together in disposable stores and passes their
-binaries to the actions, so those calls restore and save neither family
+Other repositories that call these standalone actions fill their entries through those saves.
+ci-caches.yaml fills neither standalone family.
+envoy-go-build instead restores go-envoy before building both commands together and passes their
+binaries to the actions, so those calls restore and save neither standalone family
 (.github/ci-notes/ci-job-envoy-go-build.md#one-build-for-the-paired-dispatch-checks).
 Rule 14 of check-workflow-files.sh (`.github/scripts/ci_workflow_rules.py#check_cache_round_trip`)
 reads each restore of a composite action once for every call, with that call's inputs or the
@@ -4358,11 +4360,10 @@ means a step before it wrote the module cache. Read on 2026-11-24 over the 22 jo
 run 45317043698 (ci.yaml dispatched, every job selected) and the jobs of ci-caches.yaml run
 45323050174, lint's go-notices restore was the only one with such a line. A reading of every step
 before every restore of every workflow file, and of the scripts, actions and test files those steps
-run, found one other step that writes a path its restore names, in the envoy fill below. Two
-earlier checkers build elsewhere: envoy-go-build builds the architecture-note and spec-file
-commands together before its restore of the module cache, using disposable module and build
-stores under `$RUNNER_TEMP/dispatch-checks` (.github/scripts/build-envoy-command.sh), then passes
-their binaries to the actions.
+run, found one other step that writes a path its restore names, in the envoy fill below.
+envoy-go-build restores go-envoy before its paired architecture-note and spec-file build.
+The helper (.github/scripts/build-envoy-command.sh) uses the restored module and build stores,
+then passes the binaries to the actions; no second restore of those stores follows.
 No job restores `~/.bun/install/cache` or `node_modules`.
 The root `postinstall` runs `packages/contracts/scripts/gen-api.ts`, which assembles the two OpenAPI JSON documents under `packages/contracts/schemas/` and writes the two Dispatch API type modules under `packages/contracts/src/`, starting no Go command.
 Those outputs are not restored cache paths, so this `bun install` writes no restored path.

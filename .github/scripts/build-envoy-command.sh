@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The build of the commands of the composite actions .github/actions/architecture-check and
-# .github/actions/spec-check. Their standalone builds and the paired CI build run it as
+# .github/actions/spec-check. Their standalone builds, the paired CI build and its cache fill run it as
 #
 #   bash .github/scripts/build-envoy-command.sh \
 #     <binary directory> <module cache> <build cache> <package>...
@@ -40,8 +40,8 @@ cd "$module"
 #   `go env -w` file instead, so the variable alone does not clear a flag a runner image set.
 # - GOOS and GOARCH unset: a job that cross-compiles its own code cannot make a binary this runner
 #   cannot run.
-# - GOMODCACHE and GOCACHE: stores for these commands alone, shared within a paired build and
-#   independent for each standalone action, never the caller's.
+# - GOMODCACHE and GOCACHE: the stores the caller names. Standalone actions each use their own
+#   stores; the paired CI build and its fill use go-envoy's restored stores.
 env -u GOOS -u GOARCH \
   GOWORK=off GOTOOLCHAIN=local GOFLAGS= GOENV=off \
   GOMODCACHE="$module_cache" GOCACHE="$build_cache" \
