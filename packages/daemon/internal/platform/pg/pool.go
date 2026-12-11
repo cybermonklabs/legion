@@ -110,9 +110,6 @@ func (p *Pool) logger() *slog.Logger {
 	return slog.Default()
 }
 
-// ConnConfig returns a copy of the connection configuration.
-func (p *Pool) ConnConfig() *pgx.ConnConfig { return p.pool.Config().ConnConfig.Copy() }
-
 // storableArgs is the argument rule: args, with each string argument that the store's text rule
 // changes (storetext.Changes) given as a *string to the same text, in a copy of args. pgx sends a
 // plain string in text format as it is, without asking the codec of its parameter's type, and a
