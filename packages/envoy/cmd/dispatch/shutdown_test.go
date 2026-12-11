@@ -1394,7 +1394,9 @@ func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay stri
 // and a probe's failure once the relay freezes is the freeze's. That probe is the health pool's
 // first read, and pays its cold dial: it waits for the database's answer up to the test's give-up,
 // not within the store's bound (store.HealthProbeTimeout), which the rows below test on fakes of
-// their own, so a database that never answers fails the test there, with the probe's own
+// their own. A database that never answers the dial fails the test on the test database URL's own
+// connect_timeout (testdb.WithConnectDeadline), and one that answers the dial but never the read on
+// the open connection fails it at the probe's deadline, the test's give-up, with the probe's own
 // context.DeadlineExceeded. The pool pings every connection it hands out, as pgxpool pings one idle
 // for over a second, so a connection taken once the relay has frozen is held by a ping the frozen
 // database never answers, without the test waiting out that second. The pool closes when the test

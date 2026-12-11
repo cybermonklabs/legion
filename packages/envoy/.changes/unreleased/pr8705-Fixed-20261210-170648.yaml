@@ -12,8 +12,9 @@ body: |-
   limit of `TestHealthzAnswersWhileEveryPooledConnectionIsHeld`.
   The shutdown tests' first probe through their database relay (`relayedPool`) waits for the
   database's answer up to the test's give-up too, so a first connection slower than two seconds no
-  longer fails that setup, and a database that never answers fails it there with the probe's own
-  deadline.
+  longer fails that setup. A database that never answers the probe's first dial fails the setup on
+  the test database URL's own `connect_timeout`, and one that answers the dial but never the read
+  on the open connection fails it at the probe's deadline, the test's give-up.
 time: 2026-12-10T17:06:48Z
 custom:
     Issue: pr8705
