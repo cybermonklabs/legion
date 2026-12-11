@@ -11,7 +11,8 @@ derivation of two lines moves here too, as that check's refusal says, and its pl
 is shell and stays with its command.
 The router's inline `scope` body runs before checkout; [Scope before checkout](#scope-before-checkout) explains why it cannot call a repository script.
 In the text moved here, "this file" and "this workflow" refer to `.github/workflows/ci.yaml`,
-where every one of these comments first stood.
+where most of these comments first stood.
+Text moved here from .github/workflows/ci-job-models.yaml names that file, and the job, step or key it is about.
 
 ## How the changes job selects jobs and targets with Bazel
 
@@ -2370,6 +2371,12 @@ lane input and the caller's units in `bazel_units` decide which of them run, and
 its `job` input, names its artifacts, its read of its own jobs and its report
 (.github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file).
 
+## Why GOPROXY falls through to direct
+
+The workflow-level env of .github/workflows/ci-job-models.yaml sets GOPROXY, which every job of that file reads, to `https://proxy.golang.org|direct`.
+A `|` between proxy entries makes a go command fall through to the next source after ANY error, where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
+A download from proxy.golang.org can fail mid-stream for a module whose hash go.sum already holds; with `|direct` the command then fetches the same bytes straight from the source and checks them against go.sum, so this is a second path, not a weaker check.
+
 ## What the tooling-checks job runs
 
 The steps a pull request runs: the Claude Code plugin's build, check and pack as the release
@@ -3506,7 +3513,7 @@ tests, the hold property mutex in the simulator, the witness bothEntered as the 
 negation, the planted fault acquire-without-guard applied alone and reverted, mutex in TLC, and
 the replay test of packages/envoy/modelreplay/fixturelock. Each Quint step is one call of
 .github/scripts/quint-check.sh from the model's directory, the script every Quint model's steps
-call, whose header says what each kind runs. Quint exits 1 for a violation and for an error
+call, whose header says what each kind runs and passes on. Quint exits 1 for a violation and for an error
 alike, so the script reads the `status` of Quint's `--out` JSON with jq: a hold step passes only
 on `ok`, and a step that needs a trace only on `violation` with a trace in `--out-itf` of at least
 one state whose status is `violation`. Quint also reports `violation` with no trace where the
@@ -3521,6 +3528,7 @@ the script keeps TLC's trace of it. It does not go through `quint verify --backe
 breaks would pass a step that must find a violation of the invariant. The simulator runs take the
 seed 0x51a7, 10000 samples, 12 steps and one thread, so two runs at one commit give the same
 verdicts.
+model-fixture's step check-fixture-go-lock-agrees-with-the-model replays the traces the pinned Quint writes against packages/envoy/modelreplay/fixturelock, and go test's `-v` prints the PASS row and each trace the test read.
 Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
 test.job names this job's check run, and the job ends with the outcomes step, which writes one line
 for each, and the results step, before its ci-ok report
@@ -3549,15 +3557,15 @@ this job passes `--temporal`.
 
 .github/actions/install-model-tools installs Quint, its evaluator, the JRE and Apalache from their
 pinned rows, and puts Quint and the JRE's bin directory on PATH, since Apalache's server runs as the
-`java` PATH finds. A step before the checks, .github/scripts/start-apalache-server.sh, starts the
+`java` PATH finds. model-fixture's step before the checks, "Start the pinned Apalache server", runs .github/scripts/start-apalache-server.sh, which starts the
 pinned `apalache-mc server` on localhost:8822, where Quint looks for one before it starts its own,
 so every transpile of the job shares it; each job and part that runs TLC starts it the same way.
 Each TLC run takes one worker and a 2 GB heap, `--heap 2G --workers 1`, which the script
 hands to TLC.
 
 The job runs in no legs. Its checks other than TLC took 7.3 s in a pod, where TLC does not run,
-since no pod holds a JDK; its timeout-minutes is 10, room for the install, the server's start, the
-TLC runs and the Go test's build.
+since no pod holds a JDK, so they end in under a minute there.
+model-fixture's timeout-minutes is 10, room for the install of the pinned tools, the Apalache server's start, the TLC runs and the Go test's build.
 
 A new model adds its job to ci-job-models.yaml under a ci.yaml job of its own, with Bazel units and
 its own steps target, in the same form, and its deep parts as legs of formal-models-deep
@@ -3579,10 +3587,12 @@ names what must catch it. `lake build Airlock.<theorem>`: the build must fail, a
 names must be inside a theorem of Airlock/Proofs.lean, the named one among them, so a mutant that
 does not build, or breaks the build elsewhere, catches nothing. `comparison`: a test of the
 comparison must fail, not the build. Each mutant prints its name, what caught it and its time.
+The Go mutants' step, check-airlock-comparison-catches-each-go-mutant, applies each mutant whose line names the comparison, which must then fail on a test of its own, not on a build that failed.
+The Lean mutants' step, check-airlock-proofs-catch-each-lean-mutant, applies each mutant whose line names a theorem, and is model-airlock's last check step, since the model it leaves built is the last mutant's.
 AIRLOCK_MODEL names the program lake build writes, and each step that runs the comparison refuses
-an AIRLOCK_MODEL that names none, since a test that finds no model skips. The job restores the
+an AIRLOCK_MODEL that names none, since a test that finds no model skips. model-airlock's two cache restore steps restore the
 elan home (ci-caches.md#the-elan-home) and the fuzz corpus formal-models-deep's fuzz part keeps
-(ci-caches.md#the-fuzz-corpus-family), and saves nothing; its fuzz step starts from the committed
+(ci-caches.md#the-fuzz-corpus-family), and the job saves nothing; its fuzz step starts from the committed
 seeds and that corpus.
 Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
 test.job names this job's check run, and the job ends with the outcomes step, which writes one line
@@ -3590,8 +3600,8 @@ for each, and the results step, before its ci-ok report
 (#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
 
 The job runs in no legs: its checks took 3 min 37 s in a pod, 2 min 20 s of it the fuzz step, within
-the five minutes a model's fast check has on the CI runner. Its timeout-minutes is 10, room for the
-checkout, the restores of the corpus and the elan home, and the Go builds.
+the five minutes a model's fast check has on the CI runner. model-airlock's timeout-minutes is 10, room for the
+checkout, the restores of the fuzz corpus and the elan home, and the Go builds.
 
 ## What model-plan-workflow runs
 
@@ -3634,11 +3644,14 @@ Each witness check first runs in the simulator, then uses TLC fallback on the sa
 The fallback uses a 2G heap and one worker.
 Simulator `violation` with a trace of at least one state whose status is `violation`, or TLC exit 12, passes that check; a simulator `violation` with no trace, which Quint gives where the module's init admits no state, fails it with no TLC run, and so do simulator errors and every other TLC exit; a simulator `violation` with a trace of the status `ok`, which Quint gives where a later sample's init gives no state, is no verdict, as `ok` is, so TLC decides.
 Only the witness legs install pinned Java and Apalache and start the shared server.
+model-plan-workflow's setup-go step, the anchor `fast-go`, installs the Go that packages/envoy/go.mod names, since the outcomes and results steps at a job's end build their commands with it; the other four jobs alias it.
 The gen leg runs the generator tests under .github/scripts/bun_test_run.py, keeps their reports, and typechecks tests/models/plan-workflow/tsconfig.json.
 For each measured leg, sizing sums each checker step's slowest time across run 48364514902 at `792064e1` and run 48396934736 at `ee3d927f`.
 That sum must be at most 240 s: 20% under the 5 minutes within which R4 has a fast leg's checker steps end, which leaves room for a slower runner.
 Each leg's timeout-minutes is the larger of its earlier limit and twice its checker steps' slowest measured seconds plus its largest measured setup, rounded up to a minute, as the table below gives it; a new leg whose checker steps have no measured time keeps the limit of the leg it came from.
 The fixture legs' earlier limit is 6.
+model-plan-workflow's timeout-minutes gives each of its five legs its limit by that rule, and no leg of that job installs Java; model-plan-workflow-tests's timeout-minutes gives each of its three legs its own by the same rule.
+model-plan-workflow-fixtures's timeout-minutes gives each leg its fixture's limit by the rule of the other legs, but 6 to a leg that only typechecks and 7 to composition-interruption-scope's leg at 0x6543.
 
 Each leg of model-plan-workflow-fixtures samples one disposition or composition fixture of examples.qnt alone: disposition-cancel, disposition-invalid, disposition-check, composition-needs, composition-cycle, composition-missing, composition-handover, composition-subset, composition-views, composition-default-child, composition-readiness, composition-legacy, composition-interruption, composition-interruption-scope or composition-labelled-handover.
 plan_workflow.qnt's init draws one setup of all of them, so the approved leg's run is no sample of each such fixture.
@@ -3649,7 +3662,7 @@ A leg typechecks its module, then holds all 33 properties there at seed 0x6542, 
 composition-needs, composition-cycle and composition-missing instead typecheck in one leg, the part `typecheck`, and hold in another, the part `hold`, which uploads the trace: in one leg their two steps took 250 s, 261 s and 290 s in run 48364514902, and each hold alone took at most 238 s.
 The three are only in the matrix's `include`, since GitHub merges an entry of `include` that keeps a listed fixture into that fixture's leg rather than adding a leg.
 Each of their legs names its part, so each step's `if:` and the outcomes step's `--leg` read it; a leg that kept the typecheck with no part would have the hold step's `if:` name the three fixtures.
-composition-interruption-scope instead holds in two legs, at seed 0x6542 and at seed 0x6543, 1,000 samples and 30 steps each, uploads each leg's traces as `trace-plan-workflow-fixtures-composition-interruption-scope-<seed>-<attempt>`, and runs no typecheck in its leg at 0x6543; each leg's hold is a check of its own, plan-workflow-fixtures-hold-composition-interruption-scope and plan-workflow-fixtures-hold-composition-interruption-scope-seed-0x6543, so the fixture holds only where both legs pass and both ran.
+composition-interruption-scope instead holds in two legs, the two entries of the matrix's `include` that name it, at seed 0x6542 and at seed 0x6543, 1,000 samples and 30 steps each, uploads each leg's traces as `trace-plan-workflow-fixtures-composition-interruption-scope-<seed>-<attempt>`, and runs no typecheck in its leg at 0x6543; each leg's hold is a check of its own, plan-workflow-fixtures-hold-composition-interruption-scope and plan-workflow-fixtures-hold-composition-interruption-scope-seed-0x6543, so the fixture holds only where both legs pass and both ran.
 composition-missing's part `hold` is two legs in the same way, at seed 0x6542 and at seed 0x6543, 1,000 samples and 30 steps each, since its one hold at seed 0x6542 and 2,000 samples took 238 s, 232 s and 244 s in runs 48364514902, 48396934736 and 48420153892, the last over 240 s; neither of the two legs has a time yet.
 Each of the two legs uploads its traces as `trace-plan-workflow-fixtures-composition-missing-<seed>-<attempt>`, and each one's hold is a check of its own, plan-workflow-fixtures-hold-composition-missing and plan-workflow-fixtures-hold-composition-missing-seed-0x6543, so the fixture holds only where both legs pass and both ran; neither leg typechecks, as the leg of the part `typecheck` does that.
 Dispatch keeps each result of a check of the spec files as a row of its own and lists a commit's rows newest first (`packages/envoy/internal/dispatch/specresults/specresults.go#Results`), combining none into one verdict, so one check written by both legs would let the later leg's result stand above the earlier one's.
@@ -3662,9 +3675,9 @@ The family, its shards and the corpus modules have no composition input and no l
 A leg's outcomes step takes the checks of its job whose ids begin with the leg's prefix (#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks), so two legs of one job whose ids share a prefix would each take both legs' checks, and each would write the other's skipped steps as could_not_run over the results of the leg that ran them.
 So each leg takes its checks in one of three ways: by a prefix that no other leg of its job has, `--leg`, as the checks-test, approved and gen legs of the caller's job and the legs of model-plan-workflow-tests and of model-plan-workflow-composition-tests do; by a suffix that sets its declarations apart, `--suffix`, as each fixture leg does, beside `--leg plan-workflow-fixtures` or, in a leg of one part, `--leg plan-workflow-fixtures-<part>`; or by the list of its check ids, `--checks`, as each witness leg and each typecheck leg of the caller's job does, since the 43 witness ids share the one prefix `plan-workflow-witnesses-` and the eight typecheck ids the one prefix `plan-workflow-checks-typecheck-`.
 With `--checks`, .github/scripts/model-outcomes.sh takes the listed steps and declarations alone and passes over each other check step of the job that the leg skipped, so that no leg writes another leg's result; it fails the job, after it writes the listed lines, where a check step outside the list ran, and it refuses a listed id that no step or no declaration of the job has.
-Each witness step names its group in its `if:`, and the outcomes step's CHECKS lists the ids of that group's steps, so a step that its group's list omits runs and fails its leg rather than losing its result.
+Each witness step of model-plan-workflow-witnesses names its group in its `if:`, and that job's outcomes step's CHECKS lists the ids of that group's steps, which `--checks` takes alone, so a step that its group's list omits runs and fails its leg rather than losing its result.
 The two are not one list because each step's `if:` would then spell its own id, which takes .github/workflows/ci-job-models.yaml past its 64,000-byte limit.
-Each typecheck step names its leg in its `if:`, as a witness step names its group, and the caller's job's outcomes step's CHECKS lists the ids of each typecheck leg's steps; that step passes `--checks` in those two legs and `--leg plan-workflow-<leg>` in the other three.
+Each typecheck step names its leg in its `if:`, as a witness step names its group, and the outcomes step of model-plan-workflow, the caller's job, lists in its CHECKS the ids of each typecheck leg's steps, since the two legs' ids share one prefix; that step passes `--checks` in those two legs and `--leg plan-workflow-<leg>` in the other three.
 faults_test.qnt is a leg of model-plan-workflow-tests and not of the caller's job because its check id, plan-workflow-checks-test-faults, is a prefix of plan-workflow-checks-test-faults-deep, so no `--leg` of one job sets the two apart.
 Each declaration's test.job is its job's check-run name with no leg, as `packages/envoy/internal/dispatch/checkrunjob/checkrunjob.go#JobOf` maps the check run of a leg, so each job lists its own checks and its legs share them out.
 
@@ -3764,7 +3777,7 @@ A leg holds one test module at most, the finest split R4 allows, so a test modul
 A run at the final head measures each leg, v44_test.qnt's and v44_continuation_test.qnt's among them.
 
 Bazel selects the five jobs as one, through the unit `model-plan-workflow/model-plan-workflow`.
-Each of the five writes that unit and its targets the same way in its env, so the selector reads one unit that every leg of the five runs, and it refuses a unit that two sub-jobs write differently.
+Each of the five writes that unit and its targets the same way in its env, model-plan-workflow's anchor `fast-unit`, which the other four alias, so the selector reads one unit that every leg of the five runs, and it refuses a unit that two sub-jobs write differently.
 Its targets are `//tests/models:bun_test_plan_workflow_gen`, `//tests/models:typecheck_plan_workflow_gen` and `//.github/ci/jobs:model-plan-workflow_steps`.
 The Bun targets declare the whole model directory, including the README, corpus source and shape table, committed plans and generator fixtures.
 The steps target holds that directory, the committed fixture modules among them, the model tools and Bun setup, Bun install inputs, report wrapper and upload action, ci-ok reporting and the shared model result-reporting sources.
@@ -3824,7 +3837,7 @@ The called file's `models` input excludes the legs of every model it does not na
   name no seed; with one thread the seed alone replays the run. On a violation the script prints
   the states of the run's trace and keeps it at
   `$RUNNER_TEMP/traces/fixture-hold-mutex-<seed>.itf.json`, named by its one property, and it
-  writes the seed and that path to the step's outputs, which the upload reads.
+  writes the seed and that path to the outputs (GITHUB_OUTPUT) of formal-models-deep's step check-fixture-simulate, which the upload reads.
 - `fixture-tlc`: the hold properties through TLC's own command, 2 workers and a 4 GB heap, the
   script's `tlc` kind. It transpiles the model with `quint compile --target=tlaplus --main fixture
   --invariant true`, against the pinned Apalache server a step before it starts, writes a wrapper
@@ -3834,11 +3847,15 @@ The called file's `models` input excludes the legs of every model it does not na
   `$RUNNER_TEMP/traces/fixture-hold-tlc.json`: Quint's TLC path keeps no trace and deletes its
   output. It passes only on TLC's exit 0 with at least one distinct state counted, and names any
   other exit status.
+  formal-models-deep's step check-fixture-tlc runs after the leg's step "Start the pinned Apalache server", which starts that server on localhost:8822, where Quint looks for one before it starts its own, so every transpile of the leg shares it.
+  The job's install step gives both fixture legs Quint and its evaluator on PATH, and fixture-tlc the JRE and Apalache too, each from its pinned row.
 - `airlock-fuzz`: FuzzAirlock with `go test -fuzz` for 1,800 seconds, from the committed seeds and
   the corpus of `formal-models-fuzz-<os>-<arch>-airlock:` that the leg restores, and saves on main
   after a run that passed (ci-caches.md#the-fuzz-corpus-family). Go writes an input that fails to
   testdata/fuzz/FuzzAirlock under its hash, and the leg keeps it as the artifact
   `airlock-FuzzAirlock-<hash>`.
+  formal-models-deep's step check-airlock-fuzz refuses an AIRLOCK_MODEL that names no built model, since a test that finds no model skips.
+  Its step "Save the fuzz corpus on main" runs on main alone, after a run that passed: main's cache scope is the one every later run reads, and the key carries the run's id and attempt, so no two saves take one key.
 - plan-workflow-compile: one compile of tests/models/plan-workflow/family_data.qnt in each run that has the job, through the `compile` kind of .github/scripts/quint-check.sh.
   The facade is generated by gen/texts.ts from the canonical family bounds and property lists; its committed-output drift test refuses an omitted property or changed bound.
   It binds `workflow` at the family's bounds with its plans the TLA+ constant FAMILY_PLANS.
@@ -3849,7 +3866,7 @@ The called file's `models` input excludes the legs of every model it does not na
   Its name has no attempt, so a failed-part-only rerun reads the original artifact.
   The compile took 3,812 s in a build Job of 4 CPUs, and a compile with 1, 8 or 1,024 plans in the module as long or longer, so the deep run compiles once and each TLC part reads its plans as data.
   On GitHub's runner, `ubuntu-24.04-arm`, the compile step took 8,438 s and the job 8,484 s in run 48592901212, so the job's limit is 283 minutes, twice the job's 141.4 minutes.
-- Each TLC part needs that job and runs where it failed too (`!cancelled()`), so that it is never skipped: it downloads the artifact, writes its data module with gen/families.ts, and runs the `tlc-data` kind on the downloaded module with the SHA-256 the compile job gave.
+- Each TLC part, a leg of plan-workflow-tlc or of a shard job, needs that job and runs where it failed too (`!cancelled()` in its job's `if:`), so that it is never skipped: it downloads the artifact, writes its data module with gen/families.ts, and runs the `tlc-data` kind on the downloaded module with the SHA-256 the compile job gave.
   That kind refuses a missing module and one of another SHA-256, so a part whose download or check fails fails and never passes.
   It writes the wrapper and its config with `CONSTANT FAMILY_PLANS <- PlansData`, and runs the tlc kind's TLC command with no Quint, no transpile and no Apalache server.
 - plan-workflow-tlc's legs, each a part named in its matrix (selected by `inputs.deep-scope`: five daily parts on `daily`, two equality parts on `weekly`, all seven on `dispatch` or `all`), 360 minutes each:
@@ -3897,8 +3914,8 @@ Each leg ends with the outcomes step and the results step
 The outcomes step runs .github/scripts/formal-models-deep-outcomes.sh, which runs model-outcomes.sh with the part's model id and selects a fixture or airlock part's one check step through `--leg <part>`.
 It selects a plan-workflow part's checker steps through OUTCOMES_LEG and OUTCOMES_SUFFIX, passed as `--leg` and `--suffix`, and its declarations through OUTCOMES_JOB, the check-run name of the part's job.
 The script holds what the step's expression held, the model id of each fixture and airlock part among it, so that ci-job-models.yaml stays within 64,000 bytes.
-Every leg installs the Go that packages/envoy/go.mod
-names, since both steps build commands of it.
+Every leg's setup-go step installs the Go that packages/envoy/go.mod
+names, since both steps build commands of it; in the job formal-models-deep, the airlock-fuzz leg runs go test with it too.
 A plan-workflow part's step after its install, .github/scripts/plan-workflow-deep-part.sh, reads the part's kind, text, shard and plan off its leg's matrix.
 It writes them to the job's environment with PART, OUTCOMES_MODEL, OUTCOMES_JOB, OUTCOMES_LEG and OUTCOMES_SUFFIX, HOLDS, the fast run's HOLDS anchor, the paths of the compiled module and the data module and the generator's arguments for a part on the compiled module, and, for a part that is no shard, the keep lists of its text.
 The script holds the keep lists DEEP_KEEPS, FAMILY_KEEPS, CORPUS_KEEPS and SIM_KEEPS, which the step's env held.
@@ -3906,7 +3923,7 @@ Each is a JSON object of the formerly violate properties a text keeps, by text.
 Keeping the lists in the script leaves ci-job-models.yaml within 64,000 bytes.
 It writes an empty kind where the install failed, so no checker step of the part runs, while the outcomes step still reads the part's leg and suffix.
 
-Each leg's timeout-minutes is its own, read off the part by name, since a matrix value beside the
+Each leg's timeout-minutes in the job formal-models-deep is its own, read off the part by name, since a matrix value beside the
 part would join the part in the check run's name: 15 for `fixture-simulate`, whose 200000 samples
 took 40 s on one thread in a pod; 30 for `fixture-tlc`, whose search of the fixture takes seconds
 after the installs of the JRE and Apalache and the server's start, which model-fixture's 10

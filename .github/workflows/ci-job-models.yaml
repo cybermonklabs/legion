@@ -41,11 +41,7 @@ on:
           which reports each job's results of its spec checks to Dispatch.
         required: false
 
-# A `|` between proxy entries makes a go command fall through to the next source after ANY error,
-# where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
-# A download from proxy.golang.org can fail mid-stream for a module whose hash go.sum already
-# holds; with `|direct` the command then fetches the same bytes straight from the source and
-# checks them against go.sum, so this is a second path, not a weaker check.
+# why: .github/ci-notes/ci.md#why-goproxy-falls-through-to-direct
 env:
   GOPROXY: https://proxy.golang.org|direct
 
@@ -54,8 +50,6 @@ jobs:
   model-fixture:
     if: inputs.job == 'model-fixture'
     runs-on: ubuntu-24.04-arm
-    # The checks end in under a minute in a pod; the rest is the install of the pinned tools, the
-    # Apalache server's start and the Go test's build.
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -78,12 +72,8 @@ jobs:
         uses: ./.github/actions/install-model-tools
         with:
           java: 'true'
-      # Quint uses the Apalache server that answers on localhost:8822 and starts one of its own only
-      # where none does, so every transpile of this job shares this one.
       - name: Start the pinned Apalache server
         run: &apalache-server '"$GITHUB_WORKSPACE/.github/scripts/start-apalache-server.sh"'
-      # Each Quint check is one call of .github/scripts/quint-check.sh from the model's directory, whose
-      # header says what each kind runs and passes on.
       - id: check-fixture-model-typechecks
         name: Typecheck the fixture model
         working-directory: tests/models/fixture
@@ -112,8 +102,6 @@ jobs:
         name: Hold mutex in TLC
         working-directory: tests/models/fixture
         run: ../../../.github/scripts/quint-check.sh tlc --heap 2G --workers 1 hold fixture.qnt "$RUNNER_TEMP/traces/fixture-hold-tlc.json" mutex
-      # Replays the traces the pinned Quint writes against packages/envoy/modelreplay/fixturelock;
-      # -v prints the PASS row and each trace the test read.
       - id: check-fixture-go-lock-agrees-with-the-model
         name: Hold the Go lock to the fixture model
         run: go -C packages/envoy test -count=1 -run '^TestTheLockAgreesWithTheFixtureModel$' -v ./modelreplay/fixturelock
@@ -143,8 +131,6 @@ jobs:
   model-airlock:
     if: inputs.job == 'model-airlock'
     runs-on: ubuntu-24.04-arm
-    # The checks took 3 min 37 s in a pod, 2 min 20 s of it the fuzz step; the rest of the limit is
-    # the checkout, the restores of the fuzz corpus and the elan home, and the Go builds.
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -168,8 +154,6 @@ jobs:
       - id: fuzz-cache
         name: Locate the Go fuzz cache
         run: printf 'path=%s/fuzz\n' "$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
-      # The corpus formal-models-deep's fuzz part keeps, which the fuzz step starts from beside the
-      # committed seeds. This job restores it and saves nothing.
       # why: .github/ci-notes/ci-caches.md#the-fuzz-corpus-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -209,8 +193,6 @@ jobs:
         run: |
           test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
           go -C packages/envoy test -run '^$' -fuzz '^FuzzAirlock$' -fuzztime 120s ./internal/cipher/proxyrules
-      # Each mutant whose `# caught-by:` line names the comparison, applied alone and reverted: the
-      # comparison must fail on a test of its own, not on a build that failed.
       - id: check-airlock-comparison-catches-each-go-mutant
         name: Catch each Go mutant with the comparison
         run: |
@@ -238,10 +220,6 @@ jobs:
             fi
           done
           exit "$failed"
-      # Each mutant whose `# caught-by:` line names a theorem, applied alone and reverted: lake build
-      # must fail, and every error it names must be in Airlock/Proofs.lean, inside a theorem, one of
-      # them the theorem named. An error anywhere else is a mutant that does not build, which
-      # catches nothing. Last, since the model it leaves built is the last mutant's.
       - id: check-airlock-proofs-catch-each-lean-mutant
         name: Catch each Lean mutant with lake build
         run: |
@@ -305,10 +283,7 @@ jobs:
       fail-fast: false
       matrix:
         leg: [checks-typecheck, checks-typecheck-facades, checks-test, approved, gen]
-    # Each leg's limit is the larger of its earlier one and twice its measured checker steps plus its setup, rounded
-    # up; no leg installs Java.
     timeout-minutes: ${{ fromJSON('{"checks-typecheck":8,"checks-typecheck-facades":8,"checks-test":6,"approved":6,"gen":5}')[matrix.leg] }}
-    # The caller's one unit, which each of its five jobs writes the same way: Bazel selects the fast check whole.
     env: &fast-unit
       BAZEL_UNIT: model-plan-workflow/model-plan-workflow
       BAZEL_TARGETS: >-
@@ -323,7 +298,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The outcomes and results steps at the end build their commands with the Go that packages/envoy/go.mod names.
       - &fast-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -419,8 +393,6 @@ jobs:
         uses: ./.github/actions/bun-test-reports-upload
         with:
           check-run-id: ${{ job.check_run_id }}
-      # The two typecheck legs' ids share one prefix, so each lists its own checks for model-outcomes.sh --checks, as a
-      # witness group does; a step outside the list that ran fails the leg. The other legs pass --leg.
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - id: outcomes
         name: List the outcome of each check step for its check
@@ -459,7 +431,6 @@ jobs:
       fail-fast: false
       matrix:
         leg: [workflow, rules, faults]
-    # Each leg's limit is the larger of its earlier one and twice its measured checker steps plus its setup, rounded up.
     timeout-minutes: ${{ matrix.leg == 'faults' && 7 || 10 }}
     env: *fast-unit
     defaults: *fast-directory
@@ -769,7 +740,6 @@ jobs:
         if: *group-11
         env: {WITNESS: didDefectNotice}
         run: *witness
-      # The group's checks are the ids of the steps whose `if:` names it, which model-outcomes.sh --checks takes alone; a step outside them that ran fails the leg.
       # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
       - id: outcomes
         name: List the outcome of each check step for its check
@@ -805,21 +775,16 @@ jobs:
         fixture: [disposition-cancel, disposition-invalid, disposition-check, composition-handover, composition-subset,
           composition-views, composition-default-child, composition-readiness, composition-legacy, composition-interruption,
           composition-labelled-handover]
-        # composition-interruption-scope holds in two legs, at two seeds of 1,000 samples each, each leg's hold a check of its own.
         include:
           - {fixture: composition-interruption-scope, seed: '0x6542'}
           - {fixture: composition-interruption-scope, seed: '0x6543'}
-          # These three typecheck in a leg and hold in another, as the two took over 240 s in one.
           - {fixture: composition-needs, part: typecheck}
           - {fixture: composition-needs, part: hold}
           - {fixture: composition-cycle, part: typecheck}
           - {fixture: composition-cycle, part: hold}
           - {fixture: composition-missing, part: typecheck}
-          # composition-missing's hold is two legs of 1,000 samples, one at each seed, as 2,000 in one took over 240 s.
           - {fixture: composition-missing, part: hold, seed: '0x6542'}
           - {fixture: composition-missing, part: hold, seed: '0x6543'}
-    # Each leg's limit by the rule of the other legs: its fixture's, but 6 where it only typechecks and 7 for
-    # composition-interruption-scope at 0x6543.
     timeout-minutes: >-
       ${{ matrix.part != 'typecheck' && (matrix.fixture == 'composition-interruption-scope' && matrix.seed == '0x6543'
       && 7 || fromJSON('{"disposition-cancel":7,
@@ -877,9 +842,6 @@ jobs:
           - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-simulate' || '' }}
           - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-tlc' || '' }}
           - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' airlock ') && 'airlock-fuzz' || '' }}
-    # Each part's own limit, read off its leg: the simulator's 200000 samples took 40 s in a pod; TLC's
-    # search of the fixture is seconds after the JRE's and Apalache's installs and the server's
-    # start; the fuzz part fuzzes for 30 minutes after the build of the model and of the comparison.
     timeout-minutes: ${{ fromJSON('{"fixture-simulate":15,"fixture-tlc":30,"airlock-fuzz":60}')[matrix.part] }}
     env:
       PART: ${{ matrix.part }}
@@ -888,19 +850,13 @@ jobs:
       BAZEL_TARGETS: //.github/ci/jobs:formal-models-deep_steps
     steps:
       - *fast-checkout
-      # Every leg: airlock-fuzz runs go test, and the outcomes and results steps at the end build
-      # their commands with the Go that packages/envoy/go.mod names.
       - *fast-go
 
-      # fixture-simulate and fixture-tlc: Quint and its evaluator on PATH, and for TLC the JRE and
-      # Apalache, each from its pinned row.
       - if: startsWith(matrix.part, 'fixture-')
         name: Install the pinned Quint and its evaluator, and for TLC the JRE and Apalache
         uses: ./.github/actions/install-model-tools
         with:
           java: ${{ matrix.part == 'fixture-tlc' }}
-      # The hold kind at a new seed, which quint-check.sh draws, prints and writes to GITHUB_OUTPUT
-      # with the path of the trace it keeps on a violation; one thread, so the seed alone replays it.
       - id: check-fixture-simulate
         if: matrix.part == 'fixture-simulate'
         name: Hold the fixture's hold properties in the simulator at a new seed
@@ -912,13 +868,9 @@ jobs:
         with:
           name: fixture-mutex-${{ steps.check-fixture-simulate.outputs.seed }}
           path: ${{ steps.check-fixture-simulate.outputs.itf }}
-      # Quint uses the Apalache server that answers on localhost:8822 and starts one of its own only
-      # where none does, so every transpile of the leg shares this one.
       - if: matrix.part == 'fixture-tlc'
         name: Start the pinned Apalache server
         run: *apalache-server
-      # The tlc kind, TLC's own command on the module Quint transpiles, since Quint's TLC path keeps
-      # no trace: -dumpTrace writes TLC's trace of a violation at the path the call gives.
       - id: check-fixture-tlc
         if: matrix.part == 'fixture-tlc'
         name: Hold the fixture's hold properties in TLC
@@ -967,8 +919,6 @@ jobs:
         if: matrix.part == 'airlock-fuzz'
         name: Build the airlock model
         run: (cd packages/envoy/internal/cipher/proxyrules/lean && lake build)
-      # A test that finds no model skips, so the step refuses an AIRLOCK_MODEL that names none. Go
-      # writes an input that fails to testdata/fuzz/FuzzAirlock, named by its hash.
       - id: check-airlock-fuzz
         if: matrix.part == 'airlock-fuzz'
         name: Fuzz the comparison for 1800 seconds
@@ -976,8 +926,6 @@ jobs:
           test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
           echo "model airlock at $(git rev-parse HEAD): FuzzAirlock for 1800 s, from the committed seeds and the restored corpus"
           go -C packages/envoy test -run '^$' -fuzz '^FuzzAirlock$' -fuzztime 1800s ./internal/cipher/proxyrules
-      # On main alone, after a run that passed: the cache scope of main is the one every later run
-      # reads, and the key carries this run's id and attempt, so no two saves take one key.
       # why: .github/ci-notes/ci-caches.md#the-fuzz-corpus-family
       - if: matrix.part == 'airlock-fuzz' && inputs.ref-is-main == 'true'
         name: Save the fuzz corpus on main
@@ -1041,7 +989,6 @@ jobs:
   # why: .github/ci-notes/ci.md#what-formal-models-deep-runs
   plan-workflow-tlc:
     needs: plan-workflow-compile
-    # A part runs where the compile failed too, and fails on the missing module: it is never skipped.
     if: ${{ !cancelled() && inputs.job == 'formal-models-deep' && (inputs.models == '' || contains(format(' {0} ', inputs.models), ' plan-workflow ')) }}
     runs-on: *tlc-runner
     strategy:
