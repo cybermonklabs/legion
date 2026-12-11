@@ -216,21 +216,23 @@ type bridge struct {
 	promptRun string
 	// command is the command_uuid of the newest `started` row, for a slash command Claude Code runs
 	// for a mod of the plugin's ($.command.run). A row of that same non-empty command_uuid in
-	// any state but `started` clears it to "", and a later `started` row replaces it; nothing else
-	// changes it, so it stays set when the closing row never comes (commandLifecycle). A command
-	// writes a block of its own on the same stream — a `system` `init` of its own and a `result`
-	// of its own, between the `command_lifecycle` rows that open and close it — and neither is a
-	// turn's. Its `started` row owes one allowance for each (commandInit, commandResult), and the
-	// command's init and result each spend one: that init starts no turn (systemInit), and that
-	// result ends no step and no turn (result). Once an allowance is spent, a later line of its
-	// kind is handled as any other is, even when the closing row never comes.
+	// any state but `started` clears it to "", and a later `started` row replaces it, except one
+	// whose command_uuid is a delivery in taking (the step's own input), which changes nothing and
+	// owes nothing; nothing else changes it, so it stays set when the closing row never comes
+	// (commandLifecycle). A command writes a block of its own on the same stream — a `system`
+	// `init` of its own and a `result` of its own, between the `command_lifecycle` rows that open
+	// and close it — and neither is a turn's. Its `started` row owes one allowance for each
+	// (commandInit, commandResult), and the command's init and result each spend one: that init
+	// starts no turn (systemInit), and that result ends no step and no turn (result). Once an
+	// allowance is spent, a later line of its kind is handled as any other is, even when the
+	// closing row never comes.
 	command string
 	// commandInit and commandResult are that block's own `init` and its own `result`, still
-	// owed: the `started` row owes one of each, since the recorded block holds exactly one of
-	// each between its two rows (testdata/command-block.jsonl), and the first such line after it
-	// spends it. The row that closes the block, of the same command_uuid and any state but
-	// `started` (commandLifecycle), spends both. This is the whole of what a block whose closing
-	// row never came costs the bridge: one init and one result, not every one after them.
+	// owed: a `started` row that replaces command owes one of each, since the recorded block holds
+	// exactly one of each between its two rows (testdata/command-block.jsonl), and the first such
+	// line after it spends it. The row that closes the block, of the same command_uuid and any
+	// state but `started` (commandLifecycle), spends both. This is the whole of what a block whose
+	// closing row never came costs the bridge: one init and one result, not every one after them.
 	commandInit, commandResult bool
 	// queue is the Envoy deliveries waiting for the next step or turn, in the order they came,
 	// those that wait for the native transcript's read among them (sendable); taking is those sent
@@ -634,7 +636,8 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 }
 
 // deliver queues Envoy deliveries in arrival order. Startup holds deliveries.
-// With no running turn or startup hold, sendQueued sends the oldest and starts its turn.
+// With no running turn or startup hold, and the oldest queued delivery sendable (sendable),
+// sendQueued sends it and starts its turn.
 // Otherwise result, releaseStartup and stop paths determine later steps, turns or withdrawal.
 // The bridge acknowledges a delivery only when Claude Code takes it (echoed, or answerUnechoed
 // where its step ended without its echo).

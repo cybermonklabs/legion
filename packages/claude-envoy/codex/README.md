@@ -174,7 +174,6 @@ Neither identical timestamps nor a clock change can make a row before the queue 
 Cards carry a separate take id, not the id that describes a person's own user turn.
 Aside enters the conversation; BTW counts after its side answer posts, and a command refusal
 counts after its final reply posts.
-An attempt a Stop withdrew gets no take, since no answer posts on it.
 A restart's recovery of a command's reply, and a relay that closes before the command ran,
 post the recovered answer and record the take its live final reply would,
 so a recovered refusal counts once it posts.
