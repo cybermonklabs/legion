@@ -73,6 +73,31 @@ filegroup(
 )
 
 filegroup(
+    name = "action_dispatch_browser_builds",
+    srcs = [
+        "//.github/actions:dispatch-browser-builds/action.yml",
+        "//.github/scripts:dispatch-browser-fetch-artifact.sh",
+        "//.github/scripts:dispatch-browser-place-binaries.sh",
+    ],
+)
+
+filegroup(
+    name = "action_dispatch_browser_report",
+    srcs = [
+        ":action_setup_bun",
+        ":dispatch_browser_latest_blobs",
+        ":dispatch_browser_reading_rows",
+        ":dispatch_browser_run_reads",
+        "//.github/actions:dispatch-browser-report/action.yml",
+        "//.github/scripts:dispatch-browser-merge-reports.sh",
+        "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
+        "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
+        "//.github/scripts:dispatch-browser-reading-row-durations.sh",
+        "//.github/scripts:install-frozen-bun.sh",
+    ],
+)
+
+filegroup(
     name = "action_ci_unit_result",
     srcs = [
         "//.github/actions/ci-unit-result:all_files",
@@ -372,6 +397,25 @@ filegroup(
     ],
 )
 
+filegroup(
+    name = "dispatch_browser_leg_check",
+    srcs = [
+        ":dispatch_browser_run_reads",
+        "//:.github/workflows/dispatch-browser.yaml",
+        "//.github/scripts:dispatch-browser-fetch-artifact.sh",
+        "//.github/scripts:dispatch-browser-leg-check.sh",
+        "//packages/dispatch:e2e/tools/leg-rows.ts",
+    ],
+)
+
+filegroup(
+    name = "wait_in_place",
+    srcs = [
+        "//.github/scripts:gh-read.sh",
+        "//.github/scripts:wait-in-place.sh",
+    ],
+)
+
 # .github/scripts/dispatch-browser-shard-suite.sh
 filegroup(
     name = "dispatch_browser_shard_suite",
@@ -557,33 +601,26 @@ job_steps_test(
     ],
 )
 
-# dispatch-browser: .github/workflows/dispatch-browser.yaml. The suite scripts each leg's target
-# runs stay in these two lists: the merge job reads what every leg's script writes (its blob
-# report, its row count), and a leg alone has no report its merge can hold to the lane, so a
-# change to one of them runs every leg of the job rather than that leg alone.
+# Browser callers keep their own required leg checks; report-only inputs live in their exempt
+# report step targets below. The suite scripts remain shared inputs of both callers.
 job_steps_test(
     name = "dispatch-browser_steps",
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_browser_builds",
         ":action_setup_bazel",
         ":action_setup_bun",
-        ":dispatch_browser_latest_blobs",
-        ":dispatch_browser_reading_rows",
-        ":dispatch_browser_run_reads",
+        ":dispatch_browser_leg_check",
+        ":wait_in_place",
         ":dispatch_browser_shard_suite",
         ":dispatch_browser_wait_for_store",
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/scripts:dispatch-browser-alone-record.sh",
         "//.github/scripts:dispatch-browser-alone-suite.sh",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
-        "//.github/scripts:dispatch-browser-merge-reports.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
-        "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
-        "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
-        "//.github/scripts:dispatch-browser-reading-row-durations.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
-        "//.github/scripts:dispatch-browser-verdict.sh",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
         # The multiprocess job's step "Fetch main's history and the release tags, without their
         # files".
@@ -606,27 +643,37 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_dispatch_browser_builds",
         ":action_setup_bazel",
         ":action_setup_bun",
-        ":dispatch_browser_latest_blobs",
-        ":dispatch_browser_reading_rows",
-        ":dispatch_browser_run_reads",
+        ":dispatch_browser_leg_check",
+        ":wait_in_place",
         ":dispatch_browser_shard_suite",
         ":dispatch_browser_wait_for_store",
         "//:.github/workflows/dispatch-browser.yaml",
         "//.github/scripts:dispatch-browser-fetch-artifact.sh",
-        "//.github/scripts:dispatch-browser-merge-reports.sh",
         "//.github/scripts:dispatch-browser-postgres.sh",
-        "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
-        "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
-        "//.github/scripts:dispatch-browser-reading-row-durations.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
-        "//.github/scripts:dispatch-browser-verdict.sh",
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
         "//packages/envoy:go.mod",
     ],
+)
+
+job_steps_test(
+    name = "dispatch-browser-report_steps",
+    data = [":action_dispatch_browser_report"],
+)
+
+job_steps_test(
+    name = "dispatch-browser-pr-report_steps",
+    data = [":action_dispatch_browser_report"],
+)
+
+job_steps_test(
+    name = "dispatch-references-report_steps",
+    data = [":action_dispatch_browser_report"],
 )
 
 # dispatch-memory: .github/workflows/ci-job-dispatch-memory.yaml, both its jobs: dispatch-memory

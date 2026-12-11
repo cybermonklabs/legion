@@ -466,8 +466,6 @@ drive jobs "$work/out.json" "$caller"
 check "exits 0" "$(is "$status" 0)"
 check "reports exactly this lane's eight job ids, each once" \
   "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[10,11,12,13,14,15,18,21]')"
-check "each entry holds the four fields and no other" \
-  "$(is "$(jq -r '.[0] | keys | join(",")' "$work/out.json")" "conclusion,id,leg,name")"
 check "a shard job's id, name and conclusion travel unchanged" \
   "$(is "$(field 12 '"\(.id) \(.name) \(.conclusion)"')" '12 dispatch-browser / shard-share (2) failure')"
 check "the alone job's too" \
@@ -1128,5 +1126,40 @@ check "a jobs call naming no caller fails too" "$(is "$status" 1)"
 check "naming what it was given" "$(contains "$out" "It was given: jobs $work/out.json\$")"
 check "and makes no request" "$(is "$(calls)" 0)"
 check "and writes no out-file" "$(is "$(wrote_out_file)" no)"
+
+echo "case: duplicate job names keep the latest started_at/created_at entry"
+fixture 0
+cat > "$work/page.json" <<'JSON'
+[{
+  "total_count": 2,
+  "jobs": [
+    {"id": 91, "name": "dispatch-browser / shard-share (1)", "status": "completed", "conclusion": "failure", "created_at": "2026-12-04T10:00:00Z", "started_at": "2026-12-04T10:00:05Z"},
+    {"id": 92, "name": "dispatch-browser / shard-share (1)", "status": "completed", "conclusion": "success", "created_at": "2026-12-04T10:10:00Z", "started_at": "2026-12-04T10:10:05Z"}
+  ]
+}]
+JSON
+drive jobs "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "keeps only the newest entry by started_at" \
+  "$(is "$(jq -c 'map([.id, .status, .conclusion, .started_at, .leg])' "$work/out.json")" '[[92,"completed","success","2026-12-04T10:10:05Z","shard-1"]]')"
+
+echo "case: artifacts mode returns only this caller's blob and rows artifacts"
+fixture 0
+cat > "$work/page.json" <<'JSON'
+[{
+  "total_count": 4,
+  "artifacts": [
+    {"id": 101, "name": "dispatch-browser-blob-shard-1-1", "created_at": "2026-12-04T10:00:00Z", "expired": false},
+    {"id": 102, "name": "dispatch-browser-rows-shard-1-1", "created_at": "2026-12-04T10:00:05Z", "expired": false},
+    {"id": 103, "name": "dispatch-browser-pr-rows-shard-1-1", "created_at": "2026-12-04T10:00:06Z", "expired": false},
+    {"id": 104, "name": "dispatch-browser-binaries", "created_at": "2026-12-04T09:55:00Z", "expired": false}
+  ]
+}]
+JSON
+drive artifacts "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "requests the run artifacts endpoint" "$(contains "$(args)" 'repos/o/r/actions/runs/41/artifacts?per_page=100')"
+check "keeps only this caller's blob and rows artifacts" \
+  "$(is "$(jq -c 'map(.id)' "$work/out.json")" '[101,102]')"
 
 summary "dispatch-browser-run-reads.sh reads this run's attempt"

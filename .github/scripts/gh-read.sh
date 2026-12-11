@@ -218,6 +218,88 @@ gh_read() {
   return "$status"
 }
 
+# One GET for a poll, with no ladder or rate-limit wait. The caller bounds the request.
+# Keep each route's ETag and body together, replacing them atomically after a 200 or 304.
+# The token reaches curl on stdin, never its command line or a file.
+gh_read_conditional() {
+  if [ "$#" -ne 2 ]; then
+    echo "gh-read.sh: gh_read_conditional takes <state dir> <route>, and was given $# argument(s)" >&2
+    return 2
+  fi
+  if [ -z "${GH_TOKEN:-}" ]; then
+    echo "gh-read.sh: gh_read_conditional reads GitHub with GH_TOKEN, which is not set, so it makes no request" >&2
+    return 2
+  fi
+  (
+    state=$1 route=${2#/} status=0 etag='' new='' api=${GITHUB_API_URL:-https://api.github.com}
+    key=$(printf '%s' "$route" | sha256sum) || exit 2
+    kept=$state/${key%% *}
+    mkdir -p "$state" || exit 2
+    work=$(mktemp -d) || exit 2
+    trap 'rm -rf "$work" "$new"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    [ ! -f "$kept" ] || etag=$(head -n 1 "$kept")
+    if_none_match=()
+    [ -z "$etag" ] || if_none_match=(-H "If-None-Match: $etag")
+    : > "$work/body"
+    code=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+      curl -sS --max-redirs 0 -D "$work/headers" -o "$work/body" -w '%{http_code}' \
+        -H @- -H 'Accept: application/vnd.github+json' "${if_none_match[@]}" \
+        "${api%/}/$route" 2> "$work/curl") || status=$?
+    if [ "$status" -ne 0 ]; then
+      echo "gh-read.sh: the conditional read of $route got no answer: curl exited $status ($(head -n 1 "$work/curl")); the kept answer stays as it was, and the read is not retried" >&2
+      exit "$status"
+    fi
+    case $code in
+      200)
+        etag=$(_gh_read_curl_header etag "$work/headers")
+        if ! new=$(mktemp "$kept.XXXXXX") || ! { printf '%s\n' "$etag" && cat "$work/body"; } > "$new" ||
+          ! mv "$new" "$kept"; then
+          echo "gh-read.sh: the conditional read of $route was answered 200, and its answer could not be kept in $state" >&2
+          exit 1
+        fi
+        cat "$work/body"
+        ;;
+      304)
+        if [ ! -f "$kept" ]; then
+          echo "gh-read.sh: the conditional read of $route was answered 304 Not Modified, and $state keeps no answer of it to print" >&2
+          exit 1
+        fi
+        fresh=$(_gh_read_curl_header etag "$work/headers")
+        if [ -n "$fresh" ] && [ "$fresh" != "$etag" ]; then
+          if ! new=$(mktemp "$kept.XXXXXX") || ! { printf '%s\n' "$fresh" && tail -n +2 "$kept"; } > "$new" ||
+            ! mv "$new" "$kept"; then
+            echo "gh-read.sh: the conditional read of $route was answered 304 Not Modified with a new ETag, which could not be kept in $state" >&2
+            exit 1
+          fi
+        fi
+        tail -n +2 "$kept"
+        ;;
+      3*)
+        echo "gh-read.sh: the conditional read of $route was answered HTTP $code, a redirect to $(_gh_read_curl_header location "$work/headers"), which it does not follow; the kept answer stays as it was, and the read is not retried" >&2
+        exit 1
+        ;;
+      *)
+        echo "gh-read.sh: the conditional read of $route was answered HTTP $code ($(head -c 300 "$work/body" | tr '\n' ' ')); the kept answer stays as it was, and the read is not retried" >&2
+        exit 1
+        ;;
+    esac
+  )
+}
+
+# Last response's header from curl -D, ignoring headers from an earlier proxy response.
+_gh_read_curl_header() {
+  [ -f "$2" ] || return 0
+  awk -v name="$1" '
+    { sub(/\r$/, "") }
+    /^HTTP\// { value = "" }
+    tolower(substr($0, 1, length(name) + 1)) == name ":" { value = substr($0, length(name) + 2); sub(/^[ \t]+/, "", value) }
+    END { print value }
+  ' "$2"
+}
+
 # _gh_read_shim <dir>: writes <dir>/bin/gh, the gh the commands of one gh_wait_reset meet first
 # on PATH, and <dir>/gh, the path of the real one (the gh on PATH now, or the real gh an
 # enclosing gh_wait_reset named in GH_READ_GH, so a helper run inside another's command does not

@@ -978,4 +978,74 @@ check "and prints nothing for the closed socket" "$(is "$(<"$work/drop-err")" ''
 
 runner_worker_case
 
+echo "case: gh_read_conditional caches ETag, replays body on 304, refuses redirects and errors"
+cond_dir=$(mktemp -d "$work/cond.XXXXXX")
+cat > "$cond_dir/server.py" <<'PY'
+import http.server, json, sys
+
+port_file, log_path = sys.argv[1], sys.argv[2]
+state = {"etag": 'W/"v1"', "body": json.dumps({"status": "in_progress"}).encode()}
+
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self):
+        inm = self.headers.get("If-None-Match", "")
+        auth = self.headers.get("Authorization", "")
+        with open(log_path, "a") as f:
+            f.write(f"{self.path}|{inm}|{auth}\n")
+        if self.path == "/repos/o/r/actions/jobs/1":
+            if inm == state["etag"]:
+                self.send_response(304)
+                self.send_header("ETag", '"v1"')
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("ETag", state["etag"])
+            self.send_header("Content-Length", str(len(state["body"])))
+            self.end_headers()
+            self.wfile.write(state["body"])
+            return
+        if self.path == "/repos/o/r/redirect":
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1/elsewhere")
+            self.end_headers()
+            return
+        self.send_response(502)
+        self.end_headers()
+        self.wfile.write(b"bad gateway")
+
+httpd = http.server.HTTPServer(("127.0.0.1", 0), H)
+with open(port_file, "w") as f:
+    f.write(str(httpd.server_address[1]))
+httpd.serve_forever()
+PY
+python3 "$cond_dir/server.py" "$cond_dir/port" "$cond_dir/log" &
+cond_pid=$!
+servers+=("$cond_pid")
+for _ in $(seq 100); do [ -s "$cond_dir/port" ] && break; sleep 0.05; done
+cond_url="http://127.0.0.1:$(<"$cond_dir/port")"
+
+set +e
+c1=$(GH_TOKEN=tok GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/actions/jobs/1"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e1")
+s1=$?
+c2=$(GH_TOKEN=tok GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/actions/jobs/1"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e2")
+s2=$?
+c3=$(GH_TOKEN=tok GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/redirect"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e3")
+s3=$?
+c4=$(GH_TOKEN=tok GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/err"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e4")
+s4=$?
+c5=$(GH_TOKEN='' GITHUB_API_URL="$cond_url" bash -c '. "$1" && gh_read_conditional "$2" "repos/o/r/actions/jobs/1"' _ "$script_dir/gh-read.sh" "$cond_dir/state" 2>"$cond_dir/e5")
+s5=$?
+set -e
+check "200 returns body and exits 0" "$(is "$s1:$c1" '0:{"status": "in_progress"}')"
+check "304 replays cached body and exits 0" "$(is "$s2:$c2" '0:{"status": "in_progress"}')"
+check "second request sent If-None-Match from first response" \
+  "$(is "$(sed -n '2p' "$cond_dir/log")" '/repos/o/r/actions/jobs/1|W/"v1"|Bearer tok')"
+check "302 redirect is refused without following" "$(is "$s3" 1)"
+check "502 error is refused" "$(is "$s4" 1)"
+check "missing GH_TOKEN returns 2 without calling server" "$(is "$s5" 2)"
+check "refused responses print no body as successful output" "$(is "$c3$c4$c5" '')"
+check "refused responses retain their HTTP diagnostics" \
+  "$(is "$(contains "$(<"$cond_dir/e3")" 'HTTP 302')$(contains "$(<"$cond_dir/e4")" 'HTTP 502')" truetrue)"
+
 summary "gh-read.sh's wait for a spent API budget and its retry ladder"

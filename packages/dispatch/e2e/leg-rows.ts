@@ -78,7 +78,19 @@ export function legRowFaults(
   }
   const ranOn = new Map<string, string[]>();
   for (const leg of legs) {
-    for (const row of new Set(leg.ran)) ranOn.set(row, [...(ranOn.get(row) ?? []), leg.leg]);
+    const seen = new Set<string>();
+    const repeatedOnOne = new Set<string>();
+    for (const row of leg.ran) {
+      if (seen.has(row)) repeatedOnOne.add(row);
+      seen.add(row);
+    }
+    if (repeatedOnOne.size > 0) {
+      faults.push(
+        `${repeatedOnOne.size} rows ran more than once on one leg: ` +
+          named([...repeatedOnOne].sort().map((row) => `${show(row)} (on ${leg.leg})`))
+      );
+    }
+    for (const row of seen) ranOn.set(row, [...(ranOn.get(row) ?? []), leg.leg]);
   }
   const onNoLeg = [...selection].filter((row) => !ranOn.has(row)).sort();
   if (onNoLeg.length > 0) {

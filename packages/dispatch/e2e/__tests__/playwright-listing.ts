@@ -18,6 +18,7 @@
 import { fileURLToPath } from "node:url";
 
 import type { Listing } from "../configurations";
+import { rowId } from "../leg-rows";
 import { runBounded } from "./bounded-subprocess";
 
 /** The working directory every listing runs in, and what a config path is read against. */
@@ -68,6 +69,32 @@ export async function listing(
     throw new Error(`listing ${named} exited ${code}:\n${stderr}\n${stdout}`);
   }
   return JSON.parse(stdout) as Listing;
+}
+
+/** One suite of a json listing or report of Playwright's. */
+type ListingSuite = NonNullable<Listing["suites"]>[number];
+
+/** One row of a json listing or report: the project it runs in, its spec file, and its id as the
+ *  shard reporter writes a row in a leg's lists. */
+export type ReportedRow = { file: string; id: string; project: string };
+
+/** Each row `report`, a json listing or report of Playwright's, holds, one per project a spec
+ *  runs in, in the report's order. Its id is `rowId` (e2e/leg-rows.ts) of the title path the
+ *  report nests it under: its project, its file's suite, each describe and its own title, each a
+ *  string of its own. A project or a suite title the report leaves out reads as "". */
+export function reportedRows(report: Listing): ReportedRow[] {
+  const rows: ReportedRow[] = [];
+  const walk = (suite: ListingSuite, titles: readonly string[]): void => {
+    for (const spec of suite.specs ?? []) {
+      for (const run of spec.tests ?? []) {
+        const project = run.projectName ?? "";
+        rows.push({ file: spec.file, id: rowId(["", project, ...titles, spec.title]), project });
+      }
+    }
+    for (const child of suite.suites ?? []) walk(child, [...titles, child.title ?? ""]);
+  };
+  for (const file of report.suites ?? []) walk(file, [file.title ?? ""]);
+  return rows;
 }
 
 /** The `--project` arguments naming `projects` on such a command line, in the list's own order.

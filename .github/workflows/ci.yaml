@@ -12,11 +12,7 @@ on:
     inputs:
       # why: .github/ci-notes/ci.md#the-commit-main-pointed-at-before-the-push-the-bypass-check-read
       migration-base:
-        description: >-
-          The commit main pointed at before the push this run tests. A run on main must name it.
-          With none, a run on another branch compares envoy-go-build's migrations and
-          text-checks' move registry with the branch's merge base with main, and the clone gate
-          of dispatch-ui compares the head's clone baseline with the head's own.
+        description: Required main-run base commit; other refs default to their merge base.
         type: string
         required: false
       every-job:
@@ -25,19 +21,12 @@ on:
         default: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone
       two-builds-previous:
-        description: >-
-          A commit or tag in this ref's history: run the dispatch-two-builds job alone, with it as
-          the previous build. release-envoy-listener.yaml names the release before each one it tags.
+        description: Earlier commit or tag for dispatch-two-builds alone.
         type: string
         required: false
       # why: .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request
       as-pull-request-labels:
-        description: >-
-          A JSON array of label names, such as ["lane:envoy_go"]: select as a pull request of this
-          branch with those labels would, to measure a pull request's selection on a scratch
-          branch. It holds slow suites back, takes the pull-request fuzz and property counts, runs
-          the jobs and steps only a pull request runs, and has ci-ok judge it as a pull request.
-          Empty selects as any dispatch of a branch does.
+        description: JSON lane labels selecting this branch as a pull request; empty uses dispatch selection.
         type: string
         required: false
       # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
@@ -51,11 +40,7 @@ on:
         required: false
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       round-trips:
-        description: >-
-          Envoy Postgres timing. default adds no control or delay and is used on pull requests,
-          merge groups and the daily run. plain adds a control outside the alone job.
-          delay-0.5ms and delay-1ms also add delay. sample-alone adds the same control as plain
-          and enables the sampler in the alone job.
+        description: Envoy Postgres timing variant; default adds no delay or control.
         type: choice
         options: [default, plain, delay-0.5ms, delay-1ms, sample-alone]
         default: default
@@ -84,6 +69,9 @@ env:
       "cancel-started",
       "changelog-fragments",
       "ci-ok",
+      "dispatch-browser-report",
+      "dispatch-browser-pr-report",
+      "dispatch-references-report",
       "pr-title",
       "private-names"
     ]
@@ -336,7 +324,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 10
     # why: .github/ci-notes/ci.md#what-the-priority-conflicts-jobs-scopes-are-for
     permissions:
       contents: read
@@ -654,22 +642,66 @@ jobs:
       job: dispatch-browser
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#the-browser-suite-jobs-their-lanes-their-inputs-and-why-the-matrix-is-in-the-called-file
-  # why: .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
   dispatch-browser-pr:
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
-    # why: .github/ci-notes/ci.md#why-the-dispatch-browser-job-declares-the-scopes-the-called-workflow-needs
     permissions:
       contents: read
       actions: read
       checks: write
     uses: ./.github/workflows/dispatch-browser.yaml
     with:
-      # why: .github/ci-notes/ci.md#what-the-lane-input-reads
       lane: pull-request
       job: dispatch-browser-pr
       ci-ok-changes: ${{ toJSON(needs.changes) }}
+      build-job: ${{ needs.changes.outputs.dispatch_browser == 'true' && 'dispatch-browser' || '' }}
+
+  dispatch-browser-report:
+    needs: dispatch-browser
+    if: ${{ !cancelled() && needs.dispatch-browser.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    env:
+      JOB_TIMEOUT_MINUTES: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser
+
+  dispatch-browser-pr-report:
+    needs: dispatch-browser-pr
+    if: ${{ !cancelled() && needs.dispatch-browser-pr.result != 'skipped' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    env:
+      JOB_TIMEOUT_MINUTES: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser-pr
+
+  dispatch-references-report:
+    needs: [changes, dispatch-browser-pr]
+    if: ${{ !cancelled() && needs.dispatch-browser-pr.result != 'skipped' && fromJSON(needs.changes.outputs.bazel_units || '{}')['dispatch-browser-pr']['references'] != null && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    continue-on-error: true
+    env:
+      JOB_TIMEOUT_MINUTES: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser-pr
+          prefix: dispatch-browser-pr-references
 
   claude-envoy:
     needs: changes
@@ -1030,7 +1062,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 10
     # why: .github/ci-notes/ci.md#what-the-pr-title-jobs-scopes-are-for
     permissions:
       contents: read
@@ -1109,7 +1141,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 10
     permissions:
       actions: write
     steps:
@@ -1187,7 +1219,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.
     env:
-      JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 189
     permissions:
       actions: read
       checks: write
@@ -1225,7 +1257,7 @@ jobs:
         id: verdict
         timeout-minutes: 10
         env:
-          STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 10
           NEEDS: ${{ toJSON(needs) }}
           EVENT: ${{ needs.changes.outputs.pull_request == 'true' && 'pull_request' || github.event_name }}
           SELECTED_BY: ${{ steps.classes.outputs.selected_by }}
@@ -1241,7 +1273,7 @@ jobs:
         if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
         timeout-minutes: 175
         env:
-          STEP_TIMEOUT_MINUTES: 175 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 175
           GH_TOKEN: ${{ github.token }}
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
           BASE_REF: ${{ github.event.merge_group.base_ref }}
@@ -1256,7 +1288,7 @@ jobs:
         if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         timeout-minutes: 10
         env:
-          STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait
+          STEP_TIMEOUT_MINUTES: 10
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           CHECK_RUN_ID: ${{ job.check_run_id }}
@@ -1270,7 +1302,7 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 15
     permissions:
       actions: write
     steps:

@@ -219,6 +219,18 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-samples.test.sh .github/scripts/dispatch-browser-samples.test.sh
       - name: Test the browser lane's shard record
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-shard-record.test.sh .github/scripts/dispatch-browser-shard-record.test.sh
+      - name: Test each browser leg's reports and row lists
+        run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-browser-leg-check.test.sh .github/scripts/dispatch-browser-leg-check.test.sh
+      - name: Test the browser build wait's clock
+        run: .github/scripts/harness-pool.sh start wait-in-place-selftest .github/scripts/wait-in-place.test.sh selftest
+      - name: Test the browser build wait's artifact provenance
+        run: .github/scripts/harness-pool.sh start wait-in-place-artifacts .github/scripts/wait-in-place.test.sh artifacts
+      - name: Test the browser build wait's failure and cancellation cases
+        run: .github/scripts/harness-pool.sh start wait-in-place-failures .github/scripts/wait-in-place.test.sh failures
+      - name: Test the browser build wait's timing bounds
+        run: .github/scripts/harness-pool.sh start wait-in-place-timing .github/scripts/wait-in-place.test.sh timing
+      - name: Test the browser build wait's request cleanup
+        run: .github/scripts/harness-pool.sh start wait-in-place-cleanup .github/scripts/wait-in-place.test.sh cleanup
       - name: Test the wrapper and the reader of the bun test reports
         run: .github/scripts/harness-pool.sh start .github/scripts/bun_test_reports.test.sh .github/scripts/bun_test_reports.test.sh
       - name: Test the workflow file check's bun test reports rule

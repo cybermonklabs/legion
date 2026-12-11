@@ -830,18 +830,55 @@ harness_test(
     src = "dispatch-browser-fetch-binaries.test.sh",
     data = [
         "dispatch-browser-fetch-artifact.sh",
+        "dispatch-browser-place-binaries.sh",
         "test-lib.sh",
     ],
 )
 
-# Job test: the browser lane's reading of its rows. Cases read the browser lane's workflow.
+# Job test: per-leg blob/count checks and the complete shard row-list comparison.
+# Real Playwright resolves the checkout's installed workspace packages.
+harness_test(
+    name = "dispatch_browser_leg_check_test",
+    timeout = "long",
+    src = "dispatch-browser-leg-check.test.sh",
+    checkout = True,
+    data = glob(["testdata/dispatch-browser-leg-check/**"]) + [
+        "dispatch-browser-alone-suite.sh",
+        "dispatch-browser-fetch-artifact.sh",
+        "dispatch-browser-leg-check.sh",
+        "dispatch-browser-run-reads.sh",
+        "dispatch-browser-shard-suite.sh",
+        "dispatch-browser-visual-suite.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+        "//:.github/workflows/dispatch-browser.yaml",
+        "//packages/dispatch:all_files",
+    ],
+    tags = ["no-sandbox"],
+)
+
+# Job test: deterministic HTTP/clock cases for browser build provenance and wait bounds.
+harness_test(
+    name = "wait_in_place_test",
+    timeout = "long",
+    src = "wait-in-place.test.sh",
+    data = glob(["testdata/wait-in-place/**"]) + [
+        "gh-read.sh",
+        "test-lib.sh",
+        "wait-in-place-stand-in.py",
+        "wait-in-place.sh",
+    ],
+    tags = ["no-sandbox"],
+)
+
+# Job test: the browser report's reading of its rows, using the report action's call.
 harness_test(
     name = "dispatch_browser_reading_rows_test",
     src = "dispatch-browser-reading-rows.test.sh",
     data = [
         "dispatch-browser-reading-rows.sh",
         "test-lib.sh",
-        "//:.github/workflows/dispatch-browser.yaml",
+        "//.github/actions:dispatch-browser-report/action.yml",
     ],
 )
 
@@ -1235,7 +1272,11 @@ filegroup(
     name = "reads_dispatch_harness",
     # dispatch's e2e/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
     # holds it, and the web lane's surface-lists.test.ts reads the references lane's files with it.
-    srcs = ["dispatch-browser-shard-suite.sh"],
+    srcs = [
+        "dispatch-browser-alone-suite.sh",
+        "dispatch-browser-shard-suite.sh",
+        "dispatch-browser-visual-suite.sh",
+    ],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
@@ -1281,6 +1322,8 @@ exports_files(
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
         "dispatch-browser-fetch-artifact.sh",
+        "dispatch-browser-leg-check.sh",
+        "dispatch-browser-place-binaries.sh",
         "dispatch-browser-latest-blobs.sh",
         "dispatch-browser-merge-reports.sh",
         "dispatch-browser-postgres.sh",
@@ -1292,7 +1335,6 @@ exports_files(
         "dispatch-browser-samples.sh",
         "dispatch-browser-shard-record.sh",
         "dispatch-browser-shard-suite.sh",
-        "dispatch-browser-verdict.sh",
         "dispatch-browser-visual-suite.sh",
         "dispatch-modules-mode.sh",
         "edited-migrations-base.sh",
@@ -1330,6 +1372,7 @@ exports_files(
         "tool-fallback-row-call-sites.sh",
         "worker-image-keep-tag.sh",
         "workflow_paths.py",
+        "wait-in-place.sh",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",

@@ -2788,7 +2788,7 @@ def check_ci_ok(documents: dict, problems: list) -> None:
             # condition (the ci-ok-changes input, in docs-site.yaml and worker-image.yaml alike). Its
             # `job:` is the
             # caller's id, written out or read from an input this caller passes it, which is how
-            # dispatch-browser.yaml's merge job reports for whichever of its callers ran it.
+            # each job of dispatch-browser.yaml reports for whichever of its callers ran it.
             passed = job.get("with") or {}
 
             def reported_job(value: str) -> str:

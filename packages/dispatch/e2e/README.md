@@ -27,10 +27,11 @@ yourself needs `bun run build:contracts` once.
 The hook refuses the run before it starts a
 harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.
-`e2e/run-server.sh` builds the server
-with the caller's `go` into `packages/envoy/dispatch-e2e` and execs it, so a
-SIGTERM to the pid it hands its caller stops the server. It pins every server
-setting: cookie identity, the production mode, with `alice` and `bob` signed in through the
+`e2e/run-server.sh` uses `DISPATCH_E2E_SERVER_BIN` when it names a prebuilt executable; otherwise
+it builds the server with the caller's `go` into `packages/envoy/dispatch-e2e` and execs it.
+CI's six browser consumer jobs all fetch the shared server and print and export its absolute path.
+A SIGTERM to the pid it hands its caller stops the server.
+It pins every server setting: cookie identity, production mode, and `alice` and `bob` signed in through the
 server's dev sign-in route (`DISPATCH_DEV_SIGNIN=1`, fenced to a loopback
 origin, listener and database, with a signing key the server generates for its
 process, or one key per run in two-process mode, below),
@@ -52,6 +53,14 @@ requests at a broker the caller runs, as the secrets broker's docs rig
 publisher on for a driver that proves what a delivery writes. It is the rig's
 own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
+
+
+CI's binaries and dashboard producers start beside the browser consumers.
+After independent setup, each consumer waits in place and fetches the exact artifact ids selected against the producers' start times.
+The binaries artifact carries `connections.txt`, so its connection limit and executables always come from the same build.
+Shard and alone legs check their own blobs and compare complete shard row lists after uploading; report jobs merge and publish separately and do not hold ci-ok.
+References still run on the PR shard machines and share those builds, with report artifacts under their own prefix.
+The full multiprocess job alone restores or builds the previous release's dashboard.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
 (stacks, below), and must name an isolated
@@ -809,7 +818,7 @@ where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`).
 `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not
 reach here. This project's argument is that nothing publishes its flaky rows. The job that
 runs it (.github/workflows/dispatch-browser.yaml's multiprocess job) writes no blob report,
-and the merge job that reports the run's flake rate reads the shard and alone legs' blobs
+and the exempt report job that publishes the run's flake rate reads the shard and alone legs' blobs
 alone, so a row that failed and passed on a retry here would appear in no rate and no list.
 Its test-results upload is `if: failure()`, so a retried row would leave no trace either. With
 no retry the job stays what it has always been: a failed row fails it, the upload runs, and

@@ -1,7 +1,7 @@
 name: Dispatch browser nightly
 
-# Two jobs on a schedule: the full browser lane, and the re-record of the stubbed layer's
-# recordings. ci.yaml calls the same workflow twice: its dispatch-browser-pr job runs the
+# Three jobs on a schedule: the full browser lane, its report, and the re-record of the stubbed
+# layer's recordings. ci.yaml calls the same workflow twice: its dispatch-browser-pr job runs the
 # pull-request lane on a pull request, the rows a pull request is held to, and its
 # dispatch-browser job runs the full lane - all eight parallel projects, the three `-alone` ones,
 # the three stub ones and the two-process job - in the merge queue, so the merge group runs it on
@@ -14,7 +14,7 @@ name: Dispatch browser nightly
 # blob and the failed legs' traces are artifacts of that run; GitHub's "Events that trigger
 # workflows" page says: "Notifications for scheduled workflows are sent to the user who last
 # modified the cron syntax in the workflow file." Nothing else is told: this call passes no
-# `ci-ok-changes`, so the merge job's report step does not run and the run posts no check, files
+# `ci-ok-changes`, so each leg's ci-ok report step does not run and the run posts no check, files
 # no issue and sends no message. dispatch://INFRA-1066's R22 owns a reader for nightly results,
 # and this workflow deliberately builds no second one: a reader written here is the thing R22
 # would then have to replace.
@@ -76,6 +76,20 @@ jobs:
     with:
       lane: full
       job: dispatch-browser
+  dispatch-browser-report:
+    needs: dispatch-browser
+    if: ${{ !cancelled() && needs.dispatch-browser.result != 'skipped' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 8
+    env:
+      JOB_TIMEOUT_MINUTES: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/dispatch-browser-report
+        with:
+          job: dispatch-browser
   # The guard on the stubbed layer's recordings (dispatch://INFRA-1407's R3). A recording is a
   # snapshot of a server that keeps moving: this re-records every stubbed row against the real
   # harness and fails when a route no longer answers as its recording holds.

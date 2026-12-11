@@ -45,7 +45,14 @@ if (import.meta.main) {
       );
       continue;
     }
-    legs.push({ leg, ran: lines(ran), selection: lines(selection) });
+    try {
+      legs.push({ leg, ran: lines(ran), selection: lines(selection) });
+    } catch (error) {
+      faults.push(
+        `${leg} could not read row list ${selection} or ${ran}: ` +
+          (error instanceof Error ? error.message : String(error))
+      );
+    }
   }
   // A leg whose lists are absent leaves the others unjudgeable as a whole: its rows would read as
   // run on no leg. So the cross-check runs only over a complete set.

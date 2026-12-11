@@ -54,14 +54,17 @@
 # dashboard; its tests (dispatch-browser-fetch-binaries.test.sh) run in ci.yaml's test job.
 set -euo pipefail
 
-if [ "$#" -ne 2 ]; then
-  echo "::error::dispatch-browser-fetch-artifact.sh takes the directory to unzip into and the" \
-    "artifact's exact name, and was given $# argument(s):" \
-    ".github/scripts/dispatch-browser-fetch-artifact.sh <out-dir> <artifact-name>"
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+  echo "::error::dispatch-browser-fetch-artifact.sh takes the directory to unzip into and the artifact's exact name, with an optional artifact id"
   exit 1
 fi
 out=$1
 name=$2
+selected_id=${3:-}
+if [ -n "$selected_id" ] && ! [[ $selected_id =~ ^[1-9][0-9]*$ ]]; then
+  echo "::error::artifact id is not a positive whole number: $(printf '%q' "$selected_id")"
+  exit 1
+fi
 # Matched in the C locale, where each range holds ASCII characters alone whatever locale the
 # runner sets.
 if ! (LC_ALL=C && [[ $name =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]); then
@@ -95,24 +98,32 @@ retransmitted() {
        END { if (!found) print "unknown" }' /proc/net/snmp 2>/dev/null || echo unknown
 }
 
-# The artifact actions/download-artifact reads under the name: the one with the highest id among
-# the run's artifacts of that name. A re-run uploads the artifact again under the same name, and
-# the first read, given a name and no run id, lists the run's artifacts of that name and takes
-# the highest id (@actions/artifact's getArtifactInternal, "returning newest"); run 45306887784
-# held three by its attempt 3. This read takes that same artifact, and its address, size and
-# digest all come from that one selection. One read of the run's artifact list, with curl's own
-# retries for a refused connection or a 5xx.
-curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
-  -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
-  -o "$work/artifacts.json" \
-  "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100"
-jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | sort_by(.id) | last // empty' \
-  "$work/artifacts.json" > "$work/artifact.json"
+# A wait-selected id is authoritative, including when a stale artifact has a higher id.
+# Name-only reads remain for report row lists; those names include their attempt already.
+if [ -n "$selected_id" ]; then
+  curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
+    -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
+    -o "$work/artifact.json" "$api/repos/$repository/actions/artifacts/$selected_id"
+  if ! jq -e --arg name "$name" --argjson id "$selected_id" --arg run "$run" \
+    '.id == $id and .name == $name and (.workflow_run == null or (.workflow_run.id | tostring) == $run)' \
+    "$work/artifact.json" > /dev/null; then
+    echo "::error::artifact $selected_id is not the selected artifact named $name for run $run"
+    exit 1
+  fi
+  held=1
+else
+  curl -sS --fail --connect-timeout 10 --max-time 30 --retry 3 --retry-all-errors \
+    -H @"$work/auth" -H 'Accept: application/vnd.github+json' \
+    -o "$work/artifacts.json" \
+    "$api/repos/$repository/actions/runs/$run/artifacts?name=$name&per_page=100"
+  jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | sort_by(.id) | last // empty' \
+    "$work/artifacts.json" > "$work/artifact.json"
+  held=$(jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | length' "$work/artifacts.json")
+fi
 if [ ! -s "$work/artifact.json" ]; then
   echo "::error::run $run holds no artifact named $name, so there is nothing to read again"
   exit 1
 fi
-held=$(jq --arg name "$name" '[.artifacts[] | select(.name == $name)] | length' "$work/artifacts.json")
 id=$(jq -r '.id' "$work/artifact.json")
 if [ "$(jq -r '.expired' "$work/artifact.json")" != false ]; then
   echo "::error::the newest artifact named $name in run $run, id $id, has expired, so there is" \
@@ -127,8 +138,12 @@ if ! (LC_ALL=C && [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]); then
     "so nothing could show that the bytes read are the bytes uploaded; it is not read"
   exit 1
 fi
-echo "artifact $name, id $id, the highest of the $held the run holds under that name: $size bytes," \
-  "digest $digest"
+if [ -n "$selected_id" ]; then
+  echo "artifact $name, id $id, selected by the wait: $size bytes, digest $digest"
+else
+  echo "artifact $name, id $id, the highest of the $held the run holds under that name: $size bytes," \
+    "digest $digest"
+fi
 
 zip="$work/$name.zip"
 done=false

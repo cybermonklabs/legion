@@ -135,6 +135,43 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             return self.wfile.write(body)
+        if url.path.startswith("/repos/o/r/actions/artifacts/"):
+            self.note("by-id")
+            if self.headers.get("Authorization") != "Bearer test-token":
+                return self.send_error(401)
+            wanted = int(url.path.rsplit("/", 1)[1])
+            records = {
+                1001: {"id": 1001, "name": name, "expired": mode == "expired",
+                       "created_at": "2026-11-24T01:47:58Z", "size_in_bytes": len(blob),
+                       "archive_download_url": f"http://127.0.0.1:{port}/zip",
+                       "workflow_run": {"id": 7},
+                       **({} if mode == "nodigest" else {"digest": digest})},
+                1002: {"id": 1002, "name": name, "expired": False,
+                       "created_at": "2026-11-24T02:14:39Z", "size_in_bytes": len(blob),
+                       "archive_download_url": f"http://127.0.0.1:{port}/zip",
+                       "workflow_run": {"id": 7}, "digest": digest},
+                1003: {"id": 1003, "name": name, "expired": False,
+                       "created_at": "2026-11-24T02:03:33Z", "size_in_bytes": len(old),
+                       "archive_download_url": f"http://127.0.0.1:{port}/old-zip",
+                       "workflow_run": {"id": 7}, "digest": old_digest},
+                1004: {"id": 1004, "name": "dispatch-browser-binaries", "expired": False,
+                       "created_at": "2026-11-24T02:14:39Z", "size_in_bytes": len(blob),
+                       "archive_download_url": f"http://127.0.0.1:{port}/zip",
+                       "workflow_run": {"id": 7}, "digest": digest},
+                1005: {"id": 1005, "name": name, "expired": False,
+                       "created_at": "2026-11-24T02:14:39Z", "size_in_bytes": len(blob),
+                       "archive_download_url": f"http://127.0.0.1:{port}/zip",
+                       "workflow_run": {"id": 999}, "digest": digest},
+            }
+            record = records.get(wanted)
+            if record is None:
+                return self.send_error(404)
+            body = json.dumps(record).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
         if self.path == "/other-zip":
             self.note("other-zip")
             return self.send_error(404)
@@ -379,5 +416,62 @@ status=0
 output=$("$fetch" "$work/unused" 2>&1) || status=$?
 check "exits 1 ($status)" "$(is "$status" 1)"
 check "says what it takes" "$(contains "$output" "takes the directory to unzip into and the artifact's exact name")"
+
+echo "Selected artifact id: fetches the exact id even when a higher id exists, and refuses mismatches"
+kind=binaries
+artifact=dispatch-browser-pr-binaries
+start binaries rerun
+status=0
+output=$(env GITHUB_API_URL="http://127.0.0.1:$port" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
+  GH_TOKEN=test-token DISPATCH_BROWSER_FETCH_SPEED_LIMIT=1000 DISPATCH_BROWSER_FETCH_SPEED_TIME=1 \
+  timeout 30 "$fetch" "$out" "$artifact" 1002 2>&1) || status=$?
+check "lower selected id exits 0 ($status)" "$(is "$status" 0)"
+check "unzips selected id's bytes" "$(same_tree)"
+check "reports selected by the wait" "$(contains "$output" "^artifact $artifact, id 1002, selected by the wait:")"
+check "reads the by-id endpoint and never lists" "$(is "$(grep -c '^by-id auth=yes' "$log"):$(grep -c '^list ' "$log")" '1:0')"
+rm -rf "$out"
+status=0
+output=$(env GITHUB_API_URL="http://127.0.0.1:$port" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
+  GH_TOKEN=test-token timeout 30 "$fetch" "$out" "$artifact" 1004 2>&1) || status=$?
+check "mismatched artifact name is refused ($status)" "$(is "$status" 1)"
+status=0
+output=$(env GITHUB_API_URL="http://127.0.0.1:$port" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
+  GH_TOKEN=test-token timeout 30 "$fetch" "$out" "$artifact" 1005 2>&1) || status=$?
+check "artifact from another run is refused ($status)" "$(is "$status" 1)"
+status=0
+output=$(env GITHUB_API_URL="http://127.0.0.1:$port" GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
+  GH_TOKEN=test-token timeout 30 "$fetch" "$out" "$artifact" 0123 2>&1) || status=$?
+check "invalid artifact id is refused ($status)" "$(is "$status" 1)"
+stop
+
+echo "Placement reads connections.txt from the selected successful read only"
+for first in success failure; do
+  place_root=$(mktemp -d "$work/place.XXXXXX")
+  source_dir="$place_root/packages/envoy/out/dispatch-e2e-binaries-1"
+  [ "$first" = success ] || source_dir="$place_root/packages/envoy/out/dispatch-e2e-binaries-2"
+  mkdir -p "$source_dir"
+  printf '200\n' > "$source_dir/connections.txt"
+  printf 'selected dispatch\n' > "$source_dir/dispatch"
+  status=0
+  output=$(cd "$place_root" && GITHUB_OUTPUT="$place_root/output" \
+    "$script_dir/dispatch-browser-place-binaries.sh" "$first" 1002 2>&1) || status=$?
+  check "$first read: placement succeeds" "$(is "$status" 0)"
+  check "$first read: publishes selected artifact's connections" "$(is "$(<"$place_root/output")" connections=200)"
+  check "$first read: places its dispatch binary" \
+    "$(is "$(<"$place_root/packages/envoy/out/dispatch-e2e-broker/dispatch")" 'selected dispatch')"
+  check "$first read: connection text is not placed among executable binaries" \
+    "$(is "$([ -e "$place_root/packages/envoy/out/dispatch-e2e-broker/connections.txt" ] && echo yes || echo no)" no)"
+done
+for count in missing 0 03 3x; do
+  place_root=$(mktemp -d "$work/place.XXXXXX")
+  source_dir="$place_root/packages/envoy/out/dispatch-e2e-binaries-1"
+  mkdir -p "$source_dir"
+  [ "$count" = missing ] || printf '%s\n' "$count" > "$source_dir/connections.txt"
+  status=0
+  output=$(cd "$place_root" && GITHUB_OUTPUT="$place_root/output" \
+    "$script_dir/dispatch-browser-place-binaries.sh" success 1002 2>&1) || status=$?
+  check "placement refuses $count connection limit" "$(is "$status" 1)"
+  check "placement names its selected artifact" "$(contains "$output" 'artifact 1002')"
+done
 
 summary "dispatch-browser-fetch-artifact.sh"

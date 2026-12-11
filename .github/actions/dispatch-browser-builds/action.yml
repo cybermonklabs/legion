@@ -1,0 +1,84 @@
+name: Place the browser builds selected by the wait
+description: Download exact artifact ids, place binaries and dashboard, and export the prebuilt server.
+inputs:
+  job:
+    description: The caller that built the artifacts.
+    required: true
+  binaries-id:
+    description: The exact binaries artifact id selected by wait-in-place.sh.
+    required: true
+  dashboard-id:
+    description: The exact dashboard artifact id selected by wait-in-place.sh.
+    required: true
+outputs:
+  connections:
+    description: The connection limit packaged with the selected binaries.
+    value: ${{ steps.place.outputs.connections }}
+runs:
+  using: composite
+  steps:
+    - name: Require both selected builds
+      shell: bash
+      env:
+        BINARIES_ID: ${{ inputs.binaries-id }}
+        DASHBOARD_ID: ${{ inputs.dashboard-id }}
+      run: |
+        [[ "$BINARIES_ID" =~ ^[1-9][0-9]*$ ]] || { echo '::error::binaries producer supplied no artifact id'; exit 1; }
+        [[ "$DASHBOARD_ID" =~ ^[1-9][0-9]*$ ]] || { echo '::error::dashboard producer supplied no artifact id'; exit 1; }
+    - id: binaries
+      shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_NAME: ${{ inputs.job }}-binaries
+        ARTIFACT_ID: ${{ inputs.binaries-id }}
+      run: timeout --kill-after=5 115 .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-1 "$ARTIFACT_NAME" "$ARTIFACT_ID"
+    - name: Read the selected binaries again after a refused first read
+      if: steps.binaries.outcome != 'success'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_NAME: ${{ inputs.job }}-binaries
+        ARTIFACT_ID: ${{ inputs.binaries-id }}
+      run: timeout --kill-after=5 115 .github/scripts/dispatch-browser-fetch-artifact.sh packages/envoy/out/dispatch-e2e-binaries-2 "$ARTIFACT_NAME" "$ARTIFACT_ID"
+    - name: Place the selected binaries and connection limit
+      id: place
+      shell: bash
+      env:
+        FIRST: ${{ steps.binaries.outcome }}
+        ARTIFACT_ID: ${{ inputs.binaries-id }}
+      run: |
+        .github/scripts/dispatch-browser-place-binaries.sh "$FIRST" "$ARTIFACT_ID"
+        chmod +x packages/envoy/out/dispatch-e2e-broker/*
+        export DISPATCH_E2E_SERVER_BIN="$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dispatch"
+        echo "DISPATCH_E2E_SERVER_BIN=$DISPATCH_E2E_SERVER_BIN" | tee -a "$GITHUB_ENV"
+        echo "DISPATCH_E2E_ISSUER_BIN=$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker/dev-oidc-issuer" >> "$GITHUB_ENV"
+        echo "DISPATCH_E2E_BROKER_BIN_DIR=$GITHUB_WORKSPACE/packages/envoy/out/dispatch-e2e-broker" >> "$GITHUB_ENV"
+    - id: dashboard
+      shell: bash
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_NAME: ${{ inputs.job }}-dashboard
+        ARTIFACT_ID: ${{ inputs.dashboard-id }}
+      run: timeout --kill-after=5 115 .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-1 "$ARTIFACT_NAME" "$ARTIFACT_ID"
+    - name: Read the selected dashboard again after a refused first read
+      if: steps.dashboard.outcome != 'success'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ARTIFACT_NAME: ${{ inputs.job }}-dashboard
+        ARTIFACT_ID: ${{ inputs.dashboard-id }}
+      run: timeout --kill-after=5 115 .github/scripts/dispatch-browser-fetch-artifact.sh packages/dispatch/out/dispatch-e2e-dashboard-2 "$ARTIFACT_NAME" "$ARTIFACT_ID"
+    - name: Place the selected dashboard
+      shell: bash
+      env:
+        FIRST: ${{ steps.dashboard.outcome }}
+      run: |
+        from=packages/dispatch/out/dispatch-e2e-dashboard-1
+        [ "$FIRST" = success ] || from=packages/dispatch/out/dispatch-e2e-dashboard-2
+        if [ -e packages/dispatch/web/dist ]; then
+          echo "::error::packages/dispatch/web/dist exists before $from is placed there"
+          exit 1
+        fi
+        mv "$from" packages/dispatch/web/dist
