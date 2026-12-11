@@ -120,7 +120,6 @@ With the contracts-download attempts counted and the old 2 s build removed, thos
 Contracts placement is unmeasured, so that is no complete current total.
 The full lane's known subtotal is 3,607 s plus that placement.
 Both lanes keep the same hard 56-minute deadline.
-A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
 The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
 The slowest measured alone leg took 3.88 minutes.

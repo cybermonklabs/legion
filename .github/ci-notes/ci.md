@@ -2794,7 +2794,7 @@ Budget. Both lanes share the shard job's 56-minute ceiling: the full lane's brow
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
 (.github/ci-notes/dispatch-browser.md#bazel-budgets has the sum).
-The full lane's documented sum is 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's sum is 39 minutes 26 seconds.
+Both lanes keep that ceiling as a hard 56-minute deadline; .github/ci-notes/dispatch-browser.md#bazel-budgets gives their current known subtotals, which still lack a measurement of the contracts-placement step.
 `merge-references` carries `timeout-minutes: 5`.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,

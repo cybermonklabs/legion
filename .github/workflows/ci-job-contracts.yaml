@@ -56,7 +56,8 @@ jobs:
           token: ''
           cache: false
       - uses: ./.github/actions/install-jj
-      - name: Set up Bazel
+      - &setup_bazel
+        name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
           job: contracts
@@ -107,14 +108,7 @@ jobs:
           cache: false
       - uses: ./.github/actions/install-jj
       - uses: ./.github/actions/install-gotestsum
-      - name: Set up Bazel
-        uses: ./.github/actions/setup-bazel
-        with:
-          job: contracts
-          export-go-env: 'true'
-          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
-          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
-          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      - *setup_bazel
       - name: Point origin/main at the commit this run's tree lands onto
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
