@@ -44,11 +44,12 @@ var storedFormatsDir = filepath.Join("testdata", "stored-formats")
 
 // storedFormatFixtures are the fixtures, one for each stored format, oldest first: f01 is markdown
 // stored as sent, before pmdoc, f19 the format of legion-envoy-v35.153.0, f20 the format of
-// legion-envoy-v35.155.0, and f21 the format of legion-envoy-v36.2.0.
+// legion-envoy-v35.155.0, f21 the format of legion-envoy-v36.2.0, and f22 the format of
+// legion-envoy-v36.4.0.
 var storedFormatFixtures = []string{
 	"f01", "f02", "f03", "f04", "f05", "f06", "f07", "f08",
 	"f09", "f10", "f11", "f12", "f13", "f14", "f15", "f16",
-	"f17", "f18", "f19", "f20", "f21",
+	"f17", "f18", "f19", "f20", "f21", "f22",
 }
 
 const (
