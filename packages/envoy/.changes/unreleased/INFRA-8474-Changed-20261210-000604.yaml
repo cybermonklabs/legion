@@ -34,6 +34,11 @@ body: |-
   consumers' grant, the consumer of a session whose record another listener deleted, which that
   listener may have left standing because its NATS user may not delete session consumers. An edge
   listener runs the retry and no sweep pass.
+
+  A session cleanup that makes no consumer request leaves the listener's ten-minute consumer-grant
+  cache and any refusal episode unchanged. Repeated cleanup still succeeds when the session names
+  no consumer or its consumer is already absent. Successful registrations, answered consumer
+  cleanups and grant probes keep caching a positive answer and clearing the prior refusal episode.
 time: 2026-12-10T00:06:04Z
 custom:
     Issue: INFRA-8474

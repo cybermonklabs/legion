@@ -2372,6 +2372,119 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 	})
 }
 
+// DeleteAnswered reports only this cleanup's consumer replies, not an earlier reply on the
+// client or an unrelated concurrent request. Fresh selection-store reads alone do not count.
+func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
+	t.Parallel()
+	t.Run("fixed mode: not-found reply then no-call cleanup", func(t *testing.T) {
+		_, consumers := sessionConsumersOnStream(t)
+		ctx := testwait.Context(t)
+		if floor, answered, err := consumers.DeleteAnswered(ctx, "ses_missing_answer", nil); floor != 0 || !answered || err != nil {
+			t.Fatalf("DeleteAnswered of a missing consumer = %d, %t, %v; want 0, true, nil", floor, answered, err)
+		}
+		if !consumers.ConsumerCallAnswered() {
+			t.Fatal("the real not-found reply did not set the permanent reply record")
+		}
+		for range 2 {
+			if floor, answered, err := consumers.DeleteAnswered(ctx, "ses.no.consumer", nil); floor != 0 || answered || err != nil {
+				t.Fatalf("no-call DeleteAnswered after an earlier reply = %d, %t, %v; want 0, false, nil", floor, answered, err)
+			}
+		}
+	})
+	t.Run("fixed mode: answered delete from listed info", func(t *testing.T) {
+		_, consumers := sessionConsumersOnStream(t)
+		ctx := testwait.Context(t)
+		const sessionID = "ses_answered_delete"
+		if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
+			t.Fatalf("ensure the consumer: %v", err)
+		}
+		info, err := consumers.Info(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("read the listed consumer: %v", err)
+		}
+		if _, answered, err := consumers.DeleteAnswered(ctx, sessionID, info); !answered || err != nil {
+			t.Fatalf("DeleteAnswered from listed info = answered %t, %v; want true, nil", answered, err)
+		}
+		if _, err := consumers.Info(ctx, sessionID); !errors.Is(err, ErrSessionConsumerNotFound) {
+			t.Fatalf("Info after the answered delete = %v; want ErrSessionConsumerNotFound", err)
+		}
+	})
+	t.Run("fresh mode: current reply then no-call cleanups", func(t *testing.T) {
+		_, consumers, _ := freshSessionConsumersOnStream(t)
+		ctx := testwait.Context(t)
+		const sessionID = "ses_fresh_answered_delete"
+		if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
+			t.Fatalf("ensure the fresh consumer: %v", err)
+		}
+		if _, answered, err := consumers.DeleteAnswered(ctx, sessionID, nil); !answered || err != nil {
+			t.Fatalf("DeleteAnswered through Names with a current consumer = answered %t, %v; want true, nil", answered, err)
+		}
+		if !consumers.ConsumerCallAnswered() {
+			t.Fatal("the answered fresh cleanup left no permanent reply record")
+		}
+		for _, key := range []string{sessionID, "ses_no_selection_record", "ses.no.consumer"} {
+			if floor, answered, err := consumers.DeleteAnswered(ctx, key, nil); floor != 0 || answered || err != nil {
+				t.Fatalf("fresh no-call DeleteAnswered(%q) after an earlier reply = %d, %t, %v; want 0, false, nil", key, floor, answered, err)
+			}
+		}
+	})
+	t.Run("a real request the grant refuses", func(t *testing.T) {
+		conn, _ := grantedClient(t, clocktest.New(time.Now()))
+		consumers := sessionConsumersOn(clientOwning(conn), 0, nil)
+		floor, answered, err := consumers.DeleteAnswered(testwait.Context(t), "ses_denied_delete", nil)
+		if floor != 0 || answered || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("denied DeleteAnswered = %d, %t, %v; want 0, false, ErrConsumerNotGranted wrapping ErrPublishDenied", floor, answered, err)
+		}
+		if consumers.ConsumerCallAnswered() {
+			t.Fatal("the denied request set the permanent reply record")
+		}
+	})
+	t.Run("concurrent replies belong to their own operation", func(t *testing.T) {
+		_, consumers, _ := freshSessionConsumersOnStream(t)
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		const sessionID = "ses_concurrent_reply"
+		if _, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0); err != nil {
+			t.Fatalf("ensure the consumer read concurrently: %v", err)
+		}
+		firstReply := make(chan error, 1)
+		done := make(chan error, 1)
+		var requests sync.WaitGroup
+		requests.Add(1)
+		defer func() {
+			cancel()
+			testwait.Returns(t, "the concurrent Info goroutine to stop before its client closes", requests.Wait)
+		}()
+		go func() {
+			defer requests.Done()
+			for i := range 256 {
+				_, err := consumers.Info(ctx, sessionID)
+				if i == 0 {
+					firstReply <- err
+				}
+				if err != nil {
+					done <- err
+					return
+				}
+			}
+			done <- nil
+		}()
+		if err := testwait.Receive(t, "the first concurrent Info reply", firstReply); err != nil {
+			t.Fatalf("the first concurrent Info failed: %v", err)
+		}
+		for range 256 {
+			for _, key := range []string{"ses.no.consumer", "ses_concurrent_no_selection"} {
+				if floor, answered, err := consumers.DeleteAnswered(ctx, key, nil); floor != 0 || answered || err != nil {
+					t.Fatalf("no-call DeleteAnswered(%q) beside answered Info calls = %d, %t, %v; want 0, false, nil", key, floor, answered, err)
+				}
+			}
+		}
+		if err := testwait.Receive(t, "the concurrent Info calls to finish", done); err != nil {
+			t.Fatalf("concurrent Info: %v", err)
+		}
+	})
+}
+
 // A restart whose create faulted leaves the consumer's pending start behind, and every later call
 // would create the consumer there whatever it was asked for. Delete drops it, recording the floor
 // before it on the session's resume lane, so the next registration creates the consumer from that

@@ -19,7 +19,7 @@
 //
 // Each delete confirms under the session's lock that the session bucket holds no record of the
 // session, records the consumer's resume floor and removes the consumer in one bus call
-// (bus.SessionConsumers.Delete), and gives the consumer back at that floor to a session that
+// (bus.SessionConsumers.DeleteAnswered), and gives the consumer back at that floor to a session that
 // registered meanwhile (repairRegistered, session_delivery.go).
 
 package main
@@ -338,7 +338,7 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		m.failed.forget(sessionID)
 		return consumerHeld
 	}
-	floor, err := m.consumers.Delete(ctx, sessionID, listed)
+	floor, answered, err := m.consumers.DeleteAnswered(ctx, sessionID, listed)
 	if err != nil {
 		if m.grantRefusal("delete a session consumer", sessionID, err) {
 			m.failed.forget(sessionID)
@@ -349,7 +349,9 @@ func (m *sessionDelivery) tryDelete(ctx context.Context, d *listenerDeps, sessio
 		return consumerFailed
 	}
 	m.failed.forget(sessionID)
-	m.granted()
+	if answered {
+		m.granted()
+	}
 	// The repair. A record the bucket holds now that this session's consumer is gone was
 	// written by a registration that landed between the read above and this delete, and that
 	// registration was answered 200 with consumer delivery, so the consumer comes back on the

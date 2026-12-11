@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -832,6 +833,36 @@ func (state sessionStreamState) firstStart() uint64 {
 // find missing at that pending start, whatever the caller asked for, and nothing would delete
 // that consumer again, the session's entry being gone already.
 func (s *SessionConsumers) Delete(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (uint64, error) {
+	return s.deleteSession(ctx, sessionID, listed)
+}
+
+// consumerReplyWitness records replies to one operation without changing its context's
+// deadline, cancellation or other values.
+type consumerReplyWitness struct {
+	context.Context
+	replied atomic.Bool
+}
+
+type consumerReplyWitnessKey struct{}
+
+func (w *consumerReplyWitness) Value(key any) any {
+	if _, ok := key.(consumerReplyWitnessKey); ok {
+		return w
+	}
+	return w.Context.Value(key)
+}
+
+// DeleteAnswered is Delete with a report of whether the server answered a consumer API
+// request made by this operation. A not-found reply counts; a grant refusal or cleanup that
+// needs no consumer request does not. answered is independent of the returned error.
+func (s *SessionConsumers) DeleteAnswered(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (floor uint64, answered bool, err error) {
+	w := &consumerReplyWitness{Context: ctx}
+	floor, err = s.deleteSession(w, sessionID, listed)
+	return floor, w.replied.Load(), err
+}
+
+// deleteSession is the shared cleanup for Delete and DeleteAnswered.
+func (s *SessionConsumers) deleteSession(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (uint64, error) {
 	if s.fresh != nil {
 		return s.freshDelete(ctx, sessionID, listed)
 	}
@@ -1772,6 +1803,9 @@ func (c *Client) consumerRequest(ctx context.Context, subject string, request, r
 		return err
 	}
 	c.consumerAnswered.Store(true)
+	if w, ok := ctx.Value(consumerReplyWitnessKey{}).(*consumerReplyWitness); ok {
+		w.replied.Store(true)
+	}
 	if err := json.Unmarshal(reply.Data, response); err != nil {
 		return fmt.Errorf("bus: read the answer of %s: %w", subject, err)
 	}
