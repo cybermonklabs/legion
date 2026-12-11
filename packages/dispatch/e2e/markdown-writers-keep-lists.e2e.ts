@@ -3,10 +3,10 @@
  *  the editor's own `getMarkdown` for a priority's description. That Markdown holds no thematic
  *  break, no code block the editor's tree does not hold and no backslash that ends a paragraph, it
  *  keeps a hard break that only a space follows, that space and a bold mark on it, and a task whose
- *  words are a space alone, with its box and the code block under it, and the headless engine and
- *  Go each read it back as the tree the editor showed, each list item at its depth. Where the edit
- *  leaves a text of spaces alone, `getMarkdown` writes what the headless engine writes of the
- *  editor's tree.
+ *  words are a space alone, with its box and the code block or sublist under it, and the headless
+ *  engine and Go each read it back as the tree the editor showed, each list item at its depth.
+ *  Where the edit leaves a text of spaces alone, `getMarkdown` writes what the headless engine
+ *  writes of the editor's tree.
  *  @stack real an issue's live spec, which Go's renderer stores, and a priority's description,
  *  which stores what the editor writes, against a local Dispatch and PostgreSQL */
 import { execFileSync } from "node:child_process";
@@ -19,7 +19,7 @@ import { createIssue, createPriority, createProject, getArtifactText, listPriori
 import { connectedDot, documentEditor, documentTexts, openSpec, placeCaretIn } from "./editor";
 import type { EngineTree, ItemAtDepth, TaskBox } from "./engine-tree";
 import { selectionInEditor } from "./list-items";
-import { expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 
 /** What a reader sees of a document in the Proof editor, in the terms `EngineTree` reads stored
  *  Markdown in: its list items, each at its depth, each paragraph's words, the lines of each
@@ -71,6 +71,12 @@ interface Run {
    *  `getMarkdown` writes as the headless engine writes it: the description's write is then the
    *  engine's writing of the tree the editor held as it wrote. */
   readonly spacesAlone?: true;
+  /** The block under a task whose words are replaced, recorded with its actual editor state, and
+   *  for a code block the text it holds, which the item keeps before the save and after the
+   *  reload. */
+  readonly taskBlock?:
+    | { readonly kind: "code"; readonly code: string }
+    | { readonly kind: "sublist" };
   /** A selector for what the edit draws that no reading of Markdown holds, where there is such a
    *  thing: one element in the editor matches it once the edit is made, and none before. */
   readonly editDraws?: string;
@@ -102,10 +108,10 @@ const PLAIN = {
 // break that only a space follows at the end of a paragraph, whose space alone on its line would
 // end the paragraph and turn the break's backslash into text; that space in bold, whose
 // delimiters around a space written as it is would read as a rule; and a task whose words are a
-// space alone, which, written as it is, would read back with no box and with the code block under
-// it out of the item. Each item is held at its depth, so an empty item that moves a level up or
-// down under an empty parent fails the row. The three runs of a space (`spacesAlone`) also hold
-// getMarkdown's writing to the headless engine's writing of the same tree.
+// space alone, which, written as it is, would read back with no box and with the code block or
+// sublist under it out of the item. Each item is held at its depth, so an empty item that moves a
+// level up or down under an empty parent fails the row. The four runs of a space (`spacesAlone`)
+// also hold getMarkdown's writing to the headless engine's writing of the same tree.
 const RUNS: readonly Run[] = [
   {
     property:
@@ -264,8 +270,10 @@ const RUNS: readonly Run[] = [
     blocks: ["paragraph"],
   },
   {
+    // @firefox: native replacement of a task paragraph must keep the code block in its item.
+    // @webkit: native replacement of a task paragraph must keep the code block in its item.
     property:
-      "A space typed over a task's words keeps its box and the code block under them inside the item, in the stored Markdown and in getMarkdown's, and the reload shows both",
+      "A space typed over a task's words keeps its box and the code block under them inside the item, in the stored Markdown and in getMarkdown's, and the reload shows both @firefox @webkit",
     seed: "task-words-then-a-code-block",
     // The only word the edit leaves: the code block's.
     anchor: "c",
@@ -283,6 +291,7 @@ const RUNS: readonly Run[] = [
     // The space replaces the task's words, so it is the whole text of the task's paragraph, which
     // each writer writes as a character reference after the box.
     steps: [{ keys: (page) => page.keyboard.type(" "), lands: null }],
+    taskBlock: { kind: "code", code: "c" },
     rewrites: true,
     spacesAlone: true,
     edited: {
@@ -291,6 +300,40 @@ const RUNS: readonly Run[] = [
       codeInItems: 1,
       items: [["", null, 1]],
       paragraphs: [""],
+      tasks: [[" ", false]],
+    },
+    blocks: ["bullet_list"],
+  },
+  {
+    // @firefox: native replacement of a task paragraph must keep the sublist in its item.
+    // @webkit: native replacement of a task paragraph must keep the sublist in its item.
+    property:
+      "A space typed over a task's words keeps its box and the sublist under them inside the item, in the stored Markdown and in getMarkdown's, and the reload shows both @firefox @webkit",
+    seed: "task-words-then-a-sublist",
+    // The only word the edit leaves: the sublist item's.
+    anchor: "k",
+    seeded: {
+      ...PLAIN,
+      items: [
+        ["foo", null, 1],
+        ["k", "foo", 2],
+      ],
+      paragraphs: ["foo", "k"],
+      tasks: [["foo", false]],
+    },
+    // Select only the task's words by the same native keyboard route as the code-block row.
+    caret: { edge: "before", quote: "foo", move: "Shift+End", at: ["foo", 0], focus: ["foo", 3] },
+    steps: [{ keys: (page) => page.keyboard.type(" "), lands: null }],
+    rewrites: true,
+    spacesAlone: true,
+    taskBlock: { kind: "sublist" },
+    edited: {
+      ...PLAIN,
+      items: [
+        ["", null, 1],
+        ["k", "", 2],
+      ],
+      paragraphs: ["", "k"],
       tasks: [[" ", false]],
     },
     blocks: ["bullet_list"],
@@ -399,6 +442,54 @@ function editorDocument(editor: Locator): Promise<DocumentJSON> {
   });
 }
 
+/** Records a task row's actual editor tree and reading after the assertion settles, including
+ *  its failure path, with the engine the page runs in. These one-instant reads are evidence only:
+ *  they choose no test action. A read failure is attached as an error so it cannot replace the
+ *  assertion's own failure. */
+async function attachTaskState(
+  editor: Locator,
+  run: Run,
+  surface: "spec" | "description",
+  stage: "after-typing" | "after-reload",
+  testInfo: TestInfo
+): Promise<void> {
+  if (run.taskBlock === undefined) return;
+  const [tree, reading] = await Promise.allSettled([editorDocument(editor), shown(editor)]);
+  const browser = editor.page().context().browser();
+  await testInfo.attach(`task-${run.taskBlock.kind}-${surface}-${stage}.json`, {
+    body: JSON.stringify(
+      {
+        engine:
+          browser === null
+            ? { error: "the page's context belongs to no browser" }
+            : browser.browserType().name(),
+        project: testInfo.project.name,
+        taskBlock: run.taskBlock.kind,
+        surface,
+        stage,
+        tree: tree.status === "fulfilled" ? tree.value : { error: String(tree.reason) },
+        shown: reading.status === "fulfilled" ? reading.value : { error: String(reading.reason) },
+      },
+      null,
+      2
+    ),
+    contentType: "application/json",
+  });
+}
+
+/** Asserts a task row's code block holds its text inside the task's item: the text of the
+ *  `<code>` the schema draws in each `li pre`, which no chrome of the editor holds. `Shown` holds
+ *  the block's place (`code`, `codeInItems`); this holds what it keeps. `what` names the surface
+ *  and the moment. */
+async function expectTaskCode(editor: Locator, run: Run, what: string): Promise<void> {
+  const block = run.taskBlock;
+  if (block?.kind !== "code") return;
+  await expect(
+    editor.locator("li pre code"),
+    `the task's code block holds other text in ${what}`
+  ).toHaveText([block.code]);
+}
+
 /** engine-tree.ts, which runs the headless engine under bun as read-back.ts runs
  *  engine-reading.ts. */
 const ENGINE_TREE = fileURLToPath(new URL("./engine-tree.ts", import.meta.url));
@@ -456,18 +547,32 @@ async function placeTheCaret(page: Page, editor: Locator, run: Run): Promise<voi
 }
 
 /** Asserts `editor` shows what `run`'s edit makes, and draws what the edit draws that no Markdown
- *  holds, where there is such a thing. `what` names the surface. */
-async function expectTheEdit(editor: Locator, run: Run, what: string): Promise<void> {
-  await expectShown(editor, run.edited, `the edit made another document in ${what}`);
-  if (run.editDraws !== undefined) {
-    await expect(editor.locator(run.editDraws), `the edit drew nothing in ${what}`).toHaveCount(1);
+ *  holds, where there is such a thing. Task rows record the state before waiting for the spec's
+ *  write or blurring the description, even if the assertion fails. */
+async function expectTheEdit(
+  editor: Locator,
+  run: Run,
+  surface: "spec" | "description",
+  testInfo: TestInfo
+): Promise<void> {
+  try {
+    await expectShown(editor, run.edited, `the edit made another document in the ${surface}`);
+    if (run.editDraws !== undefined) {
+      await expect(
+        editor.locator(run.editDraws),
+        `the edit drew nothing in the ${surface}`
+      ).toHaveCount(1);
+    }
+    await expectTaskCode(editor, run, `the ${surface}`);
+  } finally {
+    await attachTaskState(editor, run, surface, "after-typing", testInfo);
   }
 }
 
 /** Makes `run`'s edit in an issue's spec, which the server stores step by step as Go renders it,
  *  reloads the page, and answers the stored Markdown once the reload shows what the editor showed
  *  before the reload. */
-async function editTheSpec(page: Page, run: Run): Promise<string> {
+async function editTheSpec(page: Page, run: Run, testInfo: TestInfo): Promise<string> {
   const issue = await createIssue({
     project: "CORE",
     spec: fixture(run.seed).markdown,
@@ -479,7 +584,7 @@ async function editTheSpec(page: Page, run: Run): Promise<string> {
   for (const [index, step] of run.steps.entries()) {
     const before = await getArtifactText(issue.primary_artifact_id);
     await step.keys(page);
-    if (index === run.steps.length - 1) await expectTheEdit(editor, run, "the spec");
+    if (index === run.steps.length - 1) await expectTheEdit(editor, run, "spec", testInfo);
     await expect
       .poll(
         async () => {
@@ -493,9 +598,14 @@ async function editTheSpec(page: Page, run: Run): Promise<string> {
       .toBe(true);
   }
   await page.reload();
-  await expect(editor).toContainText(run.anchor);
-  await expect(connectedDot(page)).toHaveText("connected");
-  await expectShown(editor, run.edited, "the reloaded spec shows another document");
+  try {
+    await expect(editor).toContainText(run.anchor);
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expectShown(editor, run.edited, "the reloaded spec shows another document");
+    await expectTaskCode(editor, run, "the reloaded spec");
+  } finally {
+    await attachTaskState(editor, run, "spec", "after-reload", testInfo);
+  }
   return (await getArtifactText(issue.primary_artifact_id)).markdown;
 }
 
@@ -505,7 +615,7 @@ async function editTheSpec(page: Page, run: Run): Promise<string> {
  *  and the server holds it. An edit that changes no Markdown leaves the editor nothing to write,
  *  and it answers the description the server holds. For a run of spaces alone (`spacesAlone`),
  *  it also asserts that the write is what the headless engine writes of the editor's tree. */
-async function editTheDescription(page: Page, run: Run): Promise<string> {
+async function editTheDescription(page: Page, run: Run, testInfo: TestInfo): Promise<string> {
   const priority = await createPriority({
     description: fixture(run.seed).markdown,
     owner: "alice",
@@ -523,7 +633,7 @@ async function editTheDescription(page: Page, run: Run): Promise<string> {
       )
     : undefined;
   for (const step of run.steps) await step.keys(page);
-  await expectTheEdit(editor, run, "the description");
+  await expectTheEdit(editor, run, "description", testInfo);
   // The tree `getMarkdown` writes, whether the typing at rest or the blur below starts the write:
   // the editor holds it from the edit on, since the answer to its own write draws nothing over it.
   const tree = await editorDocument(editor);
@@ -542,8 +652,13 @@ async function editTheDescription(page: Page, run: Run): Promise<string> {
       .toBe(engineWriting(tree));
   }
   await page.reload();
-  await expect(editor).toContainText(run.anchor);
-  await expectShown(editor, run.edited, "the reloaded description shows another document");
+  try {
+    await expect(editor).toContainText(run.anchor);
+    await expectShown(editor, run.edited, "the reloaded description shows another document");
+    await expectTaskCode(editor, run, "the reloaded description");
+  } finally {
+    await attachTaskState(editor, run, "description", "after-reload", testInfo);
+  }
   const stored = (await listPriorities()).priorities?.find((row) => row.id === priority.id);
   if (written !== undefined) {
     expect(stored?.description, "the server holds other text than getMarkdown wrote").toBe(written);
@@ -590,10 +705,10 @@ async function expectReadings(page: Page, run: Run, what: string, markdown: stri
 for (const run of RUNS) {
   // SLOW(>=2s): edits a spec and a priority's description, waits for each write and reloads each
   // page, then reads each stored Markdown through the headless engine and opens Go's reading.
-  test(run.property, async ({ page }) => {
+  test(run.property, async ({ page }, testInfo) => {
     await createProject({ key: "CORE", name: "Core" });
-    const spec = await editTheSpec(page, run);
-    const description = await editTheDescription(page, run);
+    const spec = await editTheSpec(page, run, testInfo);
+    const description = await editTheDescription(page, run, testInfo);
     await expectReadings(page, run, "the spec's stored Markdown", spec);
     await expectReadings(
       page,

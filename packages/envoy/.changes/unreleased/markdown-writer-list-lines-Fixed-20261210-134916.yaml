@@ -13,6 +13,15 @@ body: |-
   right after a table, now takes a blank line where its marker alone would read as one more row of
   the table or as an underline of the words before it. The renderer version is now 8, so
   renderings stored before this release are rendered again.
+
+  The browser writers also keep every block inside a task whose words were deleted, and keep the
+  block after a sublist that ends in an empty item inside the outer item. A mark that holds only
+  spaces or tabs keeps that text inside it, and a task whose words are spaces or tabs keeps its
+  box. Both browser writers encode that text alike; adjacent emphasis delimiters stay separate,
+  and an emoji beside a marked space is written whole.
+
+  Typing over all of a task paragraph's words replaces only those words. The task keeps its box
+  and the code block or sublist under it, rather than merging their content into the paragraph.
 time: 2026-12-10T13:49:16Z
 custom:
     Issue: markdown-writer-list-lines

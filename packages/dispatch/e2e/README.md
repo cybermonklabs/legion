@@ -787,6 +787,9 @@ Collapsed borders and cell alignment: `markdown-table-width`'s looks row.
 Column widths and scroll containment in each host: `markdown-table-width`'s each-place rows.
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three rows.
+Native replacement of selected task-paragraph words while the item holds a following block:
+`markdown-writers-keep-lists`'s two task rows, one with a code block and one with a sublist,
+each keeping the box and the block's content inside the item before save and after reload.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
 The keys a text box takes, and how the engine takes the focus out of one on Tab, which the
@@ -977,6 +980,9 @@ Column widths and scroll containment in each host: `markdown-table-width`'s each
 Caret placement after a click in a cell: `markdown-table-width`'s edits row.
 Native editing over what follows a block's last line break, which this engine mishandles:
 `code-line-replace`'s two rows.
+Native replacement of selected task-paragraph words while the item holds a following block:
+`markdown-writers-keep-lists`'s two task rows, one with a code block and one with a sublist,
+each keeping the box and the block's content inside the item before save and after reload.
 The engine's focus rule for a click on a link inside the editor, where Firefox focuses the
 editing host rather than the link: `picture-link-click`'s one row.
 A closed select's `change` dispatched inside the key's own task, which the live header
