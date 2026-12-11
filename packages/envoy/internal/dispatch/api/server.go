@@ -1765,9 +1765,10 @@ func actScopes(credential *model.Credential) []string {
 // to one session — decides it instead, so such a caller need not name itself at all. A body
 // actor is then only an agreement: one that names the same session is taken, for its Origin,
 // which nothing else carries; one that names any other writer is 403 ACTOR_SESSION_MISMATCH,
-// naming the session the credential proved, rather than silently recording the write as a
-// session the caller merely asked for. Every credential that proves no session — a cookie, a
-// personal token, a Kubernetes service-account token — keeps the rule above exactly.
+// rather than silently recording the write as a session the caller merely asked for. The refusal
+// names no session ID: it points the caller at whoami, which names the session the credential
+// proved. Every credential that proves no session — a cookie, a personal token, a Kubernetes
+// service-account token — keeps the rule above exactly.
 func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	if credentialProvesSession(authenticated) {
 		// A body that names no writer at all leaves the session to the credential; one that names
@@ -1775,7 +1776,7 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		named := actorNamesWriter(supplied)
 		if named && (supplied.Kind != "session" || strings.TrimSpace(supplied.ID) != authenticated.ID) {
 			return model.Actor{}, errorf(apicode.ActorSessionMismatch,
-				"this request's credential acts for session %s; its actor names another writer", authenticated.ID)
+				"this request's credential acts for a session of its own, and its actor names another writer; GET /api/v1/whoami names the credential's session")
 		}
 		// Recorded: the actor a handler writes and compares carries no credential, as a stored
 		// actor decoded from JSON carries none (model.Actor.Recorded). It keeps the Proven mark
@@ -2311,8 +2312,8 @@ func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Act
 	}
 	if named := requestSession(r); named != "" && person.Act != nil {
 		if session := actor.Credential.Session; session != "" && named != session {
-			writeError(w, r, apicode.ActorSessionMismatch, fmt.Sprintf(
-				"this request's credential acts for session %s; its session parameter names another session", session))
+			writeError(w, r, apicode.ActorSessionMismatch,
+				"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 			return model.Actor{}, false
 		}
 		// Only the session the credential itself proved; one a personal token's `?session=` names
@@ -2383,8 +2384,8 @@ func actSessionFromBody(w http.ResponseWriter, r *http.Request, actor model.Acto
 		return actor, true
 	}
 	if actor.Act.Session != "" && actor.Act.Session != named {
-		writeError(w, r, apicode.ActorSessionMismatch, fmt.Sprintf(
-			"this request acts for session %s; its actor names another session", actor.Act.Session))
+		writeError(w, r, apicode.ActorSessionMismatch,
+			"this request acts for a session of its own, and its actor names another session; GET /api/v1/whoami names the session its credential proved, and otherwise its session parameter names it")
 		return model.Actor{}, false
 	}
 	// A copy, so a handler holding the actor actingPerson answered keeps the act it was given.
