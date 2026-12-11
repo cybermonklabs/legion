@@ -45,7 +45,7 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
 
-	watcher, err := Connect([]string{uri})
+	watcher, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the second connection: %v", err)
 	}

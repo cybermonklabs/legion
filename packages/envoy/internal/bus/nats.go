@@ -111,6 +111,9 @@ type connectOpts struct {
 	connectedVersion func(context.Context, *nats.Conn) (string, error)
 	// corePublishWait is WithCorePublishWait's bound of a core publish, zero for publishBound.
 	corePublishWait time.Duration
+	// coreSendAnswerWait is WithCoreSendAnswerWait's subscription-confirmation flush bound,
+	// zero or less for coreSendAnswerWait.
+	coreSendAnswerWait time.Duration
 }
 
 // connectionSettings is what every connection of a client applies after envoy's own options
@@ -619,6 +622,15 @@ func WithCorePublishWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.corePublishWait = d })
 }
 
+// WithCoreSendAnswerWait bounds only this client's subscription-confirmation flush in sendCore
+// by d, in place of coreSendAnswerWait's two seconds. Zero or less keeps the default. It changes
+// no other flush, request or publish-window bound. A test that needs the subscription answered
+// gives it the time left to its give-up. No deployment sets this option, and no caller outside
+// a test may.
+func WithCoreSendAnswerWait(d time.Duration) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.coreSendAnswerWait = d })
+}
+
 // WithStartCheck has the constructor's start in the foreground (Connect's or ConnectOwningStream's)
 // run check on the client each of its tries made, once that client has connected (and an owning
 // client has ensured the stream), before the constructor returns it. An error from check closes the
@@ -1036,6 +1048,10 @@ type Client struct {
 	// ownCorePublishWait), zero for publishBound. It is set before the client connects and never
 	// changed.
 	corePublishWait time.Duration
+	// coreSendAnswerWait is WithCoreSendAnswerWait's subscription-confirmation flush bound,
+	// zero or less for coreSendAnswerWait, read through ownCoreSendAnswerWait. It is set before
+	// the client connects and never changed.
+	coreSendAnswerWait time.Duration
 	// connectedVersion is withConnectedVersion's read of the connected server's version, which the
 	// stream's ensure and the keeper's passes decide by, nil for natsversion.ConnectedVersion
 	// (versionRead). It is set before the client connects and never changed.
@@ -1300,6 +1316,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
 		corePublishWait:             opts.corePublishWait,
+		coreSendAnswerWait:          opts.coreSendAnswerWait,
 		connectedVersion:            opts.connectedVersion,
 		requestFlushSettled:         opts.requestFlushSettled,
 		closedHook:                  opts.closedHook,
@@ -1959,6 +1976,16 @@ func (c *Client) ownCorePublishWait() time.Duration {
 	return cmp.Or(c.corePublishWait, publishBound)
 }
 
+// ownCoreSendAnswerWait bounds sendCore's subscription-confirmation flush: WithCoreSendAnswerWait's,
+// or coreSendAnswerWait for a client that set none or one of zero or less, a zero-value Client,
+// and a nil one.
+func (c *Client) ownCoreSendAnswerWait() time.Duration {
+	if c == nil || c.coreSendAnswerWait <= 0 {
+		return coreSendAnswerWait
+	}
+	return c.coreSendAnswerWait
+}
+
 // ownStartGuard is the start's hang guard of the client (WithStartHangGuard): startHangGuard for a
 // client that set none or one of zero or less, a zero-value Client, and a nil one (clientOwning's
 // for a connection no client owns).
@@ -2571,7 +2598,7 @@ func (c *Client) ResendRefusedCore() error {
 	return nil
 }
 
-// coreSendAnswerWait bounds sendCore's wait for the server's answer to a subscription it sends.
+// coreSendAnswerWait is sendCore's default wait for the server's answer to a subscription it sends.
 const coreSendAnswerWait = 2 * time.Second
 
 // errNoQueueAccepted is how ResendRefusedCore ends a bind no queue group accepted: it installs
@@ -2584,7 +2611,7 @@ var errNoQueueAccepted = errors.New("bus: the server accepted the core subscript
 // ResendRefusedCore.
 var errSendSuperseded = errors.New("bus: the connection reconnected during the core subscription's send")
 
-// sendCore binds registration on conn and waits, within coreSendAnswerWait, until the server has
+// sendCore binds registration on conn and waits, within ownCoreSendAnswerWait, until the server has
 // read the subscription, and reports whether it accepted it. The server answers a flush only after
 // every line the client sent before it, and nats.go records a refusal as the connection's last
 // error as it reads the -ERR (processTransientError), before the PONG that ends the flush. So the
@@ -2621,7 +2648,7 @@ func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn,
 	if hook := c.beforeCoreSendFlush; hook != nil {
 		hook()
 	}
-	if err := conn.FlushTimeout(coreSendAnswerWait); err != nil {
+	if err := conn.FlushTimeout(c.ownCoreSendAnswerWait()); err != nil {
 		c.releaseAttempt(conn, sub)
 		return nil, false, err
 	}

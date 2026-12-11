@@ -355,12 +355,12 @@ func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 // bound but inside the delete's, must still delete. A key just past the delete's bound is refused.
 func TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers(t *testing.T) {
 	t.Parallel()
-	client, err := Connect([]string{testnats.URL(t)})
+	client, err := Connect([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

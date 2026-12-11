@@ -49,13 +49,22 @@ The stopped-dial row, `TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError`
 
 No option sets the flush of a subscription's drain: nats.go's `checkDrained` flushes with its own fixed 10 s (`nc.Flush()`, nats.go v1.55.0 `nats.go:5516` and `:6162-6164`).
 The rows whose verdict needs that flush to end, `TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery` and `TestAReleaseOnALinkThatStopsAnsweringEndsAtTheDrainsOwnBound`, wait it out through `testwait`, and no verdict reads how long it took.
-A client whose requests, start and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
-With a test give-up, `answered` samples the time left once for its request wait and start guard, so a request or start step begun later can run past that original give-up.
+A client whose requests, start, bucket reads, core subscriptions and stored writes the test needs answered takes its waits through `answered` (`bus.Answered`).
+With a test give-up, `answered` samples the time left once for its request wait, start guard, bucket-read bound and core subscription-confirmation wait.
+Each later call reuses that duration, so it can run past the original give-up.
 It also supplies an acknowledgement fake whose moment stands still, wrapped by `movedAtTheGiveUp` (`bus.MovedAtTheGiveUp`).
 At the give-up, `movedAtTheGiveUp` marks the test failed.
 It then moves that fake through the deadlines armed on it at that moment, up to the last one.
 This ends stored acknowledgement waits that are pending on that fake.
 With no deadline armed, it moves nothing.
+Under `-timeout 0`, `answered` sets none of these options, so the client keeps the bus's waits, guard and acknowledgement clock.
+
+`WithCoreSendAnswerWait` sets only one client's subscription-confirmation flush wait in `sendCore`, in place of `coreSendAnswerWait`'s two seconds.
+Zero or less keeps two seconds.
+It changes no other flush, request or publish-window bound.
+No deployment sets this option.
+Production keeps two seconds.
+
 A test on the real clock sets `WithCorePublishWait(UntilGiveUp(t))` when it needs a core publish answered.
 This sets the publish budget to the time left when the option is made, instead of `publishBound`'s 5 s.
 A later publish reuses that duration, not the original absolute give-up.

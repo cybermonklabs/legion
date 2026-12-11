@@ -50,7 +50,7 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
 	fake := movedAtTheGiveUp(t, clocktest.New(start))
-	client, hold := heldHandshakeClient(t, WithClock(fake))
+	client, hold := heldHandshakeClient(t, WithClock(fake), WithBucketReadTimeout(0))
 	conn := client.Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {

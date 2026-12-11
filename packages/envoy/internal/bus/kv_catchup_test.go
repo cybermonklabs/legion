@@ -23,15 +23,15 @@ const catchupBucket = "envoy_catchup_test"
 
 // memberJetStream is a JetStream context on member i of cluster alone, as a program of the
 // deployment that connected to that member holds: every request a start makes goes to that one
-// member, so a member that has not applied a create answers for it. Its requests wait until the
-// test's own waits give up (testnats.MaxWait): every request a row sends through it is one the row
-// needs answered, a start's own reads keep the bounds of their read limits and hang guard, and a
-// write the start sends again after a send with no answer waits the bus's own RequestTimeout
-// (resentWriteWait), whatever this context's wait is.
+// member, so a member that has not applied a create answers for it. Its connection belongs to a
+// client built with answered on the real clock and closed as a client when the test ends. Bucket
+// reads and the start's hang guard take answered's give-up span, and JetStream requests keep
+// testnats.MaxWait: every request a row sends through it is one the row needs answered. A start's
+// reads keep their own read limits, and a write the start sends again after a send with no answer
+// keeps the bus's own RequestTimeout (resentWriteWait), whatever this context's wait is.
 func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
-	conn := testnats.Connect(t, cluster.Servers[i].URL())
-	t.Cleanup(conn.Close)
+	conn := serverClient(t, cluster.Servers[i].URL()).Connection()
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on member %s: %v", cluster.Name(i), err)

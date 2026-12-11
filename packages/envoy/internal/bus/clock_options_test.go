@@ -27,9 +27,9 @@ import (
 
 // The rows of this file hold the per-client options a test sets on a client of this package
 // (WithClock, WithDialClock, WithStreamSubjectsRefreshClock, WithConnectTimeout, WithReconnectWait,
-// WithRequestWait, withConnectedVersion) to what each option says: a client built without the
-// option, or with its zero value, reads the bus's own clock, duration or read, and one built with
-// it reads what it set.
+// WithRequestWait, WithCoreSendAnswerWait, withConnectedVersion) to what each option says: a client
+// built without the option, or with its zero value, reads the bus's own clock, duration or read,
+// and one built with it reads what it set.
 // Then, for each timer WithClock moves, a client given a clocktest.Fake arms that timer on the
 // fake, and the wait the timer ends is still pending, read off the fake (requireArmed) and off what
 // the wait would do next, while the fake stands just before the timer's deadline; it ends once the
@@ -365,6 +365,44 @@ func TestWithRequestWaitSetsTheWaitOfAClientsJetStreamRequests(t *testing.T) {
 	}
 }
 
+// WithCoreSendAnswerWait sets one client's subscription-confirmation flush wait in sendCore.
+// The rows read the bound copied by the constructor, without waiting it out: no option, zero and
+// a negative value keep two seconds, as do a zero-value client and a nil one.
+func TestWithCoreSendAnswerWaitSetsTheWaitOfAClientsSubscriptionConfirmation(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	for _, row := range []struct {
+		name    string
+		options []ConnectOption
+		want    time.Duration
+	}{
+		{name: "without the option", want: 2 * time.Second},
+		{name: "with 0", options: []ConnectOption{WithCoreSendAnswerWait(0)}, want: 2 * time.Second},
+		{name: "with -1s", options: []ConnectOption{WithCoreSendAnswerWait(-time.Second)}, want: 2 * time.Second},
+		{name: "with 1m", options: []ConnectOption{WithCoreSendAnswerWait(time.Minute)}, want: time.Minute},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			client, err := Connect([]string{uri}, append([]ConnectOption{WithName(t.Name())}, row.options...)...)
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(func() { closeClient(t, client) })
+			if got := client.ownCoreSendAnswerWait(); got != row.want {
+				t.Fatalf("the client's subscription-confirmation flush waits %s for an answer, want %s", got, row.want)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name   string
+		client *Client
+	}{{"a zero-value client", &Client{}}, {"a nil client", nil}} {
+		if got := row.client.ownCoreSendAnswerWait(); got != 2*time.Second {
+			t.Fatalf("%s's subscription-confirmation flush waits %s for an answer, want 2s", row.name, got)
+		}
+	}
+}
+
 // withConnectedVersion sets the read of the connected server's version a client's stream ensure and
 // keeper decide by: a client built without it, or with nil, reads through
 // natsversion.ConnectedVersion, and one built with a read of the row's own reads through that one.
@@ -622,19 +660,25 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 				start := time.Now()
 				fake := clocktest.New(start)
 				var (
-					client *Client
 					server *testnats.Server
+					uri    string
 				)
-				options := append([]ConnectOption{WithClock(fake)}, bound.options...)
 				if row.freezes {
-					client, server = ownServerClient(t, options...)
+					server, uri = testnats.Start(t)
 				} else {
-					client = sharedServerClient(t, options...)
+					uri = testnats.URL(t)
 				}
+				// Do not use answered: the default row must leave WithBucketReadTimeout unset.
+				options := append([]ConnectOption{WithName(t.Name()), WithClock(fake)}, bound.options...)
+				client, err := Connect([]string{uri}, options...)
+				if err != nil {
+					t.Fatalf("connect: %v", err)
+				}
+				t.Cleanup(func() { closeClient(t, client) })
 				call := row.call(t, client.Connection(), server)
 				ended := runCall(func() (struct{}, error) { return struct{}{}, call() })
 				endsOnlyAt(t, fake, start.Add(bound.ends), "the call's "+bound.name, ended.done)
-				_, err := ended.await(t, "the call that its "+bound.name+" ended")
+				_, err = ended.await(t, "the call that its "+bound.name+" ended")
 				if !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("the call ended with %v, want its deadline passed", err)
 				}
@@ -966,12 +1010,14 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 // shorter wait can only pass sooner and cannot fail.
 const shortReconnectWait = 20 * time.Millisecond
 
-// answered is options with a request wait (WithRequestWait) and a start's hang guard
-// (WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), and an
-// acknowledgement clock (WithPublishAcknowledgementClock) that nothing moves before that give-up
-// (movedAtTheGiveUp), put first, for a client whose JetStream requests, start and stored writes
-// the row needs answered. The bus's own wait, RequestTimeout's ten seconds, which a client that
-// sets none takes (jetStreamWait), is a margin a loaded runner can pass: a request answered after
+// answered puts the time left to the test's give-up (testwait.GiveUpAt) first as the client's
+// request wait (WithRequestWait), start's hang guard (WithStartHangGuard), bucket-read bound
+// (WithBucketReadTimeout) and core subscription-confirmation wait (WithCoreSendAnswerWait).
+// It also puts an acknowledgement clock (WithPublishAcknowledgementClock) first that nothing moves
+// before that give-up (movedAtTheGiveUp), for a client whose JetStream requests, start, bucket reads,
+// core subscriptions and stored writes the row needs answered. The bus's own wait,
+// RequestTimeout's ten seconds, which a client that sets none takes (jetStreamWait), is a margin
+// a loaded runner can pass: a request answered after
 // it would end as one nobody answered and fail the row on a timeout of no one's making. The bus's
 // own guard, startHangGuard's 36 s, which a client that sets none takes (ownStartGuard), is such a
 // margin too: a step of a start that waits on the cluster and is answered after it would fail the
@@ -979,7 +1025,9 @@ const shortReconnectWait = 20 * time.Millisecond
 // no acknowledgement clock arms on the wall clock (publishStoredEnvelope, publishStoredRaw), and a
 // publish window's wait for the stream's acknowledgement, which such a client also runs on the
 // wall clock (window.acknowledged, window.requestTimeout): a stored write the server answers after
-// it would end as one nobody answered (ErrUnacknowledged) and fail the row the same way. The time
+// it would end as one nobody answered (ErrUnacknowledged) and fail the row the same way.
+// A bucket read's own RequestTimeout bound (ownBucketReadTimeout) and a core subscription's
+// confirmation flush (sendCore, coreSendAnswerWait's 2 s) get the same give-up span. The time
 // left to the give-up is past every guard of the row, so a request left unanswered ends at the
 // shared give-up, where the row's own wait fails naming what it waited for, and a start whose
 // server never answers ends there too, with the guard's error naming what it waited for, on the
@@ -991,7 +1039,8 @@ const shortReconnectWait = 20 * time.Millisecond
 // span is read once, here: nats.go gives it to every request of the client, and each step a start
 // makes on the client's connection, or its keeper's passes make, arms it on the client's clock
 // (WithClock) as the step begins, so a request or a step made later can run past the give-up by
-// that much, where the test binary's -timeout still ends it. The acknowledgement clock is a fake
+// that much, where the test binary's -timeout still ends it. Bucket reads and core subscription
+// confirmations reuse the span too. The acknowledgement clock is a fake
 // whose Now stands still (clocktest.New), so a stored write the server never answers ends at the
 // give-up too: movedAtTheGiveUp first fails the row, naming the move, and then fires the write's
 // bound, which ends the write with its error rather than at the binary's -timeout. A write's other
@@ -1002,8 +1051,8 @@ const shortReconnectWait = 20 * time.Millisecond
 // real clock. A row that needs a stored write answered calls PublishWithin or
 // PublishReportingDuplicateWithin on testwait.Context instead, and a core row that needs its
 // publish confirmed gives the client a fake that movedAtTheGiveUp wraps (WithClock).
-// Under -timeout 0, whose waits have no end, it puts none of the three first and the client keeps
-// the bus's wait, guard and acknowledgement clock, the wall clock. An option the row names in
+// Under -timeout 0, whose waits have no end, it puts none of these options first and the client
+// keeps the bus's waits, guard and acknowledgement clock, the wall clock. An option the row names in
 // options wins over it, a WithRequestWait of its own among them, such as the short wait of a
 // client whose requests the row expects to go unanswered, the WithStartHangGuard(startHangGuard)
 // of a row that asserts the bus's own guard, or the WithPublishAcknowledgementClock of a row that
@@ -1018,6 +1067,8 @@ func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	return append([]ConnectOption{
 		WithStartHangGuard(left),
 		WithRequestWait(left),
+		WithBucketReadTimeout(left),
+		WithCoreSendAnswerWait(left),
 		WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))),
 	}, options...)
 }

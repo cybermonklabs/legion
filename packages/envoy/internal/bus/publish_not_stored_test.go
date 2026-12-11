@@ -28,7 +28,7 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitStatistics(t)
 	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
-	js := cluster.JetStream(t)
+	js := rawJetStream(t, cluster.URL())
 	testnats.AwaitSettledStream(t, js, Stream)
 
 	// delivery is the envelope the webhook publishes for a push to branch, GitHub's delivery id.
@@ -155,7 +155,7 @@ func TestAWindowSendTheFullStreamRefusedIsStoredOnceAndAPassedDeadlineSendsNothi
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitStatistics(t)
 	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
-	js := cluster.JetStream(t)
+	js := rawJetStream(t, cluster.URL())
 	testnats.AwaitSettledStream(t, js, Stream)
 
 	item := contracts.Envelope{

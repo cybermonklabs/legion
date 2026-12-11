@@ -41,14 +41,18 @@ func startClusterJetStream(t *testing.T) (*testnats.Cluster, nats.JetStreamConte
 	return cluster, rawJetStream(t, cluster.URL())
 }
 
-// clusterConn is a connection to cluster, closed when the test ends: EnsureKeyValue and
-// OpenKeyValue take the connection their bucket's jetstream handle is opened on (KeyValue), which
-// a JetStream context alone cannot name.
+// clusterConn is a connection to cluster whose client closes when the test ends. The client takes
+// answered's waits on the real clock, so bucket reads share the test's give-up span. EnsureKeyValue
+// and OpenKeyValue take the connection their bucket's jetstream handle is opened on (KeyValue),
+// which a JetStream context alone cannot name.
 func clusterConn(t *testing.T, cluster *testnats.Cluster) *nats.Conn {
 	t.Helper()
-	conn := testnats.Connect(t, cluster.URL())
-	t.Cleanup(conn.Close)
-	return conn
+	client, err := Connect(cluster.URLs(), answered(t, WithName(t.Name()))...)
+	if err != nil {
+		t.Fatalf("connect to the cluster: %v", err)
+	}
+	t.Cleanup(client.Close)
+	return client.Connection()
 }
 
 // startOnCluster runs a start of a deployed program on cluster: ConnectOwningStream with options,
