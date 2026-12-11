@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -43,7 +44,7 @@ func LockIssueForPause(ctx context.Context, tx pgx.Tx, issue string) error {
 	if !claim.IsIssueKey(issue) {
 		return refusedRow(supervise.RulePauseStop, "lock %q for its pod hold: not an issue key", issue)
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`, issue); err != nil {
+	if err := pg.TakeLock(ctx, tx, pg.KeyPauseIssue, issue); err != nil {
 		return fmt.Errorf("lock %s for its pod hold: %w", issue, err)
 	}
 	return nil

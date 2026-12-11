@@ -717,6 +717,7 @@ filegroup(
         "//packages/daemon/internal/pause:all_files",
         "//packages/daemon/internal/phase:all_files",
         "//packages/daemon/internal/plan:all_files",
+        "//packages/daemon/internal/platform/pg:all_files",
         "//packages/daemon/internal/pods:all_files",
         "//packages/daemon/internal/podsafety:all_files",
         "//packages/daemon/internal/procgroup:all_files",

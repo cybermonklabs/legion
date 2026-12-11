@@ -1,0 +1,103 @@
+package pg
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+type Querier interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+const (
+	takeApplyFact     = `select pg_advisory_xact_lock(hashtext('legion.apply_fact'))`
+	takeGiveUp        = `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`
+	takeLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`
+	takeCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`
+	takeHookPrompts   = `select pg_advisory_xact_lock(hashtextextended('hook-prompts-message:' || $1::text || ':' || $2::text, 0))`
+	takePause         = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
+	takeMigrate       = `select pg_advisory_xact_lock(1208001)`
+	takeLeader        = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
+	takeEachLifecycle = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
+	takeEachCatchUp   = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
+	tryMergeRead      = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
+	unlockMergeRead   = `select pg_advisory_unlock(hashtext('legion.merge_read'))`
+	tryDaemon         = `select key, pg_try_advisory_lock(key), pg_backend_pid() from hashtextextended('legion.daemon:' || $1::text, 0) as key`
+	unlockDaemon      = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
+)
+
+func TakeLock(ctx context.Context, q Querier, key Key, params ...any) error {
+	var sql string
+	switch key {
+	case KeyApplyFact:
+		sql = takeApplyFact
+	case KeyIntakeGiveUpNotice:
+		sql = takeGiveUp
+	case KeyOutboxLifecycle:
+		sql = takeLifecycle
+	case KeyOutboxCatchUp:
+		sql = takeCatchUp
+	case KeyHookPromptsMessage:
+		sql = takeHookPrompts
+	case KeyPauseIssue:
+		sql = takePause
+	case KeyMigrate:
+		sql = takeMigrate
+	case KeyLeader:
+		sql = takeLeader
+	default:
+		return fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
+	}
+	_, err := q.Exec(ctx, sql, params...)
+	return err
+}
+
+func TakeLockEach(ctx context.Context, q Querier, key Key, column, from string, args ...any) error {
+	var sql string
+	switch {
+	case key == KeyOutboxLifecycle && column == "issue" && from == "outbox where id = $1 and kind = any($2::text[])":
+		sql = takeEachLifecycle
+	case key == KeyOutboxCatchUp && column == "issue" && from == "outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'":
+		sql = takeEachCatchUp
+	default:
+		return fmt.Errorf("pg: unsupported lock selection for %q", key.Name())
+	}
+	_, err := q.Exec(ctx, sql, args...)
+	return err
+}
+
+func TryLock(ctx context.Context, q Querier, key Key, params ...any) (bool, error) {
+	if key != KeyMergeRead {
+		return false, fmt.Errorf("pg: key %q is not a try lock", key.Name())
+	}
+	var took bool
+	err := q.QueryRow(ctx, tryMergeRead, params...).Scan(&took)
+	return took, err
+}
+
+func Unlock(ctx context.Context, q Querier, key Key, params ...any) (bool, error) {
+	var sql string
+	switch key {
+	case KeyMergeRead:
+		sql = unlockMergeRead
+	case KeyDaemon:
+		sql = unlockDaemon
+	default:
+		return false, fmt.Errorf("pg: key %q is not a session lock", key.Name())
+	}
+	var unlocked bool
+	err := q.QueryRow(ctx, sql, params...).Scan(&unlocked)
+	return unlocked, err
+}
+
+func TryLockDaemon(ctx context.Context, q Querier, project string) (int64, bool, int32, error) {
+	var key int64
+	var took bool
+	var pid int32
+	err := q.QueryRow(ctx, tryDaemon, project).Scan(&key, &took, &pid)
+	return key, took, pid, err
+}

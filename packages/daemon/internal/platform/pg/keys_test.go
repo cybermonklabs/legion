@@ -1,0 +1,214 @@
+package pg
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+)
+
+func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := testdb.PlainDatabase(t, "legion_lock_registry")
+	first, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = first.Close(context.Background()) })
+	second, err := pgx.Connect(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = second.Close(context.Background()) })
+	// Evaluate the registry expression and the pre-registry expression independently.
+	expression := func(statement, function string) string {
+		t.Helper()
+		prefix := "select " + function + "("
+		if !strings.HasPrefix(statement, prefix) || !strings.HasSuffix(statement, ")") {
+			t.Fatalf("cannot read %s expression from %q", function, statement)
+		}
+		return strings.TrimSuffix(strings.TrimPrefix(statement, prefix), ")")
+	}
+	values := []struct {
+		name, registry, legacy string
+		args, legacyArgs       []any
+	}{
+		{"apply fact", expression(takeApplyFact, "pg_advisory_xact_lock"), `hashtext('legion.apply_fact')`, nil, nil},
+		{"give up", expression(takeGiveUp, "pg_advisory_xact_lock"), `hashtext('legion.intake_give_up_notice:' || $1::text)`, []any{"INFRA"}, []any{"INFRA"}},
+		{"lifecycle", expression(takeLifecycle, "pg_advisory_xact_lock"), `hashtext('legion.outbox.lifecycle:' || $1::text)`, []any{"LEGION-1"}, []any{"LEGION-1"}},
+		{"catch up", expression(takeCatchUp, "pg_advisory_xact_lock"), `hashtext('legion.outbox.catch-up:' || $1::text)`, []any{"LEGION-1"}, []any{"LEGION-1"}},
+		{"hook prompts", expression(takeHookPrompts, "pg_advisory_xact_lock"), `hashtextextended($1, 0)`, []any{"LEGION-1", "implementer"}, []any{"hook-prompts-message:LEGION-1:implementer"}},
+		{"merge read", expression(tryMergeRead, "pg_try_advisory_lock"), `hashtext('legion.merge_read')`, nil, nil},
+		{"migrate", expression(takeMigrate, "pg_advisory_xact_lock"), `1208001`, nil, nil},
+	}
+	daemonExpr, ok := strings.CutPrefix(tryDaemon, "select key, pg_try_advisory_lock(key), pg_backend_pid() from ")
+	if !ok || !strings.HasSuffix(daemonExpr, " as key") {
+		t.Fatal("cannot read daemon key expression")
+	}
+	values = append(values, struct {
+		name, registry, legacy string
+		args, legacyArgs       []any
+	}{"daemon", strings.TrimSuffix(daemonExpr, " as key"), `hashtextextended('legion.daemon:' || $1::text, 0)`, []any{"INFRA"}, []any{"INFRA"}})
+	for _, row := range values {
+		t.Run(row.name+" value", func(t *testing.T) {
+			var got, want int64
+			if err := first.QueryRow(ctx, "select ("+row.registry+")::bigint", row.args...).Scan(&got); err != nil {
+				t.Fatal(err)
+			}
+			if err := second.QueryRow(ctx, "select ("+row.legacy+")::bigint", row.legacyArgs...).Scan(&want); err != nil {
+				t.Fatal(err)
+			}
+			if got != want {
+				t.Fatalf("registry key = %d, main key = %d", got, want)
+			}
+		})
+	}
+	t.Run("pause value", func(t *testing.T) {
+		var firstHalf, secondHalf, oldFirst, oldSecond int32
+		if err := first.QueryRow(ctx, "select "+expression(takePause, "pg_advisory_xact_lock"), "LEGION-1").Scan(&firstHalf, &secondHalf); err != nil {
+			t.Fatal(err)
+		}
+		if err := second.QueryRow(ctx, `select hashtext('legion.pause.issue'), hashtext($1::text)`, "LEGION-1").Scan(&oldFirst, &oldSecond); err != nil {
+			t.Fatal(err)
+		}
+		if firstHalf != oldFirst || secondHalf != oldSecond {
+			t.Fatalf("registry pair = (%d,%d), main pair = (%d,%d)", firstHalf, secondHalf, oldFirst, oldSecond)
+		}
+	})
+	cases := []struct {
+		name       string
+		key        Key
+		parameters []any
+		probe      string
+		probeArgs  []any
+	}{
+		{"fact", KeyApplyFact, nil, `select pg_try_advisory_xact_lock(hashtext('legion.apply_fact'))`, nil},
+		{"give up", KeyIntakeGiveUpNotice, []any{"INFRA"}, `select pg_try_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`, []any{"INFRA"}},
+		{"lifecycle", KeyOutboxLifecycle, []any{"LEGION-1"}, `select pg_try_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`, []any{"LEGION-1"}},
+		{"catch up", KeyOutboxCatchUp, []any{"LEGION-1"}, `select pg_try_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`, []any{"LEGION-1"}},
+		{"hook prompts", KeyHookPromptsMessage, []any{"LEGION-1", "implementer"}, `select pg_try_advisory_xact_lock(hashtextextended($1, 0))`, []any{"hook-prompts-message:LEGION-1:implementer"}},
+		{"pause", KeyPauseIssue, []any{"LEGION-1"}, `select pg_try_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`, []any{"LEGION-1"}},
+		{"migrate", KeyMigrate, nil, `select pg_try_advisory_xact_lock(1208001)`, nil},
+	}
+	for _, row := range cases {
+		t.Run(row.name, func(t *testing.T) {
+			tx, err := first.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := tx.Rollback(ctx); err != nil {
+					t.Errorf("rollback: %v", err)
+				}
+			})
+			if err := TakeLock(ctx, tx, row.key, row.parameters...); err != nil {
+				t.Fatal(err)
+			}
+			var acquired bool
+			if err := second.QueryRow(ctx, row.probe, row.probeArgs...).Scan(&acquired); err != nil {
+				t.Fatal(err)
+			}
+			if acquired {
+				t.Fatal("main's key was not held by the registry")
+			}
+		})
+	}
+
+	if _, err := first.Exec(ctx, `create table outbox (id bigint, kind text, issue text, payload jsonb);
+		insert into outbox values
+		(1, 'lifecycle', 'LEGION-1', '{}'),
+		(2, 'notice', 'LEGION-1', '{"kind":"catch-up"}')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name, from, probe string
+		key               Key
+		args              []any
+	}{
+		{"lifecycle row", "outbox where id = $1 and kind = any($2::text[])", `select pg_try_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || 'LEGION-1'))`, KeyOutboxLifecycle, []any{int64(1), []string{"lifecycle"}}},
+		{"catch-up row", "outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'", `select pg_try_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || 'LEGION-1'))`, KeyOutboxCatchUp, []any{int64(2), "notice"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			tx, err := first.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := tx.Rollback(ctx); err != nil {
+					t.Errorf("rollback: %v", err)
+				}
+			})
+			if err := TakeLockEach(ctx, tx, row.key, "issue", row.from, row.args...); err != nil {
+				t.Fatal(err)
+			}
+			var acquired bool
+			if err := second.QueryRow(ctx, row.probe).Scan(&acquired); err != nil {
+				t.Fatal(err)
+			}
+			if acquired {
+				t.Fatal("row selection did not take main's lock")
+			}
+		})
+		t.Run(row.name+" absent", func(t *testing.T) {
+			tx, err := first.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := tx.Rollback(ctx); err != nil {
+					t.Errorf("rollback: %v", err)
+				}
+			})
+			args := append([]any(nil), row.args...)
+			args[0] = int64(999)
+			if err := TakeLockEach(ctx, tx, row.key, "issue", row.from, args...); err != nil {
+				t.Fatal(err)
+			}
+			var acquired bool
+			if err := second.QueryRow(ctx, row.probe).Scan(&acquired); err != nil {
+				t.Fatal(err)
+			}
+			if !acquired {
+				t.Fatal("an absent row took a lock")
+			}
+		})
+	}
+
+	t.Run("merge read", func(t *testing.T) {
+		took, err := TryLock(ctx, first, KeyMergeRead)
+		if err != nil || !took {
+			t.Fatalf("take registry lock: took %t, error %v", took, err)
+		}
+		var other bool
+		if err := second.QueryRow(ctx, `select pg_try_advisory_lock(hashtext('legion.merge_read'))`).Scan(&other); err != nil || other {
+			t.Fatalf("main's lock: took %t, error %v", other, err)
+		}
+		if unlocked, err := Unlock(ctx, first, KeyMergeRead); err != nil || !unlocked {
+			t.Fatalf("unlock: %t, %v", unlocked, err)
+		}
+	})
+	t.Run("daemon", func(t *testing.T) {
+		key, took, _, err := TryLockDaemon(ctx, first, "INFRA")
+		if err != nil || !took {
+			t.Fatalf("take registry lock: took %t, error %v", took, err)
+		}
+		var expected int64
+		if err := second.QueryRow(ctx, `select hashtextextended('legion.daemon:' || $1::text, 0)`, "INFRA").Scan(&expected); err != nil {
+			t.Fatal(err)
+		}
+		if key != expected {
+			t.Fatalf("daemon key = %d, want %d", key, expected)
+		}
+		var other bool
+		if err := second.QueryRow(ctx, `select pg_try_advisory_lock($1::bigint)`, expected).Scan(&other); err != nil || other {
+			t.Fatalf("main's lock: took %t, error %v", other, err)
+		}
+		if unlocked, err := Unlock(ctx, first, KeyDaemon, "INFRA"); err != nil || !unlocked {
+			t.Fatalf("unlock: %t, %v", unlocked, err)
+		}
+	})
+}

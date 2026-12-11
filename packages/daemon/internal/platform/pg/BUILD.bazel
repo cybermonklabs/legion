@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pg",
+    srcs = [
+        "doc.go",
+        "keys.go",
+        "locks.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/platform/pg",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "pg_test",
+    srcs = [
+        "distinct_test.go",
+        "keys_test.go",
+        "lock_boundary_test.go",
+    ],
+    data = [
+        "//packages/daemon:tree",  # keep
+    ],
+    embed = [":pg"],
+    tags = ["no-sandbox"],  # keep
+    deps = [
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/envoy/testcheckout",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

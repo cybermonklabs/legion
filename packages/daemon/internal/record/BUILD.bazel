@@ -69,6 +69,7 @@ go_library(
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/signals",

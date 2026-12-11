@@ -1,0 +1,5 @@
+kind: Changed
+body: Keep the daemon's advisory-lock keys and statements in one registry without changing their values.
+time: 2026-12-11T04:50:43Z
+custom:
+    Issue: INFRA-8409
