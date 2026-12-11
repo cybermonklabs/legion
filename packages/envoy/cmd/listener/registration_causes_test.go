@@ -377,17 +377,33 @@ func (r *causeRig) logCount(line, sessionID string) int {
 }
 
 // causeWire reads, off the wire, the JetStream API requests sent in a row's account, as
-// watchTakeoverWire does: a connection of the row's own subscribes every API subject, and a mark
-// it publishes after a registration's answer reaches the channel after every request the server
-// took before it. log holds each subject read so far, in order, and data each one's body, at the
+// watchTakeoverWire does: a connection of the row's own subscribes every API subject, and sync
+// reads the channel up to a mark. The server hands on what one connection sends in the order that
+// connection sent it, and sets no order between two connections: it can answer a request, and the
+// registration that sent it can return, before it hands the wire that request's copy. So a mark
+// the wire's own connection publishes after a registration's answer orders only what that
+// connection sent. A count that must hold every request another connection sent before the mark
+// needs a mark on that connection too: the wire follows it (follows), and sync publishes a mark
+// there as well. log holds each subject read so far, in order, and data each one's body, at the
 // same index.
 type causeWire struct {
 	conn     *natsgo.Conn
 	messages chan *natsgo.Msg
 	mark     string
+	follows  []causeWireConn
 	log      []string
 	data     [][]byte
 }
+
+// causeWireConn is a connection a causeWire follows: name says which, and publish sends a mark on
+// it, as takeoverWire.countAfter's publishMark does.
+type causeWireConn struct {
+	name    string
+	publish func(mark *natsgo.Msg) error
+}
+
+// causeWireOwnMark names the mark the wire's own connection publishes.
+const causeWireOwnMark = "the wire's own connection"
 
 // subjects defaults to all JetStream API requests. A row that needs a real no-responders answer
 // observes only the subjects it counts: subscribing to an absent consumer's pull subject would
@@ -409,22 +425,41 @@ func watchCauseWire(t *testing.T, url string, subjects ...string) *causeWire {
 	return w
 }
 
-// sync reads what the wire carried up to a mark published now, and answers the length of the log.
+// sync reads what the wire carried up to a mark published now on its own connection and on each
+// connection it follows, and answers the length of the log. Each mark carries the name of the
+// connection that published it and reaches the channel after every message that connection sent
+// before it, so the log then holds every request each followed connection sent before sync.
 func (w *causeWire) sync(t *testing.T) int {
 	t.Helper()
-	if err := w.conn.Publish(w.mark, nil); err != nil {
+	if err := w.conn.PublishMsg(&natsgo.Msg{Subject: w.mark, Data: []byte(causeWireOwnMark)}); err != nil {
 		t.Fatalf("publish the wire mark: %v", err)
 	}
 	if err := w.conn.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the wire mark: %v", err)
 	}
-	for {
-		msg := testwait.Receive(t, "the wire mark, published after the requests the count is of", w.messages)
-		if msg.Subject == w.mark {
-			return len(w.log)
+	pending := []string{causeWireOwnMark}
+	for _, follow := range w.follows {
+		if err := follow.publish(&natsgo.Msg{Subject: w.mark, Data: []byte(follow.name)}); err != nil {
+			t.Fatalf("publish the wire mark on %s: %v", follow.name, err)
 		}
-		w.log, w.data = append(w.log, msg.Subject), append(w.data, msg.Data)
+		pending = append(pending, follow.name)
 	}
+	awaited := func() string {
+		return "the wire marks of " + strings.Join(pending, " and ") + ", each published after the requests of its connection the count is of"
+	}
+	what := awaited()
+	for len(pending) > 0 {
+		msg := testwait.Receive(t, what, w.messages)
+		if msg.Subject != w.mark {
+			w.log, w.data = append(w.log, msg.Subject), append(w.data, msg.Data)
+			continue
+		}
+		if index := slices.Index(pending, string(msg.Data)); index >= 0 {
+			pending = slices.Delete(pending, index, index+1)
+			what = awaited()
+		}
+	}
+	return len(w.log)
 }
 
 // count counts subject in the log between from and to.

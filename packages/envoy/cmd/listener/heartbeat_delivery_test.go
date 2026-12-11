@@ -8,10 +8,13 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMessagesReachASessionAcrossUnchangedHeartbeats relays a session's messages through its own
@@ -67,9 +70,9 @@ func deliveryRowAcross(t *testing.T) {
 // deliveryRowPaused is the second row. The heartbeat that ends the pause wakes the relay, whose
 // restart at the consumer's ack floor reads the consumer (bus.SessionConsumers.RestartAtFloor) as
 // that heartbeat's answer is written; the restart reads the session's stored row first, under the
-// session's lock (sessionRelays.storedFilter), and there it publishes a mark of the row's own onto
-// the wire, so the wire's CONSUMER.INFO of the session's consumer before that mark is the
-// heartbeat's, and the ones after it the restart's.
+// session's lock (sessionRelays.storedFilter), and there it publishes a mark on the same
+// session-consumer connection as the restart's CONSUMER.INFO. That connection's message order puts
+// the heartbeat's consumer reads before the mark and the restart's after it.
 func deliveryRowPaused(t *testing.T) {
 	restartMark := "heartbeatdelivery.restart." + id.New()
 	fake := clocktest.New(time.Unix(0, 0))
@@ -94,15 +97,12 @@ func deliveryRowPaused(t *testing.T) {
 
 	gone.close()
 	returned := startSessionStandIn(t, c.url, s.id, answerDone)
+	ctx := testwait.Context(t)
 	// The hook runs on the relay's goroutine, under the session's lock, so a failure there is
 	// reported and the restart goes on.
 	c.a.hooks.afterStoredRowRead.set(func(string) {
-		if err := c.wire.conn.Publish(restartMark, nil); err != nil {
+		if err := c.a.deps.consumers.consumers.Publish(ctx, &natsgo.Msg{Subject: restartMark}); err != nil {
 			t.Errorf("publish the restart's mark: %v", err)
-			return
-		}
-		if err := c.wire.conn.Flush(); err != nil {
-			t.Errorf("flush the restart's mark: %v", err)
 		}
 	})
 	what := "the unchanged heartbeat of the session back on a new connection while its relay is paused"
