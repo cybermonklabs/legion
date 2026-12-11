@@ -8,11 +8,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -257,6 +259,91 @@ func TestAReadOfSeveralRecordsItsClientClosedWritesNoErrorLine(t *testing.T) {
 	for _, member := range answer.Items {
 		if member.Status != http.StatusInternalServerError {
 			t.Errorf("member %s answered %d, want the 500 its single read answers a cancel with", member.Read, member.Status)
+		}
+	}
+}
+
+// A read of several records answers a read-only token that carries a cut as each single read it
+// names answers that token (TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends): a comment, an
+// ask and an issue message, whose single routes answer as of the token's cut, each as it stood at
+// the cut, and an issue's summary, whose single route holds no past answer, the 403
+// AS_OF_TOKEN_NOT_SERVED it answers alone. The world is the as_of harness's (seedAsOfWorld),
+// written again after the cut, so a member answered as of the present differs from its single
+// read; the test holds that at least one of the reads changed after the cut. Both versions of the
+// route are read.
+func TestAReadOfSeveralRecordsAnswersACutTokenAsItsSingleReadsDo(t *testing.T) {
+	t.Parallel()
+	rig := newAsOfRig(t)
+	world := seedAsOfWorld(t, rig.handler, rig.database)
+	rig.settle(t)
+	cut := rig.cut(t)
+	awaitDatabasePast(t, rig.database, cut.Time())
+	world.writeAfterTheCut(t, rig.handler)
+	rig.settle(t)
+	fillTextVersionsPast(t, rig.database, cut)
+	callers := rig.callers(t)
+	token := rig.cutCaller(t, cut)
+	held := slices.IndexFunc(callers, func(caller asOfReader) bool { return caller.person && caller.login == token.login })
+	if held < 0 {
+		t.Fatalf("no caller of the harness names %s, the person the cut token names", token.login)
+	}
+	present := callers[held]
+
+	rows := map[string]asOfRow{}
+	for _, row := range asOfEqualityRows {
+		rows[row.route] = row
+	}
+	var reads []string
+	changed := 0
+	for _, route := range []string{"GET /api/v1/comments/{id}", "GET /api/v1/asks/{id}", "GET /api/v1/issues/{key}/messages/{id}"} {
+		row, found := rows[route]
+		if !found {
+			t.Fatalf("the as_of harness holds no read of %s", route)
+		}
+		for _, read := range row.reads(world) {
+			single := rig.read(t, token, read.target, false)
+			if single.status != http.StatusOK || single.header.Get(contracts.DispatchAsOfHeader) != cut.String() {
+				t.Fatalf("%s alone answered the cut token %d %s with %s %q, want 200 naming the cut %s",
+					read.target, single.status, abbreviateAnswer(single.body), contracts.DispatchAsOfHeader,
+					single.header.Get(contracts.DispatchAsOfHeader), cut)
+			}
+			if now := rig.read(t, present, read.target, false); compactJSON(t, now.body) != compactJSON(t, single.body) {
+				changed++
+			}
+			reads = append(reads, read.target)
+		}
+	}
+	if changed == 0 {
+		t.Fatalf("none of %v answers otherwise now than at the cut, so a member answered as of the present would pass", reads)
+	}
+	summary := "/api/v1/issues/" + world.parent + "/summary"
+	if single := rig.read(t, token, summary, false); single.status != http.StatusForbidden ||
+		!strings.Contains(string(single.body), contracts.DispatchAsOfTokenNotServed) {
+		t.Fatalf("%s alone answered the cut token %d %s, want 403 %s", summary, single.status, abbreviateAnswer(single.body),
+			contracts.DispatchAsOfTokenNotServed)
+	}
+	reads = append(reads, summary)
+
+	for _, version := range []string{"v1", "v2"} {
+		got := rig.read(t, token, referenceReadsOf(version, reads...), false)
+		if got.status != http.StatusOK {
+			t.Errorf("%s: the read of several records answered the cut token %d %s, want 200 with each member as its single read answers",
+				version, got.status, abbreviateAnswer(got.body))
+			continue
+		}
+		var answer page[referenceRead]
+		if err := json.Unmarshal(got.body, &answer); err != nil || len(answer.Items) != len(reads) {
+			t.Fatalf("%s: the answer %s holds no member per read (%v)", version, abbreviateAnswer(got.body), err)
+		}
+		for index, read := range reads {
+			member := answer.Items[index]
+			single := rig.read(t, token, read, false)
+			if member.Status != single.status {
+				t.Errorf("%s: %s answered the cut token status %d in the read of several, and %d alone", version, read, member.Status, single.status)
+			}
+			if got, want := compactJSON(t, member.Body), compactJSON(t, single.body); got != want {
+				t.Errorf("%s: %s answered the cut token\n%s\nin the read of several, and alone\n%s", version, read, got, want)
+			}
 		}
 	}
 }
