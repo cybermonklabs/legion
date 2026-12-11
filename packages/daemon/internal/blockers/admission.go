@@ -38,9 +38,9 @@ type AdmissionJudgement struct {
 //
 // It is the state route's judgement of the block, for the whole state (projection.Project) and for
 // the observed view (projection.Observe) alike; AdmissionOf says which judgement each reader of
-// the block builds it over. The admission pass reads the live records too (admit's reread), which
-// leave out a done record holding no slot, so the route judges the block from that read as well,
-// and the two cannot differ for any record of the project. The records a live read leaves out
+// the block builds it over. The admission pass reads the live records too (admit's readLive),
+// which leave out a done record holding no slot, so the route judges the block from that read as
+// well, and the two cannot differ for any record of the project. The records a live read leaves out
 // still reach the judgement where it needs them: a done parent on a chain (LineFacts.Parents) and
 // a done or parked root (LineFacts.Roots), each read by ReadLineFacts.
 func JudgeAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,

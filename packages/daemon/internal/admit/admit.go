@@ -3014,7 +3014,7 @@ func (a *Admission) promote(ctx context.Context, tx pgx.Tx) (int, []string, erro
 // blockers.Load). The release, the waiting line, the INFRA-129 safety net, the promotion and the
 // two repair passes all judge from those, so no path reads per slot, per tree or per issue under
 // the one fact lock every fact takes (intake.ApplyFact). A read is made again only where this
-// pass has itself written something that would make it stale (reread).
+// pass has itself written something that would make it stale (readPass).
 //
 // Every path that promotes comes through here — each pass the pass rule (Apply) runs, and the
 // boot's Reconcile — so each of them is also a look at every issue a blocker holds, at every slot
@@ -3248,7 +3248,8 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		}
 		// The keys the round promotes, and their entries, from which the round decides once its
 		// loop has ended whether the keyed refresh reads everything it wrote
-		// (promotionsRefreshSafe).
+		// (promotionsRefreshSafe). Only a refreshable round asks, so only it keeps the entries;
+		// any other round takes the project's full read (refreshPromoted).
 		var promoted []string
 		var promotedEntries []record.LineEntry
 		// The holders as the ceiling counts them (record.HoldersOf, record.SlotRule.CapCounted):
@@ -3540,7 +3541,9 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 			}
 			admitted++
 			promoted = append(promoted, issue.Key)
-			promotedEntries = append(promotedEntries, candidate)
+			if refreshable {
+				promotedEntries = append(promotedEntries, candidate)
+			}
 		}
 		if len(promoted) != 0 {
 			// The refresh scope is decided from the round's promotions alone: a candidate the
@@ -3589,10 +3592,10 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	return admitted, released, a.needFinalRank(ctx, tx)
 }
 
-// reread takes this pass's shared reads again, after the pass has itself written something that
-// makes them stale: the project's live records, the slots, and the facts the line, the release
-// and the repair passes are all judged from. It is the pass read (readLive) with no count, for a
-// caller that never asks whether the read still stands.
+// reread is the project's live read as every pass takes it (readLive) — its live records, the
+// slots, and the facts the line, the release and the repair passes are judged from — with no
+// count, for a reader that never asks whether the read still stands: the stall reading
+// (readArchitectStalls) and the entry sweep's gate (OwesEntryWork).
 func (a *Admission) reread(ctx context.Context, tx pgx.Tx) ([]record.Issue, []record.Slot, record.LineFacts, error) {
 	read, err := a.readLive(ctx, tx, 0, false)
 	return read.issues, read.slots, read.facts, err
@@ -5121,7 +5124,7 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 
 // convergeEntries is the entry sweep's whole work (intake.EntrySweep, the fact the daemon's own
 // ticker applies): it reads the project's issues, its slots and its line facts as every pass
-// reads them (reread), sends each role behind the entry its phases row names that entry's work,
+// reads them (readPass), sends each role behind the entry its phases row names that entry's work,
 // and wakes the controller for each stalled architect no wake has told yet
 // (resumeSlottedWorkers). It promotes nothing — a tick already does that, on a period of its own
 // — so what the sweep adds is that convergence and those wakes, run when no fact of the project

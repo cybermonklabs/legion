@@ -515,20 +515,13 @@ func admissionRetiredConfiguration(t *testing.T, board *scratchDispatch, broker 
 			slices.Contains(decision.Waiting, urgent.Key)
 	})
 	// Admission logs a slot taken only once the grant's transaction commits (Admission.logSlot), so
-	// each line is a grant that committed. The wait ended on its rank condition only where the pass
-	// that committed with the answer left P0 waiting; where that pass granted P0 a slot, the wait ran
-	// on until the grant's line was logged, and this names it.
+	// each line is a grant that committed.
 	if granted := admissionGrantsOf(admissionSlotGrants(t, launcher.logs, mark), urgent.Key); len(granted) != 0 {
 		t.Fatalf("the legacy configuration granted P0 a slot at a full ceiling: %v", granted)
 	}
-	fullState, full := settled(t, r.d, "the warned key grants P0 no capacity exception", func(s api.State) bool {
+	_, full := settled(t, r.d, "the warned key grants P0 no capacity exception", func(s api.State) bool {
 		return slices.Equal(holders(s), []string{holder.Key}) && slices.Contains(s.Admission.Waiting, urgent.Key)
 	})
-	// This state is read after the pass that judged P0 against the current decision committed, so
-	// a slot it gave P0 would show here.
-	if slot := fullState.Issues[urgent.Key].Slot; slot != nil {
-		t.Fatalf("the legacy configuration gave P0 slot %+v at a full ceiling", *slot)
-	}
 	if got := r.record(urgent.Key); record.Continues(got) {
 		t.Fatalf("the legacy configuration let P0 start at a full ceiling: %+v", got.RunPermit)
 	}

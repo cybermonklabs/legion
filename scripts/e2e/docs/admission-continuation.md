@@ -107,8 +107,9 @@ timeout 310s "$TMPDIR/daemon-proof" -test.count=1 -test.v -test.timeout=300s \
   -test.run '^TestAnOldAndANewDaemonOverOneDispatch$'
 ```
 
-The test runs for about two and a half minutes, and each of its waits gives up 30 seconds before the binary's deadline (`internal/testwait`).
-A 300-second deadline leaves its waits about twice that run time, so a slower machine does not end a passing run.
+The test runs for about two and a half minutes.
+A 300-second deadline is about twice that, so a slower machine does not end a passing run.
+Its state waits (`settled`) give up 30 seconds before that deadline (`testwait.Remaining`), while each `admissionWait` gives up after its own 90 seconds.
 
 The later-project legacy cutover has a separate admission-package check:
 
