@@ -6,7 +6,7 @@ go_library(
         "backlink_counts.go",
         "backlink_kinds.go",
         "backlink_stored_counts.go",
-        "base_605c67fb_backlink_count.go",
+        "base_a190916b_backlink_count.go",
         "main_16d6d3e2_backlink_count.go",
         "main_1c54deae_backlink_count.go",
     ],
@@ -15,7 +15,7 @@ go_library(
         "main-16d6d3e2-backlink-count/ask-one.sql",
         "main-16d6d3e2-backlink-count/issue-many.sql",
         "main-16d6d3e2-backlink-count/issue-one.sql",
-        "base-605c67fb-backlink-count/issue-one.sql",
+        "base-a190916b-backlink-count/issue-one.sql",
         "main-1c54deae-backlink-count/ask-many.sql",
         "main-1c54deae-backlink-count/ask-one.sql",
         "main-1c54deae-backlink-count/issue-many.sql",
@@ -35,7 +35,7 @@ go_library(
 # keep
 filegroup(
     name = "reads_dispatch",
-    srcs = ["base-605c67fb-backlink-count/issue-one.sql"],
+    srcs = ["base-a190916b-backlink-count/issue-one.sql"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
 

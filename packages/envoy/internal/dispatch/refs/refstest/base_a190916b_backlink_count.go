@@ -5,20 +5,20 @@ import (
 	"strings"
 )
 
-// base605c67fbIssueOne is the issue's own count's statement over one address as
+// basea190916bIssueOne is the issue's own count's statement over one address as
 // refs.backlinkCountSQL("issue", nil, true) emitted it at main commit
-// 605c67fb7612b3a945ad2430da92443a65069e6e of cybermonklabs/legion.
+// a190916b99eefe75f670911e83d946daf12c6f83 of cybermonklabs/legion.
 // The worker counts with this statement, and the stored counts are held to it.
 //
-//go:embed base-605c67fb-backlink-count/issue-one.sql
-var base605c67fbIssueOne string
+//go:embed base-a190916b-backlink-count/issue-one.sql
+var basea190916bIssueOne string
 
-// Base605c67fbBacklinkCountSQL is the oracle the count kept in the background is held to: the
-// base's statement of an issue's own count (base605c67fbIssueOne), which binds $1 the issue's key,
+// Basea190916bBacklinkCountSQL is the oracle the count kept in the background is held to: the
+// base's statement of an issue's own count (basea190916bIssueOne), which binds $1 the issue's key,
 // $2 the node kinds (BacklinkKinds) and $3 the reader's credential (refs.VisibilityArg), so a
 // test reads Q(a), the base's count of the issue for reader a, by binding it. refs's
 // TestTheOracleIsTheBaseStatement holds it equal to the statement refs sends, so a change of the
 // statement fails there before any stored count is held to it.
-func Base605c67fbBacklinkCountSQL() string {
-	return strings.TrimSuffix(base605c67fbIssueOne, "\n")
+func Basea190916bBacklinkCountSQL() string {
+	return strings.TrimSuffix(basea190916bIssueOne, "\n")
 }
