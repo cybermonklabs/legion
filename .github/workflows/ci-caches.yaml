@@ -184,7 +184,7 @@ jobs:
           KEY: ${{ steps.go-notices.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-notices-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-envoy: the listener and natsd, one leg per runner its readers use.
+  # go-envoy: listener and natsd on both legs, paired checkers on their x64 reader's leg.
   # why: .github/ci-notes/ci-caches.md#what-the-go-envoy-fill-builds-and-why-it-runs-no-vet
   envoy:
     if: (inputs.only || 'all') == 'all'
@@ -230,6 +230,16 @@ jobs:
       - name: Build the listener and natsd of the envoy module
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
+
+      # Module-mode checker inputs, through the reader's helper so its build settings match.
+      # Keep them inside begin/end so the saved working set retains what this build uses.
+      - name: Warm the paired architecture-check and spec-check build
+        if: runner.arch == 'X64'
+        run: |
+          bash .github/scripts/build-envoy-command.sh \
+            "$RUNNER_TEMP/dispatch-checks/bin" \
+            "$HOME/go/pkg/mod" "$HOME/.cache/go-build" \
+            ./cmd/architecture-check ./cmd/spec-check
 
       # x64 only: the darwin vet's tagged-test module sources; this step's GOCACHE is saved nowhere.
       - name: Extract the module sources of every darwin tag set's tests
@@ -777,38 +787,6 @@ jobs:
           SHA: ${{ github.sha }}
           REF: ${{ github.ref }}
         run: .github/scripts/cache-superseded.sh commit "$FAMILY"
-
-  # architecture-check-<os>-<arch>-go<version>-<hash>: the action restores and saves it itself.
-  # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
-  architecture-check:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04
-    # The action takes seconds: 13 s with its own Go download and a cache miss, in ci.yaml's
-    # envoy-go-checks of run 43553309875, the job envoy-go-build was then a part of.
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Fill the architecture-check action's cache and check main's notes
-        uses: ./.github/actions/architecture-check
-
-  # spec-check-<os>-<arch>-go<version>-<hash>, filled as architecture-check fills its own.
-  # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
-  spec-check:
-    if: (inputs.only || 'all') == 'all'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Fill the spec-check action's cache and check main's spec files
-        uses: ./.github/actions/spec-check
-        with:
-          allow-empty: 'true'
 
   # go-envoy-infra, on the infra module's Go, one leg per runner, its key carrying the hash of the
   # module files it builds from.

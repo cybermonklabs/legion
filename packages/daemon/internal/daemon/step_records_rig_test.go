@@ -2126,9 +2126,9 @@ func (g *stepRecordsGitHub) pullRequest(number int) (string, bool) {
 	return pull.answer(), true
 }
 
-// answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead and clean
-// until it merges, closed and merged from then on, and closed and not merged once GitHub closed it
-// without a merge.
+// answer is the pull request as GitHub's REST API answers it: open at stepRecordsHead on
+// stepRecordsBase and clean until it merges, closed and merged from then on, and closed and not
+// merged once GitHub closed it without a merge.
 func (p stepRecordsPull) answer() string {
 	state, merged, mergeable := "open", false, "clean"
 	switch {
@@ -2144,6 +2144,6 @@ func (p stepRecordsPull) answer() string {
 	if p.base != "" {
 		base = p.base
 	}
-	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
-		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, repo, base, repo, p.updated.UTC().Format(time.RFC3339))
+	return fmt.Sprintf(`{"number":%d,"state":%q,"merged":%t,"merge_commit_sha":%q,"mergeable":true,"mergeable_state":%q,"head":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"base":{"ref":%q,"sha":%q,"repo":{"full_name":%q}},"updated_at":%q}`,
+		p.number, state, merged, "merge-"+stepRecordsHead, mergeable, p.branch, stepRecordsHead, repo, base, stepRecordsBase, repo, p.updated.UTC().Format(time.RFC3339))
 }
