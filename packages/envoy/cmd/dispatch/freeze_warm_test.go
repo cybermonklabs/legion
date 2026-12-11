@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -89,6 +90,14 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		t.Fatalf("warm against the real health handler: %v", err)
 	}
 
+	readyProbes := []string{
+		"embeddings_project_key", "search_items", "search_indexes", "priority_members",
+		"priority_members_fields", "priority_members_order", "issue_resolved",
+		"boot_cursors_empty", "refs_and_search_queues_empty", "coverage_filled", "current_display_tree_done",
+		"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
+		"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
+		"comment_windows_empty", "message_windows_empty", "ask_windows_empty",
+	}
 	clearMark := fmt.Sprintf(`update document_block_versions
 		set store_version = version, store_owed_at = null, store_owed_rule = %d where artifact_id = $1::uuid`, refs.BlockIndexMarkingRule)
 	for _, row := range []struct {
@@ -233,14 +242,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			} else if !errors.Is(err, context.Canceled) {
 				t.Fatalf("Warm returned %v with persisted debt; want cancellation after observing not-ready", err)
 			}
-			for _, key := range []string{
-				"embeddings_project_key", "search_items", "priority_members",
-				"priority_members_fields", "priority_members_order", "issue_resolved",
-				"boot_cursors_empty", "refs_and_search_queues_empty", "coverage_filled", "current_display_tree_done",
-				"block_index_documents_empty", "block_grammar_owed_empty", "refs_grammar_owed_empty",
-				"item_block_index_owed_empty", "doc_settlements_pending_empty", "document_windows_empty",
-				"comment_windows_empty", "message_windows_empty", "ask_windows_empty",
-			} {
+			for _, key := range readyProbes {
 				want := key != row.probe || row.wantReady
 				if sample[key] != want {
 					t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
@@ -262,4 +264,44 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			return
 		}
 	}
+
+	t.Run("missing_search_index", func(t *testing.T) {
+		index := store.SearchIndexes()[0]
+		if _, err := database.Pool.Exec(ctx, "drop index "+index.Name); err != nil {
+			t.Fatalf("drop the search index %s: %v", index.Name, err)
+		}
+		probeCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var sample map[string]any
+		h.Record = func(label string, value any) error {
+			sample = value.(map[string]any)
+			t.Logf("%s: %+v", label, sample)
+			cancel()
+			return nil
+		}
+		if err := h.Warm(probeCtx, p, "missing-search-index"); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Warm returned %v with search index %s missing; want cancellation after observing not-ready", err, index.Name)
+		}
+		for _, key := range readyProbes {
+			want := key != "search_indexes"
+			if sample[key] != want {
+				t.Errorf("probe %s = %#v, want %t: %+v", key, sample[key], want, sample)
+			}
+		}
+		decisions, ok := sample["decisions_step_owed"].(*int64)
+		if !ok || decisions == nil || *decisions != 0 {
+			t.Errorf("decisions_step_owed = %#v, want non-null zero", sample["decisions_step_owed"])
+		}
+		built, err := database.BuildSearchIndexes(ctx)
+		if err != nil {
+			t.Fatalf("build the missing search index: %v", err)
+		}
+		if len(built) != 1 || built[0] != index.Name {
+			t.Fatalf("BuildSearchIndexes built %q, want only %s", built, index.Name)
+		}
+		h.Record = record
+		if err := h.Warm(ctx, p, "rebuilt-search-index"); err != nil {
+			t.Fatalf("Warm did not become ready after building the missing search index: %v", err)
+		}
+	})
 }

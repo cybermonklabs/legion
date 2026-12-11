@@ -9,6 +9,7 @@ It builds only in the builds Job that invoked it; there is no local or issue-pod
 
 The scratch server must be PostgreSQL 18 with the pgvector and pg_textsearch extension files installed.
 Start that server with `pg_textsearch` in `shared_preload_libraries`.
+Set `pg_textsearch.compress_segments=off` in that scratch server's startup command for pg_textsearch 1.5.1.
 The login must be able to create databases and any required extensions not inherited from their template.
 On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed extension inherited from the template needs no extension-creation privilege.
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
@@ -36,6 +37,7 @@ Evidence under `--output` is retained on success and failure.
 
 When the runner supplies `RT_STORE`, the helper checkpoints source identities, closed binary-hash snapshots, stage records and the produced top-level verdict with visible `"$RT_STORE" put <file> <name>` calls.
 The driver also checkpoints server settings, database names, completed record JSON and per-case verdicts as they close.
+`server.json` includes `shared_preload_libraries` and `pg_textsearch.compress_segments` alongside the existing server settings.
 Driver checkpoints share the existing proof deadline and signal cancellation, including final record and verdict stores.
 Cancellation kills only the store helper's owned process group, including its upload subprocess; it starts no new timeout or grace period.
 Produced verdicts are written locally and printed before their final checkpoint attempt; an expired or cancelled context prevents that attempt from starting an upload.
@@ -55,6 +57,8 @@ JSON evidence keeps its existing shape, indented bytes, final newline and permis
 `dispatch-freeze-test` constructs the complete environment of each server instead of inheriting Dispatch, Envoy, NATS or cloud credentials.
 It adopts sockets through the existing `lib/held-port.py` helper, waits for the actual listening log and `/healthz`, and stops only its own processes.
 It creates isolated databases using `strategy file_copy` and `testdb.WithoutJIT` and records each database name without its connection string.
+For scenarios, it runs `Migrate` followed by `BuildSearchIndexes` on the empty database before the harness creates any controlled fixture, lock or snapshot.
+Seed mode leaves search-index initialization to the unmodified seeder's normal migration and `BuildSearchIndexes` startup before its corpus is written.
 The driver prints database setup, the seed child, each labelled server's readiness and stop, existing waits and every supplied harness record.
 Readiness progress distinguishes discovery of the held port, the actual listening log and successful HTTP readiness without logging connection strings, child environments or full command arguments.
 Every completion-probe map and measurement/control record prints with its existing label from the same serialization used for its JSON file.
@@ -74,9 +78,11 @@ The command's `--timeout` bounds the whole drive, not the product's VACUUM state
 The direct CLI default is four hours; the shared helper's seed invocation alone passes `--timeout 5h`.
 See the [seed guide](../hnsw-freeze-seed.md) for the enclosing Job and timeout recipe.
 Scenario lock waits use the product's real 30 seconds.
-Before each seed measurement or control, the driver passively observes the persisted fill and queue markers, this build's document block-index debt, whole/block grammar and item block-index debt, pending document settlements and embedding-window debt.
+Before each seed measurement or control, the driver passively observes persisted fill and queue markers and catalog search-index readiness.
+It also observes this build's document block-index debt, whole/block grammar and item block-index debt, pending document settlements and embedding-window debt.
 It reuses the document block-index consumer's SQL and the window consumers' APIs, including their retired-document and marking-rule semantics.
 It reads grammar queues, item block-index markers and pending settlements directly in one SQL snapshot.
+The `search_indexes` probe calls `SearchIndexesReady`; it issues no HTTP search that could drain queues.
 The observation cadence is one second; the [seed guide](../hnsw-freeze-seed.md) lists the complete barrier.
 A failed behavior is distinguished from a failed prerequisite in each `verdict.json`, so shell controls cannot accept an unrelated nonzero exit.
 An unfinished stage's begin line and latest labelled records identify where execution stopped; a silent interval alone is not evidence that seeding or VACUUM is slow.

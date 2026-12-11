@@ -139,7 +139,7 @@ func run(ctx context.Context, args []string) (code int) {
 	}
 	var settings map[string]string
 	if err = admin.QueryRow(ctx, `select jsonb_object_agg(name, current_setting(name)) from pg_settings where name=any($1::text[])`,
-		[]string{"fsync", "synchronous_commit", "full_page_writes", "shared_buffers", "maintenance_work_mem", "effective_cache_size", "block_size", "autovacuum_freeze_max_age", "autovacuum_naptime", "max_connections"}).Scan(&settings); err != nil {
+		[]string{"fsync", "synchronous_commit", "full_page_writes", "shared_buffers", "maintenance_work_mem", "effective_cache_size", "block_size", "autovacuum_freeze_max_age", "autovacuum_naptime", "max_connections", "shared_preload_libraries", "pg_textsearch.compress_segments"}).Scan(&settings); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -423,8 +423,9 @@ func drive(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, w
 }
 
 // prepare creates and migrates the case's database and records its name, never its connection
-// string. For the seed it also disables ordinary autovacuum on the HNSW heaps. The store comes
-// back with a later step's error too, so the caller still closes its pool.
+// string. For scenarios it builds the search indexes before any controlled fixture or snapshot.
+// For the seed it leaves index bootstrap to the seeder and disables ordinary autovacuum on the
+// HNSW heaps. The store comes back with a later step's error too, so the caller closes its pool.
 func prepare(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options, which, dir string) (*store.Store, string, string, error) {
 	name, err := testdb.NewDatabaseName("freeze_proof_" + which)
 	if err != nil {
@@ -451,6 +452,11 @@ func prepare(ctx context.Context, admin *pgx.Conn, serverURL url.URL, o options,
 	}
 	if err = db.Migrate(ctx); err != nil {
 		return db, name, dsn, err
+	}
+	if which != "seed" {
+		if _, err = db.BuildSearchIndexes(ctx); err != nil {
+			return db, name, dsn, err
+		}
 	}
 	if which == "seed" {
 		// Keep ordinary autovacuum from changing a control's relfrozenxid. No wraparound is

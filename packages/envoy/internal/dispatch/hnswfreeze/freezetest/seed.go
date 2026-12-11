@@ -30,6 +30,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 		}{
 			{"embeddings_project_key", h.DB.EmbeddingProjectKeyFillDone},
 			{"search_items", h.DB.SearchItemsFillDone},
+			{"search_indexes", h.DB.SearchIndexesReady},
 			{"priority_members", h.DB.PriorityMembersFillDone},
 			{"priority_members_fields", h.DB.PriorityMembersFieldsFillDone},
 			{"priority_members_order", h.DB.PriorityMembersOrderFillDone},

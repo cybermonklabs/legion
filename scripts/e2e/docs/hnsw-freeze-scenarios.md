@@ -11,6 +11,7 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" \
 
 The scratch server must be PostgreSQL 18 with the pgvector and pg_textsearch extension files installed.
 Start that server with `pg_textsearch` in `shared_preload_libraries`.
+Set `pg_textsearch.compress_segments=off` in that scratch server's startup command for pg_textsearch 1.5.1.
 The login must be able to create databases and any required extensions not inherited from their template.
 On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed extension inherited from the template needs no extension-creation privilege.
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
@@ -21,6 +22,10 @@ No threshold override is set in cases a–e and g.
 Case f sets an absolute threshold above every table's age.
 Allow at least two full-size Dispatch processes plus the proof's clients in `max_connections`; 1040 also supports the named Go tests.
 Use disk-backed PostgreSQL storage; the two slowed-autovacuum cases each build about 4000 heap pages and their HNSW index.
+
+The driver runs `Migrate` followed by `BuildSearchIndexes` on each empty scenario database before the harness creates controlled fixtures, locks or snapshots.
+As in `storetest`, the real search indexes are built before the case starts.
+Case e then holds one repeatable-read snapshot across both freeze passes.
 
 The cases check:
 

@@ -12,6 +12,7 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" \
 
 The scratch server must be PostgreSQL 18 with the pgvector and pg_textsearch extension files installed.
 Start that server with `pg_textsearch` in `shared_preload_libraries`.
+Set `pg_textsearch.compress_segments=off` in that scratch server's startup command for pg_textsearch 1.5.1.
 The login must be able to create databases and any required extensions not inherited from their template.
 On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed extension inherited from the template needs no extension-creation privilege.
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
@@ -23,6 +24,9 @@ Record the disk allocation and inspect the reported actual row counts and heap/T
 Keep durability enabled (`fsync`, `synchronous_commit` and `full_page_writes`) and pin `shared_buffers`, `maintenance_work_mem` and `effective_cache_size` for a comparable measurement.
 The proof records these values and refuses seed measurements with durability disabled.
 No corpus source overlay, different seed profile or scale adjustment is used.
+
+`dispatch-seed --scale 1` runs with its normal migration and `BuildSearchIndexes` startup on the still-empty database before writing the corpus.
+The driver leaves the seed's index bootstrap to that child.
 
 The retained Job output streams each serial build, baseline fetch/archive, database setup and the unchanged seed child's stdout/stderr.
 It then shows readiness and stop for `seed-warm`, `seed-main`, `seed-high-control` and `seed-low`, each with labelled begin/end, elapsed time and status.
@@ -37,6 +41,8 @@ The completion barrier requires all of these facts:
 - `session_titles_backfill` and `issue_sessions_fill` have no rows.
 
 - `EmbeddingProjectKeyFillDone` and `SearchItemsFillDone` return true.
+
+- `SearchIndexesReady` returns true, recorded as `search_indexes`: every current search index exists on `search_items` and is valid, ready and live.
 
 - `text_tree_rebuild.done` is true at the command's current `pmdoc.DisplayTreeVersionNow()`.
 
@@ -71,7 +77,7 @@ High-threshold and main-control JSON records preserve before/after frozen xids.
 `verdict.json` is successful only if the measurement and both controls succeed.
 The [shared helper's checkpoint contract](lib/hnsw-freeze.md) uses only a supplied optional `RT_STORE` to retain closed stage records, small JSON evidence, the closed seed report and produced verdicts before final artifact packing.
 Live probes keep their existing one-second cadence; only their last closed-stage sample is checkpointed.
-The barrier observes persisted debt at the existing one-second cadence; it starts no consumer and drains no work itself.
+The barrier observes persisted debt and catalog index readiness at the existing one-second cadence; it starts no consumer, issues no search request and drains no work itself.
 High-threshold head processes use a one-second duty period; the low-threshold head uses one hour.
 The proof uses both controls and the unmodified scale-1 corpus.
 The direct CLI default is four hours.
