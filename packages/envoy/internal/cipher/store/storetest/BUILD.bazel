@@ -35,6 +35,7 @@ go_test(
     ],
     data = [
         ":storetest",  # keep
+        "//bazel/postgres:postgres",
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
     ],
     embed = [":storetest"],
