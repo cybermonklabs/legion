@@ -74,3 +74,20 @@ bun_install(
     bun = "@bun//:bun",
     package_json = "//:package.json",
 )
+
+# The checkout install uses @bun_deps' existing public manifest, with its actual
+# dependency bytes archived as a runfile. Targets also hold //:bun_install_inputs.
+bun_checkout = use_repo_rule("//bazel/tools:repositories.bzl", "bun_checkout")
+bun_checkout(name = "bun_checkout")
+
+# Pinned PostgreSQL 18 clients and matching libpq, without a host apt install.
+deb_package = use_repo_rule("//bazel/deb:repositories.bzl", "deb_package")
+deb_package(
+    name = "postgresql",
+    executables = {
+        "pg_dump": "usr/lib/postgresql/18/bin/pg_dump",
+        "pg_restore": "usr/lib/postgresql/18/bin/pg_restore",
+        "psql": "usr/lib/postgresql/18/bin/psql",
+    },
+    package = "postgresql",
+)

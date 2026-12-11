@@ -1,0 +1,46 @@
+"""Expose the existing pinned Bun install as a single runfile, preserving its links."""
+
+def _bun_checkout_impl(rctx):
+    # @bun_deps already performs the frozen, script-free install. Its package.json
+    # is the existing public binding; no projected manifest or second install is needed.
+    root = rctx.path(rctx.attr.install).dirname
+    rctx.watch_tree(root)
+    workspaces = rctx.read(root.get_child("workspaces.txt")).splitlines()
+    members = ["node_modules"]
+    for workspace in workspaces:
+        if root.get_child(workspace + "/node_modules").exists:
+            members.append(workspace + "/node_modules")
+    # An archive is a runfile of the actual install bytes, not a glob that follows
+    # node_modules' workspace links recursively. Strip host metadata from its key.
+    tar = rctx.which("tar")
+    if tar == None:
+        fail("bun_checkout requires GNU tar")
+    result = rctx.execute(
+        [tar, "--sort=name", "--format=gnu", "--mtime=@0", "--owner=0", "--group=0", "--numeric-owner", "-cf", rctx.path("install.tar"), "-C", root, "--"] + members,
+        timeout = 180,
+        environment = {"LC_ALL": "C", "TAR_OPTIONS": ""},
+    )
+    if result.return_code != 0:
+        fail("bun_checkout: cannot archive the pinned install: " + result.stderr)
+    digest = rctx.execute(["sha256sum", rctx.path("install.tar")])
+    if digest.return_code != 0:
+        fail("bun_checkout: cannot hash the pinned install: " + digest.stderr)
+    rctx.file("install.sha256", digest.stdout.split(" ")[0] + "\n", executable = False)
+    rctx.file("members.txt", "\n".join(members) + "\n", executable = False)
+    rctx.file("workspaces.txt", "\n".join(workspaces) + "\n", executable = False)
+    rctx.file("BUILD.bazel", """package(default_visibility = ["//visibility:public"])
+exports_files(["install.tar"])
+filegroup(
+    name = "install",
+    srcs = ["install.tar"],
+    data = ["install.sha256", "members.txt", "workspaces.txt"],
+)
+""")
+
+bun_checkout = repository_rule(
+    implementation = _bun_checkout_impl,
+    attrs = {
+        "install": attr.label(default = "@bun_deps//:package.json", allow_single_file = True),
+    },
+    doc = "The complete existing Bun install, with deterministic archive metadata.",
+)

@@ -977,6 +977,33 @@ A part of such a target whose own tests use no service gives an empty list, `tag
 A test of a server the job starts becomes eligible for reuse only if both of these hold: its target owns that server's lifecycle, starting the server from inputs its action holds and stopping it, as the linked NATS rig does; and that target's own results from a daily execution that reads no cached test result match the results `main` reused.
 Until both hold, the test stays `external`.
 
+The additional service-input contract uses three variables, each `v1:sha256:<64 lowercase hex>`.
+The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact separators and ASCII escaping, including a `schema: 1` field.
+`.github/actions/setup-bazel/runtime_inputs.py` is the encoder:
+
+- `setup-bazel` calls `runner` once and writes `LEGION_RUNNER_TOOLS` plus empty service identities to `GITHUB_ENV`.
+  The runner key holds executable bytes, their loader-resolved library bytes, Git's exec-path helpers and init templates, and GCC's explicitly resolved helper programs and support objects.
+  It does not scan every system library or walk GCC's entire directory; Git's hard-linked helper aliases share one content read.
+  The PostgreSQL repository separately resolves the declared clients with their bundled libpq, watches the exact host libraries and loader mapping, and declares `host-runtime.json` with their byte digests as a test input.
+  This covers client 18 even when a different client is on the host PATH, without hashing unrelated host libraries in every setup job.
+  These identities record actual content, not version banners or a weekly runner image name.
+
+- Each `bazel-test` invocation calls `services` with `job.services` and exports `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
+  Image identity holds each service's pinned manifest reference and the actual platform image digest read from its container.
+  Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
+  Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
+
+- A caller with additional services outside `job.services` can pass named JSON objects through `service-images` and `service-settings`.
+  Those declarations name immutable image bytes and effective settings, never connection coordinates.
+  Names must not duplicate a job service.
+
+- The daily fresh invocation recomputes the two service keys with the same encoder.
+  `.bazelrc` passes all three keys under `--config=ci`; the API targets also declare that environment inheritance.
+
+These keys invalidate inputs but confer no cache eligibility.
+The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of automatic `external`, and no current target uses it.
+Job-service tests keep their current tags until their lifecycle belongs to the target and their scheduled pair matches.
+
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
 The CPU wrapper is not executed on a cache hit, and its old CPU evidence is not replayed.
@@ -986,7 +1013,7 @@ A reused result keeps its undeclared outputs: on a local hit and on a disk-cache
 ### Native evidence readers
 
 `tools/bazelci/bep.Read` and `ReadFile` return no usable stream on a parse or read error.
-The artifact-pair readers, `Bundle`, `bazel-cache ran`, uploads and daily comparisons keep that strict behavior, including refusal of a cut compact log or files from two invocations.
+The artifact-pair readers, `Bundle`, `bazel-cache ran` and uploads keep that strict behavior, including refusal of a cut compact log or files from two invocations.
 `bep.ReadPrefix` instead returns fully validated earlier events together with the first error, without skipping an invalid event.
 On a non-EOF read error, it discards the unterminated suffix, even valid JSON, and preserves the error for `errors.Is`.
 Only EOF accepts a complete final JSON object without a newline.

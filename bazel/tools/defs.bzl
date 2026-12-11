@@ -1,0 +1,54 @@
+"""Explicit tools for a test, paired with --run_under=//bazel/tools:with_tools.
+
+A caller adds tool_attributes(names).data and .env to its target; the Go test
+macros also accept tools = names. The wrapper is never a global flag. Tool
+packages and the complete SDK are runfiles. Host runtime bytes are keyed by
+LEGION_RUNNER_TOOLS and the PostgreSQL repository's resolved-library manifest.
+bun_checkout also holds //:bun_install_inputs.
+"""
+
+TOOLS = {
+    "bun": struct(path = ["@bun//:bun"]),
+    "bun_checkout": struct(files = {"LEGION_BUN_CHECKOUT_INSTALL": "@bun_checkout//:install"}, data = ["//:bun_install_inputs"]),
+    "go": struct(path = ["//bazel/tools:go"]),
+    "postgresql": struct(path = ["@postgresql//:psql"], dirs = {"PGBIN": "@postgresql//:psql"}),
+}
+
+def tool_attributes(tools):
+    """Returns the data and env to merge into a target that runs the named tools."""
+    data = []
+    path = []
+    files = {}
+    dirs = {}
+    for name in tools:
+        tool = TOOLS.get(name)
+        if tool == None:
+            fail("no tool %s: choose from %s" % (name, ", ".join(sorted(TOOLS.keys()))))
+        path.extend(getattr(tool, "path", []))
+        files.update(getattr(tool, "files", {}))
+        dirs.update(getattr(tool, "dirs", {}))
+        data.extend(getattr(tool, "data", []))
+    env = {}
+    if path:
+        env["LEGION_TOOL_PATH"] = " ".join(["$(rlocationpath %s)" % label for label in path])
+    for variable, label in files.items():
+        env[variable] = "$(rlocationpath %s)" % label
+    if files:
+        env["LEGION_TOOL_FILES"] = " ".join(sorted(files.keys()))
+    for variable, label in dirs.items():
+        env[variable] = "$(rlocationpath %s)" % label
+    if dirs:
+        env["LEGION_TOOL_DIRS"] = " ".join(sorted(dirs.keys()))
+    data.extend(path + files.values() + dirs.values())
+    return struct(data = {native.package_relative_label(label): label for label in data}.values(), env = env)
+
+def _go_sdk_tool_impl(ctx):
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    files = depset([sdk.go, sdk.root_file, sdk.package_list], transitive = [sdk.tools, sdk.srcs, sdk.libs, sdk.headers])
+    return [DefaultInfo(files = depset([sdk.go]), runfiles = ctx.runfiles(transitive_files = files))]
+
+go_sdk_tool = rule(
+    implementation = _go_sdk_tool_impl,
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "The go command and complete SDK selected by go.work, as test runfiles.",
+)

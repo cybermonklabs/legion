@@ -71,6 +71,12 @@ test:ci --test_env=LEGION_TEST_NATS_MONITOR_URL
 # bazel-test sets this to the pinned service/runtime inputs of the executing job, not just its
 # connection addresses. Changing an image, NATS binary or runtime setup invalidates test results.
 test:ci --test_env=LEGION_TEST_RUNTIME_ID
+# Versioned hashes of actual runner executable/shared-library bytes, service image
+# digests and effective service settings. Addresses are not service identities.
+# These are declared inputs only: job-service tests remain external.
+test:ci --test_env=LEGION_RUNNER_TOOLS
+test:ci --test_env=LEGION_SERVICE_IMAGES
+test:ci --test_env=LEGION_SERVICE_SETTINGS
 # The host go of a test that runs it outside the sandbox (a no-sandbox target such as
 # //packages/daemon/internal/textcheck:textcheck_go_list_test) finds its module cache, its build
 # cache and its proxy where the job put them.

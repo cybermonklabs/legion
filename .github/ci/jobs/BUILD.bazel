@@ -878,13 +878,8 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":action_setup_bun",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race-api.yaml",
-        "//:bun_install_inputs",
-        # The PostgreSQL 18 client step of the leg that runs api_group2_test reads ARG
-        # PGDG_KEY_SHA256 from it.
-        "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:database-skips-targets.py",
         "//packages/envoy/scripts:database-skips.sh",

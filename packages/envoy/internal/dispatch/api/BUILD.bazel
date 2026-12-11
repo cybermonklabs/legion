@@ -1766,6 +1766,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//:bun_install_inputs",  # keep
+        "//:go_work",  # keep
         "//packages/cipher-client:srcs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -1811,11 +1812,17 @@ go_test(
         "testdata/priorities-read-corpus.sql",
         "testdata/expert_press_baseline.json",
     ],
+    env_inherit = [
+        "LEGION_RUNNER_TOOLS",
+        "LEGION_SERVICE_IMAGES",
+        "LEGION_SERVICE_SETTINGS",
+    ],  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["bun", "bun_checkout", "go"],  # keep
     # The database skip counter's harness compiles this package's tests (go_srcs of
     # //packages/envoy/scripts:database_skips_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
@@ -1987,6 +1994,7 @@ go_test_part(
         "-test.run",
         anchored(GROUPS[1]),
     ],
+    tools = ["postgresql"],
 )
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data; text-checks' unit,

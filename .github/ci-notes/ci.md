@@ -484,6 +484,28 @@ What it does not run: cancel-started, which cancels the runs of the groups the q
 while a scheduled run replaces none, and worker-image, which runs on a merge group's first attempt
 alone (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-only).
 
+The API race suite also compares cache-enabled and fresh results inside those same scheduled jobs.
+Its normal `bazel-test` invocation reads the shared caches through the ordinary setup.
+At the same checkout, a second invocation runs each registered API target with `--nocache_test_results --noremote_accept_cached --noremote_upload_local_results`.
+The registration is the race step's `daily-suite: envoy-go-race-api` and explicit `daily-targets` list: `api_test`, `api_group1_test` and `api_group2_test`.
+The action intersects that registration with each leg's requested labels; it does not invent a changed-test selector.
+`daily-compare` is enabled only for a scheduled run on `refs/heads/main`.
+Another suite uses the same three action inputs to register its own targets; no new workflow or full-workflow rerun is required.
+
+`bazel-cache daily --cached-bep FILE --fresh-bep FILE --suite NAME --target LABEL --artifacts DIR` reads only those two BEP files, with `--target` repeatable.
+It reads no upload index, execution log, bucket or referenced test output.
+It compares target statuses and complete run/shard/attempt identities, fails on a mismatch naming the target, and refuses a fresh result reused locally or remotely.
+Missing, duplicate, incomplete or malformed evidence also fails the comparison.
+Each pair is retained as `DIR/NAME/<package>/<target>/{cached.json,fresh.json,comparison.json}`, including failures.
+The enclosing `bazel-bep-envoy-go-race-api-legs-<leg>` artifact holds those pairs under `daily/pairs`, the normal `bep.json`, and `daily/fresh-bep.json`.
+The upload runs even when either invocation or the comparison fails.
+The existing database-skip report continues to read the normal invocation's logs.
+
+The scheduled legs allow 180 minutes for the two existing 70-minute test bounds plus setup, comparison and artifacts.
+Pull requests and merge groups retain the 90-minute bound, race configuration and 1 GiB Bazel JVM.
+This adds one fresh invocation per API-bearing leg per day and no extra job.
+The comparison does not remove any target's `external` protection or change service lifecycle.
+
 Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
 one week before this trigger was added (`gh api
 repos/cybermonklabs/legion/actions/workflows/ci.yaml/runs?event=merge_group&created=…`, one query

@@ -22,3 +22,39 @@ The worker image carries Bazel:
 A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`skills/legion-worker/references/tools.md`).
+
+## Declared tools and service inputs
+
+`//bazel/tools:defs.bzl` exports `tool_attributes(names)`, returning `data` and `env` for a target.
+Merge those fields into the target and put `--run_under=//bazel/tools:with_tools` in that suite's Bazel flags.
+The wrapper is not a global setting.
+The Go `go_test` and `go_test_part` macros also accept `tools = [...]` and merge those fields for the caller.
+Tool activation is per target, not inherited by a part that runs different tests or overrides its data.
+A browser or shell suite can use the same interface without changing the Go macros.
+The tool names are `bun`, `bun_checkout`, `go` and `postgresql`:
+
+- `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
+
+- `bun_checkout` declares `//:bun_install_inputs` and `@bun_checkout//:install`, a deterministic archive of the existing frozen, script-free `@bun_deps` install with its member list and SHA-256.
+  The wrapper publishes missing dependency trees under a checkout-specific lock and verifies every installed tree against that archive before executing the test.
+  Verification includes file bytes, modes, links and extra entries; a stale or modified developer install is refused, not trusted or overwritten.
+
+- `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.
+  The wrapper puts it first on `PATH` and sets its `GOROOT`.
+  A target that runs host Go also declares `//:go_work` and its source inputs.
+
+- `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
+  `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
+  Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
+
+The wrapper resolves `LEGION_TOOL_PATH`, `LEGION_TOOL_FILES` and `LEGION_TOOL_DIRS` as runfiles before it executes the test.
+Tool declaration alone does not install or start a service.
+The CI configuration passes `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs.
+`setup-bazel` and `bazel-test` write them using the versioned canonical encoding described in `.github/ci-notes/ci-caches.md`.
+Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
+
+The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
+No target currently uses that opt-out.
+A later opt-out requires both target-owned service lifecycle from declared inputs and a matching scheduled comparison for the target's current configuration.
+An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
+

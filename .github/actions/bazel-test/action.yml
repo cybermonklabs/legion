@@ -97,6 +97,34 @@ inputs:
       the targets this step read.
     required: false
     default: "false"
+  service-images:
+    description: >-
+      Additional named pinned image identities as a JSON object, for services outside
+      job.services. Job service image digests are read from the actual containers.
+    required: false
+    default: "{}"
+  service-settings:
+    description: >-
+      Additional named service settings as a JSON object, never connection addresses.
+      Job service commands, environment and resource settings are read from Docker.
+    required: false
+    default: "{}"
+  daily-compare:
+    description: >-
+      'true' to run the registered targets again without local or remote result reuse
+      and compare the two BEP files. The caller enables this only on scheduled main.
+    required: false
+    default: "false"
+  daily-suite:
+    description: The registered suite name used under daily/pairs in the BEP artifact.
+    required: false
+    default: ""
+  daily-targets:
+    description: >-
+      Space-separated explicit test labels registered by this suite. Each leg compares
+      its requested labels from this list; no test is selected by a heuristic.
+    required: false
+    default: ""
 outputs:
   labels:
     description: >-
@@ -130,6 +158,9 @@ runs:
         GO_CPU_EXEC: ${{ inputs.go-cpu-exec }}
         LIST_ONLY: ${{ inputs.list-only }}
         DOWNLOAD: ${{ steps.download.outcome }}
+        SERVICES_JSON: ${{ toJSON(job.services) }}
+        SERVICE_IMAGES_JSON: ${{ inputs.service-images }}
+        SERVICE_SETTINGS_JSON: ${{ inputs.service-settings }}
       run: |
         set -euo pipefail
         if [ ! -f "$WORKFLOW_FILE" ] || [ ! -s "$WORKFLOW_FILE" ]; then
@@ -140,6 +171,10 @@ runs:
         # Another workflow's setup must not invalidate this job's cached test results.
         LEGION_TEST_RUNTIME_ID=$(sha256sum -- "$WORKFLOW_FILE" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
         LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
+        runtime_inputs=$(python3 "$GITHUB_ACTION_PATH/../setup-bazel/runtime_inputs.py" services \
+          --services-json "${SERVICES_JSON:-}" --images-json "${SERVICE_IMAGES_JSON:-}" \
+          --settings-json "${SERVICE_SETTINGS_JSON:-}")
+        while IFS='=' read -r name value; do export "$name=$value"; done <<<"$runtime_inputs"
         case "$COMMAND" in
           test | build) ;;
           *) echo "::error::bazel-test: command is $COMMAND, and a unit is run with test or build" >&2; exit 1 ;;
@@ -336,10 +371,68 @@ runs:
               >> "$events/bazel/$(basename "$OUT")/executed.jsonl"
           done
 
+    # The first invocation's logs/events above have already been retained. The
+    # second invocation may overwrite Bazel's testlogs, but never the first BEP.
+    - name: Compare the registered daily targets with a fresh invocation
+      if: always() && inputs.list-only != 'true' && inputs.daily-compare == 'true'
+      shell: bash
+      env:
+        OUT: ${{ runner.temp }}/bazel-test/${{ inputs.job }}-${{ inputs.unit }}-${{ inputs.leg }}
+        FLAGS: ${{ inputs.flags }}
+        STARTUP_FLAGS: ${{ inputs.startup-flags }}
+        DAILY_SUITE: ${{ inputs.daily-suite }}
+        DAILY_TARGETS: ${{ inputs.daily-targets }}
+        SERVICES_JSON: ${{ toJSON(job.services) }}
+        SERVICE_IMAGES_JSON: ${{ inputs.service-images }}
+        SERVICE_SETTINGS_JSON: ${{ inputs.service-settings }}
+        WORKFLOW_FILE: ${{ inputs.workflow }}
+      run: |
+        set -euo pipefail
+        if [ "$GITHUB_EVENT_NAME" != schedule ] || [ "$GITHUB_REF" != refs/heads/main ]; then
+          echo "::error::bazel-test: daily-compare is only valid on scheduled main" >&2
+          exit 1
+        fi
+        if [ -z "$DAILY_SUITE" ] || [ -z "$DAILY_TARGETS" ]; then
+          echo "::error::bazel-test: daily-compare needs daily-suite and daily-targets" >&2
+          exit 1
+        fi
+        [ -s "$OUT/targets.txt" ] || exit 0
+        mkdir -p "$OUT/daily"
+        read -r -a registered <<<"$DAILY_TARGETS"
+        compare=()
+        : > "$OUT/daily/targets.txt"
+        for target in "${registered[@]}"; do
+          if grep -Fxq -- "$target" "$OUT/targets.txt"; then
+            printf '%s\n' "$target" >> "$OUT/daily/targets.txt"
+            compare+=(--target "$target")
+          fi
+        done
+        [ "${#compare[@]}" -gt 0 ] || exit 0
+        runtime_inputs=$(python3 "$GITHUB_ACTION_PATH/../setup-bazel/runtime_inputs.py" services \
+          --services-json "$SERVICES_JSON" --images-json "$SERVICE_IMAGES_JSON" \
+          --settings-json "$SERVICE_SETTINGS_JSON")
+        while IFS='=' read -r name value; do export "$name=$value"; done <<<"$runtime_inputs"
+        LEGION_TEST_RUNTIME_ID=$(sha256sum -- "$WORKFLOW_FILE" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
+        export LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
+        read -r -a startup <<<"$STARTUP_FLAGS"
+        read -r -a flags <<<"$FLAGS"
+        status=0
+        bazel "${startup[@]}" test --config=ci "${flags[@]}" \
+          --nocache_test_results --noremote_accept_cached --noremote_upload_local_results \
+          --nozip_undeclared_test_outputs --build_event_json_file="$OUT/daily/fresh-bep.json" \
+          --target_pattern_file="$OUT/daily/targets.txt" || status=$?
+        printf '%s\n' "$status" > "$OUT/daily/fresh-exit-code.txt"
+        comparison=0
+        bazel "${startup[@]}" run --config=ci //tools/bazelci/cmd/bazel-cache -- daily \
+          --cached-bep "$OUT/bep.json" --fresh-bep "$OUT/daily/fresh-bep.json" \
+          --suite "$DAILY_SUITE" "${compare[@]}" --artifacts "$OUT/daily/pairs" || comparison=$?
+        [ "$comparison" -eq 0 ] || exit "$comparison"
+        exit "$status"
+
     # include-hidden-files: a target of a package under .github keeps its test.log under
-    # testlogs/.github/, which upload-artifact leaves out by default. The directory holds only the
-    # BEP file, the leg's lists of targets and the testlogs directories the step "Keep each
-    # target's test.xml, test.log and outputs beside the BEP file" copied there.
+    # testlogs/.github/, which upload-artifact leaves out by default. The directory
+    # holds the normal BEP, target lists, retained testlogs and optional daily BEP
+    # comparison pairs, including evidence of failures.
     - if: always() && inputs.list-only != 'true'
       uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
       with:

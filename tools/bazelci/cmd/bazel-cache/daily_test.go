@@ -3,350 +3,633 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
 )
 
-// The daily comparison's harness: the bucket holds what real uploads of the captured fixture pairs
-// wrote, and a case adds only the state no captured run gives (a failure entry for a digest whose
-// capture passed, a second digest of one input key), named through bucket.Namespace and written as
-// the upload writes it. Each daily run reads a real invocation's build events and compact log: the
-// audit mode's (artifacts/audit, uploads/daily-fail, whose spawns have no digest) or another run's.
+// Bazel 8.9.0 gives these different configuration checksums to otherwise identical test
+// invocations when the second adds --nocache_test_results, --noremote_accept_cached and
+// --noremote_upload_local_results. Cache policy is not a cross-invocation test identity.
+const (
+	dailyCachedConfig = "c5c171101b26aaaa46afb6c1101587724450fc2447cb97ced43593e790c16a43"
+	dailyFreshConfig  = "000e0b2d561947cecb4882e825d751e50dbb738fb23353339c1a4e4cb9d80abf"
+)
 
-// uploadRun uploads the fixture pair set/name as the first attempt of a new merge-group run.
-func uploadRun(t *testing.T, h *harness, id int64, set, name string) result {
+// Captured BEPs, not uploader manifests or execution logs, are the comparator's inputs.
+// Synthetic protocol edges below use the same event mutation helpers as native verdict tests.
+func dailyPass(t *testing.T) []byte {
 	t.Helper()
-	h.gh.addRun(runSpec{id: id, event: "merge_group", branch: "gh-readonly-queue/main/pr-2-" + strings.Repeat("b", 40), attempts: oneAttempt("success")})
-	h.gh.addJob(id, stage(t, set, name, id, 1).job, t0.Add(10*time.Minute))
-	return h.upload(id, 1, "workflow_run")
+	data, err := os.ReadFile(testdata(uploads, "build", "results", "bep.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
-// daily runs bazel-cache daily over the events directory as a scheduled run on main does, with the
-// harness's short waits; extra flags (a later --event or --branch) override those.
-func (h *harness) daily(events string, extra ...string) result {
-	h.t.Helper()
-	args := []string{
-		"daily", "--events", events,
-		"--bucket", testBucket, "--region", testRegion, "--endpoint", h.endpoint, "--request-record", h.record,
-		"--event", "schedule", "--branch", "main",
-		"--deadline", "1m", "--retry-initial", "20ms", "--retry-max", "100ms", "--try-timeout", "30s",
+// Keep native parent/child identities consistent while changing only the policy checksum.
+func dailyFreshConfiguration(t *testing.T, data []byte) []byte {
+	t.Helper()
+	rewriteID := func(id map[string]any) {
+		for _, kind := range []string{"targetCompleted", "testResult", "testSummary"} {
+			native, _ := id[kind].(map[string]any)
+			config, _ := native["configuration"].(map[string]any)
+			if config != nil && config["id"] == dailyCachedConfig {
+				config["id"] = dailyFreshConfig
+			}
+		}
+		if config, _ := id["configuration"].(map[string]any); config != nil && config["id"] == dailyCachedConfig {
+			config["id"] = dailyFreshConfig
+		}
 	}
-	args = append(args, extra...)
+	return alterNative(t, data, func(e map[string]any) bool {
+		rewriteID(e["id"].(map[string]any))
+		children, _ := e["children"].([]any)
+		for _, child := range children {
+			rewriteID(child.(map[string]any))
+		}
+		return true
+	})
+}
+
+func runDaily(t *testing.T, cached, fresh []byte, labels ...string) (result, string) {
+	t.Helper()
+	dir := t.TempDir()
+	cachedPath, freshPath := filepath.Join(dir, "cached.jsonl"), filepath.Join(dir, "fresh.jsonl")
+	for path, data := range map[string][]byte{cachedPath: cached, freshPath: fresh} {
+		if data != nil {
+			if err := os.WriteFile(path, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	artifacts := filepath.Join(dir, "pairs")
+	args := []string{"daily", "--cached-bep", cachedPath, "--fresh-bep", freshPath, "--suite", "daily-suite", "--artifacts", artifacts}
+	for _, label := range labels {
+		args = append(args, "--target", label)
+	}
 	var out bytes.Buffer
 	status := execute(context.Background(), args, &out, &out)
-	h.t.Logf("bazel-cache %s\n%s", strings.Join(args, " "), out.String())
-	return result{status: status, out: out.String()}
+	t.Logf("bazel-cache %s\n%s", strings.Join(args, " "), out.String())
+	return result{status: status, out: out.String()}, artifacts
 }
 
-// requireComparisons fails unless the comparison lines of the output (a difference, a missing
-// comparison, or the same status) are exactly want, in any order.
-func (r result) requireComparisons(t *testing.T, want ...string) {
+func dailyPair(t *testing.T, artifacts, label string, match bool) (dailyEvidence, dailyEvidence) {
 	t.Helper()
-	var got []string
-	for _, line := range strings.Split(r.out, "\n") {
-		if strings.HasPrefix(line, "difference ") || strings.HasPrefix(line, "missing comparison ") || strings.HasPrefix(line, "same ") {
-			got = append(got, line)
-		}
-	}
-	slices.Sort(got)
-	want = slices.Sorted(slices.Values(want))
-	if !slices.Equal(got, want) {
-		t.Errorf("the comparison lines are\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
-	}
-}
-
-// keyOf is the input key of label's test spawn in a fixture.
-func keyOf(t *testing.T, set, name, label string) string {
-	t.Helper()
-	s, a := testSpawn(t, set, name, label)
-	key, err := a.Log.InputKey(s)
+	rel, err := dailyTargetPath(label)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return key
-}
-
-// putFailure makes the bucket hold a failure entry for the digest, as the upload of a run that
-// failed it writes one: over any entry, with no tag.
-func putFailure(h *harness, ns bucket.Namespace, digest string, run int64) {
-	h.fake.Put(ns.AC(digest), bucket.FailureEntry(1), bucket.Meta{Kind: bucket.KindFailure, Run: run, Attempt: 1}.Metadata(), nil, time.Time{})
-}
-
-// putRow makes the bucket hold the index row r, at the name and in the bytes the upload writes,
-// with the tag the upload gives the row of a pass alone.
-func putRow(t *testing.T, h *harness, ns bucket.Namespace, r row) {
-	t.Helper()
-	data, err := r.encode()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var tags map[string]string
-	if r.Status == statusPass {
-		tags = expireTags
-	}
-	h.fake.Put(ns.IndexRow(r.InputKey, r.Digest, r.Run, r.Attempt, r.InvocationID, r.Shard), data, bucket.Meta{Kind: bucket.KindRow, Run: r.Run, Attempt: r.Attempt}.Metadata(), tags, time.Time{})
-}
-
-// The cache holds a failure for D, and the daily run passes on D's inputs: a difference, which
-// fails the run. The audit run's spawns record no digest, so D comes from the index by the input
-// key; the shard a difference names is Bazel's.
-func TestDailyDifferenceAgainstCachedFailure(t *testing.T) {
-	t.Run("audit", func(t *testing.T) {
-		h := newHarness(t)
-		uploadRun(t, h, 601, artifacts, "executed").require(t, 0)
-		pass := digestOf(t, artifacts, "executed", "//:pass_test")
-		putFailure(h, bucket.Shared, pass, 602)
-		r := h.daily(testdata(artifacts, "audit", "results"))
-		r.require(t, 1)
-		r.requireComparisons(t,
-			"difference //:pass_test shard 1: daily pass, cached failure for "+pass,
-			"same //:reports_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "//:reports_test"),
-			"same @@ext+//:ext_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "@@ext+//:ext_test"),
-		)
-	})
-	t.Run("shard", func(t *testing.T) {
-		h := newHarness(t)
-		uploadRun(t, h, 603, artifacts, "sharded").require(t, 0)
-		a := fixture(t, artifacts, "sharded")
-		digests := map[int32]string{}
-		for _, s := range a.Log.TestSpawns("//:sharded_test") {
-			_, shard := coordinates(testDir(s))
-			digests[shard] = s.Digest.Hash
-		}
-		if len(digests) != 2 {
-			t.Fatalf("the sharded fixture's spawns are of shards %v, want 1 and 2", digests)
-		}
-		putFailure(h, bucket.Shared, digests[2], 604)
-		r := h.daily(testdata(artifacts, "sharded", "results"))
-		r.require(t, 1)
-		r.requireComparisons(t,
-			"same //:sharded_test shard 1: daily pass, cached pass for "+digests[1],
-			"difference //:sharded_test shard 2: daily pass, cached failure for "+digests[2],
-		)
-	})
-}
-
-// The cache holds a pass for D, and the daily run fails on D's inputs: a difference. The daily
-// comparison reads and writes nothing else: the upload records the failure.
-func TestDailyDifferenceAgainstCachedPass(t *testing.T) {
-	h := newHarness(t)
-	flipRun(t, h, 611, "flip-pass", 1).require(t, 0)
-	writes := len(h.fake.Writes())
-	r := h.daily(testdata(uploads, "daily-fail", "results"))
-	r.require(t, 1, "differences: 1, missing comparisons: 0")
-	r.requireComparisons(t, "difference //:flaky_test shard 1: daily failure, cached pass for "+flipDigest(t))
-	if got := len(h.fake.Writes()); got != writes {
-		t.Errorf("the daily comparison wrote %d objects", got-writes)
-	}
-	h.requirePass(bucket.Shared.AC(flipDigest(t)), flipPassEntry(t))
-}
-
-// After D fails, the cache refuses each later pass for D, so the newest row of the key is a pass
-// the cache never took: the comparison reads the entry the cache holds, not a row.
-func TestDailyComparesTheEntryNotTheNewestRow(t *testing.T) {
-	// c-daily's scratch/cache-flaky: a failure, a pass refused, and a daily pass.
-	t.Run("daily pass", func(t *testing.T) {
-		h := newHarness(t)
-		s, _ := testSpawn(t, artifacts, "executed", "//:pass_test")
-		key, pass := keyOf(t, artifacts, "executed", "//:pass_test"), s.Digest.Hash
-		putFailure(h, bucket.Shared, pass, 621)
-		putRow(t, h, bucket.Shared, row{
-			InputKey: key, Digest: pass, DigestSize: s.Digest.SizeBytes, Status: statusFailure, Target: "//:pass_test",
-			Shard: 1, BazelRun: 1, Run: 621, Attempt: 1, Job: "shard-x64-0", Invocation: "executed-0000",
-			InvocationID: "00000000-0000-4000-8000-000000000621", HeadSHA: strings.Repeat("c", 40),
-		})
-		uploadRun(t, h, 622, artifacts, "executed").require(t, 0, "entry exists at "+bucket.Shared.AC(pass))
-		rows := rowsOf(t, h, bucket.Shared, pass)
-		newest := slices.MaxFunc(rows, func(a, b row) int { return int(a.Run - b.Run) })
-		if len(rows) != 2 || newest.Run != 622 || newest.Status != statusPass {
-			t.Fatalf("the rows of %s are %+v, want the failure's and, newest, run 622's refused pass", pass, rows)
-		}
-		r := h.daily(testdata(artifacts, "audit", "results"))
-		r.require(t, 1)
-		r.requireComparisons(t,
-			"difference //:pass_test shard 1: daily pass, cached failure for "+pass,
-			"same //:reports_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "//:reports_test"),
-			"same @@ext+//:ext_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "@@ext+//:ext_test"),
-		)
-	})
-	// The same state from real runs of one digest: a failure, then its refused pass, and a daily
-	// failure, which the cached failure matches although the newest row is a pass.
-	t.Run("daily failure", func(t *testing.T) {
-		h := newHarness(t)
-		flipRun(t, h, 623, "flip-fail", 1).require(t, 0)
-		flipRun(t, h, 624, "flip-pass", 1).require(t, 0, "entry exists")
-		rows := rowsOf(t, h, bucket.Shared, flipDigest(t))
-		if newest := slices.MaxFunc(rows, func(a, b row) int { return int(a.Run - b.Run) }); newest.Run != 624 || newest.Status != statusPass {
-			t.Fatalf("the newest row is %+v, want run 624's refused pass", newest)
-		}
-		r := h.daily(testdata(uploads, "daily-fail", "results"))
-		r.require(t, 0, "no difference")
-		r.requireComparisons(t, "same //:flaky_test shard 1: daily failure, cached failure for "+flipDigest(t))
-	})
-}
-
-// A key no executed row holds (a key that differs between kinds of runs, or a target no run with
-// the cache executed) is a missing comparison, which fails the run.
-func TestDailyMissingRow(t *testing.T) {
-	h := newHarness(t)
-	// uploads/build executed //:pass_test alone of the audit run's three tests.
-	uploadRun(t, h, 631, uploads, "build").require(t, 0)
-	r := h.daily(testdata(artifacts, "audit", "results"))
-	r.require(t, 1, "differences: 0, missing comparisons: 2")
-	r.requireComparisons(t,
-		"same //:pass_test shard 1: daily pass, cached pass for "+digestOf(t, uploads, "build", "//:pass_test"),
-		"missing comparison //:reports_test: no executed row for key "+keyOf(t, artifacts, "audit", "//:reports_test"),
-		"missing comparison @@ext+//:ext_test: no executed row for key "+keyOf(t, artifacts, "audit", "@@ext+//:ext_test"),
-	)
-}
-
-// The index holds D and the cache no entry for it (c-daily's scratch/cache-absent: an index row is
-// not a cached pass): a missing comparison.
-func TestDailyMissingEntry(t *testing.T) {
-	h := newHarness(t)
-	flipRun(t, h, 641, "flip-pass", 1).require(t, 0)
-	d := flipDigest(t)
-	h.fake.Delete(bucket.Shared.AC(d))
-	if len(rowsOf(t, h, bucket.Shared, d)) != 1 {
-		t.Fatalf("the index holds no row of %s", d)
-	}
-	r := h.daily(testdata(uploads, "daily-fail", "results"))
-	r.require(t, 1)
-	r.requireComparisons(t, "missing comparison //:flaky_test: no cache entry for "+d)
-}
-
-// A key whose rows name two digests: each digest's entry is compared, and both are printed.
-func TestDailyTwoDigestsForOneKey(t *testing.T) {
-	h := newHarness(t)
-	flipRun(t, h, 651, "flip-pass", 1).require(t, 0)
-	d, key := flipDigest(t), keyOf(t, uploads, "flip-pass", "//:flaky_test")
-	other := sha256Hex([]byte("another action digest of the same inputs"))
-	putFailure(h, bucket.Shared, other, 652)
-	putRow(t, h, bucket.Shared, row{
-		InputKey: key, Digest: other, DigestSize: 140, Status: statusFailure, Target: "//:flaky_test",
-		Shard: 1, BazelRun: 1, Run: 652, Attempt: 1, Job: "shard-arm64-0", Invocation: "flip-fail-0000",
-		InvocationID: "00000000-0000-4000-8000-000000000652", HeadSHA: strings.Repeat("e", 40),
-	})
-	r := h.daily(testdata(uploads, "daily-fail", "results"))
-	r.require(t, 1)
-	r.requireComparisons(t,
-		"difference //:flaky_test shard 1: daily failure, cached pass for "+d,
-		"same //:flaky_test shard 1: daily failure, cached failure for "+other,
-	)
-}
-
-// A row's name gives the digest whose entry the comparison reads, so a digest that is no
-// lower-case hex SHA-256 names no entry: the comparison takes no digest from such a row, as the
-// upload takes none, and reads no object by it.
-func TestDailyTakesNoDigestThatIsNoSHA256FromARow(t *testing.T) {
-	h := newHarness(t)
-	flipRun(t, h, 656, "flip-pass", 1).require(t, 0)
-	d, key := flipDigest(t), keyOf(t, uploads, "flip-pass", "//:flaky_test")
-	forged := strings.ToUpper(d)
-	putRow(t, h, bucket.Shared, row{
-		InputKey: key, Digest: forged, DigestSize: 140, Status: statusPass, Target: "//:flaky_test",
-		Shard: 1, BazelRun: 1, Run: 657, Attempt: 1, Job: "shard-x64-0", Invocation: "flip-pass-0000",
-		InvocationID: "00000000-0000-4000-8000-000000000657", HeadSHA: strings.Repeat("e", 40),
-	})
-	r := h.daily(testdata(uploads, "daily-fail", "results"))
-	r.require(t, 1)
-	r.requireComparisons(t, "difference //:flaky_test shard 1: daily failure, cached pass for "+d)
-	for _, req := range h.fake.Requests() {
-		if strings.Contains(req.Key, forged) && !strings.Contains(req.Key, "index/") {
-			t.Errorf("the comparison sent %s %s, named by a row's digest that is no SHA-256", req.Method, req.Key)
-		}
-	}
-}
-
-// A test the daily run fails by the one failure rule is a failure, though Bazel's own status of it
-// is no failure: a TestResult with no status (NO_STATUS, as a TestResult Bazel writes with none),
-// which the upload records as a failure too. A target the build events name as tested whose test
-// never ran in the invocation (here Bazel's persistent action cache served each one, a real
-// capture: no test spawn, so no key) has no daily result, a missing comparison.
-func TestDailyNoDailyResult(t *testing.T) {
-	t.Run("no status", func(t *testing.T) {
-		h := newHarness(t)
-		uploadRun(t, h, 671, artifacts, "executed").require(t, 0)
-		events := filepath.Join(t.TempDir(), "audit")
-		copyDir(t, testdata(artifacts, "audit", "results"), events)
-		path := filepath.Join(events, "bep.json")
-		data, err := os.ReadFile(path)
+	dir := filepath.Join(artifacts, "daily-suite", rel)
+	var cached, fresh dailyEvidence
+	var comparison dailyComparison
+	for name, value := range map[string]any{"cached.json": &cached, "fresh.json": &fresh, "comparison.json": &comparison} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		lines := strings.Split(string(data), "\n")
-		edited := 0
-		for i, line := range lines {
-			if strings.HasPrefix(line, `{"id":{"testResult":{"label":"//:pass_test"`) {
-				lines[i] = strings.Replace(line, `"status":"PASSED",`, "", 1)
-				edited += strings.Count(line, `"status":"PASSED",`)
-			}
-		}
-		if edited != 1 {
-			t.Fatalf("the audit events hold %d statuses of //:pass_test's result, want 1", edited)
-		}
-		if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o644); err != nil {
+		if err := json.Unmarshal(data, value); err != nil {
 			t.Fatal(err)
 		}
-		r := h.daily(events)
-		r.require(t, 1)
-		r.requireComparisons(t,
-			"difference //:pass_test shard 1: daily failure, cached pass for "+digestOf(t, artifacts, "executed", "//:pass_test"),
-			"same //:reports_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "//:reports_test"),
-			"same @@ext+//:ext_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "@@ext+//:ext_test"),
-		)
-	})
-	t.Run("no test spawn", func(t *testing.T) {
-		h := newHarness(t)
-		r := h.daily(testdata("bazel", "action-cache-hit"))
-		r.require(t, 1)
-		r.requireComparisons(t,
-			"missing comparison //:pass_test: no daily result",
-			"missing comparison //:reports_test: no daily result",
-			"missing comparison @@ext+//:ext_test: no daily result",
-		)
-		if reqs := h.fake.Requests(); len(reqs) != 0 {
-			t.Errorf("the bucket got %d requests for tests with no key", len(reqs))
+	}
+	if comparison.Match != match || comparison.Target != label || comparison.Suite != "daily-suite" || (len(comparison.Problems) == 0) != match {
+		t.Fatalf("comparison = %+v, want match %t for %s", comparison, match, label)
+	}
+	if comparison.CachedConfiguration != cached.Configuration || comparison.FreshConfiguration != fresh.Configuration {
+		t.Fatalf("comparison lost native configuration identities: %+v", comparison)
+	}
+	for _, e := range []*dailyEvidence{&cached, &fresh} {
+		if e.Target != label || e.Suite != "daily-suite" || e.Source == "" || e.BEP == nil {
+			t.Fatalf("incomplete artifact envelope: %+v", e)
 		}
-	})
+	}
+	return cached, fresh
 }
 
-// A browser row that failed and passed on its Playwright retry, inside one Bazel try that exited
-// 0 and that Bazel records as PASSED, is a failure in the daily comparison as in the upload, which
-// records a failure for its digest: the two agree.
-func TestDailyTakesAPlaywrightRetryAsAFailure(t *testing.T) {
-	h := newHarness(t)
-	uploadRun(t, h, 661, uploads, "browser-retry").require(t, 0)
-	d := digestOf(t, uploads, "browser-retry", "//:browser_retry_test")
-	h.requireFailure(bucket.Shared.AC(d))
-	r := h.daily(testdata(uploads, "browser-retry", "results"))
-	r.require(t, 0, "no difference")
-	r.requireComparisons(t, "same //:browser_retry_test shard 1: daily failure, cached failure for "+d)
-}
-
-// An invocation whose compact log is cut short, or whose two files are of two invocations, has no
-// comparison, named, and fails the run: its tests after the cut would go uncompared, unsaid.
-func TestDailyRefusesACutLogAndTwoInvocations(t *testing.T) {
-	h := newHarness(t)
-	events := t.TempDir()
-	nativePair(t, filepath.Join(events, "cut"), testdata("bazel", "cold", "bep.json"), testdata("bazel", "cut", "execution-log.binpb.zst"))
-	nativePair(t, filepath.Join(events, "two"), testdata("bazel", "cold", "bep.json"), testdata("bazel", "remote-hit", "execution-log.binpb.zst"))
-	r := h.daily(events)
-	r.require(t, 1, "differences: 0, missing comparisons: 2",
-		"missing comparison of the invocation cut: ", "so the pair misses each spawn after it",
-		"missing comparison of the invocation two: ", "they are two invocations")
-	if reqs := h.fake.Requests(); len(reqs) != 0 {
-		t.Errorf("the bucket got %d requests for invocations it cannot read", len(reqs))
+func TestDailyAgreement(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, label string
+		data        []byte
+		results     int
+	}{
+		{"passed", "//:pass_test", dailyPass(t), 1},
+		{"failed", "//:fail_test", nativeFixture(t, "failure"), 1},
+		{"timeout", "//:timeout_test", nativeFixture(t, "timeout"), 1},
+		{"sharded", "//:sharded_test", nativeFixture(t, "sharded"), 2},
+		{"retry", "//:flaky_test", nativeFixture(t, "flaky"), 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, artifacts := runDaily(t, test.data, test.data, test.label)
+			r.require(t, 0, "same "+test.label)
+			cached, fresh := dailyPair(t, artifacts, test.label, true)
+			for _, e := range []dailyEvidence{cached, fresh} {
+				if len(e.Problems) != 0 || len(e.BEP.TestResults) != test.results || len(e.BEP.TestSummaries) != 1 || e.BEP.Started == nil || e.BEP.Finished == nil || !e.BEP.LastMessage {
+					t.Fatalf("lost complete native evidence: %+v", e)
+				}
+				if len(e.BEP.TestResults[0].Outputs) == 0 {
+					t.Fatal("artifact lost test output references")
+				}
+			}
+		})
 	}
 }
 
-// nativePair puts an invocation's two native files, copies of bep and log, in dir.
+func TestDailyCachePolicyConfigurations(t *testing.T) {
+	t.Parallel()
+	cachedData := dailyPass(t)
+	freshData := dailyFreshConfiguration(t, cachedData)
+	r, artifacts := runDaily(t, cachedData, freshData, "//:pass_test")
+	r.require(t, 0, "same //:pass_test")
+	cached, fresh := dailyPair(t, artifacts, "//:pass_test", true)
+	for _, side := range []struct {
+		e      dailyEvidence
+		config string
+	}{{cached, dailyCachedConfig}, {fresh, dailyFreshConfig}} {
+		if side.e.Configuration != side.config || side.e.BEP.TestResults[0].ID.Configuration != side.config || side.e.BEP.TestSummaries[0].Configuration != side.config {
+			t.Fatalf("raw configuration was normalized in the kept evidence: %+v", side.e)
+		}
+		for _, id := range side.e.BEP.AnnouncedTests {
+			if id.Configuration != side.config {
+				t.Fatalf("announcement configuration = %q, want %q", id.Configuration, side.config)
+			}
+		}
+	}
+	// A policy-dependent checksum must neither cause a difference nor hide one.
+	r, artifacts = runDaily(t, cachedData, dailyStatus(t, freshData, "FAILED"), "//:pass_test")
+	r.require(t, 1, "//:pass_test", dailyCachedConfig, dailyFreshConfig, `cached "PASSED", fresh "FAILED"`)
+	dailyPair(t, artifacts, "//:pass_test", false)
+
+	reused := alterNative(t, freshData, func(e map[string]any) bool {
+		if nativeID(e, "testResult") != nil {
+			e["testResult"].(map[string]any)["executionInfo"].(map[string]any)["cachedRemotely"] = true
+		}
+		return true
+	})
+	r, artifacts = runDaily(t, cachedData, reused, "//:pass_test")
+	r.require(t, 1, "//:pass_test", dailyFreshConfig, "cachedRemotely=true")
+	dailyPair(t, artifacts, "//:pass_test", false)
+}
+
+func TestDailyRejectsAmbiguousConfigurations(t *testing.T) {
+	t.Parallel()
+	cachedData := dailyPass(t)
+	secondConfig := dailyFreshConfiguration(t, cachedData)
+	var extra bytes.Buffer
+	for line := range bytes.Lines(secondConfig) {
+		var e map[string]any
+		if err := json.Unmarshal(line, &e); err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []string{"targetCompleted", "testResult", "testSummary"} {
+			if id := nativeID(e, kind); id != nil && id["label"] == "//:pass_test" {
+				extra.Write(line)
+			}
+		}
+	}
+	// Keep a single invocation boundary and two otherwise complete configurations.
+	// Both sides with the same ambiguity must fail, not arbitrarily pair one of them.
+	var mixed bytes.Buffer
+	for line := range bytes.Lines(cachedData) {
+		var e map[string]any
+		if err := json.Unmarshal(line, &e); err != nil {
+			t.Fatal(err)
+		}
+		if nativeID(e, "buildFinished") != nil {
+			mixed.Write(extra.Bytes())
+		}
+		mixed.Write(line)
+	}
+	for _, test := range []struct {
+		name          string
+		cached, fresh []byte
+	}{
+		{"cached", mixed.Bytes(), cachedData},
+		{"fresh", cachedData, mixed.Bytes()},
+		{"both", mixed.Bytes(), mixed.Bytes()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			r, artifacts := runDaily(t, test.cached, test.fresh, "//:pass_test")
+			r.require(t, 1, "//:pass_test", "expected exactly one test configuration, got 2", dailyCachedConfig, dailyFreshConfig)
+			cached, fresh := dailyPair(t, artifacts, "//:pass_test", false)
+			for _, side := range []struct {
+				e        dailyEvidence
+				multiple bool
+			}{{cached, test.name != "fresh"}, {fresh, test.name != "cached"}} {
+				if side.multiple && (side.e.Configuration != "" || len(side.e.BEP.TestResults) != 2 || len(side.e.BEP.TestSummaries) != 2) {
+					t.Fatalf("ambiguous evidence was discarded or arbitrarily selected: %+v", side.e)
+				}
+			}
+		})
+	}
+}
+
+func dailyStatus(t *testing.T, data []byte, status string) []byte {
+	t.Helper()
+	return alterNative(t, data, func(e map[string]any) bool {
+		if nativeID(e, "testResult") != nil {
+			p := e["testResult"].(map[string]any)
+			p["status"] = status
+			p["executionInfo"].(map[string]any)["exitCode"] = 1
+		}
+		if nativeID(e, "testSummary") != nil {
+			e["testSummary"].(map[string]any)["overallStatus"] = status
+		}
+		if nativeID(e, "buildFinished") != nil {
+			p := e["finished"].(map[string]any)
+			p["overallSuccess"] = false
+			p["exitCode"] = map[string]any{"code": 3, "name": "TESTS_FAILED"}
+		}
+		return true
+	})
+}
+
+func TestDailyDifferenceNamesTargetAndKeepsPair(t *testing.T) {
+	t.Parallel()
+	pass := dailyPass(t)
+	fail := dailyStatus(t, pass, "FAILED")
+	r, artifacts := runDaily(t, pass, fail, "//:pass_test")
+	r.require(t, 1, "difference //:pass_test", `cached "PASSED", fresh "FAILED"`)
+	cached, fresh := dailyPair(t, artifacts, "//:pass_test", false)
+	if cached.BEP.TestResults[0].Status != "PASSED" || fresh.BEP.TestResults[0].Status != "FAILED" || fresh.BEP.TestSummaries[0].OverallStatus != "FAILED" {
+		t.Fatal("a differing pair was not kept intact")
+	}
+	// The returned error itself names the target, not only the streamed comparison output.
+	var stdout, stderr bytes.Buffer
+	root := newRoot(&stdout, &stderr)
+	root.SetArgs([]string{"daily", "--cached-bep", cached.Source, "--fresh-bep", fresh.Source, "--suite", "suite", "--target", "//:pass_test", "--artifacts", t.TempDir()})
+	if err := root.ExecuteContext(context.Background()); err == nil || !strings.Contains(err.Error(), "//:pass_test") {
+		t.Fatalf("error = %v, want the differing label", err)
+	}
+}
+
+func TestDailyFreshReuseRejectedAndPairKept(t *testing.T) {
+	t.Parallel()
+	pass := dailyPass(t)
+	for _, test := range []struct {
+		name string
+		edit func(map[string]any)
+		text string
+	}{
+		{"local", func(e map[string]any) {
+			if nativeID(e, "testResult") != nil {
+				e["testResult"].(map[string]any)["cachedLocally"] = true
+			}
+		}, "cachedLocally=true"},
+		{"remote", func(e map[string]any) {
+			if nativeID(e, "testResult") != nil {
+				e["testResult"].(map[string]any)["executionInfo"].(map[string]any)["cachedRemotely"] = true
+			}
+		}, "cachedRemotely=true"},
+		{"summary alone", func(e map[string]any) {
+			if nativeID(e, "testSummary") != nil {
+				e["testSummary"].(map[string]any)["totalNumCached"] = 1
+			}
+		}, "TestSummary reports 1 cached results"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			reused := alterNative(t, pass, func(e map[string]any) bool {
+				test.edit(e)
+				return true
+			})
+			r, artifacts := runDaily(t, pass, reused, "//:pass_test")
+			r.require(t, 1, "//:pass_test", test.text)
+			_, fresh := dailyPair(t, artifacts, "//:pass_test", false)
+			if len(fresh.BEP.TestResults) != 1 || len(fresh.BEP.TestSummaries) != 1 || len(fresh.Problems) == 0 {
+				t.Fatal("reuse discarded the evidence")
+			}
+			// Exactly the same evidence is allowed on the first side.
+			r, artifacts = runDaily(t, reused, pass, "//:pass_test")
+			r.require(t, 0)
+			dailyPair(t, artifacts, "//:pass_test", true)
+		})
+	}
+}
+
+func TestDailyComparesEveryShardAndAttempt(t *testing.T) {
+	t.Parallel()
+	sharded := nativeFixture(t, "sharded")
+	shardFailure := func(shard float64) []byte {
+		return alterNative(t, sharded, func(e map[string]any) bool {
+			if id := nativeID(e, "testResult"); id != nil && id["shard"] == shard {
+				p := e["testResult"].(map[string]any)
+				p["status"] = "FAILED"
+				p["executionInfo"].(map[string]any)["exitCode"] = 1
+			}
+			if nativeID(e, "testSummary") != nil {
+				e["testSummary"].(map[string]any)["overallStatus"] = "FAILED"
+			}
+			return true
+		})
+	}
+	r, artifacts := runDaily(t, shardFailure(1), shardFailure(2), "//:sharded_test")
+	r.require(t, 1, "//:sharded_test", "shard 1 attempt 1", "shard 2 attempt 1")
+	dailyPair(t, artifacts, "//:sharded_test", false)
+
+	flaky := nativeFixture(t, "flaky")
+	changed := alterNative(t, flaky, func(e map[string]any) bool {
+		if id := nativeID(e, "testResult"); id != nil && id["attempt"] == float64(1) {
+			e["testResult"].(map[string]any)["status"] = "TIMEOUT"
+		}
+		return true
+	})
+	r, artifacts = runDaily(t, flaky, changed, "//:flaky_test")
+	r.require(t, 1, "//:flaky_test", "attempt 1", `cached "FAILED", fresh "TIMEOUT"`)
+	dailyPair(t, artifacts, "//:flaky_test", false)
+}
+
+func TestDailySummaryCountsRunsPerShard(t *testing.T) {
+	t.Parallel()
+	// In Bazel's summary attemptCount is the largest sum of attempts over runs in a
+	// shard, not the highest attempt number in a single run. Each run here has attempt 1.
+	data := nativeAttemptStream(t, nativeAttemptShape{
+		runs: 2, shards: 2, totalRuns: 4, attemptCount: 2,
+		cells: []nativeAttempts{
+			{run: 1, shard: 1, attempts: 1}, {run: 1, shard: 2, attempts: 1},
+			{run: 2, shard: 1, attempts: 1}, {run: 2, shard: 2, attempts: 1},
+		},
+	})
+	r, artifacts := runDaily(t, data, data, "//:sharded_test")
+	r.require(t, 0)
+	cached, _ := dailyPair(t, artifacts, "//:sharded_test", true)
+	if len(cached.BEP.TestResults) != 4 {
+		t.Fatalf("kept %d results, want 4", len(cached.BEP.TestResults))
+	}
+}
+
+func TestDailyMissingTargetKeepsEveryPair(t *testing.T) {
+	t.Parallel()
+	pass := dailyPass(t)
+	r, artifacts := runDaily(t, pass, pass, "//:pass_test", "//:missing_test")
+	r.require(t, 1, "same //:pass_test", "difference //:missing_test")
+	dailyPair(t, artifacts, "//:pass_test", true)
+	cached, fresh := dailyPair(t, artifacts, "//:missing_test", false)
+	if len(cached.BEP.TestResults) != 0 || len(fresh.BEP.TestResults) != 0 {
+		t.Fatal("missing target borrowed another target's evidence")
+	}
+}
+
+func TestDailyRejectsIncompleteAndMalformedEvidence(t *testing.T) {
+	t.Parallel()
+	pass := dailyPass(t)
+	edit := func(f func(map[string]any) bool) []byte { return alterNative(t, pass, f) }
+	type invalidEvidence struct {
+		name string
+		data []byte
+		text string
+	}
+	rows := []invalidEvidence{
+		{"missing file", nil, "BEP read:"},
+		{"empty", []byte{}, "missing BuildStarted"},
+		{"malformed", []byte("{not JSON}\n"), "BEP read:"},
+		{"truncated JSON", nativeFailurePrefix(t, nativeFixture(t, "failure")), "BEP read:"},
+		{"missing result", edit(func(e map[string]any) bool { return nativeID(e, "testResult") == nil }), "missing announced TestResult"},
+		{"missing summary", edit(func(e map[string]any) bool { return nativeID(e, "testSummary") == nil }), "expected one TestSummary"},
+		{"missing completion", edit(func(e map[string]any) bool { return nativeID(e, "targetCompleted") == nil }), "target build completion"},
+		{"missing finish", edit(func(e map[string]any) bool { return nativeID(e, "buildFinished") == nil }), "missing BuildFinished"},
+		{"missing final marker", edit(func(e map[string]any) bool { delete(e, "lastMessage"); return true }), "missing lastMessage"},
+		{"wrong command", edit(func(e map[string]any) bool {
+			if nativeID(e, "started") != nil {
+				e["started"].(map[string]any)["command"] = "build"
+			}
+			return true
+		}), "BuildStarted test invocation"},
+		{"no result payload", edit(func(e map[string]any) bool {
+			if nativeID(e, "testResult") != nil {
+				delete(e, "testResult")
+			}
+			return true
+		}), "no testResult payload"},
+		{"no result status", edit(func(e map[string]any) bool {
+			if nativeID(e, "testResult") != nil {
+				delete(e["testResult"].(map[string]any), "status")
+			}
+			return true
+		}), "NO_STATUS"},
+		{"aborted result", edit(func(e map[string]any) bool {
+			if nativeID(e, "testResult") != nil {
+				e["aborted"] = map[string]any{"reason": "USER_INTERRUPTED"}
+			}
+			return true
+		}), "aborted"},
+		{"invalid coordinates", edit(func(e map[string]any) bool {
+			if id := nativeID(e, "testResult"); id != nil {
+				id["attempt"] = 0
+			}
+			return true
+		}), "invalid native coordinates"},
+		{"missing count", edit(func(e map[string]any) bool {
+			if nativeID(e, "testSummary") != nil {
+				delete(e["testSummary"].(map[string]any), "runCount")
+			}
+			return true
+		}), "missing or invalid run/shard/attempt counts"},
+		{"inconsistent summary", edit(func(e map[string]any) bool {
+			if nativeID(e, "testResult") != nil {
+				e["testResult"].(map[string]any)["status"] = "FAILED"
+			}
+			return true
+		}), "disagrees with TestResult statuses"},
+		{"inconsistent non-pass summary", edit(func(e map[string]any) bool {
+			if nativeID(e, "testResult") != nil {
+				e["testResult"].(map[string]any)["status"] = "TIMEOUT"
+			}
+			if nativeID(e, "testSummary") != nil {
+				e["testSummary"].(map[string]any)["overallStatus"] = "FAILED"
+			}
+			return true
+		}), "disagrees with TestResult statuses"},
+		{"negative cached count", edit(func(e map[string]any) bool {
+			if nativeID(e, "testSummary") != nil {
+				e["testSummary"].(map[string]any)["totalNumCached"] = -1
+			}
+			return true
+		}), "invalid totalNumCached"},
+	}
+	for _, kind := range []string{"testResult", "testSummary", "targetCompleted"} {
+		var event []byte
+		for line := range bytes.Lines(pass) {
+			var e map[string]any
+			if err := json.Unmarshal(line, &e); err != nil {
+				t.Fatal(err)
+			}
+			if id := nativeID(e, kind); id != nil && id["label"] == "//:pass_test" {
+				event = bytes.Clone(line)
+				break
+			}
+		}
+		if len(event) == 0 {
+			t.Fatalf("fixture has no %s to duplicate", kind)
+		}
+		rows = append(rows, invalidEvidence{"duplicate " + kind, append(event, pass...), map[string]string{"testResult": "second TestResult", "testSummary": "expected one TestSummary", "targetCompleted": "occurs more than once"}[kind]})
+	}
+	for _, test := range rows {
+		t.Run(test.name, func(t *testing.T) {
+			for _, side := range []string{"cached", "fresh"} {
+				t.Run(side, func(t *testing.T) {
+					cached, fresh := pass, pass
+					if side == "cached" {
+						cached = test.data
+					} else {
+						fresh = test.data
+					}
+					r, artifacts := runDaily(t, cached, fresh, "//:pass_test")
+					r.require(t, 1, "//:pass_test", test.text)
+					dailyPair(t, artifacts, "//:pass_test", false)
+				})
+			}
+		})
+	}
+}
+
+func TestDailyTestsOutsideTheListOnlyOnTheFirstSide(t *testing.T) {
+	t.Parallel()
+	// The captured cold invocation tests //:reports_test and @@ext+//:ext_test beside
+	// //:pass_test, as a normal CI invocation also tests a job's own steps target.
+	cold, pass := nativeFixture(t, "cold"), dailyPass(t)
+	projected := func(e dailyEvidence) {
+		t.Helper()
+		for _, r := range e.BEP.TestResults {
+			if r.ID.Label != "//:pass_test" {
+				t.Fatalf("evidence of //:pass_test holds %s", r.ID.Label)
+			}
+		}
+		if len(e.BEP.TestResults) != 1 || len(e.BEP.TestSummaries) != 1 || e.BEP.TestSummaries[0].Label != "//:pass_test" {
+			t.Fatalf("evidence of //:pass_test is not its own: %+v", e.BEP)
+		}
+	}
+	r, artifacts := runDaily(t, cold, pass, "//:pass_test")
+	r.require(t, 0, "same //:pass_test")
+	cached, _ := dailyPair(t, artifacts, "//:pass_test", true)
+	projected(cached)
+
+	r, artifacts = runDaily(t, pass, cold, "//:pass_test")
+	r.require(t, 1, "difference //:pass_test", `unexpected test target "//:reports_test"`, `unexpected test target "@@ext+//:ext_test"`)
+	_, fresh := dailyPair(t, artifacts, "//:pass_test", false)
+	projected(fresh)
+
+	// A configured test with no execution is outside the list too.
+	configured := alterNative(t, pass, func(e map[string]any) bool {
+		if id := nativeID(e, "targetConfigured"); id != nil && id["label"] == "//:gen" {
+			e["configured"].(map[string]any)["targetKind"] = "sh_test rule"
+		}
+		return true
+	})
+	r, artifacts = runDaily(t, configured, pass, "//:pass_test")
+	r.require(t, 0, "same //:pass_test")
+	dailyPair(t, artifacts, "//:pass_test", true)
+	r, artifacts = runDaily(t, pass, configured, "//:pass_test")
+	r.require(t, 1, "difference //:pass_test", `unexpected test target "//:gen"`)
+	dailyPair(t, artifacts, "//:pass_test", false)
+
+	// The first side's extra tests never stand in for a listed target it lacks.
+	r, artifacts = runDaily(t, cold, pass, "//:pass_test", "//:missing_test")
+	r.require(t, 1, "same //:pass_test", "difference //:missing_test")
+	dailyPair(t, artifacts, "//:missing_test", false)
+}
+
+func TestDailyRejectsMissingShardsAndAttempts(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		shape, label, coordinate string
+	}{
+		{"sharded", "//:sharded_test", "shard"},
+		{"flaky", "//:flaky_test", "attempt"},
+	} {
+		t.Run(test.shape, func(t *testing.T) {
+			complete := nativeFixture(t, test.shape)
+			missing := alterNative(t, complete, func(e map[string]any) bool {
+				id := nativeID(e, "testResult")
+				return id == nil || id[test.coordinate] != float64(2)
+			})
+			r, artifacts := runDaily(t, complete, missing, test.label)
+			r.require(t, 1, test.label, "missing announced TestResult")
+			dailyPair(t, artifacts, test.label, false)
+		})
+	}
+}
+
+func TestDailyArtifactLayout(t *testing.T) {
+	t.Parallel()
+	label := "//packages/example/api:api_test"
+	data := alterNative(t, dailyPass(t), func(e map[string]any) bool {
+		for _, kind := range []string{"targetConfigured", "targetCompleted", "testResult", "testSummary"} {
+			if id := nativeID(e, kind); id != nil && id["label"] == "//:pass_test" {
+				id["label"] = label
+			}
+			children, _ := e["children"].([]any)
+			for _, child := range children {
+				if id, _ := child.(map[string]any)[kind].(map[string]any); id != nil && id["label"] == "//:pass_test" {
+					id["label"] = label
+				}
+			}
+		}
+		return true
+	})
+	r, artifacts := runDaily(t, data, data, label)
+	r.require(t, 0)
+	dailyPair(t, artifacts, label, true)
+	for _, name := range []string{"cached.json", "fresh.json", "comparison.json"} {
+		if _, err := os.Stat(filepath.Join(artifacts, "daily-suite", "packages", "example", "api", "api_test", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDailyRejectsUnsafeAndMissingFlags(t *testing.T) {
+	t.Parallel()
+	base := []string{"daily", "--cached-bep", "unused-cached", "--fresh-bep", "unused-fresh", "--suite", "suite", "--target", "//pkg:test", "--artifacts", t.TempDir()}
+	for _, flag := range []string{"--cached-bep", "--fresh-bep", "--suite", "--target", "--artifacts"} {
+		t.Run("missing "+flag, func(t *testing.T) {
+			args := make([]string, 0, len(base)-2)
+			for i := 0; i < len(base); i++ {
+				if base[i] == flag {
+					i++
+				} else {
+					args = append(args, base[i])
+				}
+			}
+			var out bytes.Buffer
+			if status := execute(context.Background(), args, &out, &out); status != 2 {
+				t.Fatalf("exit %d, want usage error: %s", status, out.String())
+			}
+		})
+	}
+	for _, test := range []struct{ flag, value string }{
+		{"--suite", "../outside"}, {"--suite", ".."}, {"--suite", "."}, {"--suite", "/absolute"}, {"--suite", `suite\other`},
+		{"--target", "//../pkg:test"}, {"--target", "//pkg/../other:test"}, {"--target", "//pkg//other:test"},
+		{"--target", "//pkg:../test"}, {"--target", "//pkg:test/other"}, {"--target", `//pkg:test\other`},
+		{"--target", "//pkg:.."}, {"--target", "//pkg:test:other"}, {"--target", "//pkg:"}, {"--target", "//pkg"},
+		{"--target", "@repo//pkg:test"}, {"--target", "//..."}, {"--target", "//pkg:all" + "\n"},
+	} {
+		t.Run(test.flag+"="+test.value, func(t *testing.T) {
+			args := append([]string(nil), base...)
+			for i := range args {
+				if args[i] == test.flag {
+					args[i+1] = test.value
+				}
+			}
+			var out bytes.Buffer
+			if status := execute(context.Background(), args, &out, &out); status != 2 {
+				t.Fatalf("exit %d, want usage error: %s", status, out.String())
+			}
+		})
+	}
+	for _, extra := range [][]string{{"--target", "//pkg:test"}, {"--events", "obsolete"}, {"--bucket", "obsolete"}, {"positional"}} {
+		var out bytes.Buffer
+		if status := execute(context.Background(), append(append([]string(nil), base...), extra...), &out, &out); status != 2 {
+			t.Errorf("extra %v exited %d, want usage error: %s", extra, status, out.String())
+		}
+	}
+	entries, err := os.ReadDir(base[len(base)-1])
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("invalid arguments wrote artifacts: %v, %v", entries, err)
+	}
+}
+
+// nativePair is also used by ran and ran --diff tests, which still read invocation directories.
 func nativePair(t *testing.T, dir, bep, log string) {
 	t.Helper()
 	for src, name := range map[string]string{bep: "bep.json", log: "execution-log.binpb.zst"} {
@@ -359,67 +642,6 @@ func nativePair(t *testing.T, dir, bep, log string) {
 		}
 		if err := os.WriteFile(filepath.Join(dir, name), data, 0o644); err != nil {
 			t.Fatal(err)
-		}
-	}
-}
-
-// A build-only target has no test spawn and no comparison, though the bucket holds its entry:
-// uploads/build's genrule //:gen beside //:pass_test.
-func TestDailyComparesNoBuildOnlyTarget(t *testing.T) {
-	h := newHarness(t)
-	uploadRun(t, h, 681, uploads, "build").require(t, 0)
-	h.object(bucket.Shared.AC(executedDigest(t, uploads, "build", "//:gen", "Genrule")))
-	r := h.daily(testdata(uploads, "build", "results"))
-	r.require(t, 0, "no difference")
-	r.requireComparisons(t, "same //:pass_test shard 1: daily pass, cached pass for "+digestOf(t, uploads, "build", "//:pass_test"))
-	if strings.Contains(r.out, "//:gen") {
-		t.Errorf("the output names the build-only target //:gen")
-	}
-}
-
-// A drill's dispatched audit run of a scratch/ branch compares within the scratch/ namespace, which
-// only dispatched runs of scratch/ branches write; a run on main reads the shared one.
-func TestDailyReadsTheScratchNamespaceOfAScratchDispatch(t *testing.T) {
-	h := newHarness(t)
-	h.gh.addRun(runSpec{id: 691, event: "workflow_dispatch", branch: "scratch/cache-flaky", attempts: oneAttempt("success")})
-	h.gh.addJob(691, stage(t, uploads, "flip-pass", 691, 1).job, t0.Add(10*time.Minute))
-	h.upload(691, 1, "workflow_run").require(t, 0, "namespace scratch/")
-	events := testdata(uploads, "daily-fail", "results")
-	scratch := h.daily(events, "--event", "workflow_dispatch", "--branch", "scratch/cache-flaky")
-	scratch.require(t, 1, "namespace scratch/")
-	scratch.requireComparisons(t, "difference //:flaky_test shard 1: daily failure, cached pass for "+flipDigest(t))
-	shared := h.daily(events)
-	shared.require(t, 1, "namespace shared")
-	shared.requireComparisons(t, "missing comparison //:flaky_test: no executed row for key "+keyOf(t, uploads, "daily-fail", "//:flaky_test"))
-}
-
-// The events directory of a job holds one directory for each of its invocations, as the job keeps
-// them (<configuration>-0000/bep.json and execution-log.binpb.zst): each is compared, and one with
-// no build events (an invocation that ended before Bazel wrote them) is named and fails the run.
-func TestDailyReadsEveryInvocationOfTheJob(t *testing.T) {
-	h := newHarness(t)
-	uploadRun(t, h, 701, artifacts, "executed").require(t, 0)
-	flipRun(t, h, 702, "flip-pass", 1).require(t, 0)
-	events := t.TempDir()
-	copyDir(t, testdata(artifacts, "audit", "results"), filepath.Join(events, "x86-64-0000"))
-	copyDir(t, testdata(uploads, "daily-fail", "results"), filepath.Join(events, "x86-64-flaky-0000"))
-	if err := os.Mkdir(filepath.Join(events, "x86-64-race-900-0000"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	r := h.daily(events)
-	r.require(t, 1, "4 test spawns in 3 invocations", "differences: 1, missing comparisons: 1")
-	r.requireComparisons(t,
-		"same //:pass_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "//:pass_test"),
-		"same //:reports_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "//:reports_test"),
-		"same @@ext+//:ext_test shard 1: daily pass, cached pass for "+digestOf(t, artifacts, "executed", "@@ext+//:ext_test"),
-		"difference //:flaky_test shard 1: daily failure, cached pass for "+flipDigest(t),
-		"missing comparison of the invocation x86-64-race-900-0000: it holds no bep.json",
-	)
-	// A command line without the events directory or the bucket is a usage error.
-	for _, args := range [][]string{{"daily", "--bucket", testBucket, "--region", testRegion, "--request-record", filepath.Join(t.TempDir(), "s3-requests")}, {"daily", "--events", events}} {
-		var out bytes.Buffer
-		if status := execute(context.Background(), args, &out, &out); status != 2 {
-			t.Errorf("bazel-cache %s exited %d, want 2:\n%s", strings.Join(args, " "), status, out.String())
 		}
 	}
 }

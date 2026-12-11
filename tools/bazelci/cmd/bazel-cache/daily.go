@@ -2,7 +2,7 @@ package main
 
 import (
 	"cmp"
-	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,319 +10,380 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"time"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
-	"github.com/sjawhar/legion/tools/bazelci/bucket"
 )
 
-// The daily comparison. A run in the daily audit mode reads no cached result, so every test runs
-// again; bazel-cache daily reads the build events and compact execution logs of a job's
-// invocations of such a run, through the one reader of an invocation directory
-// (bep.ReadInvocation) and the one failure rule (analyze) the upload reads a run's artifacts by.
-// For each test spawn it computes the input key K (execlog's), lists the index rows of K, which
-// are the executed results of earlier runs on the same inputs, takes each action digest D they
-// name, reads the entry the cache holds for D, and compares that entry's status with the status
-// the failure rule gives the daily run's spawn. The audit run's spawns record no digest (Bazel
-// records none for a spawn that may neither read nor write a cache), so D comes from the index. It
-// compares with the entry and not with the newest row: after D fails, the cache refuses each later
-// pass for D, so the newest row can be a pass the cache never took.
-//
-// It prints one line for each comparison, and fails on any line but the first kind:
-//
-//	same <target> shard <n>: daily <status>, cached <status> for <D>
-//	difference <target> shard <n>: daily <status>, cached <status> for <D>
-//	missing comparison <target>: no executed row for key <K>
-//	missing comparison <target>: no cache entry for <D>
-//	missing comparison <target>: no daily result
-//	missing comparison <target>: no input key: <why>
-//	missing comparison of the invocation <directory>: <why>
-//
-// A row of the index is no cached pass: a D with no entry is a missing comparison. A build-only
-// target has no test spawn and no comparison. It names each object through bucket.Namespace, takes
-// D from each row's name (bucket.Namespace.IndexDigest, which takes none that is no SHA-256), and
-// writes nothing: the upload reads the same run and records a failure for D where the daily run
-// failed and the cache held a pass (upload.go, step 1).
-
-// dailyOptions are the daily comparison's flags.
+// daily compares only native test evidence from two BEP files. The first invocation may
+// read a cache and, as a normal CI invocation, may test targets outside the list; the second
+// must execute every requested test and nothing else. Neither the uploader's input keys and
+// index nor execution logs and downloaded test reports are inputs to this command.
 type dailyOptions struct {
-	events   string
-	bucket   bucketFlags
-	event    string
-	branch   string
-	deadline time.Duration
-	retry    bucket.Retry
-	readers  int
+	cachedBEP string
+	freshBEP  string
+	suite     string
+	targets   []string
+	artifacts string
 }
 
 func newDaily(stdout io.Writer) *cobra.Command {
-	o := dailyOptions{retry: bucket.UploadRetry}
+	var o dailyOptions
 	cmd := &cobra.Command{
-		Use:   "daily",
-		Short: "Compare each test spawn of a daily audit-mode run with the entry the cache holds for its input key",
-		Long: "Compare each test spawn of the job's invocations with the entry the cache holds for each action digest the index gives its input key, and fail on a difference or a missing comparison.\n" +
-			"EVENTS is the job's results root, which holds one directory for each invocation of the job (each a results directory, bazel-cache bundle's, or the invocation's bep.json and execution-log.binpb.zst as Bazel left them on the runner) beside files such as the job's s3-requests.jsonl, which the comparison does not read; or EVENTS is one invocation's directory itself. " +
-			"AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and AWS_SESSION_TOKEN, which aws-actions/configure-aws-credentials sets for the reader role, sign the reads, and each request to the bucket is recorded into --request-record, as for upload.",
+		Use:   "daily --cached-bep FILE --fresh-bep FILE --suite NAME --target LABEL [--target LABEL ...] --artifacts DIR",
+		Short: "Compare two BEP files and keep each target's cached and fresh evidence",
+		Long: "Compare the native test summaries and every run, shard and attempt of the authoritative, repeatable --target list in two JSON-lines BEP files. " +
+			"The first invocation may read a cache and may also test targets outside the list; any test outside the list or any local or remote test-result reuse in the second invocation fails the comparison. " +
+			"Matching non-pass statuses may agree. Missing, malformed or incomplete evidence fails. " +
+			"--suite is an artifact namespace, not a target selector. Targets must be explicit main-workspace labels (//package:target). " +
+			"Keep each pair and its comparison at DIR/NAME/<package>/<target>/{cached.json,fresh.json,comparison.json}, even on a difference or reuse. " +
+			"The caller keeps the raw BEP files separately; no bucket, uploader index or execution log is read.",
 		Args: usageArgs(cobra.NoArgs),
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			switch {
-			case o.events == "" || o.bucket.missing():
-				return usageError{errors.New("--events, --bucket, --region and --request-record are required")}
-			case o.readers < 1:
-				return usageError{fmt.Errorf("--readers %d: at least 1", o.readers)}
+		RunE: func(_ *cobra.Command, _ []string) error {
+			if err := o.validate(); err != nil {
+				return usageError{err}
 			}
-			return o.compare(cmd.Context(), stdout)
+			return o.compare(stdout)
 		},
 	}
 	f := cmd.Flags()
-	f.StringVar(&o.events, "events", "", "the job's results root, one directory for each invocation, each a results directory or an invocation's bep.json and execution-log.binpb.zst; or one invocation's directory")
-	o.bucket.register(cmd, "bazel-cache-daily")
-	// The namespace follows the run as the upload's does (namespaceOf): the job's own event and
-	// branch, which GitHub sets in every job.
-	f.StringVar(&o.event, "event", os.Getenv("GITHUB_EVENT_NAME"), "the run's event, which with --branch gives the namespace the comparison reads")
-	f.StringVar(&o.branch, "branch", os.Getenv("GITHUB_REF_NAME"), "the run's branch: a dispatched run of a scratch/ branch reads the scratch/ namespace, every other run the shared one")
-	f.DurationVar(&o.deadline, "deadline", 15*time.Minute, "the comparison's own time limit for its reads of the bucket")
-	f.DurationVar(&o.retry.Initial, "retry-initial", o.retry.Initial, "the wait before a read's second try")
-	f.DurationVar(&o.retry.Max, "retry-max", o.retry.Max, "the longest wait between two tries")
-	f.DurationVar(&o.retry.TryTimeout, "try-timeout", o.retry.TryTimeout, "the time one try waits for the bucket's answer")
-	// As many reads at once as the upload sends writes: a full run has thousands of test spawns,
-	// each a list and a read of each entry.
-	f.IntVar(&o.readers, "readers", 16, "the requests the comparison sends the bucket at once")
-	for _, hidden := range []string{"retry-initial", "retry-max", "try-timeout", "readers"} {
-		_ = f.MarkHidden(hidden)
-	}
+	f.StringVar(&o.cachedBEP, "cached-bep", "", "the first invocation's JSON-lines BEP file, which may report cached results")
+	f.StringVar(&o.freshBEP, "fresh-bep", "", "the second invocation's JSON-lines BEP file, which must report no reused test result")
+	f.StringVar(&o.suite, "suite", "", "the suite's artifact namespace, a single path component")
+	f.StringArrayVar(&o.targets, "target", nil, "an expected test label (repeat for every target in the suite)")
+	f.StringVar(&o.artifacts, "artifacts", "", "the directory in which to keep each target's evidence pair and comparison")
 	return cmd
 }
 
-// dailyInvocation is what the comparison reads of one invocation of the job: each executed test
-// spawn (the tries of --flaky_test_attempts are one), judged by the failure rule.
-type dailyInvocation struct {
-	name  string
-	tests []*testGroup
-	// untested are the targets its build events name as tested whose test never ran in it: one
-	// that failed to build, or that Bazel halted before it ran.
-	untested []string
-	// problem says why the invocation cannot be read; it then has no test.
-	problem string
-}
-
-// invocationDirs answers the directory itself where it holds bep.json, and otherwise each
-// directory in it, one for each invocation of the job: a job's results root holds them beside its
-// request record, a file, which no reader of invocations reads.
-func invocationDirs(events string) ([]string, error) {
-	if _, err := os.Stat(filepath.Join(events, "bep.json")); err == nil {
-		return []string{events}, nil
+func (o dailyOptions) validate() error {
+	if o.cachedBEP == "" || o.freshBEP == "" || o.suite == "" || len(o.targets) == 0 || o.artifacts == "" {
+		return errors.New("--cached-bep, --fresh-bep, --suite, at least one --target and --artifacts are required")
 	}
-	entries, err := os.ReadDir(events)
-	if err != nil {
-		return nil, err
+	if !dailyPathComponent(o.suite) {
+		return fmt.Errorf("--suite %q is not a safe artifact namespace", o.suite)
 	}
-	var dirs []string
-	for _, e := range entries {
-		if e.IsDir() {
-			dirs = append(dirs, filepath.Join(events, e.Name()))
+	seen := make(map[string]bool, len(o.targets))
+	for _, label := range o.targets {
+		if _, err := dailyTargetPath(label); err != nil {
+			return err
 		}
-	}
-	if len(dirs) == 0 {
-		return nil, fmt.Errorf("%s holds no bep.json and no directory of an invocation", events)
-	}
-	return dirs, nil
-}
-
-// readDailyInvocation reads one invocation directory through the one reader, which refuses a log
-// cut short and a pair of two invocations, and judges each test spawn by the one failure rule, so
-// a test the upload records as a failure, a Playwright row that failed and passed on its retry
-// included, is a failure here too.
-func readDailyInvocation(dir string) *dailyInvocation {
-	inv := &dailyInvocation{name: filepath.Base(dir)}
-	if _, err := os.Stat(filepath.Join(dir, "bep.json")); errors.Is(err, os.ErrNotExist) {
-		inv.problem = "it holds no bep.json"
-		return inv
-	}
-	a, err := bep.ReadInvocation(dir)
-	if err != nil {
-		inv.problem = err.Error()
-		return inv
-	}
-	inv.tests = analyze(a).tests
-	spawned := map[string]bool{}
-	for _, g := range inv.tests {
-		spawned[g.label] = true
-	}
-	slices.SortFunc(inv.tests, func(a, b *testGroup) int {
-		return cmp.Or(cmp.Compare(a.label, b.label), cmp.Compare(a.shard, b.shard), cmp.Compare(a.bazelRun, b.bazelRun))
-	})
-	tested := map[string]bool{}
-	for _, r := range a.Stream.TestResults {
-		tested[r.ID.Label] = true
-	}
-	for _, s := range a.Stream.TestSummaries {
-		tested[s.Label] = true
-	}
-	for label := range tested {
-		if !spawned[label] {
-			inv.untested = append(inv.untested, label)
+		if seen[label] {
+			return fmt.Errorf("duplicate --target %q", label)
 		}
+		seen[label] = true
 	}
-	slices.Sort(inv.untested)
-	return inv
-}
-
-// dailyKey is what the index answers for one input key: the digests its rows name.
-type dailyKey struct {
-	key     string
-	digests map[string]bool
-}
-
-// dailyEntry is the cache's entry for one digest: its status, and whether the cache holds one.
-type dailyEntry struct {
-	digest string
-	found  bool
-	status string
-}
-
-// dailyComparison is one comparison's reads of the bucket.
-type dailyComparison struct {
-	lineLog
-	b  bucket.Bucket
-	ns bucket.Namespace
-
-	keys    map[string]*dailyKey
-	entries map[string]*dailyEntry
-}
-
-func (o dailyOptions) compare(ctx context.Context, out io.Writer) error {
-	ctx, cancel := context.WithTimeout(ctx, o.deadline)
-	defer cancel()
-	dirs, err := invocationDirs(o.events)
-	if err != nil {
-		return fmt.Errorf("daily comparison: %w", err)
-	}
-	d := &dailyComparison{lineLog: lineLog{out: out}, ns: namespaceOf(o.event, o.branch)}
-	d.logf("daily comparison in namespace %s of the %d invocations under %s", d.ns, len(dirs), o.events)
-	invocations := make([]*dailyInvocation, len(dirs))
-	var tests []*testGroup
-	for i, dir := range dirs {
-		invocations[i] = readDailyInvocation(dir)
-		tests = append(tests, invocations[i].tests...)
-	}
-	b, closeRecord, err := openBucket(o.bucket)
-	if err != nil {
-		return fmt.Errorf("daily comparison: %w", err)
-	}
-	retry := o.retry
-	retry.Log = d.logf
-	d.b = bucket.WithRetry(b, retry)
-	err = d.read(ctx, o.readers, tests)
-	if err = errors.Join(err, closeRecord()); err != nil {
-		return fmt.Errorf("daily comparison: %w", err)
-	}
-	differences, missing := 0, 0
-	for _, inv := range invocations {
-		differences, missing = d.report(inv, differences, missing)
-	}
-	if differences+missing > 0 {
-		return fmt.Errorf("daily comparison of %d test spawns in %d invocations: differences: %d, missing comparisons: %d", len(tests), len(invocations), differences, missing)
-	}
-	d.logf("daily comparison of %d test spawns in %d invocations: no difference", len(tests), len(invocations))
 	return nil
 }
 
-// read lists the index rows of each test's input key, takes the digest each row's name holds, and
-// reads the entry of each digest, each step with at most readers requests at once. A test with no
-// daily result or no input key has nothing to compare, so it reads nothing. It reads no row's
-// bytes: a row's name is index/v1/<K>/<D>/<run>-<attempt>-<invocation>-<shard>.json, and the
-// upload writes each row's name and bytes from the one input key and digest (writeRows), so a read
-// of each row would learn nothing the listing does not give, at the cost of a GET for each run
-// executed on the key and a third phase of reads between the lists and the entries.
-func (d *dailyComparison) read(ctx context.Context, readers int, tests []*testGroup) error {
-	d.keys = map[string]*dailyKey{}
-	for _, t := range tests {
-		if t.result() != "" && t.keyErr == nil && d.keys[t.key] == nil {
-			d.keys[t.key] = &dailyKey{key: t.key, digests: map[string]bool{}}
+// Package and target components are kept literal, never cleaned into a different label.
+// Restricting them also keeps different labels from sharing an artifact directory.
+func dailyPathComponent(s string) bool {
+	if s == "" || s == "." || s == ".." {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' || c == '+') {
+			return false
 		}
 	}
-	keys := slices.Collect(maps.Values(d.keys))
-	err := parallel(ctx, readers, keys, func(ctx context.Context, k *dailyKey) error {
-		list, err := d.b.List(ctx, d.ns.IndexKey(k.key))
-		for _, a := range list {
-			if digest, ok := d.ns.IndexDigest(k.key, a.Name); ok {
-				k.digests[digest] = true
-			}
-		}
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	d.entries = map[string]*dailyEntry{}
-	for _, k := range keys {
-		for digest := range k.digests {
-			d.entries[digest] = &dailyEntry{digest: digest}
-		}
-	}
-	return parallel(ctx, readers, slices.Collect(maps.Values(d.entries)), func(ctx context.Context, e *dailyEntry) error {
-		name := d.ns.AC(e.digest)
-		data, err := d.b.Read(ctx, name)
-		if errors.Is(err, bucket.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		a, err := bucket.ParseActionResult(data)
-		if err != nil {
-			return fmt.Errorf("the entry %s: %w", name, err)
-		}
-		e.found = true
-		// An entry with exit code 0 is a pass; a failure entry, and any other exit code, a failure.
-		e.status = statusPass
-		if a.ExitCode != 0 {
-			e.status = statusFailure
-		}
-		return nil
-	})
+	return true
 }
 
-// report prints the comparisons of one invocation, and adds its differences and missing
-// comparisons to the counts.
-func (d *dailyComparison) report(inv *dailyInvocation, differences, missing int) (int, int) {
-	if inv.problem != "" {
-		d.logf("missing comparison of the invocation %s: %s", inv.name, inv.problem)
-		missing++
+func dailyTargetPath(label string) (string, error) {
+	invalid := func() (string, error) {
+		return "", fmt.Errorf("--target %q must be an explicit //package:target label with safe path components", label)
 	}
-	for _, t := range inv.tests {
-		status := t.result()
-		switch k := d.keys[t.key]; {
-		case status == "":
-			d.logf("missing comparison %s: no daily result", t.label)
-			missing++
-		case t.keyErr != nil:
-			d.logf("missing comparison %s: no input key: %v", t.label, t.keyErr)
-			missing++
-		case len(k.digests) == 0:
-			d.logf("missing comparison %s: no executed row for key %s", t.label, t.key)
-			missing++
-		default:
-			for _, digest := range slices.Sorted(maps.Keys(k.digests)) {
-				switch e := d.entries[digest]; {
-				case !e.found:
-					d.logf("missing comparison %s: no cache entry for %s", t.label, digest)
-					missing++
-				case e.status != status:
-					d.logf("difference %s shard %d: daily %s, cached %s for %s", t.label, t.shard, status, e.status, digest)
-					differences++
-				default:
-					d.logf("same %s shard %d: daily %s, cached %s for %s", t.label, t.shard, status, e.status, digest)
+	if !strings.HasPrefix(label, "//") {
+		return invalid()
+	}
+	pkg, target, ok := strings.Cut(label[2:], ":")
+	if !ok || !dailyPathComponent(target) {
+		return invalid()
+	}
+	if pkg != "" {
+		for part := range strings.SplitSeq(pkg, "/") {
+			if !dailyPathComponent(part) {
+				return invalid()
+			}
+		}
+	}
+	return filepath.Join(filepath.FromSlash(pkg), target), nil
+}
+
+// The target-local stream retains the native identities, payloads, output references,
+// announcements and invocation boundaries used to establish completeness. It is evidence,
+// not a replacement verdict; matching FAILED, TIMEOUT or FLAKY results can compare equal.
+type dailyEvidence struct {
+	Suite         string      `json:"suite"`
+	Target        string      `json:"target"`
+	Source        string      `json:"source"`
+	Configuration string      `json:"configuration"`
+	BEP           *bep.Stream `json:"bep"`
+	Problems      []string    `json:"problems"`
+}
+
+type dailyComparison struct {
+	Suite               string   `json:"suite"`
+	Target              string   `json:"target"`
+	CachedConfiguration string   `json:"cachedConfiguration"`
+	FreshConfiguration  string   `json:"freshConfiguration"`
+	Match               bool     `json:"match"`
+	Problems            []string `json:"problems"`
+}
+
+func (o dailyOptions) compare(out io.Writer) error {
+	cached := readDailyBEP(o.cachedBEP, o.suite, o.targets, false)
+	fresh := readDailyBEP(o.freshBEP, o.suite, o.targets, true)
+	var failures []error
+	for _, label := range o.targets {
+		c := compareDailyTarget(o.suite, label, cached[label], fresh[label])
+		rel, _ := dailyTargetPath(label) // validate has already checked every expected label.
+		dir := filepath.Join(o.artifacts, o.suite, rel)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			failures = append(failures, fmt.Errorf("%s artifacts: %w", label, err))
+		} else {
+			// Try all three writes even when one fails, and keep later targets too.
+			for _, file := range []struct {
+				name  string
+				value any
+			}{{"cached.json", cached[label]}, {"fresh.json", fresh[label]}, {"comparison.json", c}} {
+				if err := writeDailyJSON(filepath.Join(dir, file.name), file.value); err != nil {
+					failures = append(failures, fmt.Errorf("%s artifacts: %w", label, err))
 				}
 			}
 		}
+		if c.Match {
+			fmt.Fprintf(out, "same %s\n", label)
+		} else {
+			for _, problem := range c.Problems {
+				fmt.Fprintf(out, "difference %s: %s\n", label, plain(problem))
+			}
+			failures = append(failures, fmt.Errorf("%s: %s", label, strings.Join(c.Problems, "; ")))
+		}
 	}
-	for _, label := range inv.untested {
-		d.logf("missing comparison %s: no daily result", label)
-		missing++
+	return errors.Join(failures...)
+}
+
+func writeDailyJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
 	}
-	return differences, missing
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}
+
+func readDailyBEP(path, suite string, labels []string, fresh bool) map[string]*dailyEvidence {
+	var s *bep.Stream
+	var readErr error
+	f, err := os.Open(path)
+	if err != nil {
+		readErr = err
+	} else {
+		s, readErr = bep.ReadPrefix(f)
+		readErr = errors.Join(readErr, f.Close())
+	}
+	if s == nil {
+		s = &bep.Stream{}
+	}
+	var problems []string
+	if readErr != nil {
+		problems = append(problems, fmt.Sprintf("BEP read: %v", readErr))
+	}
+	if s.Started == nil || s.Started.UUID == "" || s.Started.Command != nativeTestCommand {
+		problems = append(problems, "missing BuildStarted test invocation identity")
+	}
+	if s.Finished == nil || !s.Finished.HasExitCode {
+		problems = append(problems, "missing BuildFinished payload or exit code")
+	}
+	if !s.LastMessage {
+		problems = append(problems, "missing lastMessage invocation end")
+	}
+	evidence := make(map[string]*dailyEvidence, len(labels))
+	for _, label := range labels {
+		evidence[label] = &dailyEvidence{Suite: suite, Target: label, Source: path, Problems: []string{}, BEP: &bep.Stream{
+			Events: s.Events, Started: s.Started, Finished: s.Finished, LastMessage: s.LastMessage,
+		}}
+	}
+	unexpected := map[string]bool{}
+	for _, c := range s.Configured {
+		if e := evidence[c.Label]; e != nil {
+			e.BEP.Configured = append(e.BEP.Configured, c)
+		} else if c.Aspect == "" && (c.TestSize != "" || strings.HasSuffix(c.TargetKind, "_test rule")) {
+			unexpected[c.Label] = true
+		}
+	}
+	for _, c := range s.Completed {
+		if e := evidence[c.Label]; e != nil {
+			e.BEP.Completed = append(e.BEP.Completed, c)
+		}
+	}
+	for _, id := range s.AnnouncedTargets {
+		if e := evidence[id.Label]; e != nil {
+			e.BEP.AnnouncedTargets = append(e.BEP.AnnouncedTargets, id)
+		}
+	}
+	for _, id := range s.AnnouncedTests {
+		if e := evidence[id.Label]; e != nil {
+			e.BEP.AnnouncedTests = append(e.BEP.AnnouncedTests, id)
+		} else {
+			unexpected[id.Label] = true
+		}
+	}
+	for _, r := range s.TestResults {
+		if e := evidence[r.ID.Label]; e != nil {
+			e.BEP.TestResults = append(e.BEP.TestResults, r)
+		} else {
+			unexpected[r.ID.Label] = true
+		}
+	}
+	for _, ts := range s.TestSummaries {
+		if e := evidence[ts.Label]; e != nil {
+			e.BEP.TestSummaries = append(e.BEP.TestSummaries, ts)
+		} else {
+			unexpected[ts.Label] = true
+		}
+	}
+	// A normal CI invocation tests more than the suite, such as the job's own steps test, so
+	// the first side keeps only the listed targets. The second side runs only the list.
+	if fresh {
+		for _, label := range slices.Sorted(maps.Keys(unexpected)) {
+			problems = append(problems, fmt.Sprintf("unexpected test target %q outside the suite's --target list", label))
+		}
+	}
+	// Reuse the native verdict reader's identity, payload, announcement and coverage checks,
+	// but not its pass/fail policy: this command compares statuses rather than requiring a pass.
+	report := nativeVerdicts(s, readErr, labels, nativeTestCommand)
+	for _, target := range report.Targets {
+		e := evidence[target.Label]
+		e.Problems = append(e.Problems, problems...)
+		if !target.Complete {
+			e.Problems = append(e.Problems, target.Reasons...)
+		}
+		if len(e.BEP.TestResults) == 0 || len(e.BEP.TestSummaries) == 0 {
+			e.Problems = append(e.Problems, "missing TestResult or TestSummary evidence")
+		}
+		if len(target.Configurations) == 1 {
+			e.Configuration = target.Configurations[0].Configuration
+		} else {
+			configs := make([]string, 0, len(target.Configurations))
+			for _, config := range target.Configurations {
+				configs = append(configs, config.Configuration)
+			}
+			e.Problems = append(e.Problems, fmt.Sprintf("expected exactly one test configuration, got %d: %q", len(configs), configs))
+		}
+		for _, config := range target.Configurations {
+			// Target completeness includes configuration completeness, but its reasons
+			// are kept separately. Only incomplete configurations make these problems:
+			// complete FAILED or FLAKY evidence can still agree across the pair.
+			if !config.Complete {
+				for _, reason := range config.Reasons {
+					e.Problems = append(e.Problems, fmt.Sprintf("configuration %s: %s", config.Configuration, reason))
+				}
+			}
+			hasResult, hasSummary := false, false
+			for _, r := range e.BEP.TestResults {
+				hasResult = hasResult || r.ID.Configuration == config.Configuration
+			}
+			for _, ts := range e.BEP.TestSummaries {
+				hasSummary = hasSummary || ts.Configuration == config.Configuration
+			}
+			if !hasResult || !hasSummary {
+				e.Problems = append(e.Problems, fmt.Sprintf("configuration %s has no complete test evidence", config.Configuration))
+			}
+		}
+		for _, completed := range e.BEP.Completed {
+			if completed.Aspect == "" && completed.HasPayload && !completed.Success {
+				e.Problems = append(e.Problems, "target build failed; no complete test execution established")
+			}
+		}
+		for _, r := range e.BEP.TestResults {
+			if fresh && (r.CachedLocally || r.ExecutionInfo.CachedRemotely) {
+				e.Problems = append(e.Problems, fmt.Sprintf("fresh result reused for configuration %s run %d shard %d attempt %d (cachedLocally=%t, cachedRemotely=%t)", r.ID.Configuration, r.ID.Run, r.ID.Shard, r.ID.Attempt, r.CachedLocally, r.ExecutionInfo.CachedRemotely))
+			}
+			if r.Status == "PASSED" && r.ExecutionInfo.ExitCode != 0 {
+				e.Problems = append(e.Problems, "PASSED TestResult has a nonzero action exit code")
+			}
+		}
+		for _, ts := range e.BEP.TestSummaries {
+			if ts.TotalNumCached < 0 || ts.TotalNumCached > ts.TotalRunCount {
+				e.Problems = append(e.Problems, "TestSummary has an invalid totalNumCached")
+			}
+			if fresh && ts.TotalNumCached > 0 {
+				e.Problems = append(e.Problems, fmt.Sprintf("fresh TestSummary reports %d cached results", ts.TotalNumCached))
+			}
+			hasPass, hasNonPass, hasSummaryStatus := false, false, false
+			for _, r := range e.BEP.TestResults {
+				if r.ID.Configuration == ts.Configuration {
+					hasPass = hasPass || r.Status == "PASSED"
+					hasNonPass = hasNonPass || r.Status != "PASSED"
+					hasSummaryStatus = hasSummaryStatus || r.Status == ts.OverallStatus
+				}
+			}
+			consistent := hasSummaryStatus
+			switch ts.OverallStatus {
+			case "PASSED":
+				consistent = hasPass && !hasNonPass
+			case "FLAKY":
+				consistent = hasSummaryStatus || hasPass && hasNonPass
+			}
+			if !consistent {
+				e.Problems = append(e.Problems, fmt.Sprintf("TestSummary %s disagrees with TestResult statuses in configuration %s", ts.OverallStatus, ts.Configuration))
+			}
+		}
+	}
+	return evidence
+}
+
+func compareDailyTarget(suite, label string, cached, fresh *dailyEvidence) dailyComparison {
+	c := dailyComparison{
+		Suite: suite, Target: label, CachedConfiguration: cached.Configuration, FreshConfiguration: fresh.Configuration,
+		Problems: []string{},
+	}
+	for _, side := range []struct {
+		name string
+		e    *dailyEvidence
+	}{{"cached", cached}, {"fresh", fresh}} {
+		for _, problem := range side.e.Problems {
+			c.Problems = append(c.Problems, side.name+": "+problem)
+		}
+	}
+	// Cache-policy flags such as --nocache_test_results change Bazel's configuration
+	// checksum. Each side must have one unambiguous configuration, but those checksums
+	// need not agree. Keep them in the evidence and diagnostics, never in the pairing key.
+	if cached.Configuration == "" || fresh.Configuration == "" {
+		return c
+	}
+	type testID struct{ run, shard, attempt int32 }
+	results := map[testID][2]string{}
+	var summaries [2]string
+	for side, e := range []*dailyEvidence{cached, fresh} {
+		for _, r := range e.BEP.TestResults {
+			id := testID{run: r.ID.Run, shard: r.ID.Shard, attempt: r.ID.Attempt}
+			pair := results[id]
+			pair[side] = r.Status
+			results[id] = pair
+		}
+		for _, ts := range e.BEP.TestSummaries {
+			summaries[side] = ts.OverallStatus
+		}
+	}
+	if summaries[0] != summaries[1] {
+		c.Problems = append(c.Problems, fmt.Sprintf("summary (cached configuration %s, fresh configuration %s): cached %q, fresh %q", cached.Configuration, fresh.Configuration, summaries[0], summaries[1]))
+	}
+	// Comparing every run, shard and attempt keeps an agreeing summary from hiding a
+	// different failed shard or retry.
+	ids := slices.Collect(maps.Keys(results))
+	slices.SortFunc(ids, func(a, b testID) int {
+		return cmp.Or(cmp.Compare(a.run, b.run), cmp.Compare(a.shard, b.shard), cmp.Compare(a.attempt, b.attempt))
+	})
+	for _, id := range ids {
+		pair := results[id]
+		if pair[0] != pair[1] {
+			c.Problems = append(c.Problems, fmt.Sprintf("run %d shard %d attempt %d (cached configuration %s, fresh configuration %s): cached %q, fresh %q", id.run, id.shard, id.attempt, cached.Configuration, fresh.Configuration, pair[0], pair[1]))
+		}
+	}
+	c.Match = len(c.Problems) == 0
+	return c
 }
