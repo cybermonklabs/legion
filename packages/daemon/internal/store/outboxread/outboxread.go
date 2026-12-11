@@ -1,0 +1,69 @@
+// Package outboxread locks candidate outbox rows and admits only those this build can read.
+package outboxread
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Decode answers nil where this build reads the stored row, else why it cannot.
+type Decode func(id int64, kind, issue string, payload []byte) error
+
+type registration struct {
+	decode   Decode
+	readable string
+}
+
+var registered atomic.Pointer[registration]
+
+// ErrNoDecoder means that no outbox row can be changed until a decoder is registered.
+var ErrNoDecoder = errors.New("no outbox decoder is registered, so no outbox row may be changed")
+
+// Register installs the decoder and the predicate of readable rows. A second call panics.
+func Register(decode Decode, readable string) {
+	if !registered.CompareAndSwap(nil, &registration{decode: decode, readable: readable}) {
+		panic("outbox decoder is already registered")
+	}
+}
+
+// Locked identifies SQL-admitted candidates the decoder reads and refuses.
+type Locked struct {
+	IDs     []int64
+	Refused []int64
+}
+
+// LockReadable locks candidates admitted by the registered predicate in ID order.
+// Its row locks remain held by tx until the caller ends the transaction.
+func LockReadable(ctx context.Context, tx pgx.Tx, candidates string, args ...any) (Locked, error) {
+	reader := registered.Load()
+	if reader == nil {
+		return Locked{}, ErrNoDecoder
+	}
+	rows, err := tx.Query(ctx, `select id, kind, issue, payload from outbox where (`+candidates+`) and (`+reader.readable+`) order by id for update`, args...)
+	if err != nil {
+		return Locked{}, fmt.Errorf("lock readable outbox rows: %w", err)
+	}
+	defer rows.Close()
+	var result Locked
+	for rows.Next() {
+		var id int64
+		var kind, issue string
+		var payload []byte
+		if err := rows.Scan(&id, &kind, &issue, &payload); err != nil {
+			return Locked{}, fmt.Errorf("read a locked outbox row: %w", err)
+		}
+		if err := reader.decode(id, kind, issue, payload); err != nil {
+			result.Refused = append(result.Refused, id)
+		} else {
+			result.IDs = append(result.IDs, id)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return Locked{}, fmt.Errorf("read locked outbox rows: %w", err)
+	}
+	return result, nil
+}
