@@ -313,7 +313,7 @@ function passedOver(
  *  definition the doc cites. `setting_flags K=V…` (lib/rig.sh:190-194) makes each of its words a
  *  `--setting` value. `start_with_settings NAME K=V… --` (lib/rig.sh:175-183), `exec_with_env
  *  K=V… --` (packages/envoy/scripts/lib/exec-env.sh:50-56, the export at :111), `isolated_exec
- *  KEEP K=V… --` (envoy-session-delivery.sh:603-613, the export at :610) and `isolated K=V… --`
+ *  KEEP K=V… --` (envoy-session-delivery.sh:607-617, the export at :614) and `isolated K=V… --`
  *  (nats-callout-sessions.sh:559-568, the export at :563) export each word before their first
  *  `--`. `start_held` and `start_kept` (lib/rig.sh:222-225, :291-293) run `_held_exec`, which
  *  exports the word after each `--setting` before their first `--` (:238-247) through
@@ -2097,8 +2097,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/approved-version-news.sh:411: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/approved-version-news.sh:414: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/lib/live-daemon-proof.sh:116: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/lib/live-daemon-proof.sh:116: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
           ...[142, 98].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
@@ -2148,9 +2148,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "plan-pointer-drive.sh:414-416 gives start_process bash and packages/dispatch/e2e/run-server.sh, with DATABASE_URL and its other settings as prefix environment assignments. start_process runs its remaining arguments at rig.sh:444. The reader retains bash in the combined arguments but does not bind its script operand; no secret-named setting is in these command arguments.",
+        why: "plan-pointer-drive.sh:414-416 gives start_process bash and packages/dispatch/e2e/run-server.sh, with DATABASE_URL and its other settings as prefix environment assignments. start_process runs its remaining arguments at rig.sh:438. The reader retains bash in the combined arguments but does not bind its script operand; no secret-named setting is in these command arguments.",
         refused: [
-          'scripts/e2e/lib/rig.sh:444: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
+          'scripts/e2e/lib/rig.sh:438: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
       },
       {
@@ -2194,7 +2194,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         refused: [
           'scripts/e2e/dispatch-openapi-document.sh:63: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
           'scripts/e2e/dispatch-served-addresses.sh:141: fail "${input%%:*}=$value is not an executable file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/envoy-session-delivery.sh:700: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/envoy-session-delivery.sh:696: note "$1 is the caller\'s build, not built here: $2=$3, sha256 $4": a setting whose name is a variable, known only at run time',
         ],
       },
       {
@@ -2221,19 +2221,19 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names listed at envoy-session-delivery.sh:1035, including DISPATCH_RUM_CLIENT_TOKEN. isolated_exec exports the words before -- (:610), then execs only the words after it (:612); the unread arguments that remain are the issuer's audience=principal=token-file below and held-port.py's words.",
+        why: "rum_env holds NAME=value for the five DISPATCH_RUM_* names listed at envoy-session-delivery.sh:1031, including DISPATCH_RUM_CLIENT_TOKEN. isolated_exec exports the words before -- (:614), then execs only the words after it (:616); the unread arguments that remain are the issuer's audience=principal=token-file below and held-port.py's words.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:1039: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
-          'scripts/e2e/envoy-session-delivery.sh:610: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
-          'scripts/e2e/envoy-session-delivery.sh:612: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:1035: "${rum_env[@]}": an array whose words come at run time, from "$setting=${!setting}" "${!setting}"',
+          'scripts/e2e/envoy-session-delivery.sh:614: "${1?}": a declaration whose name this reader cannot read, of a tainted value',
+          'scripts/e2e/envoy-session-delivery.sh:616: "$@": an array whose words come at run time, from "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}" "$setting=${!setting}" "${!setting}"',
         ],
       },
       {
-        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE: an audience, a service-account name and the output token-file path (dispatch-identity.sh:25-26, :33). start_process runs these command words at rig.sh:444.",
+        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE: an audience, a service-account name and the output token-file path (dispatch-identity.sh:25-26, :33). start_process runs these command words at rig.sh:438.",
         refused: [
-          'scripts/e2e/envoy-session-delivery.sh:913: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/envoy-session-delivery.sh:909: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
           'scripts/e2e/lib/dispatch-identity.sh:37: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/rig.sh:444: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
+          'scripts/e2e/lib/rig.sh:438: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file"',
         ],
       },
       {
@@ -2271,9 +2271,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "lib/arg-max-force.sh evaluates the old leaking start it must see fail; plan-pointer-drive.sh evaluates its stand-in's recorded arguments. These are controls and recorded command words, not service credentials.",
+        why: "plan-pointer-drive.sh evaluates its stand-in's recorded arguments: recorded command words, not service credentials.",
         refused: [
-          'scripts/e2e/lib/arg-max-force.sh:63: eval "$old": eval runs text this reader does not read',
           'scripts/e2e/plan-pointer-drive.sh:288: eval "args=( $(cat "$dir/arg.txt") )": eval runs text this reader does not read',
         ],
       },
@@ -2441,7 +2440,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run or repository-cache-burst-run) and its value.",
+        why: "kubectl's selector and map_yaml's KEY=VALUE name the run's own label key (pack-memory-run, repository-cache-burst-run or review-clone-refs-run) and its value.",
         refused: [
           ...[407, 413].map(
             (line) =>
@@ -2457,6 +2456,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               ': setsid "$run_label_key=$run_label": a setting whose name is a variable, known only at run time'
           ),
           'scripts/e2e/repository-cache-burst-job.sh:620: map_yaml "$run_label_key=$1": a setting whose name is a variable, known only at run time',
+          'scripts/e2e/review-clone-refs-job.sh:501: map_yaml "$run_label_key=$run": a setting whose name is a variable, known only at run time',
+          ...[628, 633].map(
+            (line) =>
+              "scripts/e2e/review-clone-refs-job.sh:" +
+              line +
+              ': setsid "$run_label_key=$run": a setting whose name is a variable, known only at run time'
+          ),
         ],
       },
       {
@@ -2476,8 +2482,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // stand-in's recorded arguments back with eval. The scan refuses that eval by name, and that
   // refusal, exactly as the scan writes it but for its line (withoutLines), is all it may refuse:
   // a new refusal anywhere, in that script too, fails this row, and so does this one once it no
-  // longer occurs. (lib/arg-max-force.sh also runs an eval, in a function no script of scripts/e2e
-  // calls, which the walk never reaches.)
+  // longer occurs.
   test("every library a script of scripts/e2e sources can be read, but for the one eval named here", () => {
     expect(withoutLines(unreadable())).toEqual(
       withoutLines([

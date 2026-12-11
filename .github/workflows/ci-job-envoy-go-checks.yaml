@@ -72,7 +72,6 @@ jobs:
         -//packages/envoy/scripts:dispatch_first_rollout_build
         -//packages/envoy/scripts:dispatch_previous_build
         -//packages/envoy/scripts:dispatch_same_build
-        -//packages/envoy/scripts:e2e_local_test
         -//packages/envoy/scripts:e2e_refill
         -//packages/envoy/scripts:forced_order_daemon_test
         -//packages/envoy/scripts:forced_order_daemon_v2_15_3_test

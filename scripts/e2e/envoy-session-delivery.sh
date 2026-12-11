@@ -34,7 +34,9 @@
 # `dispatch`'s start line, which names the principal, and, at the table, count its send lines with
 # source dispatch by status.
 #
-# Each session reaches NATS only through a socat proxy of its own, which the script can cut. Every
+# Each session reaches NATS only through a socat proxy of its own, which the script can cut. natsd
+# listens on a loopback address of its own (127.0.0.1 off Linux), named in its log, and the
+# proxies and the script's own clients dial it there. Every
 # server takes its port as lib/held-port.py gives it, never a port picked free a moment earlier:
 # natsd binds ports the kernel chooses and reports them (-p -1 -m -1); each listener, Dispatch and
 # each proxy (socat's ACCEPT-FD) serves on a copy of a socket a keeper holds for the whole run, so a
@@ -480,18 +482,22 @@ readonly repo_root
 readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 # lib/loopback-dsn.sh for run_database_url_env, the helper a proof that writes a PostgreSQL server
 # reads its caller's DSN with, and psql_env, which runs psql on that DSN by its variable's name,
-# and lib/port-file.sh for read_port_file, which this proof's own await_port_file waits with.
-# Neither file reads a variable of this shell. This proof sources no rig: its await_port_file and
-# keep_port, written for the pid map below, are its own, and lib/rig.sh defines both of those
-# names and a start_held that calls its own await_port_file, so sourcing it for those DSN helpers
-# would leave which await_port_file runs to the order of the two files. lib/dispatch-identity.sh
-# gives the audience and principal of Dispatch's identity (dispatch_identity_audience and
-# dispatch_identity_principal); sourcing it only assigns its variables and defines
-# dispatch_identity_start, which this proof does not call: it starts the token's issuer itself.
+# lib/port-file.sh for read_port_file, which this proof's own await_port_file waits with, and
+# lib/report-port.sh for reported_port, which reads the port a process that bound port 0 itself
+# reported in its log. None of the three reads a variable of this shell. This proof sources no
+# rig: its await_port_file and keep_port, written for the pid map below, are its own, and
+# lib/rig.sh defines both of those names and a start_held that calls its own await_port_file, so
+# sourcing it for those helpers would leave which await_port_file runs to the order of the two
+# files. lib/dispatch-identity.sh gives the audience and principal of Dispatch's identity
+# (dispatch_identity_audience and dispatch_identity_principal); sourcing it only assigns its
+# variables and defines dispatch_identity_start, which this proof does not call: it starts the
+# token's issuer itself.
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$repo_root/scripts/e2e/lib/loopback-dsn.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/port-file.sh
 . "$repo_root/scripts/e2e/lib/port-file.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/report-port.sh
+. "$repo_root/scripts/e2e/lib/report-port.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$repo_root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
@@ -662,13 +668,15 @@ keep_port() {
   pid[$1]=$!
   await_port_file "$1" "$work/ports/$1.port" "$2"
 }
-# reported_port LOG PATTERN VAR: assigns VAR the port a process that bound port 0 itself reported,
-# the digits right after the first match of the extended regular expression PATTERN in LOG. It
-# fails while LOG holds no such line, so it is also the poll that waits for one.
-reported_port() {
+# reported_address LOG PATTERN VAR: assigns VAR the HOST:PORT a process that bound port 0 itself
+# reported, the word right after the first match of the extended regular expression PATTERN in
+# LOG, which ends at the space before it. It fails while LOG holds no such line, so it is also the
+# poll that waits for one.
+reported_address() {
   local match
-  match=$(grep -m1 -oE -- "$2[0-9]+" "$1" 2>/dev/null) || return 1
-  printf -v "$3" '%s' "${match##*[!0-9]}"
+  match=$(grep -m1 -oE -- "$2[^ ]+:[0-9]+" "$1" 2>/dev/null) || return 1
+  match=${match%%$'\n'*}
+  printf -v "$3" '%s' "${match##* }"
 }
 # pick_port VAR: a loopback port nothing answers on, below the kernel's ephemeral range (which
 # every connection's own local port comes from) and new to this run. Only for a server that can
@@ -895,15 +903,16 @@ note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json"); claude-envoy $(j
 
 # ---- services ---------------------------------------------------------------------------------
 begin services
-# natsd binds the ports the kernel chooses (-p -1, -m -1) and reports both in its log.
+# natsd binds the ports the kernel chooses (-p -1, -m -1), on a loopback address of its own, and
+# reports both addresses in its log.
 (isolated_exec "" HOME="$work/nats-home" -- "$natsd_bin" -p -1 -m -1 -js -store_dir "$work/nats-store") \
   >"$work/logs/natsd.log" 2>&1 &
 pid[natsd]=$!
-nats_port="" monitor_port=""
-await natsd "$work/logs/natsd.log" 30 reported_port "$work/logs/natsd.log" 'Listening for client connections on [^ ]*:' nats_port
-await natsd "$work/logs/natsd.log" 30 reported_port "$work/logs/natsd.log" 'Starting http monitor on [^ ]*:' monitor_port
-nats_url="nats://127.0.0.1:${nats_port}"
-nats_monitor="http://127.0.0.1:${monitor_port}"
+nats_address="" monitor_address=""
+await natsd "$work/logs/natsd.log" 30 reported_address "$work/logs/natsd.log" 'Listening for client connections on ' nats_address
+await natsd "$work/logs/natsd.log" 30 reported_address "$work/logs/natsd.log" 'Starting http monitor on ' monitor_address
+nats_url="nats://${nats_address}"
+nats_monitor="http://${monitor_address}"
 nats_ready() { curl -fsS --max-time 2 "${nats_monitor}/healthz" | jq -e '.status == "ok"'; }
 await natsd "$work/logs/natsd.log" 30 nats_ready
 
@@ -1003,14 +1012,15 @@ proxy_ready() {
   local word=""
   (exec 3<>"/dev/tcp/127.0.0.1/$1" && read -r -t 2 -N 4 word <&3 && [[ "$word" == INFO ]]) 2>/dev/null
 }
-# start_proxy LABEL: socat forwarding to natsd from the socket the keeper keep-LABEL holds
-# (ACCEPT-FD; held-port.py names the descriptor PROXY_LISTEN_FD, which socat does not read), one
-# fork per connection, in a process group of its own (setsid and held-port.py exec in place), so
-# one SIGKILL to the group cuts every connection through it and the keeper keeps the port.
+# start_proxy LABEL: socat forwarding to natsd, at the address its log named, from the socket the
+# keeper keep-LABEL holds (ACCEPT-FD; held-port.py names the descriptor PROXY_LISTEN_FD, which
+# socat does not read), one fork per connection, in a process group of its own (setsid and
+# held-port.py exec in place), so one SIGKILL to the group cuts every connection through it and
+# the keeper keeps the port.
 start_proxy() {
   local label=$1 group
   (isolated_exec "" -- setsid python3 "$held_port" exec --from "$keeper_socket_dir/keep-$label.sock" --fd-env PROXY_LISTEN_FD -- \
-    socat "ACCEPT-FD:3,fork" "TCP:127.0.0.1:${nats_port}") >>"$work/logs/$label.log" 2>&1 &
+    socat "ACCEPT-FD:3,fork" "TCP:${nats_address}") >>"$work/logs/$label.log" 2>&1 &
   pid[$label]=$!
   await "$label" "$work/logs/$label.log" 10 proxy_ready "${proxy_port[$label]}"
   read -r _ _ _ _ group _ <"/proc/${pid[$label]}/stat"
