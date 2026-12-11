@@ -21,6 +21,7 @@ go_library(
         "machine_login_revocations.go",
         "microsecond_ceiling.go",
         "moment.go",
+        "operating_limits.go",
         "ownerlock.go",
         "people.go",
         "pool.go",
@@ -56,7 +57,9 @@ go_library(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -86,7 +89,6 @@ go_test(
         "btree_gin_migration_test.go",
         "check_constraints_test.go",
         "check_results_no_role_migration_test.go",
-        "counts_in_documents_test.go",
         "cursor_fill_test.go",
         "definitions_migration_test.go",
         "deployer_key_test.go",
@@ -125,6 +127,7 @@ go_test(
         "lock_discipline_test.go",
         "machine_login_revocations_sendable_test.go",
         "machine_login_revocations_test.go",
+        "marked_log_helpers_test.go",
         "merge_window_passes_watched_at_migration_test.go",
         "migrate_approval_documents_test.go",
         "migrate_artifact_reviews_event_seq_test.go",
@@ -145,11 +148,13 @@ go_test(
         "migrate_schema_test.go",
         "migration_20261112004945_test.go",
         "migration_20261119000230_test.go",
+        "migration_lock_backoff_test.go",
         "migration_locks_test.go",
         "moment_test.go",
         "next_number_test.go",
         "node_facts_migration_test.go",
         "nontransactional_test.go",
+        "operating_limits_test.go",
         "ownerlock_fleet_gate_test.go",
         "ownerlock_fleet_mark_test.go",
         "ownerlock_fleet_pause_role_test.go",
@@ -226,13 +231,15 @@ go_test(
     ],  # keep
     data = glob(["testdata/search-corpus/**"]) + [
         "//:.dispatch/architecture/dispatch-store.md",  # keep
-        "//docs/site:src/content/docs/dispatch/running-dispatch.md",  # keep
-        "//packages/envoy/cmd/dispatch:README.md",  # keep
         "//packages/envoy/deploy/scripts:autodeploy.sh",  # keep
         "//packages/envoy/deploy/scripts:autodeploy_test.sh",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql",  # keep
     ],
     embed = [":store"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    # store_group1_test takes these tags.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/clock",
@@ -266,7 +273,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/searchtest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
-        "//packages/envoy/internal/docnumbers",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
@@ -279,6 +285,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/migrationid",
+        "//packages/envoy/oplimit",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

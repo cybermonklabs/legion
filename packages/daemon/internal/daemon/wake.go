@@ -871,8 +871,9 @@ func getsBackstop(ctx context.Context, records record.Store, tx pgx.Tx, issue re
 // recorded, a merge forward holds its role or its merged pull request is finishing its merge." A
 // send can fail before any turn and then waits for the claim to come back (supervise's
 // delivery). A relaunch of a failed or retired worker keeps the task of an earlier entry that it
-// still holds, and does not deliver the new entry (keepsStartTask). A task of no entry is a
-// resume task (workflow.Engine.ResumeTask) or a task of news alone (supervise.Delivery.NewsOnly),
+// still holds, unless the new entry starts another plan task in the same run (keepsStartTask,
+// supervise.Delivery.SupersededByPlanTask). A task of no entry is a resume task
+// (workflow.Engine.ResumeTask) or a task of news alone (supervise.Delivery.NewsOnly),
 // which names the issue's run and phase too. This kind does not count a task of news alone, which
 // is no task of the phase (supervise.Delivery.StillWorked excludes it); the second kind does
 // (holdsUndeliveredNewsTask). The daemon sends the resume task with no entry, to a ready worker
