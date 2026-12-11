@@ -17,17 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// ci_head_checks.go is the reader of the revisions Envoy's webhook intake publishes of each head's
-// CI record (cievidence.RevisionsStream), which writes each into Dispatch's copy (ci_head_copy.go)
-// in intake's source order. It pulls from Dispatch's durable on the stream, which provisioning makes
-// as the topology table declares it, and makes, changes and deletes no consumer and no stream: a
-// durable it cannot bind is logged and bound again a minute later, and a durable lost while it is
-// bound is bound again under the name its name function then gives, with no restart. Every process
-// of the server runs it, with no lease: two revisions of one head apply one after the other under
-// the lock of the head's row (ApplyCIHeadRevision). Each message is decoded by the contract's own
-// revision type and ordered by the contract's own order of observations, so Dispatch keeps no copy
-// of either.
-
 // ciRevisionsDurableName is the name of the durable the reader binds, read at each bind: the
 // contract's fixed name (cievidence.DispatchDurable), the one the fixed consumer-name mode selects.
 func ciRevisionsDurableName() string { return cievidence.DispatchDurable }
@@ -99,7 +88,10 @@ type ciRevisionHandled struct {
 	outcome   ciRevisionOutcome
 }
 
-// CIRevisions is the reader of intake's CI evidence revisions (Run). NewCIRevisions makes one.
+// CIRevisions is the reader of intake's CI evidence revisions (Run). Every process of the server
+// runs one, with no lease: two revisions of one head apply one after the other under the lock of
+// the head's row (ApplyCIHeadRevision). It makes, changes and deletes no consumer and no stream:
+// provisioning makes its durable as the topology table declares it.
 type CIRevisions struct {
 	// conn is the connection the reader binds and pulls on, whose inbox prefix is under
 	// natsgrant.ReplyRoot (natsgrant.DispatchCIRevisionsInbox): its caller's, which closes it once
@@ -360,7 +352,6 @@ func (r *CIRevisions) ack(msg *natsgo.Msg, streamSeq uint64) {
 	}
 }
 
-// done counts outcome in the hour's counts and hands it to handled, where a test set it.
 func (r *CIRevisions) done(msg *natsgo.Msg, streamSeq uint64, outcome ciRevisionOutcome) {
 	r.hour.Add(int(outcome), 1)
 	if r.handled != nil {
@@ -416,8 +407,6 @@ func ciCheckByContract(stored, incoming CopiedCheck) (CopiedCheck, bool) {
 	}
 }
 
-// ciStatusByContract is the copy's decision of a status context by the contract's order
-// (cievidence.CompareStatus): a newer status is written, and every other leaves the stored one.
 func ciStatusByContract(stored, incoming CopiedStatus) (CopiedStatus, bool) {
 	return incoming, cievidence.CompareStatus(stored.Status, incoming.Status) == cievidence.Newer
 }

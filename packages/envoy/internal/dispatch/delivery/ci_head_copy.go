@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ci_head_copy.go is the store of Dispatch's copy of the CI evidence that Envoy's webhook intake
-// publishes as revisions (migration 20261209213309_ci_head_checks): a row for each head
-// (ci_heads), its check runs (ci_head_checks) and its commit statuses (ci_head_statuses), and the
-// record of each difference a results read finds between its CI answer from GitHub and the
-// answer from the copy (ci_parity_mismatches). The revisions' consumer writes a head through
-// ApplyCIHeadRevision, a results read reads the copy (ReadCIHeadCopies) and records what differs
-// and the heads the copy lacks (RecordCIParity), and the backfill asks intake for each enrolled
-// head that holds no revision (CIHeadsToAsk, markCIHeadAsked, restoreCIHeadAsk, CIBackfillCounts).
-// This file holds no order of two observations: the consumer passes intake's contract's order, its
-// one source.
-
 // CIHeadAskAgainAfter is how long the backfill waits after its ask of intake for a head before it
 // asks for it again: intake answers asynchronously, and the hour bounds the asks for one missing
 // head to 24 a day. The listing's order writes it as the literal interval '1 hour'
@@ -166,7 +155,6 @@ func compareCIParityKeys(a, b CIParityRow) int {
 		strings.Compare(a.Field, b.Field))
 }
 
-// compareCIHeads orders two heads by repository, then head SHA.
 func compareCIHeads(a, b CIHead) int {
 	return cmp.Or(strings.Compare(a.Repo, b.Repo), strings.Compare(a.HeadSHA, b.HeadSHA))
 }
@@ -290,7 +278,6 @@ func lastOfEachKey(rows []CIParityRow) []CIParityRow {
 	return kept
 }
 
-// ciHeadColumns is heads as the two arrays a statement unnests: their repositories and their SHAs.
 func ciHeadColumns(heads []CIHead) (repos, shas []string) {
 	repos, shas = make([]string, len(heads)), make([]string, len(heads))
 	for i, head := range heads {
@@ -333,18 +320,15 @@ const insertCIHeadStatement = `insert into ci_heads (repo, head_sha) values ($1,
 // holdAfterCIHeadLock).
 const lockCIHeadStatement = `select revision, asked_at from ci_heads where repo = $1 and head_sha = $2 for update`
 
-// storedCIChecksStatement reads each check the copy holds of a head, as CopiedCheck holds one.
 const storedCIChecksStatement = `
 	select app_id, check_run_id, app_slug, coalesce(check_suite_id, 0), workflow_event, name, status, conclusion,
 		started_at, completed_at, url, output_title, output_summary, unresolved, seq, read_boundary, read_at, revision
 	from ci_head_checks where repo = $1 and head_sha = $2`
 
-// storedCIStatusesStatement reads each status the copy holds of a head, as CopiedStatus holds one.
 const storedCIStatusesStatement = `
 	select context, state, target_url, description, created_at, status_id, creator_login, coalesce(creator_id, 0), revision
 	from ci_head_statuses where repo = $1 and head_sha = $2`
 
-// writeCIHeadStatement sets the head row to the revision applied.
 const writeCIHeadStatement = `
 	update ci_heads set revision = $3, settled = $4, complete = $5, revision_at = $6
 	where repo = $1 and head_sha = $2`
@@ -385,7 +369,6 @@ const writeCIStatusesStatement = `
 		created_at = excluded.created_at, status_id = excluded.status_id, creator_login = excluded.creator_login,
 		creator_id = excluded.creator_id, revision = excluded.revision`
 
-// ciCheckKey is a check's key in its head: its App and its check-run id.
 type ciCheckKey struct{ appID, checkRunID int64 }
 
 // CIToWrite decides what the copy writes of incoming, an observation of one key of a head (a check
@@ -502,7 +485,6 @@ func toWriteOfEachKey[T any, K comparable](incoming []T, revision int64, key fun
 	return written
 }
 
-// queueCIChecksWrite queues the write of checks as rev's into batch (writeCIChecksStatement).
 func queueCIChecksWrite(batch *pgx.Batch, rev CIHeadRevision, checks []CopiedCheck) {
 	n := len(checks)
 	appIDs, runIDs, suiteIDs := make([]int64, n), make([]int64, n), make([]int64, n)
@@ -528,7 +510,6 @@ func queueCIChecksWrite(batch *pgx.Batch, rev CIHeadRevision, checks []CopiedChe
 		conclusions, started, completed, urls, titles, summaries, unresolved, seqs, boundaries, readAts, rev.Revision)
 }
 
-// queueCIStatusesWrite queues the write of statuses as rev's into batch (writeCIStatusesStatement).
 func queueCIStatusesWrite(batch *pgx.Batch, rev CIHeadRevision, statuses []CopiedStatus) {
 	n := len(statuses)
 	contexts, states, targets, descriptions := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
@@ -543,7 +524,6 @@ func queueCIStatusesWrite(batch *pgx.Batch, rev CIHeadRevision, statuses []Copie
 		logins, creators, rev.Revision)
 }
 
-// ciTime is t as the copy stores it: null where t is zero.
 func ciTime(t time.Time) pgtype.Timestamptz {
 	return pgtype.Timestamptz{Time: t, Valid: !t.IsZero()}
 }
@@ -569,7 +549,6 @@ type ciCheckRow struct {
 	readAt             pgtype.Timestamptz
 }
 
-// targets are the scan's targets of the 18 columns, in their order.
 func (r *ciCheckRow) targets() []any {
 	c := &r.check
 	return []any{&c.AppID, &c.ID, &c.AppSlug, &c.CheckSuiteID, &c.WorkflowEvent, &c.Name, &c.Status,
@@ -577,8 +556,6 @@ func (r *ciCheckRow) targets() []any {
 		&r.boundary, &r.readAt, &c.Revision}
 }
 
-// copied is the check of the row last scanned: its times zero where null, and its read point nil
-// where its boundary is null (ciReadPointOf).
 func (r *ciCheckRow) copied() CopiedCheck {
 	check := r.check
 	check.StartedAt, check.CompletedAt = r.started.Time, r.completed.Time
@@ -695,7 +672,6 @@ type CIHeadCounts struct {
 	Enrolled, Held, Waiting int64
 }
 
-// CIBackfillCounts counts the copy's heads at now (CIHeadCounts), in one statement over ci_heads.
 func CIBackfillCounts(ctx context.Context, q store.Queryer, now time.Time) (CIHeadCounts, error) {
 	var counts CIHeadCounts
 	if err := q.QueryRow(ctx, `

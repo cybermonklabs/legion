@@ -98,7 +98,6 @@ func writeCIHeadRevision(t *testing.T, ctx context.Context, pool *store.Pool, he
 	}
 }
 
-// readCIHeadRows is how many rows each table of the copy holds of head.
 func readCIHeadRows(t *testing.T, ctx context.Context, pool *store.Pool, head CIHead) ciHeadRows {
 	t.Helper()
 	var rows ciHeadRows
@@ -132,7 +131,7 @@ func wantCIHeadRows(t *testing.T, ctx context.Context, pool *store.Pool, head CI
 	}
 }
 
-// TestAHeadTheResultsReadCanReadIsKeptAtAnyAge: R3. An issue holds an open pull request and a
+// TestAHeadTheResultsReadCanReadIsKeptAtAnyAge: An issue holds an open pull request and a
 // merged one, and the newest revision of each head is 30 days old, with check runs and commit
 // statuses. The results read can read both heads, the open one as every read selects it and the
 // merged one at a read that names its commit (`?at=`), so the retention deletes nothing of either.
@@ -169,7 +168,7 @@ func TestAHeadTheResultsReadCanReadIsKeptAtAnyAge(t *testing.T) {
 	}
 }
 
-// TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision: R3. No pull request
+// TestAHeadTheResultsReadCannotReadIsDeletedSevenDaysAfterItsNewestRevision: No pull request
 // has any head of the copy. The newest revision of one head is 8 days old, and the retention
 // deletes its rows in all three tables together; the newest revision of another is 6 days old, and
 // its rows stay. A head a results read enrolled 30 days ago, which no revision has reached, holds
@@ -237,7 +236,6 @@ func (a *ciHeadAsks) ask(ctx context.Context, head CIHead, now time.Time) error 
 	return a.answer(ctx, head, now)
 }
 
-// handed is every head the ask has been handed so far, in order.
 func (a *ciHeadAsks) handed() []CIHead {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -307,7 +305,6 @@ func ciBackfillPassLine(line string) (map[string]any, bool) {
 	return decoded, ok && decoded["msg"] == ciHeadBackfillPassLine
 }
 
-// isCIBackfillPassLine is whether line is the line a pass logs.
 func isCIBackfillPassLine(line string) bool {
 	_, ok := ciBackfillPassLine(line)
 	return ok
@@ -355,7 +352,7 @@ func wantCIBackfillLine(t *testing.T, pass ciBackfillPass, want map[string]int) 
 	}
 }
 
-// TestTheBackfillAsksAtMost10HeadsAPass: R2. 15 enrolled heads hold no revision, none of them asked
+// TestTheBackfillAsksAtMost10HeadsAPass: 15 enrolled heads hold no revision, none of them asked
 // before. The first pass asks intake for 10 of them, the bound of a pass, and the pass a period
 // later asks for the other 5 and for none of the first 10, which were asked within the hour.
 func TestTheBackfillAsksAtMost10HeadsAPass(t *testing.T) {
@@ -392,7 +389,7 @@ func TestTheBackfillAsksAtMost10HeadsAPass(t *testing.T) {
 	}
 }
 
-// TestTheBackfillAsksTheHeadDueLongestFirst: R2. A pass asks for the heads in the order each
+// TestTheBackfillAsksTheHeadDueLongestFirst: A pass asks for the heads in the order each
 // became due, the oldest first: a head never asked is due from its enrollment, and a head asked
 // before is due an hour after its last ask. Each row runs on a database of its own.
 //
@@ -527,7 +524,7 @@ func (r *ciCoreReadings) budget() CIHeadBudget {
 	}
 }
 
-// TestTheBackfillHoldsBackTheHeadsOfAnInstallationLowOnBudget: R2. Each row runs on a database of
+// TestTheBackfillHoldsBackTheHeadsOfAnInstallationLowOnBudget: Each row runs on a database of
 // its own. Each of the first four enrolls, all at one moment, heads of two installations that hold
 // no revision, none of them asked before: more heads of acme/widgets, on installation 1, than a
 // page of the backfill's list (ciHeadsToAskAPage), which come first in its order, as the heads
@@ -657,7 +654,7 @@ func TestTheBackfillHoldsBackTheHeadsOfAnInstallationLowOnBudget(t *testing.T) {
 	})
 }
 
-// TestAHeadAskedInTheLastHourIsNotAskedAgain: R2. An enrolled head that holds no revision is asked
+// TestAHeadAskedInTheLastHourIsNotAskedAgain: An enrolled head that holds no revision is asked
 // for at the first pass. The pass 59 minutes later leaves it out, as it was asked within the hour,
 // and the pass 61 minutes after the ask asks for it again, as the copy still holds no revision.
 func TestAHeadAskedInTheLastHourIsNotAskedAgain(t *testing.T) {
@@ -683,7 +680,7 @@ func TestAHeadAskedInTheLastHourIsNotAskedAgain(t *testing.T) {
 	}
 }
 
-// TestAHeadWithARevisionIsAskedNoMore: R2. An enrolled head is asked for at the first pass, and
+// TestAHeadWithARevisionIsAskedNoMore: An enrolled head is asked for at the first pass, and
 // then intake's revision of it is applied (ApplyCIHeadRevision). No later pass asks for it again,
 // neither the one 61 minutes after the ask nor the one a day after it.
 func TestAHeadWithARevisionIsAskedNoMore(t *testing.T) {
@@ -705,7 +702,7 @@ func TestAHeadWithARevisionIsAskedNoMore(t *testing.T) {
 	}
 }
 
-// TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass: R2. Of two enrolled heads, the ask of one
+// TestAFailedAskIsLoggedAndAskedAgainAtTheNextPass: Of two enrolled heads, the ask of one
 // fails. The pass logs that head at WARN, counts the one ask it sent, and still logs its line; the
 // pass a period later asks for the head whose ask failed again, and not for the other, asked within
 // the hour.
@@ -816,7 +813,7 @@ func TestAFailedAskRestoresItsPreviousRecord(t *testing.T) {
 	}
 }
 
-// TestTheBackfillRunsInOneProcessAtATime: R2, R3. The backfill makes one pass a period, in one
+// TestTheBackfillRunsInOneProcessAtATime: The backfill makes one pass a period, in one
 // process at a time, and a slow pass of the loop it runs beside puts its due pass off to that
 // pass's end and never out of the period it fell due in. Each row runs on a database of its own.
 //
@@ -935,7 +932,7 @@ func TestTheBackfillRunsInOneProcessAtATime(t *testing.T) {
 	})
 }
 
-// TestEachPassLogsItsHeadCounts: R7. The copy holds three enrolled heads with no revision, two of
+// TestEachPassLogsItsHeadCounts: The copy holds three enrolled heads with no revision, two of
 // them enrolled 2 hours before the pass (one never asked for, one asked for 30 minutes before) and
 // one enrolled 10 minutes before; a head enrolled 3 hours before that holds a revision of a day
 // before; a head whose newest revision is 6 days old; and a head no pull request has whose newest
@@ -987,7 +984,7 @@ const (
 	ciAskedMergedHead = "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
 )
 
-// TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge: R2. Two heads hold no revision: an issue's open pull
+// TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge: Two heads hold no revision: an issue's open pull
 // request head, enrolled at the pass, and the newest head of another issue, whose pull request
 // merged 30 days before the pass and which a results read enrolled at its merge. One pass of the
 // loop, asking through Dispatch's one sender of intake's read request (CIHeadReads) on a
@@ -1063,7 +1060,7 @@ func TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge(t *testing.T) {
 	}
 }
 
-// TestAnAskThatRunsOutOfTimeEndsThePassesAsks: R2. Of three enrolled heads, the first ask runs out
+// TestAnAskThatRunsOutOfTimeEndsThePassesAsks: Of three enrolled heads, the first ask runs out
 // of its time, as an ask does where the CI store does not answer. The pass logs that head at WARN
 // and asks for no other head, so a store that answers nothing holds the goroutine the backfill
 // shares for one ask's bound and not for one per head; the pass a period later asks for all three.
@@ -1098,7 +1095,7 @@ func TestAnAskThatRunsOutOfTimeEndsThePassesAsks(t *testing.T) {
 	}
 }
 
-// TestTheCIHeadReadSenderKeepsAPendingRequestAndOpensAMissingBucketAgain: R2. The sender's first
+// TestTheCIHeadReadSenderKeepsAPendingRequestAndOpensAMissingBucketAgain: The sender's first
 // ask finds no CI store, returns that failure and creates nothing. After intake makes its store,
 // the same sender opens it and puts a request; a second ask for that head keeps the waiting
 // request, answers false and is no error.

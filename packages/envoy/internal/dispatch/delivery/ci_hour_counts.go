@@ -12,7 +12,7 @@ import (
 // CIHourCounts is the count of each outcome of a CI loop since the last line of its hour, the loop
 // that logs that line (Run), and the line of the part of the hour a stop leaves (LogTheRest): the
 // CI revisions reader (ci_revisions_hour) and the results reads' comparison (ci_parity_hour) each
-// hold one. NewCIHourCounts makes one.
+// hold one.
 type CIHourCounts struct {
 	// line is the message of the hour's line, and names the attribute of each outcome's count on it,
 	// in the order of the outcomes.
@@ -27,7 +27,6 @@ type CIHourCounts struct {
 	logger func() *slog.Logger
 }
 
-// NewCIHourCounts makes the counts of the outcomes names names, whose hour's line logs line.
 func NewCIHourCounts(line string, names []string) *CIHourCounts {
 	return &CIHourCounts{line: line, names: names, counts: make([]atomic.Int64, len(names))}
 }

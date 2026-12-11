@@ -185,7 +185,6 @@ func (r ciParityRig) lists(sha string, runs ...map[string]any) {
 	r.github.runs.set(ciParityRepo, sha, runs...)
 }
 
-// ciParityHead is sha in ciParityRepo as the copy keys a head.
 func ciParityHead(sha string) delivery.CIHead {
 	return delivery.CIHeadOf(ciParityRepo, sha)
 }
@@ -394,7 +393,7 @@ func ciParityObserved(conclusion, output, url string) string {
 	return observed
 }
 
-// TestAHeadTheCopyLacksIsEnrolledByTheRead: R2. The issue's one pull request merged 30 days ago,
+// TestAHeadTheCopyLacksIsEnrolledByTheRead: The issue's one pull request merged 30 days ago,
 // and the copy holds no revision of its final head. A results read answers from GitHub, counts
 // head_absent, records the outcome's row, and enrolls the head: a row of ci_heads names it, with the
 // time of enrollment and no revision, so the backfill asks intake for it at any age.
@@ -421,7 +420,7 @@ func TestAHeadTheCopyLacksIsEnrolledByTheRead(t *testing.T) {
 	})
 }
 
-// TestEachFieldOfTheParityListIsCompared: R4, one row for each field of P-dispatch-server-187's list:
+// TestEachFieldOfTheParityListIsCompared: one row for each field of the parity list:
 // the ci member's state, case and result, and the derived result's verdict, observed text, actor,
 // time and the run's URL. In each row GitHub lists one run of go-checks and the copy holds that run
 // differing in the one fact the row's field is made of: the read counts one mismatch and records
@@ -484,7 +483,7 @@ func TestEachFieldOfTheParityListIsCompared(t *testing.T) {
 	}
 }
 
-// TestEachCaseOfTheParityListIsCompared: R4, one row for each case of the parity list, each an issue
+// TestEachCaseOfTheParityListIsCompared: one row for each case of the parity list, each an issue
 // of its own whose one head the copy holds as intake publishes it: an unsettled head, whose run is in
 // progress in GitHub and in the copy, matches; a merged head older than seven days, its revision as
 // old, matches; an unresolved pair is unresolved until a reread settles it, and then matches; and a
@@ -562,7 +561,7 @@ func TestEachCaseOfTheParityListIsCompared(t *testing.T) {
 	}
 }
 
-// TestAMismatchIsRecordedWithBothValues: R4, R7. GitHub's run passed and the copy holds it failed. The
+// TestAMismatchIsRecordedWithBothValues: GitHub's run passed and the copy holds it failed. The
 // read records one row for each field that differs, each holding the copy's value and GitHub's,
 // first and last seen at once and counted once, and logs one line ci_parity_mismatch for each, at
 // INFO, naming the issue, the check, the repository, the head, the field and both values. A second
@@ -614,7 +613,7 @@ func TestAMismatchIsRecordedWithBothValues(t *testing.T) {
 	}
 }
 
-// TestBothResultsRoutesCompare: R4. GET /api/v1/issues/{key}/results and GET
+// TestBothResultsRoutesCompare: GET /api/v1/issues/{key}/results and GET
 // /api/v2/issues/{key}/checks each compare the CI answer they serve with the copy, and each records
 // the difference: an issue read on each route alone records its own rows.
 func TestBothResultsRoutesCompare(t *testing.T) {
@@ -642,7 +641,7 @@ func TestBothResultsRoutesCompare(t *testing.T) {
 	}
 }
 
-// TestACopyBehindGitHubIsCountedApart: R4. Where GitHub's chosen run of the name is newer than the
+// TestACopyBehindGitHubIsCountedApart: Where GitHub's chosen run of the name is newer than the
 // copy's, of a higher check-run id (newerCIRun) or the same run further on in the CI evidence
 // contract's order (cievidence.CompareRun), the copy has not yet received the revision: the
 // comparison counts copy_behind, not mismatch, and records the outcome's row alone, naming each
@@ -682,7 +681,7 @@ func TestACopyBehindGitHubIsCountedApart(t *testing.T) {
 	}
 }
 
-// TestTheComparisonChangesNoAnswer: R5. The answer of a read whose copy differs from GitHub, and of
+// TestTheComparisonChangesNoAnswer: The answer of a read whose copy differs from GitHub, and of
 // one whose copy holds nothing of the head, is byte for byte the answer of the same read with the
 // comparison left out: the read serves GitHub's answer and never the copy's.
 func TestTheComparisonChangesNoAnswer(t *testing.T) {
@@ -730,7 +729,7 @@ func TestTheComparisonChangesNoAnswer(t *testing.T) {
 	}
 }
 
-// TestAFailedCopyReadServesTodaysAnswer: R5. Once the copy's read fails - its table of checks gone
+// TestAFailedCopyReadServesTodaysAnswer: Once the copy's read fails - its table of checks gone
 // from under it - the read answers 200 with the answer it gave while the copy could be read, and
 // counts copy_unreadable: a failed read of the copy is an outcome of the comparison, never an error
 // of the read.
@@ -764,7 +763,7 @@ func TestAFailedCopyReadServesTodaysAnswer(t *testing.T) {
 	}
 }
 
-// TestTheComparisonAddsOneStatementAndNoGitHubCall: R5. With every cache of the read warm, the read of
+// TestTheComparisonAddsOneStatementAndNoGitHubCall: With every cache of the read warm, the read of
 // an issue whose check CI proves the copy holds, matching, makes exactly one statement more than the
 // same read with the comparison left out - the copy's read - and asks GitHub nothing more. The
 // statements counted are the request's own (countedRead), each batch one, and the read with the
@@ -832,7 +831,7 @@ func TestTheComparisonAddsOneStatementAndNoGitHubCall(t *testing.T) {
 	}
 }
 
-// TestIntakesPlantedCasesAreCompared: R7, one row for each case intake plants in its parity run, and
+// TestIntakesPlantedCasesAreCompared: one row for each case intake plants in its parity run, and
 // the outcome the comparison gives it: a crash after a publish, whose revision is applied twice,
 // matches; a rerun on one SHA matches where the copy holds both runs and is copy_behind where it holds
 // the older alone; one SHA on two pull requests is one head of the copy, which serves both and
@@ -917,7 +916,7 @@ func TestIntakesPlantedCasesAreCompared(t *testing.T) {
 	}
 }
 
-// TestEachComparisonIsCountedByOutcome: R7. Each comparison of one check at one head is counted once on
+// TestEachComparisonIsCountedByOutcome: Each comparison of one check at one head is counted once on
 // envoy_dispatch_ci_parity_total by its outcome, one row for each outcome, the copy that cannot be
 // read last, since its table is taken away; and at the end the counter holds each outcome once.
 func TestEachComparisonIsCountedByOutcome(t *testing.T) {
@@ -980,7 +979,7 @@ func TestEachComparisonIsCountedByOutcome(t *testing.T) {
 	}
 }
 
-// TestANewOrChangedMismatchLogsOneLine: R7. The copy holds the run with a blank App slug, one field
+// TestANewOrChangedMismatchLogsOneLine: The copy holds the run with a blank App slug, one field
 // that differs. Two reads of that unchanged mismatch log one line ci_parity_mismatch between them,
 // the first; a changed value - the copy's slug another App's - logs a second, naming the new value.
 // Then two records of one difference with the same values run at once (delivery.RecordCIParity),
@@ -1089,7 +1088,7 @@ func TestANewOrChangedMismatchLogsOneLine(t *testing.T) {
 	}
 }
 
-// TestEachHourLogsItsCountsByOutcome: R7. The server's hour line runs on a fake clock of the test's
+// TestEachHourLogsItsCountsByOutcome: The server's hour line runs on a fake clock of the test's
 // own. The first hour holds a match, a mismatch and a head the copy lacks: at its end the server logs
 // one line ci_parity_hour at INFO, from the hour's start to its end, naming every outcome, each with
 // its count, zeros included. The second hour holds no comparison, and its line counts zero of each.

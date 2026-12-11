@@ -14,23 +14,18 @@ import (
 	"github.com/sjawhar/envoy/cievidence/kvask"
 )
 
-// ci_head_ask.go is Dispatch's one sender of intake's read request (cievidence.ReadRequest): the
-// request that intake read a head from GitHub and answer with a revision of it, which the
-// revisions' reader applies to the copy (ci_head_checks.go). Every caller that asks intake for a
-// head asks through CIHeadReads, the backfill among them (AskForBackfill), so the request has one
-// path from Dispatch into the CI store.
-
 // ciHeadAskTimeout bounds one ask, the open of the CI store's handle included where the ask makes
 // it: the bound jetstream gives a request whose context has none (defaultAPITimeout in nats.go's
 // jetstream package), so a store or a link that does not answer costs an ask that, and no more.
 const ciHeadAskTimeout = 5 * time.Second
 
-// ciHeadBackfillReason is the reason each read request of the backfill gives intake.
 const ciHeadBackfillReason = "the copy holds no revision of the head"
 
 // CIHeadReads asks intake's read for a head (Ask): it puts the contract's read request at the
 // head's key of the CI store, cievidence.BucketName, through the contract's own writer
-// (kvask.Ask), over one handle of the bucket. NewCIHeadReads makes one.
+// (kvask.Ask), over one handle of the bucket. Every caller that asks intake for a head asks
+// through it, the backfill among them (AskForBackfill), so the request has one path from Dispatch
+// into the CI store.
 type CIHeadReads struct {
 	// conn is the connection the handle is opened on: the server's revisions reader's, of
 	// Dispatch's NATS user, whose inbox prefix is under the reply root

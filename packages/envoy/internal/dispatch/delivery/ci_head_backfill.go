@@ -14,14 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ci_head_backfill.go is the loop of Dispatch's copy of intake's CI evidence (ci_head_copy.go):
-// every ciHeadBackfillInterval one process, under the lease ciHeadBackfillLease, asks intake's read
-// for the enrolled heads the copy holds no revision of (the backfill, through CIHeadReads), but for
-// the heads of an installation low on GitHub budget (CIHeadBudget), deletes the rows of each head
-// the results read cannot read (the retention, ci_head_retention.go), and logs what the pass did
-// and what the copy holds in one line, ciHeadBackfillPassLine. It runs on the goroutine and the
-// lease connection of another loop's pass (LeasedPass, Run).
-
 // ciHeadBackfillInterval is the loop's period: WindowReconcileInterval, the period at which
 // Dispatch's merge window recovers the events it missed, so a head a results read enrolls is asked
 // for within one such period, as a missed event of the window is read again within one.
@@ -87,8 +79,9 @@ type CIHeadBudget struct {
 	NewestCore     func(installation int64) (githubrate.Bucket, bool)
 }
 
-// CIHeadBackfill is the loop of the copy's backfill and retention (Run). NewCIHeadBackfill makes
-// one.
+// CIHeadBackfill is the loop of the copy's backfill and retention (Run). It reserves no connection
+// of its own: it runs on the goroutine and the lease connection of the process registry prune,
+// each pass under its own lease.
 type CIHeadBackfill struct {
 	pool *store.Pool
 	// attributor is the process's own, of the rename pairs it read at boot, whose relation of

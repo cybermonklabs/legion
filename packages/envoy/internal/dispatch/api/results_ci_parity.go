@@ -19,20 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// results_ci_parity.go compares each results read's CI answer from GitHub with the answer from
-// Dispatch's copy of the CI evidence Envoy's webhook intake publishes (delivery.ReadCIHeadCopies),
-// for intake's parity run. The read reads the copy of its heads and names in one statement, beside
-// its reads of GitHub and under their one bound (readCIHeads, readCICopy). At each head of each
-// check CI proves it gives the comparison one outcome (ciParityOutcome): where both are read, it
-// derives the copy's answer by the rule GitHub's is derived by (ciAnswerAtHead) from the run the
-// same choice takes (newerCIRun), and compares the two on each field of the parity list
-// (ciParityFieldNames). It counts each outcome (envoy_dispatch_ci_parity_total, and the hour's line
-// ci_parity_hour), and once its answer is made hands each difference and each head the copy lacks
-// to one record on the server's background work (recordCIParity), which logs one line
-// ci_parity_mismatch for each difference that is new or changed. The read serves GitHub's answer
-// whatever the copy holds: the copy's answer is compared and never served, and a copy that cannot
-// be read is an outcome of the comparison, never an error of the read.
-
 // ciParityOutcome is the one outcome of the comparison of one check CI proves at one head.
 type ciParityOutcome int
 
@@ -143,7 +129,10 @@ func ciRunOfCopy(check delivery.CopiedCheck) ciRun {
 
 // ciParity is one results read's comparison: the copy it read, the outcomes it counted, and the rows
 // of ci_parity_mismatches and the heads to enroll it hands to the record (recordCIParity). A nil
-// one, a read's with the comparison left out (ciParityState.off), compares and counts nothing.
+// one, a read's with the comparison left out (ciParityState.off), compares and counts nothing. The
+// read serves GitHub's answer whatever the copy holds: the copy's answer is compared and never
+// served, and a copy that cannot be read is an outcome of the comparison, never an error of the
+// read.
 type ciParity struct {
 	issueKey string
 	copied   ciCopyRead
@@ -152,19 +141,15 @@ type ciParity struct {
 	enroll   []delivery.CIHead
 }
 
-// add counts outcome, and keeps rows for the record.
 func (c *ciParity) add(outcome ciParityOutcome, rows ...delivery.CIParityRow) {
 	c.counts[outcome]++
 	c.rows = append(c.rows, rows...)
 }
 
-// row is the row of ci_parity_mismatches of p's check at head for field, with the copy's value and
-// GitHub's.
 func (c *ciParity) row(p provedCI, head delivery.CIHead, field, copyValue, githubValue string) delivery.CIParityRow {
 	return delivery.CIParityRow{IssueKey: c.issueKey, CheckBlockID: p.check.BlockID, Head: head, Field: field, CopyValue: copyValue, GitHubValue: githubValue}
 }
 
-// githubUnreadable counts a comparison at a head whose read of GitHub failed: nothing is compared.
 func (c *ciParity) githubUnreadable() {
 	if c == nil {
 		return
@@ -337,8 +322,6 @@ type ciParityState struct {
 // ciParityMetric counts each comparison of one check at one head, by its outcome.
 const ciParityMetric = "envoy_dispatch_ci_parity_total"
 
-// registerCIParity adds the comparisons' counter to registry and answers it, nil for a nil registry,
-// as registerSearchRecordFailures does.
 func registerCIParity(registry *metrics.Registry) *metrics.Counter {
 	if registry == nil {
 		return nil
@@ -347,7 +330,6 @@ func registerCIParity(registry *metrics.Registry) *metrics.Counter {
 		"Comparisons of a results read's CI answer from GitHub with the answer from the copy of intake's CI evidence, of one check at one head, by outcome")
 }
 
-// log is the logger the comparison writes its lines to: logs, and slog.Default() while that is nil.
 func (c *ciParityState) log() *slog.Logger {
 	if c.logs == nil {
 		return slog.Default()
@@ -355,7 +337,6 @@ func (c *ciParityState) log() *slog.Logger {
 	return c.logs
 }
 
-// count adds counts, one read's, to the counter and to the hour's counts.
 func (c *ciParityState) count(counts [ciParityOutcomes]int64) {
 	for outcome, count := range counts {
 		if count == 0 {
@@ -378,13 +359,12 @@ func (c *ciParityState) startHours(lifetime context.Context, on clock.Clock) {
 	c.hours.Go(func() { c.hour.Run(hours, on, c.log) })
 }
 
-// wait ends the loop of the hour's line where lifetime has not, waits for it, and then logs the
-// part of the hour since its last line (delivery.CIHourCounts.LogTheRest). The loop ends with
-// lifetime, before shutdown drains HTTP, so that part is logged here: the server's background wait
-// calls wait only after shutdown's wait for the HTTP drain (waitBackground), so the line counts
-// every results read that answered by then. A read still in flight when shutdown stops waiting for
-// the drain counts after that line once it answers: its count is on the counter alone, since wait
-// holds for no request.
+// The loop of the hour's line ends with lifetime, before shutdown drains HTTP, so wait logs the
+// rest of the hour (delivery.CIHourCounts.LogTheRest): the server's background wait calls wait
+// only after shutdown's wait for the HTTP drain (waitBackground), so the line counts every results
+// read that answered by then. A read still in flight when shutdown stops waiting for the drain
+// counts after that line once it answers: its count is on the counter alone, since wait holds for
+// no request.
 func (c *ciParityState) wait() {
 	c.endHours()
 	c.hours.Wait()

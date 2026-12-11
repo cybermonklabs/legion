@@ -1,4 +1,4 @@
-// results_ci_live_heads_test.go holds R3 of Dispatch's copy of intake's CI evidence: the copy
+// results_ci_live_heads_test.go holds Dispatch's copy of intake's CI evidence to a rule: the copy
 // keeps exactly the heads the results read can read. One set of issues and pull requests is read
 // by ciHeadsOf at each input a results read supports, the scope of a check that names no
 // repository and of each repository's, at no named commit and at each commit a reader can name
@@ -98,7 +98,6 @@ func (c liveHeadsCase) heads() []delivery.CIHead {
 	return slices.Compact(heads)
 }
 
-// compareLiveHeads orders heads by repository, then commit.
 func compareLiveHeads(a, b delivery.CIHead) int {
 	return cmp.Or(strings.Compare(a.Repo, b.Repo), strings.Compare(a.HeadSHA, b.HeadSHA))
 }
@@ -280,7 +279,6 @@ func writeLiveHeadRevision(t *testing.T, database *store.Store, head delivery.CI
 	}
 }
 
-// liveHeadRows is how many rows ci_heads, ci_head_checks and ci_head_statuses hold of head.
 func liveHeadRows(t *testing.T, database *store.Store, head delivery.CIHead) [3]int {
 	t.Helper()
 	var rows [3]int
@@ -294,7 +292,7 @@ func liveHeadRows(t *testing.T, database *store.Store, head delivery.CIHead) [3]
 	return rows
 }
 
-// TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads: R3. Over the issues of liveHeadsCases,
+// TestTheRetentionKeepsExactlyTheHeadsTheResultsReadReads: Over the issues of liveHeadsCases,
 // the heads ciHeadsOf selects at every input of liveHeadsInputs are, with the heads of merges a
 // read cannot order, exactly the heads the copy's retention protects, compared as the copy keys a
 // head: by its repository and its commit, so two repositories at one commit are two heads. Each

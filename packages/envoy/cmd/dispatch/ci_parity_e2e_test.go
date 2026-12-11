@@ -354,7 +354,6 @@ func (rig *revisionsRig) publish(t *testing.T, rev cievidence.Revision) uint64 {
 	return ack.Sequence
 }
 
-// durable is the durable name as the server holds it.
 func (rig *revisionsRig) durable(t *testing.T, name string) *natsgo.ConsumerInfo {
 	t.Helper()
 	info, err := rig.admin.ConsumerInfo(cievidence.RevisionsStream, name)
@@ -430,7 +429,6 @@ func (rig *revisionsRig) statuses(t *testing.T, key delivery.CIHead) map[string]
 	return statuses
 }
 
-// requireRunning fails the test where the process has exited.
 func (rig *revisionsRig) requireRunning(t *testing.T) {
 	t.Helper()
 	select {
@@ -649,9 +647,9 @@ func wantRevision(t *testing.T, copied delivery.CopiedHead, statuses map[string]
 // build it made once.
 const ciParityBaseBinEnv = "CI_PARITY_E2E_BASE_BIN"
 
-// The fixture TestCIParityOnTheServer reads, from this package's directory, recorded as the spec's
-// "Fixtures" section says: intake's revisions, each line one message as the recorder beside the
-// file (internal/dispatch/delivery/testdata/ci-revisions-recorder) pulled it from a durable on the
+// The fixture TestCIParityOnTheServer reads, from this package's directory: intake's revisions,
+// each line one message as the recorder beside the file
+// (internal/dispatch/delivery/testdata/ci-revisions-recorder) pulled it from a durable on the
 // stream, the JSON object {"subject":…,"data":…} whose data is the standard base64 of the exact
 // payload, and GitHub's check runs (<sha>.json) and statuses (<sha>-statuses.json) of each head
 // they carry, read when the revisions were recorded. A payload can hold any byte, a newline among
@@ -1000,7 +998,6 @@ func loadCIParityGitHub(t *testing.T, head cievidence.Head) *ciParityHead {
 	return fixture
 }
 
-// readCIParityFixture reads the fixture's file path, failing the test at once where it is missing.
 func readCIParityFixture(t *testing.T, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -1605,7 +1602,6 @@ type ciParityRow struct {
 	issue, check, repo, head, field, copyValue, githubValue string
 }
 
-// ciParityRows is every row of ci_parity_mismatches of database.
 func ciParityRows(t *testing.T, database *store.Store) []ciParityRow {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `

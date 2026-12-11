@@ -11,16 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ci_head_retention.go is the retention of Dispatch's copy of intake's CI evidence
-// (ci_head_copy.go): the copy keeps the rows of every head the results read can read, at any age,
-// and deletes the rows of each other head CIHeadRetainedFor after its newest revision. Which heads
-// the results read can read is issue_heads over every issue (issueHeadsTerm), the relation every
-// head the results read selects comes from (HeadsAttributedTo, read by api's ciHeadsOf in each
-// repository scope and at each named commit), so the retention keeps no second, narrower list.
-// It protects a head ciHeadsOf cannot select now because it cannot order the merges of its scope:
-// an open pull request that later appears there, or a time of merge a later read learns, makes it
-// a head a read at its commit selects again.
-
 // CIHeadRetainedFor is how long the copy keeps the rows of a head the results read cannot read
 // after its newest revision: intake's own record expires that long after its last write, and
 // intake's read answers an older head again, so a deleted head that a read later reads is
@@ -40,7 +30,12 @@ const ciReadableSubjects = `subjects as (
 
 // ciReadableTerms are the WITH list of the retention's statements: issue_heads over every issue
 // (ciReadableSubjects, issueHeadsTerms), over the stored rows, which the retention reads as a
-// writer's read does, the table itself.
+// writer's read does, the table itself. issue_heads is the relation every head the results read
+// selects comes from (HeadsAttributedTo, which api's ciHeadsOf reads in each repository scope and
+// at each named commit), so the retention keeps no second, narrower list. It also keeps a head
+// ciHeadsOf cannot select now because it cannot order its scope's merges: an open pull request
+// that later appears there, or a time of merge a later read learns, makes it a head a read at its
+// commit selects again.
 func ciReadableTerms(renames refs.Renames) string {
 	return `with recursive ` + ciReadableSubjects + `, ` + issueHeadsTerms(renames)
 }

@@ -99,7 +99,6 @@ func (rig *ciRevisionsRig) publish(t *testing.T, rev cievidence.Revision) uint64
 	return rig.publishOn(t, cievidence.HeadSubject(rev.Head()), data)
 }
 
-// publishOn publishes data on subject and answers its stream sequence.
 func (rig *ciRevisionsRig) publishOn(t *testing.T, subject string, data []byte) uint64 {
 	t.Helper()
 	ack, err := rig.js.Publish(subject, data)
@@ -156,7 +155,6 @@ func readRecordedCIRevision(t *testing.T, lineNumber int) recordedCIRevision {
 	return recordedCIRevision{subject: *given.Subject, data: payload, revision: revision}
 }
 
-// stream is the revisions stream as the server holds it.
 func (rig *ciRevisionsRig) stream(t *testing.T) *natsgo.StreamInfo {
 	t.Helper()
 	info, err := rig.js.StreamInfo(cievidence.RevisionsStream)
@@ -166,7 +164,6 @@ func (rig *ciRevisionsRig) stream(t *testing.T) *natsgo.StreamInfo {
 	return info
 }
 
-// durable is the durable name as the server holds it.
 func (rig *ciRevisionsRig) durable(t *testing.T, name string) *natsgo.ConsumerInfo {
 	t.Helper()
 	info, err := rig.js.ConsumerInfo(cievidence.RevisionsStream, name)
@@ -308,7 +305,6 @@ func (r *ciReader) notRevisions(t *testing.T) int64 {
 // serves it: no label.
 var ciNotARevisionSeries = regexp.MustCompile(`(?m)^envoy_dispatch_ci_not_a_revision_total (\d+)$`)
 
-// decodedLine is line, one JSON object, decoded, and whether it was one.
 func decodedLine(line string) (map[string]any, bool) {
 	var decoded map[string]any
 	return decoded, json.Unmarshal([]byte(line), &decoded) == nil
@@ -332,7 +328,6 @@ func ciTestHead(n int) cievidence.Head {
 	return cievidence.Head{Owner: "acme", Repo: "widgets", SHA: fmt.Sprintf("%040x", n)}
 }
 
-// ciKeyOf is head's key in the copy.
 func ciKeyOf(head cievidence.Head) CIHead {
 	return CIHeadOf(head.Owner+"/"+head.Repo, head.SHA)
 }
@@ -420,7 +415,6 @@ func (rig *ciRevisionsRig) copiedStatuses(t *testing.T, head cievidence.Head) ma
 	return statuses
 }
 
-// headRows is how many rows ci_heads holds.
 func (rig *ciRevisionsRig) headRows(t *testing.T) int {
 	t.Helper()
 	var count int
@@ -503,7 +497,7 @@ func wantHeadAt(t *testing.T, copied CopiedHead, revision int64, settled, comple
 	}
 }
 
-// TestARevisionIsStoredInIntakesSourceOrder: R1. One run of a head moves through its states in
+// TestARevisionIsStoredInIntakesSourceOrder: One run of a head moves through its states in
 // intake's revisions, each stored as the revision holds it: queued, in progress, completed. A later
 // revision of a new record series, which intake started after its record of the head expired,
 // carries the run in progress again, from a webhook GitHub sent late: the contract's order puts
@@ -601,7 +595,7 @@ func TestAnEqualObservationKeepsItsNewSeriesSequence(t *testing.T) {
 	}
 }
 
-// TestAnOlderObservationNeverMovesACheckBack: R1. Revision 1 holds a run of a head completed with a
+// TestAnOlderObservationNeverMovesACheckBack: Revision 1 holds a run of a head completed with a
 // failure. Intake's record of the head then expires, and a later revision of the new record series
 // carries the same run completed with a pass, an observation GitHub made before the failure and
 // sent late. Neither completed observation settles the other by the contract's order, so the copy
@@ -625,7 +619,7 @@ func TestAnOlderObservationNeverMovesACheckBack(t *testing.T) {
 	wantCopiedRun(t, rig.copiedRun(t, head), failed, true, 2)
 }
 
-// TestARedeliveredRevisionWritesNothingNew: R1. Revisions 1 and 2 of a head are applied. Revision 2
+// TestARedeliveredRevisionWritesNothingNew: Revisions 1 and 2 of a head are applied. Revision 2
 // then comes again, as NATS delivers a revision again whose acknowledgement it never had, and so
 // does revision 1: neither is newer than the head's stored revision, so each writes no row, which
 // keeps the transaction id that last wrote it (xmin), and each is acknowledged.
@@ -706,7 +700,7 @@ func (h *holdAtCommit) hold() {
 	})
 }
 
-// TestARevisionIsAcknowledgedOnlyAfterItsRowsCommit: R1. The reader's transaction of a revision is
+// TestARevisionIsAcknowledgedOnlyAfterItsRowsCommit: The reader's transaction of a revision is
 // held once its rows are written, just before its commit. Meanwhile no reader of the database sees
 // the head, and the durable holds the revision delivered and unacknowledged, which a reader whose
 // connection has reached the server would have acknowledged; once the commit goes through, the
@@ -744,7 +738,7 @@ func TestARevisionIsAcknowledgedOnlyAfterItsRowsCommit(t *testing.T) {
 	}
 }
 
-// TestAHeadWithNoCheckRunIsHeldApartFromAnUnknownHead: R1. A revision of a head whose record holds
+// TestAHeadWithNoCheckRunIsHeldApartFromAnUnknownHead: A revision of a head whose record holds
 // no check run makes the head held, at its revision, with no run of any name: intake holds the head
 // and no run of that name. A head no revision reached is not held, whether a results read enrolled
 // it or the copy has never heard of it. A head whose record holds statuses and no check run holds
@@ -792,7 +786,7 @@ func TestAHeadWithNoCheckRunIsHeldApartFromAnUnknownHead(t *testing.T) {
 	}
 }
 
-// TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes: R1, R6. The reader stores the fixture's
+// TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes: The reader stores the fixture's
 // exact payload and keeps each run's App id and slug, check-run and check-suite ids, workflow event,
 // name, status, conclusion, start and completion times, URL, output title and summary, unresolved
 // state, record sequence and read point, and the run's and head's revision. The chosen revision
@@ -851,7 +845,7 @@ func TestARecordedRevisionKeepsEveryFieldTheResultsReadTakes(t *testing.T) {
 	}
 }
 
-// TestAStatusIsStoredInGitHubsCreatedAtOrder: R1. Two statuses of one context arrive in two
+// TestAStatusIsStoredInGitHubsCreatedAtOrder: Two statuses of one context arrive in two
 // revisions of its head, and the copy keeps the newer by GitHub's created_at, whatever its state:
 // a newer pending status replaces an older success, and a newer success an older failure. Of two
 // statuses created at one moment, the higher status id is the newer.
@@ -883,7 +877,7 @@ func TestAStatusIsStoredInGitHubsCreatedAtOrder(t *testing.T) {
 	}
 }
 
-// TestAnOlderStatusNeverMovesAContextBack: R1. Revision 1 holds a context's failure. A later
+// TestAnOlderStatusNeverMovesAContextBack: Revision 1 holds a context's failure. A later
 // revision of a new record series carries an older success of the same context, created before
 // the failure: the copy keeps the failure, as revision 1 wrote it, and a newer failure stays a
 // failure.
@@ -902,7 +896,7 @@ func TestAnOlderStatusNeverMovesAContextBack(t *testing.T) {
 	wantCopiedStatus(t, rig.copiedStatuses(t, head)["deploy/preview"], failure, 1)
 }
 
-// TestARecordedRevisionKeepsEveryFieldOfAStatus: R1. The reader stores the fixture's success
+// TestARecordedRevisionKeepsEveryFieldOfAStatus: The reader stores the fixture's success
 // and then pending status, keeping each context's state, target URL, description, created_at,
 // status id, creator login and creator id, and its revision. Each decoded status names a creator,
 // so dropping either creator field cannot pass on an empty value in the fixture.
@@ -991,7 +985,7 @@ func (h heldTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	return h.conn.QueryRow(ctx, sql, args...)
 }
 
-// TestTwoConsumersOfOneHeadKeepTheNewestRevision: R1. Two processes read the durable. The head's
+// TestTwoConsumersOfOneHeadKeepTheNewestRevision: Two processes read the durable. The head's
 // row stands at revision 1. The first process's reader is held with revision 2 once it has read the
 // head's stored revision under the lock of its row. The second process's reader then takes revision
 // 3 and waits for that lock behind the first. Once the first is let go, it writes revision 2 and
@@ -1073,7 +1067,7 @@ func refuseCIHead(t *testing.T, ctx context.Context, pool *store.Pool, head CIHe
 	}
 }
 
-// TestEachHourLogsTheConsumersRevisionCounts: R1, R7. The reader logs one line ci_revisions_hour
+// TestEachHourLogsTheConsumersRevisionCounts: The reader logs one line ci_revisions_hour
 // for each span it counts over. At the hour's end: in one hour the reader applies a revision, takes
 // the same revision again, which is not newer and writes nothing, takes a message on a head's
 // subject that is no revision, and fails to write a revision of another head, which the database
@@ -1135,7 +1129,7 @@ func TestEachHourLogsTheConsumersRevisionCounts(t *testing.T) {
 	})
 }
 
-// TestTheRevisionsStreamKeepsARevisionUntilDispatchAcknowledgesIt: R1. The revisions stream, as the
+// TestTheRevisionsStreamKeepsARevisionUntilDispatchAcknowledgesIt: The revisions stream, as the
 // declaration makes it, has no age limit, refuses a publication when full rather than drop a stored
 // revision, and keeps each revision until its consumers acknowledge it (interest retention). A
 // revision published while no reader runs stays on the stream, pending on the durable; once the
@@ -1172,7 +1166,7 @@ func TestTheRevisionsStreamKeepsARevisionUntilDispatchAcknowledgesIt(t *testing.
 	})
 }
 
-// TestAMessageThatIsNotARevisionIsAcknowledgedAndSkipped: R1. Between revisions 1 and 2 of one
+// TestAMessageThatIsNotARevisionIsAcknowledgedAndSkipped: Between revisions 1 and 2 of one
 // head, the durable takes a message that is no revision: in each row one of the server's own
 // answer to a JetStream API request ($JS.API.INFO) whose reply subject was a subject of the stream,
 // the JSON object {} on the head's subject, and bytes that are not JSON there. The reader writes
@@ -1261,7 +1255,7 @@ func TestAMessageThatIsNotARevisionIsAcknowledgedAndSkipped(t *testing.T) {
 	}
 }
 
-// TestTheFirstRevisionOfAnAskedHeadIsLogged: R2, R7. A results read enrolled a head, and the
+// TestTheFirstRevisionOfAnAskedHeadIsLogged: A results read enrolled a head, and the
 // backfill asked intake for it ten minutes ago. The reader's first revision of that head logs one
 // line ci_head_backfilled with the repository, the head, the revision number, its complete flag
 // and the time since the ask. Its next revision logs none, and neither does the first revision of
@@ -1300,7 +1294,7 @@ func TestTheFirstRevisionOfAnAskedHeadIsLogged(t *testing.T) {
 	}
 }
 
-// TestAnAbsentDurableIsBoundAMinuteLaterAndNoneIsMade: R1. The stream holds no durable of
+// TestAnAbsentDurableIsBoundAMinuteLaterAndNoneIsMade: The stream holds no durable of
 // Dispatch's. The reader logs the durable's name at ERROR, makes no consumer, and binds again a
 // minute later; once provisioning has made the durable, that bind takes the revision waiting on it.
 func TestAnAbsentDurableIsBoundAMinuteLaterAndNoneIsMade(t *testing.T) {
@@ -1326,7 +1320,7 @@ func TestAnAbsentDurableIsBoundAMinuteLaterAndNoneIsMade(t *testing.T) {
 	}
 }
 
-// TestALostDurableIsBoundAgainUnderTheNameItsFunctionThenGives: R1. The reader takes a revision
+// TestALostDurableIsBoundAgainUnderTheNameItsFunctionThenGives: The reader takes a revision
 // from the durable its name function gives. Provisioning then makes a replacement in the declared
 // shape, the function's selection moves to it, and the first durable is deleted. With no restart,
 // the reader binds the replacement and takes the next revision from it.
