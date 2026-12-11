@@ -502,7 +502,7 @@ type Harness struct {
 	Clock     *clocktest.Fake
 	Evaluator *mergewindow.Evaluator
 	client    *githubapp.Client
-	work      string // Work and Commit's worktree, cloned on first use (workClone), under mu
+	work      string // Work's worktree, cloned on first use, under mu
 	mu        sync.Mutex
 	heads     map[int]*headRow
 	reviews   int
@@ -825,19 +825,8 @@ func (h *Harness) MergeGroup(head string) {
 }
 
 // Work answers the harness's worktree of the origin, a clone with every named fixture commit, in
-// which Commit commits. The first Work or Commit call clones it.
-func (h *Harness) Work() string { return h.workClone() }
-
-// Commit commits files, each path with its content, on parent in the origin, and answers its SHA.
-// It commits in a worktree of the harness's own, cloned from the origin (Origin.Clone) on the first
-// Work or Commit call, so a harness that calls neither clones nothing.
-func (h *Harness) Commit(parent, message string, files map[string]string) string {
-	h.t.Helper()
-	return h.Origin.Commit(h.t, h.workClone(), parent, message, files)
-}
-
-// workClone returns Work and Commit's worktree, cloned once on first use under h.mu.
-func (h *Harness) workClone() string {
+// which Commit commits. It clones the worktree once on first use under h.mu.
+func (h *Harness) Work() string {
 	h.t.Helper()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -845,6 +834,13 @@ func (h *Harness) workClone() string {
 		h.work = h.Origin.Clone(h.t)
 	}
 	return h.work
+}
+
+// Commit commits files, each path with its content, on parent in the origin, and answers its SHA.
+// It uses Work's worktree, so a harness that calls neither Work nor Commit clones nothing.
+func (h *Harness) Commit(parent, message string, files map[string]string) string {
+	h.t.Helper()
+	return h.Origin.Commit(h.t, h.Work(), parent, message, files)
 }
 
 // TryReconcile is Reconcile answering the reconcile's error, for a pass a read GitHub refuses
