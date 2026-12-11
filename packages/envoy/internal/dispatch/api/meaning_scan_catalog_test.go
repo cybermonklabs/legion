@@ -521,6 +521,7 @@ func (f *meaningCatalogFixture) readLive(t *testing.T, issueKey string) {
 		}
 	}
 	check := func(input relatedInput) func(ctx context.Context) error {
+		input.viewer = fixedRelatedViewer(everyProjectViewer)
 		return func(ctx context.Context) error {
 			if suggestions := f.checks.relatedCheck(ctx, input); suggestions.Search != relatedMeaningAndKeywords {
 				return fmt.Errorf("the check searched by %q (%s), want %q", suggestions.Search, suggestions.SearchNote, relatedMeaningAndKeywords)
