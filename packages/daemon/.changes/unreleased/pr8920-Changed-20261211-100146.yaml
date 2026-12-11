@@ -1,0 +1,5 @@
+kind: Changed
+body: Keep error identities when cleaning text, and check that cleaned types expose every string the cleaner must reach.
+time: 2026-12-11T10:01:46Z
+custom:
+    Issue: pr8920
