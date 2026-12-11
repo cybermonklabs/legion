@@ -456,16 +456,22 @@ func makeCIStore(t *testing.T, rig *revisionsRig) {
 
 // holdLease takes the lease name as duty.Exclusive takes a lease, a session-level advisory lock of
 // the duty package's namespace and the name's hashtext, on a connection of the test's own to the
-// server's database, and holds it until the test ends, when the connection closes. duty.LeaseHeld,
-// which reads the lock under the duty package's own namespace, must then read the lease held, so
-// the lock the test holds is that lease and no other.
-func holdLease(t *testing.T, database *store.Store, name string) {
+// server's database. It returns a release function that closes that connection; cleanup also
+// releases it, so callers may hold it until the test ends. duty.LeaseHeld must read the lease held,
+// so the lock the test holds is that lease and no other.
+func holdLease(t *testing.T, database *store.Store, name string) func() {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("connect to hold the lease %s: %v", name, err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	release := func() {
+		t.Helper()
+		if err := conn.Close(context.Background()); err != nil {
+			t.Errorf("close the connection holding the lease %s: %v", name, err)
+		}
+	}
+	t.Cleanup(release)
 	var taken bool
 	if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, dutyLeaseNamespace, name).Scan(&taken); err != nil || !taken {
 		t.Fatalf("take the lease %s: taken %t, %v", name, taken, err)
@@ -473,6 +479,7 @@ func holdLease(t *testing.T, database *store.Store, name string) {
 	if held, err := duty.LeaseHeld(t.Context(), database.Pool, name); err != nil || !held {
 		t.Fatalf("the duty package reads the lease %s held %t (%v) once the test took it: the lock the test holds is not that lease", name, held, err)
 	}
+	return release
 }
 
 // backfillLeaseRefusals is each line of the process's log that says a try of the CI head backfill
