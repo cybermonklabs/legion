@@ -28,6 +28,13 @@ on:
       # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
       - "tools/go.mod"
       - "tools/go.sum"
+      # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
+      - "tools/moves/cmd/**"
+      - "tools/moves/internal/**"
+      - "!tools/**/*_test.go"
+      - "!tools/**/testdata/**"
+      - "!tools/moves/internal/testrepo/**"
+      - "!tools/moves/internal/splittest/**"
       - "packages/envoy/**"
       - "packages/envoy-client/**"
       - "packages/cipher-client/**"
@@ -135,6 +142,9 @@ env:
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlstimeout/
     packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
     tools/go.mod tools/go.sum go.work go.work.sum
+    tools/moves/cmd/ tools/moves/internal/
+    :(exclude)tools/**/*_test.go :(exclude)tools/**/testdata/**
+    :(exclude)tools/moves/internal/testrepo :(exclude)tools/moves/internal/splittest
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
@@ -351,7 +361,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
@@ -476,11 +486,8 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
-      # The committed manifest declares no contract number: the pack writes the one of this tree
-      # (scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
-      # manifest, as it writes the version.
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
         env:
@@ -497,17 +504,7 @@ jobs:
 
       - name: Point the manifest at the publishing repository
         if: steps.version.outputs.skip != 'true'
-        run: |
-          # As in pi_envoy_build, and for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
-          # gives: npm refuses a publish with
-          # provenance whose repository.url is not the publishing repository's, case for case, and
-          # the publish job packs nothing of its own. The committed manifest keeps today's
-          # repository; this writes whichever one the job runs in, and this job's tree is
-          # discarded.
-          url=$(.github/scripts/repo-paths.sh repository_url)
-          jq --arg u "$url" '.repository.url = $u' \
-            packages/pi-legion/package.json > tmp.json \
-            && mv tmp.json packages/pi-legion/package.json
+        run: .github/scripts/release-pi-legion-manifest-repository.sh
 
       - name: Pack extension
         if: steps.version.outputs.skip != 'true'
@@ -612,7 +609,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.version.outputs.skip != 'true'
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       - name: Set release version
         if: steps.version.outputs.skip != 'true'

@@ -29,8 +29,14 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    - Search Dispatch with two or three query words. Search the repository's docs, and the skills and role prompts that the point would change. Use `dispatch search --help` for query arguments. Drop a point that one of them holds.
    - Each point cites evidence of this change: the file and symbol, or text quoted from the file. It names the commit that you read it at. Never a line number, which the next edit above it moves.
 5. **Cross-check the learnings.** Give `task(agent="fresh-reader")` the issue, the body, the diff and your points. Ask it to show each point wrong, or true of this issue alone. Ask it also to name a reusable learning that you missed. Then read its answer, and the answer of step 2, with `wait`. Drop each point that it shows to be wrong or true only here.
-6. **Report each defect** as `skill://legion-retro/references/report-defects.md` says: read it before your first report. It says what you report, where each report goes, the fields of the call, and what its answer or refusal means. While the issue is open, beside the merge too, each defect goes to `report_defect`, and the issue's next change carries it: the report starts no change. After a close, or a merge into another issue's branch, your task names the root architect's topic instead.
+
+6. **Report each defect** as `skill://legion-retro/references/report-defects.md` says.
+   Read it before your first report.
+   It gives the report contents, open-sibling pending exception, routes, fields, answers and refusals.
+   An ordinary open issue uses `report_defect`, beside the merge and after its pull request merged too.
+   After close or a merge into another issue's branch, use the task's root-architect topic instead.
    Never call `request_backward_move`, and do not wait for an architect's answer.
+
 7. **Record the learnings** as one comment on the issue, with the declined threads and the runs still going of step 3, the failed CI checks of step 1 and the smaller findings of step 6. Where the deployment's instructions name another destination for learnings, send the learnings there too. With nothing to record, write no comment. Use `dispatch comment --help` for the write. Give each point this form, and after the points add `## Declined threads`, `## Failed CI checks`, `## Runs still going` and `## Smaller findings` where steps 1, 3 and 6 name any:
 
    ```md

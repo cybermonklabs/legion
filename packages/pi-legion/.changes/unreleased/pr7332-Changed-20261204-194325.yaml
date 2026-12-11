@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
-    Plugin interface version 9: the Legion plugin sets the role-claim bridge's mark of every
+    Plugin interface version 10: the Legion plugin sets the role-claim bridge's mark of every
     controller process (`controllerProcess`) and its notice read-back. The redundant
-    watchedWorkflowsRoleOwned flag is removed. Install this release with the
+    watchedWorkflowsRoleOwned flag is removed. Version 9, the release before it, still carries that
+    flag, so a pi-envoy at version 9 is refused beside it. Install this release with the
     `@sjawhar/pi-envoy` released beside it.
 time: 2026-12-04T19:43:25Z
 custom:

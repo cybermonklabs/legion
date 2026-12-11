@@ -25,8 +25,10 @@ name: CI job proof-sdk-offline
 # job's Bazel target depends on, and the install then asks the proxy for one of those hosts:
 # the refusal count goes above zero and the verdict step fails, printing every refused line.
 #
-# github.com itself is not faulted. A package installer can fetch a prebuilt binary there
-# without fetching the proof SDK. The verdict prints the other hosts that the installs reach.
+# github.com itself is not faulted by this upstream-source check. The installs pass
+# --ignore-scripts, so dependency install scripts do not download prebuilt binaries.
+# The proof-sdk source route uses api.github.com. The three hosts above remain this check's
+# faults; its final tally shows every other host the installs reach.
 #
 # The job's last step reports ci-ok for the caller: on a merge-group run this job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -151,7 +153,7 @@ jobs:
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       # The same install again, over the cache and the node_modules the step above left: the
       # requirement is that no install reaches those hosts, warm or cold.
@@ -160,7 +162,7 @@ jobs:
         env:
           http_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
           https_proxy: http://127.0.0.1:${{ steps.proxy.outputs.port }}
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
 
       # The verdict, read off the proxy's log: every refusal it wrote while the two installs
       # ran. In `--mode fail` the proxy refuses a faulted host and every subdomain of one and

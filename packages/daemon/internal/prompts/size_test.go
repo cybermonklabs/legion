@@ -15,17 +15,17 @@ var ceilings = map[string]int{
 	"architect of a root":                   48180,
 	"architect of a child":                  47086,
 	"planner":                               25430,
-	"implementer":                           29667,
+	"implementer":                           29631,
 	"tester":                                28777,
 	"reviewer":                              34661,
 	"merger":                                25318,
 	"sub-owner of an architect's task":      46710,
 	"sub-owner of a planner's task":         54023,
-	"sub-owner of an implementer's task":    58302,
+	"sub-owner of an implementer's task":    58266,
 	"sub-owner of a tester's task":          57392,
 	"sub-owner of a reviewer's task":        63284,
-	"controller in the operator's terminal": 18008,
-	"controller launched by the daemon":     18124,
+	"controller in the operator's terminal": 18155,
+	"controller launched by the daemon":     18271,
 }
 
 const claudeCodePartCeiling = 2871

@@ -52,7 +52,44 @@ export function refusalWithCode(error: unknown, ...clauses: string[]): unknown {
     joined !== "" && /[.!?]$/.test(error.message)
       ? `${error.message} ${suffix.charAt(0).toUpperCase()}${suffix.slice(1)}`
       : `${error.message}${joined}`;
-  return new DispatchServiceError(error.code, error.status, `${error.code}: ${told}`, error);
+  // `error` as the details keeps its members; `retryAfterMs` is passed apart, as it is no member.
+  return new DispatchServiceError(
+    error.code,
+    error.status,
+    `${error.code}: ${told}`,
+    error,
+    error.retryAfterMs
+  );
+}
+
+/** The CLI's account of a search Dispatch could not run now, by Dispatch's code. */
+const SEARCH_NOT_RUN = {
+  SEARCH_BUSY: "Dispatch search is overloaded, so it ran no search.",
+  SEARCH_TIMEOUT: "Dispatch search ran past its time limit, so it found nothing.",
+} as const;
+
+/** Whether `code` is one `SEARCH_NOT_RUN` words. `Object.hasOwn`: the map inherits
+ *  `Object.prototype`, so a code `constructor` or `toString` would read one of its functions. */
+function isSearchNotRunCode(code: string): code is keyof typeof SEARCH_NOT_RUN {
+  return Object.hasOwn(SEARCH_NOT_RUN, code);
+}
+
+/**
+ * Dispatch's `503` refusal of a search it could not run now (`SEARCH_NOT_RUN`), with advice that
+ * replaces Dispatch's own "try again": each search an agent runs again, or words again, adds to
+ * the load that refused it. Any other error is returned as it came, so a caller's
+ * `throw searchNotRun(error)` rethrows it untouched.
+ */
+export function searchNotRun(error: unknown): unknown {
+  if (!dispatchAnswered(error, 503) || !isSearchNotRunCode(error.code)) return error;
+  return new DispatchServiceError(
+    error.code,
+    error.status,
+    `${SEARCH_NOT_RUN[error.code]} Do not run this search again or reword it now. Continue ` +
+      "without its results: dispatch issue and dispatch ask check for related items on their own.",
+    error,
+    error.retryAfterMs
+  );
 }
 
 /**

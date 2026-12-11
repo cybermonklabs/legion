@@ -25,6 +25,7 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	"worker-died":             ClassWake,
 	WorkspaceKeptNotice:       ClassWake,
 	WorkspaceTakenNotice:      ClassWake,
+	WorkspaceNoReaderNotice:   ClassWake,
 	"held":                    ClassEscalation,
 	ArchitectEscalationNotice: ClassEscalation,
 	UpdateStalledNotice:       ClassWake,

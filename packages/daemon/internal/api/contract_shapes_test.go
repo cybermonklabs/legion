@@ -1314,21 +1314,26 @@ func typedAt(row TypedSetting, contract int) bool {
 	return row.Since <= contract && (row.Until == 0 || contract <= row.Until)
 }
 
-// stateHandlers is one server per state fixture, each serving that state and the claims given.
+// stateHandlers serves each state fixture and its claims. Only completion-bearing shape states
+// gain durable claim, issue and retro inputs (completionShapeRecords) for the claimed record route.
+// Ordinary fixtures retain their unclaimed requests and identities.
 func stateHandlers(t *testing.T, states []State, claims []supervise.Claim) []http.Handler {
 	t.Helper()
 	handlers := make([]http.Handler, len(states))
 	for i, state := range states {
-		handlers[i] = stateServer(t, state, claims)
+		options := stateOptions(state, claims)
+		if records, stored := completionShapeRecords(state, claims); records != nil {
+			options.Project, options.Record = "legion", records
+			options.State = fakeSource{state: state, claims: stored}
+		}
+		handlers[i] = NewServer("127.0.0.1", 8437, options).Handler
 	}
 	return handlers
 }
 
-// servedBodies is every body the answer writes at one contract, as the bytes a caller reads.
-// handlers answer the state bodies of states, one handler each. placed is the pair each other
-// body is shaped at, which contractsFor gives the caller's request with the claims that body's
-// writer hands it: the pod's for a body placedByPod names, none for every other body
-// (servedShapes says why, and why those answers do not go through their routes).
+// servedBodies reads each answer through the caller's own placement. A completion-bearing
+// record names its stored claim. Ordinary records remain unclaimed. Other answers use placed,
+// the same contract pair their writer obtains from contractsFor.
 func servedBodies(t *testing.T, caller callerKind, handlers []http.Handler, states []State, id AnswerID,
 	fixture answerFixture, contract int, placed func(AnswerID, any) (int, int),
 ) [][]byte {
@@ -1344,7 +1349,11 @@ func servedBodies(t *testing.T, caller callerKind, handlers []http.Handler, stat
 		bodies := [][]byte{}
 		for i, state := range states {
 			for _, key := range slices.Sorted(maps.Keys(state.Issues)) {
-				bodies = append(bodies, caller.askedBody(t, handlers[i], "/legion/v1/issues/"+key+"/record", contract))
+				target := "/legion/v1/issues/" + key + "/record"
+				if state.Issues[key].CompletionPhase != "" || state.Issues[key].CompletionRetroReport != nil {
+					target += "?claim=" + string(completionShapeClaim(key))
+				}
+				bodies = append(bodies, caller.askedBody(t, handlers[i], target, contract))
 			}
 		}
 		return bodies

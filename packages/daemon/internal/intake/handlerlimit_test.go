@@ -139,11 +139,13 @@ var reviewBoundedReads = map[string]string{
 // than a review reads, by field name, with the message that makes the read and why its handling
 // makes fewer of them than a review's does. They are bounded reads like the two above, and they
 // are not counted, because boundedReadsPerFact is the most any one handling makes and no handling
-// here makes more than one.
+// here makes more than two: a Dispatch fact's read-back and then its one preparation.
 var otherFactBoundedReads = map[string]string{
-	"PrepareRepository":  "a DispatchIssue fact has the repository it resolves to readied before it is applied (prepareRepository); it is no pull request's event, so recordedPullRequest answers true with no read of the pool, and neither review resolver touches it: one read in all",
-	"PrepareArtifact":    "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all",
-	"WatchedRunReplaced": "a failed run of a watched workflow is a GitHub workflow event, which decodes to no fact (decodeGitHubFact); consumeMessage handles it before the fact path, under a work context of its own, and reads whether a newer run replaced it only for a run that ended cancelled and names its number, branch and end (watchedRunAlert). The read is bounded at replacedReadBound, a fixed bound inside the limit's floor (defaultHandlerLimit), not at AckWait, and only the alert's publish (Alerts) follows it: one read in all, in a handling that makes none of a fact's",
+	"PrepareRepository":        "a DispatchIssue fact has the repository it resolves to readied before it is applied (prepareRepository); it is no pull request's event, so recordedPullRequest answers true with no read of the pool, and neither review resolver touches it: one read in all beside its read-back",
+	"PrepareArtifact":          "a DispatchArtifact fact has the issue its review is on readied before it is applied (prepareArtifact); it reaches the pool and GitHub through nothing else, for the same reason a DispatchIssue fact does not: one read in all beside its read-back",
+	"ReadDispatchEvent":        "a Dispatch fact is read back from Dispatch by its issue and id before anything else reads it (readDispatchFact), and then makes its one preparation (prepareRepository or prepareArtifact) of the stored fact: two windows in all, one fewer than a review's three",
+	"ReadDispatchProjectEvent": "a project rank cue reads one stored project event before it applies (readDispatchFact), instead of ReadDispatchEvent, and takes no preparation: one bounded window",
+	"WatchedRunReplaced":       "a failed run of a watched workflow is a GitHub workflow event, which decodes to no fact (decodeGitHubFact); consumeMessage handles it before the fact path, under a work context of its own, and reads whether a newer run replaced it only for a run that ended cancelled and names its number, branch and end (watchedRunAlert). The read is bounded at replacedReadBound, a fixed bound inside the limit's floor (defaultHandlerLimit), not at AckWait, and only the alert's publish (Alerts) follows it: one read in all, in a handling that makes none of a fact's",
 }
 
 // consumerSpecNotReads are the ConsumerSpec function fields that are no read at all, by field

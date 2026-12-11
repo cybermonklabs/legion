@@ -72,7 +72,7 @@ func newWatchedRuns(workflows []config.WatchedWorkflow) watchedRuns {
 // sanitizeSubjectSegment writes it: a file and an event of `watched_workflows` hold no other
 // character that function replaces (config's workflowFilePattern and gitHubTriggerEvents).
 func watchedRunSubject(repo ghrepo.Repository, file, event string) string {
-	return githubRepositoryPrefix(repo) + ".default_branch.workflow." + strings.ReplaceAll(file, ".", "_") + ".completed." + event
+	return GitHubRepositoryPrefix(repo) + ".default_branch.workflow." + strings.ReplaceAll(file, ".", "_") + ".completed." + event
 }
 
 // filters is the GitHub consumer's filter for each watched subject of a repository that
@@ -85,11 +85,11 @@ func (w watchedRuns) filters(repositories []ghrepo.Repository) []string {
 	}
 	heard := make(map[string]bool, len(repositories))
 	for _, repo := range repositories {
-		heard[githubRepositoryPrefix(repo)] = true
+		heard[GitHubRepositoryPrefix(repo)] = true
 	}
 	var filters []string
 	for _, subject := range w.subjects {
-		if !heard[githubRepositoryPrefix(w.topics[subject][0].workflow.Repository)] {
+		if !heard[GitHubRepositoryPrefix(w.topics[subject][0].workflow.Repository)] {
 			filters = append(filters, subject)
 		}
 	}

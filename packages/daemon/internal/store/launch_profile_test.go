@@ -395,13 +395,8 @@ func TestConfirmLaunchWritesOnlyItsOwnGenerationsRowOnce(t *testing.T) {
 	}
 }
 
-// runTheLaunchProfileWayBack runs the way back of the release that records each launch's role
-// profile on conn, which a rollback past it runs first, before the way back of the same release's
-// 20261202161332_published_controller_notices (runThePublishedControllerNoticesWayBack) and before
-// the ways back of every earlier release, 20261206031656_next_change_follows_repo's, then
-// 20261204192929_pull_requests_by_repository_and_number's, then the sign-off wake's, then the
-// three of runTheClaimTokenWaysBack, since a rollback runs the newest release's ways back first,
-// whatever their stamps.
+// runTheLaunchProfileWayBack runs this migration's way back on conn. A rollback runs it
+// in the place the store's recorded application order determines.
 func runTheLaunchProfileWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, launchProfileVersion, launchProfileRelease), ""); err != nil {
@@ -410,10 +405,9 @@ func runTheLaunchProfileWayBack(t *testing.T, conn *wayBackConn) {
 }
 
 // The way back of the release that records each launch's role profile, run as the migration's
-// header and its rollback file, docs/rollbacks/20261205230000_launch_profile.md, carry it: one
-// transaction, here on a connection of its own. It takes the key `profile` off each queued
-// step_record row, which the release before refuses to decode, drops the two columns, keeps the
-// launch's row and deletes the version row, which leaves exactly the store the release before
+// header carries it: one transaction, here on a connection of its own. It takes the key `profile`
+// off each queued step_record row, which the release before refuses to decode, drops the two
+// columns, keeps the launch's row and deletes the version row, which leaves exactly the store the release before
 // migrated, every migration below this one. The header says each statement runs again with no
 // error, so the block runs a second time and must leave the store as the first run left it. The
 // roll forward adds both columns again, empty, and the schema is the one this release migrated.

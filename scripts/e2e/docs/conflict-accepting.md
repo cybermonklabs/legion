@@ -4,7 +4,10 @@
 
   an outstanding forward merge lands after the reviewer's approval while the issue stands in `accepting` or `retro`, driven through the live daemon's GitHub envelopes, HTTP routes and worker stream;
   the reviewer first takes its conflict hold, proving its topic is reachable, then takes no message or task after the landing;
-  in `accepting`, CI's settlement tells the architect the merged head, and after `retro` the merger's start task names that head with no new Legion round; a conflict-resolving merge needs independent exact-head approval, and repository-required reviews and checks still govern the merge
+  in `accepting`, CI's settlement tells the architect the merged head, and after `retro` the merger's start task names that head.
+  The daemon sends no new review-round task.
+  A conflict-resolving merge needs independent exact-head approval.
+  Repository-required reviews and checks still govern the merge.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
@@ -25,7 +28,8 @@ Both assert that the landing keeps the phase, records the merged head, sends not
 The earlier delivery of the hold to that reviewer is the observation's positive control.
 In `accepting`, a CI settlement tells the architect the merged head before it signs off.
 Both then complete retro and read a merger start task that names the merged head and requires no new Legion round.
-A conflict-resolving merge needs independent exact-head approval; repository-required reviews and checks still govern the merge.
+A conflict-resolving merge needs independent exact-head approval.
+Repository-required reviews and checks still govern the merge.
 Running the same driver on code that starts a new Legion review round at a landing fails at the reviewer-message assertion.
 
 `CONFLICT_ACCEPTING_EVIDENCE_DIR` and `CONFLICT_RETRO_EVIDENCE_DIR` keep each script's transcript, proof output, broker log and daemon log; each defaults to a fresh temporary directory that the script prints.

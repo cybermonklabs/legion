@@ -106,7 +106,16 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
 - **A review thread GitHub refuses to resolve.** Only the pull request's author can resolve a review thread. If GitHub refuses the implementer's `resolveReviewThread`, open a Dispatch ask with the thread URL and the refusal. Ask a person to resolve it, with the options `resolved` and `could not`.
 - **A `defect-reported` notice needs no answer.** The issue's next change carries it. Ask no role to move work back for it.
 - **A retro finding sent to the root architect is not a `defect-reported` notice.** Put an unmet requirement to the person as one decision. A requirement that another open child of the same parent carries stays pending and goes to no one. The retro moves no work back and holds neither the merge nor the close.
-- **Notices that need an act.** On `pull-request-missing`, contact its actual implementation agent, or open it at your enabled owned step. Its request to open a pull request does not apply to a next change after a retained merge that corrected only a record outside the repository: arrange independent recorded results, not an empty pull request. On `pr-blocked`, diagnose as "Work that stops converging" says. The cap notice moves no task and counts only qualifying requests for changes. On `pull-request-close-refused`, read every still-open pull request and the permanent refusal. Close it with your own App when its work should not merge. A leave notice names each open pull request.
+
+- **Notices that need an act.** On `pull-request-missing`, contact its actual implementation agent, or open it at your enabled owned step.
+  Its request to open a pull request does not apply to a next change that corrected only a record outside the repository after a retained merge.
+  Arrange independent recorded results, not an empty pull request.
+  On `pr-blocked`, diagnose as "Work that stops converging" says.
+  The cap notice moves no task and counts only qualifying requests for changes.
+  On `pull-request-close-refused`, read every still-open pull request and the permanent refusal.
+  Close it with your own App when its work should not merge.
+  A leave notice names each open pull request.
+
 - **The controller acts on agents and on the backlog.** Ask it with the `legion` tool's `escalate`, with the evidence.
 - **Another tree on the same code.** Agree on stacking and merge order with its architect, in a comment on its issue.
 

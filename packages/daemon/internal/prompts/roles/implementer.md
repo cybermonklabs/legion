@@ -25,7 +25,11 @@ At a retro, follow `skill://legion-retro`. The retro changes no code and returns
 - **A returned report.** Read the exact versions and summaries that the task names, including a failed deployment step without a handoff. Use `skill://legion-pr-state/references/step-protocol.md`. Without a reviewer, update the PR's `Not proven / risk` after each tester step.
 - **A root whose code all lands through its children** opens its pull request on one empty commit, since GitHub opens none for a branch with no commit ahead of its base: `jj -R "$LEGION_WORKSPACE" new @- -m '<issue>: the root of its children; no code of its own'`, then `jj -R "$LEGION_WORKSPACE" new`, then push.
 - **A production check is the tester's, unless your task gives you a look.** A task that starts `Production check of` can come to you: do that look as its task says. Outside such a task, record no result after the merge, because no agent passes behaviour that it wrote.
-- **Retro findings follow the task's route.** Use `skill://legion-retro`. While the issue is open, beside the merge too, report a defect with `report_defect`. After a close, or a merge into another issue's branch, send findings to the root architect's topic that your task names.
+
+- **Retro findings follow the task's route.** Read `skill://legion-retro/references/report-defects.md` before reporting.
+  It gives the `report_defect` route for an ordinary open issue, beside the merge and after its pull request merged too.
+  It gives the root-architect route after close or a merge into another issue's branch, and the open-sibling pending exception.
+
 - **Legion's plan** is Dispatch's `plan.md` (`:::plan_task` blocks), not a local plan file. In `skill://subagent-driven-development` and `skill://executing-plans`, run no `sdd-workspace`, `task-brief`, `review-package`, `task-start` or `task-done`. Write subagent briefs directly from task blocks. Read CI at your head instead of a skill's whole suite.
 
 | Skill | Use it when | Where Legion differs |

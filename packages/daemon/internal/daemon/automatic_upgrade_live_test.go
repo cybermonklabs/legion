@@ -608,20 +608,17 @@ func (r *upgradeRun) startTask(s *upgradeStep) {
 }
 
 // publishAsk publishes Dispatch's ask.opened of a person's question on the task, on the stream the
-// daemon consumes, as Dispatch's own event of it.
+// daemon consumes, as Dispatch's publisher does once the run's board stores it
+// (liveDispatch.storeNext): under the board's next event id and the event id dispatch-<id>, which
+// the daemon reads it back by.
 func (r *upgradeRun) publishAsk(s *upgradeStep) {
 	person := map[string]any{"kind": "user", "id": "automatic-upgrade-person"}
-	seq := int64(2)
-	event, err := json.Marshal(map[string]any{
-		"id": 900000 + seq, "issue_key": r.issue, "project": r.project, "seq": seq, "type": "ask.opened", "actor": person,
+	event, id := r.board.storeNext(map[string]any{
+		"issue_key": r.issue, "project": r.project, "seq": int64(2), "type": "ask.opened", "actor": person,
 		"notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": map[string]any{"id": r.ask, "kind": record.AskQuestion, "author": person},
 	})
-	if err != nil {
-		s.fail("encode the ask's event: %v", err)
-	}
 	subject := "notifications.dispatch.issue." + r.issue + ".ask.opened"
-	id := r.project + "-ask-opened"
 	envelope, err := json.Marshal(map[string]any{
 		"event_id": id, "source": "dispatch", "source_event_id": id, "topic": subject, "dedupe_key": id,
 		"issued_at": time.Now().UnixMilli(), "payload_summary": subject, "payload": string(event), "trace_id": id,

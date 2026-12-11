@@ -3,7 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "fixturegit",
     srcs = [
+        "daemon.go",
         "fixturegit.go",
+        "githost.go",
+        "github.go",
         "layout.go",
         "pinned.go",
         "subcommands.go",

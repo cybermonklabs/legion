@@ -11,37 +11,16 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped and before the earlier image is pinned, in a rollback to a release that does
--- not hold this migration. Which ways back run depends on the release the rollback goes to:
--- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
--- release's tag, lists the migrations it holds, to compare with the versions the store recorded
--- (select version from schema_version order by version desc). A rollback runs the way back of
--- each migration that the store recorded and that release does not hold, newest release first,
--- with the blocks of 20261201223437_done_by_checks where that migration's header runs them.
--- Run 20261205230000_launch_profile first, then 20261202161332_published_controller_notices,
--- where the rollback runs them.
--- Next run 20261206031656_next_change_follows_repo, then
--- 20261204192929_pull_requests_by_repository_and_number, where the rollback runs them.
--- Next run 20261208143936_step_commits, where the rollback runs it.
--- Next run 20261207052802_status_write_ids' conversion for each project that rolls back,
--- where recorded and absent from the destination release.
--- Follow docs/rollbacks/20261207052802_status_write_ids.md with that project's daemon stopped
--- and its key substituted for <PROJECT>, before pinning its earlier image.
--- Then run 20261206053940_sign_off_wake only when the rollback runs that recorded migration's way back.
--- Next run 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim,
--- then 20261203131223_step_suspension_and_delivery_agent, where the rollback runs them.
--- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
--- 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since, then this
--- cap-prompt way back.
--- Run this one before 20261204000500_stacked_merge_snapshots and the older ways back, and so
--- before 20261203030347_outbox_kinds, which drops outbox_kinds. The three precede those older ways
--- back because their
--- release reached main later, not because of their stamps. It deletes the queued cap_prompt rows
--- first, since the
--- foreign key from outbox.kind refuses the delete of a kind a row still carries, then the kind's
--- row of outbox_kinds, and this migration's schema_version row, so the roll forward inserts the
--- kind again. A prompt deleted so reaches no agent; the cap's message on the issue names each
--- agent it was for. Each statement runs again with no error.
+-- database stopped and before the earlier image is pinned, in its place among the ways back of a
+-- rollback to a release that does not hold this migration ("The ways back a rollback runs" in
+-- docs/kubernetes.md). It deletes from outbox_kinds, which the way back of
+-- 20261207062440_drop_outbox_kinds puts back and the way back of 20261203030347_outbox_kinds drops:
+-- the store applied the one after this migration and the other before it, so this way back runs
+-- between the two. It deletes the queued cap_prompt rows first, since the foreign key from
+-- outbox.kind refuses the delete of a kind a row still carries, then the kind's row of
+-- outbox_kinds, and this migration's schema_version row, so the roll forward inserts the kind
+-- again. A prompt deleted so reaches no agent; the cap's message on the issue names each agent it
+-- was for. Each statement runs again with no error.
 --
 -- begin;
 -- delete from outbox where kind = 'cap_prompt';

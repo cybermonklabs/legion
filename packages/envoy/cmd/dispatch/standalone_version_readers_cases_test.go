@@ -16,7 +16,7 @@ func (arm *standaloneReaderArm) checkReader(t *testing.T, reader string) {
 	t.Helper()
 	switch reader {
 	case "census":
-		arm.checkCensus(t)
+		arm.checkDisplayReadCensus(t)
 	case "replay":
 		arm.checkReplay(t)
 	case "export":
@@ -37,7 +37,7 @@ type standaloneCensusRecord struct {
 	Error *string `json:"error"`
 }
 
-func (arm *standaloneReaderArm) checkCensus(t *testing.T) {
+func (arm *standaloneReaderArm) checkDisplayReadCensus(t *testing.T) {
 	dir := filepath.Join(arm.dir, "census")
 	corpus := filepath.Join(dir, "corpus.jsonl")
 	work := filepath.Join(dir, "work")
