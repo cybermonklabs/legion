@@ -966,24 +966,23 @@ type keptRun struct {
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_KEPT_PROPERTY_STEPS", keptPropertySteps)
-	var mu sync.Mutex
 	var all keptCounts
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
-	// Each seed's run has a database, runtime and state directory of its own (newKeptRun), so the
-	// seeds run in parallel, with each other and with the other kept-decision seed tests; the group
-	// returns once every seed has, before the totals below.
+	// The seeds run one after another, in the slot of the package's -parallel this test holds
+	// (daemonTestParallelism). As parallel subtests they would give that slot back while the group
+	// waits for them, then queue for the package's slots behind every other parallel test, so the
+	// test's time would count that wait as well as their work. Each seed's run has a database,
+	// runtime and state directory of its own (newKeptRun), and the group keeps the seeds' names
+	// (seeds/seed-<n>).
 	t.Run("seeds", func(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
-				t.Parallel()
 				run := newKeptRun(t, seed, steps)
 				run.drive()
 				run.quiesce()
 				run.held()
 				run.report()
-				mu.Lock()
-				defer mu.Unlock()
 				all.add(run.counts)
 				seeds++
 				if run.counts.failedClaim > 0 {
@@ -1223,10 +1222,11 @@ func (r *keptRun) restart() {
 	}
 }
 
-// storedClaims is every claim the store holds, each with the delivery the store holds for it, as
-// the boot reads them (store.Store.Claims): a restart rebuilds the machines from these alone.
+// storedClaims is every claim of the project the store holds, each with the delivery the store
+// holds for it, as the boot reads them (store.Store.EveryClaimOfProject): a restart rebuilds the
+// machines from these alone.
 func (r *keptRun) storedClaims() []supervise.Claim {
-	stored, err := r.claims.Claims(r.ctx)
+	stored, err := r.claims.EveryClaimOfProject(r.ctx, "legion")
 	if err != nil {
 		r.fatalf("read the stored claims: %v", err)
 	}

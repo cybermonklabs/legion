@@ -2,7 +2,8 @@
  *  live room */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { agentRow, setInterests, setLiveSessions } from "./agents";
+import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { agentRow, listedSession, setInterests, setLiveSessions } from "./agents";
 import {
   createArtifactAsk,
   createAsk,
@@ -19,11 +20,15 @@ import {
   putIssueState,
   putProjectDefaultAssignee,
   replyToCommentDelivery,
+  snoozeAsk,
+  unsnoozeAsk,
 } from "./api";
+import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { listTrigger, pickFromList } from "./filters";
+import { controlRow, listTrigger, pickFromList } from "./filters";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import { peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
@@ -34,11 +39,22 @@ import {
   openFilterFields,
   pickAssignee,
 } from "./inbox-filter";
-import { askCard, askControls, backToList, inboxList, inboxPane, inboxRow } from "./inbox-pane";
+import {
+  askCard,
+  askControls,
+  backToList,
+  inboxList,
+  inboxPane,
+  inboxRow,
+  readingView,
+  selectRow,
+} from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
+import { onBody } from "./keyboard-issue";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
+import { sessionIds } from "./session-ids";
 import { expect, type Locator, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -88,41 +104,45 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     // column, which draws the row it is given.
     const blockingAccent = await askCard(page, blocking.id);
     await expect(blockingAccent).toHaveAccessibleName("Urgency: Blocking");
-    await expect(blockingAccent).toContainText("BLOCKING");
+    await expect(blockingAccent).not.toContainText("BLOCKING");
     const highAccent = await askCard(page, high.id);
     await expect(highAccent).toHaveAccessibleName("Urgency: High");
-    await expect(highAccent).toContainText("HIGH");
+    await expect(highAccent).not.toContainText("HIGH");
     const mediumAccent = await askCard(page, medium.id);
     await expect(mediumAccent).toHaveAccessibleName("Urgency: Medium");
-    // The card spends no word on a medium question - its accent is the whole mark - while the
-    // row it belongs to wears the urgency mark the list gained, which is the word itself
-    // (`RowUrgencyMark`, outside the card).
+    // The card spends no word on a question's urgency - its accent is the whole mark, and its
+    // accessible name says it - while the row it belongs to wears the urgency
+    // mark the list gained, which is the word itself (`RowUrgencyMark`, outside the card).
+    await expect(highAccent.getByText("High", { exact: true })).toHaveCount(0);
     await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(0);
     await expect(inboxRow(page, medium.id).getByText("Medium", { exact: true })).toHaveCount(1);
 
     const blockingCard = await askCard(page, blocking.id);
     // The ask's own reference is on the provenance line; the session's own handles - its ID,
-    // its title, its tmux target - fold behind the author chip, so the line fits a phone and a
-    // 280 px margin without pushing the reference out of reach (LEGION-67).
+    // its title, its tmux target - are in the popover the chevron beside the asker's name opens,
+    // so the line fits a phone and a 280 px margin without pushing the reference out of reach
+    // (LEGION-67).
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
     await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(1);
     await blockingCard.getByRole("button", { expanded: false, name: /e2e-session/ }).click();
-    const copyButtons = blockingCard.getByRole("button", { name: /^Copy / });
-    await expect(copyButtons).toHaveCount(4);
+    const handles = page
+      .getByRole("dialog")
+      .filter({ has: page.getByRole("button", { name: "Copy session ID e2e-session" }) });
+    const copyButtons = handles.getByRole("button", { name: /^Copy / });
+    await expect(copyButtons).toHaveCount(3);
     expect(
       await copyButtons.evaluateAll((buttons) => buttons.map((button) => button.ariaLabel))
     ).toEqual([
-      `Copy reference ${reference}`,
       "Copy session ID e2e-session",
       "Copy session title e2e-session-title",
       "Copy tmux target dev:4.7",
     ]);
-    await blockingCard.getByRole("button", { name: "Copy session ID e2e-session" }).click();
-    await expect(blockingCard.getByText("Copied", { exact: true })).toBeVisible();
-    await blockingCard
-      .getByRole("button", { name: "Copy session title e2e-session-title" })
-      .click();
-    await blockingCard.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
+    await handles.getByRole("button", { name: "Copy session ID e2e-session" }).click();
+    await expect(handles.getByText("Copied", { exact: true })).toBeVisible();
+    await handles.getByRole("button", { name: "Copy session title e2e-session-title" }).click();
+    await handles.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
+    await page.keyboard.press("Escape");
+    await expect(handles).toHaveCount(0);
     await blockingCard.getByRole("button", { name: `Copy reference ${reference}` }).click();
     await expect.poll(copied).toEqual(["e2e-session", "e2e-session-title", "dev:4.7", reference]);
     await page.screenshot({ fullPage: true, path: testInfo.outputPath("askcard-1280.png") });
@@ -185,8 +205,7 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
     await showFewer.click();
     await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply"]);
 
-    await card.getByLabel("Your answer").fill("Fresh reply");
-    await card.getByRole("button", { name: "Ask back" }).click();
+    await askBack(card, "Fresh reply");
     await expect.poll(replyBodies).toEqual(["Newest reply", "Fresh reply"]);
     const after = testInfo.outputPath(`ask-thread-after-${testInfo.project.name}.png`);
     await page.screenshot({ path: after, fullPage: true });
@@ -599,8 +618,7 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     // for the row she is on.
     const card = await askCard(page, clarifying.id);
     const thread = card.getByTestId(`thread-${clarifying.id}`);
-    await card.getByLabel("Your answer").fill("Ship what, exactly?");
-    await card.getByRole("button", { name: "Ask back" }).click();
+    await askBack(card, "Ship what, exactly?");
     await expect(thread.getByText("Ship what, exactly?")).toBeVisible();
     await expect(card).toBeVisible();
 
@@ -654,7 +672,8 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
     await expect(rows.nth(1)).toHaveAttribute("data-inbox-row", untouched.id);
     const handedBack = await askCard(page, clarifying.id);
     await expect(handedBack.getByText("The release candidate.")).toBeVisible();
-    await expect(page.getByTestId(`turn-${clarifying.id}`)).toHaveText("Waiting on you");
+    // Her own question again: a card names whose turn it is only where it is not the reader's.
+    await expect(page.getByTestId(`turn-${clarifying.id}`)).toHaveCount(0);
 
     const questionShaped = await createAsk(
       issue.key,
@@ -1292,7 +1311,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
   browser,
 }, testInfo) => {
   // CORE names carol, a third person: creating it as her is how the server takes a default, and
-  // it keeps every question nobody was handed out of the two lists this row reads.
+  // it keeps every question without an explicit recipient out of the two lists this row reads.
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
   // Nothing here is Alice's: Bob's own issue (a human's issue is assigned to its creator), an
   // issue the shared token created (which falls to CORE's default), and a project-document ask
@@ -1408,7 +1427,7 @@ test("an agent's issue reaches the Inbox of the person its own project names, an
 test("the assignee filter takes several people and Unassigned, narrows its rows, and lives in the address", async ({
   browser,
 }) => {
-  // CORE names carol: the question on an issue nobody holds and the document's both reach her,
+  // CORE names carol: the questions without explicit recipients on an unassigned issue and the document both reach her,
   // as the server's last step resolves them, so each of the three people here holds one row.
   await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
   const hers = await createIssue({ project: "CORE", title: "Alice's issue" });
@@ -1868,8 +1887,9 @@ test("an ask card's time stays with its author, never opening a line of its own 
 
 // Below 1280 px the Inbox page lists short rows and reads the row a reader opens in place of the
 // list (INFRA-5200). The controls the card used to carry in its row are the reading view's: its
-// head's priority and Snooze, and the card's own Answer, Ask back, Decline to answer and Reaches.
-// These rows press each of them there, on a phone, and read the write back from the server.
+// head's priority and Snooze, and the card's own split button - Answer, and Ask back and Decline
+// to answer in its menu - and the asker's popover, which holds Reaches. These
+// rows press each of them there, on a phone, and read the write back from the server.
 
 // SLOW(>=2s): two questions seeded, then a priority and an answer written through the reading
 // view and each read back from the server.
@@ -1907,12 +1927,18 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
     await expect.poll(() => getIssue(first.key)).toMatchObject({ priority: 0 });
 
+    // More lies over the top of the item, where the card's first line and its asker stand: the
+    // reader shuts it before reaching for who the question reaches, in the asker's popover.
+    const more = readingView(page).getByRole("button", { exact: true, name: "More" });
+    await more.click();
+    await expect(more).toHaveAttribute("aria-expanded", "false");
     const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
-    const reaches = card
-      .getByRole("region", { name: "Recipients" })
-      .getByRole("button", { name: /^Reaches/ });
-    await reaches.click();
-    await expect(reaches).toHaveAttribute("aria-expanded", "true");
+    const recipients = await openAskRecipients(card);
+    await expect(recipients).toContainText("Reaches");
+    const asker = card.locator('[data-control="panel-trigger"]');
+    await expect(asker).toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(recipients).toHaveCount(0);
 
     await card.getByRole("radio", { name: "Ship" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
@@ -1937,7 +1963,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
   await createProject({ key: "CORE", name: "Core" });
   const options = [{ label: "Ship" }, { label: "Hold" }];
   const asked = await createIssue({ project: "CORE", title: "Ask back" });
-  const askBack = await createAsk(asked.key, { options, question: "Ship the audit?" }, session);
+  const askedBack = await createAsk(asked.key, { options, question: "Ship the audit?" }, session);
   const deferred = await createIssue({ project: "CORE", title: "Snooze" });
   const snoozed = await createAsk(deferred.key, { options, question: "Ship the mirror?" }, session);
   const declinedIssue = await createIssue({ project: "CORE", title: "Decline" });
@@ -1953,10 +1979,9 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await page.goto("/");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
 
-    const backCard = await askCard(page, askBack.id);
-    await backCard.getByLabel("Your answer").fill("Ship what, exactly?");
-    await backCard.getByRole("button", { name: "Ask back" }).click();
-    await expect.poll(() => getAsk(askBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
+    const backCard = await askCard(page, askedBack.id);
+    await askBack(backCard, "Ship what, exactly?");
+    await expect.poll(() => getAsk(askedBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
     await assertPageFits(page);
 
     const put = page.waitForRequest(
@@ -1971,7 +1996,7 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     expect(Date.parse((await put).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
 
     const declineCard = await askCard(page, declined.id);
-    await declineCard.getByRole("button", { exact: true, name: "Decline to answer" }).click();
+    await pressMenuItem(declineCard, "decline");
     const dialog = page.getByRole("dialog", { name: "Decline to answer" });
     await dialog.getByRole("button", { exact: true, name: "Decline to answer" }).click();
     await expect(dialog).toHaveCount(0);
@@ -1984,6 +2009,99 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await expect(inboxRow(page, snoozed.id)).toHaveCount(0);
     await expect(inboxList(page).getByRole("button", { name: "Later (1)" })).toBeVisible();
     await assertPageFits(page);
+  } finally {
+    await alice.close();
+  }
+});
+
+// @webkit: The Playwright configuration's focused-control-removal clause covers Un-snooze going
+// below; the doc of `components/focus-place.ts` states the hand-off rule.
+// SLOW(>=2s): seed an agent and a snoozed ask, receive its unsnooze, then show another tab's sidebar.
+test("a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit", async ({
+  browser,
+}) => {
+  const planner = listedSession(sessionIds.planner, `Planner ${"W".repeat(90)}`);
+  await setLiveSessions([planner]);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Keep the chip's click in its place" });
+  const asker = {
+    actor: {
+      id: planner.session_id,
+      kind: "session" as const,
+      origin: { session_title: planner.title },
+    },
+    as: "agent" as const,
+  };
+  const first = await createAsk(issue.key, { question: "Which rollout should go first?" }, asker);
+  await snoozeAsk(first.id, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
+  const alice = await asUser(browser, "alice");
+  try {
+    const other = await alice.newPage();
+    await other.goto("/agents");
+    const preference = userPreferenceStorageKey("alice", "shell.sidebar");
+    await other.evaluate((key) => localStorage.setItem(key, "hidden"), preference);
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 2400 });
+    await page.goto(`/?agent=${planner.session_id}`);
+    await page.getByRole("button", { name: /^Later \(1\)/ }).click();
+    await selectRow(page, first.id);
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    const bar = controlRow(page.getByTestId("main-content"));
+    const chip = bar.getByRole("button", { name: `Remove Asks from ${planner.title} filter` });
+    const live = bar.getByRole("link", {
+      exact: true,
+      name: `Open live conversation with ${planner.title}`,
+    });
+    await expect(chip).toBeVisible();
+    await expect(live).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const geometry = await live.evaluate((link) => {
+      const box = link.parentElement;
+      const room = box?.parentElement?.parentElement;
+      if (box === null || room === undefined || room === null) {
+        throw new Error("The live link has no chip box or strip room");
+      }
+      return {
+        chip: box.getBoundingClientRect().width,
+        room: room.getBoundingClientRect().width,
+      };
+    });
+    const width = Math.ceil(2400 - geometry.room + geometry.chip + 40);
+    expect(width, "the sidebar must be a column at the chosen viewport").toBeGreaterThanOrEqual(
+      1280
+    );
+    await page.setViewportSize({ height: 900, width });
+    await expect(chip).toBeVisible();
+    await expect(live).toBeVisible();
+    const viewport = page.viewportSize();
+    const barWidth = await bar.evaluate((node) => node.getBoundingClientRect().width);
+    const opened = alice.waitForEvent("page");
+    await live.click({ modifiers: ["ControlOrMeta"] });
+    await (await opened).close();
+    await expect(chip).toBeVisible();
+    await expect(page).toHaveURL(new RegExp(`agent=${planner.session_id}`));
+
+    const unsnooze = inboxPane(page).getByRole("button", { name: /^Un-snooze / });
+    await unsnooze.focus();
+    await expect(unsnooze).toBeFocused();
+    await page.mouse.move(0, 0);
+    await unsnoozeAsk(first.id);
+    await expect(unsnooze).toHaveCount(0);
+    await expect.poll(() => onBody(page)).toBe(true);
+    await expect(chip).toBeVisible();
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await other.evaluate((key) => localStorage.setItem(key, "shown"), preference);
+    await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    await expect
+      .poll(() => bar.evaluate((node) => node.getBoundingClientRect().width))
+      .toBeLessThan(barWidth);
+    await expect(chip).toHaveCount(0);
+    await expect(live).toHaveCount(0);
+    await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
+    expect(page.viewportSize()).toEqual(viewport);
+    await expectStillOnBody(page, offsets, before, "another tab's sidebar took the chip away");
   } finally {
     await alice.close();
   }

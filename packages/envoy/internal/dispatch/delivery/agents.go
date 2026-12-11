@@ -1,6 +1,12 @@
 package delivery
 
-import "context"
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 // resolveSessionTitlesQuery answers, for each id it is given, that session's stored title: one
 // read of session_titles_pkey (migration 20261117100008) for the whole list, and no row for a
@@ -29,7 +35,7 @@ const resolveSessionTitlesQuery = `select session_id, title from session_titles 
 // session that ever claimed an issue, posted a message/comment/ask, or wrote a document under a
 // title. A session that never stamped one is simply absent from the returned map, and nothing
 // here backfills a name for it; SessionTitle falls back to its bare id.
-func ResolveSessionTitles(ctx context.Context, q Querier, sessionIDs []string) (map[string]string, error) {
+func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []string) (map[string]string, error) {
 	titles := make(map[string]string, len(sessionIDs))
 	if len(sessionIDs) == 0 {
 		return titles, nil
@@ -41,6 +47,24 @@ func ResolveSessionTitles(ctx context.Context, q Querier, sessionIDs []string) (
 		return nil, err
 	}
 	defer rows.Close()
+	return scanSessionTitles(rows, titles)
+}
+
+// QueueSessionTitles reads the same stored titles as ResolveSessionTitles in a caller's batch.
+// The returned map is populated when the batch runs and can be read after the batch closes.
+func QueueSessionTitles(batch *pgx.Batch, sessionIDs []string) map[string]string {
+	if len(sessionIDs) == 0 {
+		return nil
+	}
+	titles := make(map[string]string, len(sessionIDs))
+	batch.Queue(resolveSessionTitlesQuery, sessionIDs).Query(func(rows pgx.Rows) error {
+		_, err := scanSessionTitles(rows, titles)
+		return err
+	})
+	return titles
+}
+
+func scanSessionTitles(rows pgx.Rows, titles map[string]string) (map[string]string, error) {
 	for rows.Next() {
 		var sessionID, title string
 		if err := rows.Scan(&sessionID, &title); err != nil {
@@ -58,7 +82,7 @@ func SessionTitle(titles map[string]string, session string) string {
 	return session
 }
 
-func ListPopulationSessionIDs(ctx context.Context, q Querier) ([]string, error) {
+func ListPopulationSessionIDs(ctx context.Context, q store.Queryer) ([]string, error) {
 	rows, err := q.Query(ctx, `select distinct unnest(sessions) from delivery_pull_requests order by 1`)
 	if err != nil {
 		return nil, err

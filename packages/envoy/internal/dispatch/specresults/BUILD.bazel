@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "specresults",
+    srcs = [
+        "reads.go",
+        "specresults.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/specresults",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/specgraph",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "specresults_test",
+    srcs = [
+        "main_test.go",
+        "reads_test.go",
+        "specresults_test.go",
+    ],
+    embed = [":specresults"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

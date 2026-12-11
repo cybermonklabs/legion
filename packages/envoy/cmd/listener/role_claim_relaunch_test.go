@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // roleClaimRelaunchRig is one listener's whole set of v1 routes over one listener's stores, with
@@ -35,7 +35,8 @@ func newRoleClaimRelaunchRig(t *testing.T, sessionID, role string) *roleClaimRel
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	client := setupPublishTestClient(t)
-	deps := withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)})
+	deps := holdRouteBounds(withRoleClaimDrain(t, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, client)}))
+	holdDeliveryBounds(deps.delivery)
 	routes := http.NewServeMux()
 	registerV1Routes(routes, deps, "test-machine", logging.New("test"))
 	return &roleClaimRelaunchRig{
@@ -71,10 +72,14 @@ func (r *roleClaimRelaunchRig) claim(instance string) *httptest.ResponseRecorder
 
 // cleanStop is the daemon's clean stop of a dead role's session: DELETE
 // /v1/sessions/<session_id>?if_not_registered_after=<the moment the probe judged the process
-// gone> (packages/daemon/internal/notify.HTTPPublisher.DeleteSession). It returns once the
-// consumer delete that a stop removing the registration starts after its answer has ended
-// (awaitConsumerDeletes), so the relaunch's registration comes after that delete and the rig's
-// close of the session-consumer connection meets no delete still running on it.
+// gone> (packages/daemon/internal/notify.HTTPPublisher.DeleteSession). The route weighs goneAt
+// against the moment the session registry stamped the registration with (the entry's UpdatedAt,
+// session.DeleteConditions.NotRegisteredAfter), and setupSessionsTest opens that registry on a
+// clock that stands where the test opened it (session.WithSessionClock), so a moment a caller
+// reads later on the wall clock is after every stamp. It returns once the consumer delete that a
+// stop removing the registration starts after its answer has ended (awaitConsumerDeletes), so the
+// relaunch's registration comes after that delete and the rig's close of the session-consumer
+// connection meets no delete still running on it.
 func (r *roleClaimRelaunchRig) cleanStop(goneAt time.Time) *httptest.ResponseRecorder {
 	r.t.Helper()
 	target := fmt.Sprintf("/v1/sessions/%s?if_not_registered_after=%d", r.session, goneAt.UnixMilli())
@@ -97,12 +102,11 @@ func (r *roleClaimRelaunchRig) send(method, target, body string) *httptest.Respo
 	return recorder
 }
 
-// stored is the role's claim as the bucket holds it now.
+// stored is the role's claim as the bucket holds it now, read with the test binary's deadline as
+// the read's only bound (testwait.Context).
 func (r *roleClaimRelaunchRig) stored() store.RoleClaim {
 	r.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	claim, err := r.deps.registry.RoleClaim(ctx, r.role)
+	claim, err := r.deps.registry.RoleClaim(testwait.Context(r.t), r.role)
 	if err != nil {
 		r.t.Fatalf("read %s's claim: %v", r.role, err)
 	}

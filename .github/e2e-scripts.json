@@ -132,6 +132,19 @@
       "jj": false
     },
     {
+      "script": "dispatch-openapi-document.sh",
+      "go_version_file": "packages/envoy/go.mod",
+      "needs": "Go, git, tar, curl, jq, python3, libpq and a loopback PostgreSQL server with pgvector (LEGION_TEST_PG_DSN)",
+      "apt": ["libpq5", "jq"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 30,
+      "why_hosted": "The hosted pgvector service supplies a database server; the proof builds both Dispatch binaries and its sign-in issuer and reaches GitHub only for the anonymous compare and the base commit. It runs only by dispatch because main's nightly has no distinct merge base.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "handoff-records.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -308,6 +321,17 @@
       "jj": true
     },
     {
+      "script": "plan-guidance.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "PLAN_GUIDANCE_EVIDENCE_DIR",
+      "timeout_minutes": 40,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/plan-guidance.sh; CI's pgvector service is the server it needs, its role creates Dispatch's database there, it builds and starts Dispatch, the daemon and the legion binary itself, twice, the control's run first, and it reaches no outside service",
+      "jj": true
+    },
+    {
       "script": "register-gate-basis-across-projects.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -349,6 +373,17 @@
       "evidence_variable": "DELIVERY_RANK_EVIDENCE_DIR",
       "timeout_minutes": 30,
       "why_hosted": "Runs with CI's loopback pgvector service and a local nats-server. It fetches main for the base in a shallow checkout and builds both releases locally. No agents or deployed services.",
+      "jj": true
+    },
+    {
+      "script": "forward-count-control.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "FORWARD_COUNT_CONTROL_EVIDENCE_DIR",
+      "timeout_minutes": 55,
+      "why_hosted": "Run it from a checkout on a Linux host with go, git, jj 0.38 or later, bun (after bun install), awk and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/forward-count-control.sh; the CI pgvector service is the server it needs, its role creates Dispatch and each daemon database there, it builds and starts Dispatch, three daemons and its own GitHub stand-in, it runs the count program under bun, and it reaches no outside service; a run takes ten to twenty-five minutes",
       "jj": true
     },
     {
@@ -518,7 +553,7 @@
     },
     {
       "script": "envoy-session-delivery.sh",
-      "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go, bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, pgrep, mkfifo and python3"
+      "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go (only to build a Go part that no prebuilt input names), bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, mkfifo and python3"
     },
     {
       "script": "envoy-session-states.sh",
@@ -530,7 +565,7 @@
     },
     {
       "script": "leak-guard-image-job.sh",
-      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with main's image of the base the change merges onto, by digest, as the negative control (--control): the image of the newest commit at or below the base that has one, where no commit after it changes a file of the worker_image filter (.github/ci-gates/worker-image.py), whose digest that commit's Release Packages run logs in its worker_image / build job; it starts one Job of that image and nothing of its own"
+      "needs": "a pod whose projected Kubernetes credential may create a Job (kubectl -n <namespace> auth can-i create jobs answers yes), the worker image digest to prove (--image, from the Worker Image run's Record digest step) and the deployment's compute class (--node-selector), with main's image of the base the change merges onto, by digest, as the negative control (--control): the image of the newest commit at or below the base that has one, where no commit after it changes a file the worker image's build reads (its Bazel target's data), whose digest that commit's Release Packages run logs in its worker_image / build job; it starts one Job of that image and nothing of its own"
     },
     {
       "script": "leak-guard-image-probe.sh",
@@ -555,6 +590,10 @@
     {
       "script": "repository-cache-burst-probe.sh",
       "needs": "the worker image and the Job repository-cache-burst-job.sh creates: it is that measurement's probe, not a proof of its own, and the harness writes it and the double's sources into the Job's command because a Job holds no checkout to read them from; it runs the image's own cache and provision against that double in three containers of one pod and judges nothing a runner could give it, bar its self-test, which runs on any Linux host with bash 4 or later, GNU coreutils, jq and awk"
+    },
+    {
+      "script": "review-clone-refs-job.sh",
+      "needs": "a pod whose Kubernetes credential may create a Job on the cluster that takes it (kubectl -n <namespace> auth can-i create jobs answers yes, with --kubeconfig where that cluster is not the pod's own), kubectl, curl and jq, a Cloud Storage prefix that pod and the Job's pod may both write and read with their own credentials (--out), the worker image digest (--image, from the Worker Image run's Record digest step), the commit the harness is built at (--harness) and the binaries under test (--build commits or --from-image digests), and the deployment's namespace, compute class, labels and annotations (--namespace, --node-selector, --label, --annotation); it starts one gVisor Job of that image, half an hour or more with two builds, which fetches the commits from GitHub, and nothing of its own"
     },
     {
       "script": "role-holders-real-sessions.sh",

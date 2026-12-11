@@ -25,7 +25,7 @@ import {
   QueryClientProvider,
   type QueryKey,
 } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, render, renderHook, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -36,6 +36,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
@@ -56,6 +57,7 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -119,13 +121,13 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { nodeLineOf, Publisher, publishedNames, publishedTree } from "./projection-fixture";
-import { EditorBox } from "./StagedDocument";
+import { FollowingReaderActsProvider } from "./reader-acts";
+import { EditorBox, ROW_EDITOR_UNDO } from "./StagedDocument";
 import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
-import { FAILED_READ_RETRY } from "./slots/failed-read-line";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
-import { TAB_STOP_ROW } from "./tree-focus";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
 
@@ -555,8 +557,8 @@ function renderPageTree(
     ask: (id: string | undefined, focusBranch: boolean) =>
       act(async () => held.ask?.(id, focusBranch)),
     focusBranch: (next: boolean) => act(async () => held.focusBranch?.(next)),
-    land: (under: string, to: Landing["to"] = "newest") =>
-      act(async () => held.writer?.land({ to, under: { id: under, kind: "comment" } })),
+    land: (under: string, to: Landing["to"] = "newest", mayFocus?: () => boolean) =>
+      act(async () => held.writer?.land({ mayFocus, to, under: { id: under, kind: "comment" } })),
     redraw: (drawn: TreeNode) => view.rerender(draw(drawn)),
     show: (shown: boolean) => act(async () => held.show?.(shown)),
     view,
@@ -777,7 +779,7 @@ test("the whole tree is one tab stop, and the focused row's keys work its contro
 test("Enter sends the change the reader typed, instead of putting a caret in the row", async () => {
   setViewport(1440);
   const user = userEvent.setup();
-  const sent = spyOn(api, "createComment").mockResolvedValue({ id: "comment-1" } as never);
+  const sent = answerIssueComments().mockResolvedValue({ id: "comment-1" } as never);
   const read = readSpecText();
   const root = node({
     children: [
@@ -880,7 +882,7 @@ test("Send change keeps the focus on its decision's row while the comment is out
   setViewport(1440);
   const user = userEvent.setup();
   const answer = Promise.withResolvers<never>();
-  const sent = spyOn(api, "createComment").mockReturnValue(answer.promise);
+  const sent = answerIssueComments().mockReturnValue(answer.promise);
   const read = readSpecText();
   const view = renderTree(decisionTree(), {
     artifacts: [specDocument],
@@ -3944,20 +3946,18 @@ test("the keys that would change a block inside the node's decision leave it as 
   );
 });
 
-// The editor answers Backspace, Delete and Enter itself, on its own selection, which it reads from
-// the page only once the browser reports a move of the caret, a task later. Measured in a Job like
-// CI's, Backspace pressed right after ArrowRight at a heading's start acted at the start, where
-// Milkdown lowers the heading a level: the editor refused that (`holdEditsToBlock`), and the
-// letter before the caret stayed. Milkdown lowers a heading a level for Delete at its start too
-// (DowngradeHeading), so a Delete the editor answered on its own caret would be that lowering, and
-// the letter after the caret would stay. The row has the editor read the caret first
-// (`confineKey`), so each key there is the browser's delete of its letter, and the heading keeps
-// its level. happy-dom moves no caret for an arrow and deletes nothing for either key, so each
-// case makes each move and each delete the browser would, and drops happy-dom's report of a move
-// made inside the call that makes it. It moves the caret and presses the key in one task: a timer
-// the editor set as the caret went in, which a reader's first keys come long after, could
-// otherwise run between them, and read the move, or write the editor's own selection back over it
-// (its focus handler's, 20 ms on).
+// The editor answers Backspace, Delete and Enter itself, on its own selection. Milkdown lowers a
+// heading a level for Backspace and for Delete at its start (DowngradeHeading), which the editor
+// refuses (`holdEditsToBlock`): either key answered on the editor's own caret, still at the
+// heading's start right after ArrowRight, would leave the letter beside the caret as it was. The
+// editor reads the caret from the page as it handles each key (`prosemirror-view`'s keydown flush,
+// `patches/prosemirror-view@1.42.3.patch`), so each key there is the browser's delete of its
+// letter, and the heading keeps its level. happy-dom moves no caret for an arrow and deletes
+// nothing for either key, so each case makes each move and each delete the browser would, and
+// drops happy-dom's report of a move made inside the call that makes it. It moves the caret and
+// presses the key in one task: a timer the editor set as the caret went in, which a reader's first
+// keys come long after, could otherwise run between them, and read the move, or write the editor's
+// own selection back over it (its focus handler's, 20 ms on).
 for (const [key, side, at, remaining] of [
   ["Backspace", "before", 0, "A heading"],
   ["Delete", "after", 1, "Y heading"],
@@ -3997,10 +3997,11 @@ for (const [key, side, at, remaining] of [
 // Milkdown bolds the selection for Ctrl+B (Meta+B on a Mac, `Mod-b`), the editor's own: right
 // after Shift+ArrowRight selected two letters, before the browser reported the last move, the bold
 // went on the editor's own selection, still short of them - an empty one's bold is a mark for the
-// next letter typed - and the letters selected stayed as they were. The row has the editor read
-// the selection first (`confineKey`), so the bold goes on the letters selected. happy-dom moves no
-// selection for an arrow, so the case makes each move the browser would, in one task with the
-// keys, and drops happy-dom's report of it, as the Backspace case above does.
+// next letter typed - and the letters selected stayed as they were. The editor reads the selection
+// from the page as it handles the key (its keydown flush, as in the Backspace case above), so the
+// bold goes on the letters selected. happy-dom moves no selection for an arrow, so the case makes
+// each move the browser would, in one task with the keys, and drops happy-dom's report of it, as
+// the Backspace case above does.
 test("Ctrl+B right after Shift+ArrowRight in the node's paragraph bolds the letters selected", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -4046,22 +4047,21 @@ test("Ctrl+B right after Shift+ArrowRight in the node's paragraph bolds the lett
 });
 
 // While the reader composes with an input method, the input method holds the caret, and
-// ProseMirror reads the page itself as the composition starts and as it ends: the row has the
-// editor read no caret for an input method's key (`inputMethodKey`) - any key with `isComposing`,
-// or one sent unmarked with keyCode 229, as Safari sends the key that ends a composition (WebKit
-// bug 165004) - and reads it first for a plain key pressed after, as for Backspace. The case makes
-// the move and the delete the browser would, as the Backspace case above does.
+// ProseMirror reads the page itself as the composition starts and as it ends. Its keydown handler
+// (`prosemirror-view`'s `editHandlers.keydown`, with the flush of
+// `patches/prosemirror-view@1.42.3.patch`) reads no caret for an input method's key: it returns
+// before any read while a composition is in progress (`view.composing`, `inOrNearComposition`),
+// and it skips the flush for keyCode 229, which Chromium and Firefox send for each key in a
+// composition, marked `isComposing`, and Safari unmarked for the key that ends one (WebKit bug
+// 165004). It reads the caret as it handles a plain key pressed after, as for Backspace. The case
+// sends no `compositionstart`, so each of its input method's keys is skipped for its keyCode 229,
+// and it makes the move and the delete the browser would, as the Backspace case above does.
 test("an input method's key has the row's editor read no caret, and a plain Backspace after it does", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await editLive(user, liveBlocks(heading("r1", 2, "YA heading")));
   const before = blocksOf(view);
   const restore = dropSelectionReports();
-  let reports = 0;
-  const count = () => {
-    reports += 1;
-  };
-  document.addEventListener("selectionchange", count);
   try {
     const words = wordsOf(editable, "r1");
     const ownOffset = () => view.state.selection.$head.parentOffset;
@@ -4074,19 +4074,15 @@ test("an input method's key has the row's editor read no caret, and a plain Back
     expect(ownOffset(), "the editor read the move before the browser reported it").toBe(0);
     for (const [key, modifiers] of [
       ["Process", KEY_CODE_229],
-      ["a", COMPOSING],
-      ["Backspace", COMPOSING],
+      ["a", { ...COMPOSING, keyCode: 229 }],
+      ["Backspace", { ...COMPOSING, keyCode: 229 }],
       ["Backspace", KEY_CODE_229],
     ] as const) {
-      reports = 0;
       pressIn(editable, key, modifiers);
-      expect(reports, `${key} pressed in a composition had the editor read the caret`).toBe(0);
+      expect(ownOffset(), `${key} pressed in a composition had the editor read the caret`).toBe(0);
     }
     expect(ownOffset(), "the editor read the caret during the composition").toBe(0);
-    reports = 0;
-    const left = pressIn(editable, "Backspace");
-    expect(reports, "Backspace after the composition had the editor read no caret").toBe(1);
-    if (left) {
+    if (pressIn(editable, "Backspace")) {
       await changePage(() => {
         words.deleteData(0, 1);
         window.getSelection()?.collapse(words, 0);
@@ -4097,19 +4093,17 @@ test("an input method's key has the row's editor read no caret, and a plain Back
       "Backspace after the composition did not delete the letter before the caret"
     ).toEqual(withWords(before, "r1", "A heading"));
   } finally {
-    document.removeEventListener("selectionchange", count);
     restore();
   }
 });
 
-// The row has its editor read the caret before a key the editor answers (`confineKey`), and that
-// read is the document's `selectionchange`, which every listener on the page hears. The editor's
-// action bar reads each one on a touch selection as the reader's new selection, which it hides and
-// shows again 400 ms later (`@legion/proof-editor`'s `dispatch-action-bar.ts`): read before every
-// key, the bar blinked at each Ctrl+C on a touch device with a keyboard. The read is made only
-// where the page's selection is not the editor's own, so Ctrl+C on a selection the editor holds
-// leaves the bar showing. The bar reads a selection as a touch one from the reader's last touch on
-// the editable, which the case makes as the browser reports it, before the selection.
+// The editor's action bar reads each `selectionchange` of the document on a touch selection as the
+// reader's new selection, which it hides and shows again 400 ms later (`@legion/proof-editor`'s
+// `dispatch-action-bar.ts`). The editor reads the caret itself as it handles a key
+// (`prosemirror-view`'s keydown flush, `patches/prosemirror-view@1.42.3.patch`) and sends no
+// `selectionchange`, so nothing the bar hears happens on Ctrl+C, and the bar stays showing. The
+// bar reads a selection as a touch one from the reader's last touch on the editable, which the
+// case makes as the browser reports it, before the selection.
 test("Ctrl+C on a touch selection the row's editor holds leaves its action bar showing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -5032,6 +5026,184 @@ test("a hold let go changes none of its editor's plugins, and refuses no edit fr
       updates.mockRestore();
     }
     expect(changes, "letting go of the hold changed the editor's plugins").toBe(0);
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});
+
+// Two rows of one document share its one editor, and the hold goes with the row being edited.
+// The page makes that editor with its own history (`StagedDocument.tsx`'s `ROW_EDITOR_UNDO`), so
+// Mod+Z is a transaction of the editor's own, which the hold checks (`holdEditsToBlock`): in row B
+// it takes back row B's edit, and not the reader's earlier edit in row A's block.
+test("Mod+Z in a row's editor takes back that row's edit and none an earlier row made", async () => {
+  const room = liveRoom();
+  room.server.getXmlFragment("prosemirror").insert(0, liveBlocks().map(roomBlock));
+  const root = document.createElement("div");
+  document.body.append(root);
+  const handle = await createEditor(root, {
+    awareness: null,
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    undo: ROW_EDITOR_UNDO,
+    user: { color: "#f59e0b", name: "alice" },
+    watchPicture: () => () => {},
+    ydoc: room.browser,
+  });
+  const { view } = handle;
+  // The block of the row being edited: row A's, then row B's.
+  let rowBlock = "r0";
+  // The row's caret put at the start of its block, and an `X` typed there.
+  const typeInRow = () => {
+    let at = -1;
+    view.state.doc.descendants((node, position) => {
+      if (node.attrs.blockId === rowBlock) at = position + 1;
+      return at < 0;
+    });
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+    typeInEditor(view, "X");
+  };
+  // `Mod-z` is the key of the platform the editor's keymap read as it loaded
+  // (`prosemirror-keymap`).
+  const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
+  try {
+    const held = Promise.withResolvers<void>();
+    nodeCaret.holdEditsToBlock(view, () => rowBlock, nodeCaret.loadEditsHold(), held.resolve);
+    await held.promise;
+    const before = blocksOf(view);
+    expect(before, "the editor did not draw the document").toHaveLength(3);
+    typeInRow();
+    const rowA = withWords(before, "r0", "XThe words above the statement.");
+    expect(blocksOf(view), "row A's edit did not go in").toEqual(rowA);
+    rowBlock = "r1";
+    typeInRow();
+    expect(blocksOf(view), "row B's edit did not go in").toEqual(
+      withWords(rowA, "r1", "XA statement of the spec.")
+    );
+
+    pressIn(view.dom, "z", { [mod]: true });
+    expect(blocksOf(view), "Mod+Z in row B did not take back row B's edit alone").toEqual(rowA);
+    pressIn(view.dom, "z", { [mod]: true });
+    expect(blocksOf(view), "Mod+Z in row B took back row A's edit").toEqual(rowA);
+  } finally {
+    await handle.destroy();
+    root.remove();
+  }
+});
+
+// What this row guards against is an Undo or Redo key that goes on to a keymap once the row's
+// editor has none of its own history left. The collaboration's keymap (`@milkdown/plugin-collab`)
+// undoes through y-prosemirror, whose Undo comes back from the room as the collaboration's change,
+// which the hold lets through, so a manager there that recorded the editor's own Undo in row A as
+// a step would put the edit the reader undid back into row A's block while row B holds the editor.
+// And `prosemirror-keymap` reads a Mod+Shift+Z whose key is "z", as a browser reports it with Caps
+// Lock on, again as Mod+Z once Redo declines it, so its Undo would take row B's redone edit back.
+// Two guards close it (`ROW_EDITOR_UNDO`): the editor answers each Undo and Redo key with its own
+// history before any keymap sees it, even with nothing left to undo or redo
+// (`@legion/proof-editor`'s `withLocalUndoKeys`), and y-prosemirror's manager records nothing
+// (`connectWithLocalUndo`). So neither Mod+Z, nor any Redo key once row B's own edit is redone,
+// changes the document or the room's.
+// The row takes the editor as the page constructs it (`beforeBuild`), so its hold is on before
+// the collaboration's plugins are made, and nothing changes the editor's plugins after them:
+// y-prosemirror's manager stops recording once its plugin's view is made again. The reader undoes
+// row A's edit later, past the 500 ms within which each history joins one edit to the next.
+test("Mod+Z, Mod+Shift+Z and Mod+Y in a row's editor whose own history is spent change nothing", async () => {
+  const room = liveRoom();
+  // The document as the room holds it.
+  const roomDocument = room.server.getXmlFragment("prosemirror");
+  roomDocument.insert(0, liveBlocks().map(roomBlock));
+  const root = document.createElement("div");
+  document.body.append(root);
+  // The block of the row being edited: row A's, then row B's.
+  let rowBlock = "r0";
+  const parts = nodeCaret.loadEditsHold();
+  await parts;
+  const held = Promise.withResolvers<void>();
+  const handle = await createEditor(root, {
+    awareness: null,
+    beforeBuild: (view) => {
+      nodeCaret.holdEditsToBlock(view, () => rowBlock, parts, held.resolve);
+    },
+    blockSchema: compiledBlockSchema,
+    onAskBlockHosts: () => {},
+    undo: ROW_EDITOR_UNDO,
+    user: { color: "#f59e0b", name: "alice" },
+    watchPicture: () => () => {},
+    ydoc: room.browser,
+  });
+  const { view } = handle;
+  // The row's caret put at the start of its block, and an `X` typed there.
+  const typeInRow = () => {
+    let at = -1;
+    view.state.doc.descendants((node, position) => {
+      if (node.attrs.blockId === rowBlock) at = position + 1;
+      return at < 0;
+    });
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, at)));
+    typeInEditor(view, "X");
+  };
+  // `Mod-z` is the key of the platform the editor's keymap read as it loaded
+  // (`prosemirror-keymap`).
+  const mod = MAC_PLATFORM.test(navigator.platform) ? "metaKey" : "ctrlKey";
+  // Each Redo key as a browser reports it: Shift+Z as key "Z" with key code 90, through which
+  // `prosemirror-keymap` finds `Mod-Shift-z`, and, with Caps Lock on, as key "z", which it finds by
+  // that name.
+  const redoKeys = [
+    ["Mod+Shift+Z", "Z", { keyCode: 90, shiftKey: true }],
+    ["Mod+Y", "y", { keyCode: 89 }],
+    ["Mod+Shift+Z read as key z", "z", { keyCode: 90, shiftKey: true }],
+  ] as const;
+  try {
+    await held.promise;
+    const before = blocksOf(view);
+    expect(before, "the editor did not draw the document").toHaveLength(3);
+    jest.useFakeTimers();
+    try {
+      typeInRow();
+      expect(blocksOf(view), "row A's edit did not go in").toEqual(
+        withWords(before, "r0", "XThe words above the statement.")
+      );
+      await jump(1000);
+      pressIn(view.dom, "z", { [mod]: true });
+      expect(blocksOf(view), "Mod+Z in row A did not take back row A's edit").toEqual(before);
+      rowBlock = "r1";
+      typeInRow();
+      const rowB = withWords(before, "r1", "XA statement of the spec.");
+      expect(blocksOf(view), "row B's edit did not go in").toEqual(rowB);
+      const typed = roomDocument.toString();
+      pressIn(view.dom, "z", { [mod]: true });
+      expect(blocksOf(view), "Mod+Z in row B did not take back row B's edit").toEqual(before);
+      const spent = roomDocument.toString();
+      pressIn(view.dom, "z", { [mod]: true });
+      expect(
+        blocksOf(view),
+        "Mod+Z in row B with its own history spent changed the document"
+      ).toEqual(before);
+      expect(
+        roomDocument.toString(),
+        "Mod+Z in row B with its own history spent changed the room's"
+      ).toBe(spent);
+
+      const [, redoKey, redoHeld] = redoKeys[0];
+      pressIn(view.dom, redoKey, { [mod]: true, ...redoHeld });
+      expect(blocksOf(view), "Mod+Shift+Z in row B did not redo row B's edit").toEqual(rowB);
+      expect(
+        roomDocument.toString(),
+        "Mod+Shift+Z in row B left the room's document unlike row B's"
+      ).toBe(typed);
+      for (const [name, key, keyHeld] of redoKeys) {
+        pressIn(view.dom, key, { [mod]: true, ...keyHeld });
+        expect(blocksOf(view), `${name} with nothing left to redo changed the document`).toEqual(
+          rowB
+        );
+        expect(
+          roomDocument.toString(),
+          `${name} with nothing left to redo changed the room's`
+        ).toBe(typed);
+      }
+    } finally {
+      realClock();
+    }
   } finally {
     await handle.destroy();
     root.remove();
@@ -8673,6 +8845,33 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
   expect(tree.writer()?.landing).toBeUndefined();
 });
 
+// Keeps the send's watch through the read drawing its row; the module doc of
+// `components/focus-place.ts` states the rule.
+test("a write's landing leaves the focus where the reader moved before its new row was drawn", async () => {
+  setViewport(1440);
+  const comment = (id: string) =>
+    node({ author: { id: "alice", kind: "user" }, id, text: id, type: "comment" });
+  const root = node({
+    children: [comment("comment-1"), comment("comment-2")],
+    id: KEY,
+    type: "issue",
+  });
+  const tree = renderPageTree(root);
+  const { container } = tree.view;
+  await waitFor(() => expect(focusedRow(container)).toBe("comment-1"));
+  const { result, unmount } = renderHook(() => useLeavingWatch());
+  const from = rowsFor(container, "comment-1")[0];
+  if (from === undefined) throw new Error("the first row was not drawn");
+  result.current.start(true, (node) => from.contains(node));
+  await tree.land(KEY, "newest", () => result.current.held() !== undefined);
+  await userEvent.keyboard("j");
+  expect(focusedRow(container)).toBe("comment-2");
+  tree.redraw({ ...root, children: [...root.children, comment("comment-3")] });
+  await waitFor(() => expect(tree.writer()?.landing).toBeUndefined());
+  expect(focusedRow(container)).toBe("comment-2");
+  unmount();
+});
+
 // The reviewer's finding on the landing: one the writer already holds as the tree mounts was
 // asked for while no outline was drawn - under a view drawn in the tree's place, or before a
 // reload - and the reader has been elsewhere since. Drawing the outline ends it and takes them
@@ -9329,9 +9528,11 @@ test("the outline says the issue holds nothing only once the reads its nodes com
         <QueryClientProvider client={client}>
           <KeymapProvider>
             <MarginProvider>
-              <ProvidersSlot issue={issue} route={route}>
-                <BodySlot issue={issue} route={route} />
-              </ProvidersSlot>
+              <FollowingReaderActsProvider>
+                <ProvidersSlot issue={issue} route={route}>
+                  <BodySlot issue={issue} route={route} />
+                </ProvidersSlot>
+              </FollowingReaderActsProvider>
             </MarginProvider>
           </KeymapProvider>
         </QueryClientProvider>
@@ -9561,9 +9762,11 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <MarginProvider>
-            <ProvidersSlot issue={issue} route={route}>
-              {shown ? <BodySlot issue={issue} route={route} /> : null}
-            </ProvidersSlot>
+            <FollowingReaderActsProvider>
+              <ProvidersSlot issue={issue} route={route}>
+                {shown ? <BodySlot issue={issue} route={route} /> : null}
+              </ProvidersSlot>
+            </FollowingReaderActsProvider>
           </MarginProvider>
         </KeymapProvider>
       </QueryClientProvider>
@@ -9590,6 +9793,66 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
   }
 });
 
+// The page's opening answers the address the reader followed, and the following's watch
+// (`FollowingReaderActsProvider`) starts above the issue's read, where the outline's own starts
+// as the outline mounts. A key the reader pressed while the issue was still loading, with the
+// focus on the page itself, is an act of that following: the outline drawn after it opens on no
+// row, where one drawn before any act opens on its first. See the module doc of
+// `components/focus-place.ts`.
+test("an outline drawn after the reader acted since following its address opens on no row", async () => {
+  setViewport(1440);
+  const issue: IssueDetails = { ...issueDetails(), artifacts: [] };
+  const route = { key: KEY, kind: "issue" } as const;
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  seedBodyReads(client, { comments: TWO_THREADS });
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  // The page while the issue's read is out (`shown` false) and once it has answered.
+  const draw = (shown: boolean) => (
+    <MemoryRouter initialEntries={[buildIssuePath(route)]}>
+      <QueryClientProvider client={client}>
+        <KeymapProvider>
+          <MarginProvider>
+            <FollowingReaderActsProvider>
+              <ProvidersSlot issue={issue} route={route}>
+                {shown ? <BodySlot issue={issue} route={route} /> : null}
+              </ProvidersSlot>
+            </FollowingReaderActsProvider>
+          </MarginProvider>
+        </KeymapProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const unacted = render(draw(false));
+    unacted.rerender(draw(true));
+    await waitFor(() =>
+      expect(
+        focusedRow(unacted.container),
+        "the outline drawn before the reader acted opened on no row"
+      ).toBe("head-a")
+    );
+    unacted.unmount();
+
+    const view = render(draw(false));
+    // Shift alone, which moves nothing, with the focus on the page itself.
+    act(() => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Shift" }));
+    });
+    view.rerender(draw(true));
+    await waitFor(() => expect(rowsFor(view.container, "head-a")).not.toEqual([]));
+    await nextFrame();
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the page's opening took the focus after the reader acted before the outline was drawn"
+    ).toBe(document.body);
+  } finally {
+    names.mockRestore();
+  }
+});
+
 /** The page's body at the address the router holds, as the page's root draws it
  *  (`IssueOutlinePage.tsx`): the route read from the address at every render. `held.navigate`
  *  is what a link followed calls. `Slot` is what draws the address: the body, or the stage that
@@ -9607,10 +9870,12 @@ function AddressedBody({
   held.navigate = useNavigate();
   const route = parseIssuePath(pathname, search) ?? ({ key: KEY, kind: "issue" } as const);
   return (
-    <ProvidersSlot issue={issue} route={route}>
-      <IssueScope />
-      <Slot issue={issue} route={route} />
-    </ProvidersSlot>
+    <FollowingReaderActsProvider>
+      <ProvidersSlot issue={issue} route={route}>
+        <IssueScope />
+        <Slot issue={issue} route={route} />
+      </ProvidersSlot>
+    </FollowingReaderActsProvider>
   );
 }
 
@@ -10096,13 +10361,11 @@ async function moveOnFromFirstRow(user: UserEvent, container: HTMLElement): Prom
   expect(focusedRow(container), "j left the focus on no row").toBeDefined();
 }
 
-// The mark that lets a line take the focus after the reader acted was held on the fallback's own
-// box, which the outline is not drawn in: a reader who had moved to a row of the outline by a key
-// while the item's read was out lost the focus with the outline as the line replaced it, and the
-// line took none, leaving it on the page's body. The mark is the body's box's, which holds the
-// outline and every line drawn in its place, so the line takes the focus the outline took off the
-// page with it.
-test("an item's failure drawn in place of the outline after the reader moved to a row takes the focus", async () => {
+// A reader who moved to a row of the outline by a key while the item's read was out loses the
+// focus with the outline as the line replaces it. That loss is no act of the reader's - the item's
+// read answering took the outline away - so the focus stays on the page's body, as on every page
+// of Dispatch; after an act a line takes it only for a loss the reader's own Retry caused.
+test("an item's failure drawn in place of the outline after the reader moved to a row leaves the focus on the body", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
@@ -10117,15 +10380,62 @@ test("an item's failure drawn in place of the outline after the reader moved to 
     await moveOnFromFirstRow(user, body.view.container);
 
     await act(async () => answer.reject(noSuchComment()));
-    const heading = await waitFor(() =>
-      body.view.getByRole("heading", { name: "Comment not found" })
+    await waitFor(() => body.view.getByRole("heading", { name: "Comment not found" }));
+    expect(body.view.queryByRole("tree"), "the outline stayed beside the line").toBeNull();
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the line that names no comment, drawn in place of the outline the reader had moved in, took the focus off the page's body"
+    ).toBe(document.body);
+  } finally {
+    names.mockRestore();
+    read.mockRestore();
+  }
+});
+
+// The reader moves to a row of the outline while the item's read is out, and a read takes that
+// row away while the outline stays - another session deleted the comments - so the focus falls to
+// the page's body, a loss no act of the reader's caused. A line that took any focus on the body
+// after the reader acted, wherever the focus had been on the body's box, would take it off the
+// body once the item's read answered and the line that names no comment was drawn. The read here
+// drops every comment, not the reader's alone, so no row is left for the focus to move to: a
+// focused row a render drops gives the focus to the nearest row still drawn where the reader's
+// own act dropped it (`IssueTree`).
+test("a line drawn after a read took away the outline's row the reader moved to leaves the focus on the body", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const answer = Promise.withResolvers<never>();
+  const read = spyOn(api, "getComment").mockReturnValue(answer.promise);
+  try {
+    const body = renderAddressedBody(
+      buildIssuePath({ id: GONE_COMMENT, key: KEY, kind: "comment" }),
+      TWO_THREADS
     );
-    await waitFor(() =>
-      expect(
-        document.activeElement,
-        "the line that names no comment, drawn in place of the outline the reader had moved in, left the focus on the page's body"
-      ).toBe(heading)
-    );
+    const { container } = body.view;
+    await waitFor(() => expect(read).toHaveBeenCalledWith(GONE_COMMENT));
+    await moveOnFromFirstRow(user, container);
+    const moved = focusedRow(container);
+    if (moved === undefined) throw new Error("j left the focus on no row");
+
+    await act(async () => {
+      body.client.setQueryData(["comments", KEY], []);
+    });
+    await waitFor(() => expect(rowsFor(container, moved)).toEqual([]));
+    expect(body.view.queryByRole("tree"), "the outline left the page with the row").not.toBeNull();
+    expect(
+      document.activeElement,
+      "the row's leaving left the focus on an element, not the page's body"
+    ).toBe(document.body);
+
+    await act(async () => answer.reject(noSuchComment()));
+    await waitFor(() => body.view.getByRole("heading", { name: "Comment not found" }));
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the line that names no comment, drawn after a read took away the row the reader had moved to, took the focus off the page's body"
+    ).toBe(document.body);
+    body.view.unmount();
   } finally {
     names.mockRestore();
     read.mockRestore();
@@ -10188,10 +10498,10 @@ test("a line drawn after the reader's row left the outline and they pressed a co
 // The line saying the outline holds no row of the block a `#b-` address names is drawn once the
 // last of the tree's reads answers, which can be after a read that answered first drew the rows
 // and the reader moved to one of them by keys: the page places no focus of its own until every
-// read has answered, so they entered the outline with Tab. Drawn in place of the outline, the
-// line takes the focus the outline took off the page with it, as an item's line does. Here the
+// read has answered, so they entered the outline with Tab. No act of the reader's takes the
+// outline away as the line is drawn in its place, so the focus stays on the page's body. Here the
 // messages' read is the last to answer.
-test("the line that names no row of a block, drawn in place of the outline after the reader moved to a row, takes the focus", async () => {
+test("the line that names no row of a block, drawn in place of the outline after the reader moved to a row, leaves the focus on the body", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
@@ -10210,13 +10520,12 @@ test("the line that names no row of a block, drawn in place of the outline after
     await moveOnFromFirstRow(user, view.container);
 
     await act(async () => answer.resolve([]));
-    const title = await waitFor(() => view.getByRole("heading", { name: "No row for this block" }));
-    await waitFor(() =>
-      expect(
-        document.activeElement,
-        "the line that names no row of the block, drawn in place of the outline the reader had moved in, left the focus on the page's body"
-      ).toBe(title)
-    );
+    await waitFor(() => view.getByRole("heading", { name: "No row for this block" }));
+    await nextFrame();
+    expect(
+      document.activeElement,
+      "the line that names no row of the block, drawn in place of the outline the reader had moved in, took the focus off the page's body"
+    ).toBe(document.body);
     view.unmount();
   } finally {
     names.mockRestore();
@@ -10280,16 +10589,15 @@ test("a line drawn after the focus left a portal inside the outline's box for a 
 
 // happy-dom fires nothing at a focused element it takes out of the page, where Chromium fires blur
 // and focusout, their relatedTarget null, while the element is still connected (measured in
-// Chromium 156). The case fires them as Chromium does, at the focused row as React takes the
-// outline out to draw the line in its place. Heard as the focus leaving the box for nowhere, that
-// focusout cleared the mark, and the line took no focus, though the focus fell to the page's body
-// with the outline it was on: the line takes it.
-test("a line drawn in place of the outline takes the focus though taking out the focused row fires focusout, as Chromium does", async () => {
+// Chromium 156). The case fires them as Chromium does, at the focused Retry as React takes the
+// failure out to draw, in its place, the line its read answered with. The line takes the focus:
+// the reader's own Retry took it off the page, and a focusout says nothing of where the reader
+// moved, which only a focus coming into something outside the body's box, or a press there, does.
+test("a line drawn in place of the failure whose Retry the reader pressed takes the focus though taking out the focused Retry fires focusout, as Chromium does", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const answer = Promise.withResolvers<never>();
-  const read = spyOn(api, "getComment").mockReturnValue(answer.promise);
+  const read = spyOn(api, "getComment").mockRejectedValueOnce(serverDown());
   const removeChild = Node.prototype.removeChild;
   // The focusouts fired at a focused element as it was taken out of the page.
   let fired = 0;
@@ -10298,8 +10606,14 @@ test("a line drawn in place of the outline takes the focus though taking out the
       buildIssuePath({ id: GONE_COMMENT, key: KEY, kind: "comment" }),
       TWO_THREADS
     );
-    await waitFor(() => expect(read).toHaveBeenCalledWith(GONE_COMMENT));
-    await moveOnFromFirstRow(user, body.view.container);
+    const retry = await waitFor(() =>
+      body.view.getByRole("button", { name: CONTROL_LABELS.retry })
+    );
+    const again = Promise.withResolvers<never>();
+    read.mockReturnValueOnce(again.promise);
+    await user.click(retry);
+    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
+    expect(document.activeElement, "the Retry pressed lost the focus").toBe(retry);
 
     const removals = spyOn(Node.prototype, "removeChild").mockImplementation(function (
       this: Node,
@@ -10315,18 +10629,18 @@ test("a line drawn in place of the outline takes the focus though taking out the
     } as typeof Node.prototype.removeChild);
     let heading: HTMLElement;
     try {
-      await act(async () => answer.reject(noSuchComment()));
+      await act(async () => again.reject(noSuchComment()));
       heading = await waitFor(() => body.view.getByRole("heading", { name: "Comment not found" }));
     } finally {
       removals.mockRestore();
     }
-    expect(fired, "taking the outline out of the page fired no focusout at the focused row").toBe(
+    expect(fired, "taking the failure out of the page fired no focusout at the focused Retry").toBe(
       1
     );
     await waitFor(() =>
       expect(
         document.activeElement,
-        "the line that names no comment, drawn in place of the outline whose focused row fired focusout as it was taken out, left the focus on the page's body"
+        "the line that names no comment, drawn in place of the failure whose focused Retry fired focusout as it was taken out, left the focus on the page's body"
       ).toBe(heading)
     );
   } finally {

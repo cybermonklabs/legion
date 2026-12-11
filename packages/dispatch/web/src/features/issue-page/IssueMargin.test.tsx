@@ -93,6 +93,7 @@ import {
   FilledMarginSlot,
   type MarginDrawer,
   MarginSlotProvider,
+  useMarginDrawerState,
   useMarginSlotFill,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
@@ -107,6 +108,7 @@ import {
   STATE_LINES,
 } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+import { FollowingReaderActsProvider } from "./reader-acts";
 import { architecture, offPageColours } from "./shared-controls-fixture";
 import { PAGE_SIZE, SHOW_MORE, showMoreName } from "./show-more-fixture";
 import { DetailsSlot } from "./slots/details";
@@ -201,6 +203,7 @@ function filesRow(): HTMLElement {
 
 /** An open Details drawer, whose `setOpen` and `setPage` do nothing. */
 const OPEN_DRAWER: MarginDrawer = {
+  closedByReader: () => false,
   open: true,
   setOpen: () => undefined,
   setPage: () => undefined,
@@ -242,16 +245,18 @@ function renderDetails(
         <MarginProvider>
           <ReferenceNamesProvider>
             <MarginSlotProvider drawer={inDrawer}>
-              <NoTooltips>
-                <CachedIssue>
-                  {(details, state) => (
-                    <>
-                      {beside?.(details)}
-                      <Details issue={details} state={state} />
-                    </>
-                  )}
-                </CachedIssue>
-              </NoTooltips>
+              <FollowingReaderActsProvider>
+                <NoTooltips>
+                  <CachedIssue>
+                    {(details, state) => (
+                      <>
+                        {beside?.(details)}
+                        <Details issue={details} state={state} />
+                      </>
+                    )}
+                  </CachedIssue>
+                </NoTooltips>
+              </FollowingReaderActsProvider>
             </MarginSlotProvider>
           </ReferenceNamesProvider>
         </MarginProvider>
@@ -1182,6 +1187,63 @@ test("on a closed issue, leaving the blocked-by editor hands the focus to the fi
       "Escape in the blocked-by editor of a closed issue did not give the focus to the first issue it waits on"
     ).toBe(within(detailsRow(PROPERTY_LABELS.blocked_by)).getByRole("link", { name: "CORE-3" }));
   } finally {
+    unmount();
+    restore();
+  }
+});
+
+// The editor's Save and Cancel are held while its save is out, never disabled, so the reader's
+// own save keeps the focus in the editor until it lands, and the editor hands that focus back to
+// the row's control as it closes (the rows above). A focus on the page's body as the save lands
+// says only that a control went, not who took it: here the reader moved to the parent's link
+// while the save was out, and another session cleared the parent, which took the link away. The
+// editor closing as the save lands leaves that focus on the body, as every page of Dispatch
+// leaves a loss no act of the reader's caused, rather than taking it for the save's own.
+test("a blocked-by save that lands after a live update took away the control the reader moved to leaves the focus on the body", async () => {
+  const user = userEvent.setup();
+  const { getIssue, patchIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({ ...issue, parent: "CORE-2" });
+  const saving = Promise.withResolvers<Issue>();
+  patchIssue.mockImplementationOnce(() => saving.promise);
+  const { queryClient, unmount } = renderDetails();
+
+  try {
+    await user.click(
+      await screen.findByRole("button", { name: blockedByControlName("CORE-1", 0) })
+    );
+    await user.click(await screen.findByLabelText("Issues CORE-1 waits on"));
+    await user.paste("CORE-3");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    expect(
+      screen.getByLabelText("Issues CORE-1 waits on"),
+      "the save left the editor's box without the focus"
+    ).toHaveFocus();
+
+    const parentLink = await within(detailsRow(PROPERTY_LABELS.parent)).findByRole("link", {
+      name: "CORE-2",
+    });
+    act(() => parentLink.focus());
+    drawIssue(getIssue, queryClient, { ...issue, parent: null });
+    await waitFor(() => expect(parentLink).not.toBeInTheDocument());
+    expect(document.activeElement, "the parent's link went with the focus elsewhere").toBe(
+      document.body
+    );
+
+    await act(async () => {
+      saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
+      await saving.promise;
+    });
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Issues CORE-1 waits on")).not.toBeInTheDocument()
+    );
+    await settleFocus();
+    expect(
+      document.activeElement,
+      "the save landing took the focus off the page's body a live update had left it on"
+    ).toBe(document.body);
+  } finally {
+    saving.resolve(narrowIssue({ ...issue, blocked_by: ["CORE-3"] }));
     unmount();
     restore();
   }
@@ -3475,12 +3537,10 @@ test("closing References or Details takes an open Referenced by list, and its re
   }
 });
 
-// Details' reads of the titles of the issues this one waits on, of what waits on it and the
-// titles of those, of what references it and of the projects, whose gated steps a top-level
-// issue's approvals name and whose default repository the Repository row suggests, are each read
-// again by the events that change them (`api/event-refresh.ts`), so in Details a window focus
-// past the app's 30 s staleness reads none of them again. The reader's state keeps the app's
-// defaults, so its second read shows the focus was handled.
+// Events refresh the blocker titles, Blocks, their titles, the Referenced by list and the
+// project list for Repository. Approval reads the gate from the issue instead. A window focus
+// past the app's 30 s staleness reads none of those lists again. The reader's state keeps the
+// default, so its second read shows that the focus was handled.
 test("in Details, a window focus past 30 s reads no blocker's title, Blocks, Blocks' titles, Referenced by or project again", async () => {
   const user = userEvent.setup();
   const { getIssue, getMyState, restore } = stubIssueApi();
@@ -4902,6 +4962,83 @@ test("with no checkVisibility, Add still lists a control that takes a press", as
   }
 });
 
+// Details' history holds no control an entry of Add's reaches, and a long one keeps drawing names
+// into its entries while its reads answer. Each read of Add's asks of a control whether it is
+// drawn (`checkVisibility()`), which lays the page out, so a change made inside the history alone
+// reads nothing, and a change of a control outside it is still read.
+test("Add reads no control on a change inside Details' history, and reads one on a change of a control outside it", async () => {
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  // Open, Details reads what waits on the issue.
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue(NOTHING_REFERENCES);
+  getIssue.mockResolvedValue(advancesOnly);
+  const { unmount } = renderDetails(undefined, OPEN_DRAWER);
+  let visibility: Mock<Element["checkVisibility"]> | undefined;
+  try {
+    await screen.findByRole("link", { name: "CORE-3" });
+    const history = await screen.findByTestId("issue-history");
+    await waitFor(() =>
+      expect(
+        within(history).queryByText(ANSWER_LINES.loading_history),
+        "the history is still reading"
+      ).toBeNull()
+    );
+    const control = await screen.findByRole("button", { name: addPriorityControlName("CORE-1") });
+    await waitFor(() =>
+      expect(addMenuControl(), "Advances has no value, but Details draws no Add").not.toBeNull()
+    );
+    expect(
+      !history.contains(control) &&
+        (control.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
+      "the history is not drawn after the control of Advances"
+    ).toBe(true);
+    const heading = history.querySelector("h2");
+    if (heading === null) throw new Error("the history drew no heading");
+    await act(async () => {
+      await nextFrame();
+    });
+
+    visibility = spyOn(Element.prototype, "checkVisibility");
+    // An element drawn into the history, then named, styled and hidden, then taken out: each a
+    // change Add watches for (`WATCHED`), made inside the history.
+    const drawnName = document.createElement("span");
+    await act(async () => {
+      heading.append(drawnName);
+      drawnName.setAttribute("aria-label", "A name the history drew");
+      drawnName.setAttribute("class", "italic");
+      drawnName.setAttribute("aria-hidden", "true");
+    });
+    await act(async () => drawnName.remove());
+    expect(
+      visibility,
+      "a change inside the history alone read the controls Add reaches"
+    ).not.toHaveBeenCalled();
+    expect(addMenuControl(), "a change inside the history took Add away").not.toBeNull();
+
+    await act(async () => control.setAttribute("aria-disabled", "true"));
+    await waitFor(() =>
+      expect(addMenuControl(), "Add lists Advances while its control refuses a press").toBeNull()
+    );
+    await act(async () => control.removeAttribute("aria-disabled"));
+    await waitFor(() =>
+      expect(
+        addMenuControl(),
+        "the control of Advances takes a press again, but Details draws no Add"
+      ).not.toBeNull()
+    );
+    expect(
+      visibility,
+      "Add listed Advances again without asking whether its control is drawn"
+    ).toHaveBeenCalled();
+  } finally {
+    unmount();
+    visibility?.mockRestore();
+    getReferences.mockRestore();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
 /** Details as the shell's drawer draws it: the details slot, whose panel the drawer's `aside`
  *  holds under a box of the sheet's own (`MarginSheet.tsx`'s `SheetBody`, which the phone's
  *  sheet hides while a margin thread is open), the box found by the test id `sheet-body`. */
@@ -4914,7 +5051,9 @@ function renderDetailsDrawer(details: IssueDetails) {
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
               <div data-testid="sheet-body">
                 <MarginBody />
@@ -5062,10 +5201,46 @@ test("Add lists Assignee once a header drawn after it draws the assignee's contr
   }
 });
 
+/** Details as `renderDetails` draws it, in the shell's own Details drawer, as `app.tsx` holds it
+ *  (`useMarginDrawerState`), which the reader has opened. `held.drawer` is that drawer as its
+ *  last render left it. Answers what unmounts it. */
+function renderInShellDrawer(held: { drawer?: MarginDrawer }): () => void {
+  function ShellDrawer(): ReactNode {
+    const drawer = useMarginDrawerState("CORE-1");
+    held.drawer = drawer;
+    return (
+      <MarginSlotProvider drawer={drawer}>
+        <FollowingReaderActsProvider>
+          <NoTooltips>
+            <CachedIssue>
+              {(details, state) => <Details issue={details} state={state} />}
+            </CachedIssue>
+          </NoTooltips>
+        </FollowingReaderActsProvider>
+      </MarginSlotProvider>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={detailsQueryClient()}>
+        <MarginProvider>
+          <ReferenceNamesProvider>
+            <ShellDrawer />
+          </ReferenceNamesProvider>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  act(() => held.drawer?.setOpen(true, "reader"));
+  return view.unmount;
+}
+
 // The assignee's control is in the header, which the phone's Details sheet covers, so Add's
 // Assignee closes an open Details and reaches the control two frames on, once the drawer has
 // given the focus back as it closes. The header draws that control as a select, and a script's
-// click opens no select's list, so Add puts the focus on it.
+// click opens no select's list, so Add puts the focus on it. The close is the reader's own, so an
+// opening of the page's own after it, as an address that opens Details asks one, draws Details
+// over the header no more (`useMarginDrawerState`).
 test("Add's Assignee closes an open Details, then puts the focus on the header's assignee select", async () => {
   const user = userEvent.setup();
   const { getIssue, restore } = stubIssueApi();
@@ -5079,14 +5254,18 @@ test("Add's Assignee closes an open Details, then puts the focus on the header's
   getIssue.mockResolvedValue(assigneeOnly);
   const { assignee, header } = assigneeHeader();
   document.body.append(header);
-  const setOpen = jest.fn((_open: boolean) => undefined);
-  const { unmount } = renderDetails(undefined, { ...OPEN_DRAWER, setOpen });
+  const held: { drawer?: MarginDrawer } = {};
+  const unmount = renderInShellDrawer(held);
   try {
+    expect(held.drawer?.open, "the reader's open drew no Details").toBe(true);
     await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
     await user.click(screen.getByRole("menuitem", { name: PROPERTY_LABELS.assignee }));
-    expect(setOpen.mock.calls, "Add's Assignee left Details open over the header").toEqual([
-      [false],
-    ]);
+    expect(held.drawer?.open, "Add's Assignee left Details open over the header").toBe(false);
+    act(() => held.drawer?.setOpen(true, "automatic"));
+    expect(
+      held.drawer?.open,
+      "an opening of the page's own drew Details over the header again after Add's Assignee"
+    ).toBe(false);
     await waitFor(() =>
       expect(assignee, "Add's Assignee put no focus on the header's select").toHaveFocus()
     );
@@ -5871,7 +6050,9 @@ test("the margin's own cards are drawn only while a document's editor is on the 
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <MarginBody />
             <DocumentEditor />
           </MarginSlotProvider>
@@ -5925,7 +6106,9 @@ test("a request for the Labels row opens a closed Development in the drawer that
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <MarginSlotProvider drawsSlot>
-            <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
             <aside {...{ [DETAILS_ATTRIBUTE]: "" }}>
               <MarginBody />
             </aside>
@@ -6018,7 +6201,9 @@ function renderWithKeys(details: IssueDetails) {
           <IssueKeys />
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
-              <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+              <FollowingReaderActsProvider>
+                <DetailsSlot issue={details} route={{ key: "CORE-1", kind: "issue" }} />
+              </FollowingReaderActsProvider>
               <MarginBody />
             </MarginSlotProvider>
           </MarginProvider>
@@ -6143,7 +6328,9 @@ test("with Details closed, l is on for the labels control, and off while its row
           <IssueKeys />
           <MarginProvider>
             <MarginSlotProvider drawsSlot>
-              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              <FollowingReaderActsProvider>
+                <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              </FollowingReaderActsProvider>
               {/* Closed, as the drawer draws it (`Margin.tsx`): `hidden`, which a browser draws
                   as `display: none` and happy-dom draws as nothing at all. */}
               <aside hidden style={{ display: "none" }} {...{ [DETAILS_ATTRIBUTE]: "" }}>
@@ -8410,20 +8597,21 @@ test.each(TAKEN_AWAY)(
 // on the document that waits on the reader takes them to the header.
 test("a stale approval moves no approval control", async () => {
   const { getIssue, pinReads, restore } = stubIssueApi();
+  const approval = {
+    at: "2026-09-10T00:00:00Z",
+    by: { id: "alice", kind: "user" as const },
+    carries_version: null,
+    latest_version: 3,
+    state: "stale",
+    version: 2,
+  };
   const stale: IssueDetails = {
     ...issue,
-    artifacts: [
-      {
-        ...specArtifact,
-        approval: {
-          at: "2026-09-10T00:00:00Z",
-          by: { id: "alice", kind: "user" },
-          latest_version: 3,
-          state: "stale",
-          version: 2,
-        },
-      },
+    approval_gate: [
+      { approval: null, artifact_id: null, step: "criteria" },
+      { approval, artifact_id: specArtifact.id, step: "spec" },
     ],
+    artifacts: [{ ...specArtifact, approval }],
   };
   getIssue.mockResolvedValue(stale);
   const { queryClient, unmount } = renderDetails();
@@ -8435,7 +8623,15 @@ test("a stale approval moves no approval control", async () => {
   try {
     await waitFor(() => expect(pinReads.asks).toHaveBeenCalledWith("CORE-1", "open"));
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-    await screen.findByTestId("issue-details-approval-steps");
+    const steps = await screen.findByTestId("issue-details-approval-steps");
+    expect(
+      Array.from(steps.querySelectorAll("[data-approval-step]")).map((step) =>
+        step.getAttribute("data-approval-step")
+      )
+    ).toEqual(["criteria", "spec"]);
+    expect(within(steps).getByText("Not requested")).not.toBeNull();
+    // The Repository control still reads the shared project list; Approval takes no second read.
+    expect(api.listProjects).toHaveBeenCalledTimes(1);
     expect(actions().length, "the stale approval moved Details' approval controls").toBeGreaterThan(
       0
     );

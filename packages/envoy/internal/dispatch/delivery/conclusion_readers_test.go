@@ -16,6 +16,7 @@ import (
 // documents, and no conclusion, to one class in every reader: what the intake stores for a run and
 // a job, what the measures count, and what the results read takes a concluded check run to prove.
 func TestTheIntakeTheMeasuresAndTheResultsReadUseOneClassForEachConclusion(t *testing.T) {
+	t.Parallel()
 	classes := map[string]githubapp.ConclusionClass{
 		"success":         githubapp.ClassPass,
 		"failure":         githubapp.ClassFail,

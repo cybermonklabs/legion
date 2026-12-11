@@ -4,10 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -327,10 +325,10 @@ func TestReadForDisplayReplacesANulAsEveryOtherReaderDoes(t *testing.T) {
 // node are read in name order, so two runs name the same places in the same order.
 func nulsHeld(doc *Node) []string {
 	var held []string
-	attrs := func(path string, values Attrs) {
-		for _, name := range slices.Sorted(maps.Keys(values)) {
-			if text, ok := values[name].(string); ok && strings.ContainsRune(text, 0) {
-				held = append(held, fmt.Sprintf("%s attribute %s = %q", path, name, text))
+	attrs := func(path string, values []attrEntry) {
+		for _, attr := range values {
+			if text, ok := attr.value.(string); ok && strings.ContainsRune(text, 0) {
+				held = append(held, fmt.Sprintf("%s attribute %s = %q", path, attr.name, text))
 			}
 		}
 	}
@@ -340,9 +338,9 @@ func nulsHeld(doc *Node) []string {
 		if strings.ContainsRune(node.Text, 0) {
 			held = append(held, fmt.Sprintf("%s text %q", path, node.Text))
 		}
-		attrs(path, node.Attrs)
+		attrs(path, node.Attrs.entries(node.Type, false))
 		for _, mark := range node.Marks {
-			attrs(path+" mark "+mark.Type, mark.Attrs)
+			attrs(path+" mark "+mark.Type, mark.Attrs.entries(mark.Type))
 		}
 		for _, child := range node.Children {
 			walk(child, path)

@@ -1,12 +1,5 @@
 package startup
 
-// The server.started envelope packages/daemon's intake decodes, which this package's
-// TestTheBuiltEnvelopeIsTheSharedFixture holds its own build to: the one read here of a file
-// of another module, and the one the envoy_go filter had to grow a pattern for, since it
-// matched no file under packages/daemon and a change to that fixture alone therefore ran the
-// daemon's jobs and not this one (dispatch://INFRA-1413).
-//ci:reads packages/daemon/internal/intake/testdata/dispatch/server-started.json TestTheBuiltEnvelopeIsTheSharedFixture
-
 import (
 	"context"
 	"encoding/json"
@@ -17,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -55,10 +49,13 @@ func serving(pool *store.Pool, publisher Publisher, commit string) Deps {
 // publishes answer only once release is called, as a stream's acknowledgement takes what time it
 // takes; a publish whose ctx ends first records nothing and returns ctx's error, as the bus client
 // sends nothing once its ctx has ended. A hanging publisher's publish never answers before its ctx
-// ends.
+// ends. A publisher made with entered closes it once its first publish has begun, counted as
+// running, so a test waits for that publish itself rather than for a span.
 type recordingPublisher struct {
 	// held, when set, holds every publish until release closes it.
-	held         chan struct{}
+	held chan struct{}
+	// entered, when set, is closed by the next publish once running counts it, and then cleared.
+	entered      chan struct{}
 	mu           sync.Mutex
 	disconnected bool
 	hanging      bool
@@ -78,6 +75,10 @@ func (p *recordingPublisher) PublishReportingDuplicateWithin(ctx context.Context
 	p.mu.Lock()
 	p.running++
 	hanging, answered := p.hanging, p.held
+	if p.entered != nil {
+		close(p.entered)
+		p.entered = nil
+	}
 	p.mu.Unlock()
 	defer func() {
 		p.mu.Lock()
@@ -302,47 +303,62 @@ func TestAnUnstampedBuildIsNeverAnnounced(t *testing.T) {
 // other's publish of it is in flight: the publish answers only once a process has passed
 // meanwhile, and that pass finds the lock held, reads the announcement and leaves the publish to
 // the lock's holder. Each then names the build as the fleet's.
+//
+// The test orders the passes by what each has done, never by a span or a count of passes. Both
+// processes make their first pass at once, and the one that takes the publishing lock enters the
+// held publish (entered). The other's first pass ends without that lock, whether it read the
+// announcement or ran before the row committed, so the other makes one more pass: it begins once
+// the row has committed, since the held publish read it, and while that publish is in flight. Only
+// then is the publish released and the holder's pass awaited. Each process then passes once more,
+// as Run would at its next Interval, with the lock free and the announcement published, so a later
+// pass that announces the build again or publishes it a second time fails requireEnvelopes, which
+// wants one row and one envelope.
 func TestTwoAnnouncersAtOnceAnnounceAndPublishOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	register(t, database, c1)
-	publisher := &recordingPublisher{held: make(chan struct{})}
+	entered := make(chan struct{})
+	publisher := &recordingPublisher{held: make(chan struct{}), entered: entered}
 	announcers := []*Announcer{
 		New(serving(database.Pool, publisher, c1)),
 		New(serving(storetest.SecondProcess(t, database).Pool, publisher, c1)),
 	}
-	// Ends the passes only if a regression keeps them from ever overlapping the publish: a pass
-	// takes milliseconds, and the overlap comes within a few of them.
+	// Ends a pass only if a regression keeps it from ever returning. It ends at GiveUpAt, the
+	// moment at which every Receive and Returns below gives up too, so no wait is sure to fail
+	// first: where the context ends first, the pass returns, and the ctx.Err check once every pass
+	// has returned reports it.
 	ctx := testwait.Context(t)
 	start := make(chan struct{})
-	finished := make(chan struct{}, len(announcers))
-	var passes sync.WaitGroup
-	for _, a := range announcers {
-		passes.Go(func() {
+	finished := make(chan int, len(announcers))
+	for i, a := range announcers {
+		go func() {
 			<-start
-			// A count of passes alone does not reach the publish. A pass that misses the lock and
-			// finds nothing announced ends in a fraction of a millisecond, so the process that
-			// misses it can spend twenty passes inside the other's announcing transaction, before
-			// the announcement commits, and never read it. So each process passes until one of its
-			// passes began while the other's publish was in flight, or the publish has answered.
-			overlapped := false
-			done := func() bool { return overlapped || len(publisher.envelopes()) > 0 }
-			for i := 0; ctx.Err() == nil && (i < 20 || !done()); i++ {
-				inFlight := publisher.inFlight() > 0
-				a.pass(ctx)
-				overlapped = overlapped || inFlight
-			}
-			finished <- struct{}{}
-		})
+			a.pass(ctx)
+			finished <- i
+		}()
 	}
 	close(start)
-	// The first process to finish is not the one whose publish is held, so it has passed while
-	// that publish was in flight.
-	<-finished
+	testwait.Receive(t, "one process's publish of the announcement", entered)
+	// The holder's pass waits in its held publish, so the first pass to end is the other's.
+	other := announcers[testwait.Receive(t, "the first pass of the process whose publish is not held", finished)]
+	if running := publisher.inFlight(); running != 1 {
+		t.Fatalf("%d publishes in flight once the other process's first pass ended, want the held one", running)
+	}
+	testwait.Returns(t, "a pass of the other process made while the holder's publish is held", func() { other.pass(ctx) })
+	if rows := announcements(t, database); len(rows) != 1 || rows[0].published {
+		t.Fatalf("announcements while the holder's publish is held = %+v, want one unpublished", rows)
+	}
+	if got := publisher.envelopes(); len(got) != 0 {
+		t.Fatalf("published %+v before the held publish was released", got)
+	}
+	requireFleetCommit(t, other, c1)
 	publisher.release()
-	passes.Wait()
+	testwait.Receive(t, "the pass of the process whose publish was held", finished)
+	for _, a := range announcers {
+		a.pass(ctx)
+	}
 	if err := ctx.Err(); err != nil {
-		t.Errorf("the passes ran until the bound ended them, so no process finished passing while the other's publish was held: %v", err)
+		t.Errorf("the passes ran until the bound ended them: %v", err)
 	}
 	requireEnvelopes(t, database, publisher, c1)
 	for _, a := range announcers {
@@ -384,21 +400,37 @@ func TestAnAnnouncementIsPublishedOnceAPublishSucceeds(t *testing.T) {
 	}
 }
 
-// A publish that does not answer within the Announcer's publishTimeout is abandoned with its
-// context, so nothing of it runs on once its pass has given up and moved on: the announcement
-// stays unpublished, and a later pass whose publish answers publishes it. The bound is this
-// Announcer's own field, so the test waits 200 ms for it and changes no other test's bound.
+// A publish that does not answer within defaultPublishTimeout, production's ten seconds,
+// is abandoned with its context, so nothing of it runs on once its pass has given up and moved
+// on: the announcement stays unpublished, and a later pass whose publish answers publishes it.
+// The bound is armed on this Announcer's own clock, a fake: the pass runs on a goroutine of its
+// own, and once its publish has begun and armed the bound the test moves the fake to the bound's
+// deadline, which ends the publish's context with context.DeadlineExceeded at no moment of the
+// wall clock. The later pass's bound, armed on the fake nothing moves again, never ends, so that
+// pass is judged on the publish's answer alone.
 func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	register(t, database, c1)
-	ctx := context.Background()
+	// Ends the hanging publish if a failure leaves it waiting for a bound the test never reached.
+	ctx := testwait.Context(t)
 
-	publisher := &recordingPublisher{}
+	entered := make(chan struct{})
+	publisher := &recordingPublisher{entered: entered}
 	publisher.hang(true)
 	announcer := New(serving(database.Pool, publisher, c1))
-	announcer.publishTimeout = 200 * time.Millisecond
-	announcer.pass(ctx)
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	bound := clocktest.New(start)
+	announcer.publishClock = bound
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		announcer.pass(ctx)
+	}()
+	testwait.Receive(t, "the pass's publish of the announcement", entered)
+	bound.AwaitArmedAt(t, "the publish's bound, production's ten seconds", start.Add(10*time.Second))
+	bound.Advance(10 * time.Second)
+	testwait.Receive(t, "the pass whose publish outlived its bound", passed)
 	if running := publisher.inFlight(); running != 0 {
 		t.Fatalf("%d publishes still running after the pass that gave up on them", running)
 	}
@@ -409,11 +441,7 @@ func TestAPublishThatOutlivesItsBoundIsAbandoned(t *testing.T) {
 		t.Fatalf("an abandoned publish published %+v", got)
 	}
 
-	// The later pass's publish answers at once, but under the 200 ms bound a pass slowed past it
-	// would find the publish's context ended as well, and the publisher's select takes either. Past
-	// the run (testwait.PastTheRun), the pass is judged on the answer alone.
 	publisher.hang(false)
-	announcer.publishTimeout = testwait.PastTheRun
 	announcer.pass(ctx)
 	requireEnvelopes(t, database, publisher, c1)
 }
@@ -440,15 +468,5 @@ func TestTheBuiltEnvelopeIsTheSharedFixture(t *testing.T) {
 	}
 	if !reflect.DeepEqual(built, fixture) {
 		t.Fatalf("built envelope = %+v\nwant the fixture %+v", built, fixture)
-	}
-}
-
-// Every Announcer New builds bounds its publishes by production's ten seconds
-// (defaultPublishTimeout): the bound TestAPublishThatOutlivesItsBoundIsAbandoned shortens is its
-// own Announcer's field, so shortening it there leaves production's bound as it is.
-func TestANewAnnouncerTakesProductionsPublishTimeout(t *testing.T) {
-	t.Parallel()
-	if got := New(Deps{}).publishTimeout; got != 10*time.Second {
-		t.Fatalf("a new Announcer's publishTimeout = %v, want 10s", got)
 	}
 }

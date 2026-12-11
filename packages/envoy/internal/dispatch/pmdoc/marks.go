@@ -31,7 +31,7 @@ func markAttributeKey(mark Mark) string {
 	if !anchorMarkTypes[mark.Type] {
 		return mark.Type
 	}
-	canonical, _ := json.Marshal(tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs)})
+	canonical, _ := json.Marshal(tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs.asMap(mark.Type, false))})
 	digest := sha256.Sum256(canonical)
 	return mark.Type + "--" + base64.StdEncoding.EncodeToString(digest[:6])
 }
@@ -73,6 +73,32 @@ var renderedMarkTypes = map[string]bool{
 	"link": true, "strong": true, "emphasis": true, "strike_through": true, "inlineCode": true,
 }
 
+// sameWrittenMarks compares mark sets in the same order without a bold or italic
+// marker: every renderer writes those as asterisks and every parser reads them so.
+// Other attributes, including a link's address and title, remain significant.
+func sameWrittenMarks(left, right []Mark) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for index, mark := range left {
+		other := right[index]
+		if mark.Type != other.Type {
+			return false
+		}
+		switch mark.Type {
+		case "strong", "emphasis":
+			if !sameAttrMap(mark.Attrs.carried, other.Attrs.carried, func(name string) bool { return name == "marker" }, sameCarriedValue) {
+				return false
+			}
+		default:
+			if !markAttrsEqual(mark.Attrs, other.Attrs) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // anchorMarkTypes are the marks an ask or comment row anchors to: its quote is the text they
 // cover (FindMark). They are exactly the marks whose schema declares an empty excludes (the fork's
 // proofComment and proofSuggestion, packages/proof-editor's dispatchAsk), so two of one type may
@@ -111,7 +137,7 @@ func MarksCovering(doc *Node, r Range) (anchors, spans []Mark) {
 			first = false
 			for _, mark := range node.Marks {
 				if anchorMarkTypes[mark.Type] || renderedMarkTypes[mark.Type] {
-					covering = append(covering, Mark{Type: mark.Type, Attrs: cloneAttrs(mark.Attrs)})
+					covering = append(covering, Mark{Type: mark.Type, Attrs: cloneMarkAttrs(mark.Attrs)})
 				}
 			}
 			return len(covering) > 0
@@ -161,7 +187,7 @@ func addMarks(node *Node, marks []Mark, skip bool) {
 			if skip && containsMark(node.Marks, mark.Type) {
 				continue
 			}
-			node.Marks = append(node.Marks, Mark{Type: mark.Type, Attrs: cloneAttrs(mark.Attrs)})
+			node.Marks = append(node.Marks, Mark{Type: mark.Type, Attrs: cloneMarkAttrs(mark.Attrs)})
 			added = true
 		}
 		if added {
@@ -730,7 +756,8 @@ func writtenAsItsText(mark Mark, runs []*Node) bool {
 	if mark.Type != "link" {
 		return false
 	}
-	if title, _ := mark.Attrs["title"].(string); title != "" {
+	link, _ := mark.Attrs.Core.(LinkAttrs)
+	if link.Title.Value() != "" {
 		return false
 	}
 	text := ""
@@ -743,7 +770,7 @@ func writtenAsItsText(mark Mark, runs []*Node) bool {
 	if text == "" {
 		return false
 	}
-	href, _ := mark.Attrs["href"].(string)
+	href := link.Href.Value()
 	if href == text {
 		return util.FindURLIndex([]byte(text)) == len(text)
 	}
@@ -838,7 +865,7 @@ func sharedMarks(left, right []Mark) int {
 }
 
 func sameMark(left, right Mark) bool {
-	return left.Type == right.Type && attrsEqual(left.Attrs, right.Attrs)
+	return left.Type == right.Type && markAttrsEqual(left.Attrs, right.Attrs)
 }
 
 func containsSameMark(marks []Mark, mark Mark) bool {
@@ -886,9 +913,8 @@ func openMark(mark Mark) string {
 
 func closeMark(mark Mark, escapePipes bool) string {
 	if mark.Type == "link" {
-		href, _ := mark.Attrs["href"].(string)
-		title, _ := mark.Attrs["title"].(string)
-		return "](" + escapeLinkDestination(href, escapePipes) + titleSuffix(title, escapePipes) + ")"
+		link := attrsOf[LinkAttrs](mark.Attrs.Core)
+		return "](" + escapeLinkDestination(link.Href.Value(), escapePipes) + titleSuffix(link.Title.Value(), escapePipes) + ")"
 	}
 	return openMark(mark)
 }

@@ -20,12 +20,12 @@ import (
 // stands for `…-implementer` as the tester's step's worker. A row names its claim only where it
 // is not its role's own token: the row of `…-implementer` names it, and the row of `…-tester`
 // carries no `claim` key and reads back as the tester's own token (record.SuperviseRequest.ClaimOf).
-// Each role whose step's claim is none of those gets one row naming no claim, which reaches a
-// claim that comes up after the walk. A walk that leaves out the claim the production check's own
-// close reaches, which names that check's role, leaves it out by name and by role: the leave hands
-// it the claim of the worker on the role's step (Engine.workerClaim), here `…-implementer`. The test
-// proves which rows are queued. The executor acts on the claim each row stands for, which the
-// daemon's TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp proves of a tree_close (ClaimOf).
+// Each role whose step's claim is none of those gets one row for that claim, named only where it
+// is not the role's own token, which reaches a claim that comes up after the walk. A walk that
+// leaves out the claim the production check's own close reaches, which names that check's role,
+// leaves it out by name and by role: the leave hands it the claim of the worker on the role's step
+// (Engine.workerClaim), here `…-implementer`. The test proves which rows are queued and what each
+// reads back as, the claim the executor acts on.
 func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -110,5 +110,44 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	want = append([]everyClaimRow{{role: claim.RoleTester}}, others...)
 	if got := walk("suspend", keyed); !slices.Equal(got, want) {
 		t.Fatalf("the walk that leaves out the check's role wrote %+v, want %+v: the claim that role's close reaches left out, by name and by role", got, want)
+	}
+}
+
+// A role whose step's worker is no stored claim gets one row for that worker, a claim that comes
+// up after the walk: here the tester's phases row names the claim of key a's agent, `…-a`, which
+// holds no stored claim yet. The row names it, since it is not the tester's own token, and reads
+// back as it (record.SuperviseRequest.ClaimOf). A row naming none would reach the tester's own
+// token, which works no step, and leave the agent's claim running once it comes up.
+func TestEveryClaimNamesTheWorkerOfARoleThatNoStoredClaimIs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := migratedPool(t)
+	store := record.NewStore()
+	engine := New(store, Config{Project: "LEGION"}, nil)
+	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
+		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1}
+	const agent claim.Token = "legion-legion-legion-208-a"
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := store.PutIssue(ctx, tx, issue); err != nil {
+			return err
+		}
+		if err := store.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2, Entry: 1}); err != nil {
+			return err
+		}
+		return engine.everyClaim(ctx, tx, issue, "issue_close", "the issue is done")
+	}); err != nil {
+		t.Fatalf("walk every claim of %s: %v", issue.Key, err)
+	}
+	var testers []record.SuperviseRequest
+	for _, request := range superviseRowsOf(t, pool, issue.Key, "issue_close") {
+		if request.Role == claim.RoleTester {
+			testers = append(testers, request)
+		}
+	}
+	if len(testers) != 1 || testers[0].Claim != agent {
+		t.Fatalf("the close's rows of the tester = %+v, want one naming the claim its step's worker is, %s", testers, agent)
+	}
+	if reads, err := testers[0].ClaimOf("legion", issue.Key); err != nil || reads != agent {
+		t.Fatalf("the tester's row reads back as %s (%v), want %s", reads, err, agent)
 	}
 }

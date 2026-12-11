@@ -25,7 +25,7 @@ import (
 // of that document once it holds no section (R11). Both are the server's own writes, made in
 // DecisionStepActor's name: never an agent's, so the refusal of an agent's write that drops an
 // answered ask's block (refuseDroppedAnsweredAsks) is not theirs to meet. They write each document
-// through its live document (applyLive) and its version through SnapshotVersion, under the
+// through its live document (applyDecisionsStep) and its version through SnapshotVersion, under the
 // owner-verified mark (withOwnerVerified), which a closed issue's spec takes as a settlement's
 // version does: an issue is restored and converted whether it is open or closed.
 
@@ -71,6 +71,21 @@ type DecisionIssue struct {
 	SpecApproval string
 	// Superseded is each approval the phase superseded, with the asks whose restore did it.
 	Superseded []DecisionSupersededApproval
+	// Rebuilt is each document whose history the pass rebuilt past the decode cap
+	// (applyDecisionsStep).
+	Rebuilt []RebuiltDocument
+}
+
+// RebuiltDocument is one document whose stored history a write of the third phase rebuilt past the
+// decode cap (rebuildUpload): its artifact id, what the rebuild removed (RebuildReport), the head
+// of its fresh history, and how many clients of the replaced history it retired.
+//
+// kept for one release: decisions-step
+type RebuiltDocument struct {
+	Artifact                         string
+	RemovedUpdates, RemovedSnapshots int64
+	Head                             int64
+	ReplacedHistoryClients           int
 }
 
 // RestoredAsk is one ask block the restore wrote: its ask's id, "" for a block of the decisions
@@ -373,9 +388,11 @@ func (r *issueRestore) presentIn(document string) *presentEdits {
 }
 
 // errBlockIndexOwed is restoreIssueDecisions' answer for an issue a document of which still owes
-// its block index (document_block_versions.version null): the pass writes nothing of the issue and
-// leaves it for a later pass, once the block-index reconciliation has indexed the document
-// (RestoreAndConvert).
+// its block index (document_block_versions.version null), the decisions document the pass takes
+// out of its retirement apart: the pass writes nothing of the issue and leaves it for a later
+// pass, once the block-index reconciliation has indexed the document (RestoreAndConvert). No pass
+// of the block index indexes a retired document, so the pass that takes the decisions document out
+// of its retirement brings that document's block index current itself (readState, writeVersion).
 //
 // kept for one release: decisions-step
 var errBlockIndexOwed = errors.New("docs: a document of the issue owes its block index, so the decisions step leaves the issue for a later pass")
@@ -389,7 +406,10 @@ var errBlockIndexOwed = errors.New("docs: a document of the issue owes its block
 // document's document_blocks rows are not current, the finder leaves a spec that owes its index
 // out, and the pass reads from those rows where each block of every document of the issue stands
 // (readState, askBlockOf), so it would read an answered ask whose block such a document holds, or
-// whose block left the spec, as standing in no document. Before it plans the restore, it holds
+// whose block left the spec, as standing in no document. That read leaves out the decisions
+// document where this pass took it out of its retirement (clearRetirement): no pass of the block
+// index indexes a retired document, so this pass brings its block index current itself before it
+// reads any block row, or fails (readState, writeVersion). Before it plans the restore, it holds
 // each removal of an answered ask that a person's browser made in the decisions document's room
 // and that no settlement has versioned yet (holdDecisionsRoomRemovals): the pass moves no such ask,
 // and reports it declined. It writes nothing that it does not report, and its caller commits or
@@ -450,19 +470,26 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 		}
 		r.decisions = &decisions
 	}
+	// The decisions document this pass took out of its retirement owes no answer here: readState
+	// brings its block index current before it reads any block row, or the pass fails.
+	var unretired *string
+	if prior != nil {
+		unretired = &r.decisions.id
+	}
 	var owing string
 	if err := tx.QueryRow(ctx, `
 		select coalesce((select a.ref_key from artifacts a
 		                 join document_block_versions owed on owed.artifact_id = a.id and owed.version is null
 		                 where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		                   and a.id is distinct from $2::uuid
 		                 order by a.created_at, a.id limit 1), '')
-	`, issue).Scan(&owing); err != nil {
+	`, issue, unretired).Scan(&owing); err != nil {
 		return result, fmt.Errorf("read whether the documents of %s owe their block index: %w", issue, err)
 	}
 	if owing != "" {
 		return result, fmt.Errorf("%w: %s owes its block index", errBlockIndexOwed, owing)
 	}
-	if err := r.readState(ctx, prior != nil && convert); err != nil {
+	if err := r.readState(ctx, prior != nil); err != nil {
 		return result, err
 	}
 	if r.decisions != nil {
@@ -532,9 +559,13 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	return result, nil
 }
 
-// readState locks and reads the issue's question asks. Where settleDecisions, it settles
-// rollback edits into a version before reading the asks' stored answers and removals,
-// the standing documents, every block of the spec, and every document's ask blocks.
+// readState locks and reads the issue's question asks. Where settleDecisions - the pass took the
+// decisions document out of its retirement, whether or not it converts - it then settles that
+// document's rollback edits into a version and brings the document's block index current
+// (writeVersion), before reading the asks' stored answers and removals, the standing documents,
+// every block of the spec, and every document's ask blocks: no pass of the block index indexes a
+// retired document, so the block rows it reads of that document are otherwise those of whatever
+// version was indexed before. A document it cannot read fails the pass.
 //
 // kept for one release: decisions-step
 func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) error {
@@ -622,8 +653,8 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 	blocks, err := r.tx.Query(ctx, `
 		select b.artifact_id::text, b.block_id, b.type from document_blocks b
 		join artifacts a on a.id = b.artifact_id
-		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = 'ask')
-	`, r.issue, r.spec.id)
+		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = any($3::text[]))
+	`, r.issue, r.spec.id, pmdoc.WaitingTypes())
 	if err != nil {
 		return fmt.Errorf("read the blocks of the documents of %s: %w", r.issue, err)
 	}
@@ -637,7 +668,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 		if artifact == r.spec.id {
 			r.specBlocks[id] = true
 		}
-		if typ == "ask" {
+		if pmdoc.TypeWaitsOnPerson(typ) {
 			if r.askBlocks[artifact] == nil {
 				r.askBlocks[artifact] = map[string]bool{}
 			}
@@ -721,7 +752,9 @@ func (r *issueRestore) moveRows(ctx context.Context) error {
 // writeVersion snapshots the pass's live write (snapshotVersion, stepCasesFor) or settles
 // rollback edits (SettleVersion). Either way it records the version number, stamps the
 // references, and states the block index's facts under the artifact.version event.
-// It returns NoEvent if no version was written.
+// It returns NoEvent if no version was written. Where it settles and writes no version, because
+// the latest version holds the live document, it brings the document's block index current at that
+// version from the rendering the settlement compared (indexHeldVersion).
 //
 // kept for one release: decisions-step
 func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument, number *int, settles bool) (int64, error) {
@@ -736,6 +769,9 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 		return graphstore.NoEvent, err
 	}
 	if !written.Wrote {
+		if settles {
+			return graphstore.NoEvent, r.indexHeldVersion(ctx, document, written)
+		}
 		return graphstore.NoEvent, nil
 	}
 	*number = written.Version.Number
@@ -754,6 +790,36 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 	}
 	eventSink(ctx)(event)
 	return event.ID, nil
+}
+
+// indexHeldVersion brings document's block index current at its latest version, where the
+// settlement of its rollback edits wrote no version (writeVersion) because that version holds the
+// live document: written is that settlement's answer, and its rendering (VersionResult.held) the
+// live document it compared. It indexes only where the document's document_block_versions row owes
+// that version its index, by the condition the block index's pass re-reads (indexOwedDocument): a
+// null version, or this build's mark (refs.OwedMarkListed); a row already current is left as it
+// is. It indexes that rendering with the block index's own write steps (indexStoredVersion), in
+// the restore's transaction under the issue's owner lock, where each write runs at once
+// (joinAtOnce), so the rows the pass reads next are that version's.
+//
+// kept for one release: decisions-step
+func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocument, written VersionResult) error {
+	var owed bool
+	if err := r.tx.QueryRow(ctx, `
+		select exists (select 1 from document_block_versions b
+		               where b.artifact_id = $1 and (`+owedBlockIndexCondition+`))
+	`, document.id, r.service.markingRule).Scan(&owed); err != nil {
+		return fmt.Errorf("read whether %s owes its block index: %w", document.address, err)
+	}
+	if !owed {
+		return nil
+	}
+	held := written.held
+	if err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
+		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree); err != nil {
+		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
+	}
+	return nil
 }
 
 // stepCasesFor is what the version of document this pass writes names as the decisions step's

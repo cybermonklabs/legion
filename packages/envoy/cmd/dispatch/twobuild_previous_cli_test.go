@@ -141,21 +141,21 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 			continue
 		}
 		state, answeredBy, answeredAt := nodeAnswerOf(t, ctx, builds, want.ask)
-		if state != want.state || node.Attrs["state"] != state {
-			t.Errorf("block %s's opener holds state %v, want its node's %q (the node holds %q)", want.block, node.Attrs["state"], want.state, state)
+		if state != want.state || node.Attrs.Block["state"] != state {
+			t.Errorf("block %s's opener holds state %v, want its node's %q (the node holds %q)", want.block, node.Attrs.Block["state"], want.state, state)
 		}
-		if want.state == asks.StateAnswered && (node.Attrs["answered_by"] != answeredBy || node.Attrs["answered_at"] != answeredAt || answeredBy == "" || answeredAt == "") {
-			t.Errorf("block %s's opener holds answered_by %v and answered_at %v, want its node's %q and %q", want.block, node.Attrs["answered_by"], node.Attrs["answered_at"], answeredBy, answeredAt)
+		if want.state == asks.StateAnswered && (node.Attrs.Block["answered_by"] != answeredBy || node.Attrs.Block["answered_at"] != answeredAt || answeredBy == "" || answeredAt == "") {
+			t.Errorf("block %s's opener holds answered_by %v and answered_at %v, want its node's %q and %q", want.block, node.Attrs.Block["answered_by"], node.Attrs.Block["answered_at"], answeredBy, answeredAt)
 		}
 		if want.state != asks.StateAnswered {
 			for _, name := range []string{"answered_by", "answered_at"} {
-				if value, held := node.Attrs[name]; held {
+				if value, held := node.Attrs.Block[name]; held {
 					t.Errorf("block %s, whose ask is %s, holds %s=%v", want.block, want.state, name, value)
 				}
 			}
 		}
 		for _, name := range []string{"selected", "answer", "invalid"} {
-			if value, held := node.Attrs[name]; held {
+			if value, held := node.Attrs.Block[name]; held {
 				t.Errorf("block %s's opener in version %d holds %s=%v", want.block, number, name, value)
 			}
 		}
@@ -213,9 +213,9 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 	}
 	answeredBy := stringAttr(answered, "answered_by")
 	answeredAt, answeredAtErr := time.Parse(time.RFC3339Nano, stringAttr(answered, "answered_at"))
-	if answered.Attrs["state"] != asks.StateAnswered || answeredBy == "" || answeredAtErr != nil {
+	if answered.Attrs.Block["state"] != asks.StateAnswered || answeredBy == "" || answeredAtErr != nil {
 		t.Fatalf("the previous build's answer to %s settled into version %d, whose opener holds state %v, answered_by %v and answered_at %v, want the answer's:\n%s",
-			ship, answeredVersion, answered.Attrs["state"], answered.Attrs["answered_by"], answered.Attrs["answered_at"], answeredMarkdown)
+			ship, answeredVersion, answered.Attrs.Block["state"], answered.Attrs.Block["answered_by"], answered.Attrs.Block["answered_at"], answeredMarkdown)
 	}
 
 	stop(t, previous)
@@ -231,7 +231,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 		}
 		if at, err := time.Parse(time.RFC3339Nano, nodeAnsweredAt); nodeAnsweredBy != answeredBy || err != nil || !at.Equal(answeredAt) {
 			t.Fatalf("the node of ask %s holds answered_by %q and answered_at %q, want %q and %v, which the previous build's version %d stored",
-				ship, nodeAnsweredBy, nodeAnsweredAt, answeredBy, answered.Attrs["answered_at"], answeredVersion)
+				ship, nodeAnsweredBy, nodeAnsweredAt, answeredBy, answered.Attrs.Block["answered_at"], answeredVersion)
 		}
 	} else if nodeState == asks.StateAnswered {
 		t.Fatalf("the node of ask %s holds the previous build's answer while this build's decisions step is held: the row does not reach the window before the catch-up", ship)
@@ -254,18 +254,18 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 	if block == nil {
 		t.Fatalf("the spec's version %d holds no ask block ship:\n%s", number, markdown)
 	}
-	if block.Attrs["state"] != asks.StateAnswered {
+	if block.Attrs.Block["state"] != asks.StateAnswered {
 		t.Errorf("block ship's opener in version %d holds state %v, want %q, which the previous build's version %d stored (the ask's node holds state %q)",
-			number, block.Attrs["state"], asks.StateAnswered, answeredVersion, nodeState)
+			number, block.Attrs.Block["state"], asks.StateAnswered, answeredVersion, nodeState)
 	}
-	if block.Attrs["answered_by"] != answeredBy {
-		t.Errorf("block ship's opener in version %d holds answered_by %v, want %q, which the previous build's version %d stored", number, block.Attrs["answered_by"], answeredBy, answeredVersion)
+	if block.Attrs.Block["answered_by"] != answeredBy {
+		t.Errorf("block ship's opener in version %d holds answered_by %v, want %q, which the previous build's version %d stored", number, block.Attrs.Block["answered_by"], answeredBy, answeredVersion)
 	}
 	if at, err := time.Parse(time.RFC3339Nano, stringAttr(block, "answered_at")); err != nil || !at.Equal(answeredAt) {
-		t.Errorf("block ship's opener in version %d holds answered_at %v, want %v, which the previous build's version %d stored", number, block.Attrs["answered_at"], answered.Attrs["answered_at"], answeredVersion)
+		t.Errorf("block ship's opener in version %d holds answered_at %v, want %v, which the previous build's version %d stored", number, block.Attrs.Block["answered_at"], answered.Attrs.Block["answered_at"], answeredVersion)
 	}
 	for _, name := range []string{"selected", "answer", "invalid"} {
-		if value, held := block.Attrs[name]; held {
+		if value, held := block.Attrs.Block[name]; held {
 			t.Errorf("block ship's opener in version %d holds %s=%v", number, name, value)
 		}
 	}
@@ -314,7 +314,7 @@ func answeredThroughThePrevious(t *testing.T, ctx context.Context, builds *twoBu
 
 // stringAttr is node's attribute name as a string, or "" where it holds none or another kind.
 func stringAttr(node *pmdoc.Node, name string) string {
-	value, _ := node.Attrs[name].(string)
+	value, _ := node.Attrs.Block[name].(string)
 	return value
 }
 
@@ -393,7 +393,7 @@ func latestVersionOf(t *testing.T, p *dispatchProcess, artifactID string) (int, 
 func askBlockOf(tree *pmdoc.Node, blockID string) *pmdoc.Node {
 	var found *pmdoc.Node
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); node.Type == "ask" && id == blockID {
+		if node.Type == "ask" && node.ID() == blockID {
 			found = node
 		}
 		return found == nil

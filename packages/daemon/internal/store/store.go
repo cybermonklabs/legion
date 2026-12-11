@@ -84,6 +84,16 @@ type Store struct {
 	// stateQueued is PublishState's switch, read at each claim write. It is nil until the daemon
 	// turns the state events on, and while it is nil no claim write queues one.
 	stateQueued atomic.Pointer[statePublication]
+	// workerClaim reads the claim that works a role's step, the one rule the cancel and the arm of
+	// a role's backstop read to act on the step's worker alone (WorkerClaimReader). It is nil until
+	// the daemon hands it in (ReadWorkerClaimWith), and while it is nil a role's worker reads as its
+	// own claim.
+	workerClaim atomic.Pointer[WorkerClaimReader]
+	// afterConfirmationClaims runs in ConfirmPodRelease's transaction right after its one read of
+	// the issue's claims (confirmationClaims), on that transaction's context; nil, in production, is
+	// nothing. It is the seam a test commits a claim's turn start at, on a connection of its own,
+	// between that read and the record it writes.
+	afterConfirmationClaims func(ctx context.Context)
 }
 
 // Open connects to dsn and waits for the server to answer, so a daemon that
@@ -103,10 +113,18 @@ type Store struct {
 // startup parameter is what the server ends up running with (measured on PostgreSQL 18.6,
 // 2026-11-12). A deployment that wants another value writes it as its own DSN key.
 func Open(ctx context.Context, dsn string) (*Store, error) {
+	return OpenTraced(ctx, dsn, nil)
+}
+
+// OpenTraced is Open with tracer on every connection of the store's pool (pgx's
+// ConnConfig.Tracer), nil for none: the store a test opens to see each statement its callers send,
+// and the daemon's own store, which opens with none.
+func OpenTraced(ctx context.Context, dsn string, tracer pgx.QueryTracer) (*Store, error) {
 	config, err := PoolConfig(dsn)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, dsn, err)
 	}
+	config.ConnConfig.Tracer = tracer
 	if _, named := config.ConnConfig.RuntimeParams[idleBoundParam]; !named {
 		// Milliseconds with no unit, which is the unit this setting counts in: the one spelling
 		// the server reads the same whatever its own unit display is.

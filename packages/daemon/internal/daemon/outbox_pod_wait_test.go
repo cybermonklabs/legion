@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -177,7 +176,7 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 // A start whose try ends in a wait for its pod is recorded as waiting by its own row, through the
 // outbox's whole run of it: the lane's claim, the start's fence, the settle and its retry
 // (retryAt, which hands record.Store.RetryOutbox the moment of a wait for the pod). The state then
-// names the checker as waiting (record.Store.StartsWaitingForPod), and the row holds the moment
+// names the checker as waiting (record.Store.StartsWaitingForPodSince), and the row holds the moment
 // the try ended. A later try that ends in another error clears the wait: here the issue's record
 // has moved to another tree while the start backed off, so the start's tree check refuses it
 // with a plain error before its fence runs. The control is retryAt handing no moment for any
@@ -200,14 +199,14 @@ func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T
 		t.Fatalf("queue the checker's start: %v", err)
 	}
 	// read is what the state and the row say of the start after a run.
-	read := func(t *testing.T) (map[string][]claim.Role, *time.Time, string) {
+	read := func(t *testing.T) (map[string][]record.WaitingStart, *time.Time, string) {
 		t.Helper()
-		var waiting map[string][]claim.Role
+		var waiting map[string][]record.WaitingStart
 		var since *time.Time
 		var lastError string
 		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			if waiting, err = runner.records.StartsWaitingForPod(ctx, tx, "LEGION"); err != nil {
+			if waiting, err = runner.records.StartsWaitingForPodSince(ctx, tx, "LEGION"); err != nil {
 				return err
 			}
 			return tx.QueryRow(ctx, `select awaits_pod_since, last_error from outbox where id = $1`, id).Scan(&since, &lastError)
@@ -221,8 +220,8 @@ func TestAStartsRetryRecordsItsWaitForThePodAndAnotherErrorClearsIt(t *testing.T
 		t.Fatalf("run the checker's start: %v", err)
 	}
 	waiting, since, lastError := read(t)
-	if !slices.Equal(waiting[issue.Key], []claim.Role{"checker"}) {
-		t.Fatalf("the starts of %s that wait for their pod after the first try = %v, want [checker]", issue.Key, waiting[issue.Key])
+	if got := waiting[issue.Key]; len(got) != 1 || got[0].Role != "checker" {
+		t.Fatalf("the starts of %s that wait for their pod after the first try = %v, want the checker's start", issue.Key, waiting[issue.Key])
 	}
 	if since == nil || !since.Equal(clock) {
 		t.Fatalf("the row's wait for its pod is from %v, want the moment its try ended, %s", since, clock)
@@ -481,7 +480,7 @@ func TestAStartsFenceTellsNothingWhileARoundIsOpenOverAPodNoClaimRecords(t *test
 		UpdateRound: supervise.PodRound("pod-1"), UpdateReasons: "roles implementer, without checker", UpdateOpenedAt: &opened}); err != nil {
 		t.Fatal(err)
 	}
-	claims, err := sup.Claims(ctx)
+	claims, err := sup.EveryClaimOfProject(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -716,6 +715,13 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 	failed := func(at time.Time) store.IdleReleaseDecline {
 		return declineOf(claim.RoleImplementer, "pod-1", at, runtime.WorkspaceWork{}, unread)
 	}
+	noReader := func(at time.Time) store.IdleReleaseDecline {
+		decline, err := noReaderDecline("LEGION-208", claim.RoleArchitect, store.PodReleaseUpdateRound, at, noReaderRead("LEGION-208", "pod-1"), store.DeclinedWork{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return decline
+	}
 	for _, tc := range []struct {
 		name string
 		// declines are the reads recorded of the pod, oldest first.
@@ -724,9 +730,10 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 		// tester's did; zero is no turn, and no retired claim.
 		turned, retired time.Time
 		keptVolume      bool
-		// says are what the notice says, and none where nothing is told; never is what it does not.
+		// says are what the notice says, and none where nothing is told; never are what it does
+		// not: what does not end this hold.
 		says  []string
-		never string
+		never []string
 	}{
 		{name: "a read that found work, then a stopped claim's turn", declines: []store.IdleReleaseDecline{found(now.Add(-2 * time.Hour))},
 			turned: now.Add(-time.Hour)},
@@ -734,11 +741,23 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 			retired: now.Add(-time.Hour)},
 		{name: "a read that found work, then a read that failed over an hour ago",
 			declines: []store.IdleReleaseDecline{found(now.Add(-3 * time.Hour)), failed(now.Add(-2 * time.Hour))},
-			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn"}, never: "one hour after that read"},
+			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn"}, never: []string{"one hour after that read"}},
 		{name: "a read that failed inside the hour, no kept volume", declines: []store.IdleReleaseDecline{failed(now.Add(-10 * time.Minute))},
 			says: []string{"The last read of its workspace failed.", "one hour after that read"}},
 		{name: "a read that failed inside the hour, a kept volume", declines: []store.IdleReleaseDecline{failed(now.Add(-10 * time.Minute))},
 			keptVolume: true},
+		// A pod no path can read is held whatever time passed. The notice names the pod, the
+		// waiting role, the workspace-no-reader notice whose steps the controller follows, and
+		// the full rules (noReaderStepLinks).
+		{name: "a read that found no path of the pod over an hour ago", declines: []store.IdleReleaseDecline{noReader(now.Add(-2 * time.Hour))},
+			says: append([]string{"checker of LEGION-208 cannot start", "pod pod-1", "No role runs in the pod",
+				"No path in the pod can read its workspace", "workspace-no-reader"}, noReaderStepLinks...),
+			never: []string{"found work that no branch or tag on origin holds", "confirms that the workspace"}},
+		// The work a read found survives a later read of the same pod that found no reader: the
+		// pod is held for that work, and no confirmation ends the wait.
+		{name: "a read that found work, then a read that found no path of the same pod",
+			declines: []store.IdleReleaseDecline{found(now.Add(-3 * time.Hour)), noReader(now.Add(-2 * time.Hour))},
+			says:     []string{"found work that no branch or tag on origin holds", "starts or runs a turn"}, never: []string{"confirms that the workspace"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -783,8 +802,10 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 					t.Errorf("the notice %q does not say %q", notices[0], want)
 				}
 			}
-			if tc.never != "" && strings.Contains(notices[0], tc.never) {
-				t.Errorf("the notice %q says %q, which does not end the hold of a read that found work", notices[0], tc.never)
+			for _, not := range tc.never {
+				if strings.Contains(notices[0], not) {
+					t.Errorf("the notice %q says %q, which it does not say of this hold", notices[0], not)
+				}
 			}
 			if err == nil || !strings.HasPrefix(err.Error(), startWaitToldPrefix) {
 				t.Errorf("the try = %v, want a wait that begins %q", err, startWaitToldPrefix)

@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/schemas/dispatch-openapi-v2.json newTourContract (the path built runtime-relative ../../../../.., then opened: the committed /api/v2 document the route tour's contract subtest holds every answer to)
-
 // routes_v2_tour_test.go is the route tour of dispatch://INFRA-4071: one step per /api/v2 route
 // the rules of /api/v2 bind - every route but the rows of the INFRA-979 tree and the test hooks -
 // each a request the route answers with a status the step names, on a server of its own
@@ -36,7 +34,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -50,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // tourStep is one call of one /api/v2 route the tour makes: the route, what the call needs made
@@ -99,6 +97,9 @@ type tourRequest struct {
 	// none: a tourRefusal's change sets it to draw a refusal of the keyed layer, which holdRefusal
 	// sends unkeyed (refusalKeyedStatusChange).
 	Key string
+	// Header is the request's own headers beside the ones send sets, such as the If-Match a
+	// conditional write names; nil for none.
+	Header http.Header
 }
 
 // tourUpload is a multipart upload's body: its fields, and its file.
@@ -483,6 +484,11 @@ func (tour *routeTour) request(t *testing.T, route apiRoute, request tourRequest
 	}
 	sending := httptest.NewRequest(route.Method, target, body)
 	sending.Header.Set("Content-Type", contentType)
+	for name, values := range request.Header {
+		for _, value := range values {
+			sending.Header.Add(name, value)
+		}
+	}
 	if request.As.Login != "" {
 		sending.Header.Set("X-Dispatch-User", request.As.Login)
 	}
@@ -552,7 +558,7 @@ func brokerAnswers(method, path string, status int, body map[string]string) func
 		before, answered := secrets.answers[route]
 		secrets.mu.Unlock()
 		secrets.answer(method, called, status, body)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			secrets.mu.Lock()
 			defer secrets.mu.Unlock()
 			if answered {
@@ -758,12 +764,7 @@ func newTourContract(t *testing.T) *tourContract {
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Open(location)
-	if err != nil {
-		t.Fatalf("open the committed /api/v2 document: %v", err)
-	}
-	defer file.Close()
-	read, err := jsonschema.UnmarshalJSON(file)
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPIOf(t, apiV2)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v2 document: %v", err)
 	}

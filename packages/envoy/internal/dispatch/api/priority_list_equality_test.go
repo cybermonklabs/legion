@@ -22,7 +22,7 @@ import (
 // with component attachments of every kind (attachListCorpusComponents), each request below is
 // made of the server, and the listing statement it sends is run again with the same arguments
 // twice: in main's text of the same statement at 8d354c25, the commit this change is built on
-// (mainListingText, frozen in testdata letter for letter, so no part of this change is on both
+// (mainListing, frozen in testdata letter for letter, so no part of this change is on both
 // sides), on a connection that plans each run for its arguments, and in its own text on one
 // generic plan. The answer the server wrote, and the generic plan's answer encoded as the server
 // encodes it, must each be the bytes of main's answer. Both fills are done, so a request that
@@ -97,13 +97,20 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 		t.Fatalf("the server reads the fill of issue_resolved done = %t, want %t", got, resolvedDone)
 	}
 	wantPagedTextV2 := listingTextsV2.selectText(false, true, source)
+	// A page of one priority's issues sends its own statement wherever the membership is stored
+	// (priorityPageSource: the corpus's fills of its fields and its order are done), and the walking
+	// paged text where it is not.
+	priorityPage := listingTextsV1.selectText(false, true, source)
+	if source != listingWalk {
+		priorityPage = priorityPageTexts.of(source).atOffset
+	}
 	for _, check := range []struct {
 		target string
 		source issueListingSource
 		text   string
 	}{
 		{"/api/v1/issues?advances=" + corpus.priorities[0], source, listingTextsV1.selectText(false, false, source)},
-		{"/api/v1/issues?advances=" + corpus.priorities[0] + "&limit=50", source, listingTextsV1.selectText(false, true, source)},
+		{"/api/v1/issues?advances=" + corpus.priorities[0] + "&limit=50", source, priorityPage},
 		// A request that names no `advances` key, `own=true` alone among them, filters nothing by
 		// the membership, so it sends the walking text at every state of the fills.
 		{"/api/v1/issues?limit=50", listingWalk, listingTextsV1.selectText(false, true, listingWalk)},
@@ -199,7 +206,7 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			t.Fatalf("%s sent a statement that is not the /api/v2 text of source %d it must send", target, source)
 		}
 		page := &issuePage{}
-		walked := listStatementAnswer(t, mergeBase, listIssuesV2PageQuery, sent.arguments, page)
+		walked := listStatementAnswer(t, mergeBase, listingTextsV2.walk.paged, sent.arguments, page, false)
 		if walked.total == 0 {
 			t.Errorf("%s answers no issue in the walking text, so its comparison proves nothing", target)
 		}
@@ -208,9 +215,9 @@ func listAnswersAsTheMergeBaseAnswers(t *testing.T, source issueListingSource) {
 			{"resolved", listingTextsV2.resolved.paged},
 		} {
 			holdToAnswer(t, target, "the "+text.name+" text's answer", "the walking text's",
-				listStatementAnswer(t, mergeBase, text.sql, sent.arguments, page), walked)
+				listStatementAnswer(t, mergeBase, text.sql, sent.arguments, page, false), walked)
 			holdToAnswer(t, target, "the "+text.name+" text's answer under the generic plan", "the walking text's",
-				listStatementAnswer(t, generic, text.sql, sent.arguments, page), walked)
+				listStatementAnswer(t, generic, text.sql, sent.arguments, page, false), walked)
 		}
 	}
 
@@ -333,7 +340,8 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 		t.Fatalf("%s answered %d after sending %d listing statements, want 500 after one: the walk of %s cannot finish", target, response.Code, len(listings), deepest)
 	}
 	mainErr := func() error {
-		_, err := mergeBase.scanIssueSummaries(ctx, mainListingText(t, listings[0].sql), listings[0].arguments)
+		main := mainListing(t, listings[0])
+		_, err := mergeBase.scanIssueSummaries(ctx, main.sql, main.arguments)
 		return err
 	}()
 	for _, run := range []struct {
@@ -561,10 +569,13 @@ type listAnswer struct {
 	total int
 }
 
-// compareWithMergeBase makes one request of the server, runs the listing statement it sent in
-// main's text at 8d354c25 (mainListingText, on mergeBase's connections) and in its own text under
-// the generic plan (on generic's), and holds the server's answer and the generic plan's to main's,
-// byte for byte. It answers main's answer, and the statement the server sent with its arguments.
+// compareWithMergeBase makes one request of the server, runs main's text at 8d354c25 of the listing
+// statement it sent (mainListing, on mergeBase's connections) and the statement it sent under the
+// generic plan (on generic's), and holds the server's answer and the generic plan's to main's,
+// byte for byte. Where the server sent a page of one priority's issues (priorityPageQuery), main's
+// answer carries the next_after the server's must: the cursor of its last row where more rows
+// follow it (listStatementAnswer). It answers main's answer, and the statement the server sent with
+// its arguments.
 func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace, mergeBase, generic *server, target string) (listAnswer, speedStatement) {
 	t.Helper()
 	response, listing := listingRequest(t, handler, trace, target)
@@ -576,27 +587,37 @@ func compareWithMergeBase(t *testing.T, handler http.Handler, trace *speedTrace,
 	if err != nil {
 		t.Fatalf("read the page of %s: %v", target, err)
 	}
-	want := listStatementAnswer(t, mergeBase, mainListingText(t, listing.sql), listing.arguments, page)
+	main, priorityPage := mainListing(t, listing), isPriorityPageText(listing.sql)
+	want := listStatementAnswer(t, mergeBase, main.sql, main.arguments, page, priorityPage)
 	served := listAnswer{body: response.Body.Bytes()}
 	served.keys, served.total = listAnswerKeys(t, served.body, page != nil)
 	holdToAnswer(t, target, "the server's answer", "the merge base's", served, want)
-	holdToAnswer(t, target, "the answer of its text under the generic plan", "the merge base's", listStatementAnswer(t, generic, listing.sql, listing.arguments, page), want)
+	holdToAnswer(t, target, "the answer of its text under the generic plan", "the merge base's",
+		listStatementAnswer(t, generic, listing.sql, listing.arguments, page, priorityPage), want)
 	return want, listing
 }
 
 // listStatementAnswer runs one listing statement on s's connections, through the scan the route
 // reads it with, and encodes the rows as the route writes them: the page it cut beside its count,
-// or every row.
-func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage) listAnswer {
+// or every row. A page of one priority's issues (nextAfter) carries the cursor of its last row as
+// next_after where more rows follow: where the statement is that page's own (priorityPageQuery),
+// as it answers, and where it is a listing text read from the same page's offset, where the page
+// ends before the count does.
+func listStatementAnswer(t *testing.T, s *server, statement string, arguments []any, page *issuePage, nextAfter bool) listAnswer {
 	t.Helper()
 	var (
 		issues []model.IssueSummary
 		total  int
+		more   bool
 		err    error
 	)
-	if page != nil {
+	switch {
+	case page != nil && isPriorityPageText(statement):
+		issues, total, more, err = s.scanPriorityPage(context.Background(), statement, arguments)
+	case page != nil:
 		issues, total, err = s.scanIssuePage(context.Background(), statement, arguments)
-	} else {
+		more = page.offset+len(issues) < total
+	default:
 		issues, err = s.scanIssueSummaries(context.Background(), statement, arguments)
 		total = len(issues)
 	}
@@ -605,7 +626,11 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 	}
 	response := httptest.NewRecorder()
 	if page != nil {
-		WriteJSON(response, http.StatusOK, page.holding(issues, total))
+		answer := page.holding(issues, total)
+		if nextAfter && more && len(issues) > 0 {
+			answer.NextAfter = priorityPageCursorOf(issues[len(issues)-1])
+		}
+		WriteJSON(response, http.StatusOK, answer)
 	} else {
 		WriteJSON(response, http.StatusOK, issues)
 	}

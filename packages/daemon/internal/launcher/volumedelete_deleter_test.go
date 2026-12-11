@@ -586,6 +586,9 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 		return err == nil && len(names) >= 100
 	})
 
+	// The hang guard is read before the removal's descriptor and goroutine exist: beforeDeadline
+	// fails the case when no time is left, and a failure there leaves neither behind.
+	guard := beforeDeadline(t)
 	fd, err := unix.Dup(int(held.Fd()))
 	if err != nil {
 		t.Fatalf("a descriptor of the removal's own on the entry's directory: %v", err)
@@ -607,7 +610,6 @@ func removeWhileFilling(t *testing.T, held *os.File, filling string) error {
 			return "had not answered when the case gave up on it, at cleanupBeforeDeadline"
 		}
 	}
-	guard := beforeDeadline(t)
 	select {
 	case removal := <-answered:
 		stopWriter()
@@ -984,6 +986,10 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The remover is closed once: by the case below, whose close is the wait it reads, or by the
+	// cleanup on a way out before it, so no deleter outlives the case and the guard forgets it.
+	closeRemover := sync.OnceFunc(remover.close)
+	t.Cleanup(closeRemover)
 	pid := remover.process()
 	// The end of the requests, which the deleter answers by exiting: it then waits, a zombie,
 	// for whoever reaps it.
@@ -1001,7 +1007,7 @@ func TestTheReaperLeavesTheSweepsDeleterToItsOwnWait(t *testing.T) {
 	cancel()
 	<-done
 
-	remover.close()
+	closeRemover()
 	if state := remover.cmd.ProcessState; state == nil || state.ExitCode() != 0 {
 		t.Errorf("the remover's close read %v for the deleter, want its own exit 0: the reaper took the exit before the remover's wait", state)
 	}
