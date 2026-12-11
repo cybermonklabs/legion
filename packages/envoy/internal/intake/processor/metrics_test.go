@@ -166,7 +166,9 @@ func TestEveryProcessorMetricHasTheNameAndLabelsTheSpecGives(t *testing.T) {
 		require.NoError(t, err)
 		_, err = redelivery.Put(handover.MarkerKey, []byte(`{"replica":"dispatch-example","at":"`+time.Now().UTC().Format(time.RFC3339)+`"}`))
 		require.NoError(t, err)
-		fake := newAppDeliveries(t, time.Now().Add(-time.Minute))
+		state, err := githubRig.JS.KeyValue(bus.IntakeStateBucket)
+		require.NoError(t, err)
+		fake := newAppDeliveries(t, state, time.Now, time.Now().Add(-time.Minute))
 		sweeping := githubRig.StartProcessor(t, proctest.ProcessorSetup{Holder: "sweeping", GitHub: fake.server.Client().Transport, GitHubAPI: fake.server.URL})
 		testwait.Until(t, "the sweep's GitHub call counted", func() (int64, bool) {
 			n := intaketest.Count(sweeping.Metrics, github.CallsMetric, map[string]string{"call": github.CallSweep, "answer": "200"})

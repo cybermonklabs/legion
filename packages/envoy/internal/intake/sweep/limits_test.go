@@ -158,7 +158,7 @@ func TestASweepWaitsForTheRateLimitReset(t *testing.T) {
 				}
 			}
 			proxy := rig.serve(log)
-			report := pass(t, rig.sweeper(t, "processor-a"))
+			report := rig.passAtPace(t, rig.sweeper(t, "processor-a"))
 			require.True(t, reset.Equal(report.WaitUntil), "the pass waits until %s, not for the reset", report.WaitUntil)
 			require.True(t, reset.Equal(rig.appBackoffOf(t)), "%s does not hold the App's calls until the reset", sweep.AppBackoffKey)
 			require.Equal(t, []string{"GET /app/hook/deliveries"}, callsOf(proxy.Calls()), "the pass called GitHub after an answer that left no request")

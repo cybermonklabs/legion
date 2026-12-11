@@ -5,6 +5,7 @@ package processor_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -72,8 +73,8 @@ func TestADeliveryFromAnUnlistedHookIsLoggedAndCounted(t *testing.T) {
 
 // The processor refuses to start on a hook list it cannot sweep (R12): a repository's hook or an
 // organization's, for which no sweep is built at this head, beside the configured App, and a second
-// App, each refused naming the entry, before the processor opens a store. The control is the rig's
-// processor, on the first example App alone.
+// App, each refused naming the entry, both before the processor opens a store and with its stores
+// provisioned. The control is the rig's processor, on the first example App alone.
 func TestTheProcessorStartsOnlyOnAHookListItCanSweep(t *testing.T) {
 	t.Parallel()
 	client, err := bus.Connect([]string{testnats.URL(t)})
@@ -89,6 +90,18 @@ func TestTheProcessorStartsOnlyOnAHookListItCanSweep(t *testing.T) {
 			t.Parallel()
 			publisher := publisherFunc(func(context.Context, contracts.Envelope, func(string, bool, bool)) error { return nil })
 			_, err := processor.New(processor.Config{Bus: client, Publisher: publisher, Hooks: hooks.List{first, refused}})
+			require.Error(t, err, "the processor started on a list with %s", name)
+			require.Contains(t, err.Error(), refused.Owner, "the refusal does not name the entry")
+			require.Contains(t, err.Error(), refused.ID, "the refusal does not name the entry's webhook id")
+		})
+		t.Run(name+" with provisioned stores", func(t *testing.T) {
+			t.Parallel()
+			rig := stateRig(t)
+			client, err := bus.Connect([]string{rig.URL})
+			require.NoError(t, err)
+			t.Cleanup(client.Close)
+			publisher := publisherFunc(func(context.Context, contracts.Envelope, func(string, bool, bool)) error { return nil })
+			_, err = processor.New(processor.Config{Bus: client, Publisher: publisher, Hooks: hooks.List{first, refused}})
 			require.Error(t, err, "the processor started on a list with %s", name)
 			require.Contains(t, err.Error(), refused.Owner, "the refusal does not name the entry")
 			require.Contains(t, err.Error(), refused.ID, "the refusal does not name the entry's webhook id")
@@ -109,7 +122,16 @@ const handOverPoll = 5 * time.Second
 type appDeliveries struct {
 	server *httptest.Server
 	mu     sync.Mutex
-	calls  []string
+	calls  []appDeliveryCall
+}
+
+// appDeliveryCall records the hand-over read at an actual request, including a failed read rather
+// than treating it as an absent record.
+type appDeliveryCall struct {
+	Request     string
+	At          time.Time
+	Taken       bool
+	RecordError error
 }
 
 // sweepGUID and sweepDeliveryID are appDeliveries' failed delivery.
@@ -118,7 +140,7 @@ const (
 	sweepDeliveryID = "8100001"
 )
 
-func newAppDeliveries(t *testing.T, failedAt time.Time) *appDeliveries {
+func newAppDeliveries(t *testing.T, state natsgo.KeyValue, now func() time.Time, failedAt time.Time) *appDeliveries {
 	t.Helper()
 	fake := &appDeliveries{}
 	page, err := json.Marshal([]map[string]any{{
@@ -127,8 +149,11 @@ func newAppDeliveries(t *testing.T, failedAt time.Time) *appDeliveries {
 	}})
 	require.NoError(t, err)
 	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		call := appDeliveryCall{Request: r.Method + " " + r.URL.Path, At: now()}
+		_, call.RecordError = state.Get(handover.RecordKey)
+		call.Taken = call.RecordError == nil
 		fake.mu.Lock()
-		fake.calls = append(fake.calls, r.Method+" "+r.URL.Path)
+		fake.calls = append(fake.calls, call)
 		fake.mu.Unlock()
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries":
@@ -144,11 +169,21 @@ func newAppDeliveries(t *testing.T, failedAt time.Time) *appDeliveries {
 	return fake
 }
 
-// Calls is each request the fake received, as "<method> <path>".
-func (f *appDeliveries) Calls() []string {
+// Calls is each request the fake received, with its time and its hand-over record read.
+func (f *appDeliveries) Calls() []appDeliveryCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.calls)
+}
+
+func requireHandoverAtRequests(t *testing.T, calls []appDeliveryCall) {
+	t.Helper()
+	for _, call := range calls {
+		if !errors.Is(call.RecordError, natsgo.ErrKeyNotFound) {
+			require.NoError(t, call.RecordError, "read %s at %s at %s", handover.RecordKey, call.Request, call.At)
+		}
+		require.True(t, call.Taken, "%s at %s reached GitHub with no %s: %v", call.Request, call.At, handover.RecordKey, call.RecordError)
+	}
 }
 
 // The processor sweeps its hook once the hand-over lets it (R11, R12): a processor given the
@@ -162,12 +197,24 @@ func TestTheProcessorSweepsItsHookOnceTheHandOverLetsIt(t *testing.T) {
 	rig := stateRig(t)
 	start := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 	clock := clocktest.New(start)
-	github := newAppDeliveries(t, start.Add(-time.Minute))
-	rig.StartProcessor(t, proctest.ProcessorSetup{Clock: clock, GitHub: github.server.Client().Transport, GitHubAPI: github.server.URL})
-	clock.AwaitArmedAt(t, "the hand-over's next read of the stopped marker", start.Add(handOverPoll))
-	require.Empty(t, github.Calls(), "the processor swept before the hand-over")
 	state, err := rig.JS.KeyValue(bus.IntakeStateBucket)
 	require.NoError(t, err)
+	github := newAppDeliveries(t, state, clock.Now, start.Add(-time.Minute))
+	rig.StartProcessor(t, proctest.ProcessorSetup{Clock: clock, GitHub: github.server.Client().Transport, GitHubAPI: github.server.URL})
+	// No reconcile is configured: the sweep and the change reader are the two
+	// hand-over waiters. One poll timer alone could belong only to the reader.
+	beforeMarker := testwait.Until(t, "the sweep and reader to wait for the hand-over, or a premature sweep request", func() ([]appDeliveryCall, bool) {
+		calls := github.Calls()
+		waiting := 0
+		for _, at := range clock.Armed() {
+			if at.Equal(start.Add(handOverPoll)) {
+				waiting++
+			}
+		}
+		return calls, len(calls) > 0 || waiting >= 2
+	})
+	requireHandoverAtRequests(t, beforeMarker)
+	require.Empty(t, github.Calls(), "the processor swept before the hand-over")
 	_, err = state.Get(handover.RecordKey)
 	require.ErrorIs(t, err, natsgo.ErrKeyNotFound, "the processor wrote the taken-over record with no marker")
 
@@ -176,18 +223,43 @@ func TestTheProcessorSweepsItsHookOnceTheHandOverLetsIt(t *testing.T) {
 	_, err = redelivery.Put(handover.MarkerKey, []byte(`{"replica":"dispatch-example","at":"2026-12-10T09:00:01Z"}`))
 	require.NoError(t, err)
 	clock.Advance(handOverPoll)
-	testwait.Until(t, "the sweep's listing request", func() ([]string, bool) {
+	listed := testwait.Until(t, "the sweep's listing request", func() ([]appDeliveryCall, bool) {
 		calls := github.Calls()
-		return calls, slices.Contains(calls, "GET /app/hook/deliveries")
+		return calls, slices.ContainsFunc(calls, func(call appDeliveryCall) bool { return call.Request == "GET /app/hook/deliveries" })
 	})
+	requireHandoverAtRequests(t, listed)
 	// Both the summary tick and the sweep's first redelivery wait for the
 	// next second: the listing GET spends the sweep's first request slot.
-	clock.AwaitArmedCountAt(t, "the summary tick and the first redelivery", clock.Now().Add(time.Second), 2)
-	clock.Advance(time.Second)
-	testwait.Until(t, "the sweep's redelivery request", func() ([]string, bool) {
+	redeliverAt := clock.Now().Add(time.Second)
+	post := "POST /app/hook/deliveries/" + sweepDeliveryID + "/attempts"
+	pacing := testwait.Until(t, "the summary tick and the first redelivery to arm, or a premature POST", func() ([]appDeliveryCall, bool) {
 		calls := github.Calls()
-		return calls, slices.Contains(calls, "POST /app/hook/deliveries/"+sweepDeliveryID+"/attempts")
+		if slices.ContainsFunc(calls, func(call appDeliveryCall) bool { return call.Request == post }) {
+			return calls, true
+		}
+		waiting := 0
+		for _, at := range clock.Armed() {
+			if at.Equal(redeliverAt) {
+				waiting++
+			}
+		}
+		return calls, waiting >= 2
 	})
+	requireHandoverAtRequests(t, pacing)
+	for _, call := range pacing {
+		require.NotEqual(t, post, call.Request, "premature POST at %s before the pacing wait ended at %s", call.At, redeliverAt)
+	}
+	clock.Advance(time.Second)
+	redelivered := testwait.Until(t, "the sweep's redelivery request", func() ([]appDeliveryCall, bool) {
+		calls := github.Calls()
+		return calls, slices.ContainsFunc(calls, func(call appDeliveryCall) bool { return call.Request == post })
+	})
+	requireHandoverAtRequests(t, redelivered)
+	for _, call := range redelivered {
+		if call.Request == post {
+			require.False(t, call.At.Before(redeliverAt), "premature POST at %s before the pacing wait ended at %s", call.At, redeliverAt)
+		}
+	}
 	_, err = state.Get(handover.RecordKey)
 	require.NoError(t, err, "the processor swept with no taken-over record")
 	written := testwait.Until(t, "the delivery's record", func() (*natsgo.RawStreamMsg, bool) {
