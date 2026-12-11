@@ -1425,6 +1425,8 @@ var goingExcludedRoutes = map[string]goingExclusion{
 	"POST /api/v1/search-records/{id}/opened-hits":                  {kind: goingExcludedBar},
 	"POST /api/v1/markdown/file-round-trip":                         goingExcludedThrough("dispatch_check_markdown", "the check of a local file's bytes before their upload: the bar opens no file, so it checks a text"),
 	"GET /api/v1/issues/{key}/handoffs/bodies":                      goingExcludedThrough("dispatch_handoff_read", "the issue page's timeline reads the bodies of several handoffs at once; the bar reads one handoff of a phase, its newest or a named version"),
+	"POST /api/v1/me/inbox/read-by-type":                            goingExcludedThrough("dispatch_mark_inbox_read", "the Inbox's Type filter marking read every thread of the types it draws its rows as; the bar marks the Inbox read under its kind narrowing through POST /api/v1/me/inbox/read, the same write"),
+	"POST /api/v1/me/inbox/dismiss-by-type":                         goingExcludedThrough("dispatch_dismiss_inbox", "the Inbox's Type filter taking out every thread of the types it draws its rows as; the bar takes rows out by id or under its kind narrowing through POST /api/v1/me/inbox/dismiss, the same write"),
 	"PUT /api/v1/issues/{key}/design-gates":                         {kind: goingExcludedDaemonUngated},
 	"PUT /api/v1/projects/{key}/gated-steps":                        {kind: goingExcludedDaemonUngated},
 	"PUT /api/v1/issues/{key}/role-holders":                         {kind: goingExcludedDaemon},
