@@ -250,6 +250,7 @@ go_test(
         "//packages/envoy/internal/cipher/judge",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/logmask",
+        "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/oauthwire",

@@ -130,13 +130,14 @@ func (s *membershipSuite) onlineWriters(t *testing.T) {
 	dsn := s.clone(t, 1)
 	db := membershipConnect(t, dsn)
 	proxy := membershipDatabaseProxy(t, dsn)
-	gate := proxy.arm("backfill_select", 1)
+	gate := proxy.arm("backfill_stage", 1)
 	defer gate.open()
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-online-backfill", proxy)
 	membershipAwaitGate(t, gate, r)
-	gate.open()
 	var latencies []float64
 	var samples []map[string]any
+	overlap := true
+	var overlapProgress []membershipProgress
 	for _, which := range []string{"old", "head"} {
 		f := s.fixture
 		front := s.origin
@@ -149,6 +150,11 @@ func (s *membershipSuite) onlineWriters(t *testing.T) {
 		pods := f.pods(t, front.URL)
 		launch := pods.LogIn(approvalLauncherService, approvalLauncherAccount)
 		ok := true
+		if which == "old" {
+			// Boot finishes before releasing backfill, so a long-lock control
+			// cannot spend its lock interval merely stalling broker startup.
+			gate.open()
+		}
 		for range 100 {
 			pod := pods.Enroll(launch, "online-"+uuid.NewString(), approvalPodAccount)
 			start := time.Now()
@@ -171,13 +177,21 @@ func (s *membershipSuite) onlineWriters(t *testing.T) {
 			_ = db.QueryRow(t.Context(), `select count(*)from pg_stat_activity where datname=current_database()and cardinality(pg_blocking_pids(pid))>0`).Scan(&waiters)
 			samples = append(samples, map[string]any{"image": which, "create_seconds": created, "decision_seconds": decided, "lock_waiters": waiters, "record_id": *reply.RecordID, "revision_before": before, "revision_after": after})
 		}
+		progress := membershipRead(t, db)
+		overlapProgress = append(overlapProgress, progress)
+		overlap = overlap && progress.Stage == "backfill" && progress.Uncomputed > 0 && !progress.Ready
+		select {
+		case <-r.p.Exited:
+			overlap = false
+		default:
+		}
 		s.e.judge(t, "writers/"+which+"-during-backfill", ok, map[string]any{"process_pid": p.Cmd.Process.Pid, "operations": 100, "source": binary})
 		membershipStopBroker(t, p)
 	}
 	a := r.finish(t, db)
 	slices.Sort(latencies)
 	p95, p99 := latencies[(len(latencies)*95-1)/100], latencies[(len(latencies)*99-1)/100]
-	s.e.judge(t, "source_write_latency_and_lock_waits_during_backfill", a.Exit == 0 && membershipLists(t, db) && p95 <= 0.5 && p99 <= 2, map[string]any{"p95_seconds": p95, "p99_seconds": p99, "samples": samples, "attempt": a})
+	s.e.judge(t, "source_write_latency_and_lock_waits_during_backfill", overlap && a.Exit == 0 && membershipLists(t, db) && p95 <= 0.5 && p99 <= 2, map[string]any{"p95_seconds": p95, "p99_seconds": p99, "samples": samples, "backfill_still_active_after_writes": overlap, "overlap_progress": overlapProgress, "attempt": a})
 }
 
 func membershipDevice(t *testing.T, f approvalFixture, base string) (string, string) {

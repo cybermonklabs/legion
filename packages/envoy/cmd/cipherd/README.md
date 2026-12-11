@@ -190,6 +190,12 @@ the matrix and retains that measurement.
 Each timed invocation starts its one 1,800-second timer before the actual `broker migrate`
 process; no phase resets it.
 The four unfinished-phase cases each spend that full allowance.
+Deadline gates override only `idle_in_transaction_session_timeout=0`, so an idle
+backend cannot masquerade as a command timeout.
+The contention row holds a real source writer and observes repeated NOWAIT refusals
+in the final minute of the original allowance.
+An early process exit is `UNKNOWN`; durations end when the process exits, not when
+the driver later reads its result.
 
 The row inventory is `membershipRows`, and its source-writer inventory is
 `membershipWriterRows`, in `membership_process_test.go`.
@@ -197,19 +203,45 @@ Each run appends payload-free observations and a terminal summary to `evidence.j
 Missing rows, setup failures, unrelated errors and failed teardown classify the run as
 `UNKNOWN`, not a passing assertion or a caught causal control.
 The current serving identity remains the schema owner before the identity split.
-The compatibility-role checks authenticate a separate login in a separate `psql` process;
-they never use `SET ROLE` through an owner pool.
+Each compatibility writer class executes its source INSERT/UPDATE statements over
+an independently authenticated restricted login, with only its inventoried grants.
+The separate `psql` refusal check supplies TCP connection settings through libpq
+environment variables, never a credential-bearing argument or `SET ROLE`.
 Maintenance operations retain the existing owner actor rather than granting DDL to that login.
+The current enrollment constraint refuses `kind='vm'`, so the maintenance row
+checks that refusal rather than replaying 0026's retirement over an empty target.
+It runs both 0033 dismissal INSERTs on fresh expired source rows and exercises
+nonempty request, event and dismissal maintenance paths.
 
 Build mode also retains separate `early-checkpoint`, `early-ready`, `stale-backfill`,
 `missing-old-trigger`, `second-pool-acquisition`, `boot-backfill`, `ignored-cancellation`,
 `early-seed-trigger`, `long-source-lock`, `waiting-backfill`, `explicit-unready-page`,
-`silent-fallback` and `false-success` control inputs.
+`silent-fallback`, `false-success` and `phase-local-deadline-reset` control inputs.
 Run a control with its own retained `bin/driver`, `MEMBERSHIP_LABEL` and `MEMBERSHIP_INPUTS`,
 and a fresh capture directory, using the same named test.
 Its nonzero native test exit is not sufficient evidence.
 Only the terminal summary's `control=CAUGHT`, with exactly the declared failed assertion
 and no missing or unrelated failure, catches it.
+
+The unready-page row observes the actual guarded selector returning no candidate
+ID, no loading query, and the legacy complete query through the wire proxy.
+It also explains that exact selector and its captured bindings on the unready
+database, requiring zero executed anchor scans.
+Activated page comparisons use authoritative SQL order, exact page contents and
+decoded cursor boundaries for all four nonempty filters.
+
+For the fast driver smoke only, on a disposable local PostgreSQL server:
+
+```sh
+BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
+  go test -tags=hotreadsprocess,multiprocess -vet=off ./cmd/cipherd \
+  -run '^TestMembershipDriverSmoke$' -count=1 -timeout=60s -v
+```
+
+This named test uses 206 source rows, no brokers and no historical corpus.
+It checks TCP role identity, SQLSTATE `42501` with source rollback after revoking
+anchor UPDATE, every unique mutation anchor, missing/extra membership rows,
+ordering keys, per-page order and cursor corruption.
 
 `MEMBERSHIP_DEPLOYMENT_INPUT` names private captured deployment-contract inputs, including
 the actual declaration/readback paths, merged source commit, producer-validator command,

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -74,7 +75,7 @@ func (s *membershipSuite) completeScale(t *testing.T, scale int) {
 	if scale == 10 {
 		name = "tenfold"
 	}
-	valid := a.Exit == 0 && a.DurationSeconds <= 1800 && a.Progress.complete() && membershipIndexValidity(t, db) && membershipLists(t, db)
+	valid := a.Exit == 0 && a.ReadbackValid && a.DurationSeconds <= 1800 && a.Progress.complete() && membershipIndexValidity(t, db) && membershipLists(t, db)
 	s.e.judge(t, "scale/"+name+"/complete", valid, a)
 	var bytes int64
 	err := db.QueryRow(t.Context(), `select pg_total_relation_size('pending_memberships')+pg_total_relation_size('pending_membership_generations')`).Scan(&bytes)
@@ -106,7 +107,7 @@ func (s *membershipSuite) checkpoint(t *testing.T, stage string) {
 	if stage == "backfill" {
 		progress = before.Backfilled
 	}
-	ok := a.Exit != 0 && !a.Progress.Ready && progress == 1000 && committed >= progress
+	ok := a.Exit != 0 && a.ReadbackValid && !a.Progress.Ready && progress == 1000 && committed >= progress
 	rerun := membershipStartMigrate(t, s.inputs, dsn, "membership-resume-"+stage, nil).finish(t, db)
 	ok = ok && rerun.Exit == 0 && rerun.Progress.complete() && membershipLists(t, db)
 	s.e.judge(t, "checkpoint/"+stage, ok, map[string]any{"held_statement": statement, "before_interrupt": before, "committed_data_rows": committed, "interrupted_attempt": a, "resumed_attempt": rerun})
@@ -190,7 +191,7 @@ func (s *membershipSuite) reconciliation(t *testing.T) {
 	s.e.judge(t, "reconciliation/refuses-multiplicity", duplicate.Exit != 0 && !duplicate.Progress.Ready, duplicate)
 	membershipSQL(t, db, `delete from requests where reason='membership-duplicate'`)
 	last := membershipStartMigrate(t, s.inputs, dsn, "membership-reconcile-complete", nil).finish(t, db)
-	if last.Exit != 0 || !last.Progress.complete() {
+	if s.e.label != "early-ready" && (last.Exit != 0 || !last.Progress.complete() || !last.ReadbackValid) {
 		t.Fatal("repaired reconciliation did not complete")
 	}
 }
@@ -219,7 +220,9 @@ func (s *membershipSuite) cancellation(t *testing.T) {
 	s.e.judge(t, "cancellation/no-false-ready", exited && a.Exit == 1 && !a.Progress.Ready && a.Progress.Backfilled >= 1000 && strings.Contains(strings.Join(a.Readback, "\n"), "failing_stage=backfill"), a)
 }
 func (s *membershipSuite) deadline(t *testing.T, stage string) {
-	dsn := s.clone(t, 1)
+	// A protocol gate can idle inside a transaction for this entire obligation.
+	// Disable only that idle timeout, never the actual whole-command deadline.
+	dsn := membershipDSN(t, s.clone(t, 1), "idle_in_transaction_session_timeout", "0")
 	db := membershipConnect(t, dsn)
 	proxy := membershipDatabaseProxy(t, dsn)
 	class := map[string]string{"unfinished-seed": "seed_select", "continuous-cutover-contention": "cutover_lock", "unfinished-backfill": "backfill_select", "unfinished-reconciliation": "reconcile_anchors"}[stage]
@@ -228,11 +231,20 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 		gate.remaining = 1
 	}
 	defer gate.open()
+	var files *membershipGate
+	if s.e.label == "phase-local-deadline-reset" {
+		files = proxy.arm("migration_record", 1)
+		defer files.open()
+	}
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-deadline-"+stage, proxy)
+	if files != nil {
+		membershipAwaitGate(t, files, r)
+		// Spend a minute before the phase starts. A fresh phase-local context
+		// then outlives the original command end by a measurable minute.
+		membershipSleepUntil(t, r, r.start.Add(time.Minute))
+		files.open()
+	}
 	membershipAwaitGate(t, gate, r)
-	// Spend the original command's allowance, never a new phase allowance. For
-	// cutover, release the protocol gate with real contention in the final minute,
-	// before the unchanged three-minute lock-retry budget can preempt the deadline.
 	var holder pgx.Tx
 	if stage == "continuous-cutover-contention" {
 		holder = membershipBegin(t, membershipConnect(t, dsn), "read_committed")
@@ -240,23 +252,39 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 			t.Fatal("hold real cutover writer")
 		}
 		defer holder.Rollback(t.Context())
-		membershipSleepUntil(t, r.start.Add(1740*time.Second))
+		// Keep the real writer open throughout; release the gate for the final
+		// minute so NOWAIT genuinely retries without spending the earlier
+		// three-minute contention budget before the command's own deadline.
+		membershipSleepUntil(t, r, r.start.Add(1740*time.Second))
 		gate.open()
 	}
-	membershipSleepUntil(t, r.start.Add(1800*time.Second))
+	membershipSleepUntil(t, r, r.start.Add(1800*time.Second))
 	_ = r.p.Cmd.Process.Signal(syscall.SIGTERM)
 	gate.open()
+	grace := time.NewTimer(10 * time.Second)
+	defer grace.Stop()
+	select {
+	case <-r.p.Exited:
+	case <-grace.C:
+		_ = r.p.Cmd.Process.Kill()
+	}
 	a := r.finish(t, db)
 	if holder != nil {
 		_ = holder.Rollback(t.Context())
 	}
-	served := false
-	if a.Exit == 0 && a.Progress.complete() {
-		served = true
+	retries := 0
+	for _, stmt := range proxy.snapshot() {
+		if stmt.SQLState == "55P03" {
+			retries++
+		}
 	}
-	ok := a.Exit == 1 && !a.Progress.Ready && !served && a.DurationSeconds >= 1800 && a.DurationSeconds < 1810
+	served := a.Exit == 0 && a.Progress.complete()
+	ok := a.Exit == 1 && a.ReadbackValid && !a.Progress.Ready && !served && a.DurationSeconds >= 1800 && a.DurationSeconds < 1810
+	if stage == "continuous-cutover-contention" {
+		ok = ok && retries >= 2
+	}
 	resumedProxy := membershipDatabaseProxy(t, dsn)
-	resumed := membershipStartMigrate(t, s.inputs, dsn, "membership-deadline-resume", resumedProxy).finish(t, db)
+	resumed := membershipStartMigrate(t, s.headInputs(), dsn, "membership-deadline-resume", resumedProxy).finish(t, db)
 	cursorOK := true
 	if stage == "unfinished-reconciliation" {
 		cursorOK = false
@@ -267,15 +295,19 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 			}
 		}
 	}
-	ok = ok && cursorOK && resumed.Exit == 0 && resumed.Progress.complete()
-	s.e.judge(t, "deadline/"+stage, ok, map[string]any{"expired": a, "serving_mutation_permitted": served, "resume": resumed, "reconciliation_restarted": cursorOK, "job_result": "external deployment readback required"})
+	ok = ok && cursorOK && resumed.Exit == 0 && resumed.ReadbackValid && resumed.Progress.complete()
+	s.e.judge(t, "deadline/"+stage, ok, map[string]any{"expired": a, "serving_mutation_permitted": served, "resume": resumed, "nowait_refusals": retries, "reconciliation_restarted": cursorOK, "job_result": "external deployment readback required"})
 }
-func membershipSleepUntil(t *testing.T, at time.Time) {
+func membershipSleepUntil(t *testing.T, r *membershipRunning, at time.Time) {
 	t.Helper()
 	timer := time.NewTimer(max(0, time.Until(at)))
 	defer timer.Stop()
 	select {
 	case <-timer.C:
+	case <-r.p.Exited:
+		if r.exit.Before(at) {
+			t.Fatal("UNKNOWN: migrate exited before the original command deadline")
+		}
 	case <-t.Context().Done():
 		t.Fatal("UNKNOWN: driver ended before the original command deadline")
 	}
@@ -330,17 +362,67 @@ func (s *membershipSuite) activation(t *testing.T) {
 		metric = string(raw)
 	}
 	s.e.judge(t, "serving/unready-observability", len(warnings) == 1 && strings.Contains(metric, `broker_pending_generation_unready_total{generation="1"} 1`), map[string]any{"warn_count": len(warnings), "generation": before.Generation, "metric_present": strings.Contains(metric, "broker_pending_generation_unready_total")})
-	var anchorScans int64
-	_ = db.QueryRow(t.Context(), `select coalesce(sum(idx_scan),0)from pg_stat_user_indexes where relname='pending_memberships'`).Scan(&anchorScans)
-	// The relation's physical counters are reset after boot; no index access is
-	// allowed for an unready page, even though its guarded SQL names the relation.
-	membershipSQL(t, db, `select pg_stat_reset_single_table_counters('pending_memberships'::regclass)`)
-	_, _ = membershipHTTP(t, public.URL, f.dispatchToken(t), http.MethodGet, "/v1/pending?approver="+ada+"&limit=100", nil)
-	membershipSQL(t, db, `select pg_stat_clear_snapshot()`)
-	var reads int64
-	_ = db.QueryRow(t.Context(), `select seq_scan+idx_scan from pg_stat_user_tables where relname='pending_memberships'`).Scan(&reads)
-	s.e.judge(t, "serving/no-unready-anchor-read", reads == 0, map[string]any{"unready_anchor_scans": reads, "prior_index_scans": anchorScans})
+	observed := pageProxy.snapshot()
+	selection, empty, candidates, loads, legacy := 0, 0, 0, 0, 0
+	for _, stmt := range observed {
+		switch stmt.Class {
+		case "page_selection":
+			selection++
+		case "page_empty":
+			empty++
+		case "page_candidate":
+			candidates++
+		case "page_load":
+			loads++
+		case "legacy_list":
+			legacy++
+		}
+	}
+	pageProxy.mu.Lock()
+	selector, args := pageProxy.selector, pageProxy.selectorArgs
+	pageProxy.mu.Unlock()
+	noScans, plan := membershipUnreadyPlan(t, db, selector, args)
+	s.e.judge(t, "serving/no-unready-anchor-read", selection == 1 && empty == 1 && candidates == 0 && loads == 0 && legacy == 1 && noScans,
+		map[string]any{"guarded_selectors": selection, "empty_candidate_rows": empty, "candidate_ids": candidates, "loading_statements": loads, "legacy_statements": legacy, "selector_sha256": membershipTextDigest(selector), "explain": plan})
 	complete := membershipStartMigrate(t, s.inputs, dsn, "membership-activation", nil).finish(t, db)
-	equal := membershipComparePages(t, s.e, f, public.URL)
+	equal := membershipComparePages(t, s.e, db, func(q url.Values) (int, map[string]json.RawMessage) {
+		return membershipHTTP(t, public.URL, f.dispatchToken(t), http.MethodGet, "/v1/pending?"+q.Encode(), nil)
+	})
 	s.e.judge(t, "serving/same-process-activation", complete.Exit == 0 && complete.Progress.complete() && equal && membershipIndexValidity(t, db), map[string]any{"same_pid": p.Cmd.Process.Pid, "attempt": complete, "list_equality": equal})
+}
+
+type membershipPlanNode struct {
+	Relation string               `json:"Relation Name"`
+	Loops    float64              `json:"Actual Loops"`
+	Plans    []membershipPlanNode `json:"Plans"`
+}
+
+func membershipUnreadyPlan(t *testing.T, db *pgx.Conn, sql string, args []any) (bool, json.RawMessage) {
+	t.Helper()
+	if sql == "" || len(args) != 2 {
+		return false, nil
+	}
+	var raw json.RawMessage
+	if db.QueryRow(t.Context(), "explain (analyze,format json) "+sql, args...).Scan(&raw) != nil {
+		return false, nil
+	}
+	var envelope []struct {
+		Plan membershipPlanNode `json:"Plan"`
+	}
+	if json.Unmarshal(raw, &envelope) != nil || len(envelope) != 1 {
+		return false, raw
+	}
+	nodes, zero := 0, true
+	var visit func(membershipPlanNode)
+	visit = func(node membershipPlanNode) {
+		if node.Relation == "pending_memberships" {
+			nodes++
+			zero = zero && node.Loops == 0
+		}
+		for _, child := range node.Plans {
+			visit(child)
+		}
+	}
+	visit(envelope[0].Plan)
+	return nodes > 0 && zero, raw
 }

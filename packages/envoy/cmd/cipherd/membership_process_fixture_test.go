@@ -4,13 +4,16 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
-	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -22,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func membershipConnect(t *testing.T, dsn string) *pgx.Conn {
@@ -85,12 +89,14 @@ type membershipAttempt struct {
 	Command         []string           `json:"command"`
 	Progress        membershipProgress `json:"committed_progress"`
 	Readback        []string           `json:"readback"`
+	ReadbackValid   bool               `json:"readback_valid"`
 }
 type membershipRunning struct {
 	p        *cmdtest.Process
 	start    time.Time
 	app      string
 	proxy    *membershipProxy
+	exit     time.Time
 	deadline *time.Timer
 }
 
@@ -111,7 +117,7 @@ func membershipStartMigrate(t *testing.T, inputs, dsn, app string, proxy *member
 	cmd := exec.Command(filepath.Join(inputs, "bin/broker"), "migrate")
 	cmd.Env = append(pendingEnv(t), "BROKER_DATABASE_URL="+target)
 	r := &membershipRunning{start: time.Now(), app: app, proxy: proxy}
-	r.p = cmdtest.Start(t, app, cmd)
+	r.p = cmdtest.StartThen(t, app, cmd, func() { r.exit = time.Now() })
 	// This is the existing command's external whole-command timeout. Its signal
 	// reaches the actual released entry point. A later phase never resets it.
 	r.deadline = time.AfterFunc(1800*time.Second, func() { _ = cmd.Process.Signal(syscall.SIGTERM) })
@@ -122,13 +128,62 @@ func (r *membershipRunning) finish(t *testing.T, db *pgx.Conn) membershipAttempt
 	t.Helper()
 	r.p.WaitExit(t, "actual migrate command result")
 	r.deadline.Stop()
-	a := membershipAttempt{PID: r.p.Cmd.Process.Pid, Exit: r.p.Cmd.ProcessState.ExitCode(), DurationSeconds: time.Since(r.start).Seconds(), Command: []string{r.p.Cmd.Path, "migrate"}, Progress: membershipRead(t, db)}
+	a := membershipAttempt{PID: r.p.Cmd.Process.Pid, Exit: r.p.Cmd.ProcessState.ExitCode(), DurationSeconds: r.exit.Sub(r.start).Seconds(), Command: []string{r.p.Cmd.Path, "migrate"}, Progress: membershipRead(t, db)}
 	for _, line := range strings.Split(r.p.Output.String(), "\n") {
 		if strings.HasPrefix(line, "migrate: pending membership ") || line == "migrate: all migrations applied" {
 			a.Readback = append(a.Readback, line)
 		}
 	}
+	a.ReadbackValid = membershipReadbackValid(a)
 	return a
+}
+
+var membershipReadbackPatterns = func() []*regexp.Regexp {
+	patterns := []string{
+		`generation=[1-9][0-9]*`,
+		`seed installed=(true|false) rows=[0-9]+ complete=(true|false)`,
+		`tracking active=(true|false)`,
+		`backfill rows=[0-9]+ uncomputed=([0-9]+|unknown)`,
+		`reconciliation passed=(true|false) anchors=[0-9]+ records=[0-9]+`,
+		`completion ready=(true|false)`,
+		`failing_stage=(none|seed|cutover|backfill|reconciliation|index_validity)`,
+	}
+	compiled := make([]*regexp.Regexp, len(patterns))
+	for i, pattern := range patterns {
+		compiled[i] = regexp.MustCompile("^migrate: pending membership " + pattern + "$")
+	}
+	return compiled
+}()
+
+func membershipReadbackValid(a membershipAttempt) bool {
+	prefix := "migrate: pending membership "
+	lines := a.Readback
+	if a.Exit == 0 {
+		if len(lines) == 0 || lines[0] != "migrate: all migrations applied" {
+			return false
+		}
+		lines = lines[1:]
+	}
+	if len(lines) != len(membershipReadbackPatterns) {
+		return false
+	}
+	for i, pattern := range membershipReadbackPatterns {
+		if !pattern.MatchString(lines[i]) {
+			return false
+		}
+	}
+	if lines[0] != fmt.Sprintf("%sgeneration=%d", prefix, a.Progress.Generation) {
+		return false
+	}
+	if a.Exit != 0 {
+		return lines[6] != prefix+"failing_stage=none" && lines[5] == prefix+"completion ready=false"
+	}
+	return a.Progress.complete() &&
+		lines[1] == fmt.Sprintf("%sseed installed=true rows=%d complete=true", prefix, a.Progress.Seeded) &&
+		lines[2] == prefix+"tracking active=true" &&
+		lines[3] == fmt.Sprintf("%sbackfill rows=%d uncomputed=0", prefix, a.Progress.Backfilled) &&
+		lines[4] == fmt.Sprintf("%sreconciliation passed=true anchors=%d records=%d", prefix, a.Progress.Anchors, a.Progress.Records) &&
+		lines[5] == prefix+"completion ready=true" && lines[6] == prefix+"failing_stage=none"
 }
 func membershipAwaitGate(t *testing.T, g *membershipGate, r *membershipRunning) membershipStatement {
 	t.Helper()
@@ -212,6 +267,9 @@ func membershipTemplate(t *testing.T, e *membershipEvidence, inputs, admin strin
  insert into request_secrets(request_id,name,decision,source) select request_id,'HISTORY_KEY','automatic','memory' from hot_history;
  insert into grants(id,request_id,enrollment_id,created_at,expires_at,revoked_at,revoked_by) select grant_id,request_id,enrollment_id,now()-i*interval '1 millisecond',now()-interval '1 hour',case when i%2=0 then now() end,case when i%2=0 then 'broker' end from hot_history`)
 	membershipBodyPopulation(t, e, f, public.URL, pods, pod)
+	// Keep valid signed records in both time-derived families. In particular an
+	// expired-only comparison must never pass merely because both answers are empty.
+	membershipSQL(t, db, `update requests set pending_expires_at=now()-interval '1 hour'where record_id in(select id from credential_requests where approver='ada@example.com'and body<>'historical'order by id limit 125)`)
 	membershipStopBroker(t, p)
 	counts := map[string]int64{}
 	for _, table := range []string{"grants", "enrollments", "credential_requests", "requests"} {
@@ -289,14 +347,17 @@ func membershipHTTP(t *testing.T, base, token, method, path string, body any) (i
 	}
 	return status, answer
 }
+
+const membershipAuthoritative = `with expected as(select cr.id,cr.approver,cr.created_at,
+ (cr.kind='agent_secret' and req.state='pending' and(req.judge_until is null or req.judge_until<=now()) or cr.kind='launcher_credential' and not exists(select 1 from credential_request_events e where e.record_id=cr.id and e.event in('approved','denied','expired','cancelled'))) stored,
+ case cr.kind when 'agent_secret' then case when req.state='pending' and(req.pending_expires_at is null or req.pending_expires_at>now()) and req.judge_until>now() then 'held' when req.state='pending' and(req.pending_expires_at is null or req.pending_expires_at>now())then 'pending' when req.state in('pending','expired')then 'expired' when req.state='cancelled' and req.pending_expires_at<=req.decided_at then 'expired' end when 'launcher_credential' then case coalesce((select e.event from credential_request_events e where e.record_id=cr.id and e.event in('approved','denied','expired','cancelled')),'')when 'expired' then 'expired' when '' then case when cr.expires_at<=now()then 'expired' else 'pending' end end end state,
+ exists(select 1 from credential_request_dismissals d where d.record_id=cr.id)dismissed from credential_requests cr left join requests req on req.record_id=cr.id)`
+
 func membershipLists(t *testing.T, db *pgx.Conn) bool {
 	t.Helper()
 	var mismatch int64
 	// Independent legacy predicates, including retained empty anchors for deletions.
-	err := db.QueryRow(t.Context(), `with expected as(select cr.id,cr.approver,cr.created_at,
- (cr.kind='agent_secret' and req.state='pending' and(req.judge_until is null or req.judge_until<=now()) or cr.kind='launcher_credential' and not exists(select 1 from credential_request_events e where e.record_id=cr.id and e.event in('approved','denied','expired','cancelled'))) stored,
- case cr.kind when 'agent_secret' then case when req.state='pending' and(req.pending_expires_at is null or req.pending_expires_at>now()) and req.judge_until>now() then 'held' when req.state='pending' and(req.pending_expires_at is null or req.pending_expires_at>now())then 'pending' when req.state in('pending','expired')then 'expired' when req.state='cancelled' and req.pending_expires_at<=req.decided_at then 'expired' end when 'launcher_credential' then case coalesce((select e.event from credential_request_events e where e.record_id=cr.id and e.event in('approved','denied','expired','cancelled')),'')when 'expired' then 'expired' when '' then case when cr.expires_at<=now()then 'expired' else 'pending' end end end state,
- exists(select 1 from credential_request_dismissals d where d.record_id=cr.id)dismissed from credential_requests cr left join requests req on req.record_id=cr.id)
+	err := db.QueryRow(t.Context(), membershipAuthoritative+`
  select count(*) from expected e full join pending_memberships a on a.record_id=e.id where
  (e.id is null and(a.stored_pending is not null or a.pending is not null or a.expired is not null))or e.id is not null and(a.record_id is null or not a.computed or(a.approver,a.created_at)is distinct from(e.approver,e.created_at)or coalesce(a.stored_pending @>now(),false)is distinct from coalesce(e.stored,false)or coalesce(a.pending @>now(),false)is distinct from coalesce(e.state='pending',false)or coalesce(a.expired @>now(),false)is distinct from coalesce(e.state='expired' and not e.dismissed,false))`).Scan(&mismatch)
 	return err == nil && mismatch == 0
@@ -319,53 +380,264 @@ func membershipIndexValidity(t *testing.T, db *pgx.Conn) bool {
 	return err == nil && valid
 }
 
-// Keep complete caller-visible ids/cursors in safe evidence, never signed bodies.
-func membershipComparePages(t *testing.T, e *membershipEvidence, f approvalFixture, base string) bool {
+type membershipListKey struct {
+	ID        string    `json:"id"`
+	CreatedAt time.Time `json:"at"`
+	Expired   bool      `json:"expired"`
+}
+
+func membershipExpectedPages(t *testing.T, db *pgx.Conn, states []string) []membershipListKey {
+	t.Helper()
+	predicate, order := `coalesce(stored,false)`, `created_at desc,id desc`
+	if len(states) > 0 {
+		predicate = `state=any($2::text[])and(state<>'expired'or not dismissed)`
+		order = `state='expired',` + order
+	}
+	args := []any{ada}
+	if len(states) > 0 {
+		args = append(args, states)
+	}
+	rows, err := db.Query(t.Context(), membershipAuthoritative+`select id,created_at,coalesce(state='expired',false)from expected where approver=$1 and `+predicate+` order by `+order, args...)
+	if err != nil {
+		t.Fatal("read authoritative ordered list")
+	}
+	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (membershipListKey, error) {
+		var key membershipListKey
+		err := row.Scan(&key.ID, &key.CreatedAt, &key.Expired)
+		// No-state cursor keys describe stored-pending, not the displayed state.
+		key.Expired = len(states) > 0 && key.Expired
+		return key, err
+	})
+	if err != nil {
+		t.Fatal("decode authoritative ordered list")
+	}
+	return keys
+}
+
+type membershipPageFetch func(url.Values) (int, map[string]json.RawMessage)
+
+// Compare each page in its SQL order and decode every boundary, including
+// timestamp ties and the pending/expired transition. Sorting the joined result
+// would conceal both a reversed page and an incorrectly placed cursor.
+func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, fetch membershipPageFetch) bool {
 	t.Helper()
 	ok := true
 	for _, states := range [][]string{nil, {"pending"}, {"expired"}, {"pending", "expired"}} {
-		q := url.Values{"approver": {ada}}
-		for _, state := range states {
-			q.Add("state", state)
+		keys := membershipExpectedPages(t, db, states)
+		want := make([]string, len(keys))
+		for i, key := range keys {
+			want[i] = key.ID
 		}
-		status, legacy := membershipHTTP(t, base, f.dispatchToken(t), http.MethodGet, "/v1/pending?"+q.Encode(), nil)
+		q := url.Values{"approver": {ada}, "state": states}
+		status, legacy := fetch(q)
 		var complete []struct {
 			ID string `json:"record_id"`
 		}
-		_ = json.Unmarshal(legacy["pending"], &complete)
-		want := []string{}
-		for _, r := range complete {
-			want = append(want, r.ID)
+		legacyErr := json.Unmarshal(legacy["pending"], &complete)
+		legacyIDs := make([]string, len(complete))
+		for i, row := range complete {
+			legacyIDs[i] = row.ID
 		}
+		a, b := slices.Clone(want), slices.Clone(legacyIDs)
+		slices.Sort(a)
+		slices.Sort(b)
+		equal := len(want) > 0 && status == 200 && legacyErr == nil && slices.Equal(a, b)
 		var got, cursors []string
 		q.Set("limit", "100")
-		for pages := 0; pages <= len(want)+1; pages++ {
-			status, answer := membershipHTTP(t, base, f.dispatchToken(t), http.MethodGet, "/v1/pending?"+q.Encode(), nil)
+		terminal := false
+		for offset := 0; equal && offset <= len(want); offset += 100 {
+			status, answer := fetch(q)
 			var page []struct {
 				ID string `json:"record_id"`
 			}
 			var next string
-			_ = json.Unmarshal(answer["pending"], &page)
+			pageErr := json.Unmarshal(answer["pending"], &page)
 			cursorErr := json.Unmarshal(answer["next_after"], &next)
-			if status != 200 || cursorErr != nil || len(page) > 100 {
-				ok = false
-				break
+			end := min(offset+100, len(want))
+			ids := make([]string, len(page))
+			for i, row := range page {
+				ids[i] = row.ID
 			}
-			for _, r := range page {
-				got = append(got, r.ID)
-			}
+			equal = status == 200 && pageErr == nil && cursorErr == nil && slices.Equal(ids, want[offset:end])
+			got = append(got, ids...)
 			cursors = append(cursors, next)
-			if next == "" {
+			if end == len(want) {
+				equal = equal && next == ""
+				terminal = true
 				break
 			}
+			var cursor struct {
+				Version  int               `json:"v"`
+				Approver string            `json:"approver"`
+				Pending  bool              `json:"pending"`
+				Expired  bool              `json:"expired"`
+				Key      membershipListKey `json:"key"`
+			}
+			raw, err := base64.RawURLEncoding.DecodeString(next)
+			decodeErr := json.Unmarshal(raw, &cursor)
+			equal = equal && err == nil && decodeErr == nil && cursor.Version == 1 && cursor.Approver == ada &&
+				cursor.Pending == slices.Contains(states, "pending") && cursor.Expired == slices.Contains(states, "expired") &&
+				cursor.Key.ID == keys[end-1].ID && cursor.Key.CreatedAt.Equal(keys[end-1].CreatedAt) && cursor.Key.Expired == keys[end-1].Expired
 			q.Set("after", next)
 		}
-		a, b := slices.Clone(want), slices.Clone(got)
-		slices.Sort(a)
-		slices.Sort(b)
-		equal := status == 200 && slices.Equal(a, b) && len(slices.Compact(b)) == len(got)
+		equal = equal && terminal && slices.Equal(got, want)
 		ok = ok && equal
-		e.write(t, map[string]any{"kind": "lists", "states": states, "legacy_ids": want, "page_ids": got, "cursors": cursors, "equal": equal})
+		e.write(t, map[string]any{"kind": "lists", "states": states, "authoritative_ids": want, "legacy_ids": legacyIDs, "page_ids": got, "cursors": cursors, "equal": equal})
 	}
 	return ok
+}
+
+// TestMembershipDriverSmoke proves the driver's own refusal and comparison
+// seams without starting brokers, building controls, or loading history.
+func TestMembershipDriverSmoke(t *testing.T) {
+	// Not parallel: this smoke has a wall-clock bound and starts restricted psql children.
+	started := time.Now()
+	t.Run("mutation_anchors", func(t *testing.T) {
+		module := testcheckout.Dir(t)
+		for {
+			if _, err := os.Stat(filepath.Join(module, "go.mod")); err == nil {
+				break
+			}
+			parent := filepath.Dir(module)
+			if parent == module {
+				t.Fatal("cannot locate packages/envoy module root from ", testcheckout.Dir(t))
+			}
+			module = parent
+		}
+		anchors := 0
+		for _, mutation := range membershipMutations() {
+			for i, edit := range mutation.edits() {
+				raw, err := os.ReadFile(filepath.Join(module, edit.path))
+				if err != nil {
+					t.Fatal("read mutation source: ", err)
+				}
+				count := bytes.Count(raw, []byte(edit.before))
+				t.Logf("%s anchor=%d count=%d", mutation.label, i+1, count)
+				if count != 1 {
+					t.Fatalf("%s anchor=%d count=%d, want 1", mutation.label, i+1, count)
+				}
+				anchors++
+			}
+		}
+		t.Logf("mutation anchors checked=%d; every count==1", anchors)
+	})
+	dsn := storetest.URL(t)
+	db := membershipConnect(t, dsn)
+	membershipSQL(t, db, `create table membership_process_roles(role_name name primary key)`)
+	role := membershipRestrictedRole(t, db, dsn)
+	membershipSQL(t, db, membershipGrantFile)
+	t.Run("restricted_psql_tcp_and_42501", func(t *testing.T) {
+		sql := `do $$ begin if current_user<> '` + role.name + `' or inet_client_addr() is null then raise exception 'wrong authenticated TCP actor'; end if; end $$;
+insert into credential_requests(id,kind,approver,body,expires_at)values('smoke-allowed','launcher_credential','ada@example.com','{}',now()+interval '1 hour');`
+		exit, code := membershipPSQL(t, role.dsn, sql)
+		t.Logf("allowed current_user=%s tcp=true exit=%d sqlstate=%q", role.name, exit, code)
+		if exit != 0 || code != "" {
+			t.Fatal("restricted TCP actor or allowed source insert failed")
+		}
+		membershipSQL(t, db, "revoke update on pending_memberships from "+pgx.Identifier{role.name}.Sanitize())
+		exit, code = membershipPSQL(t, role.dsn, `insert into credential_requests(id,kind,approver,body,expires_at)values('smoke-revoked','launcher_credential','ada@example.com','{}',now()+interval '1 hour');`)
+		var committed bool
+		if db.QueryRow(t.Context(), `select exists(select 1 from credential_requests where id='smoke-revoked')`).Scan(&committed) != nil {
+			t.Fatal("read refused transaction outcome")
+		}
+		t.Logf("revoked UPDATE exit=%d sqlstate=%q source_committed=%t", exit, code, committed)
+		if exit == 0 || exit == 2 || code != "42501" || committed {
+			t.Fatal("revoked UPDATE did not produce exact insufficient_privilege")
+		}
+		membershipSQL(t, db, "grant update on pending_memberships to "+pgx.Identifier{role.name}.Sanitize())
+	})
+	membershipSQL(t, db, `insert into credential_requests(id,kind,approver,body,created_at,expires_at)
+select lpad(to_hex(i),64,'0'),'launcher_credential','ada@example.com','{}',now()-interval '1 day',
+case when i<=103 then now()-interval '1 hour'else now()+interval '1 hour'end from generate_series(1,205)i;
+create temporary table membership_smoke_anchors as table pending_memberships`)
+	if !membershipLists(t, db) {
+		t.Fatal("small source fixture disagrees before corruption")
+	}
+	for _, fault := range []string{"missing_anchor", "extra_row", "wrong_order_key"} {
+		t.Run("lists_"+fault, func(t *testing.T) {
+			t.Cleanup(func() {
+				ctx, cancel := testdb.DropContext(t)
+				defer cancel()
+				if _, err := db.Exec(ctx, `truncate pending_memberships;insert into pending_memberships select * from membership_smoke_anchors`); err != nil {
+					t.Fatalf("restore smoke anchors (SQLSTATE=%s)", membershipSQLState(err))
+				}
+			})
+			switch fault {
+			case "missing_anchor":
+				membershipSQL(t, db, `delete from pending_memberships where record_id=(select min(record_id)from pending_memberships)`)
+			case "extra_row":
+				membershipSQL(t, db, `insert into pending_memberships(record_id,approver,created_at,stored_pending,pending,computed)values('extra','ada@example.com',now(),tstzrange(null,null,'[)'),tstzrange(null,null,'[)'),true)`)
+			case "wrong_order_key":
+				membershipSQL(t, db, `update pending_memberships set created_at=created_at+interval '1 second'where record_id=(select min(record_id)from pending_memberships)`)
+			}
+			if membershipLists(t, db) {
+				t.Fatal("membershipLists accepted ", fault)
+			}
+			t.Log("membershipLists rejected " + fault)
+		})
+	}
+	for _, fault := range []string{"none", "missing_row", "extra_row", "wrong_page_order", "wrong_cursor"} {
+		t.Run("pages_"+fault, func(t *testing.T) {
+			file, err := os.CreateTemp(t.TempDir(), "page-evidence-")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			e := &membershipEvidence{file: file}
+			fetch := func(q url.Values) (int, map[string]json.RawMessage) {
+				keys := membershipExpectedPages(t, db, q["state"])
+				offset := 0
+				if after := q.Get("after"); after != "" {
+					var cursor struct {
+						Key membershipListKey `json:"key"`
+					}
+					raw, err := base64.RawURLEncoding.DecodeString(after)
+					if err != nil || json.Unmarshal(raw, &cursor) != nil {
+						t.Fatal("decode smoke cursor")
+					}
+					offset = slices.IndexFunc(keys, func(key membershipListKey) bool { return key.ID == cursor.Key.ID }) + 1
+				}
+				end := len(keys)
+				explicit := q.Get("limit") != ""
+				if explicit {
+					end = min(offset+100, len(keys))
+				}
+				page := make([]map[string]string, 0, end-offset)
+				for _, key := range keys[offset:end] {
+					page = append(page, map[string]string{"record_id": key.ID})
+				}
+				next := ""
+				if explicit && end < len(keys) {
+					raw, _ := json.Marshal(map[string]any{"v": 1, "approver": ada, "pending": slices.Contains(q["state"], "pending"), "expired": slices.Contains(q["state"], "expired"), "key": keys[end-1]})
+					next = base64.RawURLEncoding.EncodeToString(raw)
+				}
+				if explicit && offset == 0 {
+					switch fault {
+					case "missing_row":
+						page = page[1:]
+					case "extra_row":
+						page = append(page, map[string]string{"record_id": "extra"})
+					case "wrong_page_order":
+						slices.Reverse(page)
+					case "wrong_cursor":
+						next = "invalid-boundary"
+					}
+				}
+				body, _ := json.Marshal(page)
+				answer := map[string]json.RawMessage{"pending": body}
+				if explicit {
+					answer["next_after"], _ = json.Marshal(next)
+				}
+				return 200, answer
+			}
+			equal := membershipComparePages(t, e, db, fetch)
+			if equal != (fault == "none") {
+				t.Fatalf("membershipComparePages fault=%s equal=%t", fault, equal)
+			}
+			t.Logf("membershipComparePages fault=%s equal=%t", fault, equal)
+		})
+	}
+	if elapsed := time.Since(started); elapsed >= 30*time.Second {
+		t.Fatalf("small smoke exceeded 30s: %s", elapsed)
+	}
 }
