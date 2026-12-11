@@ -11,6 +11,7 @@ import {
   type Transaction,
 } from "@milkdown/kit/prose/state";
 import { cellAround } from "@milkdown/kit/prose/tables";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { markAsTyped } from "./authored-tracker";
 import { lineFeedText } from "./line-feeds";
@@ -36,6 +37,13 @@ import { lineFeedText } from "./line-feeds";
  * in carries the authorship mark a typed character carries (`markAsTyped`), and a hard break none:
  * `./authored-tracker.ts` marks a keystroke's text only where that text stands as it was typed, in
  * one text block, and a line break that does what Enter does splits the text across blocks.
+ *
+ * A text of one line inserted over a selection that runs across text blocks, or over the whole
+ * document, the plugin puts in as ProseMirror's keypress handler puts a typed key there
+ * (`typeOver`), and it prevents the browser's edit: left to the browser, the edit reads back as a
+ * replace across blocks, which ProseMirror offers no `handleTextInput` (prosemirror-view's
+ * `readDOMChange`), so neither the authorship tracker nor the input rules would see the text. A
+ * text of one line at a caret, or over a selection inside one text block, it leaves to the browser.
  */
 
 /** A line break as a text holds it: CR LF, CR or LF. Each is one line break. */
@@ -183,6 +191,42 @@ function putOver(state: EditorState, selection: Selection, text: string): Transa
   return putWholeText(state, tr, at, at, text);
 }
 
+/**
+ * Whether ProseMirror's keypress handler, not the browser, puts a typed key in place of
+ * `selection` among the selections `canPutOver` takes: a text selection whose ends stand in
+ * different text blocks, or the whole document (`AllSelection`).
+ */
+function acrossTextBlocks(selection: Selection): boolean {
+  if (selection instanceof AllSelection) return true;
+  return selection instanceof TextSelection && !selection.$from.sameParent(selection.$to);
+}
+
+/**
+ * Puts `text`, which holds no line break, in place of `view`'s selection, one `acrossTextBlocks`
+ * admits, as ProseMirror's keypress handler puts a typed key there (prosemirror-view's
+ * `editHandlers.keypress`): it offers the text to every `handleTextInput`, the input rules' among
+ * them, over the selection's range, with the transaction that puts the text in over the selection,
+ * and dispatches that transaction where none takes it. So the input rules read the text as typed
+ * text there, and the authorship tracker marks each of its characters.
+ *
+ * The whole document goes first, in a transaction of its own dispatched just before, and the text
+ * goes in at the caret the deletion leaves in the one empty paragraph, as the keys after the first
+ * typed over the whole document go in. Offered over the whole document's range, the text would
+ * land in a new paragraph, and both the authorship tracker and the input rules would map that
+ * range's end to the paragraph's end rather than the text's: no character would carry the mark,
+ * and no rule would run at the text's end. Undo takes both transactions back as one step, as it
+ * groups adjacent edits made together.
+ */
+function typeOver(view: EditorView, text: string): void {
+  if (view.state.selection instanceof AllSelection) view.dispatch(view.state.tr.deleteSelection());
+  const { from, to } = view.state.selection;
+  // ProseMirror's transaction flag keeps the caret in sight on the text just inserted, as its own
+  // keypress handler sets it for a typed key.
+  const insert = () => view.state.tr.insertText(text).scrollIntoView();
+  if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, text, insert)))
+    view.dispatch(insert());
+}
+
 export const wholeTextInputPlugin = $prose(
   () =>
     new Plugin({
@@ -190,14 +234,14 @@ export const wholeTextInputPlugin = $prose(
         handleDOMEvents: {
           beforeinput(view, event) {
             const { data } = event;
-            if (
-              view.composing ||
-              event.inputType !== "insertText" ||
-              !data ||
-              !LINE_BREAK.test(data)
-            )
-              return false;
+            if (view.composing || event.inputType !== "insertText" || !data) return false;
             const { selection } = view.state;
+            if (!LINE_BREAK.test(data)) {
+              if (!acrossTextBlocks(selection)) return false;
+              typeOver(view, data);
+              event.preventDefault();
+              return true;
+            }
             if (!canPutOver(selection)) return false;
             const { from, to } = selection;
             const { text } = lineFeedText(data);

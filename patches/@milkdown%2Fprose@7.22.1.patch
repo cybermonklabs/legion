@@ -28,25 +28,34 @@ of the last line alone, the `**More**` of `Zed\n**More**`, covers less than the 
 change skips it. `run` answers false at once for a text of more than one character that holds a
 line break (`\r` or `\n`), so the text stays as it came; a single `"\n"`, which the plugin's own
 Enter handler passes, takes the path it took before. `packages/proof-editor/src/whole-text-input.ts`
-puts such a text in itself, and offers it to every `handleTextInput` but the rules'. The end of a
-composition whose text (`event.data`) holds a line break, or is empty, as when the person cancels
-it, is left as it was: the `compositionend` handler runs every rule at the caret, with no limit.
+puts such a text in itself, and offers it to every `handleTextInput` but the rules'.
 
 Third, a rule applies to a text that arrives in one piece only where its match covers all of that
 text, as prosemirror-inputrules' own `run` requires (`match[0].length < text.length` skips a rule);
 the match may start in text already in the document. `run` skips a shorter match before it puts
-the text in, the run at the end of the inserted text skips a match shorter than that text, and,
-at the end of a composition of one line that holds text, the `compositionend` handler's run skips
-a match shorter than the composition's text: one inserted or composed `x **Zed**`, which the strong
-rule's match `**Zed**` does not cover, stays as it came, while `d**` put in after `x **Ze` makes
-`Zed` bold. A key typed one by one is one character, which every match covers, so typing keeps the
-result it had.
+the text in, and the run at the end of the inserted text skips a match shorter than that text: one
+inserted `x **Zed**`, which the strong rule's match `**Zed**` does not cover, stays as it came,
+while `d**` put in after `x **Ze` makes `Zed` bold. A key typed one by one is one character, which
+every match covers, so typing keeps the result it had.
+
+The same limit holds at the end of a composition of one line: the plugin follows each composition
+from its `compositionstart`, while ProseMirror is not yet composing (`limited`), and the
+`compositionend` handler's run then skips a match shorter than the composition's text, so a
+composed `x **Zed**` stays as it came and a composed `**Zed**` makes `Zed` bold. Every other end of
+a composition is left as it was, and the handler runs every rule at the caret with no limit: where
+the composition's text (`event.data`) holds a line break, or is empty, as when the person cancels
+it; where one of its `compositionupdate`s held a line break, as in `x\n**Zed**` set and then
+changed to `x **Zed**`; where a `compositionstart` came while ProseMirror still composed, as when
+Chromium starts a composition again; where a `compositionupdate` came while ProseMirror was not
+composing, as when a write of the page ended its composition and it starts again; and where the
+plugin did not see the composition start. Each editor's plugin follows its own editor's
+compositions.
 
 Milkdown 7.25.0's `run` hands its rules the same range, so the first change stays until upstream
 holds an equivalent.
 
 diff --git a/lib/index.js b/lib/index.js
-index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..8543c4628e69dd96f9d4922920e8ca46a1afa281 100644
+index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..3b4d78ff1681159006b1a7e395116ecc37c4c2df 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -38,8 +38,9 @@ var browser = /*#__PURE__*/Object.freeze({
@@ -72,7 +81,7 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..8543c4628e69dd96f9d4922920e8ca46
      if (!tr) continue;
      if (matcher.undoable !== false)
        tr.setMeta(plugin, { transform: tr, from, to, text });
-@@ -61,6 +65,15 @@ function run(view, from, to, text, rules, plugin) {
+@@ -61,8 +65,18 @@ function run(view, from, to, text, rules, plugin) {
    }
    return false;
  }
@@ -87,8 +96,11 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..8543c4628e69dd96f9d4922920e8ca46
 +}
  const customInputRulesKey = new PluginKey("MILKDOWN_CUSTOM_INPUTRULES");
  function customInputRules({ rules }) {
++  let limited = false;
    const plugin = new Plugin({
-@@ -77,14 +90,16 @@ function customInputRules({ rules }) {
+     key: customInputRulesKey,
+     isInputRules: true,
+@@ -77,14 +91,25 @@ function customInputRules({ rules }) {
        }
      },
      props: {
@@ -99,9 +111,18 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..8543c4628e69dd96f9d4922920e8ca46
        },
        handleDOMEvents: {
 -        compositionend: (view) => {
++        compositionstart: (view) => {
++          limited = !view.composing;
++          return false;
++        },
++        compositionupdate: (view, event) => {
++          if (!view.composing || /[\r\n]/.test(event.data || "")) limited = false;
++          return false;
++        },
 +        compositionend: (view, event) => {
 +          const composed = event.data || "";
-+          const covers = /[\r\n]/.test(composed) ? 0 : composed.length;
++          const covers = limited && !/[\r\n]/.test(composed) ? composed.length : 0;
++          limited = false;
            setTimeout(() => {
              const { $cursor } = view.state.selection;
 -            if ($cursor) run(view, $cursor.pos, $cursor.pos, "", rules, plugin);

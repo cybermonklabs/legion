@@ -241,7 +241,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 70. `src/lib.ts` installs `authoredTrackerPlugin` from `./authored-tracker`, legion's own, in place of upstream's.
     It marks only the text a keystroke left in the document, mapped through that keystroke's transactions, so a block's marker that an input rule takes on an empty line (`## `, three backticks and a space, `> `) puts no authorship mark on the next block.
-    It also marks, as typed, the one-line text that a read of a composition begun over a selection puts in where ProseMirror offers that read to no `handleTextInput`, as where the composition replaces the whole document, and it stops following the composition at a line break, a restart or any other change of the document.
+    It also marks, as typed, the current text of a one-line composition begun over a selection, where a read of that composition leaves it at the selection's mapped start, and the full text of a one-line `insertText` over a selection inside one text block where the browser's edit leaves it, so letters the input shares with the selected text carry the mark too; it stops following a composition at a line break, a restart or any other change of the document.
 
 71. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 

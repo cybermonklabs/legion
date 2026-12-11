@@ -1189,3 +1189,689 @@ test("a composition at a caret whose later update holds a line break is marked a
     expect(offered, "the texts ProseMirror offered handleTextInput").toEqual(["Zed"]);
   });
 });
+
+/** The person `withMarksEditor` signs in as, as an authorship mark names the one who types. */
+const TYPIST = "human:alice";
+
+/** A run of text: the text, the names of its marks other than authorship's, and the person its
+ *  authorship mark names, or null where none covers it. */
+type AuthoredRun = readonly [string, readonly string[], string | null];
+
+/** Each text block of `doc`, in order, as its runs (`AuthoredRun`), a run joined to the one
+ *  before it where both read the same. */
+function authoredRuns(doc: Node): readonly (readonly AuthoredRun[])[] {
+  const read: AuthoredRun[][] = [];
+  doc.descendants((block) => {
+    if (!block.isTextblock) return true;
+    const runs: [string, string[], string | null][] = [];
+    block.forEach((child) => {
+      const names = child.marks
+        .map((mark) => mark.type.name)
+        .filter((name) => name !== "proofAuthored");
+      const authored = child.marks.find((mark) => mark.type.name === "proofAuthored");
+      const by = authored === undefined ? null : String(authored.attrs.by);
+      const text = child.isText ? (child.text ?? "") : "\uFFFC";
+      const last = runs.at(-1);
+      if (last !== undefined && last[1].join() === names.join() && last[2] === by) last[0] += text;
+      else runs.push([text, names, by]);
+    });
+    read.push(runs);
+    return false;
+  });
+  return read;
+}
+
+/**
+ * Sends a `beforeinput` of `insertText` carrying `data` to the editable, as the browser does
+ * before it inserts a text: to every `handleDOMEvents.beforeinput`, through ProseMirror's own
+ * listener. Where none prevents it, makes the browser's edit of the page with `edit`, given `data`,
+ * and has ProseMirror's DOM observer read it back (`readAnUpdate`). Answers the event.
+ */
+function insertOnThePage(
+  view: EditorView,
+  data: string,
+  edit: (view: EditorView, text: string) => PagePlace
+): InputEvent {
+  const event = new window.InputEvent("beforeinput", {
+    bubbles: true,
+    cancelable: true,
+    data,
+    inputType: "insertText",
+  });
+  view.dom.dispatchEvent(event);
+  if (!event.defaultPrevented) readAnUpdate(view, () => edit(view, data));
+  return event;
+}
+
+/** The page's edit of a text the browser inserts over the editor's selection: delete the range,
+ *  insert the text and join the two top-level paragraphs it touches, preserving the marks outside
+ *  the range. Answers the place after `text`. */
+function overTheSelection(view: EditorView, text: string): PagePlace {
+  const { $from, $to } = view.state.selection;
+  const start = view.domAtPos($from.pos);
+  const end = view.domAtPos($to.pos);
+  const blocks = Array.from(view.dom.children);
+  const first = blocks[$from.index(0)];
+  const last = blocks[$to.index(0)];
+  const page = view.dom.ownerDocument;
+  const range = page.createRange();
+  range.setStart(start.node, start.offset);
+  range.setEnd(end.node, end.offset);
+  range.deleteContents();
+  // A range across blocks collapses at their common parent; the browser inserts where it began.
+  range.setStart(start.node, start.offset);
+  range.collapse(true);
+  const node = page.createTextNode(text);
+  range.insertNode(node);
+  if (first !== last) while (last.firstChild) first.appendChild(last.firstChild);
+  for (const block of blocks.slice($from.index(0) + 1, $to.index(0) + 1)) block.remove();
+  return [node, text.length];
+}
+
+/**
+ * A text of one line inserted over a selection that runs across text blocks, or over the whole
+ * document, goes in as ProseMirror's keypress handler puts a typed key there
+ * (`src/whole-text-input.ts`): the input rules read it as the same keys typed one by one leave it,
+ * every character it leaves carries the typist's authorship mark, in the editor and in the shared
+ * document, the text outside the selection takes none, and the caret stands after it. Left to the
+ * browser, ProseMirror reads the edit back as one replace across blocks, which it offers no
+ * `handleTextInput`, so no character takes the mark and no rule runs: every row fails there. Over
+ * `Al|pha`..`Bra|vo`, `**Zed**` stays as it came, as the same keys typed leave it, since the strong
+ * rule takes no `**` after a word character. Over the whole document, `Zed` ends bold, as the keys
+ * typed one by one leave it.
+ */
+const INSERTED_SELECTIONS = [
+  {
+    name: "over a selection from Al|pha into Bra|vo",
+    select: (doc: Node): Selection =>
+      TextSelection.create(doc, before(doc, "pha"), before(doc, "vo")),
+    edit: overTheSelection,
+    left: {
+      Zed: {
+        caret: 6,
+        runs: [
+          ["Al", [], null],
+          ["Zed", [], TYPIST],
+          ["vo", [], null],
+        ],
+      },
+      "**Zed**": {
+        caret: 10,
+        runs: [
+          ["Al", [], null],
+          ["**Zed**", [], TYPIST],
+          ["vo", [], null],
+        ],
+      },
+    },
+  },
+  {
+    name: "over the whole document",
+    select: (doc: Node): Selection => new AllSelection(doc),
+    edit: overEveryBlock,
+    left: {
+      Zed: { caret: 4, runs: [["Zed", [], TYPIST]] },
+      "**Zed**": { caret: 4, runs: [["Zed", ["strong"], TYPIST]] },
+    },
+  },
+] as const;
+
+for (const selection of INSERTED_SELECTIONS) {
+  for (const words of ["Zed", "**Zed**"] as const) {
+    test(`${JSON.stringify(words)} inserted ${selection.name} replaces it as the same keys typed one by one do, each inserted character typed`, async () => {
+      let keys: [string, string[]][][] = [];
+      await withMarksEditor("Alpha\n\nBravo", ({ view }) => {
+        view.dispatch(view.state.tr.setSelection(selection.select(view.state.doc)));
+        for (const key of words) typeText(view, key);
+        keys = markedRuns(view.state.doc);
+      });
+      await withMarksEditor("Alpha\n\nBravo", ({ view, ydoc }) => {
+        view.focus();
+        view.dispatch(view.state.tr.setSelection(selection.select(view.state.doc)));
+        insertOnThePage(view, words, selection.edit);
+        const { caret, runs } = selection.left[words];
+        expect(authoredRuns(view.state.doc)).toEqual([runs]);
+        expect(authoredRuns(sharedDocument(ydoc, view)), "the shared document").toEqual([runs]);
+        expect(markedRuns(view.state.doc), "the words and marks the keys leave").toEqual(keys);
+        const { empty, head } = view.state.selection;
+        expect([empty, head], "the caret after the inserted text").toEqual([true, caret]);
+      });
+    });
+  }
+}
+
+/**
+ * One Undo takes back a text inserted over the whole document, which the editor puts in after it
+ * deletes the document in a transaction of its own: both go back as one step, under local Undo
+ * (prosemirror-history) and under shared Undo (y-prosemirror's undo manager), as the first key
+ * typed over the whole document goes back.
+ */
+for (const undo of ["local", "shared"] as const) {
+  test(`one Undo after Zed inserted over the whole document gives the document back, with ${undo} Undo`, async () => {
+    await withMarksEditor(
+      "Alpha\n\nBravo",
+      ({ press, view, ydoc }) => {
+        const seed = authoredRuns(view.state.doc);
+        view.focus();
+        view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+        insertOnThePage(view, "Zed", overEveryBlock);
+        expect(authoredRuns(view.state.doc), "after the insert").toEqual([[["Zed", [], TYPIST]]]);
+        press("Mod-z");
+        expect(blocks(view.state.doc)).toEqual([
+          ["paragraph", "Alpha"],
+          ["paragraph", "Bravo"],
+        ]);
+        expect(authoredRuns(view.state.doc)).toEqual(seed);
+        expect(authoredRuns(sharedDocument(ydoc, view)), "the shared document").toEqual(seed);
+      },
+      { undo }
+    );
+  });
+}
+
+/**
+ * Keys typed one by one over the whole document leave what they left before: ProseMirror's
+ * keypress handler takes each key and prevents the browser's edit, so no `beforeinput` reaches the
+ * editor's handler, and the first key, which replaces the whole document, takes no authorship mark
+ * while the keys after it do.
+ */
+test("keys typed one by one over the whole document leave the first character no one's and the rest the typist's, as before", async () => {
+  await withMarksEditor("Alpha\n\nBravo", ({ view }) => {
+    view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+    for (const key of "Zed") typeText(view, key);
+    expect(authoredRuns(view.state.doc)).toEqual([
+      [
+        ["Z", [], null],
+        ["ed", [], TYPIST],
+      ],
+    ]);
+  });
+});
+
+/**
+ * A text of one line inserted at a caret, or over a selection inside one text block, is the
+ * browser's to put in, as before: the editor prevents no edit, and ProseMirror reads the page's
+ * edit back as a change of one text node, which it offers `handleTextInput`, so the authorship
+ * tracker marks it.
+ */
+for (const [name, select, runs] of [
+  [
+    "at a caret",
+    (doc: Node): Selection => TextSelection.create(doc, before(doc, "Bravo")),
+    [
+      ["Alpha ", [], null],
+      ["Zed", [], TYPIST],
+      ["Bravo", [], null],
+    ],
+  ],
+  [
+    "over pha inside Alpha",
+    (doc: Node): Selection =>
+      TextSelection.create(doc, before(doc, "pha"), before(doc, "pha") + "pha".length),
+    [
+      ["Al", [], null],
+      ["Zed", [], TYPIST],
+      [" Bravo", [], null],
+    ],
+  ],
+] as const) {
+  test(`Zed inserted ${name} is the browser's to put in, as before`, async () => {
+    await withMarksEditor("Alpha Bravo", ({ view }) => {
+      view.focus();
+      view.dispatch(view.state.tr.setSelection(select(view.state.doc)));
+      const event = insertOnThePage(view, "Zed", overTheSelection);
+      expect(event.defaultPrevented, "the browser's edit was prevented").toBe(false);
+      expect(authoredRuns(view.state.doc)).toEqual([runs]);
+    });
+  });
+}
+
+/** The page's edit of an update that leaves the first top-level block holding `text` alone, in
+ *  one text node, and every block after it gone, as Chromium leaves the page once a composition
+ *  whose text held a line break, which split the block, holds none again. Answers the place after
+ *  the first `upTo` characters of `text`. */
+function oneBlockHolding(view: EditorView, text: string, upTo: number): PagePlace {
+  const [first, ...rest] = Array.from(view.dom.children);
+  if (first === undefined) throw new Error("the page holds no block");
+  let node = first.firstChild;
+  while (node !== null && node.nodeType !== node.TEXT_NODE) node = node.firstChild;
+  if (node === null) throw new Error("the page's first block holds no text");
+  (node as Text).data = text;
+  for (let part: globalThis.Node = node; part !== first; part = part.parentNode as globalThis.Node)
+    while (part.nextSibling) part.nextSibling.remove();
+  for (const block of rest) block.remove();
+  return [node, upTo];
+}
+
+/**
+ * Starts a composition at the caret before `Bravo` in the paragraph `Alpha Bravo`, as the browser
+ * starts it (`composeOnThePage`), then takes each of `steps` in order, each given the view, and
+ * ends the composition with `x **Zed**` as its text. Answers `markedRuns` of the document after
+ * each step, and after the input rules' run at the end, which the `compositionend` handler sets in
+ * a `setTimeout`.
+ */
+async function composeXZed(
+  view: EditorView,
+  steps: readonly ((view: EditorView) => void)[]
+): Promise<[string, string[]][][][]> {
+  view.focus();
+  placeCaret(view, before(view.state.doc, "Bravo"));
+  composeOnThePage(view, "compositionstart");
+  const reads = steps.map((step) => {
+    step(view);
+    return markedRuns(view.state.doc);
+  });
+  composeOnThePage(view, "compositionend", "x **Zed**");
+  await endOfTask();
+  return [...reads, markedRuns(view.state.doc)];
+}
+
+/** An update of a composition carrying `data`, and the page's edit of it, read back. */
+function update(data: string, edit: (view: EditorView) => PagePlace): (view: EditorView) => void {
+  return (view) => {
+    composeOnThePage(view, "compositionupdate", data);
+    readAnUpdate(view, () => edit(view));
+  };
+}
+
+/** What `markedRuns` reads of `Alpha x **Zed**Bravo` before and after the strong rule's run. */
+const LITERAL_X_ZED: [string, string[]][][] = [[["Alpha x **Zed**Bravo", []]]];
+const BOLD_X_ZED: [string, string[]][][] = [
+  [
+    ["Alpha x ", []],
+    ["Zed", ["strong"]],
+    ["Bravo", []],
+  ],
+];
+
+/**
+ * The end of a composition whose text is one line runs the input rules at the caret with no
+ * coverage limit, as the unpatched plugin does, where the composition was not one line from its
+ * start (the patch of `@milkdown/prose`, `docs/upstream.md`): where an update of it held a line
+ * break, where a `compositionstart` came while ProseMirror still composed, as when Chromium starts
+ * a composition again, and where an update came while ProseMirror was not composing, as when a
+ * write ended its composition and it starts again. The strong rule then takes `**Zed**` at the end
+ * of `x **Zed**`, whose whole text its match does not cover. Each row reads the marks after each
+ * update and after the end, and fails where the end of such a composition limits its rules to a
+ * match covering all of its text.
+ */
+test("a composition of x\\n**Zed** changed to x **Zed** ends with Zed bold, as the unpatched plugin leaves it", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+    const reads = await composeXZed(view, [
+      // Chromium splits the paragraph at the composition's line break.
+      update("x\n**Zed**", (view) =>
+        splitAt(view, view.dom.children[0], atTheCaret(view, "x"), "**Zed**")
+      ),
+      update("x **Zed**", (view) => oneBlockHolding(view, "Alpha x **Zed**Bravo", 15)),
+    ]);
+    expect(reads).toEqual([[[["Alpha x", []]], [["**Zed**Bravo", []]]], LITERAL_X_ZED, BOLD_X_ZED]);
+  });
+});
+
+test("a composition of x **Zed** that Chromium starts again ends with Zed bold, as the unpatched plugin leaves it", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+    const reads = await composeXZed(view, [
+      update("x **Zed**", (view) => atTheCaret(view, "x **Zed**")),
+      (view) => {
+        expect(view.composing, "ProseMirror composes at the second compositionstart").toBe(true);
+        composeOnThePage(view, "compositionstart");
+        composeOnThePage(view, "compositionupdate", "x **Zed**");
+      },
+    ]);
+    expect(reads).toEqual([LITERAL_X_ZED, LITERAL_X_ZED, BOLD_X_ZED]);
+  });
+});
+
+test("a composition of x **Zed** that starts again after a write ended it ends with Zed bold, as the unpatched plugin leaves it", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+    const reads = await composeXZed(view, [
+      update("x **Ze", (view) => atTheCaret(view, "x **Ze")),
+      (view) => {
+        // A transaction that brings stored marks ends ProseMirror's composition
+        // (prosemirror-view's `updateStateInner`), as a write of the page can.
+        view.dispatch(view.state.tr.setStoredMarks([]));
+        expect(view.composing, "ProseMirror composes after the write").toBe(false);
+      },
+      update("x **Zed**", (view) => atTheCaret(view, "d**")),
+    ]);
+    expect(reads).toEqual([
+      [[["Alpha x **ZeBravo", []]]],
+      [[["Alpha x **ZeBravo", []]]],
+      LITERAL_X_ZED,
+      BOLD_X_ZED,
+    ]);
+  });
+});
+
+/**
+ * A composition that is one line from its start, which ProseMirror composes throughout, keeps the
+ * coverage limit at its end, whether the input method sets its text once or one character more at
+ * each update: `x **Zed**`, which the strong rule's match `**Zed**` does not cover, stays as it
+ * came, and `**Zed**` makes `Zed` bold.
+ */
+for (const [words, ends] of [
+  ["x **Zed**", LITERAL_X_ZED],
+  [
+    "**Zed**",
+    [
+      [
+        ["Alpha ", []],
+        ["Zed", ["strong"]],
+        ["Bravo", []],
+      ],
+    ],
+  ],
+] satisfies [string, [string, string[]][][]][]) {
+  for (const [how, updates] of [
+    ["in one update", [words]],
+    ["one character more at each update", [...words].map((_, end) => words.slice(0, end + 1))],
+  ] as const) {
+    test(`a composition of ${JSON.stringify(words)} set ${how} keeps the coverage limit at its end`, async () => {
+      await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+        await composeOver(
+          view,
+          (doc) => TextSelection.create(doc, before(doc, "Bravo")),
+          updates,
+          { first: atTheCaret, next: atTheCaret },
+          words
+        );
+        expect(markedRuns(view.state.doc)).toEqual(ends);
+      });
+    });
+  }
+}
+
+/**
+ * A composition's text can share letters with the selection it replaces. ProseMirror's diff
+ * keeps those letters as old text: `Alo` over `Alpha` and `Bravo` deletes only the middle, and `pa`
+ * over `pha` inside `Alpha` keeps the old `p` and `a`. Each surviving composed character is still
+ * the typist's. These rows read the browser's edits through ProseMirror's DOM observer, and the
+ * whole-document and inside-one-block rows fail where the tracker marks only the read's new range.
+ * A composition across two paragraphs goes on at a caret after ProseMirror deletes the selection,
+ * so its reads already reach `handleTextInput` and its rows are controls.
+ */
+const SHARED_LETTER_COMPOSITIONS = [
+  {
+    name: "Alo over the whole document",
+    words: "Alo",
+    seed: "Alpha\n\nBravo",
+    select: (doc: Node): Selection => new AllSelection(doc),
+    left: "",
+    right: "",
+    paragraph: "Alo",
+    runs: [["Alo", [], TYPIST]],
+  },
+  {
+    name: "phZ over a selection from Al|pha into Bra|vo",
+    words: "phZ",
+    seed: "Alpha\n\nBravo",
+    select: (doc: Node): Selection =>
+      TextSelection.create(doc, before(doc, "pha"), before(doc, "vo")),
+    left: "Al",
+    right: "vo",
+    paragraph: "AlphZvo",
+    runs: [
+      ["Al", [], null],
+      ["phZ", [], TYPIST],
+      ["vo", [], null],
+    ],
+  },
+  {
+    name: "pa over pha inside Alpha",
+    words: "pa",
+    seed: "Alpha",
+    select: (doc: Node): Selection =>
+      TextSelection.create(doc, before(doc, "pha"), before(doc, "pha") + 3),
+    left: "Al",
+    right: "",
+    paragraph: "Alpa",
+    runs: [
+      ["Al", [], null],
+      ["pa", [], TYPIST],
+    ],
+  },
+] as const;
+
+for (const selection of SHARED_LETTER_COMPOSITIONS) {
+  // The first `A` in the happy-dom page shape triggers ProseMirror's Enter heuristic, not a
+  // composition read. The native Chromium row covers A/Al/Alo; this row covers its set-once read.
+  const updatesToCheck =
+    selection.words === "Alo"
+      ? [["in one update", [selection.words]] as const]
+      : ([
+          ["in one update", [selection.words]],
+          [
+            "one character more at each update",
+            [...selection.words].map((_, end) => selection.words.slice(0, end + 1)),
+          ],
+        ] as const);
+  for (const [how, updates] of updatesToCheck) {
+    test(`${selection.name} composed ${how} leaves every composed character the typist's`, async () => {
+      await withMarksEditor(selection.seed, async ({ view, ydoc }) => {
+        view.focus();
+        view.dispatch(view.state.tr.setSelection(selection.select(view.state.doc)));
+        composeOnThePage(view, "compositionstart");
+        for (const text of updates) {
+          composeOnThePage(view, "compositionupdate", text);
+          readAnUpdate(view, () =>
+            oneBlockHolding(
+              view,
+              selection.left + text + selection.right,
+              selection.left.length + text.length
+            )
+          );
+        }
+        composeOnThePage(view, "compositionend", selection.words);
+        await endOfTask();
+        expect(blocks(view.state.doc)).toEqual([["paragraph", selection.paragraph]]);
+        expect(authoredRuns(view.state.doc)).toEqual([selection.runs]);
+        expect(authoredRuns(sharedDocument(ydoc, view)), "the shared document").toEqual([
+          selection.runs,
+        ]);
+      });
+    });
+  }
+}
+
+for (const selection of INSERTED_SELECTIONS) {
+  const all = selection.edit === overEveryBlock;
+  const words = all ? "Alo" : "phZ";
+  test(`${words} inserted ${selection.name} marks every inserted character even where it shares letters with the selected text`, async () => {
+    await withMarksEditor("Alpha\n\nBravo", ({ view, ydoc }) => {
+      view.focus();
+      view.dispatch(view.state.tr.setSelection(selection.select(view.state.doc)));
+      insertOnThePage(view, words, selection.edit);
+      const runs: AuthoredRun[] = all
+        ? [["Alo", [], TYPIST]]
+        : [
+            ["Al", [], null],
+            ["phZ", [], TYPIST],
+            ["vo", [], null],
+          ];
+      expect(authoredRuns(view.state.doc)).toEqual([runs]);
+      expect(authoredRuns(sharedDocument(ydoc, view))).toEqual([runs]);
+      expect([view.state.selection.from, view.state.selection.to]).toEqual(all ? [4, 4] : [6, 6]);
+    });
+  });
+}
+
+/** A typed key goes through the browser's keydown and keypress before its beforeinput. Inside
+ *  one text block ProseMirror leaves the edit to the browser, and its real DOM read re-anchors the
+ *  diff at the selected range. So `p` over `pha`, although it shares its first letter, is offered
+ *  to `handleTextInput` as `p`, and the `a` typed after it at the caret is offered as `a`. */
+test("pa typed key by key over pha inside Alpha marks both characters through the real DOM read, as before", async () => {
+  await withMarksEditor("Alpha", ({ view }) => {
+    view.focus();
+    view.dispatch(
+      view.state.tr.setSelection(
+        TextSelection.create(view.state.doc, before(view.state.doc, "pha"), 6)
+      )
+    );
+    const offered = offeredTexts(view);
+    for (const key of "pa") {
+      for (const type of ["keydown", "keypress"] as const) {
+        const event = new window.KeyboardEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          charCode: type === "keypress" ? key.charCodeAt(0) : 0,
+          key,
+          keyCode: type === "keypress" ? key.charCodeAt(0) : key.toUpperCase().charCodeAt(0),
+        });
+        view.dom.dispatchEvent(event);
+        expect(event.defaultPrevented, `the browser receives ${type} ${key}`).toBe(false);
+      }
+      const event = insertOnThePage(
+        view,
+        key,
+        key === "p" ? (view, text) => oneBlockHolding(view, `Al${text}`, 3) : atTheCaret
+      );
+      expect(event.defaultPrevented, "the browser makes the edit").toBe(false);
+      view.dom.dispatchEvent(new window.KeyboardEvent("keyup", { bubbles: true, key }));
+    }
+    expect(offered).toEqual(["p", "a"]);
+    expect(authoredRuns(view.state.doc)).toEqual([
+      [
+        ["Al", [], null],
+        ["pa", [], TYPIST],
+      ],
+    ]);
+  });
+});
+
+/** The browser replaces `pha` with the one inserted text `pa`; ProseMirror's diff reads `p` over
+ *  `ph` and keeps the old `a`. Both characters still belong to this input. The beforeinput stays
+ *  unprevented, and the row fails where only `handleTextInput`'s smaller range is marked. */
+test("pa inserted over pha inside Alpha marks both characters while the browser makes the edit", async () => {
+  await withMarksEditor("Alpha", ({ view, ydoc }) => {
+    view.focus();
+    view.dispatch(
+      view.state.tr.setSelection(
+        TextSelection.create(view.state.doc, before(view.state.doc, "pha"), 6)
+      )
+    );
+    const offered = offeredTexts(view);
+    const event = insertOnThePage(view, "pa", (view, text) =>
+      oneBlockHolding(view, `Al${text}`, 2 + text.length)
+    );
+    expect(event.defaultPrevented, "the browser makes the edit").toBe(false);
+    expect(offered, "ProseMirror offers only the diff's new text").toEqual(["p"]);
+    const expected: AuthoredRun[][] = [
+      [
+        ["Al", [], null],
+        ["pa", [], TYPIST],
+      ],
+    ];
+    expect(authoredRuns(view.state.doc)).toEqual(expected);
+    expect(authoredRuns(sharedDocument(ydoc, view))).toEqual(expected);
+    expect([view.state.selection.from, view.state.selection.to]).toEqual([5, 5]);
+  });
+});
+
+/**
+ * Firefox can deliver `keyboard.insertText` as a composition: start carrying the selected text,
+ * update carrying the new text, beforeinput of insertCompositionText, compositionend, then input.
+ * The end comes before the DOM observer reads the edit, so ProseMirror carries its pending
+ * composition ID into that read. The one-line insertText takeover must not run on this path.
+ */
+async function insertAsAComposition(
+  view: EditorView,
+  words: string,
+  edit: (view: EditorView, text: string) => PagePlace
+): Promise<void> {
+  const { from, to } = view.state.selection;
+  const selected = view.state.doc.textBetween(from, to, "\n");
+  composeOnThePage(view, "compositionstart", selected);
+  composeOnThePage(view, "compositionupdate", words);
+  const event = new window.InputEvent("beforeinput", {
+    bubbles: true,
+    cancelable: true,
+    data: words,
+    inputType: "insertCompositionText",
+    isComposing: true,
+  });
+  view.dom.dispatchEvent(event);
+  expect(event.defaultPrevented, "the browser makes its composition edit").toBe(false);
+  readAnUpdate(view, () => {
+    const place = edit(view, words);
+    composeOnThePage(view, "compositionend", words);
+    view.dom.dispatchEvent(
+      new window.InputEvent("input", {
+        bubbles: true,
+        data: words,
+        inputType: "insertCompositionText",
+      })
+    );
+    return place;
+  });
+  await endOfTask();
+}
+
+for (const selection of INSERTED_SELECTIONS) {
+  const all = selection.edit === overEveryBlock;
+  for (const words of ["Zed", "**Zed**", all ? "Alo" : "phZ"]) {
+    test(`${words} inserted as Firefox's composition ${selection.name} marks every inserted character`, async () => {
+      await withMarksEditor("Alpha\n\nBravo", async ({ view, ydoc }) => {
+        view.focus();
+        view.dispatch(view.state.tr.setSelection(selection.select(view.state.doc)));
+        await insertAsAComposition(view, words, all ? overEveryBlock : atTheCaret);
+        const text = all && words === "**Zed**" ? "Zed" : words;
+        const marks = all && words === "**Zed**" ? ["strong"] : [];
+        const runs: AuthoredRun[] = [
+          ...(all ? [] : [["Al", [], null] as const]),
+          [text, marks, TYPIST],
+          ...(all ? [] : [["vo", [], null] as const]),
+        ];
+        expect(authoredRuns(view.state.doc)).toEqual([runs]);
+        expect(authoredRuns(sharedDocument(ydoc, view))).toEqual([runs]);
+        const at = (all ? 1 : 3) + text.length;
+        expect([view.state.selection.from, view.state.selection.to]).toEqual([at, at]);
+      });
+    });
+  }
+}
+
+test("pa inserted as Firefox's composition over pha inside Alpha marks both characters", async () => {
+  await withMarksEditor("Alpha", async ({ view, ydoc }) => {
+    view.focus();
+    view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3, 6)));
+    await insertAsAComposition(view, "pa", (view, text) =>
+      oneBlockHolding(view, `Al${text}`, 2 + text.length)
+    );
+    const expected: AuthoredRun[][] = [
+      [
+        ["Al", [], null],
+        ["pa", [], TYPIST],
+      ],
+    ];
+    expect(authoredRuns(view.state.doc)).toEqual(expected);
+    expect(authoredRuns(sharedDocument(ydoc, view))).toEqual(expected);
+  });
+});
+
+for (const words of ["Zed", "**Zed**"]) {
+  test(`${words} inserted over a cross-block selection keeps the authorship and styles outside it`, async () => {
+    await withMarksEditor("Alpha\n\nBravo", ({ view, ydoc }) => {
+      const { doc, schema } = view.state;
+      const start = before(doc, "pha");
+      const end = before(doc, "vo");
+      const tr = view.state.tr
+        .addMark(1, start, schema.marks.proofAuthored.create({ by: "human:bob" }))
+        .addMark(1, start, schema.marks.emphasis.create())
+        .addMark(end, end + 2, schema.marks.proofAuthored.create({ by: "human:carol" }))
+        .addMark(end, end + 2, schema.marks.strong.create());
+      view.focus();
+      view.dispatch(tr.setSelection(TextSelection.create(tr.doc, start, end)));
+      insertOnThePage(view, words, overTheSelection);
+      const expected: AuthoredRun[][] = [
+        [
+          ["Al", ["emphasis"], "human:bob"],
+          [words, [], TYPIST],
+          ["vo", ["strong"], "human:carol"],
+        ],
+      ];
+      expect(authoredRuns(view.state.doc)).toEqual(expected);
+      expect(authoredRuns(sharedDocument(ydoc, view))).toEqual(expected);
+      expect(view.state.selection.head).toBe(start + words.length);
+    });
+  });
+}

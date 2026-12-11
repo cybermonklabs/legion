@@ -1332,3 +1332,216 @@ for (const key of TYPED_BREAKS) {
     await expectKeysThenDeletionAndUndo(page, await context.newPage(), key);
   });
 }
+
+/** A selection of the paragraphs `Alpha` and `Bravo`, or inside `Alpha` alone. The text before
+ *  and after it is `left` and `right`; a text inserted or composed there must leave both alone. */
+interface SelectedInputPlace {
+  left: string;
+  name: string;
+  right: string;
+  seed: string;
+  select: (page: Page) => Promise<void>;
+  selected: { anchor: number; head: number };
+}
+
+const INSERTED_PLACES: SelectedInputPlace[] = COMPOSED_SELECTIONS.map((selection) => {
+  const [left, right] = selection.paragraph.split("Zed");
+  return { ...selection, left, right, seed: "Alpha\n\nBravo\n" };
+});
+
+const INSIDE_ALPHA: SelectedInputPlace = {
+  left: "Al",
+  name: "over pha inside Alpha",
+  right: "",
+  seed: "Alpha\n",
+  select: (page) => selectTextIn(page, documentEditor(page), "pha"),
+  selected: { anchor: 2, head: 5 },
+};
+
+/** A live read of a text put in over a selection, including the caret, live bold marks and who
+ *  each character is by. Saved Markdown alone cannot say who wrote a character. */
+interface SelectionInputRead {
+  authored: Authorship;
+  bounds: SelectionBounds;
+  drawn: string[];
+  strong: string[];
+}
+
+/**
+ * Puts `words` over `place`'s selection, as one inserted text, keys typed one by one, or a native
+ * composition set through the updates `how` then committed. Reads and attaches the live text,
+ * blocks, bold marks, authorship and caret after each update and after the commit, and the saved
+ * Markdown. One Undo after an inserted text must restore the original document and its marks.
+ * Answers the final live read and Markdown, for a comparison with typed keys over the same range.
+ */
+async function expectSelectionInput(
+  page: Page,
+  place: SelectedInputPlace,
+  words: string,
+  how: "insert" | "keys" | readonly string[]
+): Promise<{ live: SelectionInputRead; markdown: string }> {
+  const issue = await createIssue({
+    project: "CORE",
+    spec: place.seed,
+    title: "Text put in over a selection",
+  });
+  const saved = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  const before = await saved();
+  const editor = documentEditor(page);
+  const reads: { label: string; live: SelectionInputRead }[] = [];
+  let markdown = before;
+  let events: [string, string][] = [];
+  const read = async (label: string, text: string, bold = false): Promise<SelectionInputRead> => {
+    const paragraph = place.left + text + place.right;
+    const at = place.left.length + text.length;
+    let live: SelectionInputRead | undefined;
+    try {
+      await expect
+        .poll(async () => {
+          live = {
+            authored: await drawnAuthorship(page),
+            bounds: await selectionBounds(editor),
+            drawn: await drawnParagraphs(editor),
+            strong: await documentTexts(editor.locator("strong")),
+          };
+          return live;
+        }, label)
+        .toEqual({
+          authored: [
+            [
+              ...(place.left ? [unmarked(place.left)] : []),
+              typed(text),
+              ...(place.right ? [unmarked(place.right)] : []),
+            ],
+          ],
+          bounds: { anchor: at, head: at, text: paragraph },
+          drawn: [`paragraph 0: ${paragraph}`],
+          strong: bold ? [text] : [],
+        });
+    } finally {
+      if (live !== undefined) reads.push({ label, live });
+    }
+    if (live === undefined) throw new Error("the input left no live reading");
+    return live;
+  };
+  try {
+    expect(before, "the saved seed").toBe(place.seed);
+    await openSpec(page, issue.key, place.seed.includes("Bravo") ? "Bravo" : "Alpha");
+    await expect.poll(() => drawnParagraphs(editor)).toEqual(blocksOf(before));
+    await place.select(page);
+    await expect
+      .poll(() => selectionBounds(editor), "the range the input replaces")
+      .toEqual({
+        ...place.selected,
+        text: place.seed.replace(/\n/g, ""),
+      });
+    const bold = place.left === "" && words === "**Zed**";
+    const text = bold ? "Zed" : words;
+    if (how === "insert") await page.keyboard.insertText(words);
+    else if (how === "keys") await page.keyboard.type(words);
+    else {
+      const compositions = await recordCompositions(page);
+      const cdp = await page.context().newCDPSession(page);
+      for (const step of how) {
+        await compose(cdp, step);
+        await read(`after composition update ${JSON.stringify(step)}`, step);
+      }
+      await cdp.send("Input.insertText", { text: words });
+      events = await compositions();
+    }
+    const live = await read("after the input commits", text, bold);
+    const paragraph = place.left + text + place.right;
+    const expected = bold ? "**Zed**\n" : `${paragraph.replace(/\*/g, "\\*")}\n`;
+    await expect
+      .poll(async () => {
+        markdown = await saved();
+        return markdown;
+      }, "the saved Markdown")
+      .toBe(expected);
+    if (how === "insert") {
+      await page.keyboard.press("ControlOrMeta+z");
+      await expect
+        .poll(() => drawnParagraphs(editor), "one Undo restores the blocks")
+        .toEqual(blocksOf(before));
+      await expectAuthorship(
+        page,
+        place.seed
+          .trim()
+          .split("\n\n")
+          .map((paragraph) => [unmarked(paragraph)]),
+        "after one Undo"
+      );
+      await expect.poll(() => documentTexts(editor.locator("strong"))).toEqual([]);
+      await expect.poll(saved, "one Undo restores the saved document").toBe(before);
+    }
+    return { live, markdown };
+  } finally {
+    await test.info().attach("selection input.json", {
+      body: JSON.stringify({ before, events, how, markdown, reads, words }, null, 2),
+      contentType: "application/json",
+    });
+  }
+}
+
+// A one-line insert across blocks must reach the input rules and the authorship tracker, with the
+// selection's exact range, not the smaller range a DOM diff could read. `**Zed**` after `Al` stays
+// literal, as typed keys leave it; over the whole document the strong rule makes `Zed` bold.
+for (const place of INSERTED_PLACES) {
+  for (const words of ["Zed", "**Zed**"]) {
+    // SLOW(>=2s): Opens a real spec, inserts over a selection, reads live and saved marks, then undoes.
+    // @webkit @firefox: each engine's native one-piece text insertion over a cross-block selection.
+    test(`${words} inserted ${place.name} keeps every character and its marks, then one Undo restores the document @firefox @webkit`, async ({
+      page,
+    }) => {
+      await createProject({ key: "CORE", name: "Core" });
+      const inserted = await expectSelectionInput(page, place, words, "insert");
+      // The first key over the whole document has its own unmarked path, which this insert must
+      // not copy. Across paragraphs, both the live document and saved Markdown equal the keys'.
+      if (place.left !== "") {
+        const keys = await expectSelectionInput(page, place, words, "keys");
+        expect(inserted).toEqual(keys);
+      }
+    });
+  }
+}
+
+// Shared letters belong to the input even where the browser's diff keeps them from the old text.
+// The native Chromium rows also cover A/Al/Alo, whose first update the unit DOM shape reads as Enter
+// rather than a composition, and phZ over a selection that becomes a caret at compositionstart.
+for (const [place, words] of [
+  ...INSERTED_PLACES.map((place) => [place, place.left === "" ? "Alo" : "phZ"] as const),
+  [INSIDE_ALPHA, "pa"],
+] as const) {
+  // SLOW(>=2s): Opens a real spec, inserts over a selection, reads live and saved marks, then undoes.
+  // @webkit @firefox: each engine's native one-piece insertion where old and new text share letters.
+  test(`${words} inserted ${place.name} leaves every inserted character the typist's @firefox @webkit`, async ({
+    page,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    await expectSelectionInput(page, place, words, "insert");
+  });
+
+  for (const [name, updates] of [
+    ["in one update", [words]],
+    ["one character more at each update", compositionSteps(words)],
+  ] as const) {
+    // SLOW(>=2s): Opens a real spec, composes natively, and reads each update, the commit and Markdown.
+    test(`${words} composed ${name} ${place.name} leaves every composed character the typist's`, async ({
+      page,
+    }) => {
+      await createProject({ key: "CORE", name: "Core" });
+      await expectSelectionInput(page, place, words, updates);
+    });
+  }
+}
+
+// The browser still puts typed keys into one text block; each key's surviving character keeps the
+// authorship it had before, also where the first key shares a letter with the selection.
+// SLOW(>=2s): Opens a real spec, types two keys over a selection, and reads live and saved marks.
+// @webkit @firefox: each engine's native typed-key replacement inside one text block.
+test("pa typed key by key over pha inside Alpha leaves both characters the typist's, as before @firefox @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await expectSelectionInput(page, INSIDE_ALPHA, "pa", "keys");
+});
