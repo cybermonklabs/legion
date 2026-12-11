@@ -51,8 +51,17 @@ func TestV2RetiredDocumentReadsUseTheRetirementStateAtTheCut(t *testing.T) {
 		uploadIssueDocument(t, handler, issue.Key, "notes.md", "The issue's saved notes.\n"),
 		createProjectDocument(t, handler, "RDR", "design.md", "The project's saved design.\n"),
 	}
+	citing := uploadIssueDocument(t, handler, issue.Key, "citations.md",
+		"See dispatch://"+issue.Key+"/artifact/"+documents[0].Slug+" for the saved notes and dispatch://"+issue.Key+"/spec for the standing spec.\n")
 	settlePendingDocuments(t, database, served)
 	settleServed(t, served)
+
+	v1ReferencesPath := "/api/v1/artifacts/" + citing.ID + "/references"
+	v1References := dispatchRequest(t, handler, http.MethodGet, v1ReferencesPath, nil, "alice")
+	if v1References.Code != http.StatusOK {
+		t.Fatalf("read the standing documents' v1 outgoing references: %d %s", v1References.Code, v1References.Body.String())
+	}
+	beforeReferences := bytes.Clone(v1References.Body.Bytes())
 
 	beforeTags := make([][2]string, len(documents))
 	versions := make([][2][]byte, len(documents))
@@ -137,6 +146,59 @@ func TestV2RetiredDocumentReadsUseTheRetirementStateAtTheCut(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("outgoing references", func(t *testing.T) {
+		type citedReference struct {
+			Artifact map[string]json.RawMessage `json:"artifact"`
+		}
+		v1References := dispatchRequest(t, handler, http.MethodGet, v1ReferencesPath, nil, "alice")
+		if v1References.Code != http.StatusOK {
+			t.Fatalf("read v1 outgoing references after retirement: %d %s", v1References.Code, v1References.Body.String())
+		}
+		if !bytes.Equal(v1References.Body.Bytes(), beforeReferences) {
+			t.Errorf("retirement changed the v1 references body:\nbefore: %s\nafter: %s", beforeReferences, v1References.Body.String())
+		}
+		for _, reference := range decodeBody[struct {
+			Outgoing []citedReference `json:"outgoing"`
+		}](t, v1References).Outgoing {
+			requireRetiredMember(t, reference.Artifact, false)
+		}
+
+		contract := newTourContract(t)
+		route := mountedV2Route(t, http.MethodGet, "/api/v2/artifacts/{id}/references")
+		target := "/api/v2/artifacts/" + citing.ID + "/references?direction=out"
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", target, response.Code, response.Body.String())
+		}
+		contract.hold(t, route, response)
+		requireRetirementHeader(t, response, false)
+		outgoing := decodeBody[page[citedReference]](t, response)
+		if outgoing.Total != 2 || len(outgoing.Items) != 2 {
+			t.Fatalf("GET %s: total=%d items=%d, want the two cited documents", target, outgoing.Total, len(outgoing.Items))
+		}
+		cited := make(map[string]map[string]json.RawMessage, len(outgoing.Items))
+		for _, reference := range outgoing.Items {
+			var id string
+			if err := json.Unmarshal(reference.Artifact["id"], &id); err != nil {
+				t.Fatalf("decode the cited document's id: %v", err)
+			}
+			cited[id] = reference.Artifact
+		}
+		for _, want := range []struct {
+			id      string
+			retired bool
+		}{
+			{id: documents[0].ID, retired: true},
+			{id: issue.PrimaryArtifactID},
+		} {
+			document, found := cited[want.id]
+			if !found {
+				t.Fatalf("GET %s omits the cited document %s", target, want.id)
+			}
+			requireRetiredMember(t, document, want.retired)
+		}
+	})
 }
 
 func TestV2RetiredDocumentListsDistinguishExactSlugsFromStandingFilenames(t *testing.T) {

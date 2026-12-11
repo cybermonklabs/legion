@@ -27,7 +27,8 @@ body: |-
   standing documents), `Dispatch-Document-Retired: ?1` on retired `GET /api/v2/artifacts/{id}`
   reads (including `304` and historical cuts), and default exclusion of retired documents from
   issue and project artifact lists while exact `slug=` matches retired documents and filename
-  matches select only standing documents. Shared `/api/v2` route descriptions carry the newly
+  matches select only standing documents. Outgoing references carry the same retirement state as
+  document id reads. Shared `/api/v2` route descriptions carry the newly
   stated `/api/v1` behavior facts in native `/api/v2` form, including `#4193` descriptions and
   `#7718` byteless-version refusals (`500 FILE_MISSING` or `503 FILE_STORE_UNCONFIGURED`) at a
   cut. The v2 checks schema declares the existing `not_merged` answer for an after-merge check
@@ -42,8 +43,8 @@ body: |-
   MESSAGE_NOT_FOUND` while every client replies on `/api/v1` (#6542) and which INFRA-4073
   carries, and, from #4193, `state` on a decision item, which INFRA-4771 carries, and
   `store_types` and `lens_kinds` on `GET /api/v1/schema/blocks` and `kind` and `address` on an
-  issue-reference member, which INFRA-8433 carries with the eleven routes of #4193 that the
-  awaiting list keeps.
+  issue-reference member, which INFRA-8433 carries with the routes of #4193 that still have no
+  `/api/v2` successor.
 time: 2026-11-30T20:25:20Z
 custom:
     Issue: pr6467

@@ -390,6 +390,11 @@ func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
 	queueStamp(b, fromKind, fromID, nil)
 }
 
+// QueueStampAt queues Stamp with the literal eventID for a test control.
+func QueueStampAt(b *store.WriteBatch, fromKind, fromID string, eventID int64) {
+	queueStamp(b, fromKind, fromID, &eventID)
+}
+
 // queueStamp queues Stamp's statements with eventID, or with store.LatestEventID when it is nil.
 func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	refsID, refsArgs := store.LatestEventID, []any{fromKind, fromID}
@@ -400,24 +405,62 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 	}
 	b.Queue("stamp references", `
 		update refs set source_seq = `+refsID+`
-		where from_kind = $1 and from_id = $2 and source_seq is null
-	`, refsArgs...)
-	var blockRefs string
+		where `+unstampedRefs("$1", "$2"), refsArgs...)
+	_, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$1")
+	// Each statement names its table in its own text, block_refs for a document and tables.refs
+	// for an item, which is where the registers of the projected tables' writers find it (docs'
+	// TestTheIndexPassesAreStoreWritersAndNoRepairExists, api's TestNoProjectionRowIsWrittenWithoutTheStore).
+	switch {
+	case !held:
+		return
+	case fromKind == "artifact":
+		b.Queue("stamp block references", `update block_refs set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+	default:
+		tables, _ := ItemKind(fromKind).tables()
+		b.Queue("stamp block references", `update `+tables.refs+` set source_seq = `+blocksID+` where `+unstamped, blocksArgs...)
+	}
+}
+
+// Unstamped reports whether Stamp, run now in q's transaction, would give at least one edge of one
+// source a source_seq: whether a row its statements update exists, read by their own predicates
+// (unstampedRefs, unstampedBlockRefs). A writer that appends its event only where the stamp
+// records it reads this in the transaction that then stamps.
+func Unstamped(ctx context.Context, q store.Queryer, fromKind, fromID string) (bool, error) {
+	query, args := `select exists (select 1 from refs where `+unstampedRefs("$1", "$2")+`)`, []any{fromKind, fromID}
+	if table, unstamped, held := unstampedBlockRefs(fromKind, fromID, "$3"); held {
+		query += ` or exists (select 1 from ` + table + ` where ` + unstamped + `)`
+		args = append(args, fromID)
+	}
+	var found bool
+	if err := q.QueryRow(ctx, query, args...).Scan(&found); err != nil {
+		return false, fmt.Errorf("read whether %s %s holds an edge with no provenance: %w", fromKind, fromID, err)
+	}
+	return found, nil
+}
+
+// unstampedRefs is the predicate, over the placeholders kind and id, of a source's own refs rows
+// that hold no provenance yet: the rows Stamp records its event on.
+func unstampedRefs(kind, id string) string {
+	return `from_kind = ` + kind + ` and from_id = ` + id + ` and source_seq is null`
+}
+
+// unstampedBlockRefs is the table of the mentions fromKind/fromID's blocks hold, and the
+// predicate, over the placeholder id, of those that hold no provenance yet: the rows Stamp records
+// its event on. held is false for a source whose blocks hold no mention.
+func unstampedBlockRefs(fromKind, fromID, id string) (table, unstamped string, held bool) {
 	switch fromKind {
 	case "artifact":
-		blockRefs = `update block_refs set source_seq = ` + blocksID + ` where artifact_id = $1 and source_seq is null`
+		return "block_refs", `artifact_id = ` + id + ` and source_seq is null`, true
 	case string(ItemComment), string(ItemMessage), string(ItemAsk):
 		// An item's blocks are keyed by its uuid; an id that is none names no item and holds no
 		// block mention.
 		if uuid.Validate(fromID) != nil {
-			return
+			return "", "", false
 		}
 		tables, _ := ItemKind(fromKind).tables()
-		blockRefs = `update ` + tables.refs + ` set source_seq = ` + blocksID + ` where ` + tables.item + ` = $1::uuid and source_seq is null`
-	default:
-		return
+		return tables.refs, tables.item + ` = ` + id + `::uuid and source_seq is null`, true
 	}
-	b.Queue("stamp block references", blockRefs, blocksArgs...)
+	return "", "", false
 }
 
 // CountedChangeLimit bounds the targets of one kind (issue, ask, artifact, block) an event names,
@@ -911,6 +954,7 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 		select e.to_kind, e.to_id,
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
 		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
+		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id),
 		       coalesce(v.number, 0), coalesce(v.named, false), v.summary, coalesce(v.authors, '[]'::jsonb), coalesce(v.created_at, timestamptz 'epoch'), `+model.VersionSize+`, v.mime, v.sha256
 		from graph_edges e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
@@ -951,6 +995,7 @@ func Outgoing(ctx context.Context, q store.Queryer, who model.Actor, artifactID 
 			&artifact.Primary,
 			&createdBy,
 			&artifact.CreatedAt,
+			&artifact.Retired,
 			&version.Number,
 			&version.Named,
 			&version.Summary,

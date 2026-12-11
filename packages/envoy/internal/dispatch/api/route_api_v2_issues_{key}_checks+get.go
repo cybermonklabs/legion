@@ -85,8 +85,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"A result's commit can head a pull request opened after recording. Dispatch can learn it through GitHub's /repos/{owner}/{repo}/commits/{sha}/pulls read. " +
 			"It uses commit_repo, or the check issue's repository when none was stored. The write tries this lookup once, and later reads can learn missing heads. " +
 			"A writer stores learned heads, their branch-commit facts and attribution events. A read-only caller uses learned facts only for that request. " +
-			"Writer reads share a " + countWord(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) +
-			"-minute lookup interval per repository and commit. Read-only requests claim no lookup. " +
+			"A writer claims each repository and commit for a " + countWord(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) +
+			"-minute interval before applying its answer. An existing claim or settle holds later reads of that pair " +
+			"until its deadline. Reads planned before any claim can each fetch the pair from GitHub. Only the writer " +
+			"whose claim succeeds stores that answer. Read-only requests claim no lookup. " +
 			"A known open or merged head skips lookup regardless of issue. If returned pull requests have no matching head, that pair waits " +
 			countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + " before retrying. " +
 			"\n\nA check is CI-proved only with ci_check, when=before_merge, no run, a negative_control and no recorded result. " +

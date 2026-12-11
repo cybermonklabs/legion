@@ -374,9 +374,13 @@ func (contract *tourContract) holdRefusal(t *testing.T, route apiRoute, tour *ro
 // operation declares at that status, or to its default response where it declares none.
 func (contract *tourContract) holdRefusalAnswer(t *testing.T, route apiRoute, response *httptest.ResponseRecorder, want apicode.Code) {
 	t.Helper()
-	code, _ := refusalOf(t, response)
+	code, words := refusalOf(t, response)
 	if code != want.Name() || response.Code != want.Status() {
 		t.Fatalf("answered %d %s, want %d %s", response.Code, response.Body.String(), want.Status(), want.Name())
+	}
+	if want == apicode.ActorSessionMismatch &&
+		(!strings.Contains(words, "/api/v1/whoami") || strings.Contains(words, brokerTestSession)) {
+		t.Fatalf("refusal = %q, want a pointer to whoami without naming %s", words, brokerTestSession)
 	}
 	method, status := strings.ToLower(route.Method), strconv.Itoa(response.Code)
 	operation := openAPIAt(contract.document, "paths", route.Pattern, method)
