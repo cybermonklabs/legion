@@ -1,5 +1,32 @@
 import type { Page } from "@playwright/test";
 
+import { attributeActGets, type ScheduledReadSnapshot } from "./act-read-attribution";
+import { type ActArm, type ActSnapshot, type ActVerdict, judgeActTiming } from "./act-timing";
+
+export interface DetailsDeclaration {
+  readonly arm: ActArm;
+  readonly stepsPath: string;
+}
+
+export interface DetailsTargetFacts {
+  readonly id: string;
+  readonly selector: string;
+  readonly text: string;
+  readonly matches: readonly {
+    readonly text: string;
+    readonly textContent: string;
+    readonly holdsWords: boolean;
+    readonly visible: boolean;
+    readonly intersectsViewport: boolean;
+    readonly rect: {
+      readonly x: number;
+      readonly y: number;
+      readonly width: number;
+      readonly height: number;
+    };
+  }[];
+}
+
 /** The bound each of the three readings of a press of Details is held to, in milliseconds: the
  *  acknowledgment, each opening request's delay from the click, and each answer's rows. */
 export const DETAILS_ACK_LIMIT_MS = 200;
@@ -30,6 +57,7 @@ export interface DetailsEventEntry {
  *  sent it, when it started and when its answer ended, on the page's clock. */
 export interface DetailsResource {
   readonly initiator: string;
+  readonly raw?: Readonly<Record<string, unknown>>;
   readonly path: string;
   readonly responseEnd: number;
   readonly startTime: number;
@@ -75,6 +103,10 @@ export interface DetailsRecord {
    *  read - each one that ends after the window starts and starts before it ends; `null` where
    *  the browser records none, or no click came. */
   readonly longFrames: readonly DetailsLongFrame[] | null;
+  readonly timing: ActSnapshot;
+  readonly scheduled: ScheduledReadSnapshot;
+  readonly declaration: DetailsDeclaration;
+  readonly targets: readonly DetailsTargetFacts[];
 }
 
 /**
@@ -84,16 +116,22 @@ export interface DetailsRecord {
  * request the page makes with its answer's end (Resource Timing), each change of the content of
  * Details' drawer, and the browser's long animation frames with their scripts, buffered, so those
  * of the second before the click count too. `loading` is the history's loading line
- * (`ANSWER_LINES.loading_history`). Nothing is held, delayed or answered for the page: the watch
- * only reads.
+ * (`ANSWER_LINES.loading_history`). Requests are not held or answered for the page.
+ * The canonical instrument writes `elementtiming` attributes; the init instruments wrap fetch
+ * and timers to record sends and scheduling provenance.
  *
  * `acknowledged` waits for the press's Event Timing entries, and `drawn` for a frame in which the
  * history has drawn, each in one evaluation of the page's own, so the row polls nothing in the
  * page while the press is timed. `read` takes the record; `stop` ends every observer and the
  * frame sampling.
  */
-export function watchDetailsOpening(page: Page) {
-  return page.evaluateHandle(() => {
+export function watchDetailsOpening(page: Page, declaration: DetailsDeclaration) {
+  return page.evaluateHandle((declaration) => {
+    const timing = window.__dispatchActTiming;
+    const scheduled = window.__dispatchScheduledReads;
+    if (timing === undefined || scheduled === undefined)
+      throw new Error("Details requires the canonical timing and scheduled-read instruments");
+    timing.arm(declaration.arm);
     for (const type of ["event", "resource"]) {
       if (!PerformanceObserver.supportedEntryTypes.includes(type)) {
         throw new Error(`This reading needs the browser's ${type} timing.`);
@@ -121,7 +159,15 @@ export function watchDetailsOpening(page: Page) {
     window.addEventListener(
       "click",
       (event) => {
-        if (!event.isTrusted || click !== undefined) return;
+        if (
+          !event.isTrusted ||
+          click !== undefined ||
+          !(event.target instanceof Element) ||
+          event.target.closest(declaration.arm.input) === null
+        )
+          return;
+        // Window capture precedes React's handler. Mark exactly once, never at a parent answer.
+        scheduled.markActStart();
         click = { timeStamp: event.timeStamp };
       },
       { capture: true, signal: listening.signal }
@@ -146,6 +192,7 @@ export function watchDetailsOpening(page: Page) {
         const url = new URL(resource.name);
         resources.push({
           initiator: resource.initiatorType,
+          raw: resource.toJSON(),
           path: url.origin === location.origin ? `${url.pathname}${url.search}` : url.href,
           responseEnd: resource.responseEnd,
           startTime: resource.startTime,
@@ -245,6 +292,35 @@ export function watchDetailsOpening(page: Page) {
           click: click ?? null,
           events: [...events],
           frames: [...frames],
+          timing: timing.read(),
+          scheduled: scheduled.read(),
+          declaration,
+          targets: declaration.arm.paints.map((paint, index) => ({
+            id: paint.id ?? `target:${index}`,
+            selector: paint.selector,
+            text: paint.text,
+            matches: [...drawer.querySelectorAll<HTMLElement>(paint.selector)].map((element) => {
+              const rect = element.getBoundingClientRect();
+              return {
+                text: element.innerText,
+                textContent: element.textContent ?? "",
+                holdsWords: (element.textContent ?? "").includes(paint.text),
+                visible: element.checkVisibility({
+                  contentVisibilityAuto: true,
+                  opacityProperty: true,
+                  visibilityProperty: true,
+                }),
+                intersectsViewport:
+                  rect.width > 0 &&
+                  rect.height > 0 &&
+                  rect.bottom > 0 &&
+                  rect.right > 0 &&
+                  rect.top < innerHeight &&
+                  rect.left < innerWidth,
+                rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+              };
+            }),
+          })),
           longFrames:
             longFrameObserver === undefined || windowStart === undefined
               ? null
@@ -272,7 +348,7 @@ export function watchDetailsOpening(page: Page) {
         cancelAnimationFrame(frame);
       },
     };
-  });
+  }, declaration);
 }
 
 /** One request the press's opening sent, as `judgeDetailsOpening` reads it. */
@@ -280,11 +356,10 @@ export interface DetailsRequest {
   readonly path: string;
   readonly sentAt: number;
   readonly answeredAt: number | null;
-  /** Whether it is held to the bound: the first request of its path since the press, to a path
-   *  the page did not read before the press. */
+  /** Every caused or unknown occurrence is judged; only a proved independent producer is exempt. */
   readonly judged: boolean;
-  /** Why it is not held to the bound, where it is not. */
-  readonly passedOver?: "sent before the press" | "sent again since the press";
+  readonly passedOver?: "independently scheduled history catch-up";
+  readonly provenance?: unknown;
   /** Diagnostic only: the latest answered request of the opening before this send, or `click`
    *  if none had answered. Chronological proximity does not establish a dependency. */
   readonly after?: string;
@@ -294,59 +369,27 @@ export interface DetailsRequest {
   readonly delay?: number;
 }
 
-/** The rows an answer drew in Details, as `judgeDetailsOpening` reads them. */
-export interface DetailsRows {
-  readonly path: string;
-  readonly answeredAt: number;
-  /** The frame that drew them, or `null` where Details drew nothing between the answer and the
-   *  next one, so the answer drew nothing of its own. */
-  readonly drawnAt: number | null;
-  /** From the answer to that frame, in milliseconds. */
-  readonly delay: number | null;
-}
-
-/** What one press of Details reads: the three readings, and each limit it passed. */
+/** What one press reads. Frames and mutations are diagnostic, never content-paint evidence. */
 export interface DetailsReading {
-  /** From the click's `timeStamp` to the end of the latest Event Timing entry of its interaction,
-   *  the next frame painted after the press was handled; "below 16 ms" where the browser records
-   *  no entry, which it does for none under 16 ms. */
   readonly acknowledgment: number | "below 16 ms" | null;
-  /** The first frame after the click that shows Details open. */
   readonly acknowledgmentFrame: DetailsFrame | null;
   readonly requests: readonly DetailsRequest[];
-  /** The rows of each request of the opening that answered. */
-  readonly rows: readonly DetailsRows[];
-  /** The history's entries, drawn from the latest answer of the history's own reads before them. */
-  readonly history: DetailsRows | null;
+  readonly rows: ActVerdict["rows"];
+  readonly history: ActVerdict["rows"] | null;
+  readonly content?: ActVerdict;
+  readonly attribution?: DetailsAttribution;
   readonly errors: readonly string[];
 }
 
-/** The reads the history's first entries wait on: the issue's log, its runs and its handoffs, and
- *  its comments, messages and asks where the view had not read them whole. */
-const HISTORY_READS = ["events", "steps", "handoffs", "comments", "messages", "asks"];
+export interface DetailsAttribution {
+  readonly actCaused: readonly unknown[];
+  readonly independentlyScheduled: readonly unknown[];
+  readonly actCausedRestarts: readonly unknown[];
+  readonly unknown: readonly { readonly path: string; readonly reason: string }[];
+}
 
-/** A path of one of `HISTORY_READS`, with or without a query. */
-const HISTORY_READ = new RegExp(`^/api/v1/issues/[^/?]+/(${HISTORY_READS.join("|")})(\\?|$)`);
-
-/**
- * Reads `record` against the three limits of a press of Details, `DETAILS_ACK_LIMIT_MS` each:
- *
- * 1. The acknowledgment: from the click to the end of its interaction (`acknowledgment`). The
- *    first frame after the click that shows Details open must show its history busy, and must be
- *    the frame that acknowledged the press or an earlier one.
- * 2. Every request of the opening is sent within the limit of the original click, including
- *    requests that need an earlier answer. A request of the opening is the first since the
- *    click to a path the page did not read before the press (`before`). A request to a path
- *    read before the press, or a second one to a path since the click, is a refetch or a timer's
- *    (the runs' catch-up): it is listed, and not timed. The latest earlier answer and the gap
- *    after it are recorded for diagnosis only; neither resets the click's deadline.
- * 3. Each answered request's rows are drawn within the limit of its answer: at the first frame
- *    after the first change of Details' content that follows the answer and comes before the
- *    next answer. With no such change the answer drew nothing of its own, and its rows, if any,
- *    wait on the next answer, which is timed in its turn. The history's entries are timed from
- *    the latest answer of the history's own reads (`HISTORY_READS`) before the frame that drew
- *    them.
- */
+/** Keeps the original click-relative acknowledgment and per-occurrence send bounds.
+ *  Only canonical target-specific Element Timing or predeclared FRAME evidence grades content. */
 export function judgeDetailsOpening(
   record: DetailsRecord,
   before: ReadonlySet<string>
@@ -406,18 +449,38 @@ export function judgeDetailsOpening(
   const sent = record.resources
     .filter((resource) => resource.startTime >= pressed)
     .sort((left, right) => left.startTime - right.startTime);
-  const seen = new Set(before);
+  const attribution = attributeActGets(
+    sent
+      .filter((entry) => entry.path.startsWith("/api/") && entry.initiator === "fetch")
+      .map(({ path }) => path),
+    [...before],
+    record.scheduled,
+    record.declaration.stepsPath,
+    { allowActOpenedCatchUpGroup: true }
+  );
+  const unmatched = record.scheduled.fetches.filter(
+    (entry) => entry.duringAct && entry.method === "GET"
+  );
   const opening: DetailsResource[] = [];
   const requests = sent.map((resource): DetailsRequest => {
     const answeredAt = resource.responseEnd > 0 ? resource.responseEnd : null;
-    const base = { answeredAt, path: resource.path, sentAt: resource.startTime };
-    if (seen.has(resource.path)) {
-      const passedOver = before.has(resource.path)
-        ? "sent before the press"
-        : "sent again since the press";
-      return { ...base, judged: false, passedOver };
-    }
-    seen.add(resource.path);
+    const index =
+      resource.initiator === "fetch" && resource.path.startsWith("/api/")
+        ? unmatched.findIndex((entry) => entry.path === resource.path)
+        : -1;
+    const provenance = index < 0 ? undefined : unmatched.splice(index, 1)[0];
+    const independent =
+      provenance !== undefined &&
+      attribution.independentlyScheduled.some((entry) => entry.order === provenance.order);
+    const base = { answeredAt, path: resource.path, sentAt: resource.startTime, provenance };
+    if (independent)
+      return {
+        ...base,
+        judged: false,
+        passedOver: "independently scheduled history catch-up",
+      };
+    if (!resource.path.startsWith("/api/") || resource.initiator !== "fetch")
+      errors.push(`unknown resource producer: ${resource.initiator} ${resource.path}`);
     const answer = opening
       .filter((earlier) => earlier.responseEnd > 0 && earlier.responseEnd <= resource.startTime)
       .reduce<DetailsResource | undefined>(
@@ -429,53 +492,49 @@ export function judgeDetailsOpening(
     const after = answer?.path ?? "click";
     const afterDelay = resource.startTime - (answer?.responseEnd ?? pressed);
     const delay = resource.startTime - pressed;
-    if (delay > DETAILS_ACK_LIMIT_MS) {
+    if (delay > DETAILS_ACK_LIMIT_MS)
       errors.push(`${resource.path} was sent ${delay} ms after click`);
-    }
+    if (answeredAt === null) errors.push(`${resource.path} has no completed answer`);
     return { ...base, after, afterDelay, delay, judged: true };
   });
-
-  const answered = opening
-    .filter((resource) => resource.responseEnd > 0)
-    .sort((left, right) => left.responseEnd - right.responseEnd);
-  const frameAfter = (at: number) => record.frames.find((frame) => frame.at >= at)?.at;
-  const rows = answered.map((resource, index): DetailsRows => {
-    const next = answered[index + 1]?.responseEnd ?? Number.POSITIVE_INFINITY;
-    const change = record.changes.find((at) => at >= resource.responseEnd && at < next);
-    const base = { answeredAt: resource.responseEnd, path: resource.path };
-    if (change === undefined) return { ...base, delay: null, drawnAt: null };
-    const drawnAt = frameAfter(change);
-    if (drawnAt === undefined) {
-      errors.push(`Details changed after the answer of ${resource.path}, and no frame drew it`);
-      return { ...base, delay: null, drawnAt: null };
-    }
-    const delay = drawnAt - resource.responseEnd;
-    if (delay > DETAILS_ACK_LIMIT_MS) {
-      errors.push(`the rows of ${resource.path} were drawn ${delay} ms after it`);
-    }
-    return { ...base, delay, drawnAt };
-  });
-
-  const historyFrame = record.frames.find((frame) => frame.at >= pressed && frame.historyDrawn);
-  let history: DetailsRows | null = null;
-  if (historyFrame === undefined) {
-    errors.push("Details never drew its history's entries");
-  } else {
-    const reads = answered.filter((resource) => HISTORY_READ.test(resource.path));
-    const read = reads.filter((resource) => resource.responseEnd <= historyFrame.at).at(-1);
-    if (read !== undefined) {
-      const delay = historyFrame.at - read.responseEnd;
-      history = {
-        answeredAt: read.responseEnd,
-        delay,
-        drawnAt: historyFrame.at,
-        path: read.path,
-      };
-      if (delay > DETAILS_ACK_LIMIT_MS) {
-        errors.push(`the history's entries were drawn ${delay} ms after ${read.path}`);
-      }
-    }
+  for (const fetch of unmatched) {
+    const delay = fetch.at - pressed;
+    requests.push({
+      path: fetch.path,
+      sentAt: fetch.at,
+      answeredAt: null,
+      judged: true,
+      delay,
+      provenance: fetch,
+    });
+    if (delay > DETAILS_ACK_LIMIT_MS) errors.push(`${fetch.path} was sent ${delay} ms after click`);
+    errors.push(`${fetch.path} has no completed Resource Timing answer`);
   }
+  errors.push(
+    ...attribution.unknown.map(({ path, reason }) => `unknown GET producer: ${path}: ${reason}`)
+  );
+  if (attribution.actCausedRestarts.length > 0)
+    errors.push("Details restarted its history catch-up producer");
 
-  return { acknowledgment, acknowledgmentFrame, errors, history, requests, rows };
+  // Mutation/rAF samples cannot establish the paint of a newly inserted row.
+  const content = judgeActTiming(record.timing, DETAILS_ACK_LIMIT_MS, { contentOnly: true });
+  errors.push(...content.errors);
+  const historyDrawn = record.frames.some((frame) => frame.at >= pressed && frame.historyDrawn);
+  if (!historyDrawn) errors.push("Details never drew its history's entries");
+  const historyWords = new Set(
+    record.timing.required.paints
+      .filter((paint) => paint.id?.startsWith("history:"))
+      .map(({ text }) => text)
+  );
+  const history = historyDrawn ? content.rows.filter((row) => historyWords.has(row.text)) : null;
+  return {
+    acknowledgment,
+    acknowledgmentFrame,
+    errors,
+    history,
+    requests,
+    rows: content.rows,
+    content,
+    attribution,
+  };
 }

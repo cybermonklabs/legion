@@ -2,6 +2,8 @@
  *  reads Details' opening sends to the real server and the rows their answers draw, on an
  *  explicitly selected single-worker Chromium project with no retries. */
 import { presetPath } from "../web/src/features/issue-page/issue-address";
+import { installScheduledReadTracker } from "./act-read-attribution";
+import { installActTiming } from "./act-timing";
 import { seedWholeIssue } from "./issue-layout-seed";
 import { gotoIssue, marginShell } from "./issue-page";
 import {
@@ -10,6 +12,11 @@ import {
   judgeDetailsOpening,
   watchDetailsOpening,
 } from "./issue-page-details-ack";
+import {
+  type DetailsAnswer,
+  declareDetailsOpening,
+  detailsBodyErrors,
+} from "./issue-page-details-declarations";
 import { withIssuePage } from "./issue-page-option";
 import { type Browser, devices, expect, type TestInfo, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
@@ -62,6 +69,27 @@ async function pressDetails(
   try {
     await withIssuePage(context, "alice");
     const page = await context.newPage();
+    // One script body guarantees timing captures native timers before attribution wraps them.
+    await page.addInitScript({
+      content: `(${installActTiming.toString()})();\n(${installScheduledReadTracker.toString()})();`,
+    });
+    const answers: Promise<DetailsAnswer>[] = [];
+    page.on("requestfinished", (request) => {
+      const url = new URL(request.url());
+      if (request.method() !== "GET" || !url.pathname.startsWith("/api/")) return;
+      answers.push(
+        (async () => {
+          const response = await request.response();
+          const path = `${url.pathname}${url.search}`;
+          if (response === null) return { path, status: 0, body: null, failure: "no response" };
+          try {
+            return { path, status: response.status(), body: (await response.json()) as unknown };
+          } catch (error) {
+            return { path, status: response.status(), body: null, failure: String(error) };
+          }
+        })()
+      );
+    });
     const cpu = await context.newCDPSession(page);
     await cpu.send("Emulation.setCPUThrottlingRate", { rate: variant.rate });
     try {
@@ -72,10 +100,24 @@ async function pressDetails(
       await expect(marginShell(page), "Details is open before the press").toBeHidden();
       const control = page.getByTestId("issue-details-control");
       await expect(control).toHaveAttribute("aria-expanded", "false");
-      // Every read of the page's load: a request to one of these paths after the press is a
-      // refetch or a timer's, not a read the opening sends.
       const before = new Set(traffic.requests.map((request) => request.path));
-      const probe = await watchDetailsOpening(page);
+      const initialAnswers = await Promise.all(answers);
+      const initialResources = await page.evaluate(() =>
+        performance.getEntriesByType("resource").map((entry) => {
+          const resource = entry as PerformanceResourceTiming;
+          const url = new URL(resource.name);
+          return {
+            initiator: resource.initiatorType,
+            raw: resource.toJSON(),
+            path: url.origin === location.origin ? `${url.pathname}${url.search}` : url.href,
+            startTime: resource.startTime,
+            responseEnd: resource.responseEnd,
+          };
+        })
+      );
+      const declaration = declareDetailsOpening(seeded, initialAnswers, initialResources);
+      const answerStart = answers.length;
+      const probe = await watchDetailsOpening(page, declaration);
       const run = `${variant.size.width}-cpu${variant.rate}-run${testInfo.repeatEachIndex + 1}`;
       let reading: DetailsReading | undefined;
       try {
@@ -91,7 +133,30 @@ async function pressDetails(
           // Read whatever the run reached, a run that failed on its way included.
           const record = await probe.evaluate((watch) => watch.read());
           reading = judgeDetailsOpening(record, before);
-          const reported = { rate: variant.rate, reading, record, size: variant.size };
+          const openingAnswers = await Promise.all(answers.slice(answerStart));
+          const bodyErrors = detailsBodyErrors(seeded, openingAnswers);
+          const ambiguityErrors = record.targets
+            .filter(
+              (target) =>
+                target.id.startsWith("history:") &&
+                target.matches.filter((match) => match.holdsWords).length > 1
+            )
+            .map((target) => `History target needs occurrence-specific declarations: ${target.id}`);
+          reading = { ...reading, errors: [...reading.errors, ...bodyErrors, ...ambiguityErrors] };
+          const reported = {
+            rate: variant.rate,
+            reading,
+            record,
+            size: variant.size,
+            initialAnswers,
+            initialResources,
+            openingAnswers,
+            fixture: {
+              repository: seeded.repository,
+              pinnedEvent: seeded.pinnedEvent,
+              handoffs: seeded.handoffs,
+            },
+          };
           await testInfo.attach(`details-ack-${run}.json`, {
             body: JSON.stringify(reported, null, 2),
             contentType: "application/json",

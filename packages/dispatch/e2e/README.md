@@ -520,14 +520,27 @@ server for every row of its stack, so the project sets `default: false`, `worker
 the new issue page over a whole seeded issue, at 1440 by 900 with the CPU slowed two times and at
 390 by 844 slowed four times. Each run records the acknowledgment (the click to the end of its
 Event Timing interaction, whose first frame must show Details open with its history busy), each
-read the opening sends with its delay from the original click (dependent reads included), and
-each answer's rows with their delay from the answer. The latest earlier answer and its gap to
-each send are diagnostic only and do not reset the click's deadline. Each run attaches these
-readings as JSON with the browser's long animation frames of the press's window and the second
-before it, each with its scripts, and fails past 200 ms on any of the three
-(`e2e/issue-page-details-ack.ts` says how each is read). It is a measurement taken by hand: the
-project is out of the default selection, of CI and of `bun run e2e:clock`, and the configuration
-refuses a command that names the file without it.
+read the opening sends with its delay from the original click (dependent and repeated reads included), and
+each declared target's paint with its delay from all of its required answers.
+`installActTiming` and `judgeActTiming` in `e2e/act-timing.ts` provide the content clock.
+Newly painted rows require their own registered Element Timing token and native `renderTime`; generic mutations and animation frames are diagnostic only.
+FRAME is available only as an explicit prepress declaration for a source-proved already-painted text update, never as a substitute for missing paint.
+The whole-issue fixture declares no such FRAME target.
+Its repository, event pin and handoff bodies come from the unchanged seed's existing operation results.
+A predeclared handoff-body rule binds each fixed field target to its actual ordered request batch by ID; an unrequested batch is reported as not triggered, not as an exercised paint pass.
+Unknown IDs, repeated ownership, unanswered batches and missing or wrong-target body paint fail.
+Prepress-held dependencies retain their original response provenance and do not exempt later same-URL occurrences.
+`installScheduledReadTracker` and `attributeActGets` attribute individual API GET occurrences, allowing only the proved independent catch-up producer, including the one group opened by Details.
+Every native resource remains in the record; an unmatched producer fails, including a font, script, image or non-fetch transport.
+The latest earlier answer and its gap to each send are diagnostic only and do not reset the click's deadline.
+Each run attaches the original declarations, resolved batch paths, raw responses and resources, producer provenance, target presence/visibility facts, registered tokens and native paint timestamps.
+It also attaches the browser's long animation frames of the press's window and the second before it, each with all script data.
+The acknowledgment, every caused request's original-click send, and answer-to-content each retain the absolute 200 ms bound.
+The first-open-frame guard still fails an opening past 200 ms when Event Timing emits no entry.
+History may be below the viewport in this unchanged opening; absent Element Timing is retained as failing or unobservable evidence, with no scroll, clone, wrapper or remount to manufacture a paint.
+The instruments add observers and `elementtiming` attributes and wrap `fetch` and timers to record send and scheduling provenance.
+The measured page includes this instrumentation's work; this is not an uninstrumented-page measurement.
+This measurement runs by hand: the project is out of the default selection, of CI and of `bun run e2e:clock`, and the configuration refuses a command that names the file without it.
 Run it ten times at each size with
 `bun run e2e -- --project=chromium-details-ack e2e/issue-page-details-ack.e2e.ts --workers=1 --repeat-each=10`.
 `ask-card-pictures` runs `e2e/ask-card-pictures.e2e.ts`, the ask card's 25 pictures, and only

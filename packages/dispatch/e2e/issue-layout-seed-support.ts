@@ -4,7 +4,7 @@
 // baseline differ from each other only by size in. The gaps between what the page is specified to
 // draw and what today's model holds are recorded in `issue-layout-seed.ts`'s doc comment.
 
-import type { Actor } from "../web/src/api/types";
+import type { Actor, Handoff } from "../web/src/api/types";
 import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { setInterests, setLiveSessions } from "./agents";
 import {
@@ -270,6 +270,8 @@ export interface SeededSkeleton {
   readonly commentReplies: string[];
   readonly commentThreads: string[];
   readonly decisions: readonly string[];
+  readonly handoffs: readonly Handoff[];
+  readonly repository: string;
   readonly key: string;
   readonly openQuestionAskId: string;
   readonly parentKey: string;
@@ -392,13 +394,14 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
     commentReplies.push(reply.id);
   }
 
-  await createHandoff(issue.key, "plan", { phase: "plan", schemaVersion: 1 }, plannerActor);
-  await createHandoff(
-    issue.key,
-    "implement",
-    { phase: "implement", schemaVersion: 1, summary: "The page on today's data." },
-    plannerActor
-  );
+  const planBody = { phase: "plan", schemaVersion: 1 };
+  const implementBody = {
+    phase: "implement",
+    schemaVersion: 1,
+    summary: "The page on today's data.",
+  };
+  const planHandoff = await createHandoff(issue.key, "plan", planBody, plannerActor);
+  const implementHandoff = await createHandoff(issue.key, "implement", implementBody, plannerActor);
 
   return {
     answeredAskId: answered.id,
@@ -407,6 +410,11 @@ export async function seedIssueWithDocuments(shape: IssueShape): Promise<SeededS
     commentReplies,
     commentThreads,
     decisions: Array.from({ length: shape.decisions }, (_, index) => decisionBlockId(index + 1)),
+    handoffs: [
+      { ...planHandoff, body: JSON.stringify(planBody) },
+      { ...implementHandoff, body: JSON.stringify(implementBody) },
+    ],
+    repository,
     key: issue.key,
     openQuestionAskId: await awaitBlockAsk(issue.key, OPEN_QUESTION_BLOCK_ID),
     parentKey: parent.key,
