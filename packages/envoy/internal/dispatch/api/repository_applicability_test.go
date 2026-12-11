@@ -171,6 +171,36 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 	})
 }
 
+func TestRepositoryScopedAfterMergeRequiresItsSourceMerge(t *testing.T) {
+	// Not parallel: seeding temporarily swaps the process-global schema manifest.
+	github := applicabilityBranchGitHub()
+	github.pulls[applicabilitySource+"#9"] = "open"
+	handler, database := linkedRepositoriesGitHub(t, github)
+	issue := issueInRepository(t, handler, "UNMERGED", applicabilityPrimary, "Source checks before any merge")
+	linkPullRequests(t, handler, issue.Key, "https://github.com/"+applicabilitySource+"/pull/9")
+	writeHead(t, database, applicabilitySource, 9, applicabilityLive, "open", "")
+	seedRepositoryApplicability(t, func() {
+		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
+			ciCheckBlock("after", `ci_repo="acme/legion" when="after_merge"`)+"\n"+
+				ciCheckBlock("default", `ci_repo="acme/legion" when="default_branch"`))
+	})
+	afterResult := recordStored(t, handler, issue.Key, "after", applicabilityLive)
+	defaultResult := recordStored(t, handler, issue.Key, "default", applicabilityLive)
+	for _, result := range []displaymodel.CheckResult{afterResult, defaultResult} {
+		if repo := storedCommitRepo(t, database, result); repo == nil || *repo != applicabilitySource {
+			t.Fatalf("result %s was not stored with source repository ownership: %+v", result.ID, result)
+		}
+	}
+	read := readResults(t, handler, issue.Key)
+	comparedNothing(t, read, "after", model.ReasonNotMerged, model.PassStandsNo)
+	standsAt(t, read, "after", afterResult.ID, "a source-owned pass before any merge", model.CommitOtherCommit, false)
+	check := checkOf(t, read, "default")
+	if check.PassStands.Answer != model.PassStandsYes || len(check.ComparedWith) != 1 || check.ComparedWith[0].Repo != applicabilitySource || check.ComparedWith[0].Branch != "main" || check.ComparedWith[0].MergeCommit != "" {
+		t.Fatalf("default_branch lost its pre-merge source-owned pass: %+v", check)
+	}
+	standsAt(t, read, "default", defaultResult.ID, "a source-owned default-branch pass before any merge", model.CommitAtBasis, false)
+}
+
 // A manifest with ci_repo creation staged needs the next-release fixture only for seeding.
 // Once creation is enabled, the seed must exercise the build's own writable manifest.
 func seedRepositoryApplicability(t *testing.T, seed func()) {

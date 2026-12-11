@@ -1,23 +1,22 @@
 # The merge gate: review and the production check
 
-Read it when you review or approve, or work a look of a merged issue's production check.
-Your role prompt gives the review submission, its footer, the thread rule and the CI read; this page gives the rest.
-The merger's steps are all in its role prompt.
+Read for review, approval or a merged issue's production check.
+Your role prompt gives review submission, footer, thread rule, CI read and all merger steps; this page gives the rest.
 
 ## The reviewer
 
-1. Read CI on GitHub, and the results recorded against the issue's checks with `dispatch results --issue <issue>`, never from a handoff.
+1. Read GitHub CI and issue-check results with `dispatch results --issue <issue>`, never handoffs.
 
-2. When the diff the round reads touches runtime code (the whole change, or the difference from the commit your task names), run `task(agent="thermonuclear-deep-review")` and `task(agent="thermonuclear-code-quality")` once at the head the round reviews, and `wait` for each result: each runs as a job of its own.
-   Each agent reviews only the diff its task supplies: name in each task the commit, the head and `git diff <sha> <head>`, or the whole change, or, for a merge of the base, the merge's resolution (`git show --remerge-diff <merge>`) and this change's own commits since that commit.
-   The last two sentences of your task, `Last reviewed commit: <sha>.` and `Review entry: <n>.`, are the daemon's; your role prompt says how to read them.
+2. When the round's diff touches runtime code (whole change or diff from the task's commit), run `task(agent="thermonuclear-deep-review")` and `task(agent="thermonuclear-code-quality")` once at the reviewed head in separate jobs; `wait` for each result.
+   Each reviews only its supplied diff: name the commit, head and `git diff <sha> <head>`, the whole change, or a base merge's resolution (`git show --remerge-diff <merge>`) and this change's commits since that commit.
+   Read the daemon's last two task sentences, `Last reviewed commit: <sha>.` and `Review entry: <n>.`, as your role prompt says.
 
-3. A result that carries no report, or that names another place for it, is a failed run, not a verdict: run that agent again, or read its transcript.
-   Reading the agent's diff yourself and recording that in its place is the same as answering the rubric from a bare verdict.
-   When you can do neither, that half of the round has no review: tell the architect, do not approve, and wait with a `WAITING` line naming what you wait on until it answers.
+3. No report or a pointer elsewhere means a failed run, not a verdict: rerun the agent or read its transcript.
+   Your diff read cannot replace the agent's report.
+   If neither is possible, that half has no review: tell the architect, do not approve, and wait with a `WAITING` line naming what you await until it answers.
 
-4. A `CHANGES` from either half is answered in the review: its findings are carried into a `REQUEST_CHANGES`, or each finding is recorded with why it does not stand.
-   Your `APPROVE` needs both halves run at the reviewed head, or both `Thermo` rows reading `not run` because the diff the round reads touches no runtime code, or no `Thermo` line on a docs-only pull request.
+4. In review, put either half's `CHANGES` findings in `REQUEST_CHANGES`, or record why each does not stand.
+   `APPROVE` needs both halves run at the reviewed head, both `Thermo` rows `not run` for a non-runtime diff, or no `Thermo` line on a docs-only PR.
 
 ### What the base requires
 
@@ -84,10 +83,16 @@ Cases 2, 3, 4 and 6 end: tell the architect, do not approve, and wait with a `WA
 
 ### The issue's checks
 
-- Approval is gated by the issue's own `before_merge` checks, as your role prompt says;
+- Approval is gated by the issue's own `before_merge` checks, except for the focused-carrier case below;
   a `ci_check` check as `skill://legion-worker/references/ci-checks.md` says.
   With no earlier tester step, the implementer's evidence for each is what you read.
   A check whose `run` is a whole test suite with no pass standing is a finding for the architect: wait for its rewrite, and request no changes for it.
+
+- For a focused carrier explicitly assigned to the primary PR's issue and repository, follow your role prompt's full focused-carrier rule.
+  Require standing passes for affected `before_merge` checks at the carrier head, including producer/consumer behavior.
+  List untouched block ids as carried in the primary PR, not passing.
+  Keep affected/carried checks unchanged and required at the final primary head before issue acceptance.
+  Carrier review ends no phase/issue and changes no checks/results/runtime rule.
 
 ### A merge of the base is reviewed for what it changed
 

@@ -1,5 +1,5 @@
 kind: Added
-body: Read projected event pages for several issues in one request, and keep an ordinary check scoped to its own repository through validation, settlement and close.
+body: Read projected event pages for several issues in one request, and keep an ordinary check scoped to its own repository through validation, settlement and close. Before any merge, a source-scoped after_merge check reports not_merged even with a stored pass; default_branch checks retain their pre-merge behavior.
 time: 2026-12-11T07:38:47.43674297Z
 custom:
     Issue: pr8853
