@@ -26,4 +26,4 @@ body: |-
   Endpoint query pairs are not write-body fields.
 time: 2026-12-10T20:09:09.000000000Z
 custom:
-  Issue: rig-github-standin
+  Issue: pr8294

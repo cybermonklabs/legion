@@ -5,4 +5,4 @@ body: |-
   A missing credential or a refused broker trade prints `UNKNOWN` and exits 2 before collection.
 time: 2026-12-10T21:20:37Z
 custom:
-  Issue: forward-count-broker
+  Issue: pr8294

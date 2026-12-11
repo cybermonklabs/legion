@@ -4,4 +4,4 @@ body: |-
   A label whose manifest the checkout lacks prints `UNKNOWN: <label> at <commit>: no committed manifest controls/forward-<name>.txt` and exits 3 before it builds a tree.
 time: 2026-12-10T23:46:01Z
 custom:
-  Issue: forward-committed-manifests
+  Issue: pr8294

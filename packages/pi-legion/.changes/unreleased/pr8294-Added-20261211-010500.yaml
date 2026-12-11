@@ -9,4 +9,4 @@ body: |-
   Every deployment value is a required input (the directory's README lists each), checked before any network call or write.
 time: 2026-12-11T01:05:00Z
 custom:
-  Issue: scored-runs-tooling
+  Issue: pr8294

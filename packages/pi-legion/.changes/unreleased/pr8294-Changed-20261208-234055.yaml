@@ -7,6 +7,7 @@ body: |-
     Tool guidance limits defect withdrawal and identifies the merger as the role that can return an accepted ancestor.
 
     Sign-off guidance follows the architect's parent-evidence procedure. A missing carry record is repaired without restarting a phase. A later base commit that contains no needed child's merge requires no new integration round.
+    Parent work returns when evidence is genuinely missing or its tested base lacks needed child work.
 time: 2026-12-08T23:40:55Z
 custom:
-    Issue: forward-role-procedures
+    Issue: pr8294

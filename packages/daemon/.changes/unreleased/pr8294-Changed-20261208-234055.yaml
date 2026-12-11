@@ -9,4 +9,4 @@ body: |-
     For the merge itself, the merger returns an unresolvable conflict or a required check the change itself fails while the base passes. Approved design news that makes the head stale and an architect-requested return of an accepted ancestor retain their separate return routes.
 time: 2026-12-08T23:40:55Z
 custom:
-    Issue: forward-role-procedures
+    Issue: pr8294

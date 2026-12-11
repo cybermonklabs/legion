@@ -9,4 +9,4 @@ body: |-
   A forward-owner run refuses a launcher.
 time: 2026-12-10T22:57:20Z
 custom:
-  Issue: rig-launcher-seams
+  Issue: pr8294
