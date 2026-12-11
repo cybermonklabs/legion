@@ -59,7 +59,11 @@ type UpdateCredit struct {
 	// each with the author the update observer named (observeAskBlocks), which the append records
 	// in its own transaction (recordAskAuthors) whether or not a version already listed the credit.
 	askAuthors map[string]model.Actor
-	done       bool
+	// changedAskBlockIDs are the ask blocks whose question or options the update changed against
+	// the room's previous rendering (commitNote.changedAskBlockIDs): its append clears the
+	// person-typed mark of each that already has a durable author (queueBrowserAskChanges).
+	changedAskBlockIDs map[string]struct{}
+	done               bool
 }
 
 // takeAskAuthors is the ask block authors the update's append records. It is fixed before the

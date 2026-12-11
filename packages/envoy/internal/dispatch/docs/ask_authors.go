@@ -298,8 +298,10 @@ func (sources askBlockSources) author(id string, fallback model.Actor) (model.Ac
 // that saw the write: a browser's block is recorded by the append of the update whose render first
 // showed it (appendUpdateTxClass), a joined write's or a seed's by the transaction that commits it
 // (Ledger.recordSettlementCredit), and a block a stamp renamed by the transaction that stores the
-// stamp (recordStampedAskAuthors). The first registration wins. A settlement deletes the rows of the
-// blocks it indexed or found indexed and of the blocks its tree no longer holds
+// stamp (recordStampedAskAuthors). The first registration's actor wins; the person-typed mark
+// follows the latest write that changed the block's question or options (recordChangedAskAuthors,
+// queueBrowserAskChanges), and a stamp carries the replaced id's mark. A settlement deletes the
+// rows of the blocks it indexed or found indexed and of the blocks its tree no longer holds
 // (deleteSettledAskAuthors). Every write holds the document's advisory lock. A block is keyed by
 // its id's SHA-256 (block_id_key), so an id of any length has its row. An id PostgreSQL's text
 // cannot hold (storableAskBlockID) has no row: every stamp mints it again, and the stamp records
@@ -311,19 +313,26 @@ func storableAskBlockID(id string) bool {
 	return id != "" && strings.IndexByte(id, 0) < 0
 }
 
-// askAuthorsStatement records a document's ask block authors, keeping the author an earlier
-// registration of a block already recorded.
+// askAuthorsStatement records a document's ask block authors, keeping the author and mark an
+// earlier registration recorded. person_typed marks a write a person typed in a session.
 const askAuthorsStatement = `
-	insert into doc_ask_block_authors (artifact_id, block_id, actor)
-	select $1::uuid, block, actor from unnest($2::text[], $3::jsonb[]) as author(block, actor)
+	insert into doc_ask_block_authors (artifact_id, block_id, actor, person_typed)
+	select $1::uuid, block, actor, $4::boolean from unnest($2::text[], $3::jsonb[]) as author(block, actor)
 	on conflict (artifact_id, block_id_key(block_id)) do nothing`
+
+// changedAskAuthorsStatement keeps the first author but replaces the mark with that of the
+// latest write changing the block's question or options.
+const changedAskAuthorsStatement = `
+	insert into doc_ask_block_authors (artifact_id, block_id, actor, person_typed)
+	select $1::uuid, block, actor, $4::boolean from unnest($2::text[], $3::jsonb[]) as author(block, actor)
+	on conflict (artifact_id, block_id_key(block_id)) do update set person_typed = excluded.person_typed`
 
 // askAuthorsArgs is askAuthorsStatement's arguments for authors, keyed by block id, and the
 // block ids those arguments name: the ones that can name a durable row (storableAskBlockID).
-// Both are nil when none of them can. Its one caller is queueAskAuthors, which every queue of
-// the statement goes through, and which keys its ledger overlay by those ids rather than
-// weighing each id a second time.
-func askAuthorsArgs(room string, authors map[string]model.Actor) ([]any, []string, error) {
+// Both are nil when none of them can. queueAskAuthorRows uses those same ids for its ledger
+// overlay, so it neither rechecks each id nor records a row the statement will skip.
+// personTyped marks a write a person typed in a session.
+func askAuthorsArgs(room string, authors map[string]model.Actor, personTyped bool) ([]any, []string, error) {
 	blocks := make([]string, 0, len(authors))
 	encoded := make([]string, 0, len(authors))
 	for block, actor := range authors {
@@ -340,45 +349,142 @@ func askAuthorsArgs(room string, authors map[string]model.Actor) ([]any, []strin
 	if len(blocks) == 0 {
 		return nil, nil, nil
 	}
-	return []any{room, blocks, encoded}, blocks, nil
+	return []any{room, blocks, encoded, personTyped}, blocks, nil
 }
 
-// queueAskAuthors queues askAuthorsStatement for authors, keyed by block id, on plan, and
-// records the rows it will add on the ledger that queues tx's writes (Ledger.queuedAskAuthors).
-// It is the one place doc_ask_block_authors' insert is queued - an update's append queues it
-// among its own writes (appendWrites), recordAskAuthors as a write of its own - so no writer can
-// queue the statement without recording the overlay the transaction's own reads of the table
-// consult (transactionRecordedAskAuthors). It queues nothing where no author can name a durable
-// row (askAuthorsArgs), which leaves no row for a read to miss either.
-func queueAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, authors map[string]model.Actor) error {
-	args, blocks, err := askAuthorsArgs(room, authors)
-	if err != nil || args == nil {
-		return err
+// queueAskAuthors queues first registrations through queueAskAuthorRows, which records the
+// same rows on the transaction's ledger. An update's append includes it among its own writes;
+// recordAskAuthors sends it as a write of its own. A wording change uses the same queue helper
+// with the changed-row statement instead, so both forms have an exact read-your-writes overlay.
+func queueAskAuthors(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, authors map[string]model.Actor, personTyped bool) error {
+	return queueAskAuthorRows(ctx, tx, plan, room, authors, personTyped, false)
+}
+
+// askAuthorOverlay is the ledger holding the ask author rows tx has queued and not yet sent:
+// the write queue before the write phase (queueFor), and the write phase's batch while the
+// commit's settlement credit adds to it (batchFor), which reads the rows it adds before the
+// batch goes to the server (recordChangedAskAuthors). Nil where the rows run at once.
+func askAuthorOverlay(ctx context.Context, tx pgx.Tx) *Ledger {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		return ledger
 	}
-	plan.queue("record the document's ask block authors", askAuthorsStatement, args...)
-	ledger := queueFor(ctx, tx)
-	if ledger == nil {
-		return nil
+	if tx != nil && batchFor(ctx, tx) != nil {
+		return ledgerFrom(ctx)
 	}
-	queued := make(map[string]model.Actor, len(blocks))
-	for _, block := range blocks {
-		queued[block] = authors[block]
-	}
-	ledger.queuedAskAuthors(room, queued)
 	return nil
 }
 
-// recordAskAuthors records authors, keyed by block id, in tx, keeping the author an earlier
-// registration of a block already recorded: queueAskAuthors as one write of its own. It goes
-// through write, so a transaction whose writes are queued runs it in its write phase and reads
-// the rows it will add from its ledger until then (Ledger.queuedAskAuthors,
-// transactionRecordedAskAuthors).
+// queueAskAuthorRows keeps each statement and its read-your-writes overlay together: a
+// declaration (askAuthorsStatement) or, where changed, a wording change
+// (changedAskAuthorsStatement).
+func queueAskAuthorRows(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, authors map[string]model.Actor, personTyped, changed bool) error {
+	args, blocks, err := askAuthorsArgs(room, authors, personTyped)
+	if err != nil || args == nil {
+		return err
+	}
+	statement := askAuthorsStatement
+	if changed {
+		statement = changedAskAuthorsStatement
+	}
+	plan.queue("record the document's ask block authors", statement, args...)
+	if ledger := askAuthorOverlay(ctx, tx); ledger != nil {
+		ledger.queuedAskAuthors(room, blocks, authors, personTyped, changed)
+	}
+	return nil
+}
+
+// recordAskAuthors records authors, keyed by block id, in tx, keeping the author and mark of an
+// earlier registration of a block already recorded: queueAskAuthors as one write of its own. It
+// goes through write, so a transaction whose writes are queued runs it in its write phase and
+// reads the rows it will add from its ledger until then (Ledger.queuedAskAuthors,
+// transactionRecordedAskAuthors). A declaration carries no person-typed mark: only a change of a
+// block's question or options sets one (recordChangedAskAuthors).
 func recordAskAuthors(ctx context.Context, tx pgx.Tx, room string, authors map[string]model.Actor) error {
 	var plan appendPlan
-	if err := queueAskAuthors(ctx, tx, &plan, room, authors); err != nil {
+	if err := queueAskAuthors(ctx, tx, &plan, room, authors, false); err != nil {
 		return err
 	}
 	return plan.send(ctx, tx)
+}
+
+// recordChangedAskAuthors records each block in changed, the ask blocks whose question or options
+// a write by writer added or changed, with the changed-row statement: the first actor stays, the
+// writer where no row is recorded yet, and the mark is the write's. That mark is true only for a
+// person-typed write (store.PersonTyped) whose writer names the same person as the block's first
+// actor (model.ActorPerson). The caller holds the document's advisory lock, so the first actor
+// read here is the one the statement keeps.
+func recordChangedAskAuthors(ctx context.Context, tx pgx.Tx, room string, changed map[string]struct{}, writer model.Actor) error {
+	if len(changed) == 0 {
+		return nil
+	}
+	recorded, _, err := transactionRecordedAskAuthors(ctx, tx, room)
+	if err != nil {
+		return err
+	}
+	person := model.ActorPerson(writer)
+	typedWrite := store.PersonTyped(ctx) && person != ""
+	var marked, unmarked map[string]model.Actor
+	for block := range changed {
+		actor, held := recorded[block]
+		if !held {
+			actor = writer
+		}
+		if typedWrite && model.ActorPerson(actor) == person {
+			if marked == nil {
+				marked = make(map[string]model.Actor)
+			}
+			marked[block] = actor
+		} else {
+			if unmarked == nil {
+				unmarked = make(map[string]model.Actor)
+			}
+			unmarked[block] = actor
+		}
+	}
+	var plan appendPlan
+	if err := queueAskAuthorRows(ctx, tx, &plan, room, unmarked, false, true); err != nil {
+		return err
+	}
+	if err := queueAskAuthorRows(ctx, tx, &plan, room, marked, true, true); err != nil {
+		return err
+	}
+	return plan.send(ctx, tx)
+}
+
+// queueBrowserAskChanges clears the person-typed mark of each block in changed, the ask blocks a
+// browser's update reworded, that already has a durable author: a browser is never typed in a
+// session. A block with no row gets none, since the update names no first author for it.
+func queueBrowserAskChanges(ctx context.Context, tx pgx.Tx, plan *appendPlan, room string, changed map[string]struct{}) error {
+	if len(changed) == 0 {
+		return nil
+	}
+	if tx == nil {
+		// The room append builds a pipeline on its own connection, not a pgx.Tx
+		// (appendRoomTx). Clear only existing rows in that same pipeline, without a read.
+		blocks := make([]string, 0, len(changed))
+		for block := range changed {
+			if storableAskBlockID(block) {
+				blocks = append(blocks, block)
+			}
+		}
+		if len(blocks) > 0 {
+			plan.queue("clear the reworded ask blocks' person-typed marks", `
+				update doc_ask_block_authors set person_typed = false
+				where artifact_id = $1
+					and block_id_key(block_id) = any(array(select block_id_key(block) from unnest($2::text[]) block))
+					and block_id = any($2::text[])`, room, blocks)
+		}
+		return nil
+	}
+	recorded, _, err := transactionRecordedAskAuthors(ctx, tx, room)
+	if err != nil {
+		return err
+	}
+	maps.DeleteFunc(recorded, func(block string, _ model.Actor) bool {
+		_, reworded := changed[block]
+		return !reworded
+	})
+	return queueAskAuthorRows(ctx, tx, plan, room, recorded, false, true)
 }
 
 // recordStampedAskAuthors records, in tx, the transaction that stores a stamp, the author of each
@@ -403,14 +509,32 @@ func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stampe
 		renames = append(renames, ask)
 	}
 	authors := maps.Clone(carried)
+	// The minted id takes the replaced id's mark whoever the room carries as its actor, never the
+	// context's: a settlement and the backfill run outside a person-typed context, and a stamp
+	// changes no wording.
+	var typedRenames map[string]model.Actor
 	if len(renames) > 0 {
-		recorded, err := transactionRecordedAskAuthors(ctx, tx, room)
+		recorded, typed, err := transactionRecordedAskAuthors(ctx, tx, room)
 		if err != nil {
 			return err
 		}
 		for _, ask := range renames {
 			author, replaced := recorded[ask.previous]
-			if _, held := authors[ask.minted]; held || !replaced {
+			if !replaced {
+				continue
+			}
+			if _, kept := typedRenames[ask.minted]; kept {
+				continue
+			}
+			if carriedAuthor, held := authors[ask.minted]; held {
+				author = carriedAuthor
+			}
+			if typed[ask.previous] {
+				if typedRenames == nil {
+					typedRenames = make(map[string]model.Actor, len(renames))
+				}
+				typedRenames[ask.minted] = author
+				delete(authors, ask.minted)
 				continue
 			}
 			if authors == nil {
@@ -419,53 +543,81 @@ func recordStampedAskAuthors(ctx context.Context, tx pgx.Tx, room string, stampe
 			authors[ask.minted] = author
 		}
 	}
-	return recordAskAuthors(ctx, tx, room, authors)
+	var plan appendPlan
+	if err := queueAskAuthors(ctx, tx, &plan, room, authors, false); err != nil {
+		return err
+	}
+	if err := queueAskAuthors(ctx, tx, &plan, room, typedRenames, true); err != nil {
+		return err
+	}
+	return plan.send(ctx, tx)
 }
 
-// transactionRecordedAskAuthors is the durable ask authors of room as tx sees them: the rows the
-// table holds (readRecordedAskAuthors) and the rows the writes tx has queued will add
-// (Ledger.queuedAskAuthors), which the table holds none of until the write phase has run. A row
-// the table already holds keeps its author, as the insert does.
-func transactionRecordedAskAuthors(ctx context.Context, tx pgx.Tx, room string) (map[string]model.Actor, error) {
-	recorded, err := readRecordedAskAuthors(ctx, tx, room)
+// transactionRecordedAskAuthors returns room's durable ask authors and person-typed marks as tx
+// sees them: the stored actor wins over queued actors, while a queued wording change replaces
+// the stored mark. A declaration alone keeps both fields of an earlier registration.
+func transactionRecordedAskAuthors(ctx context.Context, tx pgx.Tx, room string) (map[string]model.Actor, map[string]bool, error) {
+	recorded, typed, err := readRecordedAskAuthors(ctx, tx, room)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if ledger := queueFor(ctx, tx); ledger != nil {
-		for block, actor := range ledger.askAuthors[room] {
-			if _, held := recorded[block]; !held {
-				recorded[block] = actor
+	if ledger := askAuthorOverlay(ctx, tx); ledger != nil {
+		for block, queued := range ledger.askAuthors[room] {
+			_, held := recorded[block]
+			if !held {
+				recorded[block] = queued.actor
+			}
+			if !held || queued.changed {
+				if queued.personTyped {
+					if typed == nil {
+						typed = make(map[string]bool)
+					}
+					typed[block] = true
+				} else {
+					delete(typed, block)
+				}
 			}
 		}
 	}
-	return recorded, nil
+	if len(typed) == 0 {
+		typed = nil
+	}
+	return recorded, typed, nil
 }
 
-// readRecordedAskAuthors is the durable ask authors of room, keyed by block id. A settlement reads
-// them in its own transaction, under the document's advisory lock.
-func readRecordedAskAuthors(ctx context.Context, q store.Queryer, room string) (map[string]model.Actor, error) {
-	rows, err := q.Query(ctx, `select block_id, actor from doc_ask_block_authors where artifact_id = $1`, room)
+// readRecordedAskAuthors returns room's durable ask authors and person-typed marks, keyed by
+// block id. A settlement reads them in its own transaction under the document's advisory lock.
+func readRecordedAskAuthors(ctx context.Context, q store.Queryer, room string) (map[string]model.Actor, map[string]bool, error) {
+	rows, err := q.Query(ctx, `select block_id, actor, person_typed from doc_ask_block_authors where artifact_id = $1`, room)
 	if err != nil {
-		return nil, fmt.Errorf("read the document's ask block authors: %w", err)
+		return nil, nil, fmt.Errorf("read the document's ask block authors: %w", err)
 	}
 	defer rows.Close()
 	recorded := make(map[string]model.Actor)
+	var typed map[string]bool
 	for rows.Next() {
 		var block string
 		var encoded []byte
-		if err := rows.Scan(&block, &encoded); err != nil {
-			return nil, fmt.Errorf("read the document's ask block authors: %w", err)
+		var personTyped bool
+		if err := rows.Scan(&block, &encoded, &personTyped); err != nil {
+			return nil, nil, fmt.Errorf("read the document's ask block authors: %w", err)
 		}
 		var actor model.Actor
 		if err := json.Unmarshal(encoded, &actor); err != nil {
-			return nil, fmt.Errorf("decode an ask block author of the document: %w", err)
+			return nil, nil, fmt.Errorf("decode an ask block author of the document: %w", err)
 		}
 		recorded[block] = actor
+		if personTyped {
+			if typed == nil {
+				typed = make(map[string]bool)
+			}
+			typed[block] = true
+		}
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the document's ask block authors: %w", err)
+		return nil, nil, fmt.Errorf("read the document's ask block authors: %w", err)
 	}
-	return recorded, nil
+	return recorded, typed, nil
 }
 
 // deleteSettledAskAuthors deletes, in a settlement's transaction, the durable author of each block

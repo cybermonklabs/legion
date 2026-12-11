@@ -11,6 +11,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -57,38 +58,257 @@ func appendCredit(t *testing.T, service *Service, artifactID string, authors []m
 // (doc_ask_block_authors) among its own writes. A read of the durable ask authors in the same
 // transaction - the read a settlement makes of them (transactionRecordedAskAuthors) - finds the
 // author the append queued, which the table holds no row of until the write phase has run, and
-// the commit leaves the row.
+// the commit leaves the row. The update is a browser's, never typed in a session, so the row
+// carries no person-typed mark even where a typed API write's transaction appends it.
 func TestAnAppendsAskBlockAuthorIsReadBackInItsOwnTransaction(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n")
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	credit := appendCredit(t, service, artifactID, nil, map[string]model.Actor{"bob-ask": bob})
+	for _, personTyped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("in a person-typed transaction %t", personTyped), func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, "First.\n")
+			bob := model.Actor{Kind: "session", ID: "session-bob"}
+			credit := appendCredit(t, service, artifactID, nil, map[string]model.Actor{"bob-ask": bob})
 
-	var recorded map[string]model.Actor
-	if err := joinedWrite(service, func(ctx context.Context) error {
-		tx, _ := txFromContext(ctx)
-		if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
-			return err
-		}
-		if _, _, err := service.persistence.AppendRoomUpdatesTx(ctx, tx, artifactID, nil, []BrowserUpdate{
-			{Update: browserUpdateBytes(), ContentChanged: true, Credit: credit, Observed: time.Now()},
-		}); err != nil {
-			return err
-		}
-		var err error
-		recorded, err = transactionRecordedAskAuthors(ctx, tx, artifactID)
-		return err
-	}); err != nil {
-		t.Fatalf("append the update and read its ask block authors back: %v", err)
-	}
+			var recorded map[string]model.Actor
+			var typed map[string]bool
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				if personTyped {
+					ctx = store.WithPersonTyped(ctx)
+				}
+				tx, _ := txFromContext(ctx)
+				if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+					return err
+				}
+				if _, _, err := service.persistence.AppendRoomUpdatesTx(ctx, tx, artifactID, nil, []BrowserUpdate{
+					{Update: browserUpdateBytes(), ContentChanged: true, Credit: credit, Observed: time.Now()},
+				}); err != nil {
+					return err
+				}
+				var rows int
+				if err := tx.QueryRow(ctx, `select count(*) from doc_ask_block_authors where artifact_id = $1`, artifactID).Scan(&rows); err != nil {
+					return err
+				}
+				if rows != 0 {
+					return fmt.Errorf("the table holds %d author rows before the write phase, want none", rows)
+				}
+				var err error
+				recorded, typed, err = transactionRecordedAskAuthors(ctx, tx, artifactID)
+				return err
+			}); err != nil {
+				t.Fatalf("append the update and read its ask block authors back: %v", err)
+			}
 
-	if recorded["bob-ask"] != bob {
-		t.Fatalf("the transaction reads the durable ask authors as %+v, want bob-ask as bob: its own append queued that row", recorded)
+			if recorded["bob-ask"] != bob || typed["bob-ask"] {
+				t.Fatalf("the transaction reads authors %+v, typed %+v; want bob-ask as bob without a session-typed mark", recorded, typed)
+			}
+			stored, storedTyped, err := readRecordedAskAuthors(context.Background(), service.store.Pool, artifactID)
+			if err != nil {
+				t.Fatalf("read the committed ask authors: %v", err)
+			}
+			if stored["bob-ask"] != bob || storedTyped["bob-ask"] {
+				t.Fatalf("the commit stored authors %+v, typed %+v; want bob-ask as bob without a session-typed mark", stored, storedTyped)
+			}
+		})
 	}
-	if stored := recordedAskAuthors(t, service.store, artifactID); stored["bob-ask"] != bob {
-		t.Fatalf("doc_ask_block_authors after the commit = %+v, want bob-ask as bob", stored)
+}
+
+// A declaration keeps the first registration. Wording changes keep that first actor but
+// replace the mark, including over a stored row or an earlier queued change.
+func TestAQueuedAskBlockAuthorKeepsTheFirstActorAndLatestChangedMark(t *testing.T) {
+	t.Parallel()
+	first := model.Actor{Kind: "session", ID: "session-first"}
+	later := model.Actor{Kind: "session", ID: "session-later"}
+	for _, tc := range []struct {
+		name   string
+		stored []queuedAskAuthor
+		queued []queuedAskAuthor
+		want   queuedAskAuthor
+	}{
+		{"typed declaration queued first", nil, []queuedAskAuthor{{first, true, false}, {later, false, false}}, queuedAskAuthor{first, true, false}},
+		{"untyped declaration queued first", nil, []queuedAskAuthor{{first, false, false}, {later, true, false}}, queuedAskAuthor{first, false, false}},
+		{"typed declaration stored first", []queuedAskAuthor{{first, true, false}}, []queuedAskAuthor{{later, false, false}}, queuedAskAuthor{first, true, false}},
+		{"untyped declaration stored first", []queuedAskAuthor{{first, false, false}}, []queuedAskAuthor{{later, true, false}}, queuedAskAuthor{first, false, false}},
+		{"typed then untyped queued change", nil, []queuedAskAuthor{{first, true, true}, {later, false, true}}, queuedAskAuthor{first, false, true}},
+		{"untyped then typed queued change", nil, []queuedAskAuthor{{first, false, true}, {later, true, true}}, queuedAskAuthor{first, true, true}},
+		{"typed stored then untyped change", []queuedAskAuthor{{first, true, false}}, []queuedAskAuthor{{later, false, true}}, queuedAskAuthor{first, false, true}},
+		{"untyped stored then typed change", []queuedAskAuthor{{first, false, false}}, []queuedAskAuthor{{later, true, true}}, queuedAskAuthor{first, true, true}},
+		{"changed mark survives later declaration", []queuedAskAuthor{{first, true, false}}, []queuedAskAuthor{{later, false, true}, {later, true, false}}, queuedAskAuthor{first, false, true}},
+		{"last queued change overrides stored and queued marks", []queuedAskAuthor{{first, false, false}}, []queuedAskAuthor{{later, true, true}, {later, false, true}, {later, true, true}}, queuedAskAuthor{first, true, true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			record := func(ctx context.Context, author queuedAskAuthor) error {
+				tx, _ := txFromContext(ctx)
+				if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+					return err
+				}
+				var plan appendPlan
+				if err := queueAskAuthorRows(ctx, tx, &plan, artifactID, map[string]model.Actor{
+					"ask": author.actor, "": author.actor, "bad\x00id": author.actor,
+				}, author.personTyped, author.changed); err != nil {
+					return err
+				}
+				return plan.send(ctx, tx)
+			}
+			if len(tc.stored) > 0 {
+				if err := joinedWrite(service, func(ctx context.Context) error {
+					return record(ctx, tc.stored[0])
+				}); err != nil {
+					t.Fatalf("store the first author: %v", err)
+				}
+			}
+			var recorded map[string]model.Actor
+			var typed map[string]bool
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				for _, author := range tc.queued {
+					if err := record(ctx, author); err != nil {
+						return err
+					}
+				}
+				tx, _ := txFromContext(ctx)
+				var rows int
+				if err := tx.QueryRow(ctx, `select count(*) from doc_ask_block_authors where artifact_id = $1`, artifactID).Scan(&rows); err != nil {
+					return err
+				}
+				if rows != len(tc.stored) {
+					return fmt.Errorf("the table holds %d author rows before the write phase, want %d", rows, len(tc.stored))
+				}
+				var err error
+				recorded, typed, err = transactionRecordedAskAuthors(ctx, tx, artifactID)
+				return err
+			}); err != nil {
+				t.Fatalf("queue the authors and read them back: %v", err)
+			}
+			if len(recorded) != 1 || recorded["ask"] != tc.want.actor || typed["ask"] != tc.want.personTyped {
+				t.Fatalf("the transaction reads authors %+v, typed %+v; want ask as %+v", recorded, typed, tc.want)
+			}
+			stored, storedTyped, err := readRecordedAskAuthors(context.Background(), service.store.Pool, artifactID)
+			if err != nil {
+				t.Fatalf("read the committed ask authors: %v", err)
+			}
+			if !reflect.DeepEqual(stored, recorded) || !reflect.DeepEqual(storedTyped, typed) {
+				t.Fatalf("the committed authors %+v, typed %+v differ from the overlay authors %+v, typed %+v", stored, storedTyped, recorded, typed)
+			}
+		})
+	}
+}
+
+// Room state supplies an actor, not a person-typed mark. A stamp must still read the mark of
+// the previous id, including when that row is queued, without replacing the carried actor.
+func TestAStampedAskAuthorKeepsItsTypedMarkWhenTheRoomAlreadyCarriedItsActor(t *testing.T) {
+	t.Parallel()
+	for _, previousTyped := range []bool{false, true} {
+		for _, contextTyped := range []bool{false, true} {
+			t.Run(fmt.Sprintf("previous typed %t context typed %t", previousTyped, contextTyped), func(t *testing.T) {
+				service, artifactID := newTestService(t)
+				original := model.Actor{Kind: "session", ID: "session-original"}
+				carried := model.Actor{Kind: "session", ID: "session-carried"}
+				var recorded map[string]model.Actor
+				var typed map[string]bool
+				if err := joinedWrite(service, func(ctx context.Context) error {
+					tx, _ := txFromContext(ctx)
+					if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+						return err
+					}
+					var plan appendPlan
+					if err := queueAskAuthors(ctx, tx, &plan, artifactID, map[string]model.Actor{"previous": original}, previousTyped); err != nil {
+						return err
+					}
+					if err := plan.send(ctx, tx); err != nil {
+						return err
+					}
+					if contextTyped {
+						ctx = store.WithPersonTyped(ctx)
+					}
+					if err := recordStampedAskAuthors(ctx, tx, artifactID,
+						[]stampedAsk{{previous: "previous", minted: "minted"}},
+						map[string]model.Actor{"minted": carried}); err != nil {
+						return err
+					}
+					var err error
+					recorded, typed, err = transactionRecordedAskAuthors(ctx, tx, artifactID)
+					return err
+				}); err != nil {
+					t.Fatalf("queue the author, stamp and read back: %v", err)
+				}
+				if recorded["minted"] != carried || typed["minted"] != previousTyped {
+					t.Fatalf("the stamp queued authors %+v, typed %+v; want minted as the carried actor with original mark %t", recorded, typed, previousTyped)
+				}
+				stored, storedTyped, err := readRecordedAskAuthors(context.Background(), service.store.Pool, artifactID)
+				if err != nil {
+					t.Fatalf("read the stamped author after the commit: %v", err)
+				}
+				if !reflect.DeepEqual(stored, recorded) || !reflect.DeepEqual(storedTyped, typed) {
+					t.Fatalf("the commit stored authors %+v, typed %+v; want the overlay authors %+v, typed %+v", stored, storedTyped, recorded, typed)
+				}
+			})
+		}
+	}
+}
+
+func TestABrowserWordingChangeClearsOnlyRecordedBlocksMarks(t *testing.T) {
+	t.Parallel()
+	for _, storedFirst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stored first %t", storedFirst), func(t *testing.T) {
+			service, artifactID := newTestService(t)
+			actor := model.Actor{Kind: "session", ID: "original"}
+			register := func(ctx context.Context) error {
+				tx, _ := txFromContext(ctx)
+				if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+					return err
+				}
+				var plan appendPlan
+				if err := queueAskAuthors(ctx, tx, &plan, artifactID, map[string]model.Actor{
+					"changed": actor, "unchanged": actor,
+				}, true); err != nil {
+					return err
+				}
+				return plan.send(ctx, tx)
+			}
+			if storedFirst {
+				if err := joinedWrite(service, register); err != nil {
+					t.Fatalf("store the initial origins: %v", err)
+				}
+			}
+			var recorded map[string]model.Actor
+			var typed map[string]bool
+			if err := joinedWrite(service, func(ctx context.Context) error {
+				tx, _ := txFromContext(ctx)
+				if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+					return err
+				}
+				if !storedFirst {
+					if err := register(ctx); err != nil {
+						return err
+					}
+				}
+				var plan appendPlan
+				if err := queueBrowserAskChanges(ctx, tx, &plan, artifactID, map[string]struct{}{
+					"changed": {}, "missing": {}, "": {}, "bad\x00id": {},
+				}); err != nil {
+					return err
+				}
+				if err := plan.send(ctx, tx); err != nil {
+					return err
+				}
+				var err error
+				recorded, typed, err = transactionRecordedAskAuthors(ctx, tx, artifactID)
+				return err
+			}); err != nil {
+				t.Fatalf("queue the browser change and read its origins: %v", err)
+			}
+			if len(recorded) != 2 || recorded["changed"] != actor || recorded["unchanged"] != actor || typed["changed"] || !typed["unchanged"] {
+				t.Fatalf("browser origins = %+v, marks %+v; want only changed and unchanged with their original actors, marks false and true", recorded, typed)
+			}
+			stored, marks, err := readRecordedAskAuthors(context.Background(), service.store.Pool, artifactID)
+			if err != nil {
+				t.Fatalf("read committed browser origins: %v", err)
+			}
+			if !reflect.DeepEqual(stored, recorded) || !reflect.DeepEqual(marks, typed) {
+				t.Fatalf("stored origins %+v, marks %+v differ from queued origins %+v, marks %+v", stored, marks, recorded, typed)
+			}
+		})
 	}
 }
 

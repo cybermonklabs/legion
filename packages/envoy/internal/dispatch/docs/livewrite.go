@@ -166,7 +166,12 @@ type liveWrite struct {
 	// this operation's own stamp from an earlier, already-recorded one's on the same liveWrite; no
 	// production caller invokes ApplyOps or ReplaceText more than once per Join (every api/ call
 	// site joins once per request), so two calls never share one liveWrite today, and a future
-	// one that did would need its own guard.
+	// one that did would need its own guard. changedAskBlockIDs is every ask block whose question
+	// or options an operation added or changed, over the same trees with a stamp's renames read
+	// as the block they renamed: each takes the write's person-typed mark at commit, keeping its
+	// first author (recordChangedAskAuthors). stampedAskBlocks is every rename those stamps made,
+	// whose minted id carries the previous id's durable author and mark at commit
+	// (recordStampedAskAuthors). abandon clears both with the rest.
 	credits    map[string]model.Actor
 	creditedBy map[string]persistence.Version
 	actor      *model.Actor
@@ -175,8 +180,10 @@ type liveWrite struct {
 	// edits with the browser edits the room observed beside them (latestEditSource).
 	creditSeq          uint64
 	addedAskBlockIDs   map[string]struct{}
+	changedAskBlockIDs map[string]struct{}
 	renamedAskBlockIDs map[string]struct{}
 	carriedAskAuthors  map[string]model.Actor
+	stampedAskBlocks   []stampedAsk
 	// loss records what this write's latest batch of operations inserted, so a merge with the
 	// room's concurrent changes can be told from a clean one (see lossCheck). A later operation
 	// of the same transaction that inserts nothing an operation claims - an accept's margin

@@ -816,7 +816,8 @@ func (s *Service) reconcileAskBlocks(
 		return settlementReconciliation{}, err
 	}
 	rows, sources := read.rows, read.sources
-	credit.askSources.recorded, err = transactionRecordedAskAuthors(ctx, tx, artifactID)
+	var typed map[string]bool
+	credit.askSources.recorded, typed, err = transactionRecordedAskAuthors(ctx, tx, artifactID)
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
@@ -993,8 +994,10 @@ func (s *Service) reconcileAskBlocks(
 				reconciled.opened = map[string]string{}
 			}
 			reconciled.opened[block.id] = ask.ID
+			payload := model.NewAskEventPayload(ask, changes, artifactID)
+			payload.PersonTyped = typed[block.id]
 			reconciled.events = append(reconciled.events, documentAskEvent(
-				owner, artifactID, "ask.opened", blockActor, model.NewAskEventPayload(ask, changes, artifactID),
+				owner, artifactID, "ask.opened", blockActor, payload,
 			))
 			reconciled.repairAsk(block.node, block.id, askReadableWrite(twoBuilds, ask, ""), nil)
 			continue
@@ -1100,12 +1103,14 @@ func (s *Service) reconcileAskBlocks(
 			if err := write(ctx, tx, parts); err != nil {
 				return settlementReconciliation{}, fmt.Errorf("index the parts of reconciled ask %s: %w", ask.ID, err)
 			}
+			payload := model.NewAskEditEventPayload(ask, previous, actor, changes, artifactID)
+			payload.PersonTyped = typed[block.id]
 			reconciled.events = append(reconciled.events, documentAskEvent(
 				owner,
 				artifactID,
 				"ask.edited",
 				actor,
-				model.NewAskEditEventPayload(ask, previous, actor, changes, artifactID),
+				payload,
 			))
 		}
 		repaired := documentAskEvent(
@@ -1267,6 +1272,50 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 		return true
 	})
 	return added
+}
+
+// askBlockWording is the question and options of a readable ask block (parseAskBlock), the wording
+// its settlement publishes on ask.opened or ask.edited. An option's id, the urgency, an answer
+// and every other attribute are left out: a write that changes only those leaves the wording.
+type askBlockWording struct {
+	question string
+	options  []model.AskOption
+}
+
+// askWordings is the wording of every readable ask block tree holds, by block id, nil for none
+// and for a nil tree. An ask block parseAskBlock refuses has no wording here.
+func askWordings(tree *pmdoc.Node) map[string]askBlockWording {
+	var wordings map[string]askBlockWording
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
+			if block, err := parseAskBlock(node); err == nil {
+				if wordings == nil {
+					wordings = make(map[string]askBlockWording)
+				}
+				wordings[block.id] = askBlockWording{question: block.question, options: block.options}
+			}
+		}
+		return true
+	})
+	return wordings
+}
+
+// changedAskWordings is the id of every ask block in after whose question or options before does
+// not hold under that id: a block added, repaired into a readable ask, or reworded. A block whose
+// wording after leaves as before held it is not among them, whatever else changed around it.
+func changedAskWordings(before, after map[string]askBlockWording) map[string]struct{} {
+	var changed map[string]struct{}
+	for id, wording := range after {
+		previous, held := before[id]
+		if held && previous.question == wording.question && slices.Equal(previous.options, wording.options) {
+			continue
+		}
+		if changed == nil {
+			changed = make(map[string]struct{})
+		}
+		changed[id] = struct{}{}
+	}
+	return changed
 }
 
 func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {

@@ -2,6 +2,8 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -22,7 +24,7 @@ import (
 // recordedAskAuthors is artifactID's durable ask block authors, keyed by block id.
 func recordedAskAuthors(t *testing.T, database *store.Store, artifactID string) map[string]model.Actor {
 	t.Helper()
-	recorded, err := readRecordedAskAuthors(context.Background(), database.Pool, artifactID)
+	recorded, _, err := readRecordedAskAuthors(context.Background(), database.Pool, artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,6 +196,360 @@ func TestASettlementsStampCarriesTheAuthorAnotherProcessRecorded(t *testing.T) {
 		t.Fatalf("task A made the restamped ask with author %+v, want bob, whose author it carried from the replaced id", author)
 	}
 	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+}
+
+// Typed live writes record new and reworded ask blocks. A different process settles their
+// opening and rewording with the mark, which ends at settlement rather than marking later edits.
+func TestAPersonTypedLiveWriteKeepsItsMarkWhenAnotherProcessSettlesItsAskBlocks(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		typed bool
+	}{
+		{"person typed", true},
+		{"untyped session", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pair := newProcessPair(t)
+			owner := "bob"
+			actor := model.Actor{Kind: "session", ID: "session-writer", Owner: &owner}
+			apply := func(typed bool, op model.EditOp) {
+				t.Helper()
+				applyAskOriginWrite(t, pair.taskA, pair.artifactID, actor, typed, op)
+			}
+			previous := ""
+			for _, step := range []struct {
+				question string
+				event    string
+				typed    bool
+			}{
+				{"Which region goes first?", "ask.opened", tc.typed},
+				{"Which region goes second?", "ask.edited", tc.typed},
+				{"Which region goes last?", "ask.edited", false},
+			} {
+				if previous == "" {
+					apply(step.typed, model.EditOp{
+						Op: "insert", After: "end",
+						Markdown: ":::ask{#session-ask urgency=\"med\" multiple=\"false\"}\n" + step.question + "\n:::\n",
+					})
+				} else {
+					apply(step.typed, model.EditOp{Op: "replace", Find: previous, With: step.question})
+				}
+				recorded, typed, err := readRecordedAskAuthors(context.Background(), pair.database.Pool, pair.artifactID)
+				if err != nil {
+					t.Fatalf("read the session write's durable authors: %v", err)
+				}
+				if typed["session-ask"] != step.typed {
+					t.Fatalf("the write of %q recorded marks %+v, want person_typed %t", step.question, typed, step.typed)
+				}
+				if previous == "" || step.typed {
+					if !reflect.DeepEqual(recorded["session-ask"], actor) {
+						t.Fatalf("the write of %q recorded authors %+v, want the session with its owner", step.question, recorded)
+					}
+				}
+				makeAliceTheLatestEditSource(t, pair.taskA, pair.artifactID)
+				if previous != "" {
+					// The pair runs no room sync; catch up task B after its first settlement loads it.
+					if outcome, err := pair.taskB.catchUpRoom(context.Background(), pair.database.Pool, pair.artifactID, pair.taskB.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
+						t.Fatalf("catch task B's room up = %v, %v, want catchUpApplied", outcome, err)
+					}
+				}
+				settleCurrentGeneration(t, pair.taskB, pair.artifactID)
+				if author := blockAskAuthor(t, pair.taskB, pair.artifactID, "session-ask"); !reflect.DeepEqual(author, actor) {
+					t.Fatalf("the ask's author after %q is %+v, want the original session %+v", step.question, author, actor)
+				}
+				var eventTyped bool
+				var scope string
+				if err := pair.database.Pool.QueryRow(context.Background(), `
+					select coalesce((e.payload->>'person_typed')::boolean, false), coalesce(e.payload->>'scope_artifact_id', '')
+					from events e
+					join asks a on e.payload->>'id' = a.id::text
+					where e.type = $1 and a.block_artifact_id = $2 and e.payload->>'question' = $3
+				`, step.event, pair.artifactID, step.question).Scan(&eventTyped, &scope); err != nil {
+					t.Fatalf("read the %s for %q: %v", step.event, step.question, err)
+				}
+				if eventTyped != step.typed || scope != pair.artifactID {
+					t.Fatalf("%s for %q has person_typed %t, scope %q; want %t, %q", step.event, step.question, eventTyped, scope, step.typed, pair.artifactID)
+				}
+				requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+				previous = step.question
+			}
+		})
+	}
+}
+
+// applyAskOriginWrite runs a real API document mutation and its commit under one origin context.
+func applyAskOriginWrite(t *testing.T, service *Service, artifactID string, actor model.Actor, typed bool, ops ...model.EditOp) {
+	t.Helper()
+	ctx := context.Background()
+	if typed {
+		ctx = store.WithPersonTyped(ctx)
+	}
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the session's write: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	if _, err := service.ApplyOps(joined, artifactID, ops, actor, nil); err != nil {
+		t.Fatalf("apply the session's write: %v", err)
+	}
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatalf("commit the session's write: %v", err)
+	}
+}
+
+// The opening event publishes the last wording, not the first write's wording. Its actor is
+// still the first author; its mark belongs to that person's last question/options change.
+func TestAnAskOpeningUsesTheLastWordingChangesPersonTypedMark(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		firstTyped  bool
+		secondTyped bool
+		change      string
+		otherOwner  bool
+		wantTyped   bool
+	}{
+		{"agent then same person typed", false, true, "question", false, true},
+		{"typed then agent", true, false, "question", false, false},
+		{"typed unrelated block leaves agent ask alone", false, true, "unrelated", false, false},
+		{"agent unrelated block leaves typed ask alone", true, false, "unrelated", false, true},
+		{"different owner typed wording", false, true, "question", true, false},
+		{"typed then browser wording", true, false, "browser", false, false},
+		{"just loaded room browser wording", true, false, "loaded browser", false, false},
+		{"agent then typed option only", false, true, "option", false, true},
+		{"typed then agent option only", true, false, "option", false, false},
+		{"typed session without an owner", false, true, "ownerless question", false, false},
+		{"typed session with a blank owner", false, true, "blank owner question", false, false},
+		{"typed context on another actor kind", false, true, "other actor question", false, false},
+		{"typed user actor for the same person", false, true, "user question", false, true},
+		{"typed then browser option only", true, false, "browser option", false, false},
+		{"typed urgency change leaves agent wording alone", false, true, "urgency", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pair := newProcessPair(t)
+			owner, laterOwner := "BOB@example.com", " bob@EXAMPLE.com "
+			if tc.otherOwner {
+				laterOwner = "alice@example.com"
+			}
+			original := model.Actor{Kind: "session", ID: "first-session", Owner: &owner}
+			later := model.Actor{Kind: "session", ID: "later-session", Owner: &laterOwner}
+			switch tc.change {
+			case "ownerless question":
+				original.Owner, later.Owner = nil, nil
+			case "blank owner question":
+				owner, laterOwner = " \n", ""
+			case "other actor question":
+				later.Kind = "service"
+			case "user question":
+				later.Kind, later.ID = "user", "bob@example.com"
+			}
+			const initial = "Which region goes first?"
+			const reworded = "Which region goes second?"
+			applyAskOriginWrite(t, pair.taskA, pair.artifactID, original, tc.firstTyped, model.EditOp{
+				Op: "insert", After: "end",
+				Markdown: ":::ask{#origin-ask urgency=\"med\" multiple=\"false\"}\n" + initial + "\n\n- East: Start here.\n- West: Start later.\n:::\n",
+			})
+			question := initial
+			options := []model.AskOption{{Label: "East", Description: "Start here."}, {Label: "West", Description: "Start later."}}
+			changed := model.EditOp{Op: "replace", Find: initial, With: reworded}
+			browserService := pair.taskA
+			switch tc.change {
+			case "unrelated":
+				changed = model.EditOp{Op: "replace", Find: "First.", With: "The unrelated paragraph changed."}
+			case "urgency":
+				changed = model.EditOp{Op: "retype", Block: "origin-ask", Type: "ask", Attributes: map[string]any{"urgency": "high"}}
+			case "option", "browser option":
+				changed = model.EditOp{Op: "replace", Find: "Start here.", With: "Start tomorrow."}
+				options[0].Description = "Start tomorrow."
+			case "loaded browser":
+				browserService = pair.taskB
+				question = reworded
+			default:
+				question = reworded
+			}
+			switch tc.change {
+			case "browser", "loaded browser", "browser option":
+				editAsBrowserPeer(t, browserService, pair.artifactID, 1, model.Actor{Kind: "user", ID: "bob@example.com"}, func(tree *pmdoc.Node) *pmdoc.Node {
+					replaceText(tree, changed.Find, changed.With)
+					return tree
+				})
+				waitForLandedAppends(t, browserService, pair.artifactID)
+			default:
+				applyAskOriginWrite(t, pair.taskA, pair.artifactID, later, tc.secondTyped, changed)
+			}
+			recorded, marks, err := readRecordedAskAuthors(context.Background(), pair.database.Pool, pair.artifactID)
+			if err != nil {
+				t.Fatalf("read the unsettled block's origin: %v", err)
+			}
+			if !reflect.DeepEqual(recorded["origin-ask"], original) || marks["origin-ask"] != tc.wantTyped {
+				t.Fatalf("unsettled origin = %+v, marks %+v; want original actor %+v, mark %t", recorded, marks, original, tc.wantTyped)
+			}
+			settleCurrentGeneration(t, pair.taskB, pair.artifactID)
+			if actor := blockAskAuthor(t, pair.taskB, pair.artifactID, "origin-ask"); !reflect.DeepEqual(actor, original) {
+				t.Fatalf("ask author = %+v, want original actor and owner %+v", actor, original)
+			}
+			if actor := blockAskOpenedActor(t, pair.taskB, pair.artifactID, "origin-ask"); !reflect.DeepEqual(actor, original) {
+				t.Fatalf("ask.opened actor = %+v, want original actor and owner %+v", actor, original)
+			}
+			var raw []byte
+			if err := pair.database.Pool.QueryRow(context.Background(), `
+				select e.payload from events e
+				join asks a on e.payload->>'id' = a.id::text
+				where e.type = 'ask.opened' and a.block_artifact_id = $1 and a.block_id = 'origin-ask'
+			`, pair.artifactID).Scan(&raw); err != nil {
+				t.Fatalf("read the opening event: %v", err)
+			}
+			var payload model.AskEventPayload
+			if err := json.Unmarshal(raw, &payload); err != nil {
+				t.Fatalf("decode the opening event: %v", err)
+			}
+			// An option's part id is the index's, not the wording's, so only labels and
+			// descriptions are compared.
+			published := make([]model.AskOption, len(payload.Options))
+			for index, option := range payload.Options {
+				published[index] = model.AskOption{Label: option.Label, Description: option.Description}
+			}
+			if payload.Question != question || !reflect.DeepEqual(published, options) || payload.PersonTyped != tc.wantTyped || payload.ScopeArtifactID != pair.artifactID {
+				t.Fatalf("ask.opened = %+v, want question %q, options %+v, person_typed %t, scope %q", payload, question, options, tc.wantTyped, pair.artifactID)
+			}
+			requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+		})
+	}
+}
+
+// A typed write that leaves an ask's question and options alone records no row for it: the
+// write changed none of the wording a settlement publishes.
+func TestATypedWriteOfAnotherBlockRecordsNoAskOrigin(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	owner := "bob@example.com"
+	writer := model.Actor{Kind: "session", ID: "original", Owner: &owner}
+	applyAskOriginWrite(t, pair.taskA, pair.artifactID, writer, false, model.EditOp{
+		Op: "insert", After: "end",
+		Markdown: ":::ask{#unchanged urgency=\"med\" multiple=\"false\"}\nWhich region goes first?\n:::\n",
+	})
+	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+	applyAskOriginWrite(t, pair.taskA, pair.artifactID, writer, true, model.EditOp{
+		Op: "replace", Find: "First.", With: "Only this paragraph changed.",
+	})
+	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+	if actor := blockAskAuthor(t, pair.taskA, pair.artifactID, "unchanged"); !reflect.DeepEqual(actor, writer) {
+		t.Fatalf("unchanged ask author = %+v, want %+v", actor, writer)
+	}
+}
+
+// An API write's own block-id stamp moves the replaced id's first author and mark to the minted
+// id, as a settlement's stamp does, whatever the write's own context marks.
+func TestAnAPIBlockIDStampKeepsThePreviousWordingMark(t *testing.T) {
+	t.Parallel()
+	pair := newProcessPair(t)
+	owner := "bob@example.com"
+	original := model.Actor{Kind: "session", ID: "typed-session", Owner: &owner}
+	agent := model.Actor{Kind: "session", ID: "agent-session", Owner: &owner}
+	const question = "Which team owns the rollout?"
+	if err := pair.taskA.warmLiveDocument(context.Background(), pair.artifactID); err != nil {
+		t.Fatalf("load the writing room: %v", err)
+	}
+	applyAskOriginWrite(t, pair.taskA, pair.artifactID, original, true, model.EditOp{
+		Op: "insert", After: "end",
+		Markdown: ":::ask{#restamp urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n",
+	})
+	editAsBrowserPeer(t, pair.taskA, pair.artifactID, 1, model.Actor{Kind: "user", ID: "alice"},
+		prependParagraphWithID(t, "A preface.", "restamp"))
+	waitForLandedAppends(t, pair.taskA, pair.artifactID)
+	applyAskOriginWrite(t, pair.taskA, pair.artifactID, agent, false, model.EditOp{
+		Op: "replace", Find: "First.", With: "Only this paragraph changed.",
+	})
+	settleCurrentGeneration(t, pair.taskB, pair.artifactID)
+	var id string
+	var typed bool
+	if err := pair.database.Pool.QueryRow(context.Background(), `
+		select a.block_id, coalesce((e.payload->>'person_typed')::boolean, false)
+		from events e join asks a on e.payload->>'id' = a.id::text
+		where e.type = 'ask.opened' and a.block_artifact_id = $1 and e.payload->>'question' = $2
+	`, pair.artifactID, question).Scan(&id, &typed); err != nil {
+		t.Fatalf("read the opening after the API's stamp: %v", err)
+	}
+	if id == "restamp" || !typed {
+		t.Fatalf("API-restamped opening id %q, person_typed %t; want a minted id and the prior true mark", id, typed)
+	}
+	if actor := blockAskOpenedActor(t, pair.taskB, pair.artifactID, id); !reflect.DeepEqual(actor, original) {
+		t.Fatalf("API-restamped opening actor = %+v, want %+v", actor, original)
+	}
+	requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+}
+
+// A settlement's stamp preserves the person-typed mark another process recorded, even though
+// the settlement's own context has no mark and its author row is still queued when read back.
+func TestASettlementsStampKeepsTheMarkOfABlockAPersonTyped(t *testing.T) {
+	t.Parallel()
+	for _, sameProcess := range []bool{false, true} {
+		name := "author known only to another process"
+		if sameProcess {
+			name = "settling room already knows author"
+		}
+		t.Run(name, func(t *testing.T) {
+			pair := newProcessPair(t)
+			owner := "bob@example.com"
+			bob := model.Actor{Kind: "session", ID: "typed-session", Owner: &owner}
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			const question = "Which team owns the rollout?"
+			ctx := context.Background()
+			writer := pair.taskA
+			if err := pair.taskA.warmLiveDocument(ctx, pair.artifactID); err != nil {
+				t.Fatalf("load the settling room before the write: %v", err)
+			}
+			if !sameProcess {
+				writer = pair.taskB
+			}
+			applyAskOriginWrite(t, writer, pair.artifactID, bob, true, model.EditOp{
+				Op: "insert", After: "end",
+				Markdown: ":::ask{#typed urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n",
+			})
+			if !sameProcess {
+				if outcome, err := pair.taskA.catchUpRoom(ctx, pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID)); err != nil || outcome != catchUpApplied {
+					t.Fatalf("catch task A's room up = %v, %v, want catchUpApplied", outcome, err)
+				}
+			} else {
+				// The publish's observer consumes the commit's registration into the room's authors.
+				pair.taskA.observeRoomDoc(pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID))
+				state := pair.taskA.lockState(pair.artifactID)
+				known, held := state.askAuthors["typed"]
+				pair.taskA.unlockState(pair.artifactID, state)
+				if !held || !reflect.DeepEqual(known, bob) {
+					t.Fatalf("settling room knows author %+v, held %t; want %+v", known, held, bob)
+				}
+			}
+			editAsBrowserPeer(t, pair.taskA, pair.artifactID, 2, alice, prependParagraphWithID(t, "Alice's preface.", "typed"))
+			waitForLandedAppends(t, pair.taskA, pair.artifactID)
+			settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+			if author := askAuthorByQuestion(t, pair.taskA, pair.artifactID, question); !reflect.DeepEqual(author, bob) {
+				t.Fatalf("restamped ask author = %+v, want original session and owner %+v", author, bob)
+			}
+			var blockID string
+			var typed bool
+			if err := pair.database.Pool.QueryRow(ctx, `
+				select a.block_id, coalesce((e.payload->>'person_typed')::boolean, false)
+				from events e
+				join asks a on e.payload->>'id' = a.id::text
+				where e.type = 'ask.opened' and a.block_artifact_id = $1 and a.question = $2
+			`, pair.artifactID, question).Scan(&blockID, &typed); err != nil {
+				t.Fatalf("read the ask.opened of the restamped ask: %v", err)
+			}
+			if blockID == "typed" || !typed {
+				t.Fatalf("ask.opened block id %q, person_typed %t; want a minted id with the original true mark", blockID, typed)
+			}
+			if actor := blockAskOpenedActor(t, pair.taskA, pair.artifactID, blockID); !reflect.DeepEqual(actor, bob) {
+				t.Fatalf("ask.opened actor = %+v, want original session and owner %+v", actor, bob)
+			}
+			requireNoRecordedAskAuthors(t, pair.database, pair.artifactID)
+		})
+	}
 }
 
 // A block deleted before any settlement indexed it leaves its durable author behind until the next

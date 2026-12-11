@@ -186,7 +186,7 @@ type Ledger struct {
 	// through), by block id: doc_ask_block_authors holds none of those rows until the write
 	// phase has run, so what this transaction reads of them it reads from here as well as from
 	// the table (transactionRecordedAskAuthors).
-	askAuthors map[string]map[string]model.Actor
+	askAuthors map[string]map[string]queuedAskAuthor
 	// restored holds the ids of the asks this transaction writes back open from the withdrawal of
 	// their issue's close (WriteRestoredAsks), each of which its caller opens again with an
 	// ask.opened queued after that write (api.recordRestoredAsksTx). The asks table reads them
@@ -514,27 +514,33 @@ func (l *Ledger) queuedAuthors(artifactID string, authors []pendingAuthor) {
 	}
 }
 
-// queuedAskAuthors records authors, by block id, as durable ask block authors of artifactID this
-// transaction has queued the write of: until its write phase has run, doc_ask_block_authors
-// holds no row of theirs, and the reads this transaction makes of them take them from here as
-// well as from the table (transactionRecordedAskAuthors). Its one caller is queueAskAuthors,
-// which queues that write, so every queue of it is here. The insert keeps the author a row
-// already recorded has (askAuthorsStatement), so a row the table holds wins over one recorded
-// here, and so does the first entry recorded for a block. A settlement's queued delete of them
-// (deleteSettledAskAuthors) is queued after the insert, so it takes the rows back out in the
-// write phase; nothing of this transaction reads them between the two.
-func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Actor) {
+// queuedAskAuthor is a queued doc_ask_block_authors row, including its person-typed mark.
+type queuedAskAuthor struct {
+	actor       model.Actor
+	personTyped bool
+	changed     bool
+}
+
+// queuedAskAuthors mirrors both inserts: a declaration keeps the first actor and mark; a
+// wording change keeps that actor and replaces the mark. changed also tells the transaction's
+// read to replace a stored mark, not just an earlier queued one. Settlement deletes follow all
+// inserts, and nothing reads these rows between that delete and the end of the transaction.
+func (l *Ledger) queuedAskAuthors(artifactID string, blocks []string, authors map[string]model.Actor, personTyped, changed bool) {
 	if l.askAuthors == nil {
-		l.askAuthors = make(map[string]map[string]model.Actor, 1)
+		l.askAuthors = make(map[string]map[string]queuedAskAuthor, 1)
 	}
 	queued := l.askAuthors[artifactID]
 	if queued == nil {
-		queued = make(map[string]model.Actor, len(authors))
+		queued = make(map[string]queuedAskAuthor, len(blocks))
 		l.askAuthors[artifactID] = queued
 	}
-	for block, actor := range authors {
-		if _, recorded := queued[block]; !recorded {
-			queued[block] = actor
+	for _, block := range blocks {
+		previous, recorded := queued[block]
+		if !recorded {
+			queued[block] = queuedAskAuthor{actor: authors[block], personTyped: personTyped, changed: changed}
+		} else if changed {
+			previous.personTyped, previous.changed = personTyped, true
+			queued[block] = previous
 		}
 	}
 }
@@ -1581,8 +1587,9 @@ func (l *Ledger) commitWrites(ctx context.Context) error {
 // one, so it records nothing here, and a seed that owes no settlement (ledgerSeed.owesNothing)
 // records no edit source: the row that source goes on is the one its append left unwritten
 // (SeedText), and recording it would write that row. Commit runs it as its write phase's last
-// part (commitWrites, runQueue), so its statements join that batch after every queued write:
-// everything they write is known in memory by then.
+// part (commitWrites, runQueue), so its statements join that batch after every queued write.
+// Wording marks compare the writer with the durable or queued first actor under the document
+// lock before the batch is sent; the ask-author overlay stays active while that batch is built.
 func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 	for _, written := range l.versions {
 		if err := deleteCapturedPendingAuthors(ctx, l.tx, written.artifactID, written.capture); err != nil {
@@ -1592,6 +1599,9 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 	released := l.releasedAuthors()
 	for artifactID, seed := range l.seeds {
 		if err := recordAskAuthors(ctx, l.tx, artifactID, seededAskAuthors(seed)); err != nil {
+			return err
+		}
+		if err := recordChangedAskAuthors(ctx, l.tx, artifactID, readableAskBlockIDs(seed.rendered.tree), seed.actor); err != nil {
 			return err
 		}
 		if seed.owesNothing {
@@ -1616,7 +1626,17 @@ func (l *Ledger) recordSettlementCredit(ctx context.Context) error {
 		if err := recordLatestEditSource(ctx, l.tx, artifactID, write.actor); err != nil {
 			return err
 		}
+		// The write's own stamp carries each replaced id's first actor and mark to its minted id,
+		// and the declarations record the actor of every block the write added, before the
+		// changed-row statement reads them: a block the write reworded keeps its first actor and
+		// takes the write's mark, and one it left alone gets no row from it.
+		if err := recordStampedAskAuthors(ctx, l.tx, artifactID, write.stampedAskBlocks, write.carriedAskAuthors); err != nil {
+			return err
+		}
 		if err := recordAskAuthors(ctx, l.tx, artifactID, writtenAskAuthors(write)); err != nil {
+			return err
+		}
+		if err := recordChangedAskAuthors(ctx, l.tx, artifactID, write.changedAskBlockIDs, *write.actor); err != nil {
 			return err
 		}
 	}

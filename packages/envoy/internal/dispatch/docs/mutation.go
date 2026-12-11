@@ -171,6 +171,8 @@ func (op *liveOperation) abandon() {
 	// renamed ids and any carried-forward authors on these before refusal - a later operation of
 	// the same transaction must not inherit them as its own.
 	op.write.addedAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil
+	op.write.changedAskBlockIDs = nil
+	op.write.stampedAskBlocks = nil
 }
 
 // change runs mutate, which writes the operation's fork, and captures every update it makes, for
@@ -464,9 +466,16 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}
 	// The ask blocks the write added are read off the tree before it now, so that tree is done
 	// with ahead of the decode check the record runs.
-	var added map[string]struct{}
+	var added, changed map[string]struct{}
 	if contentChanged {
 		added = addedAskBlockIDs(before.Node(), tree.Node())
+		prior := askWordings(before.Node())
+		for _, ask := range write.stampedAskBlocks {
+			if wording, held := prior[ask.previous]; held && !ask.copied {
+				prior[ask.minted] = wording
+			}
+		}
+		changed = changedAskWordings(prior, askWordings(tree.Node()))
 	}
 	if err := refuseGrowth(growth{before: beforeMarkdown, after: markdown, unchanged: unchanged, margin: margin, anchors: anchorWatch{before: weighedFrom, after: tree.Node()}, serverState: func() bool {
 		return weighedFrom != nil && tree.Node().EqualOutsideServerState(weighedFrom)
@@ -531,6 +540,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 			return excluded
 		})
 		mergeInto(&op.write.addedAskBlockIDs, added)
+		mergeInto(&op.write.changedAskBlockIDs, changed)
 	}
 	return nil
 }
@@ -2821,6 +2831,7 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 		return
 	}
 	write := joinedLiveWrite(ctx, room)
+	write.stampedAskBlocks = append(write.stampedAskBlocks, stamped...)
 	renamed := make(map[string]struct{}, len(stamped))
 	for _, ask := range stamped {
 		renamed[ask.minted] = struct{}{}

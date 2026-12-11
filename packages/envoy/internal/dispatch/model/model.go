@@ -396,6 +396,22 @@ func CanonicalLogin(login string) string {
 	return fold.Login(login)
 }
 
+// ActorPerson is the canonical login (CanonicalLogin) of the person actor names: a user's id, or
+// the owner of a session. It is "" for every other kind, for a session with no owner, and where
+// the login is blank. Unlike a credential's person for a new issue's assignee, an owner on an
+// actor of any other kind names no person here.
+func ActorPerson(actor Actor) string {
+	switch actor.Kind {
+	case "user":
+		return CanonicalLogin(actor.ID)
+	case "session":
+		if actor.Owner != nil {
+			return CanonicalLogin(*actor.Owner)
+		}
+	}
+	return ""
+}
+
 // ActorOrigin describes the client environment of a session actor.
 type ActorOrigin struct {
 	Host         string `json:"host,omitempty"`
