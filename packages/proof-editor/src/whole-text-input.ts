@@ -73,9 +73,9 @@ import { docViewOf, isTheDocumentsOwn } from "./progressive-build";
  * for the one it lost, and the plugin's recording goes on through it. A cancel of a composition it
  * lost sends no event at all, and the Escape the person then presses reaches the editor as a key
  * the browser marks as no part of a composition (`isComposing` false) while ProseMirror still
- * composes: the plugin takes that Escape as the cancel, and no other handler and nothing else on
- * the page gets it. An Escape the browser marks as part of a composition, one it still holds, stays
- * the browser's.
+ * composes: the plugin takes that Escape as the cancel, and no handler of the editor after it, nor
+ * any listener on the page the key would bubble up to, gets it. An Escape the browser marks as
+ * part of a composition, one it still holds, stays the browser's.
  */
 
 /** A line break as a text holds it: CR LF, CR or LF. Each is one line break. */
@@ -179,8 +179,12 @@ function putWholeText(
   tr.replaceWith(from, to, first ? schema.text(first, marks) : []);
   if (first) markAsTyped(state, tr, from, from + first.length);
   let caret = from + first.length;
+  // The index in `rest` of the last line that holds words, -1 where none does: words follow each
+  // line break up to the one before that line.
+  let lastWords = rest.length - 1;
+  while (lastWords >= 0 && !rest[lastWords]) lastWords -= 1;
   rest.forEach((line, index) => {
-    caret = putLineBreak(state, tr, caret, rest.slice(index).some(Boolean), marks);
+    caret = putLineBreak(state, tr, caret, index <= lastWords, marks);
     if (!line) return;
     tr.insert(caret, schema.text(line, marks));
     markAsTyped(state, tr, caret, caret + line.length);
@@ -235,6 +239,13 @@ interface RecordedStep {
   readonly undoable: boolean;
 }
 
+/** A collaborator's change applied during a composition, as the document before it and the one it
+ *  made: `resolvedSteps` reads its steps (`theirChanges`) only where a repair needs them. */
+interface TheirChange {
+  readonly before: Node;
+  readonly after: Node;
+}
+
 /** Every step applied from the first change after a composition's `compositionstart` on. */
 interface Recording {
   /** The composition it belongs to: the token that composition's `compositionstart` made. */
@@ -244,8 +255,9 @@ interface Recording {
   readonly meta: unknown;
   /** The state before the first transaction that changed the document after `compositionstart`. */
   readonly before: Pick<EditorState, "doc" | "selection" | "storedMarks">;
-  /** The steps of that transaction and of every transaction applied after it, in order. */
-  readonly steps: readonly RecordedStep[];
+  /** The steps of that transaction and of every transaction applied after it, in order, each
+   *  collaborator's change among them as the documents it changed (`TheirChange`). */
+  readonly steps: readonly (RecordedStep | TheirChange)[];
 }
 
 const wholeTextInputKey = new PluginKey<Recording | null>("LEGION_WHOLE_TEXT_INPUT");
@@ -265,21 +277,35 @@ function diffStep(before: Node, after: Node): ReplaceStep | null {
 }
 
 /**
- * One step that turns `before`, the document as it stands, into `after`, the document with the
- * editor's own steps of `steps` taken back: it puts what `after` holds in place of the least range
- * that holds the range that differs (`diffSpans`) and, with a position to spare on each side, the
- * range each of those steps that prosemirror-history keeps put in, mapped over the steps after it
- * (`mapping`, whose first maps are the recorded steps'). The step deletes both ends of the undo
- * step of each of them that lies inside the document, so prosemirror-history, mapping those undo
- * steps over it, drops them, and the Undo that then takes the composition's undo event off the
- * history (`repair`) changes nothing for them. Null where the two documents are equal.
+ * The range each of the editor's own steps of `steps` that prosemirror-history keeps put in,
+ * mapped over the recorded steps after it (`mapping`, whose first maps are the recorded steps'):
+ * its start after what another step puts in at it and its end before. Answers every such range in
+ * order, one that holds no position too, as where a later step took the range out or the step put
+ * nothing in; the start of such a range can map after its end.
  */
-function revertStep(
-  before: Node,
-  after: Node,
-  steps: readonly RecordedStep[],
-  mapping: Mapping
-): ReplaceStep | null {
+function ownRanges(steps: readonly RecordedStep[], mapping: Mapping): Span[] {
+  const own: Span[] = [];
+  steps.forEach(({ step, undoable }, index) => {
+    if (!undoable) return;
+    const later = mapping.slice(index + 1, steps.length);
+    step.getMap().forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      own.push({ from: later.map(newStart, 1), to: later.map(newEnd, -1) });
+    });
+  });
+  return own;
+}
+
+/**
+ * One step that turns `before`, the document as it stands, into `after`, the document with the
+ * editor's own steps taken back: it puts what `after` holds in place of the least range that holds
+ * the range that differs (`diffSpans`) and, with a position to spare on each side, each range of
+ * `own`, the range each of the editor's own steps that prosemirror-history keeps put in
+ * (`ownRanges`). The step deletes both ends of the undo step of each of those steps that lies
+ * inside the document, so prosemirror-history, mapping those undo steps over it, drops them, and
+ * the Undo that then takes the composition's undo event off the history (`repair`) changes nothing
+ * for them. Null where the two documents are equal.
+ */
+function revertStep(before: Node, after: Node, own: readonly Span[]): ReplaceStep | null {
   const {
     before: [changed],
     after: [made],
@@ -287,14 +313,10 @@ function revertStep(
   if (!changed || !made) return null;
   let from = changed.from;
   let to = changed.to;
-  steps.forEach(({ step, undoable }, index) => {
-    if (!undoable) return;
-    const later = mapping.slice(index + 1, steps.length);
-    step.getMap().forEach((_oldStart, _oldEnd, newStart, newEnd) => {
-      from = Math.min(from, later.map(newStart, 1) - 1);
-      to = Math.max(to, later.map(newEnd, -1) + 1);
-    });
-  });
+  for (const range of own) {
+    from = Math.min(from, range.from - 1);
+    to = Math.max(to, range.to + 1);
+  }
   from = Math.max(0, from);
   to = Math.min(before.content.size, to);
   return new ReplaceStep(from, to, after.slice(from, to - changed.to + made.to));
@@ -576,17 +598,34 @@ function theirChanges(before: Node, after: Node): ReplaceStep[] {
 }
 
 /**
- * The steps `tr` applied. y-prosemirror applies a collaborator's change as one step that replaces
- * the whole document, over which every position is deleted, so such a change is recorded as the
- * steps over the ranges it changed (`theirChanges`), or as none where it changed nothing.
+ * What `tr` applied: the editor's own steps, or a collaborator's change. y-prosemirror applies a
+ * collaborator's change as one step that replaces the whole document, over which every position is
+ * deleted, so such a change is recorded as the documents before and after it (`TheirChange`).
  */
-function recordedSteps(tr: Transaction): RecordedStep[] {
-  if (isTheDocumentsOwn(tr))
-    return theirChanges(tr.before, tr.doc).map((step) => ({ doc: null, step, undoable: false }));
+function recordedSteps(tr: Transaction): (RecordedStep | TheirChange)[] {
+  if (isTheDocumentsOwn(tr)) return [{ after: tr.doc, before: tr.before }];
   const appendedTo: Transaction | undefined = tr.getMeta("appendedTransaction");
   const undoable =
     tr.getMeta("addToHistory") !== false && appendedTo?.getMeta("addToHistory") !== false;
   return tr.steps.map((step, index) => ({ doc: tr.docs[index], step, undoable }));
+}
+
+/**
+ * The steps `recorded` holds, in order, each collaborator's change as the steps over the ranges it
+ * changed (`theirChanges`), or as none where it changed nothing. A repair alone reads them, so a
+ * composition that needs no repair diffs no change of theirs.
+ */
+function resolvedSteps(recorded: readonly (RecordedStep | TheirChange)[]): RecordedStep[] {
+  const steps: RecordedStep[] = [];
+  for (const entry of recorded) {
+    if ("step" in entry) {
+      steps.push(entry);
+      continue;
+    }
+    for (const step of theirChanges(entry.before, entry.after))
+      steps.push({ doc: null, step, undoable: false });
+  }
+  return steps;
 }
 
 /** A range of a document, from `from` to `to`. */
@@ -702,32 +741,24 @@ function takeBack(
 
 /**
  * Where the text of a composition that began at `caret`, a caret of the document from before it,
- * goes in `doc`, the document with the editor's own steps taken back (`mapping`, whose first maps
- * are the recorded steps'). The caret mapped over every step lands after what a collaborator put
- * in at it or among the composition's own words. Their words that stood after all of the
- * composition's own when it was committed, with none of its words after them, came in after it, so
- * the text goes in before those of them it would follow.
+ * goes in `doc`, the document with the editor's own steps taken back (`mapping`, whose first
+ * `recorded` maps are the recorded steps'). The caret mapped over every step lands after what a
+ * collaborator put in at it or among the composition's own words, the ranges of `own`
+ * (`ownRanges`) that hold a position. Their words that stood after all of the composition's own
+ * when it was committed, with none of its words after them, came in after it, so the text goes in
+ * before those of them it would follow.
  */
 function composedAt(
   doc: Node,
-  steps: readonly RecordedStep[],
+  recorded: number,
   mapping: Mapping,
   theirs: readonly number[],
+  own: readonly Span[],
   caret: number
 ): number {
-  const recorded = steps.length;
-  const own: Span[] = [];
-  steps.forEach(({ step, undoable }, index) => {
-    if (!undoable) return;
-    const later = mapping.slice(index + 1, recorded);
-    step.getMap().forEach((_oldStart, _oldEnd, newStart, newEnd) => {
-      const from = later.map(newStart, 1);
-      const to = later.map(newEnd, -1);
-      if (from < to) own.push({ from, to });
-    });
-  });
+  const among = own.filter(({ from, to }) => from < to);
   const after = theirSpans(mapping, theirs, -1, recorded).filter(
-    ({ to }) => !own.some((span) => span.from <= to && to < span.to)
+    ({ to }) => !among.some((span) => span.from <= to && to < span.to)
   );
   const reverted = mapping.slice(recorded);
   let at = mapping.map(caret);
@@ -779,23 +810,25 @@ interface Place {
 }
 
 /**
- * Where the text of the composition `recording` records goes in `tr`'s document, which has the
- * editor's own steps taken back (`mapping`, whose first maps are the recorded steps', and
- * `theirMaps`, the indices of a collaborator's among them): in place of the selection from before
- * the composition, mapped the same way. Where a collaborator's change came in, a caret's text goes
- * in at `composedAt`, under the marks the caret had before the composition, which their words
- * beside it do not change, and the text over a selection goes in after their words that came in
- * inside it, which `moveOut` moves there in `tr`. Over the whole document it goes over what lies
- * from its first text position to its last, since `putOver` over the whole document would delete
- * their words. Null where `putOver` takes no such selection, or where their words cannot move.
+ * Where the text of a composition goes in `tr`'s document, which has the editor's own steps taken
+ * back (`mapping`, whose first `recorded` maps are the recorded steps', `theirMaps`, the indices of
+ * a collaborator's among them, and `own`, the ranges the editor's own steps put in, `ownRanges`):
+ * in place of the selection of `before`, the state from before the composition, mapped the same
+ * way. Where a collaborator's change came in, a caret's text goes in at `composedAt`, under the
+ * marks the caret had before the composition, which their words beside it do not change, and the
+ * text over a selection goes in after their words that came in inside it, which `moveOut` moves
+ * there in `tr`. Over the whole document it goes over what lies from its first text position to
+ * its last, since `putOver` over the whole document would delete their words. Null where `putOver`
+ * takes no such selection, or where their words cannot move.
  */
 function placeOf(
   tr: Transaction,
-  recording: Recording,
+  before: Recording["before"],
+  recorded: number,
   mapping: Mapping,
-  theirMaps: readonly number[]
+  theirMaps: readonly number[],
+  own: readonly Span[]
 ): Place | null {
-  const { before, steps } = recording;
   const theirs = theirMaps.length > 0;
   const { selection } = before;
   if (!canPutOver(selection)) return null;
@@ -804,7 +837,7 @@ function placeOf(
   let to: number;
   let marks = before.storedMarks;
   if (theirs && selection.empty) {
-    from = composedAt(tr.doc, steps, mapping, theirMaps, selection.from);
+    from = composedAt(tr.doc, recorded, mapping, theirMaps, own, selection.from);
     to = from;
     marks ??= before.doc.resolve(selection.from).marks();
   } else {
@@ -862,7 +895,8 @@ function placeOf(
  * repair ends before that, and leaves no undo event of its own.
  */
 function repair(view: EditorView, recording: Recording, text: string): void {
-  const { before, meta, steps } = recording;
+  const { before, meta } = recording;
+  const steps = resolvedSteps(recording.steps);
   const theirMaps: number[] = [];
   steps.forEach(({ doc }, index) => {
     if (doc === null) theirMaps.push(index);
@@ -877,9 +911,11 @@ function repair(view: EditorView, recording: Recording, text: string): void {
     if (inverse === null || !takeBack(tr, mapping, index, inverse, theirMaps)) return;
   }
   if (!theirs && !tr.doc.eq(before.doc)) return;
+  // Where a collaborator's change came in, `placeOf` and `revertStep` both read these ranges.
+  const own = theirs ? ownRanges(steps, mapping) : [];
   let place: Place | null = null;
   if (text) {
-    place = placeOf(tr, recording, mapping, theirMaps);
+    place = placeOf(tr, before, steps.length, mapping, theirMaps, own);
     if (place === null) return;
   }
   // Chromium's edits of such a composition can take out of the page a text node ProseMirror still
@@ -893,7 +929,7 @@ function repair(view: EditorView, recording: Recording, text: string): void {
   if (theirs) {
     const unreverted = view.state.doc;
     const reverted = tr.doc;
-    const revert = revertStep(unreverted, reverted, steps, mapping);
+    const revert = revertStep(unreverted, reverted, own);
     if (revert !== null) {
       const back = view.state.tr;
       if (back.maybeStep(revert).failed) return;
@@ -1081,9 +1117,12 @@ export const wholeTextInputPlugin = $prose(() => {
           // no part of a composition (`isComposing` false), where ProseMirror still composes: that
           // Escape is the cancel of such a composition this plugin records, and the plugin repairs
           // it as an end with no text and sends ProseMirror the `compositionend` the browser did
-          // not. It prevents the key, and keeps it from every other handler and from the page,
-          // which would take it as a key of its own. An Escape the browser marks as part of a
-          // composition belongs to a composition the browser still holds, which ends it itself.
+          // not. It prevents the key and answers true, so that no handler of the editor after this
+          // one takes it, and stops its propagation, so that no listener on the page it would
+          // bubble up to takes it as a key of its own. A listener that ran before the editor's,
+          // as one the page set to capture keys, has seen the key already. An Escape the browser
+          // marks as part of a composition belongs to a composition the browser still holds,
+          // which ends it itself.
           const ending = composition;
           if (
             event.key !== "Escape" ||

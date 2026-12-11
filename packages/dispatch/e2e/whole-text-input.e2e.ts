@@ -38,6 +38,7 @@ import { gfmTable } from "micromark-extension-gfm-table";
 
 import type { MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import { createIssue, createProject, getArtifactText } from "./api";
+import { literal } from "./dashboard-support";
 import {
   authorship,
   documentEditor,
@@ -1528,11 +1529,6 @@ function hardBreaksIn(markdown: string): number {
   };
   visit(fromMarkdown(markdown));
   return breaks;
-}
-
-/** `text` as a pattern that matches it and nothing else, a line break as `\n`. */
-function literal(text: string): string {
-  return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&").replace(/\n/g, "\\n");
 }
 
 /** A pattern that matches each of `texts` whole, and nothing else. */

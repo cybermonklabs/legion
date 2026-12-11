@@ -790,7 +790,7 @@ Where a caret lands beside a collaborator's own caret: `collab-cursor`'s three r
 The edit the engine makes for a text inserted in one piece, as an input method's commit or
 autocorrect inserts it, which ProseMirror reads back as one text input the editor's input rules
 see whole, and which this engine makes of a line break in it unless the editor puts the text in:
-`whole-text-input`'s seventeen rows of words put in as one inserted text, one at each of its three
+`whole-text-input`'s seventeen rows of words put in as one inserted text - the three rows at its three
 places, the rows of `**Zed**` and a line break inside a paragraph and at the end of one, the rows
 of `x **Zed**` and of `d**` after `x **Ze`, the rows of a line break at the end of a heading, in
 the middle of one, in a table cell and in a code block, the rows of words that end in a line break
@@ -993,7 +993,7 @@ Native editing over what follows a block's last line break, which this engine mi
 The edit the engine makes for a text inserted in one piece, as an input method's commit or
 autocorrect inserts it, which ProseMirror reads back as one text input the editor's input rules
 see whole, and which this engine makes of a line break in it unless the editor puts the text in:
-`whole-text-input`'s seventeen rows of words put in as one inserted text, one at each of its three
+`whole-text-input`'s seventeen rows of words put in as one inserted text - the three rows at its three
 places, the rows of `**Zed**` and a line break inside a paragraph and at the end of one, the rows
 of `x **Zed**` and of `d**` after `x **Ze`, the rows of a line break at the end of a heading, in
 the middle of one, in a table cell and in a code block, the rows of words that end in a line break

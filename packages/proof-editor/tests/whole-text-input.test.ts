@@ -403,6 +403,10 @@ const MARKS_AT_BREAKS: {
   caret: (doc: Node) => number;
   words: string;
   characters: [string, boolean][];
+  /** Whether the composition reads its words twice (`readTwice`) rather than once. */
+  readsTwice?: boolean;
+  /** The text blocks the input leaves (`blocks`), where the row reads them as well. */
+  blocks?: string[][];
 }[] = [
   {
     name: "at a paragraph's end",
@@ -486,6 +490,10 @@ const MARKS_AT_BREAKS: {
       ["Alpha", false],
       ["**Zed**", true],
     ],
+    blocks: [
+      ["paragraph", "Alpha**Zed**"],
+      ["paragraph", ""],
+    ],
   },
   {
     name: "beside an unmarked hard break",
@@ -509,6 +517,7 @@ const MARKS_AT_BREAKS: {
       ["HeadAlpha", false],
       ["Zed More", true],
     ],
+    readsTwice: true,
   },
   {
     name: "in a code block",
@@ -551,7 +560,7 @@ for (const place of MARKS_AT_BREAKS) {
               expect(insertText(view, place.words).defaultPrevented).toBe(true);
             } else {
               compose(view, "compositionstart");
-              if (place.name === "in a table cell") readTwice(view, caret);
+              if (place.readsTwice) readTwice(view, caret);
               else readOver(view, caret, caret, place.words);
               compose(view, "compositionend", place.words);
               // Authorship is read after the composition's scheduled repair, not its raw read.
@@ -561,12 +570,7 @@ for (const place of MARKS_AT_BREAKS) {
               [...words].map((character): [string, unknown[]] => [character, authored ? typed : []])
             );
             expect(markedCharacters(view.state.doc), input).toEqual(expected);
-            if (place.words === "**Zed**\n") {
-              expect(blocks(view.state.doc)).toEqual([
-                ["paragraph", "Alpha**Zed**"],
-                ["paragraph", ""],
-              ]);
-            }
+            if (place.blocks !== undefined) expect(blocks(view.state.doc)).toEqual(place.blocks);
           },
           { proofMarks }
         );
