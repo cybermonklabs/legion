@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { act, type RenderResult, render, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useMemo, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { DeletedReference } from "../graph-editing/DeletedReference";
@@ -241,6 +241,22 @@ function Host(props: HostProps): ReactNode {
     transport: props.ready ? props.held.transport : undefined,
     view: props.view,
   });
+  const targetText = useMemo(
+    () => props.source.nodes.get(TARGET)?.text ?? "",
+    [props.source]
+  );
+  const nodeEditorTransport = useMemo(
+    () => ({
+      readNode: async () => ({
+        content: targetText,
+        kind: "read" as const,
+        revision: "r1",
+      }),
+      saveNode: (id: string, write: Parameters<typeof props.held.transport.saveNode>[1]) =>
+        props.held.transport.saveNode(id, write),
+    }),
+    [props.held.transport, targetText]
+  );
   return (
     <>
       <div aria-label="Graph" ref={tree} role="tree" tabIndex={-1}>
@@ -264,14 +280,7 @@ function Host(props: HostProps): ReactNode {
                   nodeId={row.nodeId}
                   onReturnToRow={() => rowFor(row.nodeId)?.focus()}
                   ownerMode={props.ownerMode}
-                  transport={{
-                    readNode: async () => ({
-                      content: row.node.text,
-                      kind: "read",
-                      revision: "r1",
-                    }),
-                    saveNode: (id, write) => props.held.transport.saveNode(id, write),
-                  }}
+                  transport={nodeEditorTransport}
                 >
                   {row.node.text}
                 </NodeEditor>
@@ -627,7 +636,7 @@ describe("Graph node menu and structural keys", () => {
     try {
       act(() => rowOf(drawn.view).focus());
       await user.keyboard("{Enter}");
-      const editor = drawn.view.getByRole("textbox", { name: "Edit text" });
+      const editor = await drawn.view.findByRole("textbox", { name: "Edit text" });
       expect(editor).toHaveFocus();
       await user.keyboard("{Tab}");
       expect(drawn.held.moves[0]?.write.direction).toBe("indent");

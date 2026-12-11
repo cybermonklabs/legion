@@ -1,48 +1,45 @@
-import { describe, expect, type Mock, mock, test } from "bun:test";
-import { act, type RenderResult, render, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import type { DocumentJSON, EditorView, ProofEditorConstruction } from "@legion/proof-editor";
+import { createHeadlessProof, type HeadlessProofEditor } from "@legion/proof-editor/headless";
+import { act, fireEvent, type RenderResult, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 
 import { NodeEditor } from "./NodeEditor";
+import { nodeEditorSession } from "./node-editor-session";
 import {
-  applyLocalEdit,
-  applyRemoteEdit,
-  beginSave,
   canEditNodeInPlace,
-  closeEditor,
-  completeRead,
-  completeSave,
-  diffText,
-  INITIAL_NODE_EDITOR_STATE,
   NODE_EDITOR_WORDS,
-  type NodeEditorState,
   type NodeEditorTransport,
   type NodeReadAnswer,
   type NodeSaveAnswer,
   type NodeText,
   type OwnerMode,
-  openEditor,
   sessionOf,
-  transformEdit,
-  undoLocalEdit,
 } from "./node-editor-state";
+import { createRichNodeEditor, type RichNodeEditor, type RichSnapshot } from "./rich-node-editor";
 
-/**
- * The one-node editor: every editor state of the timed-state table (`node-edit/*`, NE-01 to
- * NE-11) and the read-only rows (RO-01 to RO-05), on an outline of three rows whose middle row
- * draws the editor, over a transport whose every read and save the row answers itself. The node
- * texts are synthetic.
- */
-
-const ABOVE = { id: "TREE-1/spec#b-above", words: "Alder neighbour words." };
-const TARGET = {
-  id: "TREE-1/spec#b-target",
-  drawn: "Birch drawn words",
-  read: "Birch canonical words.",
+const ABOVE = "Alder neighbour words.";
+const TARGET = "TREE-1/spec#b-target";
+const BELOW = "Cedar neighbour words.";
+const DRAWN = "Birch drawn words.";
+const TOKEN = 'W/"node:r1/+opaque="';
+const FIRST_READ: NodeReadAnswer = {
+  kind: "read",
+  content: "Birch canonical words.",
+  revision: TOKEN,
 };
-const BELOW = { id: "TREE-1/spec#b-below", words: "Cedar neighbour words." };
 
-/** A promise the row settles itself. */
+let parser: HeadlessProofEditor;
+let rich: DocumentJSON;
+beforeAll(async () => {
+  parser = await createHeadlessProof({ blockId: () => "b-rich" });
+  rich = parser.parseMarkdown(
+    "Birch **bold** *italic* `code` [reference](dispatch://TREE-1/spec#b-other) " +
+      "![atom](https://example.test/picture.png) end."
+  ).toJSON() as DocumentJSON;
+});
+
 interface Held<T> {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
@@ -60,26 +57,20 @@ interface SaveCall {
   readonly answer: Held<NodeSaveAnswer>;
 }
 
-interface RemoteListener {
-  readonly nodeId: string;
-  readonly onRemote: (change: NodeText) => void;
-}
-
-/** A transport whose every call it records, with each read and save out until the row answers
- *  it. */
 interface HeldTransport {
   readonly transport: NodeEditorTransport;
   readonly reads: ReadCall[];
   readonly saves: SaveCall[];
-  readonly listeners: RemoteListener[];
-  /** Another client's change, reaching every subscriber of `nodeId`. */
-  remote(nodeId: string, change: NodeText): void;
+  readonly listeners: ReadonlySet<(change: NodeText) => void>;
+  remote(change: NodeText): void;
 }
+
+const views = new WeakMap<HTMLElement, EditorView>();
 
 function heldTransport(): HeldTransport {
   const reads: ReadCall[] = [];
   const saves: SaveCall[] = [];
-  const listeners: RemoteListener[] = [];
+  const listeners = new Set<(change: NodeText) => void>();
   const transport: NodeEditorTransport = {
     readNode(nodeId) {
       const answer = Promise.withResolvers<NodeReadAnswer>();
@@ -91,52 +82,43 @@ function heldTransport(): HeldTransport {
       saves.push({ nodeId, write, answer });
       return answer.promise;
     },
-    subscribeRemote(nodeId, onRemote) {
-      const listener = { nodeId, onRemote };
-      listeners.push(listener);
+    subscribeRemote(nodeId, listener) {
+      expect(nodeId).toBe(TARGET);
+      listeners.add(listener);
       return () => {
-        listeners.splice(listeners.indexOf(listener), 1);
+        listeners.delete(listener);
       };
     },
+  };
+  // Observe the real mount at the existing session boundary; never replace Proof or its view.
+  const store = nodeEditorSession(TARGET, transport);
+  const attach = store.attach;
+  store.attach = (editor) => {
+    views.set(editor.view.dom, editor.view);
+    attach(editor);
   };
   return {
     transport,
     reads,
     saves,
     listeners,
-    remote(nodeId, change) {
+    remote(change: NodeText) {
       act(() => {
-        for (const listener of listeners.filter((one) => one.nodeId === nodeId))
-          listener.onRemote(change);
+        for (const listener of listeners) listener(change);
       });
     },
   };
 }
 
-/** Answers the call that is out, inside `act`, once the editor's own handler has run. */
-async function answer<T>(
-  call: { readonly answer: Held<T> } | undefined,
-  value: NoInfer<T>
-): Promise<void> {
-  if (call === undefined) throw new Error("no call is out to answer");
+async function answer<T>(call: { readonly answer: Held<T> } | undefined, value: NoInfer<T>) {
+  if (call === undefined) throw new Error("No native call is waiting for an answer.");
   await act(async () => {
     call.answer.resolve(value);
     await call.answer.promise;
   });
 }
 
-async function fail<T>(
-  call: { readonly answer: Held<T> } | undefined,
-  error: Error
-): Promise<void> {
-  if (call === undefined) throw new Error("no call is out to fail");
-  await act(async () => {
-    call.answer.reject(error);
-    await call.answer.promise.catch(() => undefined);
-  });
-}
-
-interface EditorFacts {
+interface Facts {
   readonly ownerMode: OwnerMode;
   readonly transport: NodeEditorTransport | undefined;
   readonly readOnly?: boolean;
@@ -144,121 +126,92 @@ interface EditorFacts {
   readonly isClosed?: boolean;
 }
 
-/** Three rows of an outline, the middle one drawing the editor as its words. The outline's own
- *  key handler stands for an outer Escape action, and records each key it hears. */
 function Outline({
   facts,
   heard,
   returned,
-  beside,
 }: {
-  readonly facts: EditorFacts;
+  readonly facts: Facts;
   readonly heard: string[];
   readonly returned: () => void;
-  readonly beside?: ReactNode;
 }): ReactNode {
   const target = useRef<HTMLDivElement | null>(null);
   return (
-    <>
-      <div
-        aria-label="Outline"
-        onKeyDown={(event) => heard.push(event.key)}
-        role="tree"
-        tabIndex={-1}
-      >
-        <div data-node-id={ABOVE.id} data-node-row="" role="treeitem" tabIndex={-1}>
-          <div data-node-words="">{ABOVE.words}</div>
-        </div>
-        <div data-node-id={TARGET.id} data-node-row="" ref={target} role="treeitem" tabIndex={0}>
-          <div data-node-words="">
-            <NodeEditor
-              isClosed={facts.isClosed}
-              nodeId={TARGET.id}
-              onReturnToRow={() => {
-                returned();
-                target.current?.focus();
-              }}
-              ownerMode={facts.ownerMode}
-              protectedContent={facts.protectedContent}
-              readOnly={facts.readOnly}
-              transport={facts.transport}
-            >
-              {TARGET.drawn}
-            </NodeEditor>
-          </div>
-        </div>
-        <div data-node-id={BELOW.id} data-node-row="" role="treeitem" tabIndex={-1}>
-          <div data-node-words="">{BELOW.words}</div>
-        </div>
+    <div
+      aria-label="Outline"
+      onKeyDown={(event) => heard.push(event.key)}
+      role="tree"
+      tabIndex={-1}
+    >
+      <div data-neighbour="above" data-node-row="" role="treeitem" tabIndex={-1}>
+        {ABOVE}
       </div>
-      {beside}
-    </>
+      <div data-node-id={TARGET} data-node-row="" ref={target} role="treeitem" tabIndex={0}>
+        <NodeEditor
+          {...facts}
+          nodeId={TARGET}
+          onReturnToRow={() => {
+            returned();
+            target.current?.focus();
+          }}
+        >
+          {DRAWN}
+        </NodeEditor>
+      </div>
+      <div data-neighbour="below" data-node-row="" role="treeitem" tabIndex={-1}>
+        {BELOW}
+      </div>
+    </div>
   );
 }
 
 interface DrawnOutline {
   readonly view: RenderResult;
-  /** Every key the outline's own key handler heard. */
+  readonly row: HTMLElement;
+  readonly root: HTMLElement;
+  readonly status: HTMLElement;
   readonly heard: string[];
-  /** The editor's hand-back of the focus to its row. */
-  readonly returned: Mock<() => void>;
-  readonly target: HTMLElement;
-  /** The two neighbouring rows as drawn. */
+  readonly returned: () => void;
+  message(): string;
   neighbours(): readonly string[];
 }
 
-function drawOutline(facts: EditorFacts, beside?: ReactNode): DrawnOutline {
+function drawOutline(facts: Facts): DrawnOutline {
   const heard: string[] = [];
   const returned = mock(() => {});
-  const view = render(<Outline beside={beside} facts={facts} heard={heard} returned={returned} />);
-  const row = (id: string): HTMLElement => {
-    const found = view.container.querySelector<HTMLElement>(
-      `[data-node-row][data-node-id="${id}"]`
-    );
-    if (found === null) throw new Error(`the outline draws no row ${id}`);
-    return found;
-  };
+  const view = render(<Outline facts={facts} heard={heard} returned={returned} />);
+  const row = view.container.querySelector<HTMLElement>(
+    `[data-node-row][data-node-id="${TARGET}"]`
+  );
+  const root = view.container.querySelector<HTMLElement>("[data-node-editor]");
+  const status = root?.querySelector<HTMLElement>('[data-node-status][role="status"]');
+  if (row === null || root === null || status == null) throw new Error("The node row is missing.");
   return {
     view,
+    row,
+    root,
+    status,
     heard,
     returned,
-    target: row(TARGET.id),
-    neighbours: () => [row(ABOVE.id).outerHTML, row(BELOW.id).outerHTML],
+    message: () => status.querySelector("[data-node-editor-message]")?.textContent ?? "",
+    neighbours: () =>
+      [...view.container.querySelectorAll("[data-neighbour]")].map((element) => element.outerHTML),
   };
 }
 
-function editorRoot(view: RenderResult): HTMLElement {
-  const found = view.container.querySelector<HTMLElement>("[data-node-editor]");
-  if (found === null) throw new Error("the row draws no node editor");
-  return found;
+/** Same public DOM observation as redesign/node-editor.ts: no fake contenteditable model. */
+function documentOf(box: HTMLElement): DocumentJSON {
+  const description = (box as HTMLElement & {
+    pmViewDesc?: { node?: { toJSON(): DocumentJSON } };
+  }).pmViewDesc;
+  if (description?.node === undefined) throw new Error("The editor has no ProseMirror document.");
+  return description.node.toJSON();
 }
 
-function editables(): readonly Element[] {
-  return [...document.querySelectorAll('[contenteditable="true"]')];
-}
-
-function boxOf(view: RenderResult): HTMLElement {
-  const found = view.container.querySelector<HTMLElement>(
-    '[data-node-editor] [contenteditable="true"]'
-  );
-  if (found === null) throw new Error("the row holds no editable box");
-  return found;
-}
-
-function statusOf(view: RenderResult): string {
-  return view.container.querySelector('[data-node-editor] [role="status"]')?.textContent ?? "";
-}
-
-/** The row's words as the view drew them, which the editor shows while it is not open. */
-function wordsOf(drawn: DrawnOutline): string {
-  return drawn.target.querySelector("[data-node-editor-words]")?.textContent ?? "";
-}
-
-/** The caret's offset in the box's text, read as the browser rows read it. */
 function caretIn(box: HTMLElement): number {
   const selection = document.getSelection();
   if (!selection?.focusNode || !box.contains(selection.focusNode)) {
-    throw new Error("the caret is outside the node editor");
+    throw new Error("The caret is outside the node editor.");
   }
   const range = document.createRange();
   range.selectNodeContents(box);
@@ -266,538 +219,595 @@ function caretIn(box: HTMLElement): number {
   return range.toString().length;
 }
 
-/** Focuses the editor's row, as the outline's keys leave it, and presses Enter there. */
-async function enterByKey(user: UserEvent, drawn: DrawnOutline): Promise<void> {
-  act(() => drawn.target.focus());
-  await user.keyboard("{Enter}");
+/** Exercise the view's text-input handlers, as proof-editor's own happy-dom tests do.
+ * The DOM does not implement the browser's default editing action for synthetic keypresses. */
+function typeIn(box: HTMLElement, text: string): void {
+  const view = views.get(box);
+  if (view === undefined) throw new Error("No real ProseMirror view was attached.");
+  act(() => {
+    for (const letter of text) {
+      const { from, to } = view.state.selection;
+      const fallback = () => view.state.tr.insertText(letter);
+      if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, letter, fallback))) {
+        view.dispatch(fallback());
+      }
+    }
+  });
 }
 
-const FIRST_READ: NodeReadAnswer = { kind: "read", content: TARGET.read, revision: "r1" };
+async function enter(row: HTMLElement) {
+  act(() => row.focus());
+  await userEvent.setup().keyboard("{Enter}");
+}
 
 async function openBox(
-  user: UserEvent,
   drawn: DrawnOutline,
   held: HeldTransport,
   read: NodeReadAnswer = FIRST_READ
 ): Promise<HTMLElement> {
-  await enterByKey(user, drawn);
+  await enter(drawn.row);
   await answer(held.reads.at(-1), read);
-  return boxOf(drawn.view);
+  const box = await within(drawn.root).findByRole("textbox", { name: NODE_EDITOR_WORDS.box });
+  await waitFor(() => expect(document.activeElement).toBe(box));
+  return box;
 }
 
-/** Every entry the reader has: Enter on the row, a press on its words, and keys typed there. */
-async function tryEveryEntry(user: UserEvent, drawn: DrawnOutline): Promise<void> {
-  await enterByKey(user, drawn);
-  const words = drawn.view.container.querySelector<HTMLElement>("[data-node-editor-words]");
-  if (words === null) throw new Error("the read-only row draws no words");
-  await user.pointer({ keys: "[MouseLeft]", target: words, offset: 3 });
-  await user.dblClick(words);
-  act(() => drawn.target.focus());
-  await user.keyboard("xyz{Backspace}");
+const cleanups: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+async function standalone(content: NodeText["content"] = rich) {
+  const root = document.body.appendChild(document.createElement("div"));
+  root.dataset.nodeEditor = "";
+  const changes: RichSnapshot[] = [];
+  const construction = mock((built: ProofEditorConstruction) => {
+    expect(built.view.dom.isContentEditable).toBe(false);
+  });
+  const editor = await createRichNodeEditor(root, {
+    content,
+    draft: null,
+    onBlur: () => {},
+    onChange: (snapshot) => changes.push(snapshot),
+    onCompositionEnd: () => {},
+    onConstructed: construction,
+    onKeyDown: () => false,
+  });
+  editor.setEditable(true);
+  editor.focus("end");
+  cleanups.push(async () => {
+    await editor.destroy();
+    expect(editor.view.isDestroyed).toBe(true);
+    expect(root.querySelector('[contenteditable="true"]')).toBeNull();
+    root.remove();
+  });
+  expect(construction).toHaveBeenCalledTimes(1);
+  return { root, editor, changes, box: editor.view.dom };
 }
 
-describe("canEditNodeInPlace", () => {
-  const transport = heldTransport().transport;
+function insert(view: EditorView, text: string) {
+  act(() => view.dispatch(view.state.tr.insertText(text)));
+}
 
-  test("D5: a document-mode owner keeps its body read-only, a transport and every right notwithstanding", () => {
-    expect(canEditNodeInPlace({ ownerMode: "document", transport })).toEqual({
-      editable: false,
-      reason: "document-mode",
-    });
-  });
+function press(view: EditorView, key: string, modifiers: KeyboardEventInit = {}) {
+  act(() =>
+    view.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        key,
+        ...modifiers,
+      })
+    )
+  );
+}
 
-  test("no scoped transport keeps the node read-only, and only then the reader's rights decide", () => {
-    expect(canEditNodeInPlace({ ownerMode: "node", transport: undefined, readOnly: true })).toEqual(
-      {
-        editable: false,
-        reason: "transport-unavailable",
-      }
-    );
-    expect(canEditNodeInPlace({ ownerMode: "node", transport, readOnly: true })).toEqual({
-      editable: false,
-      reason: "read-only",
-    });
-    expect(canEditNodeInPlace({ ownerMode: "node", transport, protectedContent: true })).toEqual({
-      editable: false,
-      reason: "protected",
-    });
-    expect(canEditNodeInPlace({ ownerMode: "node", transport, isClosed: true })).toEqual({
-      editable: false,
-      reason: "closed",
-    });
-    expect(canEditNodeInPlace({ ownerMode: "node", transport })).toEqual({
-      editable: true,
-      transport,
-    });
-  });
-});
-
-describe("the editor's text model", () => {
-  test("a change among repeated letters ends where the caret stands", () => {
-    expect(diffText("aa", "aaa", 1)).toEqual({ from: 0, to: 0, insert: "a" });
-    expect(diffText("aa", "aaa")).toEqual({ from: 2, to: 2, insert: "a" });
-    expect(diffText("abc", "axyc", 3)).toEqual({ from: 1, to: 2, insert: "xy" });
-    expect(diffText("abc", "abc")).toBeNull();
-  });
-
-  test("two insertions at one place keep their order whichever side moves", () => {
-    const own = { from: 4, to: 4, insert: "own " };
-    const theirs = { from: 4, to: 4, insert: "theirs " };
-    expect(transformEdit(theirs, own, "before")).toEqual({ from: 4, to: 4, insert: "theirs " });
-    expect(transformEdit(own, theirs, "after")).toEqual({ from: 11, to: 11, insert: "own " });
-    // A replacement never takes in text inserted at its edge.
-    expect(transformEdit({ from: 4, to: 8, insert: "" }, theirs, "before")).toEqual({
-      from: 11,
-      to: 15,
-      insert: "",
-    });
-  });
-
-  test("node-edit/two-client-and-undo: undo reverts the reader's own run of typing and keeps the other client's words", () => {
-    let state: NodeEditorState = openEditor(INITIAL_NODE_EDITOR_STATE, { read: 1, caret: "end" });
-    state = completeRead(state, 1, { kind: "read", content: "Base.", revision: "r1" });
-    for (const [at, letter] of [..." own"].entries()) {
-      state = applyLocalEdit(state, { from: 5 + at, to: 5 + at, insert: letter });
-    }
-    state = applyRemoteEdit(state, { content: "Theirs. Base.", revision: "r2" });
-    expect(sessionOf(state)?.text).toBe("Theirs. Base. own");
-    state = undoLocalEdit(state);
-    expect(sessionOf(state)?.text).toBe("Theirs. Base.");
-    expect(sessionOf(state)?.undo).toEqual([]);
-  });
-
-  test("another client's change lands under the reader's unsaved words, and a revision already held changes nothing", () => {
-    let state: NodeEditorState = openEditor(INITIAL_NODE_EDITOR_STATE, { read: 1, caret: "end" });
-    state = completeRead(state, 1, { kind: "read", content: "Base.", revision: "r1" });
-    state = applyLocalEdit(state, { from: 5, to: 5, insert: " Mine." });
-    const begun = beginSave(state);
-    if (begun === null) throw new Error("an edit asked for no save");
-    expect(begun.write).toEqual({ content: "Base. Mine.", revision: "r1" });
-    state = applyRemoteEdit(begun.state, { content: "Theirs. Base.", revision: "r2" });
-    expect(sessionOf(state)).toMatchObject({ text: "Theirs. Base. Mine.", phase: "saving" });
-    expect(applyRemoteEdit(state, { content: "Other.", revision: "r2" })).toBe(state);
-    // The save that was out lands; the merged words differ from what it stored, so the next
-    // save carries them against the revision it named.
-    state = completeSave(state, begun.write, { kind: "saved", revision: "r3" });
-    expect(sessionOf(state)).toMatchObject({ phase: "local-dirty", persisted: { revision: "r3" } });
-    expect(beginSave(state)?.write).toEqual({ content: "Theirs. Base. Mine.", revision: "r3" });
-  });
-
-  test("closing keeps a session whose words are not stored, and lets a stored one go", () => {
-    let state: NodeEditorState = openEditor(INITIAL_NODE_EDITOR_STATE, { read: 1, caret: "end" });
-    state = completeRead(state, 1, { kind: "read", content: "Base.", revision: "r1" });
-    expect(closeEditor(state)).toEqual(INITIAL_NODE_EDITOR_STATE);
-    state = applyLocalEdit(state, { from: 5, to: 5, insert: "!" });
-    expect(sessionOf(closeEditor(state))?.text).toBe("Base.!");
-  });
-});
-
-describe("RO: a node that stays read-only", () => {
-  test("RO-01, RO-02, RO-05 (D5): a document-mode owner's body mounts no editor, sends nothing, and says where its text is edited", async () => {
-    const held = heldTransport();
-    const drawn = drawOutline({ ownerMode: "document", transport: held.transport });
-    const user = userEvent.setup();
-    const before = drawn.neighbours();
-    await tryEveryEntry(user, drawn);
-    expect(editables()).toEqual([]);
-    expect(
-      document.querySelectorAll("[data-staged-document], [data-node-editor] [data-document]")
-    ).toHaveLength(0);
-    expect(statusOf(drawn.view)).toBe(NODE_EDITOR_WORDS.read_only["document-mode"]);
-    expect([held.reads.length, held.saves.length, held.listeners.length]).toEqual([0, 0, 0]);
-    expect(wordsOf(drawn)).toBe(TARGET.drawn);
-    expect(drawn.neighbours()).toEqual(before);
-    expect(editorRoot(drawn.view).getAttribute("data-node-edit-state")).toBe("read-only");
-  });
-
-  test("RO-03: Documents' own editor beside a read-only body stays the one editable region and takes the reader's words", async () => {
-    const held = heldTransport();
-    const drawn = drawOutline(
-      { ownerMode: "document", transport: held.transport },
-      // biome-ignore lint/a11y/useSemanticElements: the case draws Documents' editor as its editable region, which a textarea is not.
-      <div
-        contentEditable
-        data-documents-editor=""
-        role="textbox"
-        suppressContentEditableWarning
-        tabIndex={0}
-      >
-        Dune document words.
-      </div>
-    );
-    const user = userEvent.setup();
-    await tryEveryEntry(user, drawn);
-    const documents = within(drawn.view.container).getByRole("textbox");
-    expect(editables()).toEqual([documents]);
-    await user.click(documents);
-    await user.keyboard(" Elm persisted document words.");
-    expect(documents.textContent).toBe("Dune document words. Elm persisted document words.");
-    expect([held.reads.length, held.saves.length]).toEqual([0, 0]);
-  });
-
-  test("RO-01, RO-04: with no scoped write path the node stays read-only and the row names that limit", async () => {
-    const drawn = drawOutline({ ownerMode: "node", transport: undefined });
-    const user = userEvent.setup();
-    await tryEveryEntry(user, drawn);
-    expect(editables()).toEqual([]);
-    expect(statusOf(drawn.view)).toBe(NODE_EDITOR_WORDS.read_only["transport-unavailable"]);
-    expect(statusOf(drawn.view)).toContain("write path");
-    expect(wordsOf(drawn)).toBe(TARGET.drawn);
-  });
-
-  test("NE-07: a node the reader may not edit, a protected block and a closed issue's node refuse editing and say so", async () => {
-    for (const facts of [{ readOnly: true }, { protectedContent: true }, { isClosed: true }]) {
-      const held = heldTransport();
-      const drawn = drawOutline({ ownerMode: "node", transport: held.transport, ...facts });
-      const user = userEvent.setup();
-      const before = drawn.neighbours();
-      expect(statusOf(drawn.view)).toBe("");
-      await tryEveryEntry(user, drawn);
-      expect(editables()).toEqual([]);
-      expect(drawn.target.textContent).toMatch(/read.only|protected|cannot edit/i);
-      expect([held.reads.length, held.saves.length]).toEqual([0, 0]);
-      expect(drawn.neighbours()).toEqual(before);
-      drawn.view.unmount();
+describe("real single-node rich content", () => {
+  test("a construction closed during mounting destroys its real view", async () => {
+    const root = document.body.appendChild(document.createElement("div"));
+    let construction: ProofEditorConstruction | undefined;
+    try {
+      await expect(
+        createRichNodeEditor(root, {
+          content: rich,
+          draft: null,
+          onBlur: () => {},
+          onChange: () => {},
+          onCompositionEnd: () => {},
+          onConstructed: (built) => {
+            construction = built;
+            void built.destroy();
+          },
+          onKeyDown: () => false,
+        })
+      ).rejects.toThrow("closed");
+      expect(construction?.view.isDestroyed).toBe(true);
+      expect(root.querySelector('[contenteditable="true"]')).toBeNull();
+    } finally {
+      await construction?.destroy();
+      root.remove();
     }
   });
+
+  test("NE-02: pmViewDesc holds the canonical marks, reference link, and image atom", async () => {
+    const { box, editor, changes } = await standalone();
+    expect(documentOf(box)).toEqual(rich);
+    expect(box.querySelector("strong")?.textContent).toBe("bold");
+    expect(box.querySelector("em")?.textContent).toBe("italic");
+    expect(box.querySelector("code")?.textContent).toBe("code");
+    expect(box.querySelector("a")?.getAttribute("href")).toBe("dispatch://TREE-1/spec#b-other");
+    expect(box.querySelector("img")?.getAttribute("src")).toBe("https://example.test/picture.png");
+    expect(changes).toEqual([]);
+    insert(editor.view, " own");
+    const saved = changes.at(-1)?.document;
+    expect(JSON.stringify(saved)).toContain('"marks"');
+    expect(JSON.stringify(saved)).toContain('"type":"image"');
+    expect(JSON.stringify(saved)).toContain("dispatch://TREE-1/spec#b-other");
+    expect(box.textContent).not.toContain(ABOVE);
+    expect(box.textContent).not.toContain(BELOW);
+  });
+
+  test("Markdown and ordinary text use the same rich schema without flattening", async () => {
+    const marked = await standalone("**Bold** and *italic* with `code`.");
+    expect(marked.box.querySelector("strong")?.textContent).toBe("Bold");
+    insert(marked.editor.view, " own");
+    expect(marked.editor.snapshot().content).toContain("**Bold**");
+    const plain = await standalone("Ordinary words.");
+    expect(plain.box.textContent).toBe("Ordinary words.");
+  });
+
+  test("Shift+Enter inserts a hard break, and rich HTML paste keeps marks and atoms", async () => {
+    const { editor, box } = await standalone();
+    press(editor.view, "Enter", { shiftKey: true, keyCode: 13 });
+    expect(box.querySelector("br")).not.toBeNull();
+    expect(JSON.stringify(documentOf(box))).toContain('"type":"hardbreak"');
+    act(() => {
+      editor.view.pasteHTML(
+        '<p><strong>Pasted bold</strong> <em>italic</em> <code>code</code> ' +
+        '<a href="https://example.test/ref">link</a>' +
+        '<img src="https://example.test/paste.png" alt="paste atom"></p>'
+      );
+    });
+    expect(box.querySelectorAll("strong").length).toBeGreaterThan(1);
+    expect(JSON.stringify(documentOf(box))).toContain("Pasted bold");
+    expect(JSON.stringify(documentOf(box))).toContain("https://example.test/paste.png");
+    expect(JSON.stringify(documentOf(box))).toContain("https://example.test/ref");
+  });
+
+  test("NE-05: local Undo/Redo maps through remote rich edits and cannot touch another node", async () => {
+    const own = await standalone();
+    const neighbour = await standalone("Other node.");
+    const neighbourBefore = documentOf(neighbour.box);
+    const base = own.editor.snapshot().document;
+    insert(own.editor.view, " Cedar own edit.");
+    const remote = own.editor.parse(base);
+    const first = remote.firstChild;
+    if (first === null) throw new Error("The rich fixture has no paragraph.");
+    const prefix = own.editor.view.state.schema.text("Dune remote edit. ");
+    const latest = remote.copy(
+      remote.content.replaceChild(0, first.copy(first.content.addToStart(prefix)))
+    );
+    const merged = own.editor.merge(base, latest.toJSON() as DocumentJSON);
+    expect(merged).not.toBeNull();
+    expect(own.box.textContent).toContain("Dune remote edit.");
+    expect(own.box.textContent).toContain("Cedar own edit.");
+    press(own.editor.view, "z", { ctrlKey: true, keyCode: 90 });
+    expect(own.box.textContent).toContain("Dune remote edit.");
+    expect(own.box.textContent).not.toContain("Cedar own edit.");
+    expect(own.box.querySelector("strong")?.textContent).toBe("bold");
+    expect(own.box.querySelector("img")).not.toBeNull();
+    press(own.editor.view, "Z", { ctrlKey: true, keyCode: 90, shiftKey: true });
+    expect(own.box.textContent).toContain("Cedar own edit.");
+    expect(documentOf(neighbour.box)).toEqual(neighbourBefore);
+  });
+
+  test("NE-03: pointer offsets before and after a labelled atom become ProseMirror boundaries", async () => {
+    const tree = parser.parseMarkdown("Before <span> after").toJSON() as DocumentJSON;
+    const { editor, box } = await standalone(tree);
+    const atom = box.querySelector("span[data-type], span");
+    if (atom === null) throw new Error("The fixture's inline HTML atom was not drawn.");
+    const range = document.createRange();
+    range.selectNodeContents(box);
+    range.setEndBefore(atom);
+    const before = range.toString().length;
+    const after = before + (atom.textContent?.length ?? 0);
+    editor.focus(before);
+    expect(caretIn(box)).toBe(before);
+    editor.focus(after);
+    expect(caretIn(box)).toBe(after);
+  });
 });
 
-describe("NE: the one-node editor", () => {
-  test("node-edit/keyboard-entry, node-edit/read-completes (NE-01, NE-02): Enter reads the node and opens one box holding its read text alone", async () => {
+describe("NE: node sessions and reserved row layout", () => {
+  test("a remote snapshot cannot replace a refused write's Retry precondition", async () => {
+    const held = heldTransport();
+    const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
+    const box = await openBox(drawn, held, { kind: "read", content: rich, revision: TOKEN });
+    typeIn(box, " own");
+    const first = rich.content?.[0];
+    if (first === undefined) throw new Error("The rich fixture has no paragraph.");
+    held.remote({
+      content: {
+        ...rich,
+        content: [
+          {
+            ...first,
+            content: [{ type: "text", text: "Remote. " }, ...(first.content ?? [])],
+          },
+        ],
+      },
+      revision: "remote-r2",
+    });
+    await answer(held.saves[0], { kind: "conflict", reason: "The original write was refused." });
+    expect(drawn.root.dataset.persistedRevision).toBe("remote-r2");
+    await userEvent.setup().click(within(drawn.status).getByRole("button", {
+      name: NODE_EDITOR_WORDS.retry,
+      exact: true,
+    }));
+    expect(held.saves[1]?.write.revision).toBe(TOKEN);
+    expect(held.reads).toHaveLength(1);
+    expect(box.textContent).toContain("Remote.");
+    expect(box.textContent).toContain("own");
+  });
+
+  test("NE-03: selecting words opens nothing; a pointer caret enters at that offset", async () => {
     const held = heldTransport();
     const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
     const user = userEvent.setup();
-    const before = drawn.neighbours();
-    await enterByKey(user, drawn);
-    expect(held.reads.map((read) => read.nodeId)).toEqual([TARGET.id]);
-    expect(statusOf(drawn.view)).toBe(NODE_EDITOR_WORDS.loading);
-    expect(editables()).toEqual([]);
-    expect(wordsOf(drawn)).toBe(TARGET.drawn);
-
-    await answer(held.reads[0], FIRST_READ);
-    const box = boxOf(drawn.view);
-    expect(editables()).toEqual([box]);
-    expect(drawn.target.contains(box)).toBe(true);
-    expect(box.textContent).toBe(TARGET.read);
-    expect(box.textContent).not.toContain(ABOVE.words);
-    expect(box.textContent).not.toContain(BELOW.words);
-    expect(document.activeElement).toBe(box);
-    expect(caretIn(box)).toBe(TARGET.read.length);
-    expect(statusOf(drawn.view)).toBe("");
-    expect(editorRoot(drawn.view).getAttribute("data-node-edit-state")).toBe("ready");
-    expect(editorRoot(drawn.view).getAttribute("data-persisted-revision")).toBe("r1");
-    expect(drawn.neighbours()).toEqual(before);
-    expect(
-      document.querySelectorAll("[data-staged-document], [data-node-editor] [data-document]")
-    ).toHaveLength(0);
-    expect(held.listeners.map((listener) => listener.nodeId)).toEqual([TARGET.id]);
-
-    // The first save is made against the read's revision.
-    await user.keyboard("!");
-    expect(held.saves.map(({ nodeId, write }) => [nodeId, write])).toEqual([
-      [TARGET.id, { content: `${TARGET.read}!`, revision: "r1" }],
-    ]);
-  });
-
-  test("node-edit/pointer-caret-boundaries (NE-03): a press in the words opens the box with the caret where it landed; a press that selects opens nothing", async () => {
-    const held = heldTransport();
-    const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    const words = drawn.view.container.querySelector<HTMLElement>("[data-node-editor-words]");
-    if (words === null) throw new Error("the row draws no words");
-
+    const words = drawn.root.querySelector<HTMLElement>("[data-node-editor-words]");
+    if (words === null) throw new Error("The row has no drawn words.");
     await user.pointer([
       { keys: "[MouseLeft>]", target: words, offset: 0 },
       { target: words, offset: 5 },
       { keys: "[/MouseLeft]", target: words, offset: 5 },
     ]);
     expect(held.reads).toHaveLength(0);
-
     await user.pointer({ keys: "[MouseLeft]", target: words, offset: 5 });
-    expect(held.reads.map((read) => read.nodeId)).toEqual([TARGET.id]);
     await answer(held.reads[0], FIRST_READ);
-    const box = boxOf(drawn.view);
-    expect(editables()).toEqual([box]);
-    expect(drawn.target.querySelectorAll('[contenteditable="true"]')).toHaveLength(1);
+    const box = await within(drawn.root).findByRole("textbox", { name: NODE_EDITOR_WORDS.box });
+    await waitFor(() => expect(document.activeElement).toBe(box));
     expect(caretIn(box)).toBe(5);
   });
 
-  test("node-edit/local-to-pending (NE-11): typed words show at once, and the editor says Saving, never Saved, while the save is out", async () => {
+  test("NE-05: the subscribed remote snapshot maps local Undo onto its acknowledged revision", async () => {
     const held = heldTransport();
     const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    const box = await openBox(user, drawn, held);
-    await user.keyboard(" Elm");
-    expect(box.textContent).toBe(`${TARGET.read} Elm`);
-    expect(held.saves.map((save) => save.write)).toEqual([
-      { content: `${TARGET.read} `, revision: "r1" },
-    ]);
-    expect(statusOf(drawn.view)).toBe(NODE_EDITOR_WORDS.saving);
-    expect(statusOf(drawn.view)).not.toMatch(/saved/i);
-    expect(editorRoot(drawn.view).getAttribute("data-node-edit-state")).toBe("saving");
-    expect(editorRoot(drawn.view).getAttribute("data-persisted-revision")).toBe("r1");
-  });
-
-  test("node-edit/acknowledged-save (NE-04): each acknowledgment advances the revision the next save names, and Saved shows once the words are stored", async () => {
-    const held = heldTransport();
-    const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    const before = drawn.neighbours();
-    const box = await openBox(user, drawn, held);
-    await user.keyboard(" Elm");
-
+    const box = await openBox(drawn, held, { kind: "read", content: rich, revision: TOKEN });
+    typeIn(box, " Cedar own edit.");
     await answer(held.saves[0], { kind: "saved", revision: "r2" });
-    expect(held.saves.map((save) => save.write)).toEqual([
-      { content: `${TARGET.read} `, revision: "r1" },
-      { content: `${TARGET.read} Elm`, revision: "r2" },
-    ]);
-    expect(statusOf(drawn.view)).toBe(NODE_EDITOR_WORDS.saving);
-    expect(editorRoot(drawn.view).getAttribute("data-persisted-revision")).toBe("r2");
-
     await answer(held.saves[1], { kind: "saved", revision: "r3" });
-    expect(statusOf(drawn.view)).toBe(NODE_EDITOR_WORDS.saved);
-    expect(editorRoot(drawn.view).getAttribute("data-node-edit-state")).toBe("saved");
-    expect(editorRoot(drawn.view).getAttribute("data-persisted-revision")).toBe("r3");
-    expect(held.saves).toHaveLength(2);
-    expect(held.saves.every((save) => save.nodeId === TARGET.id)).toBe(true);
-    expect(box.textContent).toBe(`${TARGET.read} Elm`);
-    expect(drawn.neighbours()).toEqual(before);
+    const saved = documentOf(box);
+    const first = saved.content?.[0];
+    if (first === undefined) throw new Error("The rich fixture has no paragraph.");
+    const latest: DocumentJSON = {
+      ...saved,
+      content: [
+        {
+          ...first,
+          content: [{ type: "text", text: "Dune remote edit. " }, ...(first.content ?? [])],
+        },
+      ],
+    };
+    held.remote({ content: latest, revision: "r4" });
+    expect(box.textContent).toContain("Dune remote edit.");
+    expect(box.textContent).toContain("Cedar own edit.");
+    await userEvent.setup().keyboard("{Control>}z{/Control}");
+    expect(box.textContent).not.toContain("Cedar own edit.");
+    expect(box.textContent).toContain("Dune remote edit.");
+    expect(held.saves.at(-1)?.write.revision).toBe("r4");
+    expect(JSON.stringify(held.saves.at(-1)?.write.content)).toContain('"type":"image"');
+    expect(box.querySelector("strong")?.textContent).toBe("bold");
   });
 
-  test("node-edit/save-refused (NE-06): a refusal keeps the words and shows its reason; the reader's next edit saves again", async () => {
+  test("an explicit merge reads the latest revision, unlike Retry", async () => {
     const held = heldTransport();
     const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    const before = drawn.neighbours();
-    const box = await openBox(user, drawn, held);
-    await user.keyboard(" Elm local words stay.");
-    const reason = "Writes to this text are paused.";
-
-    await answer(held.saves[0], { kind: "refused", reason });
-    expect(box.textContent).toBe(`${TARGET.read} Elm local words stay.`);
-    expect(statusOf(drawn.view)).toBe(`${NODE_EDITOR_WORDS.save_refused} ${reason}`);
-    expect(statusOf(drawn.view)).not.toMatch(/saved/i);
-    expect(editorRoot(drawn.view).getAttribute("data-node-edit-state")).toBe("save-refused");
-    expect(held.saves).toHaveLength(1);
-    expect(drawn.neighbours()).toEqual(before);
-
-    await user.keyboard("!");
-    expect(held.saves.map((save) => save.write)).toEqual([
-      { content: `${TARGET.read} `, revision: "r1" },
-      { content: `${TARGET.read} Elm local words stay.!`, revision: "r1" },
-    ]);
-    expect(statusOf(drawn.view)).toBe(NODE_EDITOR_WORDS.saving);
-  });
-
-  test("a save whose promise rejects reads as a refusal with the error's words", async () => {
-    const held = heldTransport();
-    const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    const box = await openBox(user, drawn, held);
-    await user.keyboard("!");
-    await fail(held.saves[0], new Error("Dispatch could not be reached."));
-    expect(box.textContent).toBe(`${TARGET.read}!`);
-    expect(statusOf(drawn.view)).toBe(
-      `${NODE_EDITOR_WORDS.save_refused} Dispatch could not be reached.`
-    );
-  });
-
-  test("node-edit/revision-conflict (NE-06): a conflict keeps the words, shows its reason, and the merge saves them over the latest text", async () => {
-    const held = heldTransport();
-    const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    const box = await openBox(user, drawn, held);
-    await user.keyboard(" Elm");
-    const reason = "The text changed since revision r1.";
-
-    await answer(held.saves[0], { kind: "conflict", reason });
-    expect(box.textContent).toBe(`${TARGET.read} Elm`);
-    expect(statusOf(drawn.view)).toBe(`${NODE_EDITOR_WORDS.conflict} ${reason}`);
-    expect(statusOf(drawn.view)).not.toMatch(/saved/i);
-    const merge = within(editorRoot(drawn.view)).getByRole("button", {
+    const box = await openBox(drawn, held, { kind: "read", content: rich, revision: TOKEN });
+    typeIn(box, " Elm");
+    await answer(held.saves[0], { kind: "conflict", reason: "Changed by another reader." });
+    await userEvent.setup().click(within(drawn.status).getByRole("button", {
       name: NODE_EDITOR_WORDS.merge,
-    });
-    // Words typed while the conflict stands are kept, and sent with the merge.
-    await user.keyboard(" Fir");
-    expect(held.saves).toHaveLength(1);
-
-    await user.click(merge);
-    expect(held.reads.map((read) => read.nodeId)).toEqual([TARGET.id, TARGET.id]);
-    expect(statusOf(drawn.view)).toBe(NODE_EDITOR_WORDS.merging);
-    expect(document.activeElement).toBe(box);
-
+      exact: true,
+    }));
+    expect(drawn.message()).toBe(NODE_EDITOR_WORDS.merging);
+    const first = rich.content?.[0];
+    if (first === undefined) throw new Error("The rich fixture has no paragraph.");
     await answer(held.reads[1], {
       kind: "read",
-      content: `Dune remote. ${TARGET.read}`,
+      content: {
+        ...rich,
+        content: [
+          {
+            ...first,
+            content: [{ type: "text", text: "Dune remote. " }, ...(first.content ?? [])],
+          },
+        ],
+      },
       revision: "r5",
     });
-    expect(box.textContent).toBe(`Dune remote. ${TARGET.read} Elm Fir`);
-    expect(held.saves.map((save) => save.write).at(-1)).toEqual({
-      content: `Dune remote. ${TARGET.read} Elm Fir`,
-      revision: "r5",
-    });
-    expect(
-      within(editorRoot(drawn.view)).queryByRole("button", { name: NODE_EDITOR_WORDS.merge })
-    ).toBeNull();
+    expect(box.textContent).toContain("Dune remote.");
+    expect(box.textContent).toContain("Elm");
+    expect(held.saves.at(-1)?.write.revision).toBe("r5");
+    expect(drawn.message()).toBe(NODE_EDITOR_WORDS.saving);
   });
 
-  test("node-edit/two-client-and-undo (NE-05): another client's update shows live, and Ctrl+Z reverts only the reader's own words", async () => {
+  test("NE-08: leaving a clean view releases its subscription and next entry reads again", async () => {
     const held = heldTransport();
     const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    const box = await openBox(user, drawn, held, {
-      kind: "read",
-      content: "Base words.",
-      revision: "r1",
-    });
-    await user.keyboard(" Cedar own edit.");
-    await answer(held.saves[0], { kind: "saved", revision: "r2" });
-    await answer(held.saves[1], { kind: "saved", revision: "r3" });
-    expect(statusOf(drawn.view)).toBe(NODE_EDITOR_WORDS.saved);
-
-    held.remote(TARGET.id, {
-      content: "Dune remote edit. Base words. Cedar own edit.",
-      revision: "r4",
-    });
-    expect(box.textContent).toBe("Dune remote edit. Base words. Cedar own edit.");
-    expect(caretIn(box)).toBe(box.textContent?.length);
-    expect(held.saves).toHaveLength(2);
-
-    await user.keyboard("{Control>}z{/Control}");
-    expect(box.textContent).toBe("Dune remote edit. Base words.");
-    expect(held.saves.map((save) => save.write).at(-1)).toEqual({
-      content: "Dune remote edit. Base words.",
-      revision: "r4",
-    });
+    await openBox(drawn, held);
+    await userEvent.setup().keyboard("{Escape}");
+    expect(document.activeElement).toBe(drawn.row);
+    expect(held.listeners.size).toBe(0);
+    expect(sessionOf(nodeEditorSession(TARGET, held.transport).getSnapshot())).toBeNull();
+    await openBox(drawn, held);
+    expect(held.reads).toHaveLength(2);
   });
 
-  test("node-edit/escape-to-row (NE-08): Escape closes the box and puts the focus on the row, and no outer Escape runs in that press", async () => {
+  test("NE-10: a rejected canonical read keeps its actual error and sends no write", async () => {
     const held = heldTransport();
     const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    await openBox(user, drawn, held);
-    // The Enter that opened the editor was the outline's to hear; the Escape is not.
-    drawn.heard.length = 0;
-    const escapes: KeyboardEvent[] = [];
-    const listen = (event: KeyboardEvent) => {
-      if (event.key === "Escape") escapes.push(event);
-    };
-    document.addEventListener("keydown", listen);
-    try {
-      await user.keyboard("{Escape}");
-    } finally {
-      document.removeEventListener("keydown", listen);
-    }
-    expect(editables()).toEqual([]);
-    expect(drawn.returned).toHaveBeenCalledTimes(1);
-    expect(document.activeElement).toBe(drawn.target);
-    expect(escapes).toEqual([]);
-    expect(drawn.heard).toEqual([]);
-    expect(wordsOf(drawn)).toBe(TARGET.drawn);
-    expect(editorRoot(drawn.view).getAttribute("data-node-edit-state")).toBe("reading");
-    // A session whose words were all stored is let go: its live changes are no longer heard.
-    expect(held.listeners).toHaveLength(0);
-  });
-
-  test("Escape keeps words not stored yet: the next entry goes on with them, without a read", async () => {
-    const held = heldTransport();
-    const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    await openBox(user, drawn, held);
-    await user.keyboard(" Elm");
-    await answer(held.saves[0], { kind: "refused", reason: "Paused." });
-    await user.keyboard("{Escape}");
-    expect(editables()).toEqual([]);
-    expect(statusOf(drawn.view)).toBe(`${NODE_EDITOR_WORDS.save_refused} Paused.`);
-
-    await enterByKey(user, drawn);
-    expect(held.reads).toHaveLength(1);
-    expect(boxOf(drawn.view).textContent).toBe(`${TARGET.read} Elm`);
-  });
-
-  test("NE-09: an input method's composition sends nothing, Enter included, until it ends", async () => {
-    const held = heldTransport();
-    const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    const box = await openBox(user, drawn, held);
-    act(() => {
-      box.dispatchEvent(new Event("compositionstart", { bubbles: true }));
-      box.append("あ");
-      box.dispatchEvent(
-        new InputEvent("input", {
-          bubbles: true,
-          data: "あ",
-          inputType: "insertCompositionText",
-          isComposing: true,
-        })
-      );
-      box.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          bubbles: true,
-          isComposing: true,
-          key: "Enter",
-          keyCode: 229,
-        })
-      );
+    await enter(drawn.row);
+    const read = held.reads[0];
+    if (read === undefined) throw new Error("No native read was sent.");
+    await act(async () => {
+      read.answer.reject(new Error("Dispatch could not be reached."));
+      await read.answer.promise.catch(() => undefined);
     });
-    expect(boxOf(drawn.view)).toBe(box);
+    expect(drawn.message()).toContain("Dispatch could not be reached.");
+    expect(drawn.root.querySelector('[contenteditable="true"]')).toBeNull();
     expect(held.saves).toHaveLength(0);
-    expect(editorRoot(drawn.view).getAttribute("data-node-edit-state")).toBe("ready");
-
-    act(() => {
-      box.dispatchEvent(new Event("compositionend", { bubbles: true }));
-    });
-    expect(held.saves.map((save) => save.write)).toEqual([
-      { content: `${TARGET.read}あ`, revision: "r1" },
-    ]);
-    expect(document.activeElement).toBe(box);
   });
 
-  test("node-edit/open-refused (NE-10): a refused read keeps the row's words, says why and opens nothing; a later open reads only that node", async () => {
+  test("NE-01/02: entry waits for the native read, mounts only that rich node, and keeps D11 boxes", async () => {
     const held = heldTransport();
     const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
     const before = drawn.neighbours();
-    await enterByKey(user, drawn);
-    await answer(held.reads[0], { kind: "refused", reason: "You may not read this text." });
-    expect(editables()).toEqual([]);
-    expect(wordsOf(drawn)).toContain(TARGET.drawn);
-    expect(statusOf(drawn.view)).toBe(
-      `${NODE_EDITOR_WORDS.open_refused} You may not read this text.`
-    );
-    expect(editorRoot(drawn.view).getAttribute("data-node-edit-state")).toBe("open-refused");
-    expect(held.saves).toHaveLength(0);
+    const slot = drawn.status;
+    const layout = slot.className;
+    expect(slot.classList.contains("h-5")).toBe(true);
+    expect(slot.classList.contains("min-h-5")).toBe(true);
+    await enter(drawn.row);
+    expect(held.reads.map((call) => call.nodeId)).toEqual([TARGET]);
+    expect(drawn.message()).toBe(NODE_EDITOR_WORDS.loading);
+    expect(drawn.root.querySelector('[contenteditable="true"]')).toBeNull();
+    await answer(held.reads[0], { kind: "read", content: rich, revision: TOKEN });
+    const box = await within(drawn.root).findByRole("textbox", { name: NODE_EDITOR_WORDS.box });
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    expect(documentOf(box)).toEqual(rich);
+    expect(document.querySelectorAll('[contenteditable="true"]')).toHaveLength(1);
+    expect(drawn.root.querySelector("[data-staged-document], [data-document]")).toBeNull();
+    expect(drawn.root.querySelector("[data-node-editor-host]")?.classList.contains("absolute")).toBe(true);
+    expect(drawn.root.querySelector("[data-node-editor-words]")?.classList.contains("invisible")).toBe(true);
+    expect(drawn.root.querySelector("[data-node-editor-words]")?.textContent).toBe(DRAWN);
+    expect(drawn.status).toBe(slot);
+    expect(slot.className).toBe(layout);
     expect(drawn.neighbours()).toEqual(before);
-
-    await enterByKey(user, drawn);
-    expect(held.reads.map((read) => read.nodeId)).toEqual([TARGET.id, TARGET.id]);
-    await answer(held.reads[1], FIRST_READ);
-    expect(boxOf(drawn.view).textContent).toBe(TARGET.read);
+    expect(drawn.root.dataset.persistedRevision).toBe(TOKEN);
+    typeIn(box, "!");
+    expect(held.saves[0]?.nodeId).toBe(TARGET);
+    expect(held.saves[0]?.write.revision).toBe(TOKEN);
+    expect(JSON.stringify(held.saves[0]?.write.content)).toContain('"type":"image"');
   });
 
-  test("a read whose promise rejects keeps the row read-only with the error's words", async () => {
+  test("NE-04/11: held writes never say Saved; each acknowledgment supplies the next revision", async () => {
     const held = heldTransport();
     const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    await enterByKey(user, drawn);
-    await fail(held.reads[0], new Error("Dispatch could not be reached."));
-    expect(editables()).toEqual([]);
-    expect(statusOf(drawn.view)).toBe(
-      `${NODE_EDITOR_WORDS.open_refused} Dispatch could not be reached.`
-    );
+    const box = await openBox(drawn, held);
+    const before = drawn.neighbours();
+    typeIn(box, " Elm");
+    expect(box.textContent).toContain("Elm");
+    expect(held.saves).toHaveLength(1);
+    expect(drawn.message()).toBe(NODE_EDITOR_WORDS.saving);
+    expect(drawn.status.textContent).not.toContain("Saved");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(drawn.message()).toBe(NODE_EDITOR_WORDS.saving);
+    await answer(held.saves[0], { kind: "saved", revision: "r2" });
+    expect(held.saves).toHaveLength(2);
+    expect(held.saves[1]?.write.revision).toBe("r2");
+    expect(drawn.message()).toBe(NODE_EDITOR_WORDS.saving);
+    await answer(held.saves[1], { kind: "saved", revision: "r3" });
+    expect(drawn.message()).toBe(NODE_EDITOR_WORDS.saved);
+    expect(drawn.status.textContent).toBe(NODE_EDITOR_WORDS.saved);
+    expect(drawn.root.dataset.persistedRevision).toBe("r3");
+    expect(drawn.neighbours()).toEqual(before);
+    expect(drawn.status.classList.contains("h-5")).toBe(true);
   });
 
-  test("Enter in the box is a line break in the node's text, saved as the reader's edit", async () => {
+  test("NE-06: refusal and conflict keep rich drafts; Retry preserves the exact precondition", async () => {
+    for (const kind of ["refused", "conflict"] as const) {
+      const held = heldTransport();
+      const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
+      const box = await openBox(drawn, held, { kind: "read", content: rich, revision: TOKEN });
+      const before = drawn.neighbours();
+      typeIn(box, " Elm local words stay.");
+      const draft = documentOf(box);
+      await answer(held.saves[0], { kind, reason: "This text cannot be stored yet." });
+      expect(documentOf(box)).toEqual(draft);
+      expect(drawn.message()).toContain("This text cannot be stored yet.");
+      expect(drawn.status.textContent).not.toContain("Saved");
+      await userEvent.setup().click(within(drawn.status).getByRole("button", { name: "Retry", exact: true }));
+      expect(held.saves).toHaveLength(2);
+      expect(held.reads).toHaveLength(1);
+      expect(held.saves[1]?.write).toEqual({ content: draft, revision: TOKEN });
+      expect(drawn.neighbours()).toEqual(before);
+      drawn.view.unmount();
+    }
+  });
+
+  test("a rejected write exposes the actual reason and retains the draft", async () => {
     const held = heldTransport();
     const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
-    const user = userEvent.setup();
-    const box = await openBox(user, drawn, held);
-    await user.keyboard("{Enter}");
-    expect(box.textContent).toBe(`${TARGET.read}\n`);
-    expect(caretIn(box)).toBe(TARGET.read.length + 1);
-    await user.keyboard("x");
-    expect(box.textContent).toBe(`${TARGET.read}\nx`);
-    expect(box.children).toHaveLength(0);
-    expect(held.saves.at(0)?.write).toEqual({ content: `${TARGET.read}\n`, revision: "r1" });
+    const box = await openBox(drawn, held);
+    typeIn(box, "!");
+    const call = held.saves[0];
+    if (call === undefined) throw new Error("The edit did not send a write.");
+    await act(async () => {
+      call.answer.reject(new Error("Dispatch could not be reached."));
+      await call.answer.promise.catch(() => undefined);
+    });
+    expect(drawn.message()).toContain("Dispatch could not be reached.");
+    expect(box.textContent).toContain("!");
+  });
+
+  test("NE-08: Escape closes before outer handlers and resumes a failed draft without another read", async () => {
+    const held = heldTransport();
+    const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
+    const box = await openBox(drawn, held);
+    typeIn(box, " Elm");
+    await answer(held.saves[0], { kind: "refused", reason: "Paused." });
+    const before = documentOf(box);
+    drawn.heard.length = 0;
+    await userEvent.setup().keyboard("{Escape}");
+    expect(drawn.root.querySelector('[contenteditable="true"]')).toBeNull();
+    expect(document.activeElement).toBe(drawn.row);
+    expect(drawn.returned).toHaveBeenCalledTimes(1);
+    expect(drawn.heard).toEqual([]);
+    expect(drawn.message()).toContain("Paused.");
+    await enter(drawn.row);
+    const resumed = await within(drawn.root).findByRole("textbox", { name: NODE_EDITOR_WORDS.box });
+    await waitFor(() => expect(document.activeElement).toBe(resumed));
+    expect(documentOf(resumed)).toEqual(before);
+    expect(held.reads).toHaveLength(1);
+  });
+
+  test("blur, navigation, and a late refusal retain a host/node-scoped draft", async () => {
+    const held = heldTransport();
+    const facts: Facts = { ownerMode: "node", transport: held.transport };
+    const drawn = drawOutline(facts);
+    const box = await openBox(drawn, held, { kind: "read", content: rich, revision: TOKEN });
+    typeIn(box, " Elm");
+    const draft = documentOf(box);
+    fireEvent.blur(box, { relatedTarget: drawn.row });
+    drawn.view.unmount();
+    await answer(held.saves[0], { kind: "refused", reason: "Still paused." });
+    const remounted = drawOutline(facts);
+    await enter(remounted.row);
+    const resumed = await within(remounted.root).findByRole("textbox", { name: NODE_EDITOR_WORDS.box });
+    await waitFor(() => expect(document.activeElement).toBe(resumed));
+    expect(documentOf(resumed)).toEqual(draft);
+    expect(remounted.message()).toContain("Still paused.");
+    expect(held.reads).toHaveLength(1);
+    expect(sessionOf(nodeEditorSession("another-node", held.transport).getSnapshot())).toBeNull();
+    expect(sessionOf(nodeEditorSession(TARGET, heldTransport().transport).getSnapshot())).toBeNull();
+  });
+
+  test("Cmd+Enter keeps a pending draft; Discard is unavailable until that write answers", async () => {
+    const held = heldTransport();
+    const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
+    const box = await openBox(drawn, held);
+    typeIn(box, "!");
+    fireEvent.keyDown(box, { key: "Enter", metaKey: true });
+    expect(document.activeElement).toBe(drawn.row);
+    const discard = within(drawn.status).getByRole("button", { name: "Discard", exact: true });
+    expect(discard).toBeDisabled();
+    await answer(held.saves[0], { kind: "refused", reason: "Paused." });
+    expect(discard).not.toBeDisabled();
+    await userEvent.setup().click(discard);
+    expect(sessionOf(nodeEditorSession(TARGET, held.transport).getSnapshot())).toBeNull();
+    expect(drawn.status.textContent).toBe("");
+  });
+
+  test("NE-09: composition updates remain local until composition ends, Enter included", async () => {
+    const held = heldTransport();
+    const store = nodeEditorSession(TARGET, held.transport);
+    store.setEditable(true);
+    store.enter("end");
+    await answer(held.reads[0], { kind: "read", content: rich, revision: TOKEN });
+    let construction: ProofEditorConstruction | undefined;
+    const root = document.body.appendChild(document.createElement("div"));
+    let editor: RichNodeEditor | undefined;
+    try {
+      editor = await createRichNodeEditor(root, {
+        content: rich,
+        draft: null,
+        onBlur: () => {},
+        onChange: store.change,
+        onCompositionEnd: store.save,
+        onConstructed: (built) => {
+          construction = built;
+        },
+        onKeyDown: () => false,
+      });
+      const mounted = editor;
+      store.attach(mounted);
+      mounted.setEditable(true);
+      mounted.focus("end");
+      fireEvent.compositionStart(mounted.view.dom);
+      expect(mounted.view.composing).toBe(true);
+      insert(mounted.view, "あ");
+      press(mounted.view, "Enter", { isComposing: true, keyCode: 229 });
+      expect(held.saves).toHaveLength(0);
+      fireEvent.compositionEnd(mounted.view.dom);
+      await waitFor(() => expect(held.saves).toHaveLength(1));
+      expect(JSON.stringify(held.saves[0]?.write.content)).toContain("あ");
+    } finally {
+      if (editor !== undefined) store.detach(editor);
+      await (editor?.destroy() ?? construction?.destroy());
+      root.remove();
+    }
+  });
+
+  test("NE-10: a refused or failed canonical read opens no mutable view; later entry reads again", async () => {
+    const held = heldTransport();
+    const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
+    await enter(drawn.row);
+    await answer(held.reads[0], { kind: "refused", reason: "You may not read this text." });
+    expect(drawn.message()).toContain("You may not read this text.");
+    expect(drawn.root.querySelector('[contenteditable="true"]')).toBeNull();
+    expect(drawn.root.querySelector("[data-node-editor-words]")?.textContent).toBe(DRAWN);
+    expect(held.saves).toHaveLength(0);
+    await openBox(drawn, held);
+    expect(held.reads).toHaveLength(2);
+  });
+});
+
+describe("NE-07 and D5 read-only admission", () => {
+  test("D5 keeps another real document editor editable beside a read-only body", async () => {
+    const document = await standalone("Document words.");
+    const held = heldTransport();
+    const drawn = drawOutline({ ownerMode: "document", transport: held.transport });
+    await enter(drawn.row);
+    expect(drawn.root.querySelector('[contenteditable="true"]')).toBeNull();
+    expect(document.box.isContentEditable).toBe(true);
+    insert(document.editor.view, " own");
+    expect(document.box.textContent).toContain("Document words. own");
+    expect(held.saves).toHaveLength(0);
+  });
+
+  test("document owners, missing transports, protected nodes, and closed issues never mount Proof", async () => {
+    for (const facts of [
+      { ownerMode: "document" as const },
+      { ownerMode: "node" as const, transport: undefined },
+      { ownerMode: "node" as const, readOnly: true },
+      { ownerMode: "node" as const, protectedContent: true },
+      { ownerMode: "node" as const, isClosed: true },
+    ]) {
+      const held = heldTransport();
+      const input = { transport: held.transport, ...facts };
+      const drawn = drawOutline(input);
+      const before = drawn.neighbours();
+      expect(canEditNodeInPlace(input).editable).toBe(false);
+      await enter(drawn.row);
+      expect(drawn.root.querySelector('[contenteditable="true"]')).toBeNull();
+      expect(drawn.message()).toMatch(/read.only|protected|cannot edit/i);
+      expect(held.reads).toHaveLength(0);
+      expect(held.saves).toHaveLength(0);
+      expect(drawn.neighbours()).toEqual(before);
+      drawn.view.unmount();
+    }
+  });
+
+  test("revoked access closes editing without deleting a refused draft", async () => {
+    const held = heldTransport();
+    const drawn = drawOutline({ ownerMode: "node", transport: held.transport });
+    const box = await openBox(drawn, held);
+    typeIn(box, "!");
+    await answer(held.saves[0], { kind: "refused", reason: "Paused." });
+    act(() => nodeEditorSession(TARGET, held.transport).setEditable(false));
+    expect(sessionOf(nodeEditorSession(TARGET, held.transport).getSnapshot())?.document).not.toBeNull();
+    expect(nodeEditorSession(TARGET, held.transport).getSnapshot().mode).toBe("reading");
+    expect(held.saves).toHaveLength(1);
   });
 });
