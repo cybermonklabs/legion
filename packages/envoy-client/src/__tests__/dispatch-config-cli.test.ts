@@ -173,6 +173,26 @@ describe("dispatch config through the CLI", () => {
     }
   );
 
+  test.each(["block", "warn"] as const)(
+    "refuses unclassified unset in %s mode and permits marker-free reads",
+    async (mode) => {
+      current = "https://daemon.internal.example";
+      writeAskgateRecord(join(home, "sessions", session), selfOwner(home), mode);
+      const unset = await run("config", "unset", "legion-daemon", "--project", "CORE");
+      expect(unset.code).toBe(1);
+      expect(unset.stdout + unset.stderr).toContain("AskGate");
+      expect(requests).toEqual([]);
+      expect(current).toBe("https://daemon.internal.example");
+      const get = await run("config", "get", "legion-daemon", "--project", "CORE");
+      expect(get.code).toBe(0);
+      expect(get.stdout).toContain("https://daemon.internal.example");
+      const list = await run("config", "list", "--project", "CORE");
+      expect(list.code).toBe(0);
+      expect(list.stdout).toContain("https://daemon.internal.example");
+      expect(requests.every((request) => request.method === "GET")).toBe(true);
+    }
+  );
+
   test("dry run refuses an unknown setting before a request", async () => {
     const result = await run(
       "config",
