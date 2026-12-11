@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/base64"
 	"fmt"
 	"io"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,7 +40,7 @@ func TestAHalfClosedRequestGetsNoAnswerFromAnOldKeySet(t *testing.T) {
 	verifier := idtoken.DiscoveredVerifier(idtoken.NewWithKeys(issuer.URL(), listenerTestAudience, keys))
 	token := issuer.Mint(t, signing, issuer.Claims(listenerTestSubject, listenerTestAudience))
 	sessions := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "the session list") })
-	server := httptest.NewServer(apiAuth(listenerAPIAuth{verifier: verifier, logger: logging.NewWithWriter("half-close", &bytes.Buffer{}), clock: fake}, sessions))
+	server := httptest.NewServer(apiAuth(listenerAPIAuth{verifier: verifier, logger: logging.NewWithWriter("half-close", &logtest.Buffer{}), clock: fake}, sessions))
 	t.Cleanup(server.Close)
 	addr := server.Listener.Addr().String()
 	if status := rawSessionsStatus(t, addr, token, false); status != http.StatusOK {
@@ -111,7 +111,7 @@ func TestAnIdentityTokenOfASilentIssuerIsAnswered503(t *testing.T) {
 				issuer, accepted := silentIssuer(t)
 				verifier := idtoken.NewLazyVerifier(issuer, listenerTestAudience)
 				fake := clocktest.New(time.Unix(0, 0))
-				auth := listenerAPIAuth{token: "example-shared-token", logger: logging.NewWithWriter("silent-issuer", &bytes.Buffer{}), clock: fake}
+				auth := listenerAPIAuth{token: "example-shared-token", logger: logging.NewWithWriter("silent-issuer", &logtest.Buffer{}), clock: fake}
 				if branch == "a projected token" {
 					auth.verifier = verifier
 				} else {
@@ -154,7 +154,7 @@ func TestAProjectedTokenOfASilentKeySetIsAnswered503(t *testing.T) {
 	issuer = discovery.URL
 	verifier := idtoken.NewLazyVerifier(issuer, listenerTestAudience)
 	fake := clocktest.New(time.Unix(0, 0))
-	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("silent-key-set", &bytes.Buffer{}), clock: fake})
+	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("silent-key-set", &logtest.Buffer{}), clock: fake})
 
 	arrival := fake.Now()
 	answered := server.send(t, unsignedToken(issuer, "example-key"))
@@ -178,7 +178,7 @@ func TestAProjectedTokenOfASlowIssuerIsAnsweredWithinTheWriteDeadline(t *testing
 	releaseKeys := issuer.HoldKeys(t)
 	verifier := idtoken.NewLazyVerifier(issuer.URL(), listenerTestAudience)
 	fake := clocktest.New(time.Unix(0, 0))
-	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("slow-issuer", &bytes.Buffer{}), clock: fake})
+	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("slow-issuer", &logtest.Buffer{}), clock: fake})
 	write := server.server.WriteTimeout
 	if identityBudget >= write {
 		t.Fatalf("identityBudget (%s) is not under the write deadline newHTTPServer gives a route (%s): a slow issuer's 503 would be cut off with no answer", identityBudget, write)
@@ -231,7 +231,7 @@ func TestANewKeyIDDuringASlowReadIsAnswered503(t *testing.T) {
 	keyA := issuer.PublishKey(t, "rotation-key-a")
 	verifier := idtoken.NewLazyVerifier(issuer.URL(), listenerTestAudience)
 	fake := clocktest.New(time.Unix(0, 0))
-	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("rotation", &bytes.Buffer{}), clock: fake})
+	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("rotation", &logtest.Buffer{}), clock: fake})
 	claims := issuer.Claims(listenerTestSubject, listenerTestAudience)
 	if got := testwait.Receive(t, "the answer to a token signed by the cached key A", server.send(t, issuer.Mint(t, keyA, claims))); got.err != nil || got.status != http.StatusNoContent {
 		t.Fatalf("a token signed by the cached key A: %+v; want 204", got)

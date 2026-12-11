@@ -1,7 +1,6 @@
 package boot_test
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"maps"
@@ -216,9 +215,9 @@ func (d *discovery) keysFor(_ context.Context, issuer string) (*idtoken.Keys, er
 }
 
 // captureLog sends slog's default logger to a buffer until t ends.
-func captureLog(t *testing.T) *bytes.Buffer {
+func captureLog(t *testing.T) *logtest.Buffer {
 	t.Helper()
-	var logged bytes.Buffer
+	var logged logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 	return &logged
 }
