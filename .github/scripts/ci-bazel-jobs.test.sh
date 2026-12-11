@@ -161,7 +161,7 @@ def tracked():
 
 @cache
 def shell_pins():
-    return [".github/ci-tools.yaml", ".github/ci-images.yaml", ".omp-pin", ".claude-code-pin"] + sorted(
+    return [".github/ci-tools.yaml", ".github/ci-images.yaml", ".omp-pin", ".claude-code-pin", ".codex-pin"] + sorted(
         path for path in tracked() if path == "lean-toolchain" or path.endswith("/lean-toolchain")
     )
 
@@ -769,7 +769,6 @@ def pin_inputs():
 # and the file its step names: lint runs them in every merge group and the daily run, not on a
 # pull request, so no unit needs to.
 ALWAYS_RUN_STEPS = {
-    "//scripts/e2e/lib:bun_test_nats_image": ("lint", "scripts/e2e/lib/nats-image.test.ts"),
     "//scripts/e2e/lib:bun_test_worker_tar": ("lint", "scripts/e2e/lib/worker-tar.test.ts"),
 }
 
