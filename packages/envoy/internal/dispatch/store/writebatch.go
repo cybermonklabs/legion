@@ -50,7 +50,7 @@ type WriteBatch struct {
 type ownerSection struct{ to, back int }
 
 // QueueAsOwner queues the statements queue puts on b to run as the table owner, inside the write
-// phase's own transaction and in its order (plan D5): a switch to the owner before them,
+// phase's own transaction and in its order: a switch to the owner before them,
 // `set_config('role', 'none', true)`, and the switch back to RequestRole after them, which reads
 // current_user again, both in the same pipelined batch. Send decides, as AsOwner does, whether the
 // transaction it is given needs the switch (switchesToOwner): only one of RequestRole whose

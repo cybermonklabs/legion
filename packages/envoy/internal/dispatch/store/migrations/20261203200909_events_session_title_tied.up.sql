@@ -1,7 +1,7 @@
 -- 20261203200909_events_session_title_tied.up.sql — events_session_title, the trigger function
 -- that keeps session_titles in step with events, leaves the title of a claimed session as it is
 -- wherever the session rule hides that session from the request's viewer by a tie, or because
--- the tie cannot be known yet (plan D5).
+-- the tie cannot be known yet.
 --
 -- The function 20261203094538 installs asks store.ClaimedSessionHiddenSQL of the event's actor as
 -- that text stood then, which hides a claimed session only where one of its session_projects
@@ -32,16 +32,16 @@
 -- to pg_catalog, public and every table and function named by its schema, as before
 -- (TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole).
 --
--- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone, so the census admits the
--- migration at any table size (pgmigrate's catalog-only kinds). It takes no lock on events, on
+-- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone.
+-- It takes no lock on events, on
 -- session_titles, on session_projects, on session_projects_filled or on
 -- route_roster_session_projects, and it leaves the trigger as it is, which names the function by
 -- its oid, so no insert of an event waits for this migration and none runs without the trigger. It
--- neither reads, rewrites nor refuses any row, and the census answers 0. The release before this
+-- neither reads, rewrites nor refuses any row. The release before this
 -- one runs as the owner and sets no viewer, for which the function writes the row it wrote
 -- before, so rollback is an image rollback alone.
 --
--- It names no role, so it comes before 20261209203104_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 create or replace function public.events_session_title() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public as $$

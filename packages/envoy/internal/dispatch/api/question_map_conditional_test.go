@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // conditionalQuestionMapServer is a test server with an untraced identity pool, a traced store
@@ -548,7 +549,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		restoreProjectVisibility := func() {
 			seedExec(t, db, "restore project visibility", `update projects set visibility = 'public' where key = 'QMC1'`)
 		}
-		t.Cleanup(restoreProjectVisibility)
+		testcleanup.Add(t, restoreProjectVisibility)
 		seedExec(t, db, "change project visibility", `update projects set visibility = 'private', owner = 'alice' where key = 'QMC1'`)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "project visibility changed")
 		restoreProjectVisibility()
@@ -558,7 +559,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		restoreMiddleComment := func() {
 			qmSetNodeVisibility(t, db, graphstore.KindComment, chain[1], graphstore.VisibilityProject, `{"kind":"user","id":"alice"}`)
 		}
-		t.Cleanup(restoreMiddleComment)
+		testcleanup.Add(t, restoreMiddleComment)
 		qmSetNodeVisibility(t, db, graphstore.KindComment, chain[1], graphstore.VisibilityAuthor, `{"kind":"user","id":"alice"}`)
 		requireInvalidatedMatchesNoTag(t, srv, "bob", "comment", chain[3], bobChainTag, "middle comment reserved for author")
 		restoreMiddleComment()
@@ -796,7 +797,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		// 3b. Another project's project_access row added and visibility changed.
 		tagSpecA, _ = requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "stay before other project access")
 		seedExec(t, db, "other project access", `insert into project_access (project_key, principal_kind, principal, added_by) values ('STAY2', 'person', 'bob', '{"kind":"user","id":"alice"}'::jsonb)`)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			seedExec(t, db, "restore STAY2 visibility", `update projects set visibility = 'public' where key = 'STAY2'`)
 		})
 		seedExec(t, db, "other project visibility", `update projects set visibility = 'private', owner = 'alice' where key = 'STAY2'`)
@@ -807,7 +808,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		restoreStayAVisibility := func() {
 			seedExec(t, db, "restore STAY1 visibility", `update projects set visibility = 'public' where key = 'STAY1'`)
 		}
-		t.Cleanup(restoreStayAVisibility)
+		testcleanup.Add(t, restoreStayAVisibility)
 		seedExec(t, db, "private project STAY1", `update projects set visibility = 'private', owner = 'alice@example.com' where key = 'STAY1'`)
 		ctx := context.Background()
 		if err := access.WriteWithBucket(ctx, db.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {

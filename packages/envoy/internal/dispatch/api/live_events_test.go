@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -261,7 +262,7 @@ func TestTheEventFeedServesAPersonAndABearer(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{}, nil)
 	issue := createInteractionIssue(t, rig.handler, "TEST", "Issue", "A spec")
-	person := rig.dial(t, asUser("alice"))
+	person := rig.dialBuild(t, "dev", asUser("alice"))
 	bearer := rig.dial(t, withBearer("agent-token"))
 	subscribeEvents(t, person, "feed", nil)
 	subscribeEvents(t, bearer, "feed", nil)
@@ -356,6 +357,106 @@ func TestTheEventFeedSendsNoReplayPastItsBounds(t *testing.T) {
 			live := eventHead(t, rig.database)
 			if id := nextEventID(t, client, "events"); id != live {
 				t.Fatalf("the first frame is event %d, want only the live %d and no replayed one", id, live)
+			}
+		})
+	}
+}
+
+// The byte bound stands apart from the event bound and counts every byte a replayed frame's event
+// carries (encodeLiveEvent), the display tree of a comment's markdown body among them: a resume far
+// fewer than maxLiveReplay events behind, whose encodings total exactly maxLiveReplayBytes, is
+// replayed every one of them and is complete, and the same backlog one byte larger is replayed
+// nothing. Each byte of the last event's pad is one byte of its encoding, so the test sets that
+// pad from the backlog's encodings, read and encoded as the replay reads and encodes them.
+func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
+	t.Parallel()
+	for name, past := range map[string]int{"exactly the byte bound": 0, "one byte past it": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
+			issue := createPlainIssue(t, rig.handler, "TEST")
+			since := eventHead(t, rig.database)
+			if posted := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+				"body": "**Replay** every byte of this.",
+			}, "alice"); posted.Code != http.StatusCreated {
+				t.Fatalf("post the comment: status=%d body=%s", posted.Code, posted.Body.String())
+			}
+			seedEvents(t, rig.database, issue, 15, 1<<20)
+			head := seedEvents(t, rig.database, issue, 1, 0)
+			// The replay reads the backlog on the request store under the socket's viewer, and that
+			// store refuses a context with no viewer (store.ErrNoViewer). No project is private here,
+			// so alice and the shared agent token each read every row, unmasked, and the two reads
+			// encode the same bytes.
+			reader := asPerson(t, rig.served, "alice")
+			encoded := func() int {
+				t.Helper()
+				backlog, err := rig.served.readEventsAfterID(reader, model.Actor{}, since, head, maxLiveReplay)
+				if err != nil {
+					t.Fatalf("read the backlog: %v", err)
+				}
+				total := 0
+				for _, event := range backlog {
+					encoding, err := encodeLiveEvent(event)
+					if err != nil {
+						t.Fatalf("encode event %d: %v", event.ID, err)
+					}
+					total += len(encoding)
+				}
+				return total
+			}
+			want := maxLiveReplayBytes + past
+			pad := want - encoded()
+			if pad < 0 {
+				t.Fatalf("the backlog's encodings are %d bytes past %d before the last event's pad", -pad, want)
+			}
+			if _, err := rig.database.Pool.Exec(t.Context(), `
+				update events set payload = jsonb_set(payload, '{pad}', to_jsonb(repeat('x', $2::int))) where id = $1
+			`, head, pad); err != nil {
+				t.Fatalf("pad the last event: %v", err)
+			}
+			if total := encoded(); total != want {
+				t.Fatalf("the backlog's encodings total %d bytes, want %d", total, want)
+			}
+
+			client := rig.dial(t, withBearer("agent-token"))
+			start := subscribeEventsStart(t, client, "events", &since)
+			if past > 0 {
+				if start != liveEventsStart("events", head, false) {
+					t.Fatalf("events_start = %+v on a backlog of %d bytes, want nothing replayed from %d", start, want, head)
+				}
+			} else {
+				if start != liveEventsStart("events", since, true) {
+					t.Fatalf("events_start = %+v on a backlog of exactly %d bytes, want it complete from %d", start, want, since)
+				}
+				sent, trees := 0, 0
+				for last := since; last < head; {
+					frame, event := nextEvent(t, client, "events")
+					if event.ID <= last {
+						t.Fatalf("the replay sent event %d after %d", event.ID, last)
+					}
+					last = event.ID
+					sent += len(frame.Event)
+					var carried struct {
+						Trees map[string]json.RawMessage `json:"trees"`
+					}
+					if err := json.Unmarshal(frame.Event, &carried); err != nil {
+						t.Fatalf("decode the frame of event %d: %v", event.ID, err)
+					}
+					if _, held := carried.Trees["payload.body"]; held {
+						trees++
+					}
+				}
+				if sent != want {
+					t.Fatalf("the replayed frames carry %d bytes of events, want the %d the bound allows", sent, want)
+				}
+				if trees == 0 {
+					t.Fatal("no replayed frame carries the comment body's tree")
+				}
+			}
+			// What follows is live, above the head: nothing of the backlog comes after.
+			renameIssue(t, rig.handler, issue, "Renamed "+name)
+			if id := nextEventID(t, client, "events"); id <= head {
+				t.Fatalf("event %d followed the events_start, want only live events above %d", id, head)
 			}
 		})
 	}
@@ -641,7 +742,7 @@ func (stream *gatedStream) feedNext(t *testing.T, database *store.Store, what st
 // shared wait for its goroutine to return, whose text names the subscription by kind.
 func stopOnCleanup(t *testing.T, kind string, running liveSubscription) {
 	t.Helper()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		testwait.Returns(t, "the "+kind+" subscription's goroutine to return once stopped", running.stop)
 	})
 }
@@ -722,9 +823,16 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 
 	// More events in one commit than the relay holds for one subscriber, and past the replay's
 	// bound, so nothing can catch the subscription up.
-	seedEvents(t, database, issue, liveEventsBuffer+maxLiveReplay+2, 0)
+	seeded := seedEvents(t, database, issue, liveEventsBuffer+maxLiveReplay+2, 0)
 	horizontest.PollInProcess(t, "the relay drops the subscription that fell behind", database, func() bool {
 		return relaySubscribers(relay) == 0
+	})
+	// The relay publishes the backlog a page at a time, and the replay's bound is larger than a
+	// page: a subscription let go after the first page would catch up page by page, each within
+	// the bound, and never be owed its end. So the relay first publishes the whole backlog, and
+	// the catch-up after the drop then faces all of it at once.
+	horizontest.PollInProcess(t, "the relay publishes the whole backlog", database, func() bool {
+		return relayPublished(relay) >= seeded
 	})
 
 	close(stream.gate)
@@ -889,7 +997,7 @@ type catchUpHold struct {
 func newCatchUpHold(t *testing.T) *catchUpHold {
 	gone := make(chan struct{})
 	h := &catchUpHold{held: make(chan struct{}), gone: gone, release: sync.OnceFunc(func() { close(gone) })}
-	t.Cleanup(h.release)
+	testcleanup.Add(t, h.release)
 	return h
 }
 
@@ -947,7 +1055,7 @@ func TestAStoppedEventsSubscriptionLeavesTheRelayWhileItsSocketStaysOpen(t *test
 func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 	t.Parallel()
 	rig := newLiveSocketRig(t, testServerOptions{liveSocketClock: clocktest.Held()}, nil)
-	client := rig.dial(t, asUser("alice"))
+	client := rig.dialBuild(t, "dev", asUser("alice"))
 	preset, query, at, session := 7, "repo=acme/widgets", "2026-10-14T09:00:00Z", "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 	for _, test := range []struct {
 		name  string

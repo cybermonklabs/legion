@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -323,7 +324,7 @@ func newHeldWriteFixture(t *testing.T, settle time.Duration, configure ...func(*
 		// The shutdown's drain budget runs on f.settles too, which nothing moves past it, so the
 		// shared wait's context ends a shutdown that waits. The call runs through the shared wait
 		// as well (docstest.Shutdown): Shutdown's last steps wait on no context.
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			if err := docstest.Shutdown(t, testwait.Context(t), f.docs); err != nil {
 				t.Errorf("shutdown document service: %v", err)
 			}
@@ -340,7 +341,7 @@ func newHeldWriteFixture(t *testing.T, settle time.Duration, configure ...func(*
 		}
 		// Runs before the service shuts down: a failed assertion must not leave a request
 		// holding its transaction at a gate.
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			closeTestGate(f.failure.releaseBeforeApply)
 			closeTestGate(f.failure.release)
 		})
@@ -349,13 +350,13 @@ func newHeldWriteFixture(t *testing.T, settle time.Duration, configure ...func(*
 	f.issue = createInteractionIssue(t, f.handler, "TEST", "Held edit", "before")
 	f.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	documentServer := httptest.NewServer(f.sockets.serve(f.docs.ServeHTTP))
-	t.Cleanup(documentServer.Close)
+	testcleanup.Add(t, documentServer.Close)
 	f.wsURL = "ws" + strings.TrimPrefix(documentServer.URL, "http") + "/ws/doc/" + f.issue.PrimaryArtifactID
 	probe, err := pgx.ConnectConfig(context.Background(), f.database.Pool.Config().ConnConfig.Copy())
 	if err != nil {
 		t.Fatalf("connect database probe: %v", err)
 	}
-	t.Cleanup(func() { _ = probe.Close(context.Background()) })
+	testcleanup.Add(t, func() { _ = probe.Close(context.Background()) })
 	f.probe = probe
 	return f
 }
@@ -369,7 +370,7 @@ func (f *heldWriteFixture) connectPlainSocket(t *testing.T) {
 	if err != nil {
 		t.Fatalf("connect live document: response=%#v err=%v", response, err)
 	}
-	t.Cleanup(func() { _ = connection.Close() })
+	testcleanup.Add(t, func() { _ = connection.Close() })
 	drainDocumentUpdates(f.persistence)
 }
 
@@ -377,7 +378,7 @@ func (f *heldWriteFixture) connectPeer(t *testing.T) *syncedPeer {
 	t.Helper()
 	peer := &syncedPeer{wsURL: f.wsURL, sockets: f.sockets, headers: f.headers, artifactID: f.issue.PrimaryArtifactID, doc: crdt.New()}
 	peer.connect(t)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	drainDocumentUpdates(f.persistence)
 	return peer
 }
@@ -395,7 +396,7 @@ func (f *heldWriteFixture) startFailingEdit(t *testing.T) <-chan *httptest.Respo
 			"ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}}, "actor": sessionActor(),
 		})
 	}()
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		closeTestGate(f.failure.releaseBeforeApply)
 		closeTestGate(f.failure.release)
 		testwait.Receive(t, "the transactional edit's exit once the test gates were released", done)

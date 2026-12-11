@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -110,8 +111,8 @@ func heldRosterListener(t *testing.T) (url string, calls *atomic.Int32, release 
 	var once sync.Once
 	release = func() { once.Do(func() { close(gate) }) }
 	// Release before the close, which waits for every request in flight to finish.
-	t.Cleanup(listener.Close)
-	t.Cleanup(release)
+	testcleanup.Add(t, listener.Close)
+	testcleanup.Add(t, release)
 	return listener.URL, calls, release
 }
 

@@ -7,7 +7,7 @@
 -- search_text_versions_search, asks_open_approval_documents, events_person_words_destinations)
 -- reads its whole table under dispatch_app. Each F3 function below is that read's candidate step: it
 -- runs as its owner (security definer), which row security does not meet, so it reads the index,
--- and it applies the viewer rule of its table's policy itself, in the policy's order: the R5 fast
+-- and it applies the viewer rule of its table's policy itself, in the policy's order: the fast
 -- path (dispatch_viewer_open and not dispatch_viewer_private) first, then the policy's predicate,
 -- which is the rule function that policy calls (20261128165628_row_security_functions), never a
 -- second spelling of it: issues' and search_text_versions' the viewer's own list and
@@ -23,7 +23,7 @@
 --
 -- Each F3 function answers every row it matches where its caller is not the request role, as every
 -- policy passes any role but dispatch_app (dispatch_request_role), or where the viewer is open
--- while no project is private (the R5 fast path): dispatch_caller_reads_every_row, the first two
+-- while no project is private (the fast path): dispatch_caller_reads_every_row, the first two
 -- arms of every policy as an owner-run function applies them itself. A definer runs as its owner,
 -- whose current_user is not dispatch_app, so that function reads the role its caller runs as from
 -- the role setting (current_setting('role')), which set role, the request pool's settings
@@ -101,7 +101,7 @@
 -- store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds how each runs, and
 -- api.TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole holds each to its index.
 --
--- This makes functions. It neither reads, rewrites nor refuses any row, and the census answers 0.
+-- This makes functions. It neither reads, rewrites nor refuses any row.
 -- The release before this one names none of them, and rollback is an image rollback alone.
 
 create function public.dispatch_caller_reads_every_row() returns boolean

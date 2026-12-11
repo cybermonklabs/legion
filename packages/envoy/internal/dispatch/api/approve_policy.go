@@ -13,9 +13,9 @@ package api
 // The checks sit in a route's chain (routeHandler), before the layers that
 // look a key up, claim it or replay what it holds:
 //
-//   - the route, in the limited-token gate inside
-//     decideBrokerToken, which resolves the credential it reads (refuseLimitedToken): a route the
-//     list does not name is 403 APPROVE_ONLY_TOKEN;
+//   - the route, in the limited-token gate inside decideBrokerToken, which resolves the
+//     credential it reads (refuseLimitedToken): a route outside the approve list and the
+//     caller-introspection routes answers 403 APPROVE_ONLY_TOKEN;
 //   - the state, once the decoder has read the body within the row's bound and before the
 //     authority rules (gateApproveOnlyStates): PUT /api/v2/credential-requests/{id}/state takes
 //     the token for the states approved and denied, PUT /api/v2/asks/{id}/state for answered and
@@ -60,10 +60,12 @@ type approveRoute struct {
 // approveList is the approve list: every /api/v1 route an approve-only token may call, each route
 // file whose declaration states ApproveOnly, in the order declared walks them, with what it takes
 // of the /api/v2 route that answers for it (ApproveState, ApproveApprovalAsks). Every other route
-// of the table, and GET /ws/live and GET /ws/doc/{room} beside it, answers the token 403
-// APPROVE_ONLY_TOKEN (refuseLimitedToken), so a route added later stays closed to it until its
-// file states ApproveOnly. The token may call, on /api/v2, the route each entry has as its
-// Successor and no other, whole or for the state its entry names, so the two versions cannot drift.
+// of the table but a caller-introspection route (routeRow.CallerIntrospection), and GET /ws/live
+// and GET /ws/doc/{room} beside them, answers the token 403 APPROVE_ONLY_TOKEN
+// (refuseLimitedToken), so a route added later stays closed to it until its file states
+// ApproveOnly or its row states CallerIntrospection. The token may call, on /api/v2, the route
+// each entry has as its Successor and no other but the caller-introspection routes, whole or for
+// the state its entry names, so the two versions cannot drift.
 //
 // The list is the routes whose OAuthScopes name approve, the routes that settle what a person
 // settles, less two: the mint and the change of a personal token, since a token they made or
@@ -180,7 +182,9 @@ func applyApprovePolicy(table []apiRoute, list []approveRoute) []string {
 // approveOnlyRefusalFor is the message of a 403 APPROVE_ONLY_TOKEN the route check answers
 // (refuseLimitedToken, server.approveRefusal): the approve list in words, the /api/v1 routes it
 // names and the /api/v2 routes each has as its successor, the states of a route that takes
-// several by state beside it. It reads the rows applyApprovePolicy stamped and derives nothing.
+// several by state beside it, and finally the mounted caller-introspection routes
+// (callerIntrospectionRefusalSuffix). It reads the approve list from the rows applyApprovePolicy
+// stamped and derives nothing about that list.
 func approveOnlyRefusalFor(routes []apiRoute) string {
 	var v1, v2 []string
 	for _, route := range routes {
@@ -200,7 +204,7 @@ func approveOnlyRefusalFor(routes []apiRoute) string {
 	slices.Sort(v1)
 	slices.Sort(v2)
 	return "this request's credential is an approve-only token, which may call only the routes Dispatch's approve list names (on /api/v1: " +
-		strings.Join(v1, ", ") + "; on /api/v2: " + strings.Join(v2, ", ") + "): nothing ran"
+		strings.Join(v1, ", ") + "; on /api/v2: " + strings.Join(v2, ", ") + ")" + callerIntrospectionRefusalSuffix(routes)
 }
 
 // gateApproveOnlyStates is the state check of a /api/v2 row the list names by state

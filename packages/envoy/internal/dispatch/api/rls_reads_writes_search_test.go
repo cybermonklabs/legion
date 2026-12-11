@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,7 +53,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	bob := w.browser(rlsMember)
 	hidden := w.hiddenMarks(rlsHush, rlsVeil)
 
-	// R1: the single visibility rule (plan D8).
+	// The single visibility rule (access.Credential.Sees, access.VisibleProjectsSQL).
 	t.Run("limited_member_through_group_reads_project", func(t *testing.T) {
 		w.requireSight(t, "lena, a limited member of crew, which HUSH lists,", w.browser(rlsGrouped), rlsHush)
 		if projects := listedProjects(t, w.browser(rlsGrouped)); !slices.Equal(projects, []string{rlsHush}) {
@@ -72,7 +74,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Errorf("bob, a full member, does not read %s of the public project OPEN", open.issue)
 		}
 	})
-	// The architect's row (ruling on departure 6): an open viewer passes a public project by the
+	// An open viewer passes a public project by the
 	// project's own visibility, and that arm never passes a limited member's credential.
 	t.Run("a_limited_member_does_not_see_a_public_project_its_list_does_not_name", func(t *testing.T) {
 		w.requireSight(t, "una, a limited member no list names,", w.browser(rlsUnlisted))
@@ -84,7 +86,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 	t.Run("token_listing_none_sees_public_only", func(t *testing.T) {
 		w.requireSight(t, "alice's broker token listing nothing", w.brokered(w.personToken(rlsOwner)), rlsOpen, rlsList)
 	})
-	// Plan D6's owner lookups by a key (the architect's conditions on departures 20 to 22): each
+	// The owner lookups by a key (form F2): each
 	// hands its statement keys alone, which the statement reads again under the caller's row
 	// security, so bob, who does not see HUSH, reads none of HUSH's rows through it. Each row is
 	// written as the owner in a transaction that is rolled back, and read as the owner and then as
@@ -189,7 +191,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				return len(states)
 			})
 	})
-	// Plan D6 group G's lookups: a stored head attributed to HUSH's issue, read by its repository
+	// The results path's lookups: a stored head attributed to HUSH's issue, read by its repository
 	// and commit, by its repository and number, and by its repository and branch, and HUSH's
 	// issue's external link read by its URL.
 	hushHeads := func() []string {
@@ -276,7 +278,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
-	// R3: reads.
+	// Reads: an object of a hidden project reads as if it does not exist.
 	t.Run("hidden_issue_artifact_comment_ask_message_project_read_answers_as_missing", func(t *testing.T) {
 		for _, read := range []struct{ kind, hidden, missing, hiddenName, missingName string }{
 			{"issue", "/api/v1/issues/" + hush.issue, "/api/v1/issues/" + rlsMissingIssue, hush.issue, rlsMissingIssue},
@@ -391,11 +393,11 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if difference := allPublicDifference(hiddenAsks, missingAsks, []volatileMember{{"as_of", readTime}}); difference != "" {
 			t.Errorf("bob's open asks of a hidden project answer otherwise than a missing project's: %s", difference)
 		}
-		// A priority belongs to no project (plan D4), so bob reads HUSH's priority, but not the work
+		// A priority belongs to no project, so bob reads HUSH's priority, but not the work
 		// under it: the open issue of HUSH that advances it is counted for alice and not for bob.
 		workUnder := func(login, priority string) int {
 			t.Helper()
-			read := decodeBody[model.Priorities](t, w.asOK(t, login, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK))
+			read := decodeBody[displaymodel.Priorities](t, w.asOK(t, login, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK))
 			for _, row := range read.Priorities {
 				if row.ID == priority {
 					open := 0
@@ -492,7 +494,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 	// An item of no project counts under project_key '', whose rows pass an open viewer and not a
-	// limited member's credential (the architect's answer, comment 13cf7988, question 1): while HUSH
+	// limited member's credential: while HUSH
 	// and VEIL are private, the window of a message on no issue, written as its writer writes one
 	// (embeddings_enqueue_window), moves bob's message blocks by one and lena's by none.
 	t.Run("search_coverage_totals_count_an_item_of_no_project_for_an_open_viewer_only", func(t *testing.T) {
@@ -513,7 +515,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if _, err := w.database.Pool.Exec(ctx, `select embeddings_enqueue_window('message_block', $1, 'A message on no issue', '{b1}')`, window); err != nil {
 			t.Fatalf("write the window of the message on no issue: %v", err)
 		}
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			if _, err := w.database.Pool.Exec(context.Background(), `delete from embeddings where kind = 'message_block' and id = $1`, window); err != nil {
 				t.Errorf("delete the window of the message on no issue: %v", err)
 			}
@@ -544,7 +546,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			}
 			requireNothingHidden(t, "bob's "+search.what, response.Body.String(), hidden)
 			kinds := map[string]bool{}
-			for _, result := range decodeBody[model.SearchResponse](t, response).Results {
+			for _, result := range decodeBody[displaymodel.SearchResponse](t, response).Results {
 				kinds[result.Kind] = true
 			}
 			for _, kind := range []string{"issue", "comment", "ask", "message", "document"} {
@@ -563,7 +565,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			hidden bool
 		}{{rlsMember, hidden, open.issue, false}, {rlsOwner, nil, hush.issue, true}} {
 			response := w.asOK(t, reader.login, http.MethodGet, target, nil, http.StatusOK)
-			found := decodeBody[model.SearchResponse](t, response)
+			found := decodeBody[displaymodel.SearchResponse](t, response)
 			if found.Degraded != "" {
 				t.Fatalf("%s's meaning search answered degraded %q: the meaning leg did not run", reader.login, found.Degraded)
 			}
@@ -594,7 +596,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s's hedged search answered %d %s, want 200 from its %s", login, response.Code, cutBody(response.Body.String()), read)
 			}
-			if got := decodeBody[model.SearchResponse](t, response).Degraded; got != degraded {
+			if got := decodeBody[displaymodel.SearchResponse](t, response).Degraded; got != degraded {
 				t.Fatalf("%s's hedged search answered degraded %q, want %q, its %s's answer", login, got, degraded, read)
 			}
 			requireNothingHidden(t, login+"'s hedged "+read, response.Body.String(), marks)
@@ -953,7 +955,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
-	// R3: writes.
+	// Writes: a write to an object of a hidden project answers as if it does not exist.
 	t.Run("hidden_update_answers_as_missing", func(t *testing.T) {
 		missing := missingUUID()
 		answeredAsMissing(t, "bob's retitle of a hidden issue", bob(t, http.MethodPatch, "/api/v1/issues/"+hush.issue, map[string]any{"title": "Bob's retitle"}),
@@ -1006,7 +1008,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// wrote only in HUSH, so bob reads it no more, and his upsert of that row meets its
 		// existing row under the policy's USING expression: PostgreSQL answers 42501 "new row
 		// violates row-level security policy (USING expression)", which is the answer of a row
-		// that is not there (writeHandlerError, plan D9), never a 500 and never a write.
+		// that is not there (writeHandlerError), never a 500 and never a write.
 		var before time.Time
 		read := func() time.Time {
 			var cleared time.Time
@@ -1380,7 +1382,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		bobTarget := "/api/v1/search?q=" + open.word + "&project=" + rlsOpen
 		bobOpen := searchIDOf(t, "bob's search of OPEN", serveSearch(w.handler, searchAs(bobTarget, rlsMember, "")))
 		w.served.detached.wait()
-		for search, hit := range map[string]model.SearchResult{aliceHush: hushHits[0], aliceOpen: openHits[0]} {
+		for search, hit := range map[string]displaymodel.SearchResult{aliceHush: hushHits[0], aliceOpen: openHits[0]} {
 			if opened := openHit(t, w.handler, "/api/v1", search, rlsOwner, uuid.NewString(), openedHitOf(hit, 1)); opened.Code != http.StatusCreated {
 				t.Fatalf("alice's own first hit of search %s answered %d %s, want 201", search, opened.Code, opened.Body.String())
 			}
@@ -1460,7 +1462,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		ctx := context.Background()
 		response := serveSearch(w.handler, searchAs("/api/v1/search?q="+hush.word, rlsGrouped, ""))
 		search := searchIDOf(t, "lena's search with no project filter", response)
-		hits := decodeBody[model.SearchResponse](t, response).Results
+		hits := decodeBody[displaymodel.SearchResponse](t, response).Results
 		if len(hits) == 0 {
 			t.Fatalf("lena's search of %q with no project filter answered no hit, so the row proves nothing", hush.word)
 		}
@@ -1573,7 +1575,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
-	// The owner-run rules of plan D4 that no route reaches on its own (dispatch_node_visible,
+	// The owner-run rules of the policies that no route reaches on its own (dispatch_node_visible,
 	// dispatch_tuple_end_visible, dispatch_broadcast_visible, dispatch_workflow_node_visible and
 	// dispatch_message_visible), each read through the request store under a viewer while HUSH and
 	// VEIL are private. alice sees every project; bob, an open full member, sees OPEN and LIST.
@@ -1657,7 +1659,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 				return 0, 0, err
 			}
 			defer func() { _ = nested.Rollback(ctx) }()
-			// Plan D2's settings sent by hand, in the transaction that replaced the node rules as
+			// The viewer settings sent by hand, in the transaction that replaced the node rules as
 			// the owner, which a request store's transaction cannot be: every setting of a viewer
 			// with no credential, viewer_private the read's own.
 			if _, err := nested.Exec(ctx, `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
@@ -1896,7 +1898,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// after the row, so the rows after it find OPEN with none.
 		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": "acme/gadgets"}, http.StatusOK)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsOpen+"/default-repository", map[string]any{"repo": nil}, http.StatusOK)
 		})
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
@@ -1958,7 +1960,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		if seen := countAs(t, lena, `select dispatch_repo_visible('acme/outside')::int`); seen != 0 {
 			t.Fatalf("lena sees acme/outside by the repository rule (%d), so her link proves nothing", seen)
 		}
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			unlink(t, hush.issue)
 			seed(t, `delete from pull_request_link_reads where repo = 'acme/outside' and number = 7`)
 		})
@@ -1989,7 +1991,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsHush+"/default-repository", map[string]any{"repo": "acme/widgets"}, http.StatusOK)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 			values ('acme/sprockets', 91, 'head-91', 'feature/91', 'main', 'merged', $1)`, hush.issue)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			unlink(t, open.issue, list.issue)
 			seed(t, `delete from pull_request_link_reads where (repo, number) in (('acme/widgets', 90), ('acme/sprockets', 91))`)
 			seed(t, `delete from pull_request_heads where repo = 'acme/sprockets' and number = 91`)
@@ -2031,7 +2033,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		lena := personViewer(t, w.database, rlsGrouped)
 		seed(t, `insert into pull_request_link_reads (repo, number, generation, due_at)
 			values ('acme/outside', 8, nextval('pull_request_link_read_generations'), 'infinity')`)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			seed(t, `delete from pull_request_link_reads where repo = 'acme/outside' and number = 8`)
 			seed(t, `delete from pull_request_heads where repo = 'Acme/Outside' and number = 8`)
 		})
@@ -2073,7 +2075,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			('acme/widgets', 94, 'head-94', 'feature/94', 'main', 'merged', $1, now()),
 			('acme/widgets', 95, 'head-95', 'feature/95', 'main', 'open', $1, now()),
 			('acme/widgets', 96, 'head-96', 'feature/96', 'main', 'merged', $1, now())`, hush.issue)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			unlink(t, hush.issue, open.issue)
 			seed(t, `delete from pull_request_link_reads where (repo, number) in
 				(('acme/outside', 17), ('acme/outside', 18), ('acme/widgets', 93), ('acme/widgets', 94), ('acme/widgets', 95), ('acme/widgets', 96))`)
@@ -2149,7 +2151,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		w.asOK(t, rlsOwner, http.MethodPut, "/api/v1/projects/"+rlsVeil+"/default-repository", map[string]any{"repo": "acme/veiled"}, http.StatusOK)
 		seed(t, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key)
 			values ('acme/veiled', 97, $1, 'feature/97', 'main', 'open', $2)`, sha, veil.issue)
-		t.Cleanup(func() {
+		testcleanup.Add(t, func() {
 			unlink(t, open.issue)
 			seed(t, `delete from pull_request_link_reads where repo = 'acme/veiled' and number = 97`)
 			seed(t, `delete from pull_request_heads where repo = 'acme/veiled' and number = 97`)
@@ -2165,7 +2167,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		read := func(viewer model.Viewer, repo string) *model.CheckCI {
 			t.Helper()
 			viewed := store.WithViewer(ctx, viewer)
-			checks := []model.CheckBlock{{BlockID: "c1", NegativeControl: "A build whose server does not build.", CICheck: "go-checks", CIRepo: repo}}
+			checks := []displaymodel.CheckBlock{{BlockID: "c1", NegativeControl: "A build whose server does not build.", CICheck: "go-checks", CIRepo: repo}}
 			if _, err := ci.served.deriveCIResults(viewed, newComparisonReader(viewed, ci.served, noCommitNamed), open.issue, checks); err != nil {
 				t.Fatalf("read #c1 of %s naming %s under %s's viewer: %v", open.issue, repo, viewer.Person, err)
 			}
@@ -2295,7 +2297,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
-	// D4's going rule and plan departure 15: a going request about every project ('') or about a
+	// The going rule (dispatch_going_request_visible): a going request about every project ('') or about a
 	// key no project holds passes only to its own author, the viewer's caller
 	// (dispatch.viewer_credential) compared as goingRunIsTheCallers compares a run's reader with
 	// the run's author. Each run is asked through a server whose model searches HUSH's word and
@@ -2465,7 +2467,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		// space around them, a sign that Postgres's lower() would fold and model.CanonicalLogin does
 		// not, and session ids and workloads that differ in one byte: under dispatch_app the rule's
 		// answer for a run about every project is goingRunIsTheCallers' for each pair.
-		// A missing project fails for every pair (plan v159); with the caller's credential ''
+		// A missing project fails for every pair; with the caller's credential ''
 		// or never set, no author passes, the viewer's person and session notwithstanding.
 		actors := []model.Actor{
 			{Kind: "user", ID: "bob"}, {Kind: "user", ID: " Bob\t"}, {Kind: "user", ID: "\u00a0BOB\u3000"},
@@ -2523,7 +2525,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Fatalf("begin: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		// Every setting of plan D2 but dispatch.viewer_credential, which this case leaves unset
+		// Every viewer setting but dispatch.viewer_credential, which this case leaves unset
 		// on purpose: it is the reader's answer with the credential never set that it holds.
 		if _, err := tx.Exec(ctx, `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
 			set_config('dispatch.viewer_person', 'bob', true), set_config('dispatch.viewer_open', 'true', true),
@@ -2556,7 +2558,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 	})
 
-	// R3 and R5 for what a write cites: while HUSH is private, bob writes a visible issue's spec
+	// What a write cites: while HUSH is private, bob writes a visible issue's spec
 	// and a remark on it, each citing a key nobody holds, HUSH-1, which he does not see, and
 	// OPEN-1, which he does. Each write succeeds and answers as on main, naming nothing of HUSH:
 	// the reference rows and the spec's mention tuples a write derives from its own text are
@@ -2989,13 +2991,13 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 		cut := url.QueryEscape(at.Format(time.RFC3339Nano))
 		alice := w.browser(rlsOwner)
-		search := func(t *testing.T, who string, send rlsSend, target string) (*httptest.ResponseRecorder, model.SearchResponse) {
+		search := func(t *testing.T, who string, send rlsSend, target string) (*httptest.ResponseRecorder, displaymodel.SearchResponse) {
 			t.Helper()
 			response := send(t, http.MethodGet, target, nil)
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s's search %s: status=%d body=%s", who, target, response.Code, cutBody(response.Body.String()))
 			}
-			return response, decodeBody[model.SearchResponse](t, response)
+			return response, decodeBody[displaymodel.SearchResponse](t, response)
 		}
 		for _, filled := range []bool{false, true} {
 			if filled {
@@ -3024,7 +3026,7 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 
 					_, hushed := search(t, "bob", bob, target(rlsHush))
 					_, missing := search(t, "bob", bob, target(rlsMissingProject))
-					if !slices.EqualFunc(hushed.Results, missing.Results, func(a, b model.SearchResult) bool { return a.ID == b.ID && a.Kind == b.Kind }) ||
+					if !slices.EqualFunc(hushed.Results, missing.Results, func(a, b displaymodel.SearchResult) bool { return a.ID == b.ID && a.Kind == b.Kind }) ||
 						hushed.Total != missing.Total || hushed.Degraded != missing.Degraded {
 						t.Errorf("bob's search at the cut naming HUSH answers %d results of %d (degraded %q), naming %s %d of %d (degraded %q): want one answer",
 							len(hushed.Results), hushed.Total, hushed.Degraded, rlsMissingProject, len(missing.Results), missing.Total, missing.Degraded)

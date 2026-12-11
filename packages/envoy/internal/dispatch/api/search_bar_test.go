@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -695,7 +696,9 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 			t.Fatalf("%s holds no window after its windows were written back, so the tick below drops nothing", ownerKey)
 		}
 	}
-	if err := served.stampSearchPostMarks(context.Background(), commentPage.Results); err != nil {
+	// The stamp runs as runSearch runs it, under the viewer of the search whose page it is:
+	// alice's, whom searchResponse asks as (asPerson).
+	if err := served.stampSearchPostMarks(asPerson(t, served, "alice"), commentPage.Results); err != nil {
 		t.Fatalf("stamp the page answered before the delete: %v", err)
 	}
 
@@ -706,7 +709,7 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	messagePage := searchResponse(t, handler, "q=wibbleflorp")
 	for _, want := range []struct {
 		kind, id string
-		page     model.SearchResponse
+		page     displaymodel.SearchResponse
 		at       *time.Time
 		// cleared is whether the hit was read after the delete, and so carries the empty snippet
 		// the cleared body gives.

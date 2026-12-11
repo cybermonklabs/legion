@@ -117,8 +117,8 @@ func (w *subscriberSight) requireInterestsKept(t *testing.T) {
 	}
 }
 
-// TestASubscriberItsReaderDoesNotSeeReadsAsASessionIDNoListenerStoreKnows (rd-session-sight proof
-// 3, the subscriber lists): GET /api/v1/issues/{key}/subscribers, GET
+// TestASubscriberItsReaderDoesNotSeeReadsAsASessionIDNoListenerStoreKnows (the
+// subscriber lists): GET /api/v1/issues/{key}/subscribers, GET
 // /api/v1/artifacts/{id}/subscribers and their /api/v2 pages list a session that the reader does
 // not see as its persisted interest row. The row has the form of a session id that neither the
 // listener's registry nor its session cache knows: last_seen is the interest's own updated_at, the

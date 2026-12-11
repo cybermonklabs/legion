@@ -90,7 +90,7 @@ func revisionKeys(t *testing.T, ctx context.Context, pool *Pool) []string {
 // O), and question_project_revisions the project (class P). carol (seesPublic) sees PUB and not
 // PRIV, so as the request role she reads the revisions of PUB's spec, of PUB-1, of PUB's project
 // document and of PUB, and none of PRIV's. bob (seesBoth) reads every row, and so does carol once
-// every project is public and her viewer is open (the R5 fast path), as the system pool reads them.
+// every project is public and her viewer is open (the fast path), as the system pool reads them.
 //
 // Negative control: with no policy on the four tables, carol reads PRIV's spec, PRIV-1, PRIV's
 // project document and PRIV too.

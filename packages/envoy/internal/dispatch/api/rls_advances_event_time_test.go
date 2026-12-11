@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -100,7 +101,7 @@ func requireAdvancesFeeds(t *testing.T, w hiddenParentWorld, key string, recordV
 func requireAdvancesPlacement(t *testing.T, w hiddenParentWorld, key, visible string) {
 	t.Helper()
 	for _, login := range []string{"bob", "alice"} {
-		body := decodeBody[model.Priorities](t, w.ok(t, login, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK))
+		body := decodeBody[displaymodel.Priorities](t, w.ok(t, login, http.MethodGet, "/api/v1/priorities", nil, http.StatusOK))
 		unplaced := slices.ContainsFunc(body.WorkUnderNoPriority.Issues, func(issue model.PriorityIssue) bool { return issue.Key == key })
 		if want := login == "bob" && visible == ""; unplaced != want {
 			t.Errorf("%s's unplaced list contains %s = %t, want %t", login, key, unplaced, want)

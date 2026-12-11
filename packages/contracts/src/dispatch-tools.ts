@@ -1166,9 +1166,9 @@ export const PROJECT_KEY_RULE =
 export const DISPATCH_PLANS_DEFAULT_COUNT = 20;
 
 /** The refusal of a `project` argument that is not a project key, for the tools that hold their
- *  key to the rule before it is sent: `dispatch_related`, `dispatch_project_update` and
- *  `dispatch_plans`, which send it in the request path, and `dispatch_search` past an empty one. A
- *  missing project is each schema's own refusal. */
+ *  key to the rule before it is sent: `dispatch_related`, `dispatch_delivery_rank`,
+ *  `dispatch_project_update` and `dispatch_plans`, which send it in the request path, and
+ *  `dispatch_search` past an empty one. A missing project is each schema's own refusal. */
 const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
     const { project } = value as { readonly project?: unknown };
@@ -2048,7 +2048,7 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_comment",
-    example: { issue: "DSP-1", body: "Looks good." },
+    example: { issue: "DSP-1", body: "Step 3 never stops retrying when the list is empty." },
     description:
       "Add review feedback to an issue or project document quote, or reply to a question asked with dispatch ask. " +
       "Do not use it for an exact replacement; use " +
@@ -2089,11 +2089,17 @@ export const dispatchToolSpecs = [
       turn: z
         .enum(["agent", "human"])
         .describe(
-          "Only with reply_to_ask: who holds the turn after this reply. agent: a progress note - " +
-            "you keep the turn and the ask stays 'Waiting on agents' for the human; human (default): " +
-            "you need the human to act - the ask returns to 'Waiting on you'. human does not " +
-            "apply to an approval request a newer version moved: it stays with you until dispatch " +
-            "request-approval hands it back at the current version."
+          "Only with reply_to_ask, on an open ask: who holds the turn after this reply. agent: a " +
+            "progress note - you keep the turn and the ask stays 'Waiting on agents' for the human; " +
+            "human (default): you need the human to act - the ask returns to 'Waiting on you'. An " +
+            "answered or resolved ask has no turn: whatever turn says, a reply under it reaches the " +
+            "Inbox of each person who asked, answered or replied in its thread, so write one there " +
+            "only to answer what a person asked there, or with your own question, a disagreement, a " +
+            "correction, a fact a person needs to decide or act or a record line a skill fixes for a " +
+            "program to read, never an acknowledgement or a status update nobody asked for. Write " +
+            "to another agent by Envoy, not there; a record line keeps any mention its form names. " +
+            "human does not apply to an approval request a newer version moved: it stays with you " +
+            "until dispatch request-approval hands it back at the current version."
         )
         .optional(),
       mentions: z
@@ -2712,8 +2718,9 @@ export const dispatchToolSpecs = [
       "into the pull-request body unchanged: it is the one grammar every writer uses, and it " +
       "carries no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
       "of letters, digits and plain punctuation, and of those leaves out every word that holds " +
-      "`://`, a private or Dispatch host, or an issue key of one of its projects; the record keeps " +
-      "the whole reading. --dry-run prints the line the record would print, and records nothing. " +
+      "`://`, a private or Dispatch host, or an issue key of one of its projects. Each run of " +
+      "consecutive dropped words leaves one `…` in its place. The record keeps the whole reading. " +
+      "--dry-run prints the line the record would print, and records nothing. " +
       "Dispatch records the role that your session holds on the issue. The Legion daemon gives " +
       "each of its sessions that role. A session that holds no role records its result with no " +
       "role, and the command says so. The command sends no role. A call that names role is " +
@@ -3216,7 +3223,10 @@ export const dispatchToolSpecs = [
       "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
       "Issues, asks and messages are also found by meaning; until comments and documents have " +
       "vector indexes of their own, a live search finds them by keyword only, and a search at a " +
-      "past time (as_of) is unchanged.",
+      "past time (as_of) is unchanged. " +
+      "A search Dispatch could not run now fails with SEARCH_BUSY (overloaded) or SEARCH_TIMEOUT " +
+      "(past its time limit), sent once: run no search again and write no new wording of it, and go " +
+      "on without it, since dispatch issue and dispatch ask check for related items on their own.",
     arguments: (z) => ({
       query: z
         .string({
@@ -3295,6 +3305,45 @@ export const dispatchToolSpecs = [
         .optional(),
     }),
     validation: projectKeyValidation,
+  },
+  {
+    name: "dispatch_delivery_rank",
+    example: {
+      project: "CORE",
+      body: { returned: ["CORE-1"], starting: ["CORE-2"], holding: [], waiting: ["CORE-2"] },
+    },
+    description:
+      "Read a project's delivery rank from one snapshot and print the complete answer as JSON. " +
+      "Send returned and starting as arrays of issue keys in body. holding and waiting are optional arrays. " +
+      "Dispatch checks the keys, duplicates, waiting membership and bounds. " +
+      "It answers a decision or unread with a reason, never a partial decision. " +
+      "This POST writes no row and appends no event. It needs no AskGate review or marker.",
+    arguments: (z) => ({
+      project: z.string().describe("Project key whose delivery rank to read, such as CORE."),
+      body: z
+        .object(
+          {
+            returned: z
+              .array(z.string())
+              .describe("Issue keys of work that returned, in line order."),
+            starting: z.array(z.string()).describe("Issue keys of new starts."),
+            holding: z
+              .array(z.string())
+              .optional()
+              .describe("Issue keys that already hold a slot."),
+            waiting: z
+              .array(z.string())
+              .optional()
+              .describe("Keys in returned or starting that wait for a slot."),
+          },
+          { strict: true }
+        )
+        .describe(
+          "The route's JSON request body. Use --body-json or --body-json-file (- reads stdin)."
+        ),
+    }),
+    validation: projectKeyValidation,
+    strict: true,
   },
   {
     name: "dispatch_issues",
@@ -3651,7 +3700,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_api",
     example: { path: "/api/v1/issues/DSP-1/events?limit=200" },
     description:
-      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. In a session whose AskGate reviews Dispatch writes it sends GET alone, and refuses each method, naming the dispatch command that makes that write, and exits 1. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY, 503 REQUEST_TIMEOUT or 503 SEARCH_BUSY, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
+      "Send one request of a route of Dispatch's HTTP API under /api/v1, with this session's own credential, and print the answer's body: Dispatch's JSON, indented, for jq to read; any other body of a 2xx, such as a file version's bytes or a document version's Markdown, as it came. It sends a GET of path unless method names another: path is a route beginning /api/v1, with its query after ?; dispatch api --path /api/v1 lists every route. With method it sends POST, PUT, PATCH or DELETE instead, and body, when given, as the request's JSON body (Content-Type: application/json), read from a file with --body-file <file> or from stdin with --body-file -; a body goes only with a method. A write that a named dispatch command makes goes through that command (dispatch --help lists them), or, for an issue comment POST that carries an Idempotency-Key, through dispatch proxy: dispatch api is for a route no command sends. In a session whose AskGate reviews Dispatch writes it sends GET alone, and refuses each method, naming the dispatch command that makes that write, and exits 1. When Dispatch answers 429 OVERLOADED or 429 EDIT_QUEUE_FULL, which it sends before anything ran, or answers a GET 503 DATABASE_BUSY or 503 REQUEST_TIMEOUT, it waits the Retry-After the answer names and sends the same request again, at most three sends for these answers, with no wait that ends past the command's deadline. It sends the request once more after Dispatch answers that the token it presented is not live (Dispatch then authenticated nothing, so nothing ran). It follows no redirect and sends no Idempotency-Key. A write sent with method may or may not have taken effect when it failed in transport after it went out, its answer's body broke off after the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx: the command exits 1 saying so, and you read what the write would have changed before you send it again. On a 2xx answer it exits 0 and prints Dispatch's JSON as above, and any other body unchanged, with nothing added: an answer with Content-Disposition: attachment (a file version, a ?download=true read) is stored content, printed byte for byte whatever its type, JSON included. When Dispatch answers a GET as of a past time, under a token that carries one or with as_of in path, the command writes to standard error the Left out at <time>: line that every read at a past time prints, naming each field the answer left out, so standard output stays the answer alone. A 2xx whose body holds a credential the command presented (its token or its request's DPoP proof) is not printed: it exits 1 with CREDENTIAL_ECHOED, naming the status and saying a write may have been made. Any other answer exits 1 with its code: when Dispatch refuses the request, the command prints Dispatch's error with its code and, where Dispatch gives one, its hint, but a GET refused with 503 SEARCH_BUSY or 503 SEARCH_TIMEOUT prints the advice dispatch search prints in place of Dispatch's own; an answer that is neither a 2xx nor Dispatch's JSON, such as a proxy's page, is named by its status. A usage error, such as a path outside /api/v1 or a body with no method, exits 2. Where no host runs the command, as in a GitHub Actions job, it reads Dispatch from the environment alone, and a broker trade names the session of DISPATCH_SESSION_ID, else of AGENT_SECRETS_SESSION. Under Claude Code, a JSON answer longer than the output limit is written to a file the output names; a body printed as it came is written whole.",
     arguments: (z) => ({
       path: z
         .string({ min: 1 })

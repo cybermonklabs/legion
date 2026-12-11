@@ -9,7 +9,7 @@
 -- reads the text it was sent while it did. A message with no source project, every direct message
 -- among them, is judged as before.
 --
--- dispatch_message_source_visible is that second condition, keyed by the message's id: the R5 fast
+-- dispatch_message_source_visible is that second condition, keyed by the message's id: the fast
 -- path, else the project rule (dispatch_sees_project) over the source project the message row holds,
 -- read by messages' primary key as the owner, so no policy reads messages under row security to
 -- reach it and none recurses. A message with no source project passes, and so does an id no row
@@ -41,12 +41,11 @@
 -- policy's fast path before any of these is called, so that viewer reads nothing more.
 --
 -- CREATE FUNCTION and CREATE OR REPLACE FUNCTION write pg_proc alone and take no lock of SHARE or
--- stronger on any table, so the census admits the migration at any table size (pgmigrate's
--- catalog-only kinds). It neither reads, rewrites nor refuses any row, and the census answers 0.
+-- stronger on any table. It neither reads, rewrites nor refuses any row.
 -- Rollback is an image rollback: the release before this one runs as the owner and meets no policy.
 --
 -- It comes after 20261208164633, whose column these bodies read, and it names no role, so it comes
--- before 20261209203104_dispatch_app_role.
+-- before 20261210181340_dispatch_app_role.
 
 create function public.dispatch_message_source_visible(message_id uuid) returns boolean
 language sql stable cost 0.0001 security definer set search_path = pg_catalog, public

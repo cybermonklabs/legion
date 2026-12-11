@@ -977,21 +977,18 @@ ran, as the auto-deployer does, which goes back to the image that was running. A
 database ran before this check is not detected: the first start records its own file. To see
 what a start would do, without changing the database, run
 `DATABASE_URL='<your database URL>' envoy-dispatch versions` with the image you mean to roll
-out, where the server would run, as you run its census. On the Kubernetes component
-(`packages/envoy/infra/README.md`, "The pods"), both run in a one-off pod of that image under the
+out, where the server would run. On the Kubernetes component
+(`packages/envoy/infra/README.md`, "The pods"), it runs in a one-off pod of that image under the
 app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
 gives the commands.
 
-Before you roll a new version out, you can see what its migrations will touch:
-
-```sh
-DATABASE_URL='<your database URL>' envoy-dispatch census
-```
-
-It reads the database without changing it, and reports each pending migration's tables, their
-sizes, and any long-running transactions in the way. Run before a deploy, it is a gate: a census
-that refuses, such as one counting rows a migration would rewrite, should fail the deploy before
-any server moves. Dispatch repairs rows it already holds in code, at start, for that reason.
+Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
+lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
+Dispatch applies each migration at start under a lock timeout, with retries.
+Each transactional migration also runs under a five-minute statement timeout, which it can change
+with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
+timeout. A migration that exceeds its timeout fails that start.
+Dispatch repairs rows it already holds in code, at start, rather than in a migration.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
@@ -1007,7 +1004,7 @@ never happening: the one that adds each issue's repository (migration `0113`) ho
 until you clear the parent of an ancestor that still loads. That release was deployed with the
 running server stopped first, and no server older than it has run against the database since.
 
-The release that moves live updates onto one WebSocket per tab and keys every write (INFRA-258)
+The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)
 is one of those changes: deploy it with no server of the earlier version running. An earlier
 server ignores a write's `Idempotency-Key`, so while both run a write whose answer was lost can be
 run once by each: the page and the `dispatch` command both retry such a write, and its retry can
@@ -1029,23 +1026,24 @@ writes that table, so every broadcast send fails while the rest of that version 
 before the deploy needs a reload: its event route is gone and it shows
 **Live updates unavailable**, and its broadcast body still carries a field the new server refuses.
 
-From that release on, every page write that could otherwise happen twice carries an
-`Idempotency-Key`, and Dispatch keeps each key's answer for 24 hours, so a change tried again after
-a lost answer, a timeout or an outage is made once. `PUT`, `DELETE`, and the sign-out
-(`POST /auth/logout`) carry no key; the first two are already idempotent and sign-out cannot create
-content twice. The `dispatch` command keys every `POST` and `PATCH` it makes. A page that has not
-heard back keeps trying and says so, and a script that calls the API itself can send a key of its
-own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
+From that release on, every page write that could otherwise happen twice carries an `Idempotency-Key`.
+Dispatch keeps each key's answer for 24 hours, so a change tried again after a lost answer, a timeout or an outage is made once.
+`PUT`, `DELETE`, and the sign-out (`POST /auth/logout`) carry no key.
+The first two are already idempotent and sign-out cannot create content twice.
+The `dispatch` command keys its `POST` and `PATCH` writes, except for raw `dispatch api` requests.
+Its delivery-rank read uses an unkeyed `POST`.
+A page that has not heard back keeps trying and says so.
+A script that calls the API itself can send a key of its own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
 
 The release that lets a project import its components from several repositories (migration
 `0117`) is deployed the same way: stop every server of the earlier version, or scale it to zero,
 before the new version starts, and never start a version older than it again. An older server
 cannot work with the new database: saving an architecture source fails with a server error, an
 import that changes a project's components fails, and an import of an empty architecture folder
-deletes the components of every source of the project. Its census refuses while any component
-belongs to a project with no architecture source, which only a change made directly in the
-database leaves behind; delete those rows on the version still running, then take the census
-again:
+deletes the components of every source of the project. That release's migration refuses while
+any component belongs to a project with no architecture source, which only a change made
+directly in the database leaves behind; delete those rows on the version still running, then
+start the new version again:
 
 ```sql
 delete from components c

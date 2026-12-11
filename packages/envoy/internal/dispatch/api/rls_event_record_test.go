@@ -3,7 +3,7 @@ package api
 // rls_event_record_test.go holds the rows in which the stored payload of an issue.created,
 // issue.updated or issue.closed is what the owner reads, whoever wrote it, since the event log is
 // the record that every event feed and the Legion daemon read. The world is that of
-// rls_hidden_parent_test.go, with what the tester's prioprobe.sh adds, filed by alice while every
+// rls_hidden_parent_test.go, with the rows fileRecordBlockers adds, filed by alice while every
 // project is public:
 //
 //   - PRIV-3 and PUBA-7, each with no parent and no blocker;
@@ -34,7 +34,7 @@ func newEventRecordWorld(t *testing.T, private bool) hiddenParentWorld {
 	return newHiddenParentWorldThen(t, private, func(w hiddenParentWorld) { w.fileRecordBlockers(t) })
 }
 
-// fileRecordBlockers files, as alice, what this block's rows add to rd-hidden-parent's world.
+// fileRecordBlockers files, as alice, what this file's rows add to rls_hidden_parent_test.go's world.
 func (w hiddenParentWorld) fileRecordBlockers(t *testing.T) {
 	t.Helper()
 	if key := w.fileIssue(t, "PRIV", "The secret blocker", nil); key != "PRIV-3" {
@@ -214,12 +214,12 @@ func sameJSON(left, right []byte) bool {
 		reflect.DeepEqual(leftValue, rightValue)
 }
 
-// TestAWriteRecordsTheOwnersReadWhoeverWritesIt is proof (1) and (2) of rd-event-record, and the
-// row of its write sites. PRIV is private, and bob does not see it. bob retitles PUBA-2, and the
+// TestAWriteRecordsTheOwnersReadWhoeverWritesIt holds the record at each of its write sites.
+// PRIV is private, and bob does not see it. bob retitles PUBA-2, and the
 // stored issue.updated, read as the owner, holds parent PRIV-1, ancestors [PRIV-1], the priority
 // P1 from PRIV-1, blocked_by [PRIV-3 PUBA-7], changed [title] and references_changed [PRIV-1
 // PRIV-3 PUBA-7], while his answer names no PRIV- key (his own read, (d)). alice's v1 and v2 feeds
-// of PUBA-2 give that payload whole, and bob's give it as rd-hidden-parent masks it, with no PRIV-
+// of PUBA-2 give that payload whole, and bob's give it as his feed masks it, with no PRIV-
 // key in their whole body. Each other write site records the owner's read too, and answers bob no
 // PRIV- key: his v2 PATCH of PUBA-2, his create of PUBA-8 under PUBA-6, his status change of
 // PUBA-2, his status change of PUBA-5 with include_parent, which moves PUBA-6 into work, his write
@@ -343,7 +343,7 @@ func TestAnIssueRecordCountsItsSpecReferencesAsTheOwner(t *testing.T) {
 // give parent PRIV-1, the priority P1 from PRIV-1 and blocked_by [PRIV-3 PUBA-7], and her events
 // give bob's payload as stored. No /api/v2 route answers as_of.
 //
-// bob's half holds at 29643138 already (the tester's run).
+// bob's half holds without the owner reads too.
 // Without owner reads, alice's cut read loses PRIV-3 because bob's payload omits that blocker.
 func TestAReadAtAPastTimeGivesEachReaderTheRecordAsItSeesIt(t *testing.T) {
 	t.Parallel()
@@ -467,7 +467,7 @@ func (c *statementCounter) sentSince(since int) []sentStatement {
 	return slices.Clone(c.sent[since:])
 }
 
-// TestWithEveryProjectPublicAWriteRecordsAndSendsWhatMainDoes is proof (4) of rd-event-record: with
+// TestWithEveryProjectPublicAWriteRecordsAndSendsWhatMainDoes: with
 // every project public an open viewer's reads are the owner's, so each write site stores the
 // payload main stores and sends main's statements. The world is filed, and the same writes of
 // bob's sent, on two servers over a database each: the baseline, whose request store meets no

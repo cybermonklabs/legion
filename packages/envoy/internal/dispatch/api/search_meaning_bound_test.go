@@ -22,10 +22,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -70,7 +72,7 @@ func endSearchStatementsAt(t *testing.T, at time.Duration) {
 	t.Helper()
 	bound := searchStatementBound
 	searchStatementBound = at
-	t.Cleanup(func() { searchStatementBound = bound })
+	testcleanup.Add(t, func() { searchStatementBound = bound })
 }
 
 // splitSearchStatementsAtACut points searchStatementBound at meaning+keyword and
@@ -82,7 +84,7 @@ func splitSearchStatementsAtACut(t *testing.T, meaning, keyword time.Duration) {
 	t.Helper()
 	budget := searchKeywordBudgetAtACut
 	searchKeywordBudgetAtACut = keyword
-	t.Cleanup(func() { searchKeywordBudgetAtACut = budget })
+	testcleanup.Add(t, func() { searchKeywordBudgetAtACut = budget })
 	endSearchStatementsAt(t, meaning+keyword)
 }
 
@@ -235,7 +237,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	ctx := context.Background()
 	healthy := searchMeaningScan
 	searchMeaningScan = []string{`set local statement_timeout = 'not a duration'`}
-	t.Cleanup(func() { searchMeaningScan = healthy })
+	testcleanup.Add(t, func() { searchMeaningScan = healthy })
 
 	viewed := store.WithViewer(ctx, personViewer(t, database, "alice"))
 	before := database.Pool.Stat().AcquiredConns()
@@ -319,7 +321,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	if answer.Code != http.StatusOK {
 		t.Fatalf("search with keyword matches after meaning timeout: status=%d body=%s, want 200", answer.Code, answer.Body)
 	}
-	var result model.SearchResponse
+	var result displaymodel.SearchResponse
 	if err := json.Unmarshal(answer.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +408,7 @@ func TestASearchWhoseClientLeftIsNotATimeout(t *testing.T) {
 	endSearchStatementsAt(t, time.Millisecond)
 	release := holdMeaningStatements(t, database)
 	ctx, leave := context.WithCancel(context.Background())
-	t.Cleanup(leave)
+	testcleanup.Add(t, leave)
 	answer := searchBeforeTheBinaryDeadline(t, handler,
 		aliceSearch(context.WithValue(ctx, leaveKey{}, leave), "/api/v1/search", "q=wibbleflorp"))
 	release()
@@ -787,15 +789,15 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	// over is a search the route serves, on path with query, as alice. direct is a search of
 	// parameters through runSearch, the route's own entry point, which is how a set no request
 	// names is run, as alice too (under her viewer, as the route runs it).
-	over := func(path string, query url.Values) func(*testing.T) model.SearchResponse {
-		return func(t *testing.T) model.SearchResponse {
+	over := func(path string, query url.Values) func(*testing.T) displaymodel.SearchResponse {
+		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			return searchResponseOn(t, handler, path, query.Encode())
 		}
 	}
 	asAlice := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
-	direct := func(parameters searchParameters) func(*testing.T) model.SearchResponse {
-		return func(t *testing.T) model.SearchResponse {
+	direct := func(parameters searchParameters) func(*testing.T) displaymodel.SearchResponse {
+		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			served := directServer(deps)
 			response, err := served.runSearch(asAlice, directSearchOrigin(), parameters)
@@ -810,7 +812,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 	type searchShape struct {
 		name                string
-		search              func(*testing.T) model.SearchResponse
+		search              func(*testing.T) displaymodel.SearchResponse
 		statement           string
 		runs                int
 		degraded, broadened bool
@@ -1033,7 +1035,7 @@ func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 				t.Fatalf("search at the cut before the bound was shortened: status=%d %s=%q body=%s, want 200 at the cut %s",
 					healthy.Code, contracts.DispatchAsOfHeader, healthy.Header().Get(contracts.DispatchAsOfHeader), healthy.Body.String(), cut)
 			}
-			answer := decodeBody[model.SearchResponse](t, healthy)
+			answer := decodeBody[displaymodel.SearchResponse](t, healthy)
 			if (answer.Degraded != "") != search.degraded || len(answer.Results) != 1 || answer.Results[0].ID != issue.Key {
 				t.Fatalf("search at the cut before the bound was shortened = %+v, want the issue %s, degraded %v",
 					answer, issue.Key, search.degraded)
@@ -1103,7 +1105,7 @@ func TestASearchAtACutWhoseMeaningStatementEndsAnswersItsKeywordHitsAtTheCutWith
 			"status=%d %s=%q body=%s, want 200 at the cut %s", searchStatementBound, answered.Code,
 			contracts.DispatchAsOfHeader, answered.Header().Get(contracts.DispatchAsOfHeader), answered.Body.String(), cut)
 	}
-	at := searchAnswer{SearchResponse: decodeBody[model.SearchResponse](t, answered)}
+	at := searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, answered)}
 	if at.Degraded != contracts.SearchDegradedMeaningTimeout {
 		t.Errorf("the search at the cut whose meaning statement the server ended is marked %q, want %q",
 			at.Degraded, contracts.SearchDegradedMeaningTimeout)
@@ -1202,7 +1204,7 @@ func TestASearchAtACutGivesItsKeywordFallbackTheSecondsOneSecondCutsOff(t *testi
 				t.Fatalf("the search at the cut whose keyword statement waited %s: status=%d body=%s, want 200",
 					keywordStatementAtACutHeld, answer.Code, answer.Body.String())
 			}
-			at := searchAnswer{SearchResponse: decodeBody[model.SearchResponse](t, answer)}
+			at := searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, answer)}
 			if at.Degraded != contracts.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
 				t.Fatalf("the search at the cut whose keyword statement waited %s = %+v (degraded %q), want the comment %s marked %q",
 					keywordStatementAtACutHeld, at.Results, at.Degraded, comment, contracts.SearchDegradedMeaningTimeout)
@@ -1341,16 +1343,16 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 		t.Fatalf("the %d sets of kinds build %d distinct texts at the cut, want %d", sets, len(texts), want)
 	}
 
-	over := func(path string, query url.Values) func(*testing.T) model.SearchResponse {
-		return func(t *testing.T) model.SearchResponse {
+	over := func(path string, query url.Values) func(*testing.T) displaymodel.SearchResponse {
+		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			query.Set(asOfParameter, cut.String())
 			return searchResponseOn(t, handler, path, query.Encode())
 		}
 	}
 	asAlice := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
-	direct := func(parameters searchParameters) func(*testing.T) model.SearchResponse {
-		return func(t *testing.T) model.SearchResponse {
+	direct := func(parameters searchParameters) func(*testing.T) displaymodel.SearchResponse {
+		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			parameters.versions = &versions
 			served := directServer(deps)
@@ -1366,7 +1368,7 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 	}
 	type searchAtACut struct {
 		name   string
-		search func(*testing.T) model.SearchResponse
+		search func(*testing.T) displaymodel.SearchResponse
 		text   string
 	}
 	var searches []searchAtACut
@@ -1478,7 +1480,7 @@ type statementTraceHold struct {
 
 func newStatementTraceHold(t *testing.T) *statementTraceHold {
 	hold := &statementTraceHold{arrived: make(chan struct{}), gate: make(chan struct{})}
-	t.Cleanup(hold.release)
+	testcleanup.Add(t, hold.release)
 	return hold
 }
 
@@ -1685,8 +1687,8 @@ func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degr
 	if answer.Code != http.StatusOK {
 		t.Fatalf("the search answered %d %s, want 200", answer.Code, answer.Body.String())
 	}
-	result := decodeBody[model.SearchResponse](t, answer)
-	found := slices.ContainsFunc(result.Results, func(hit model.SearchResult) bool { return hit.ID == issue })
+	result := decodeBody[displaymodel.SearchResponse](t, answer)
+	found := slices.ContainsFunc(result.Results, func(hit displaymodel.SearchResult) bool { return hit.ID == issue })
 	if result.Degraded != degraded || !found {
 		t.Fatalf("the search answered degraded=%q results=%+v, want degraded %q and the issue %s", result.Degraded, result.Results, degraded, issue)
 	}
@@ -2006,7 +2008,7 @@ func TestASearchAtACutKeepsItsSplitOnAServerThatHedges(t *testing.T) {
 		t.Fatalf("the search at the cut answered %d %s=%q %s, want 200 at the cut %s", answered.Code,
 			contracts.DispatchAsOfHeader, answered.Header().Get(contracts.DispatchAsOfHeader), answered.Body.String(), cut)
 	}
-	at := searchAnswer{SearchResponse: decodeBody[model.SearchResponse](t, answered)}
+	at := searchAnswer{SearchResponse: decodeBody[displaymodel.SearchResponse](t, answered)}
 	if at.Degraded != contracts.SearchDegradedMeaningTimeout || at.hit("comment", comment) == nil {
 		t.Fatalf("the search at the cut answered %+v (degraded %q), want the comment %s marked %q",
 			at.Results, at.Degraded, comment, contracts.SearchDegradedMeaningTimeout)

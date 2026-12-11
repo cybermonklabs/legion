@@ -477,7 +477,12 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 		return nil, err
 	}
 	defer rows.Close()
+	// The loop only copies each row out, and the actors are decoded once the rows are read: pgx
+	// holds the statement, and the pooled connection under it, until the last row is read, so
+	// work done inside the loop keeps the connection from the pool and counts as database time
+	// (store.requestTimer). A replay reads up to maxLiveReplay rows here.
 	events := []model.Event{}
+	actors := [][]byte{}
 	for rows.Next() {
 		var event model.Event
 		var actor, payload []byte
@@ -495,14 +500,17 @@ func (s *server) readEventRows(ctx context.Context, pool *store.Pool, who model.
 		); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(actor, &event.Actor); err != nil {
-			return nil, fmt.Errorf("decode event actor: %w", err)
-		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)
+		actors = append(actors, actor)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	for index, actor := range actors {
+		if err := json.Unmarshal(actor, &events[index].Actor); err != nil {
+			return nil, fmt.Errorf("decode event actor: %w", err)
+		}
 	}
 	if err := s.attachAskEventFields(ctx, pool, who, events); err != nil {
 		return nil, err
@@ -742,7 +750,7 @@ func (s *server) readPostMarks(ctx context.Context, pool *store.Pool, ids map[re
 // among ids (refs.CanonicalUUIDs), so a payload id that is not a uuid is left out rather than
 // failing the read, as it would under a cast of the whole parameter: compared as text, the
 // column's cast calls uuid_out, which is not leakproof, so under row security no index served it
-// (form F1, plan D6). No id to read is no statement, "".
+// (form F1). No id to read is no statement, "".
 func postMarksStatement(ids map[refs.ItemKind][]string) (string, []any, error) {
 	// One select per kind that has an id to read, in a fixed order rather than a map's, each
 	// with the parameter its ids are passed as.
@@ -986,7 +994,7 @@ func (s *server) attachAskDocumentArtifacts(ctx context.Context, pool *store.Poo
 // jsonb in a sub-select run with offset 0, so each join to artifacts compares its primary key with
 // a plain column: under row security a cast of the ask's id to text, or a join condition that reads
 // another table's jsonb, is held to be leaky, and the request role read asks and artifacts whole
-// (form F1, plan D6).
+// (form F1).
 var askDocumentArtifactsQuery = `
 	select a.id::text, aa.project_key, aa.slug, aa.name, aa.is_primary,
 		pa.project_key, pa.slug, pa.name, pa.is_primary

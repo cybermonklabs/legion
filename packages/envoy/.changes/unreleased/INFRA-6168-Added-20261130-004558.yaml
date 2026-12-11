@@ -122,6 +122,12 @@ body: |-
   uses the window's project label for issue-owned comments. It does not read each issue again for
   the same project filter. Status filters still read the issue at the cut, and document-owned
   comments keep their owner test at the cut.
+  Joined document edits, table-anchor validation and anchor refresh find asks and comments through
+  read-only owner lookups, then read their original rows by primary key under the caller's row
+  security. Open approval reads use the existing indexed candidate lookup and merge queued
+  restores before their keyed row reads, preserving the newest visible matching request.
+  Migration sets use the standard runner guardrails and CI's Squawk checks, with no pre-deploy
+  migration census or SQL companions. The request-role grants remain the final migration.
 time: 2026-11-30T00:45:58Z
 custom:
   Issue: INFRA-6168

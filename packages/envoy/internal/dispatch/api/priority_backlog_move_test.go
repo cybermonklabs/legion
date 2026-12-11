@@ -369,7 +369,7 @@ const fastPathRequestRole = `select set_config('role', 'dispatch_app', true), se
 // TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex holds the read of each issue's move into
 // backlog or icebox (backlogMoveLateral) to one walk back through events_backlog_moves for each
 // row it reads the move of, which stops at the first event it reads. Under the request role the
-// walk is dispatch_issue_backlog_move's (plan D6, form F2), so the test holds two plans. The
+// walk is dispatch_issue_backlog_move's (form F2), so the test holds two plans. The
 // statements' plans, as the request role plans them, call the function once for each row in
 // backlog or icebox they read the move of and read no event themselves
 // (requireBacklogMoveThroughItsLookup). They are the list of the second fault, the plan of the CTE

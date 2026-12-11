@@ -356,7 +356,7 @@ func storedKindSQL(kindExpr string) string {
 // `dispatch://` address spells. The uuid column is compared as itself with expr read as a
 // canonical uuid, the one spelling an edge writes, through artifacts' primary key: compared as
 // text, its cast calls uuid_out, which is not leakproof, so under row security no index served it
-// and the request role read artifacts whole for every edge (form F1, plan D6). The uuid is read in
+// and the request role read artifacts whole for every edge (form F1). The uuid is read in
 // a sub-select run with offset 0 and joined as a plain column, since expr is a column of the
 // enclosing row and PostgreSQL holds a cast or a pattern test of such a column leaky in the
 // lookup's own condition, as it holds one of the table's own column.

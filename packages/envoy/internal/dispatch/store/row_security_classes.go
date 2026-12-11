@@ -9,8 +9,8 @@ package store
 // content of a project.
 type RowSecurityClass string
 
-// The classes of plan D4, each named by its letters there. Each predicate starts with the R5
-// fast path (an open viewer while no project is private sees every row).
+// The classes, each named by its letters. Each predicate starts with the fast path (an open
+// viewer while no project is private sees every row).
 const (
 	// RowSecurityProject (P): the table's own project column, through dispatch_sees_project;
 	// projects reads its own key and visibility.
@@ -87,7 +87,7 @@ const (
 	// which the role migration revokes: the old build's deployment-wide coverage counters, the
 	// tables of every project's rows that only the system pool touches in this release, and the
 	// progress rows of fills that only the system pool reads and writes
-	// (priority_members_fields_fill).
+	// (priority_members_fields_fill, priority_members_order_fill).
 	RowSecurityNoPrivilege RowSecurityClass = "X"
 	// RowSecurityNone (N): no policy; row security stays off.
 	RowSecurityNone RowSecurityClass = "N"
@@ -99,7 +99,7 @@ type RowSecurityTable struct {
 	Reason string
 }
 
-// The reasons the class list of plan D4 gives, shared by every table of a class whose row it
+// The reasons RowSecurityClasses gives, shared by every table of a class whose row it
 // states no more of.
 const (
 	reasonOwnProject    = "its own project column, through dispatch_sees_project"
@@ -121,21 +121,20 @@ const (
 	reasonMachinery       = "machinery or identity, no content of a project"
 	reasonCoverageProject = "its own project_key, through dispatch_sees_project; a row of project_key '' counts items of no project " +
 		"(a conversation's file, a message on no issue) and passes an open viewer alone, never a limited member's credential " +
-		"(plan departure 16, dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284)"
+		"(which dispatch_viewer_open never reads as open)"
 	reasonMainCoverage = "main's deployment-wide search coverage counts, which only the release before this one reads and writes, " +
 		"as the owner, while both builds run: dispatch_app holds no privilege on it (the role migration revokes it), so no request " +
-		"reads a total of every project (plan departure 16)"
+		"reads a total of every project"
 )
 
-// RowSecurityClasses is plan D4's class list: every table of schema public, each in exactly one
+// RowSecurityClasses is the class list: every table of schema public, each in exactly one
 // class, with its reason. TestEveryTableIsClassedForRowSecurity holds it against the catalog of a
 // freshly migrated database: each table the catalog holds is here and each name here is a table,
 // each class but RowSecurityNone has row security on, not forced, with its viewer policy, and
 // RowSecurityNone has row security off. A table a later migration adds fails that test until it
-// is classed here; a table moves to another class only with a comment on the plan's block a that
-// names the table and the reason. An entry whose reason starts with UNREVIEWED is a table the
-// catalog holds that D4 does not class, put under the class whose definition fits it best, and
-// the test fails on it until it is reviewed.
+// is classed here, with the reason it is in that class. An entry whose reason starts with
+// UNREVIEWED is a table the catalog holds that no review has classed yet, put under the class
+// whose definition fits it best, and the test fails on it until it is reviewed.
 var RowSecurityClasses = map[string]RowSecurityTable{
 	// P: own project column.
 	"projects":                       {RowSecurityProject, "its own key and visibility: the key is one the viewer sees, or the viewer is open and the project is public; and, by its second policy own_project (20261202234015_limited_member_own_writes), a project whose owner is the viewer's person, where the project is public or the credential is the person's browser"},
@@ -469,6 +468,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_coverage_filled":                   {RowSecurityNoPrivilege, reasonMainCoverage},
 	"search_items":                             {RowSecurityNoPrivilege, "holds searchable text of every project, written only on the system pool by the search items worker and fill (store.DrainSearchItemsQueue, store.FillSearchItems) and read by nothing in this release; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's text through it"},
 	"priority_members_fields_fill":             {RowSecurityNoPrivilege, "the progress of the stored-fields boot fill, read and written only on the system pool by CursorFill and api's priorityMembersFieldsFilled; dispatch_app holds no privilege on it"},
+	"priority_members_order_fill":              {RowSecurityNoPrivilege, "the progress of the stored-order boot fill, read and written only on the system pool by CursorFill and api's priorityMembersOrderFilled; dispatch_app holds no privilege on it"},
 	"pull_request_closes":                      {RowSecurityNoPrivilege, "holds the stale pull request close pass's attempts on the pull requests of every project's issues (repo, number, issue_key), read and written only on the system pool by the closer (prclose) and the boot's repository rename pass (store.RewriteRenamedRepositories); dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's issue or repository through it"},
 	"merge_window_verdicts":                    {RowSecurityNoPrivilege, "holds the merge-window check run Dispatch last posted to each head of every project's repositories (repo, head_sha, its conclusion and title), read and written only on the system pool by the merge window's evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository or verdict through it"},
 	"merge_window_passes":                      {RowSecurityNoPrivilege, "holds the merge window evaluator's pass over each repository of every project (repo, the fingerprints of the inputs it completed and has pending, its retry), read and written only on the system pool by the evaluator (mergewindow.Run) and read by no request; dispatch_app holds no privilege on it (the role migration revokes it), so no request can read a private project's repository through it"},

@@ -15,7 +15,7 @@ import (
 // A field that names an issue the server checked or derived - an issue's parent, a blocked_by
 // entry, its ancestors, the issue its priority comes from, a reference a write moved - names no
 // issue its reader does not see, in any answer: each such field reads as it would if that issue
-// did not exist (spec R3). A missing issue is never named there, since the server refuses a key no
+// did not exist. A missing issue is never named there, since the server refuses a key no
 // issue holds, so a key such a field names tells its reader that the issue exists. Free text a
 // person writes, a body, may name any key, and is answered as it was written.
 //

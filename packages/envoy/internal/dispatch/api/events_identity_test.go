@@ -17,10 +17,13 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -29,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -57,9 +61,9 @@ func serveLiveSockets(t *testing.T, deps Deps) *httptest.Server {
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	return server
 }
 
@@ -79,7 +83,7 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	person := &endableIdentity{}
 	stores := testDeps(t, database)
 	logins := &countedLogins{Identity: person}
@@ -96,7 +100,7 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	}
 	server := serveLiveSockets(t, deps)
 
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", nil).servedBy(database).read()
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).servedBy(database).read()
 	subscribeEvents(t, client, "events", nil)
 	next := resolvedThrough(t, fake, opened.Add(lookupHeartbeat), 1, lookupHeartbeat, logins)
 
@@ -118,7 +122,7 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	person := &endableIdentity{}
 	logins := &countedLogins{Identity: person}
 	source := agentstream.NewMemory()
@@ -135,7 +139,7 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	}
 	server := serveLiveSockets(t, deps)
 
-	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live", nil).read()
+	client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http")+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil).read()
 	client.subscribeAgent(t, "agent", plannerSessionID)
 	if data := client.agentFrame(t, "agent", "responder"); data != `{"v":1,"responding":true}` {
 		t.Fatalf("the agent view's first frame has data %s, want the session responding", data)
@@ -191,7 +195,7 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 				headers: http.Header{"Cookie": []string{rig.cookie.Name + "=" + rig.cookie.Value}}, artifactID: rig.artifactID, doc: crdt.New(),
 			}
 			peer.connect(t)
-			t.Cleanup(peer.close)
+			testcleanup.Add(t, peer.close)
 
 			// While they are a member the socket outlives several heartbeats, each resolving them
 			// again (three of its lookups, counted at the Identity they ask), and stays writable:
@@ -287,7 +291,7 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	signing := documentSocketSigningKey(t)
 	rig.pool.Publish(signing)
 	rig.pool.EnableCodeFlow(signing, "dispatch-client", "dispatch-secret", redirect)
-	flow := oidc.NewCodeFlow(rig.pool.URL(), "dispatch-client", "dispatch-secret", "")
+	flow := oidc.NewCodeFlow(rig.pool.URL(), "dispatch-client", "dispatch-secret", "", oidc.WithWaitArm(testwait.BoundArm(t)))
 	rig.pool.SignInAs(map[string]any{
 		"sub":              "person-subject",
 		"cognito:username": "ExampleIdP_" + rig.email,
@@ -320,11 +324,14 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	person := identity.CookieIdentity{
 		SigningKey: testSigningKey,
 		Sessions:   rig.sessions,
-		Membership: &identity.Membership{People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: identity.GroupRule{Group: "dispatch-members"}},
+		Membership: &identity.Membership{
+			People: rig.people, Sessions: rig.sessions, SignIn: flow, Rule: identity.GroupRule{Group: "dispatch-members"},
+			Clock: clocktest.TimeoutsAtGiveUp(t, clock.Real()),
+		},
 	}
 	broker := events.NewBroker()
 	rig.documents = docs.New(docs.Deps{Store: database, Request: storetest.Request(t, database), Events: broker, Identity: person, Settle: time.Hour})
-	t.Cleanup(func() { _ = rig.documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.documents) })
 	stores := testDeps(t, database)
 	rig.logins = &countedLogins{Identity: person}
 	deps, err := NewDeps(DepsInput{
@@ -336,10 +343,10 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	}
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
-	t.Cleanup(rig.server.Close)
+	testcleanup.Add(t, rig.server.Close)
 
 	signedIn := func(method, target string, body any) *httptest.ResponseRecorder {
 		t.Helper()

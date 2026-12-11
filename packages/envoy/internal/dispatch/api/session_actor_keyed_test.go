@@ -121,7 +121,7 @@ func requireUnseenRefusal(t *testing.T, what string, response *httptest.Response
 	}
 }
 
-// TestAKeyedClaimRefusalNamesAHiddenHolderAsItsSessionIDAlone (rd-session-sight's refusal row,
+// TestAKeyedClaimRefusalNamesAHiddenHolderAsItsSessionIDAlone (a refusal,
 // ISSUE_CLAIMED): T holds OPEN's issue, and the listener answers T live under a title of its own.
 // While every project is public, bob's and alice's keyed claims on /api/v1 and /api/v2 are refused
 // with main's bytes: the listener's title and T's liveness in the words, T's stored actor whole.
@@ -210,7 +210,7 @@ func sightNoScopeToken(t *testing.T, w *actorSightWorld, login string) string {
 	return token.Token
 }
 
-// TestAReleaseRefusalNamesAHiddenHolderAsItsSessionIDAlone (rd-session-sight's refusal row,
+// TestAReleaseRefusalNamesAHiddenHolderAsItsSessionIDAlone (a refusal,
 // ISSUE_CLAIMED, on the release): T holds OPEN's issue, and the listener answers T live under a
 // title of its own. bob and alice release it on DELETE /api/v1 and /api/v2 through a token of
 // their own that holds no scope (sightNoScopeToken), naming U, which holds nothing, as the session
@@ -303,7 +303,7 @@ func TestAReleaseRefusalNamesAHiddenHolderAsItsSessionIDAlone(t *testing.T) {
 	}
 }
 
-// TestAnUnconfiguredListenerRefusalNamesAHiddenHolderByItsIDAlone (rd-session-sight's refusal row,
+// TestAnUnconfiguredListenerRefusalNamesAHiddenHolderByItsIDAlone (a refusal,
 // ENVOY_UNAVAILABLE): with no listener configured, a claim of the issue T holds cannot learn
 // whether T still works, and is refused 503 naming T. While every project is public, bob's and
 // alice's refusals on /api/v1 and /api/v2 are main's bytes, T's stored title in them. Once bob does
@@ -409,7 +409,7 @@ func (c *claimContention) contend(t *testing.T, login string, route sightClaimRo
 	return testwait.Receive(t, login+"'s contested claim's answer once each of its lookups was let go", answered)
 }
 
-// TestAContendedClaimRefusalNamesAHiddenHolderByItsIDAlone (rd-session-sight's refusal row,
+// TestAContendedClaimRefusalNamesAHiddenHolderByItsIDAlone (a refusal,
 // CLAIM_CONTENDED): a claim whose holder changes under both its attempts (claimContention) ends
 // CLAIM_CONTENDED naming T, the holder its last read found, under a title that holds both phrases
 // that follow a holder's name in a claim refusal. While every project is public, bob's keyed

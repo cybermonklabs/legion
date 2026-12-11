@@ -53,8 +53,7 @@ const maintenanceLease = "suggestion-outcomes"
 // logged and the others still run.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork), and the request
-// store's statements under it run on the system pool whatever context its caller hands it (plan
-// D3).
+// store's statements under it run on the system pool whatever context its caller hands it.
 func RunMaintenanceSweep(
 	ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases,
 	resumeDeliveries func(context.Context) error,

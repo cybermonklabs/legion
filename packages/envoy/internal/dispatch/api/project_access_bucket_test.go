@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/privatebucket"
@@ -56,7 +57,7 @@ authorization {
 		if err != nil {
 			t.Fatalf("connect %s: %v", user, err)
 		}
-		t.Cleanup(client.Close)
+		testcleanup.Add(t, client.Close)
 		return client
 	}
 	return connect("writer"), connect("putdenied")
@@ -162,7 +163,7 @@ func TestTheAccessRoutesAnswerTheBucketNamingNoProjectAndTakeItsLockLast(t *test
 	// The hub refuses SECRET's key until the write's settle, which puts the writer back.
 	t.Run("refused_key_names_no_project", func(t *testing.T) {
 		client.Store(putDenied)
-		t.Cleanup(func() { client.Store(writer) })
+		testcleanup.Add(t, func() { client.Store(writer) })
 		refused(t, "crew's owner adding alice to crew while the hub refuses SECRET's key",
 			dispatchRequest(t, handler, http.MethodPut, crew, map[string]any{"members": []string{alice}}, crewOwner),
 			http.StatusServiceUnavailable, "PRIVATE_BUCKET_UNAVAILABLE", unavailable)
@@ -189,7 +190,7 @@ func TestTheAccessRoutesAnswerTheBucketNamingNoProjectAndTakeItsLockLast(t *test
 		if err != nil {
 			t.Fatalf("begin the bucket lock's holder: %v", err)
 		}
-		t.Cleanup(func() { _ = holder.Rollback(context.WithoutCancel(ctx)) })
+		testcleanup.Add(t, func() { _ = holder.Rollback(context.WithoutCancel(ctx)) })
 		if _, err := holder.Exec(ctx, accessBucketLockSQL); err != nil {
 			t.Fatalf("hold the bucket's lock: %v", err)
 		}

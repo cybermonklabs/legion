@@ -8,10 +8,10 @@ import (
 )
 
 // viewerSettings are the settings the request pool's settings statement sends at the start of each
-// viewer-scoped transaction (plan D2), which the reader functions read.
+// viewer-scoped transaction, which the reader functions read.
 var viewerSettings = []string{"dispatch.viewer_sees", "dispatch.viewer_person", "dispatch.viewer_open", "dispatch.viewer_session", "dispatch.viewer_private", "dispatch.viewer_credential"}
 
-// viewerReaders are plan D2's readers of the viewer settings, each as a statement that answers true
+// viewerReaders are the readers of the viewer settings, each as a statement that answers true
 // when the reader answers its fail-closed default, and false or NULL otherwise: no project seen,
 // not open, no person, no session, a deployment read as one that holds a private project (which
 // takes no fast path), no caller (which the going rule matches to no author), and not the request
@@ -36,7 +36,7 @@ var viewerReaders = map[string]string{
 // "no recipient the viewer may not see" (`not exists (... where not SessionClause(...))`) then
 // admits a row whose recipient the viewer may not see. Each case is read twice, as the clause and
 // as its negation, and both must be a boolean. The readers of the viewer settings, which every
-// policy and owner-run function reads the viewer through (plan D2), each answer their fail-closed
+// policy and owner-run function reads the viewer through, each answer their fail-closed
 // default, never a NULL where a boolean is read, with each setting unset and with each setting the
 // empty string.
 func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {

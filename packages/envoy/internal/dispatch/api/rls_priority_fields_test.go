@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -123,8 +123,8 @@ func TestThePriorityFieldsReadKeepsTheViewersWalkAndThePublicAnswer(t *testing.T
 				}
 				response := read(login, target, priorityReadWalkQuery)
 				answer := decodeBody[struct {
-					model.Priorities
-					Items []model.PriorityRow `json:"items"`
+					displaymodel.Priorities
+					Items []displaymodel.PriorityRow `json:"items"`
 				}](t, response)
 				if version == "v2" {
 					answer.Priorities.Priorities = answer.Items

@@ -974,7 +974,7 @@ func (s *server) listOpenAsks(w http.ResponseWriter, r *http.Request) {
 // ask's node where its row names one (askOpenOf), and node_address because the ask-node probes key
 // on it (askNodeAnswerOf, askNodeValueOf, askNodeRelationOf): without it a probe of mine's row
 // could not name the node. Its two arms are the two scopes, of which the request names exactly
-// one: an author session's asks are the ones dispatch_session_asks answers (plan D6, form F2,
+// one: an author session's asks are the ones dispatch_session_asks answers (form F2,
 // migration 20261129182417), which reads asks_session_author_created_at_id_idx as the owner, since
 // under row security no index serves the author's expression, each read by its id under row
 // security.
@@ -1256,7 +1256,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 // oldest first, so a reader can see each version the question went through. It reads them through
 // loadAskEditsByAsk, given askID, the ask's canonical id, alone: at the present the ask is read
 // under row security, and its ask.edited events through dispatch_ask_edit_events, an owner lookup
-// given the ask's id alone (plan D6, form F2, migration 20261129170856), since the payload's ->> is
+// given the ask's id alone (form F2, migration 20261129170856), since the payload's ->> is
 // not leakproof, so under row security no index serves a read of events by the id in their
 // payload, and the request role read events_ask_payload_id whole.
 func (s *server) loadAskEdits(ctx context.Context, q queryer, askID string) ([]model.AskEdit, error) {
@@ -1335,7 +1335,7 @@ var askAnswersStatement = `
 // asked for a thread a page of them.
 //
 // At the present the asks are read under row security, and their ask.answered events through
-// dispatch_ask_answered_events, an owner lookup given the ids of those asks alone (plan D6, form
+// dispatch_ask_answered_events, an owner lookup given the ids of those asks alone (form
 // F2, migration 20261129015910), which reads events_ask_payload_id as the owner; each event it
 // answers is read by its id under row security (askAnswersFilter), and its actor is tested after
 // that read (askAnswersStatement). At a cut it reads the events askEventsSource gives.

@@ -35,13 +35,13 @@ type knownSessions struct {
 //     once.
 //   - agent activity: an event a session wrote, which is every ask, comment, reply, claim, document
 //     version and handoff a session made: the newest of them events' own rule passes, which
-//     dispatch_session_last_event (plan D6, form F3, migration 20261129182417) reads as the owner
+//     dispatch_session_last_event (form F3, migration 20261129182417) reads as the owner
 //     through events_session_actor_created_at_idx (0026), read by its id under row security,
 //     since under row security no index serves the actor's expression.
 //   - the conversation's roots: a message targeted at the session (messages_session_roots, 0051),
 //     by the target 'session:<id>' worked out for each asked id in a sub-select run with offset 0,
 //     so the probe compares the index's column with a plain value: a concatenation of the asked
-//     id written in the probe calls textcat, which is not leakproof (plan D6, form F1).
+//     id written in the probe calls textcat, which is not leakproof (form F1).
 //   - message deliveries: an attempt to deliver a message to the session, a broadcast copy among
 //     them (message_deliveries_session, 0051).
 //   - comment deliveries: a mention delivered to the session (comment_deliveries_session, 0146).

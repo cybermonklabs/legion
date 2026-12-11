@@ -10,10 +10,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // personNodeTitleRunes is how much of a row's text the page shows: its first line, cut here so
@@ -35,8 +37,11 @@ type personNode struct {
 	// session of theirs.
 	Relations []string `json:"relations"`
 	// Title is the first line of the node's text, cut to personNodeTitleRunes. A comment its
-	// author deleted keeps its row with the title "", the body the delete cleared.
-	Title string `json:"title"`
+	// author deleted keeps its row with the title "", the body the delete cleared. TitleTree is
+	// that title as the tree a reader is shown, for a caller that sent `Dispatch-Trees: 1`
+	// (personNodeTitleTrees), and absent otherwise and for an empty title.
+	Title     string                   `json:"title"`
+	TitleTree displaymodel.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
 	// Href is the dashboard path the row opens, as askItemRefExpression answers one for an ask:
@@ -204,7 +209,7 @@ var personPageShownQuery = personNodeTies + `
 // A comment is read by its primary key, as the uuid its node's text id names in its canonical
 // spelling (related's from_uuid), the one spelling c.id::text has, so the same comments join. The
 // uuid is made where related groups the ties, so the join compares two uuids alone (uuid_eq,
-// leakproof) and comments' primary key serves it under row security (plan D6, form F1), where a
+// leakproof) and comments' primary key serves it under row security (form F1), where a
 // cast in the join's own condition, of the column to text or of the text to a uuid, calls a
 // function that is not leakproof and leaves comments to a scan.
 var personNodesQuery = personNodesHeld + `, items as (
@@ -311,6 +316,7 @@ func (s *server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotFound, "not found")
 		return
 	}
+	personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, read)
 }
 
@@ -426,5 +432,20 @@ func (s *server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	personNodeTitleTrees(read.Rows, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, newPage(read.Rows, read.Total, query.pageQuery))
+}
+
+// personNodeTitleTrees gives each of rows the tree of its title for a caller that asked for the
+// trees. A title is the first line of a stored text, cut to personNodeTitleRunes, which no writer
+// stores a tree of, so it is read where it stands (shapeBuilt), as an edge's excerpt is, in the
+// mode of the row's kind (texttrees.ModeOfKind): a comment's in the body mode its body is read in,
+// every other kind's in the latest one.
+func personNodeTitleTrees(rows []personNode, trees bool) {
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		for index := range rows {
+			row := &rows[index]
+			reader.textIn(texttrees.ModeOfKind(row.Kind), &row.TitleTree, row.Title)
+		}
+	})
 }

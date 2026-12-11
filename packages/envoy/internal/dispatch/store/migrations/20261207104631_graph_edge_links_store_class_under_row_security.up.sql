@@ -23,7 +23,7 @@
 -- graph_edges takes the same change, and dispatch_node_visible its arm for main's reasoning kinds,
 -- in the next version, 20261207104632_graph_edges_store_class_under_row_security. The view has a
 -- migration of its own because each of these migrations takes at most one lock of SHARE or
--- stronger (plan v140, rd-merge condition 10): a migration that restated both views held
+-- stronger: a migration that restated both views held
 -- graph_edge_links' ACCESS EXCLUSIVE while it waited for graph_edges', so it holds no relation
 -- while it waits for another.
 --
@@ -31,10 +31,10 @@
 -- security_invoker = on again. Re-stating the view takes ACCESS EXCLUSIVE on graph_edge_links for
 -- the migration's short transaction, bounded by the runner's lock_timeout and tried again as every
 -- lock wait is, so a reference read waits behind it, and it locks none of its base tables beyond a
--- read's lock. Nothing here reads, refuses or rewrites a row, and the census answers 0. Rollback is
+-- read's lock. Nothing here reads, refuses or rewrites a row. Rollback is
 -- an image rollback: the release before this one does not read graph_edge_links.
 --
--- It names no role, so it comes before 20261209203104_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 create or replace view graph_edge_links (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
 with (security_invoker = on) as

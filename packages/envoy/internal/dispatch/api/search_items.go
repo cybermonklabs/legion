@@ -32,7 +32,7 @@ const searchItemsWorkerInterval = time.Second
 // the batch's commit; ctx ending is how the loop stops and is no failure.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RunSearchItemsWorker(ctx context.Context, database *store.Store) {
 	ctx = store.WithSystemWork(ctx)
 	tick := time.NewTicker(searchItemsWorkerInterval)
@@ -90,7 +90,7 @@ const searchItemsFillRetry = 5 * time.Minute
 // progressRowGone): waiting brings neither the row nor its table back.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RunSearchItemsFill(ctx context.Context, database *store.Store, leases duty.Leases) {
 	ctx = store.WithSystemWork(ctx)
 	runSearchItemsFillOn(ctx, clock.Real(), database, leases)

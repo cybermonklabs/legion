@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -50,7 +50,7 @@ func newGoogleStandIn(t *testing.T, accounts ...string) googleStandIn {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerGoogleAudience)
+	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerGoogleAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 	return googleStandIn{issuer: issuer, key: key, identities: &googleIdentities{audience: listenerGoogleAudience, verifier: verifier, accounts: accounts}}
 }
 
@@ -79,7 +79,7 @@ func newClusterIssuer(t *testing.T) clusterIssuer {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "listener-test-key")
-	return clusterIssuer{issuer: issuer, key: key, verifier: oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)}
+	return clusterIssuer{issuer: issuer, key: key, verifier: oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience, oidc.WithWaitArm(testwait.BoundArm(t)))}
 }
 
 func (c clusterIssuer) token(t *testing.T, subject string) string {
@@ -194,13 +194,13 @@ func TestGoogleIssuerAliasesReachTheGoogleBranch(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
 	google := &googleIdentities{
 		audience: listenerGoogleAudience,
-		verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerGoogleAudience, keys)),
+		verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerGoogleAudience, keys), oidc.WithWaitArm(testwait.BoundArm(t))),
 		accounts: []string{listenerGoogleAccount},
 	}
 	cluster := newClusterIssuer(t)
@@ -675,7 +675,7 @@ func TestTheRouteLabelIsAPatternNeverAPath(t *testing.T) {
 func TestGoogleIssuerOnAProjectedOnlyListener(t *testing.T) {
 	t.Parallel()
 	cluster := newClusterIssuer(t)
-	keys, err := oidc.NewKeys(context.Background(), cluster.issuer.URL())
+	keys, err := oidc.NewKeys(testwait.Context(t), cluster.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
@@ -689,7 +689,7 @@ func TestGoogleIssuerOnAProjectedOnlyListener(t *testing.T) {
 		wantReason string
 	}{
 		{name: "the cluster verifier refuses Google's issuer", verifier: cluster.verifier, wantStatus: http.StatusUnauthorized, wantReason: "issuer"},
-		{name: "a verifier configured for Google still admits it without a Google account list", verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerTestAudience, keys)), wantStatus: http.StatusNoContent},
+		{name: "a verifier configured for Google still admits it without a Google account list", verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerTestAudience, keys), oidc.WithWaitArm(testwait.BoundArm(t))), wantStatus: http.StatusNoContent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var logged bytes.Buffer

@@ -281,9 +281,9 @@ var issuePriorityStandingQuery = `
 
 // readIssuePriorityStanding reads the issue key's issuePriorityStanding through q, and false for a
 // key that no issue holds or whose project the request's viewer does not see (viewerSees), which
-// it answers as it answers a missing one (spec v7 R3). It reads as the owner (store.AsOwnerIn, in
+// it answers as it answers a missing one. It reads as the owner (store.AsOwnerIn, in
 // q's transaction or in one of its own on a pool), since the walk is a write rule that must read
-// the chain whole (plan D5): under row security it would stop at an issue above key in a project
+// the chain whole: under row security it would stop at an issue above key in a project
 // the writer does not see, and a new child under a public child of a private P0 root would pass
 // for work under no P0. It takes no lock: a check under a write's locks reads what those locks
 // hold still, and a check before them (refuseP0BeforeSettlement, the create's first check) only

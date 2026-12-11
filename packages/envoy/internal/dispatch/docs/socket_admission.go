@@ -27,23 +27,24 @@ import (
 )
 
 // admissionRendering is what a document socket's admission check made of the state it read: the
-// tree it read from that state, and the rendering it made of that tree (replicaRendering: the
-// markdown and its pmdoc.Layout). The two travel together from the check to the room's load, which
-// takes them in place of reading and rendering the room again (onLoadDocument), so they are one
-// value at every hop between (preloadedDocument, roomLoad, takePreload, offerPreload). A room's
-// load renders the room itself unless it has both: a check that read no tree, and one whose render
-// failed for a reason other than the schema, each leave one of them nil.
+// tree it read from that state, and the rendering it made of that tree (layoutRendering: the
+// markdown, its block offsets and its pmdoc.Layout). The two travel together from the check to the
+// room's load, which takes them in place of reading and rendering the room again
+// (onLoadDocument), so they are one value at every hop between (preloadedDocument, roomLoad,
+// takePreload, offerPreload). A room's load renders the room itself unless it has both: a check
+// that read no tree, and one whose render failed for a reason other than the schema, each leave
+// one of them nil.
 type admissionRendering struct {
 	tree      *pmdoc.Node
-	rendering *replicaRendering
+	rendering *layoutRendering
 }
 
 // preloadedDocument is the durable state a document socket's admission check decoded, kept for the
 // load ygo makes of the room next (servicePersistenceAdapter.LoadDoc), so a cold connection reads
 // and decodes the history once, and what that check made of that state (admissionRendering), which
 // the room's load takes in place of reading and rendering the room again (onLoadDocument) and
-// hands its replica as the rendering of the state the replica starts from (keepReplica), so a cold
-// connection renders the document once too. The map holds the first socket's offer of a room
+// keeps as the room's first rendering (keepRendering), so a cold connection renders the document
+// once too. The map holds the first socket's offer of a room
 // (offerPreload): a socket whose offer loses keeps no reference to its own, and an entry ends at
 // the room's load whether or not that load took it - the load takes it (takePreload) or, for one
 // offered while it ran, sweeps it (onLoadDocument), and an offer made once the room is loaded here
@@ -51,6 +52,14 @@ type admissionRendering struct {
 type preloadedDocument struct {
 	loaded   persistence.LoadResult
 	rendered admissionRendering
+}
+
+// release empties the preload and returns what it held, so a socket whose withdraw closure still
+// points at it keeps neither the loaded history nor its admission rendering alive.
+func (p *preloadedDocument) release() (persistence.LoadResult, admissionRendering) {
+	loaded, rendered := p.loaded, p.rendered
+	p.loaded, p.rendered = persistence.LoadResult{}, admissionRendering{}
+	return loaded, rendered
 }
 
 // takePreload is the update a socket's admission check loaded for room, with what that check read
@@ -66,9 +75,7 @@ func (s *Service) takePreload(room string) (persistence.LoadResult, admissionRen
 	if !ok {
 		return persistence.LoadResult{}, admissionRendering{}, false
 	}
-	preload := value.(*preloadedDocument)
-	loaded, rendered := preload.loaded, preload.rendered
-	preload.loaded, preload.rendered = persistence.LoadResult{}, admissionRendering{}
+	loaded, rendered := value.(*preloadedDocument).release()
 	head, err := s.persistence.Head(context.Background(), room)
 	if err != nil || head != loaded.Version {
 		return persistence.LoadResult{}, admissionRendering{}, false
@@ -276,11 +283,11 @@ func PersonCaller(login string) SocketCaller {
 // every other route refuses them (identity.WriteError). A socket's admission takes the caller and
 // reads the document's issue once each, here, and hands both to ygo's authorization of the same
 // request (authorize) on the connection's state; a warm room's schema verdict is the one its
-// update observer recorded (residentVerdict), so admitting a socket to a warm room walks no rooms
-// and renders nothing, and a cold one renders its document once (admitDocument).
+// commit note recorded (residentVerdict), so admitting a socket to a warm room walks no rooms and
+// renders nothing, and a cold one renders its document once (admitDocument).
 //
 // The document's issue is read under the viewer of the caller with its credential
-// (SocketCaller.Credentialed, socketViewer), on the request store (readAdmittedIssue, plan D11),
+// (SocketCaller.Credentialed, socketViewer), on the request store (readAdmittedIssue),
 // so row security decides what the read finds, as it does for every route: for a broker-issued
 // token, the viewer the API resolves for the same token, with the token's credential and its list;
 // for a sign-in, the person's browser. A document that caller does not see reads as a room nobody
@@ -552,11 +559,11 @@ func (c *processHeaderConn) Write(p []byte) (int, error) {
 // `/text` answers with (readDocument), so a socket is refused exactly when that read is
 // ErrDocOutsideSchema or ErrDocNewerContent.
 //
-// A resident room's update observer has rendered the room after every update it took, as that
+// A resident room's commit note has classified every commit, under the document's lock, as that
 // read renders it, and recorded the verdict (residentVerdict), which is taken as it stands: a
 // room it found inside the schema renders nothing here, and one it found outside is refused
-// without a read. Only a room with no verdict - not resident, or with a replica that lost the
-// room's state - is rendered here. The tree is read either way, since the document's since is
+// without a read. Only a room with no verdict - not resident, or one whose note failed - is
+// rendered here. The tree is read either way, since the document's since is
 // read off it and no rendering records it; for a resident room that read holds the room's own
 // document and makes no query of the stored history (heldTree). A cold socket offers the state it
 // read, and what it rendered of it, to the room's load (offerPreload), and withdraw is what the
@@ -573,7 +580,7 @@ func (s *Service) admitDocument(ctx context.Context, room string) (withdraw func
 			s.admissionRendered(room)
 		}
 		var renderErr error
-		rendered.rendering, renderErr = replicaRenderingOf(tree)
+		rendered.rendering, renderErr = layoutRenderingOf(tree)
 		if errors.Is(renderErr, ErrDocOutsideSchema) || errors.Is(renderErr, ErrDocNewerContent) {
 			err = renderErr
 		}
@@ -617,7 +624,11 @@ func (s *Service) offerPreload(room string, loaded *persistence.LoadResult, rend
 	if resident || lost {
 		return func() {}
 	}
-	return func() { s.preloads.CompareAndDelete(room, preload) }
+	return func() {
+		if s.preloads.CompareAndDelete(room, preload) {
+			preload.release()
+		}
+	}
 }
 
 // authorize is ygo's authorization of a document socket ServeHTTP admitted, read-only unless its

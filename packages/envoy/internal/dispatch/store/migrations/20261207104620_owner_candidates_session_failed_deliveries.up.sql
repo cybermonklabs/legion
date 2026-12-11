@@ -1,5 +1,5 @@
 -- 20261207104620_owner_candidates_session_failed_deliveries.up.sql — the owner-run candidate
--- reads of the failed message deliveries a session reported (plan D6's form F3), for the index
+-- reads of the failed message deliveries a session reported (form F3 of api's indexForm), for the index
 -- main adds for them, events_session_failed_message_deliveries (20261203222218).
 --
 -- A session answers read that asks for command outcomes (sessionanswers' commandQuery and
@@ -39,8 +39,8 @@
 -- sessionanswers.TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds the read at
 -- the present to one scan of the session's window.
 --
--- This makes functions. It neither reads, rewrites nor refuses any row, and the census answers 0.
--- It names no role, so it comes before 20261209203104_dispatch_app_role, which stays last. The
+-- This makes functions. It neither reads, rewrites nor refuses any row.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role, which stays last. The
 -- release before this one names neither function, and rollback is an image rollback alone.
 
 -- The failed message deliveries the session reported since a time, each event passing events'

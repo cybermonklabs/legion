@@ -19,7 +19,7 @@
 --
 -- The table gets row security, not forced, and one policy named viewer, for all commands and to
 -- public, whose USING and WITH CHECK are the same three arms: the statement does not run as the
--- request role (dispatch_request_role), or the viewer is open while no project is private (the R5
+-- request role (dispatch_request_role), or the viewer is open while no project is private (the
 -- fast path), or the class's non-inlined owner-run predicate. Only dispatch_app meets the
 -- predicate. The table's owner bypasses row security, which is not forced, so the migrations, the
 -- system pool and the release before this one, which run as the owner, read and write every row as
@@ -29,14 +29,13 @@
 -- store.TestEveryTableIsClassedForRowSecurity holds them to the catalog.
 --
 -- ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: each takes ACCESS
--- EXCLUSIVE on its table for the moment it runs and reads no row, so the census admits the
--- migration at any table size (pgmigrate's catalog-only kinds). No row is read, rewritten or
--- refused, and the census answers 0. Rollback is an image rollback: the release before this one
+-- EXCLUSIVE on its table for the moment it runs and reads no row. No row is read, rewritten or
+-- refused. Rollback is an image rollback: the release before this one
 -- runs as the owner and meets no policy.
 --
 -- It sorts after 20261206082611, which makes the table on a database that ran the first text of
 -- 20261204090404, and after main's newest migration, 20261206113015; it names no role, so it comes
--- before 20261209203104_dispatch_app_role.
+-- before 20261210181340_dispatch_app_role.
 
 alter table public.message_send_request_keys enable row level security;
 create policy viewer on public.message_send_request_keys for all to public

@@ -71,7 +71,7 @@ func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 // joins a project for its key alone reads none of its events.
 //
 // It reads the project's row under the viewer's row security, and its events through owner-run
-// functions given the project's key alone (plan D6, form F2): dispatch_project_issues_created_after,
+// functions given the project's key alone (form F2): dispatch_project_issues_created_after,
 // dispatch_project_last_seq_at, dispatch_project_default_assignee_at and
 // dispatch_project_settings_at, which answers one row of the project's newest settings at the
 // cut, the newest made at or after projectDefaultRepoBegan, and whether any is later than the cut.

@@ -14,12 +14,12 @@
 -- The table gets row security, not forced, and one viewer policy, for all commands and to public.
 -- USING and WITH CHECK have the same arms: not the request role, the all-public open-viewer fast
 -- path, or the project rule. The owner bypasses row security and other roles pass the first arm.
--- The policy names no role and sorts before 20261209203104_dispatch_app_role, which stays last.
+-- The policy names no role and sorts before 20261210181340_dispatch_app_role, which stays last.
 --
--- This migration locks only this table at SHARE or stronger (plan rd-merge condition 10).
+-- This migration locks only this table at SHARE or stronger.
 -- The table is new in this deploy on the production database, so no reader of the release before
 -- holds it; the runner's 5 s lock_timeout applies unchanged.
--- ENABLE ROW LEVEL SECURITY and CREATE POLICY change only the catalog, so the census answers 0:
+-- ENABLE ROW LEVEL SECURITY and CREATE POLICY change only the catalog:
 -- no existing row is read, rewritten or refused. Rollback is an image rollback.
 
 alter table public.project_rank_orders enable row level security;

@@ -39,11 +39,13 @@ package api
 //     naming no project: writeNeedsASignedInPerson lets it write, and a write that belongs to the
 //     deployment is not refused here. The sixth is the read entry's token, which carries
 //     `project_scope` `none` and the scope `read` alone and names a service and no person. It
-//     never reaches this check, and nor does any other read-only credential (a token narrowed to
-//     reading, which may name the project it reads as, or an account it would have written as):
-//     the limited-token gate register puts outside it answers every such credential 403
-//     READ_ONLY_TOKEN on every route outside the read class, every write among them
-//     (refuseLimitedToken, routeDecl.Read). A job's `named` token is no such credential: it
+//     never reaches this check but on a caller-introspection POST, and nor does any other
+//     read-only credential (a token narrowed to reading, which may name the project it reads as,
+//     or an account it would have written as): the limited-token gate register puts outside it
+//     answers every such credential 403 READ_ONLY_TOKEN on every route outside the read class
+//     but a caller-introspection route, every other write among them (refuseLimitedToken,
+//     routeDecl.Read). A caller-introspection POST lets a read-only token reach the write
+//     layers, where signInRequired returns false. A job's `named` token is no such credential: it
 //     carries the one project its entry names, and the check below judges it as it judges a
 //     person's named token for that project. That is the rule and not a transitional measure:
 //     every caller that exists today writes exactly what it wrote before, which is what lets this
@@ -366,7 +368,7 @@ func projectVisibility(ctx context.Context, q queryer, key string) (private, fou
 // to and whether that project is private, as the owner (store.AsOwnerIn, in q's transaction or in
 // one of its own on a pool), and answers a project that the request's viewer does not see
 // (viewerSees) as no project: every resolver tells a hidden target from a missing one only to
-// answer both alike (spec v7 R3, plan D5). A target that does not resolve (no such row, or a
+// answer both alike. A target that does not resolve (no such row, or a
 // value Postgres will not read as a uuid, unaddressed, which it reports as it binds the parameter)
 // is no project either, rather than an error: those are the ids a handler answers 404 or 400 for,
 // and withinProjectScope refuses them to a project-scoped caller rather than letting that answer
@@ -613,10 +615,10 @@ func addressesOneSession(route apiRoute) bool {
 // else, so a scope this check does not know is refused as a machine's is.
 //
 // A read-only token may name a service and no person too, an account entry's narrowed to
-// reading among them, but it is no such caller: it may only read, and signing a person in is no
-// remedy for it. It never reaches this check, since the limited-token gate register puts outside
-// it has already answered it 403 READ_ONLY_TOKEN, as it answers a read-only token on every write
-// (refuseLimitedToken), and signInRequired answers it false.
+// reading among them. The limited-token gate refuses it with 403 READ_ONLY_TOKEN before this
+// check on writes other than a caller-introspection POST (refuseLimitedToken). On such a
+// POST the token can reach the write layers, and signInRequired returns false for it:
+// signing a person in does not change what a read-only credential can do.
 //
 // Every other credential is unaffected: a cookie, a personal token, a service-account token, the
 // shared token and a broker token that does name a person each reach the handler as before, at
@@ -645,10 +647,10 @@ func (s *server) writeNeedsASignedInPerson(handler http.HandlerFunc) http.Handle
 // service that token names. Every other caller answers false: a credential that is no broker
 // token, one that did not resolve (its refusal is written further in), one that names a person, a
 // job's token and an account entry's token naming no person, whose writes are recorded under
-// their service, and a read-only token, whatever it names. A read-only token writes nothing
-// whoever signs in: the read-only gate answers its every write 403 READ_ONLY_TOKEN before
-// writeNeedsASignedInPerson runs, and whoami tells it read among its scopes rather than that a
-// person must sign in.
+// their service, and a read-only token, whatever it names. The limited-token gate answers
+// 403 READ_ONLY_TOKEN before the write layers on any write except a caller-introspection POST,
+// where a read-only token can reach those layers and this function returns false. Whoami lists
+// read among the token's scopes rather than telling it a person must sign in.
 func (s *server) signInRequired(r *http.Request) (string, bool) {
 	actor, resolved := s.brokerCredentialActor(r)
 	if !resolved || actor.Owner != nil || actor.Service == nil || writesAsItsService(actor.Credential) || (actor.Credential != nil && actor.Credential.ReadOnly) {

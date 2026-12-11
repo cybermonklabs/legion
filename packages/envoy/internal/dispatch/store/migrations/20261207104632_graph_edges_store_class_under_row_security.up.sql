@@ -22,8 +22,8 @@
 --   - graph_edge_links, the view of the six arms of graph_edges whose edge kind is a column, takes
 --     the same tuple arm in the version before this one,
 --     20261207104631_graph_edge_links_store_class_under_row_security. Each view has a migration of
---     its own because each of these migrations takes at most one lock of SHARE or stronger (plan
---     v140, rd-merge condition 10): a migration that restated both views held graph_edge_links'
+--     its own because each of these migrations takes at most one lock of SHARE or stronger: a
+--     migration that restated both views held graph_edge_links'
 --     ACCESS EXCLUSIVE while it waited for graph_edges'.
 --
 -- dispatch_node_visible (20261128165628_row_security_functions), graph_nodes' rule and through
@@ -59,7 +59,7 @@
 -- rollback: the release before this one reads graph_edges as its owner, which answers what
 -- 20261126050007 answered, and calls neither graph_edge_links nor dispatch_node_visible.
 --
--- It names no role, so it comes before 20261209203104_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq)
 with (security_invoker = on) as

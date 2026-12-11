@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -26,7 +27,7 @@ import (
 // ACCESS EXCLUSIVE on a relation of the held list, the 28 tables that long reads hold, but an
 // admitted pair. The held list is this test's own rule. Each table of this branch's
 // row security has a migration of its own, so each of those migrations takes one lock of SHARE or
-// stronger and holds no table while it waits for another (plan v140, rd-merge condition 10). Each
+// stronger and holds no table while it waits for another. Each
 // admission is one exact pair, a migration and the one held table it locks (admittedHeldLocks),
 // with the reason a sample of the production database's locks measured for that table
 // (heldTableWaits), and the pair must be in the migration's exact list; a later migration that
@@ -92,10 +93,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// wantAboveAccessRead is the exact locks above ACCESS SHARE, on relations that existed before
 	// this change, of main's migrations that it names, of this branch's row-security migrations of
 	// one table each and of the five migrations of one table that lock issues or projects, keyed by
-	// migration stem, with each relation's lock modes in ascending alphabetical order. Three of
-	// main's hold issues to SHARE UPDATE EXCLUSIVE, which no read or write of an issue waits on:
-	// the fillfactor change, the concurrent build of issues_in_flight_projects, and the concurrent
-	// drop of issues_in_flight.
+	// migration stem, with each relation's lock modes in ascending alphabetical order. Two of
+	// main's, the concurrent builds of the write advice's indexes, hold events to SHARE UPDATE
+	// EXCLUSIVE, which no read or write of an event waits on. Three of main's hold issues to SHARE
+	// UPDATE EXCLUSIVE, which no read or write of an issue waits on: the fillfactor change, the
+	// concurrent build of issues_in_flight_projects, and the concurrent drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -289,6 +291,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261206140100_refs_forms_store_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
+		"20261210003351_events_issue_person_events": {
+			"events": {"ShareUpdateExclusiveLock"},
+		},
+		"20261210003352_events_issue_session_writes": {
+			"events": {"ShareUpdateExclusiveLock"},
+		},
 		"20261205093459_issues_fillfactor": {
 			"issues": {"ShareUpdateExclusiveLock"},
 		},
@@ -323,6 +331,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261208164633_message_source_project":           {"messages": {"AccessExclusiveLock"}},
 		"20261208173638_message_source_rules":             {},
 		"20261209083726_primary_version_issue_lock_order": {},
+		// The owner lookup of a session write's advice count makes one function and changes only
+		// the catalog: the analysis of its body opens events under ACCESS SHARE alone, so it takes
+		// no lock above ACCESS SHARE on a table that existed before, and the inventory counts no
+		// lock of SHARE or stronger.
+		"20261210105051_owner_lookup_session_writes_since_person": {},
+		// The anchor-target lookup likewise creates only a read-only SQL function.
+		"20261210180438_owner_lookup_document_anchor_target_asks": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -686,18 +701,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 
 		// A non-transactional migration builds or drops an index concurrently. A third connection
-		// holds ROW EXCLUSIVE on every table the census reads for the migration
-		// (pgmigrate.CensusTables), the table of an index a drop drops among them, so the statement
-		// waits on that transaction after it takes its own lock. The test reads pg_locks from
-		// db.Pool while the statement waits, then releases the holder and waits for the migration
-		// to finish.
-		reading, err := pgmigrate.CensusTables(ctx, db.Pool, m.SQL)
-		if err != nil {
-			t.Fatalf("read the tables %s locks: %v", m.Name, err)
-		}
-		tables := make([]string, 0, len(reading))
-		for _, table := range reading {
-			tables = append(tables, table.Name)
+		// holds ROW EXCLUSIVE on the migration's table, which a drop names only through its index,
+		// so the statement waits on that transaction after it takes its own lock. The test reads
+		// pg_locks from db.Pool while the statement waits, then releases the holder and waits for
+		// the migration to finish.
+		tables := pgmigrate.TouchedTables(m.SQL)
+		if dropped := droppedConcurrentIndex.FindStringSubmatch(m.SQL); dropped != nil {
+			var table string
+			if err := db.Pool.QueryRow(ctx, "select indrelid::regclass::text from pg_index where indexrelid = to_regclass($1)", dropped[1]).Scan(&table); err != nil {
+				t.Fatalf("read the table of the index %s drops: %v", m.Name, err)
+			}
+			tables = append(tables, table)
 		}
 		if len(tables) == 0 {
 			t.Fatalf("non-transactional migration %s names no table to lock", m.Name)
@@ -782,8 +796,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 // projectsPrivateSince is the one migration whose update the lock test times apart from its file's
 // statements: its update of projects scans projects under the ACCESS EXCLUSIVE its first statement
-// takes, and the deploy section states how long that update alone holds the lock (rd-merge
-// condition 10).
+// takes, and the deploy section states how long that update alone holds the lock.
 const projectsPrivateSince = "20261202191856_projects_private_since"
 
 // execAroundUpdate runs sql in tx in three parts, each the file's own bytes, in their order: the
@@ -916,7 +929,7 @@ func lockInventory(ctx context.Context, q pgmigrate.Querier, pid int32, before m
 
 // strongLockModes are the lock modes of SHARE or stronger, each of which conflicts with ROW
 // EXCLUSIVE, a writer's lock, so a migration that holds one while it waits for another lock can
-// close a cycle with a request (rd-merge condition 10).
+// close a cycle with a request.
 var strongLockModes = map[string]bool{
 	"ShareLock":             true,
 	"ShareRowExclusiveLock": true,
@@ -1289,3 +1302,6 @@ func readOlderMigrations(t *testing.T, path string) map[string]string {
 	}
 	return older
 }
+
+// droppedConcurrentIndex reads the index a marked migration's DROP INDEX CONCURRENTLY names.
+var droppedConcurrentIndex = regexp.MustCompile(`(?is)\bdrop\s+index\s+concurrently\s+if\s+exists\s+([\w."]+)`)

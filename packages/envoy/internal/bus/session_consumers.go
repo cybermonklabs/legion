@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/natsversion"
@@ -96,12 +97,14 @@ func InactiveThresholdFor(recordLife, reapInterval, sweepInterval time.Duration)
 	return max(SessionConsumerInactiveThreshold, bound+inactiveThresholdMargin)
 }
 
-// sessionConsumerPrefix begins the name of every session consumer (SessionConsumerName).
-const sessionConsumerPrefix = "s-"
+// sessionConsumerPrefix begins the name of every session consumer (SessionConsumerName): the
+// family table's fixed name (consumernames.SessionFixedPrefix).
+const sessionConsumerPrefix = consumernames.SessionFixedPrefix
 
-// ErrConsumerNotGranted is wrapped, with the server's refusal (ErrPublishDenied), by a session
-// consumer call the connection's NATS user may not make: a hub whose grant predates session
-// consumers refuses their info, create and delete. The listener refuses such a session's
+// ErrConsumerNotGranted is wrapped, with the server's refusal (ErrPublishDenied), by a consumer API
+// call of this package (consumerRequest) the connection's NATS user may not make: a hub whose grant
+// predates session consumers refuses their info, create and delete, and the adoption check's read
+// of a candidate (ConsumerAdoptable) the same way. The listener refuses such a session's
 // registration 503 no_grant and writes nothing - no interest row, no session entry - logging one
 // WARN for the episode and then answering for ten minutes without a further server call.
 var ErrConsumerNotGranted = errors.New("bus: the NATS user may not manage session consumers")
@@ -131,10 +134,17 @@ var ErrNoStreamID = fmt.Errorf("bus: %s carries no %s metadata", Stream, StreamI
 // would make no valid consumer name, or one that reaches into another API subject, so such a session
 // gets no consumer.
 func SessionConsumerName(sessionID string) (string, bool) {
-	if sessionID == "" || strings.ContainsAny(sessionID, `.*>/\`) || strings.ContainsFunc(sessionID, unicode.IsSpace) {
+	if !consumerNameToken(sessionID) {
 		return "", false
 	}
 	return sessionConsumerPrefix + sessionID, true
+}
+
+// consumerNameToken reports whether s can stand in a consumer's name as nats-server takes it: not
+// empty, with no '.', '*', '>', path separator or white space. SessionConsumerName checks a
+// session id by it, and Pull the consumer name a call answered.
+func consumerNameToken(s string) bool {
+	return s != "" && !strings.ContainsAny(s, `.*>/\`) && !strings.ContainsFunc(s, unicode.IsSpace)
 }
 
 // sessionConsumerNameOf is SessionConsumerName(sessionID), or ErrNoSessionConsumerName for a session
@@ -157,13 +167,14 @@ func sessionConsumerNameOf(sessionID string) (string, error) {
 // the answers are the jetstream package's types. A pull (SessionPull) sends its own pull
 // requests, so starting one costs no API call.
 //
-// Every request it sends goes through requestConfirmed: a consumer's info, create, update and
-// delete, the consumer list, the stream read and each stored-message read. So a call made while
-// nats.go reconnects the connection waits for the connection within its ctx, and fails as
-// ErrReconnecting, `bus: NATS is reconnecting`, when ctx ends first or when a request fails while
-// the connection is still not connected, or ErrRequestLostWithConnection when a drop cuts off the
-// reply. The listener answers either unanswered error as a bus that did not answer (cmd/listener
-// sessionDelivery.refused), not as a consumer it could not make.
+// Every request it sends goes through requestConfirmed or its gated form (requestGated): a
+// consumer's info, create, update and delete, the consumer list, the stream read and each
+// stored-message read. So a call made while nats.go reconnects the connection waits for the
+// connection within its ctx, and fails as ErrReconnecting, `bus: NATS is reconnecting`, when ctx
+// ends first or when a request fails while the connection is still not connected, or
+// ErrRequestLostWithConnection when a drop cuts off the reply. The listener answers either
+// unanswered error as a bus that did not answer (cmd/listener sessionDelivery.refused), not as a
+// consumer it could not make.
 type SessionConsumers struct {
 	client *Client
 	// ackWait is SessionConsumerAckWait. The tests' helpers set it past the test binary's deadline,
@@ -182,7 +193,8 @@ type SessionConsumers struct {
 	// the server while it runs sets the expiry past the test binary's deadline.
 	pullExpires, pullHeartbeat time.Duration
 	// pullClock is the clock every pull it starts marks the server heard on, times its stall by
-	// (SessionPull.take) and reads the minute of its line for a dropped message on
+	// (SessionPull.take), measures how long ago it last heard the server on
+	// (SessionPull.HeardServer) and reads the minute of its line for a dropped message on
 	// (SessionPull.drop): the client's (WithPullClock), where nil, production's, is the real clock.
 	// A test that holds a pull waiting across heartbeats, or moves past that minute, sets a fake it
 	// moves itself, and a test of a program over this package a fake nothing moves, so how long the
@@ -198,7 +210,11 @@ type SessionConsumers struct {
 	// pending holds, by consumer name, the start of each consumer a restart (RestartAtFloor) read
 	// the floor of and may have deleted, until a create at that start is confirmed: the position
 	// the consumer must come back at, whichever call creates it next, with the filters that
-	// consumer carried, which the rewind rule weighs that create's against (pendingRewind).
+	// consumer carried, which the rewind rule weighs that create's against (pendingRewind). In the
+	// fresh mode, whose consumer takes a new name at each replace, it holds by session the start a
+	// replace saved in the session's record (freshReplace), until a publish of the session's
+	// consumer is confirmed (freshPublished): the create that settles a replace the record left
+	// open is held to the rule's time for the filters it gains over those (freshCreate).
 	pending map[string]pendingRestart
 	// unconfirmed holds, by consumer name, the filters a consumer carried before a write under the
 	// rewind rule that may have changed them and did not complete (keepUnconfirmed): the next write
@@ -243,6 +259,11 @@ type SessionConsumers struct {
 	// (readStreamStates).
 	streamNext    *streamRead
 	streamReading bool
+
+	// fresh is the fresh mode (session_fresh.go), set when the client was connected with
+	// WithConsumerNames(consumernames.ModeFresh); nil in the fixed mode, which every method below
+	// runs as it did before that setting.
+	fresh *freshSessions
 }
 
 // ConnectSessionConsumers opens SessionConsumers on a Client of its own, named
@@ -299,7 +320,7 @@ func ConnectSessionConsumers(urls []string, inactiveThreshold time.Duration, log
 // constructor ConnectSessionConsumers calls once the server passed, and the seam a test reaches a
 // refused server through.
 func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger *slog.Logger) *SessionConsumers {
-	return &SessionConsumers{
+	s := &SessionConsumers{
 		client:            client,
 		ackWait:           SessionConsumerAckWait,
 		maxAckPending:     SessionConsumerMaxAckPending,
@@ -313,6 +334,10 @@ func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger 
 		// points at each line.
 		logger: cmp.Or(logger, client.log()),
 	}
+	if client.consumerNames == consumernames.ModeFresh {
+		s.fresh = newFreshSessions(s)
+	}
+	return s
 }
 
 // Close closes the connection; a pull in progress ends.
@@ -435,6 +460,9 @@ func (s *SessionConsumers) SubscribeReplies(subject string, handler nats.MsgHand
 
 // SessionConsumerStart is what Ensure or RestartAtFloor did to a session's consumer.
 type SessionConsumerStart struct {
+	// Name is the consumer's name, which a pull of it names (Pull): s-<session id> in the fixed
+	// mode, the session's current session~<random> in the fresh mode (session_fresh.go).
+	Name string
 	// Created is set when the call created the consumer.
 	Created bool
 	// Updated is Ensure's report that it found the consumer and sent an update that changed it:
@@ -508,11 +536,17 @@ func (s *SessionConsumers) Ensure(ctx context.Context, sessionID string, subject
 // EnsureAfterStop is Ensure for a registration whose stored interest row was stopped.
 // If no consumer exists and there is no pending start, caller's start or resume record for this
 // stream, it starts at the stream's first sequence so the session receives its kept topics (create).
+// In the fresh mode that is the first create of a session key with no selection record (freshFirst),
+// held to the cutover boundary as every such create is; a key whose record saved a start is
+// created at it, as Ensure creates it.
 func (s *SessionConsumers) EnsureAfterStop(ctx context.Context, sessionID string, subjects []string, startSeq uint64) (SessionConsumerStart, error) {
 	return s.ensure(ctx, sessionID, subjects, startSeq, true)
 }
 
 func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
+	if s.fresh != nil {
+		return s.freshEnsure(ctx, sessionID, subjects, startSeq, wasStopped)
+	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -549,7 +583,7 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 		// failed never reached the server, or its create did. Its start is the sequence it was
 		// created at, which the caller records for the durable path (SessionConsumerStart).
 		s.dropPendingStart(name)
-		return s.setFilters(ctx, sessionID, name, info, filters)
+		return s.setFilters(ctx, sessionID, name, info, filters, s.recreateUnder(ctx, sessionID, name, filters))
 	}
 }
 
@@ -557,6 +591,9 @@ func (s *SessionConsumers) ensure(ctx context.Context, sessionID string, subject
 // its position (Ensure) unless the rewind rule restarts it (setFilters); it returns
 // ErrSessionConsumerNotFound when the session has none.
 func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
+	if s.fresh != nil {
+		return s.freshUpdateFilter(ctx, sessionID, subjects)
+	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return err
@@ -565,7 +602,7 @@ func (s *SessionConsumers) UpdateFilter(ctx context.Context, sessionID string, s
 	if err != nil {
 		return err
 	}
-	_, err = s.setFilters(ctx, sessionID, name, info, filters)
+	_, err = s.setFilters(ctx, sessionID, name, info, filters, s.recreateUnder(ctx, sessionID, name, filters))
 	return err
 }
 
@@ -589,8 +626,11 @@ type SessionRewind struct {
 // cmd/listener's rule answers the key time of each project whose private form a filter gains. A
 // create at a start a restart left pending asks it too, with the filters of the consumer that
 // restart deleted (pendingRewind). Any other create where no consumer stands asks nothing: it
-// starts at a position no later than the one the consumer it replaces held (Ensure). Call it
-// before the handle is used.
+// starts at a position no later than the one the consumer it replaces held (Ensure). The fresh
+// mode asks it at the same writes, and restarts a consumer for it by replacing it with a fresh
+// name (Names.Replace, freshReplace), never by creating it again under its own name; its create
+// that settles a replace the session's record left open asks it as a create at a pending start
+// does (freshCreate). Call it before the handle is used.
 //
 // No read of the consumer can tell that it has examined nothing stored since that time, so none is
 // asked: nats-server v2.15.1 reports Delivered.Stream from the consumer's stored state and not from
@@ -683,13 +723,15 @@ func (s *SessionConsumers) storedSinceKeep(ctx context.Context, name string, sin
 }
 
 // setFilters makes consumer name, read as info, filter on filters with the session consumer
-// settings, for Ensure and UpdateFilter: an update in place that keeps the consumer's position
-// (update), unless the write gains a filter the rewind rule answers a time for and the stream
-// holds a message stored at or after that time (rewindFrom). nats-server moves a consumer that
-// looks and finds nothing on its filters past every message it skipped, an update does not move it
-// back, and no read of the consumer tells whether it has looked (SetRewind), so such a consumer is
-// restarted at the first such message, or at the sequence after its ack floor where that is
-// lower, as RestartAtFloor restarts one (recreate). Where the stream holds no such message the
+// settings, for Ensure and UpdateFilter in both modes: an update in place that keeps the
+// consumer's position (update), unless the write gains a filter the rewind rule answers a time for
+// and the stream holds a message stored at or after that time (rewindFrom). nats-server moves a
+// consumer that looks and finds nothing on its filters past every message it skipped, an update
+// does not move it back, and no read of the consumer tells whether it has looked (SetRewind), so
+// such a consumer is restarted at the first such message, or at the sequence after its ack floor
+// where that is lower, as RestartAtFloor restarts one, through restart: the fixed mode's recreate
+// (recreateUnder), which deletes the consumer and creates it again under its name, and the fresh
+// mode's replace by a fresh name (freshRewindRestart). Where the stream holds no such message the
 // filters are changed in place and the stream read again (storedSinceKeep): a message stored
 // before the update landed restarts the consumer at it all the same, a read that fails is
 // returned as the write's error, and where there is still none the consumer keeps its position
@@ -709,8 +751,8 @@ func (s *SessionConsumers) storedSinceKeep(ctx context.Context, name string, sin
 //
 // The answer is the consumer's own start for an update, Updated where the update changed it, and
 // the created start of a restart, with Updated set beside Created: the call found the consumer
-// and changed it, by creating it again.
-func (s *SessionConsumers) setFilters(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (SessionConsumerStart, error) {
+// and changed it, by creating it again or, in the fresh mode, a fresh consumer in its place.
+func (s *SessionConsumers) setFilters(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string, restart rewindRestart) (SessionConsumerStart, error) {
 	current := s.ruleFilters(name, info)
 	upTo, rewind, ruled, err := s.rewindFrom(ctx, sessionID, current, filters)
 	if err != nil {
@@ -719,7 +761,7 @@ func (s *SessionConsumers) setFilters(ctx context.Context, sessionID, name strin
 	inPlace := false
 	if upTo == math.MaxUint64 {
 		changed, err := s.update(ctx, sessionID, name, info, filters)
-		kept := SessionConsumerStart{StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}
+		kept := SessionConsumerStart{Name: name, StartSeq: info.Config.OptStartSeq, AckFloor: ackFloor(info), Updated: changed}
 		switch {
 		case err != nil:
 			if ruled {
@@ -741,7 +783,7 @@ func (s *SessionConsumers) setFilters(ctx context.Context, sessionID, name strin
 		}
 		info, upTo, inPlace = updated, first, true
 	}
-	start, err := s.recreate(ctx, sessionID, name, filters, info, nil, upTo, rewind)
+	start, err := restart(info, upTo, rewind)
 	if err != nil {
 		if inPlace {
 			s.keepUnconfirmed(name, current)
@@ -832,6 +874,9 @@ func (s *SessionConsumers) setFilters(ctx context.Context, sessionID, name strin
 // holds on the session's own agent subject, its restart reads the consumer as missing, and its
 // calls are not ordered with this one's.
 func (s *SessionConsumers) RestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
+	if s.fresh != nil {
+		return s.freshRestartAtFloor(ctx, sessionID, subjects)
+	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -898,6 +943,20 @@ func (s *SessionConsumers) firstStoredSince(ctx context.Context, at time.Time) (
 		return math.MaxUint64, nil
 	default:
 		return 0, err
+	}
+}
+
+// rewindRestart is the restart setFilters makes of a consumer it found, read as info, under the
+// rewind rule's answer rewind: at upTo, or at the sequence after the consumer's floor (ackFloor)
+// where that is lower, reporting a confirmed start to rewind's Restarted. The fixed mode's
+// (recreateUnder) creates the consumer again under its name; the fresh mode's
+// (freshRewindRestart) replaces it with a fresh name.
+type rewindRestart func(info *jetstream.ConsumerInfo, upTo uint64, rewind SessionRewind) (SessionConsumerStart, error)
+
+// recreateUnder is the fixed mode's rewindRestart of consumer name on filters: recreate.
+func (s *SessionConsumers) recreateUnder(ctx context.Context, sessionID, name string, filters []string) rewindRestart {
+	return func(info *jetstream.ConsumerInfo, upTo uint64, rewind SessionRewind) (SessionConsumerStart, error) {
+		return s.recreate(ctx, sessionID, name, filters, info, nil, upTo, rewind)
 	}
 }
 
@@ -1000,7 +1059,7 @@ func (s *SessionConsumers) keepAtFloor(ctx context.Context, sessionID, name stri
 		return SessionConsumerStart{}, false, err
 	}
 	s.dropPendingStart(name)
-	return SessionConsumerStart{StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
+	return SessionConsumerStart{Name: name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
 }
 
 // pastStreamEnd reports whether stream sequence seq is past the sequence after the stream's last,
@@ -1082,6 +1141,9 @@ func (state sessionStreamState) firstStart() uint64 {
 // find missing at that pending start, whatever the caller asked for, and nothing would delete
 // that consumer again, the session's entry being gone already.
 func (s *SessionConsumers) Delete(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (uint64, error) {
+	if s.fresh != nil {
+		return s.freshDelete(ctx, sessionID, listed)
+	}
 	name, ok := SessionConsumerName(sessionID)
 	if !ok {
 		return 0, nil
@@ -1321,6 +1383,9 @@ func AckFloor(p ConsumerPosition) uint64 {
 
 // Info returns sessionID's consumer as the server reports it, or ErrSessionConsumerNotFound.
 func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstream.ConsumerInfo, error) {
+	if s.fresh != nil {
+		return s.freshInfo(ctx, sessionID)
+	}
 	name, err := sessionConsumerNameOf(sessionID)
 	if err != nil {
 		return nil, err
@@ -1347,7 +1412,7 @@ type consumerListPage struct {
 
 func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (consumerListPage, error) {
 	var page consumerListPage
-	if err := s.consumerRequest(ctx, "$JS.API.CONSUMER.LIST."+Stream, struct {
+	if err := s.client.consumerRequest(ctx, "$JS.API.CONSUMER.LIST."+Stream, struct {
 		Offset int `json:"offset"`
 	}{offset}, &page); err != nil {
 		return consumerListPage{}, err
@@ -1363,20 +1428,36 @@ func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (co
 // so a listener that starts relaying every session at once reads them in a few requests rather
 // than one info each (KeepListed). A list the NATS user may not make is ErrConsumerNotGranted.
 func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string]*jetstream.ConsumerInfo, error) {
+	if s.fresh != nil {
+		return s.freshList(ctx)
+	}
 	listed := map[string]*jetstream.ConsumerInfo{}
+	err := s.eachListedConsumer(ctx, func(info *jetstream.ConsumerInfo) {
+		if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
+			listed[sessionID] = info
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return listed, nil
+}
+
+// eachListedConsumer hands each consumer of the stream to each, in the order the paged consumer
+// list ($JS.API.CONSUMER.LIST) answers them, until a page is empty or the list's total is reached.
+// A list the NATS user may not make is ErrConsumerNotGranted (consumerRequest).
+func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*jetstream.ConsumerInfo)) error {
 	for offset := 0; ; {
 		page, err := s.listConsumerPage(ctx, offset)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, info := range page.Consumers {
-			if sessionID, ok := strings.CutPrefix(info.Name, sessionConsumerPrefix); ok {
-				listed[sessionID] = info
-			}
+			each(info)
 		}
 		offset += len(page.Consumers)
 		if len(page.Consumers) == 0 || offset >= page.Total {
-			return listed, nil
+			return nil
 		}
 	}
 }
@@ -1400,6 +1481,12 @@ func (s *SessionConsumers) ListSessionConsumers(ctx context.Context) (map[string
 // own: ackFloor reads no lower than that floor, so the consumer's next sequence is past the
 // sequence after the stream's last, and KeepListed answers not kept for it on that next sequence.
 func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, subjects []string, info *jetstream.ConsumerInfo) (SessionConsumerStart, bool, error) {
+	if s.fresh != nil {
+		return s.freshKeepListed(ctx, sessionID, subjects, info)
+	}
+	if err := s.client.MarkerUnread(); err != nil {
+		return SessionConsumerStart{}, false, err
+	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, false, err
@@ -1421,7 +1508,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if startSeq > state.lastSeq+1 {
 		return SessionConsumerStart{}, false, nil
 	}
-	return SessionConsumerStart{StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
+	return SessionConsumerStart{Name: name, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
 }
 
 // StreamID returns the stream's identity, its StreamIDMetadataKey metadata, which a relay frame
@@ -1539,9 +1626,9 @@ func (s *SessionConsumers) applySettings(config *jetstream.ConsumerConfig, filte
 	config.FilterSubjects = filters
 }
 
-// update sends consumer name's configuration, as info read it, with the session consumer settings
-// and filters applied, when that changes anything, and reports whether it sent it. An update that
-// drops a subject with messages waiting on it is reported to the narrowed hook (passedOverBy).
+// update sends consumer name's correction (updated) of its configuration, as info read it, when
+// that changes anything, and reports whether it sent it. An update that drops a subject with
+// messages waiting on it is reported to the narrowed hook (passedOverBy).
 func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, info *jetstream.ConsumerInfo, filters []string) (bool, error) {
 	next, changed := s.updated(info.Config, filters)
 	if !changed {
@@ -1557,15 +1644,17 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 	return true, nil
 }
 
-// SetNarrowed sets the hook a change of a consumer's filter calls when it passes messages over: an
-// update, once the server took it, or a restart at the ack floor that deletes the consumer and
-// creates it again, once its delete landed and before its create, whose new filter drops a subject
-// no subject of it contains while the stream holds messages on that subject from the consumer's
-// position on. Those messages were counted for the session at their publish and are never
-// delivered to it. passedOver holds, for each such subject, how many messages the stream held on it
-// from that position on (passedOverBy): an observation read just before the change, so a message
-// stored on the subject, or delivered from it, between that read and the change makes the real
-// loss differ from it by one each. confirmed is false only for a restart whose delete went
+// SetNarrowed sets the hook a change of a consumer's filter calls when it passes messages over,
+// whose new filter drops a subject no subject of it contains while the stream holds messages on
+// that subject from the consumer's position on: an update, once the server took it; a restart at
+// the ack floor that deletes the consumer and creates it again, once its delete landed and before
+// its create; and the fresh mode's restart, which replaces the consumer with a fresh one at the
+// sequence after its floor, once the replacement is published (freshRestartAtFloor), whatever the
+// predecessor's delete did after. Those messages were counted for the session at their publish and
+// are never delivered to it. passedOver holds, for each such subject, how many messages the stream
+// held on it from that position on (passedOverBy): an observation read just before the change, so
+// a message stored on the subject, or delivered from it, between that read and the change makes
+// the real loss differ from it by one each. confirmed is false only for a restart whose delete went
 // unanswered and whose read back of the consumer failed too (reportUnansweredDelete): the loss is
 // then reported as the delete may have made it, unconfirmed. Call it before the handle is used.
 //
@@ -1577,7 +1666,14 @@ func (s *SessionConsumers) update(ctx context.Context, sessionID, name string, i
 // subjects the replaced consumer carried and its filter does not contain, from its start (the
 // resume floor plus one, the pending start, or the start its caller gave) to the stream's last
 // sequence at the create; for a restart's retry, only on the subjects its filter drops beyond those
-// the restart's own count read.
+// the restart's own count read. The replacement the fresh mode's Step 0 publishes for a restart
+// whose replace failed before its publish (the next restart's consumernames.Names.SelectExisting,
+// or another call's Step 0) counts nothing either: that restart reported nothing, and the call
+// whose Step 0 publishes it reads no predecessor. So does a replacement whose publish the store
+// took with no answer: the replace returns the write's error, the restart reports nothing, and the
+// next call reads the replacement as the current. Either passes over at most every message on the
+// subjects the predecessor carried and its filter drops, from the saved start, the predecessor's
+// floor plus one.
 func (s *SessionConsumers) SetNarrowed(narrowed func(sessionID string, passedOver map[string]uint64, confirmed bool)) {
 	s.narrowed = narrowed
 }
@@ -1681,9 +1777,20 @@ func (s *SessionConsumers) pendingOn(ctx context.Context, name, subject string, 
 	return info.NumPending
 }
 
-// updated is current with the session consumer settings and filters applied, and whether that
-// changes anything an update sends.
+// updated is the correction of current, a session consumer's configuration as the server answers
+// it, to filters, and whether it changes anything an update sends. In the fixed mode it is current
+// with the session consumer settings and filters applied, today's correction. In the fresh mode it
+// is the whole configuration the family's create gives (freshConfig) at current's own start, with
+// what no update changes kept (CorrectedConfig): so a consumer adopted with a max batch, headers
+// only or any other setting an update changes, or one updated so since, delivers only as
+// the family creates it. Its session is the one the consumer's own metadata names: every update of
+// a fresh-mode current follows Names.Owns, which checks that pair, and KeepListed reads only
+// whether the correction would change anything.
 func (s *SessionConsumers) updated(current jetstream.ConsumerConfig, filters []string) (jetstream.ConsumerConfig, bool) {
+	if s.fresh != nil {
+		create := s.freshConfig(current.Durable, current.Metadata[SessionIDMetadataKey], current.OptStartSeq, filters)
+		return CorrectedConfig(current, create)
+	}
 	next := current
 	s.applySettings(&next, filters)
 	same := next.AckWait == current.AckWait &&
@@ -1848,7 +1955,7 @@ func (s *SessionConsumers) create(ctx context.Context, sessionID, name string, f
 			slog.String("stream_id", bound.id),
 			slog.Uint64("consumer_start", startSeq))
 	}
-	return SessionConsumerStart{Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1}, nil
+	return SessionConsumerStart{Name: name, Created: true, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1}, nil
 }
 
 // firstOwnMessage is the first sequence the stream holds on sessionID's own agent subject, in
@@ -1885,25 +1992,18 @@ type consumerResponse struct {
 
 // upsert sends config to the server as consumer name's create or update (action).
 func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
-	request := struct {
-		Stream string                    `json:"stream_name"`
-		Config *jetstream.ConsumerConfig `json:"config"`
-		Action string                    `json:"action"`
-	}{Stream: Stream, Config: &config, Action: action}
-	var response consumerResponse
-	if err := s.consumerRequest(ctx, consumerAPI("CREATE", name), request, &response); err != nil {
-		return nil, err
+	info, err := s.client.upsertConsumer(ctx, name, config, action)
+	var refused *jetstream.APIError
+	if !errors.As(err, &refused) {
+		return info, err
 	}
-	if response.Error != nil {
-		// The server refuses a create once the stream holds its max_consumers, and that refusal is
-		// the session's whole delivery: it is surfaced as ErrConsumerLimitReached so the listener
-		// can name the cause rather than report a consumer it could not create.
-		if errors.Is(response.Error, jetstream.ErrMaximumConsumersLimit) {
-			return nil, fmt.Errorf("%w: %s session consumer %s: %w", ErrConsumerLimitReached, action, name, response.Error)
-		}
-		return nil, fmt.Errorf("bus: %s session consumer %s: %w", action, name, response.Error)
+	// The server refuses a create once the stream holds its max_consumers, and that refusal is the
+	// session's whole delivery: it is surfaced as ErrConsumerLimitReached so the listener can name
+	// the cause rather than report a consumer it could not create.
+	if errors.Is(refused, jetstream.ErrMaximumConsumersLimit) {
+		return nil, fmt.Errorf("%w: %s session consumer %s: %w", ErrConsumerLimitReached, action, name, refused)
 	}
-	return &response.ConsumerInfo, nil
+	return nil, fmt.Errorf("bus: %s session consumer %s: %w", action, name, refused)
 }
 
 // info reads consumer name, or returns ErrSessionConsumerNotFound.
@@ -1916,15 +2016,43 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 			return nil, err
 		}
 	}
+	info, err := s.client.consumerInfo(ctx, name)
+	var refused *jetstream.APIError
+	if !errors.As(err, &refused) {
+		return info, err
+	}
+	if refused.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
+		return nil, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, name)
+	}
+	return nil, fmt.Errorf("bus: read session consumer %s: %w", name, refused)
+}
+
+// upsertConsumer sends config to the server as consumer name's create or update (action), and
+// answers the consumer's info; the server's refusal is its *jetstream.APIError, unwrapped.
+func (c *Client) upsertConsumer(ctx context.Context, name string, config jetstream.ConsumerConfig, action string) (*jetstream.ConsumerInfo, error) {
+	request := struct {
+		Stream string                    `json:"stream_name"`
+		Config *jetstream.ConsumerConfig `json:"config"`
+		Action string                    `json:"action"`
+	}{Stream: Stream, Config: &config, Action: action}
 	var response consumerResponse
-	if err := s.consumerRequest(ctx, consumerAPI("INFO", name), nil, &response); err != nil {
+	if err := c.consumerRequest(ctx, consumerAPI("CREATE", name), request, &response); err != nil {
 		return nil, err
 	}
 	if response.Error != nil {
-		if response.Error.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
-			return nil, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, name)
-		}
-		return nil, fmt.Errorf("bus: read session consumer %s: %w", name, response.Error)
+		return nil, response.Error
+	}
+	return &response.ConsumerInfo, nil
+}
+
+// consumerInfo reads consumer name; the server's refusal is its *jetstream.APIError, unwrapped.
+func (c *Client) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	var response consumerResponse
+	if err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &response); err != nil {
+		return nil, err
+	}
+	if response.Error != nil {
+		return nil, response.Error
 	}
 	return &response.ConsumerInfo, nil
 }
@@ -1949,7 +2077,7 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) error {
 		err = sendFault(name)
 	}
 	if err == nil {
-		err = s.consumerRequest(ctx, consumerAPI("DELETE", name), nil, &response)
+		err = s.client.consumerRequest(ctx, consumerAPI("DELETE", name), nil, &response)
 		if err == nil {
 			s.pendingMu.Lock()
 			fault := s.deleteAnswerFault
@@ -1972,9 +2100,11 @@ func (s *SessionConsumers) delete(ctx context.Context, name string) error {
 }
 
 // consumerRequest sends request, JSON or nothing when nil, to a consumer API subject and decodes the
-// answer into response. A request the server refuses under the connection's grant is
-// ErrConsumerNotGranted.
-func (s *SessionConsumers) consumerRequest(ctx context.Context, subject string, request, response any) error {
+// answer into response. It is every consumer API request of this package: the session consumers'
+// and the adoption check's (ConsumerAdoptable). A request the server refuses under the connection's
+// grant is ErrConsumerNotGranted. On a client with a marker gate (GateOnMarker) a request the gate
+// does not admit on the connection it would go out on is ErrMarkerUnread, unsent.
+func (c *Client) consumerRequest(ctx context.Context, subject string, request, response any) error {
 	var data []byte
 	if request != nil {
 		var err error
@@ -1982,7 +2112,7 @@ func (s *SessionConsumers) consumerRequest(ctx context.Context, subject string, 
 			return err
 		}
 	}
-	reply, err := s.client.requestConfirmed(ctx, subject, data)
+	reply, err := c.requestGated(ctx, &nats.Msg{Subject: subject, Data: data})
 	if errors.Is(err, ErrPublishDenied) {
 		return fmt.Errorf("%w: %w", ErrConsumerNotGranted, err)
 	}

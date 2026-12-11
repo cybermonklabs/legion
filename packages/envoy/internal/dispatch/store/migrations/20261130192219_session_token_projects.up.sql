@@ -22,7 +22,7 @@
 -- and grants it every table of schema public. store.RowSecurityClasses classes the table.
 --
 -- This creates a new table, its key's index and its policy, and touches no existing table. It
--- neither rewrites nor refuses any existing row, and the census answers 0. The release before this
+-- neither rewrites nor refuses any existing row. The release before this
 -- one neither reads nor writes the table, so rollback is an image rollback alone. Until a session's
 -- next request under a broker-issued token records its list, a session the listener does not list
 -- is shown the public projects alone.

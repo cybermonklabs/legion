@@ -57,7 +57,7 @@ const openedEventTypes = `('ask.opened', 'ask.answered', 'ask.resolved', 'ask.ed
 // so the planner can aggregate the matching rows instead of walking the events
 // primary key for min. At the present it reads openedEventIDsStatement's owner
 // lookup, dispatch_ask_opened_event_ids, given the id of the ask a alone: a is a
-// row the statement read under row security (plan D6, form F2), and the lookup
+// row the statement read under row security (form F2), and the lookup
 // answers at most one row for one ask.
 func AskOpenedEventIDSQL(ctx context.Context) string {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
@@ -78,7 +78,7 @@ const AskOpenedEventExistsSQL = `exists (select 1
 
 // openedEventIDsStatement is the query both halves run at the present, $1 the ask ids: the lowest
 // id of each ask's events of openedEventTypes, from dispatch_ask_opened_event_ids, an owner lookup
-// given the ids of the asks the statement read under row security (plan D6, form F2). Under row
+// given the ids of the asks the statement read under row security (form F2). Under row
 // security the payload's ->> is not leakproof, so no index condition serves a read of events by
 // the id in their payload: the request role would read every event of openedEventTypes and test
 // its payload after the policy. The function reads events_ask_payload_id as its owner, keyed by

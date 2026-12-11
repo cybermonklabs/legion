@@ -35,6 +35,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -697,7 +698,7 @@ var prioritySummaryQuery = `with recursive ` + priorityStoredFieldTerms + `, ` +
 // listing's `?moved=true` (issueSummaryJoins) both splice, so the two answer the same cells for
 // one issue. An issue whose events do not reach back to the move answers both null.
 //
-// The move is read by dispatch_issue_backlog_move (plan D6, form F2, migration 20261129182417),
+// The move is read by dispatch_issue_backlog_move (form F2, migration 20261129182417),
 // given the key of the issue the statement read under row security: it walks the partial index
 // events_backlog_moves (migration 20261125131100), whose predicate is the move's own conditions
 // on the event and applies ->> and @>, which are not leakproof, so under row security only the
@@ -776,6 +777,20 @@ func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
 		"dispatch: read whether the priority_members fields fill is finished; the priorities read takes the fields from issues until a read answers")
 }
 
+// priorityMembersOrderFilled answers whether a page of one priority's issue list may read its order
+// from priority_members (priorityPageSource): whether the fill of the rank and the creation time
+// that table stores has recorded itself done (store.PriorityMembersOrderFillDone). It reads and
+// keeps the fill's record as priorityMembersFilled reads and keeps its own (fillRecordRead.done),
+// so a process turns to the page's statement within a second of the fill's finish, and a read of
+// the record that fails answers false, since the listing's text answers right before the fill and
+// after it. priorityPageSource asks it only where priorityMembersFilled and
+// priorityMembersFieldsFilled answered true, so never at a cut. The record is deployment
+// machinery, read on the system store whatever viewer ctx carries.
+func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
+	return s.priorityMembersOrder.done(ctx, s.clock(), s.deps.System.PriorityMembersOrderFillDone,
+		"dispatch: read whether the priority_members order fill is finished; a priority's page sends the listing's text until a read answers")
+}
+
 // readPriorities answers the whole body of GET /api/v1/priorities: the priorities in rank order,
 // the work under each, and the two faults, narrowed to `projects` where it is narrowed at all; and
 // how many live priorities there are, which a summary's empty list does not say and GET
@@ -792,7 +807,7 @@ func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
 // A summary reads no issue under a priority beyond the member issues unless it has a fault.
 // It fills no priority's row.
 // Without any written priority, the statement reads no member issue and every open issue in flight is work under no priority.
-func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (model.Priorities, int, error) {
+func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	read, summarize := priorityReadWalkQuery, prioritySummaryWalkQuery
 	if s.readsPriorityMembers(ctx) {
 		read, summarize = priorityReadIssuesQuery, prioritySummaryIssuesQuery
@@ -802,10 +817,10 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	}
 	nodes, err := prioritystore.List(ctx, s.deps.Store.Pool)
 	if err != nil {
-		return model.Priorities{}, 0, err
+		return displaymodel.Priorities{}, 0, err
 	}
-	body := model.Priorities{
-		Priorities:          make([]model.PriorityRow, 0, len(nodes)),
+	body := displaymodel.Priorities{
+		Priorities:          make([]displaymodel.PriorityRow, 0, len(nodes)),
 		WorkUnderNoPriority: model.WorkUnderNoPriority{ByProject: map[string]int{}, Issues: []model.PriorityIssue{}},
 		PriorityWorkParked:  model.PriorityWorkParked{ByPriority: map[string]int{}, Issues: []model.PriorityIssue{}},
 	}
@@ -820,20 +835,20 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 	if summary {
 		if err := s.deps.Store.Pool.QueryRow(ctx, summarize, ids, projects).
 			Scan(&body.WorkUnderNoPriority.Count, &body.PriorityWorkParked.Count); err != nil {
-			return model.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
+			return displaymodel.Priorities{}, 0, fmt.Errorf("count the work under no priority and the work in backlog or icebox: %w", err)
 		}
 		return body, len(nodes), nil
 	}
 	var answer priorityReadAnswer
 	if err := s.deps.Store.Pool.QueryRow(ctx, read, ids, projects).Scan(answer.targets()...); err != nil {
-		return model.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
+		return displaymodel.Priorities{}, 0, fmt.Errorf("read the work under the priorities: %w", err)
 	}
 	// Each priority is placed by its index in the answer's own slice rather than by a pointer
 	// into it, which the appends below would leave behind the moment the slice grew.
 	at := make(map[string]int, len(nodes))
 	for _, node := range nodes {
 		at[node.ID] = len(body.Priorities)
-		body.Priorities = append(body.Priorities, model.PriorityRow{
+		body.Priorities = append(body.Priorities, displaymodel.PriorityRow{
 			Priority: priorityFrom(node),
 			Work:     model.PriorityWork{ByStatus: zeroPriorityStatusCounts()},
 		})
@@ -890,7 +905,7 @@ type priorityNewestEvent struct {
 // and a priority deleted between them is one this answer no longer lists. Every time comes back
 // in UTC, as the pool scans every timestamptz (store.scanTimestampsInUTC), whatever zone the
 // session wrote it in.
-func (a priorityReadAnswer) fill(body *model.Priorities, at map[string]int) {
+func (a priorityReadAnswer) fill(body *displaymodel.Priorities, at map[string]int) {
 	for _, counted := range a.counts {
 		index, listed := at[counted.Priority]
 		if !listed {

@@ -111,7 +111,7 @@ func (a *Attributor) MergeIn(ctx context.Context, q store.Queryer, issueKey, rep
 // The read is one lookup on pull_request_heads_merged_head_ref (migration 20261125125702), which
 // under row security serves no lower(repo): the stored rows are read by the keys
 // dispatch_pull_request_heads_merged_from finds through it as the owner, applying the table's
-// policy (plan D6, group G), and the condition is read again over them.
+// policy, and the condition is read again over them.
 func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answers HeadAnswers) ([]MergedPullRequest, error) {
 	return readMerged(ctx, q, answers, fmt.Sprintf("the merged pull requests of %s from %s", repo, branch), landingRead, repo, branch)
 }

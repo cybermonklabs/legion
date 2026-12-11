@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -63,7 +64,7 @@ func newAllPublicPair(t *testing.T, world *driveWorld, documents bool, change fu
 		deps.Store, deps.System = request, world.raw
 		if documents {
 			service := docs.New(docs.Deps{Store: world.raw, Request: request, Events: deps.Events, Origins: testOrigins, Identity: headerIdentity(world.raw), Settle: time.Hour})
-			t.Cleanup(func() {
+			testcleanup.Add(t, func() {
 				if err := service.Shutdown(context.Background()); err != nil {
 					t.Errorf("shut the document service down: %v", err)
 				}
@@ -76,14 +77,14 @@ func newAllPublicPair(t *testing.T, world *driveWorld, documents bool, change fu
 		mux := newRecordingMux()
 		served := register(mux, t.Context(), deps)
 		served.readWorkers = &backgroundWork{}
-		t.Cleanup(func() { waitBackgroundOf(t, served) })
+		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		return &rlsServer{handler: mux, served: served, deps: deps, mux: mux, database: world.raw}
 	}
 	baseline := build(storetest.RequestAsOwner(t, world.raw))
 	return allPublicPair{baseline: baseline, request: build(testDeps(t, world.raw).Store)}
 }
 
-// TestAllPublicDeploymentUnchanged (plan R5): in a deployment with no private project and no
+// TestAllPublicDeploymentUnchanged: in a deployment with no private project and no
 // limited member, the server on the request store answers what main answers. The state is the read
 // drive's seeded store (newDriveWorld), every kind of state a GET row reads; each row compares the
 // server production builds with a baseline server on the same database whose request store meets
@@ -262,7 +263,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		// A read-only caller's results read of a result at the head of a pull request no row
 		// holds: the read learns the head from GitHub, stores it nowhere, and lays it beside the
 		// stored rows (delivery's answeredHeadsRelation), whose stored arm reads only the keys
-		// group G's owner lookups find (plan D6). The server on the request store answers that
+		// the results path's owner lookups find. The server on the request store answers that
 		// head as the baseline does, on one database, with one GitHub, each read made at a moment of
 		// the fixture's results clock (standingResultsClock), which both servers read.
 		fixture := readOnlyResultsRig(t)
@@ -277,7 +278,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		served := register(baseline, t.Context(), deps)
 		served.readWorkers = &backgroundWork{}
 		served.resultsClock = fixture.stamps.Now
-		t.Cleanup(func() { waitBackgroundOf(t, served) })
+		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		caller := newBrokerCaller(t)
 		const token = "a-token-that-only-reads"
 		rig.broker.Says(token, readOnlyToken(caller.jkt))
@@ -339,8 +340,8 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		var feeds []*socketClient
 		for _, s := range []*rlsServer{pair.baseline, pair.request} {
 			listener := httptest.NewServer(s.handler)
-			t.Cleanup(listener.Close)
-			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(listener.URL, "http")+liveSocketPattern, asUser(rlsOwner)).servedBy(world.raw).read()
+			testcleanup.Add(t, listener.Close)
+			client := openLiveSocketAt(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(listener.URL, "http")+liveSocketPattern+"?web_build=dev", asUser(rlsOwner)).servedBy(world.raw).read()
 			subscribeEvents(t, client, "e1", &head)
 			feeds = append(feeds, client)
 		}
@@ -364,7 +365,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		var answers [][][]byte
 		for _, s := range []*rlsServer{pair.baseline, pair.request} {
 			listener := httptest.NewServer(s.handler)
-			t.Cleanup(listener.Close)
+			testcleanup.Add(t, listener.Close)
 			url := "ws" + strings.TrimPrefix(listener.URL, "http") + "/ws/doc/" + spec + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
 			peer := docstest.Dial(t, url, asUser(rlsOwner), spec, crdt.New())
 			answers = append(answers, testwait.Receive(t, "the room's answer to the peer's sync step 1", peer.Answers))

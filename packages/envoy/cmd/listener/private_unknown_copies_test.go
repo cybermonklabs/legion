@@ -408,7 +408,8 @@ func TestACopyReadInOneFormWaitsForTheViewToTellItsProject(t *testing.T) {
 		// UNSURE's owner makes it public while the view cannot tell.
 		rig.awaitApplied(t, rig.deleteKey(t, unsureProject))
 		before := rig.lastSeq(t)
-		runTakenRoleDrain(rig.harness.config, role)
+		ctx := testwait.Context(t)
+		runTakenRoleDrain(ctx, rig.harness.config, role)
 		heir.requireNoFrame(t, event, unsureQuiet)
 		if copied := onAgentSubject(t, rig, before, successor, func(message privateRigStored) bool { return message.item.EventID == event }); len(copied) != 0 {
 			t.Fatalf("the replaced session's send is copied to %v while the view cannot tell %s, want nothing of it on %s's agent subject in either form", subjectsOf(copied), unsureProject, successor)

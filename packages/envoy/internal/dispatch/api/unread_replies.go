@@ -41,7 +41,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/model"
 //
 // The roots are found by their author's lower-cased login, which messages_direct_roots keys and
 // which no condition under row security keeps an index for, so direct_roots reads them through
-// myAgentFoundRoots, the Inbox's own source of them: dispatch_person_direct_roots (plan D6, form
+// myAgentFoundRoots, the Inbox's own source of them: dispatch_person_direct_roots (form
 // F3, migration 20261129182417) reads that index as the owner and applies messages' own rule to
 // each root, and each root is read by its id under row security. Both bind $1 and $3 alike.
 const unreadDirectRepliesCTE = `

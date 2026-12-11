@@ -112,7 +112,7 @@ func TestDeliveryRankRouteNamesTheFirstWaitingKey(t *testing.T) {
 }
 
 // A holder whose priority comes only through a lender of a project its caller does not see takes
-// none of it (R3: an object of a hidden project behaves as if it does not exist, as the issue read
+// none of it (an object of a hidden project behaves as if it does not exist, as the issue read
 // gives such a holder no resolved priority and the priorities read counts it under none): the P1
 // waiter ranks above the P2 borrower, and the answer names nothing of the lender.
 func TestDeliveryRankRouteTakesNoPriorityThroughAHiddenLender(t *testing.T) {
@@ -180,7 +180,7 @@ func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
 }
 
 // A lender of a public project raises the candidate's band and is named in the read set; once its
-// project is private the caller does not see it, so it lends nothing (R3) and the answer names
+// project is private the caller does not see it, so it lends nothing and the answer names
 // nothing of it.
 func TestDeliveryRankRouteUsesAPublicLenderAndNoHiddenOne(t *testing.T) {
 	t.Parallel()

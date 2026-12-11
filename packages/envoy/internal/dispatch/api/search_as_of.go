@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -80,7 +80,7 @@ import (
 //     shadow, and tested the match last: on a copy of production's event log, every comment of a
 //     cut, and more than two minutes for a search at the newest cut. The words' match is
 //     dispatch_text_version_matches, the owner-run candidate function of migration
-//     20261129015910 (plan D6's form F3): row security takes the GIN index from the request role,
+//     20261129015910 (form F3): row security takes the GIN index from the request role,
 //     whose `@@` is not leakproof, so the function reads it as its owner, keeps the versions begun
 //     by the cut of the projects the viewer sees, and answers their primary keys. text_matched
 //     takes those keys once for the statement, in a materialized CTE of their own, as the present
@@ -96,7 +96,17 @@ import (
 //     deleted_at, which the relation reads from the post's present row by its primary key:
 //     text_standing reads the index of the deleted posts when ranksFirst, and text_posts reads
 //     that column from the row itself when not. When ranksFirst, it carries the version's
-//     project_key too, which text_standing narrows by.
+//     project_key too, which text_standing narrows by. It carries uid, the uuid that the version's
+//     id spells in its canonical form (store.CanonicalUUID), null for an issue's key and for any
+//     other id that spells no uuid: text_posts compares each post's primary key with it when not
+//     ranksFirst (searchAsOfPosts), and text_standing tests it and compares the deleted posts' key
+//     with it when ranksFirst (searchAsOfBoundedPosts). Computed here, it is a plain column of a
+//     materialized CTE there, so each of those conditions is uuid_eq over a value already
+//     computed, which is leakproof, and an index of the post's key serves it under row security.
+//     The guarded cast's ~ and its cast to uuid are not leakproof, and PostgreSQL holds a join
+//     condition leaky when it applies such a function to a column of either side: compared with
+//     the cast itself, the post's key keeps no index, and the request role reads each post table
+//     whole with a Seq Scan.
 //   - The matched posts at the cut: the bounded pipeline when ranksFirst (searchAsOfBoundedPosts,
 //     whose text_bounds binds the acting credential at seen), or text_posts when not
 //     (searchAsOfPosts).
@@ -155,7 +165,7 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	if exclude := kinds.exclusionOn("v.kind"); exclude != "" {
 		onlyKinds = " and not (" + exclude + ")"
 	}
-	matched := "select " + columns + searchKeywordRank("v.search") + " as r"
+	matched := "select " + columns + store.CanonicalUUID("v.id") + " as uid, " + searchKeywordRank("v.search") + " as r"
 	return "text_versions as not materialized " + versions.SQL() + ",\n" +
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
@@ -209,11 +219,12 @@ func searchAsOfWordsMatched(cut string) string {
 // text_posts is each matched version of a comment, an ask or a message, with the post's columns
 // that no write changes after its insert - id, issue_key, artifact_id, author and created_at, as
 // asof's commentsShadow, asksShadow and messagesShadow name them - read from its present row
-// (public.comments, public.asks, public.messages) by its primary key, and a comment or a message
-// whose present row has a deleted_at left out (decision 14; the relation's own deleted_at is that
-// column of that row). The version at the cut proves the post was there at the cut: a post's
-// first version starts at the event that made it, and a version holds at the cut only once it has
-// started. So the present row stands for the shadow's in every column the arms rank and filter by.
+// (public.comments, public.asks, public.messages) by its primary key, which each arm compares with
+// text_matched's uid (searchAsOfVersions), and a comment or a message whose present row has a
+// deleted_at left out (decision 14; the relation's own deleted_at is that column of that row).
+// The version at the cut proves the post was there at the cut: a post's first version starts at
+// the event that made it, and a version holds at the cut only once it has started. So the present
+// row stands for the shadow's in every column the arms rank and filter by.
 // Every row is read: a filter may leave out any of them, and a query with no word to rank by
 // ranks every row 0, so no bound on the rank can leave one out. A row a filter leaves out must
 // take no place in its kind's ranking.
@@ -234,17 +245,17 @@ func searchAsOfWordsMatched(cut string) string {
 // second run still read 215,231 blocks from outside shared_buffers, and 20.3 s and 3.3 s for
 // this one. Of this statement's 20.3 s, text_matched took 7.3 s, text_posts 6.5 s and text_issues
 // 4.8 s; of its 3.3 s, 0.8 s, 0.9 s and 0.4 s.
-var searchAsOfPosts = `text_posts as materialized (
+const searchAsOfPosts = `text_posts as materialized (
   select 'comment' as kind, c.id, c.issue_key, c.artifact_id, c.author, c.created_at, v.r
-    from text_matched v join public.comments c on c.id = ` + store.CanonicalUUID(`v.id`) + `
+    from text_matched v join public.comments c on c.id = v.uid
    where v.kind = 'comment' and c.deleted_at is null
   union all
   select 'ask', k.id, k.issue_key, k.artifact_id, k.author, k.created_at, v.r
-    from text_matched v join public.asks k on k.id = ` + store.CanonicalUUID(`v.id`) + `
+    from text_matched v join public.asks k on k.id = v.uid
    where v.kind = 'ask'
   union all
   select 'message', m.id, m.issue_key, null::uuid, m.author, m.created_at, v.r
-    from text_matched v join public.messages m on m.id = ` + store.CanonicalUUID(`v.id`) + `
+    from text_matched v join public.messages m on m.id = v.uid
    where v.kind = 'message' and m.deleted_at is null
 ),
 `
@@ -263,9 +274,10 @@ var searchAsOfPosts = `text_posts as materialized (
 //   - text_standing is each matched version of a comment, an ask or a message that the project
 //     filter keeps, by the version's own project_key, and that names no post a delete has marked,
 //     an anti-join on the index of the deleted posts (migrations 20261124162630_comments_deleted
-//     and 20261124162631_messages_deleted), so no row of a post that stands is read. Its id is a
-//     uuid's canonical spelling, the one a present row's id joins (store.CanonicalUUID) and the
-//     one the arms write as c.id::text.
+//     and 20261124162631_messages_deleted), so no row of a post that stands is read. It keeps the
+//     versions whose uid (searchAsOfVersions) is not null, so its id is a uuid's canonical
+//     spelling, the one the arms write as c.id::text, and the anti-join compares the deleted
+//     posts' key with that uid.
 //   - text_bounds is each kind's boundary: the least r of its first $7 rows by r that the acting
 //     person may see (refs.VisibleKind, bound at seen), since kinds leaves out every other row
 //     before it ranks. The predicate is read as the rows come in order of r, so for $7 rows and
@@ -291,14 +303,13 @@ var searchAsOfPosts = `text_posts as materialized (
 // If a write starts removing posts or moving them between projects, revisit this bound and
 // the stub rows it passes to the final ranking.
 func searchAsOfBoundedPosts(seen int) string {
-	matched := store.CanonicalUUID(`v.id`)
 	standing := func(kind, deleted string) string {
 		arm := `  select v.kind, v.id, v.r
     from text_matched v
-   where v.kind = '` + kind + `' and ($2 = '' or v.project_key = $2) and ` + matched + ` is not null`
+   where v.kind = '` + kind + `' and ($2 = '' or v.project_key = $2) and v.uid is not null`
 		if deleted != "" {
 			arm += `
-     and not exists (select from public.` + deleted + ` d where d.id = ` + matched + ` and d.deleted_at is not null)`
+     and not exists (select from public.` + deleted + ` d where d.id = v.uid and d.deleted_at is not null)`
 		}
 		return arm
 	}
@@ -643,6 +654,15 @@ const searchAsOfRankedPage = "ranked_page"
 // same values from the same shadows, so its rows take them from here too. An ask's document is
 // joined on its column of a lateral subquery (searchAsOfAskDocument), so artifacts keeps its
 // primary key under row security; so does the meaning ask arm at a cut (searchAsOfMeaningBody).
+//
+// Each lateral probe compares its post's primary key with the hit's id read as a canonical uuid,
+// store.CanonicalUUID of r.id, a column of the ranked page outside the probe. Under dispatch_app
+// the plan of search's meaning statement at a cut reads each post by its primary key with that
+// comparison as its Index Cond: requireComputedKeysKeepTheirIndexes's row of each probe measures
+// it, and that row's control, the post joined at the page's own level on the same comparison, must
+// read the post with no such Index Cond. The measurement is of these two probes, and it is why
+// they compare the key so: group I's search finds each comparison, and plainIndexConditions keeps
+// each by its row. It says nothing of any other comparison in a correlated or a lateral sub-select.
 var searchAsOfShown = `,
 page as (
   select r.kind, r.issue_key,
@@ -685,7 +705,7 @@ page as (
 // posts (searchAsOfVersions): a statement built with ranksFirst true applies none of the three
 // filters to its posts, so it serves only a search that narrows by none of them.
 func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchQOpener(9) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
+	return searchQOpener(9, false) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
 		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
@@ -719,7 +739,7 @@ func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, 
 // windows of scope (searchAsOfWindows): meaningEveryProject for every project's, meaningOneProject
 // for those of the project $2 names.
 func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
-	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
+	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
 
@@ -985,7 +1005,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 //
 // The inner level computes item, and item as text (item_text), in its own select list, so check
 // reads e.item and e.item_text as plain columns of the walk, which OFFSET 0 keeps from being
-// folded back into their expressions (plan D6, form F1). Under row security PostgreSQL uses no
+// folded back into their expressions (form F1). Under row security PostgreSQL uses no
 // index for a condition that calls a function that is not leakproof on a value of the walk (the
 // guarded cast of windowItemUUID) or on a column of the test's own rows (uuid_out in
 // `c.id::text`, compared with a version's id and a graph node's): so written, each test read
@@ -1457,7 +1477,7 @@ func searchAsOfVersionThen(kind, post, cut string) string {
 // version at most. It is read by the seq and never by started_at: two edits whose transactions
 // overlap commit in seq order, and the later of them can have started first.
 // Compute the address behind offset 0 before comparing it with the indexed column: a post's
-// uuid cast to text is not leakproof under row security (plan D6, form F1).
+// uuid cast to text is not leakproof under row security (form F1).
 func searchAsOfVersionAt(kind, id, columns, cut string) string {
 	return `lateral (
                   select ` + columns + ` from (select ` + id + ` as id offset 0) version_address
@@ -1497,7 +1517,7 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 //     back. The snippet is left out whichever arm found the hit.
 //
 // A request at no cut leaves out nothing and sends no statement.
-func (s *server) searchAsksAtTheCut(ctx context.Context, results []model.SearchResult, trees bool) error {
+func (s *server) searchAsksAtTheCut(ctx context.Context, results []displaymodel.SearchResult, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil

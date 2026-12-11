@@ -344,7 +344,7 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 // and commandQuery) to reading, of events, only the reader's deliveries in the window, through
 // destinationsIndex. Under row security no index serves the read's test of the topic (@>) or
 // proves the index's predicate, so each read takes those events from its candidate function,
-// dispatch_person_words_to (plan D6's form F3), which reads destinationsIndex as its owner, and
+// dispatch_person_words_to (form F3), which reads destinationsIndex as its owner, and
 // reads each event by its id under row security (destinationPredicate). The plans are the generic
 // plan that a prepared statement settles on (explaintest.AnalyzedGenericPlan) and a plan made for
 // the values of the read, both run and measured, with sequential scans off and no other setting.
@@ -358,10 +358,10 @@ func queryAnswerRows(database *store.Store, statement, session string, since tim
 // deliveries before it. Each read itself, as the request role runs it under an open viewer of this
 // deployment, which holds no private project, must take those events from the function, once,
 // and read no relation without an index condition (explaintest.ScansWithoutIndexCond). So must
-// the body of answer_events' owner lookup (answeredEventsFunction, plan D6's form F2), bound to
+// the body of answer_events' owner lookup (answeredEventsFunction, form F2), bound to
 // the asks the fixture's answers name, which must read events through askPayloadIndex.
 // Only commandQuery reads failed receipts. Under each plan it must take them once from their
-// candidate function (failedReceiptsFunction, plan D6's form F3), and query must not call that
+// candidate function (failedReceiptsFunction, form F3), and query must not call that
 // function. The function's body, as its owner runs it, must scan the session's window of
 // events_session_failed_message_deliveries once (isFailedReceiptScan) and read events through
 // nothing else.
@@ -510,7 +510,7 @@ const candidateFunction = "dispatch_person_words_to"
 const cutCandidateFunction = "dispatch_person_words_to_at_cut"
 
 // answeredEventsFunction is the owner lookup answer_events takes the answered asks' ask.answered
-// events from, by their payload id (plan D6's form F2).
+// events from, by their payload id (form F2).
 const answeredEventsFunction = "dispatch_ask_answered_events"
 
 // failedReceiptsFunction is the owner-run candidate function the command-capable answers read
@@ -529,7 +529,7 @@ func functionBody(t *testing.T, database *store.Store, name string) string {
 	return body
 }
 
-// requestRoleOfAnOpenViewer is plan D2's settings statement for an open viewer of a deployment
+// requestRoleOfAnOpenViewer is the settings statement for an open viewer of a deployment
 // that holds no private project, written out whole, for a generic plan read on a connection of the
 // system pool's, which the request pool, handing out no connection, cannot prepare on: it takes
 // dispatch_app and the viewer's settings for the rest of the transaction, as the request pool's

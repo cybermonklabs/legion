@@ -1,8 +1,7 @@
 -- 20261202234015_limited_member_own_writes.up.sql — a limited member's own deployment-wide
 -- writes commit as on main: delivery_change_log, the function that writes one row of the delivery
 -- change log for the write that fired a trigger, runs as its owner, and a second policy of
--- projects admits the project a request creates for its own person as the list formula admits it
--- (plan D5).
+-- projects admits the project a request creates for its own person as the list formula admits it.
 --
 -- delivery_change_log (0100_delivery_changes) inserts one delivery_changes row, takes the change
 -- log's lock and notifies delivery_changes. The triggers of the Delivery tables call it for each
@@ -48,25 +47,20 @@
 -- their WITH CHECK expressions with OR, for every command, an INSERT's RETURNING and an UPDATE's
 -- read of the rows it changes among them. So the table admits the rows one viewer policy with
 -- this arm added to its three would admit: the viewer arms pass every row they passed before, and
--- own_project adds the owner's rows alone. It is a policy of its own rather than a change of
--- viewer since ALTER POLICY is off the census's list of the statements that keep its catalog
--- reads on (pgmigrate's listedKind), which would take the table-size exemption and the
--- concurrent index exception from every pending migration after this one; CREATE POLICY is on
--- it. viewer stays the policy every class of plan D4 holds (store's
+-- own_project adds the owner's rows alone. viewer stays the policy every class holds (store's
 -- TestEveryTableIsClassedForRowSecurity).
 --
 -- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone. CREATE POLICY writes the
 -- policy's pg_policy row and takes ACCESS EXCLUSIVE on projects for the moment it runs, bounded by
--- the runner's lock_timeout and tried again as every lock wait is, and reads no row, so the census
--- admits the migration at any table size (pgmigrate's catalog-only kinds). It neither reads,
--- rewrites nor refuses any row, and the census answers 0. The release before this one runs as the
+-- the runner's lock_timeout and tried again as every lock wait is, and reads no row. It neither reads,
+-- rewrites nor refuses any row. The release before this one runs as the
 -- owner, for whom the function writes the row it wrote before and no policy applies, so rollback
 -- is an image rollback alone. store's
 -- TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole holds how the function runs,
 -- and api's TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller makes each group
 -- route, the settings and a project's create as a limited member.
 --
--- It names no role, so it comes before 20261209203104_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 -- The smallest whole second at which one attempt at this lock was granted in at least 90% of the
 -- times of each sample of the production database's locks (96.4% and 93.9%); the lock test's

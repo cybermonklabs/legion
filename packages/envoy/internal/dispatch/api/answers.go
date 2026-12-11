@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -71,18 +72,18 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 // the display trees of their texts where the request asks for them (Dispatch-Trees): the page GET
 // /api/v1/me/answers answers and GET /api/v2/me/answers answers in the envelope. Total is the count
 // of the whole list as the page's rows carry it, so a page past the end carries none.
-func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (model.MyAnswersResponse, error) {
+func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
 	statement, arguments := myAnswersStatement(model.CanonicalLogin(caller.ID), limit, offset, filters)
 	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, arguments...)
 	if err != nil {
-		return model.MyAnswersResponse{}, err
+		return displaymodel.MyAnswersResponse{}, err
 	}
 	defer rows.Close()
 
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	response := model.MyAnswersResponse{Rows: []model.MyAnswerRow{}, Limit: limit, Offset: offset}
+	response := displaymodel.MyAnswersResponse{Rows: []displaymodel.MyAnswerRow{}, Limit: limit, Offset: offset}
 	for rows.Next() {
-		var row model.MyAnswerRow
+		var row displaymodel.MyAnswerRow
 		var answer, askAnswer, nodeAnswer []byte
 		var askState string
 		var replyID *string
@@ -121,7 +122,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			&issueProject,
 			&root,
 		); err != nil {
-			return model.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
+			return displaymodel.MyAnswersResponse{}, fmt.Errorf("scan my answer: %w", err)
 		}
 		row.EditedAt = timestampPtr(editedAt)
 		if issueKey != nil {
@@ -137,22 +138,22 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		}
 		if row.Kind == "answer" {
 			if err := json.Unmarshal(answer, &row.Answer); err != nil {
-				return model.MyAnswersResponse{}, fmt.Errorf("decode my answer: %w", err)
+				return displaymodel.MyAnswersResponse{}, fmt.Errorf("decode my answer: %w", err)
 			}
 		} else {
 			// The reply's own marks, so a reply the caller edited reads as edited, and one the
 			// caller deleted reads as deleted and not as an empty line.
 			deletedAt, deletedBy, err := model.DeletedPostMark(replyDeletedAt, replyDeletedBy)
 			if err != nil {
-				return model.MyAnswersResponse{}, err
+				return displaymodel.MyAnswersResponse{}, err
 			}
-			row.Reply = &model.MyAnswerReply{
+			row.Reply = &displaymodel.MyAnswerReply{
 				ID: *replyID, Body: *body, EditedAt: replyEditedAt, DeletedAt: deletedAt, DeletedBy: deletedBy,
 			}
 		}
 		ask, err := asks.ReadAnswer(row.AskID, askState, askAnswer, nodeAnswer)
 		if err != nil {
-			return model.MyAnswersResponse{}, err
+			return displaymodel.MyAnswersResponse{}, err
 		}
 		row.AskState = ask.State
 		row.Current = row.Answer != nil && ask.State == asks.StateAnswered && ask.Answer != nil && ask.Answer.At.Equal(row.Answer.At)
@@ -160,7 +161,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		response.Rows = append(response.Rows, row)
 	}
 	if err := rows.Err(); err != nil {
-		return model.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
+		return displaymodel.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
 	}
 	// Each row's texts are registered once the page is whole: the question the answer was given
 	// to, the text written with it and each label it chose, and the body of a reply, all of them
@@ -191,7 +192,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 // and the indexes that hold them by author (events_ask_answered_by_user,
 // comments_ask_replies_by_user) key an expression no condition under row security keeps. So each
 // half takes the ids of its rows from an owner-run function that applies the table's own rule
-// itself (plan D6, form F3, migration 20261129182417), dispatch_person_answer_events and
+// itself (form F3, migration 20261129182417), dispatch_person_answer_events and
 // dispatch_person_ask_replies, and reads each row by its id under row security.
 //
 // A row's project, its root issue (historyRoot) and the root filter's subtree are read from

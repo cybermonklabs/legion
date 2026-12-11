@@ -20,7 +20,9 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // sightTitlePR is one pull request of a timeline answer, as the timeline rows read it.
@@ -79,7 +81,7 @@ func requireTimelineNames(t *testing.T, what string, answer sightTitleTimeline, 
 	}
 }
 
-// TestTheDeliveryTimelineNamesASessionItsReaderDoesNotSeeByItsIDAlone (rd-session-sight (d), the
+// TestTheDeliveryTimelineNamesASessionItsReaderDoesNotSeeByItsIDAlone (the
 // Delivery page's lookups): T, tied to HUSH, is the first session of acme/widgets#1, OPEN's pull
 // request, and stamped its title while every project was public. While every project is public,
 // bob's v2 timeline names T by its title, as alice's does. Once HUSH is
@@ -130,7 +132,7 @@ func TestTheDeliveryTimelineNamesASessionItsReaderDoesNotSeeByItsIDAlone(t *test
 	origin, _ := serveSockets(t, w.rlsServer)
 	view := timelineRange(from, to, "")
 	for _, sight := range []struct{ login, want string }{{rlsOwner, sightHiddenTitle}, {rlsMember, sightHidden}} {
-		client := openLiveSocketAt(t, gws.DefaultDialer, origin+liveSocketPattern, asUser(sight.login)).servedBy(w.database).read()
+		client := openLiveSocketAt(t, gws.DefaultDialer, origin+liveSocketPattern+"?web_build=dev", asUser(sight.login)).servedBy(w.database).read()
 		client.send(t, deliverySubscribe("t", view))
 		snapshot := snapshotOf(t, client, "t")
 		var body sightTitleTimeline
@@ -147,7 +149,7 @@ func TestTheDeliveryTimelineNamesASessionItsReaderDoesNotSeeByItsIDAlone(t *test
 	}
 }
 
-// TestAGroupNameIsJudgedByTheTitlesItsWriterSees (rd-session-sight (d), the title rule of a
+// TestAGroupNameIsJudgedByTheTitlesItsWriterSees (the title rule of a
 // session group's name): T, tied to HUSH, is the first session of a pull request of OPEN's and
 // stamped its title while every project was public. While every project is public, bob's create of
 // a group of U named T's title is refused 409 SESSION_GROUP_NAME_IS_SESSION_TITLE naming T on
@@ -216,7 +218,7 @@ func TestAGroupNameIsJudgedByTheTitlesItsWriterSees(t *testing.T) {
 	}
 }
 
-// TestAnAgentThreadWithASessionItsReaderDoesNotSeeIsNoneOfHis (rd-session-sight (d), the session
+// TestAnAgentThreadWithASessionItsReaderDoesNotSeeIsNoneOfHis (the session
 // name of an Agent row): alice and bob each send T, tied to HUSH, a message of their own while
 // every project is public, and T, which stamped its title, answers each. While every project is
 // public, each reader's GET /api/v1/me/replies?kind=agent and GET /api/v2/me/threads?kind=agent
@@ -242,7 +244,7 @@ func TestAnAgentThreadWithASessionItsReaderDoesNotSeeIsNoneOfHis(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	w := newActorSightWorldWith(t, rlsServerConfig{envoyURL: listener.URL})
 	// A thread on no issue is held to each session party's content rule (access.PartyClause): the
 	// listener lists no projects for T, so the people tied to T bound it. alice's credential proved
@@ -275,11 +277,11 @@ func TestAnAgentThreadWithASessionItsReaderDoesNotSeeIsNoneOfHis(t *testing.T) {
 	}
 	w.awaitWork(t)
 	reads := []string{"/api/v1/me/replies?kind=agent", "/api/v2/me/threads?kind=agent"}
-	read := func(t *testing.T, login, target string) ([]model.MyReplyRow, int, string) {
+	read := func(t *testing.T, login, target string) ([]displaymodel.MyReplyRow, int, string) {
 		t.Helper()
 		response := w.asOK(t, login, http.MethodGet, target, nil, http.StatusOK)
 		if strings.HasPrefix(target, "/api/v1/") {
-			page := decodeBody[model.MyRepliesResponse](t, response)
+			page := decodeBody[displaymodel.MyRepliesResponse](t, response)
 			return page.Rows, page.Total, response.Body.String()
 		}
 		page := decodeBody[myThreadsV2](t, response)

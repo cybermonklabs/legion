@@ -102,7 +102,7 @@ func (r *IssueAskRepair) add(other IssueAskRepair) {
 // beside them.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (IssueAskRepair, error) {
 	ctx = store.WithSystemWork(ctx)
 	s := &server{deps: deps}
@@ -135,7 +135,7 @@ func RepairIssueAsks(ctx context.Context, deps Deps, markedSince *time.Time) (Is
 // documents owe a settlement) and never sees these.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RunIssueAskRepair(ctx context.Context, deps Deps, leases duty.Leases) {
 	ctx = store.WithSystemWork(ctx)
 	s := &server{deps: deps}

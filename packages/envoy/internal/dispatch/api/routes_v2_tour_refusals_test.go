@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // tourRefusal is a refusal a route answers, its handler's or a layer's in front of it (the keyed
@@ -516,7 +517,7 @@ func withoutDeliverySettings(t *testing.T, tour *routeTour, request tourRequest)
 	if _, err := tour.database.Pool.Exec(t.Context(), `delete from delivery_settings`); err != nil {
 		t.Fatalf("delete the delivery settings: %v", err)
 	}
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if _, err := delivery.PutSettings(context.Background(), tour.database.Pool, settings, model.Actor{Kind: "system", ID: "tour"}); err != nil {
 			t.Errorf("write the delivery settings back: %v", err)
 		}
@@ -585,7 +586,7 @@ func refusalGoingInAPrivateProject(t *testing.T, tour *routeTour, request tourRe
 
 // madePrivateForTheRow makes the tour's project key private, owned by alice, and public again once
 // the row t runs ends. A deployment that holds a private project reads every row under its policy
-// (the R5 fast path is an open viewer's only while no project is private), so a later row run while
+// (the fast path is an open viewer's only while no project is private), so a later row run while
 // this one's project stayed private would meet row security the tour does not drive: the opened hit
 // another person sends for alice's search would answer as one for a record no search has, not
 // SEARCH_RECORD_NOT_YOURS (TestDispatchRLSReadsWritesAndSearch holds that answer).
@@ -594,7 +595,7 @@ func madePrivateForTheRow(t *testing.T, tour *routeTour, what, key string) {
 	seedExec(t, tour.database, what+" made private", `
 		update projects set owner = 'alice', visibility = 'private' where key = $1
 	`, key)
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		seedExec(t, tour.database, what+" made public again", `update projects set visibility = 'public' where key = $1`, key)
 	})
 }

@@ -43,7 +43,7 @@ func planWithoutSeqScans(t *testing.T, database *store.Store, statement string, 
 // (askAnswersStatement) and its rewrite (askRewritesStatement, and askEditsAndRewriteStatement of
 // the single-ask read) - must seek events by payload id: otherwise their cost grows with the
 // global event history. Under row security that index is read by an owner lookup given the asks'
-// ids (plan D6, form F2: dispatch_ask_opened_event_ids, dispatch_ask_edit_events,
+// ids (form F2: dispatch_ask_opened_event_ids, dispatch_ask_edit_events,
 // dispatch_ask_answered_events), so each statement is explained as the request role runs it
 // (requestPlanWithoutSeqScans), where it reads the asks under the viewer and calls its lookup,
 // and the lookup's body as its owner runs it (candidatePlanWithoutSeqScans), where it reads the

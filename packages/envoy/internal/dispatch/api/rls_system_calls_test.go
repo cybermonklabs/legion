@@ -11,8 +11,7 @@ import (
 	"testing"
 )
 
-// apiWorkClass is how a site of the API's own work runs under row security (plan D3, "The
-// inventory of the API's own work").
+// apiWorkClass is how a site of the API's own work runs under row security.
 type apiWorkClass string
 
 const (
@@ -26,10 +25,10 @@ const (
 	// it), so its statements run under the viewer the request resolved.
 	apiRequestWork apiWorkClass = "request work"
 	// apiViewerRead is a read that must run under a viewer, where a forgotten viewer would read as
-	// the owner or as system work: a read of D11 on a context taken from a lifetime, or a hedged
-	// search's two reads, which run beside the request that made the search and must never run as
-	// system work. Its function must call store.RequireViewer, which refuses a context with no
-	// viewer whatever its mark.
+	// the owner or as system work: a socket's read on a context taken from a lifetime
+	// (server.subscribeLive), or a hedged search's two reads, which run beside the request that made
+	// the search and must never run as system work. Its function must call store.RequireViewer, which
+	// refuses a context with no viewer whatever its mark.
 	apiViewerRead apiWorkClass = "a read under a viewer on a lifetime context (store.RequireViewer)"
 )
 
@@ -66,7 +65,7 @@ const (
 // this list, is the authority: a site it finds that the list does not hold fails, and so does an
 // entry it does not find.
 var apiOwnWork = map[string]apiWorkSite{
-	// The system store's sites of plan D3: credential resolution and access.Resolve before any
+	// The system store's sites: credential resolution and access.Resolve before any
 	// request-pool statement, the relay's reads of the whole log and its horizon, and the
 	// listener dials.
 	"server.go NewDeps System#1":                         {apiSystemWork, "whether the input names a system store, which the GitHub client's limits read and write on"},
@@ -100,6 +99,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"search.go server.search System#1":                                {apiSystemWork, "the keyword table's reach at a search's cut (TextVersionsAt): the fill's row, the newest event and the open transactions, the deployment's machinery and no content of the caller's, which the request role reads under the caller's viewer and so computes no reach while the newest event is hidden from it"},
 	"priority_queries.go server.priorityMembersFilled System#1":       {apiSystemWork, "the priorities read's check of the fill of priority_members (store.PriorityMembersFillDone): the deployment's machinery and no content of the caller's, read as the server's own work on the system store"},
 	"priority_queries.go server.priorityMembersFieldsFilled System#1": {apiSystemWork, "the stored-fields fill's progress, read only on the system store. The progress table is class X and the request role has no grant"},
+	"priority_queries.go server.priorityMembersOrderFilled System#1":  {apiSystemWork, "a priority page's check of the fill of the order priority_members stores (store.PriorityMembersOrderFillDone): the deployment's machinery and no content of the caller's, read as the server's own work on the system store, as priorityMembersFieldsFilled reads its own"},
 	"issue_resolved_fill.go server.issueResolvedFilled System#1":      {apiSystemWork, "the listings' check of the fill of issue_resolved (store.IssueResolvedFillDone), asked only for a reader that sees every row (listingSource): the deployment's machinery and no content of the caller's, read as the server's own work on the system store"},
 	"session_sight.go server.sightPool System#1":                      {apiSystemWork, "a session's sight and a delivery's project, read as the server (403 SESSION_OUTSIDE_PROJECT): the session's ties, the listener record, its token's recorded list and the issue or document a send belongs to, which neither the writer's nor the sender's viewer may narrow"},
 	"broker_token.go server.recordSessionToken System#1":              {apiSystemWork, "the tie of a broker-issued token's session to the person the token names (access.TieSession), for each non-approve-only token, dated or undated, its list's private projects as ones the session reached (access.RecordListedReach), and, for a dated non-approve-only token that expires later than the one recorded, its project list and expiry for its session (access.RecordTokenProjects): the server's own record of a credential it verified, written before the request's work and under no viewer, since the caller's viewer may not see the session rows they bound"},
@@ -245,6 +245,7 @@ var apiOwnWork = map[string]apiWorkSite{
 	"search_items.go RunSearchItemsFill WithSystemWork#1":                       {apiSystemWork, whyMarkedEntry},
 	"priority_members_fill.go RunPriorityMembersFill WithSystemWork#1":          {apiSystemWork, whyMarkedEntry},
 	"priority_members_fill.go RunPriorityMembersFieldsFill WithSystemWork#1":    {apiSystemWork, whyMarkedEntry},
+	"priority_members_fill.go RunPriorityMembersOrderFill WithSystemWork#1":     {apiSystemWork, whyMarkedEntry},
 	"issue_resolved_fill.go RunIssueResolvedFill WithSystemWork#1":              {apiSystemWork, whyMarkedEntry},
 	"issue_ask_repair.go RepairIssueAsks WithSystemWork#1":                      {apiSystemWork, "the boot's pass of the ask repair (cmd/dispatch repairIssueAsks): " + whyMarkedEntry},
 	"issue_ask_repair.go RunIssueAskRepair WithSystemWork#1":                    {apiSystemWork, whyMarkedEntry},
@@ -261,7 +262,7 @@ func (site apiSite) key() string {
 	return fmt.Sprintf("%s %s %s#%d", site.file, site.function, site.kind, site.ordinal)
 }
 
-// TestTheAPIsSystemCallsAreTheListedOnes (plan D3, R3): a go/ast walk of the api package's
+// TestTheAPIsSystemCallsAreTheListedOnes: a go/ast walk of the api package's
 // non-test files, as go/build's default context selects them, lists every reference to the
 // system store (s.deps.System, and NewDeps' input.System), every goroutine start (a go statement,
 // a WaitGroup or errgroup Go, goReadWorker, store.ForConcurrentWorker, store.ForConcurrentRead), every readContext(), every

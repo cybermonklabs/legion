@@ -97,7 +97,7 @@ func TestTheAgentsLastActivityAnswersWhatMainsStatementDid(t *testing.T) {
 // The last activity reaches events through events_session_actor_created_at_idx, the partial
 // index on ((actor->>'id'), created_at desc) for a session actor, and reads it once for each
 // session, stopping at that session's first row. Under the request role the index is read by
-// dispatch_session_last_event (plan D6, form F3), as its owner, so the test holds two plans: the
+// dispatch_session_last_event (form F3), as its owner, so the test holds two plans: the
 // statement's under the request role, which calls the function once a session and reads each
 // event it answers by events' primary key alone, and the plan of the function's body, read from
 // pg_proc and run as its owner for one session, which reads the index keyed by the session and

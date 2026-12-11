@@ -215,7 +215,7 @@ func holderSessions(t *testing.T, raw json.RawMessage) []string {
 	return sessions
 }
 
-// TestAHiddenSessionReadsAsASessionIDThatDoesNotExistInEveryFeed (rd-session-sight proof 2): alice,
+// TestAHiddenSessionReadsAsASessionIDThatDoesNotExistInEveryFeed: alice,
 // who sees T, and bob, who does not, read the same events of OPEN's issue on the /api/v1 and
 // /api/v2 feeds and on the live events socket, a replay and a frame relayed live. bob's actor of
 // T's comment.created is exactly {"kind":"session","id":T}, and so is its payload.author, while
@@ -238,7 +238,7 @@ func TestAHiddenSessionReadsAsASessionIDThatDoesNotExistInEveryFeed(t *testing.T
 	url, _ := serveSockets(t, w.rlsServer)
 	sockets := map[string]*socketClient{}
 	for _, login := range []string{rlsOwner, rlsMember} {
-		sockets[login] = openLiveSocketAt(t, gws.DefaultDialer, url+liveSocketPattern, asUser(login)).servedBy(w.database).read()
+		sockets[login] = openLiveSocketAt(t, gws.DefaultDialer, url+liveSocketPattern+"?web_build=dev", asUser(login)).servedBy(w.database).read()
 		start := w.start
 		subscribeEvents(t, sockets[login], "e", &start)
 	}
@@ -308,7 +308,7 @@ func TestAHiddenSessionReadsAsASessionIDThatDoesNotExistInEveryFeed(t *testing.T
 	}
 }
 
-// TestTheRoleHolderReadsNameNoSessionTheirReaderDoesNotSee (rd-session-sight (b)):
+// TestTheRoleHolderReadsNameNoSessionTheirReaderDoesNotSee:
 // GET /api/v1/issues/{key}/role-holders and GET /api/v2/issues/{key}/role-holder-set leave out
 // each holder their reader does not see: bob reads U and not T once HUSH is private, alice reads
 // both byte for byte as before, and the stored set still names T. While every project is public
@@ -345,7 +345,7 @@ func TestTheRoleHolderReadsNameNoSessionTheirReaderDoesNotSee(t *testing.T) {
 	}
 }
 
-// TestAnActThroughASessionItsReaderDoesNotSeeNamesItsSessionAlone (rd-session-sight proof 6): bob
+// TestAnActThroughASessionItsReaderDoesNotSeeNamesItsSessionAlone: bob
 // stops stopSeen's turn through a broker-issued token of his that proves stopStopper,
 // so the stop's message.withdrawn events carry bob as their actor with stopStopper in act. Once
 // stopStopper acts in rlsHush, bob, who does not see rlsHush, reads that act as exactly
@@ -428,7 +428,7 @@ func TestAnActThroughASessionItsReaderDoesNotSeeNamesItsSessionAlone(t *testing.
 	}
 }
 
-// TestAHeldTagStopsMatchingWhenASessionLeavesItsReadersSight (rd-session-sight proof 7, and the
+// TestAHeldTagStopsMatchingWhenASessionLeavesItsReadersSight (the held tags and the
 // reference targets' validators): V (sendsOutside) wrote a comment on OPEN's issue under a title
 // while bob saw it. Bob holds the tags of the /api/v1 and /api/v2 feeds, comment lists and
 // reference targets that name V; V then acts in rlsHush, which bob does not see, with no event on

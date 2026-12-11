@@ -10,10 +10,10 @@ import (
 // project, and keeps it for every later writer through the trigger projects_private_since.
 const projectsPrivateSinceVersion = 20261202191856
 
-// Over a closing project (SHUT), a private one (PRIV) and a public one (PUB), the census of
-// 20261202191856 answers 0 and passes, and the migration gives SHUT its closing_since, PRIV the
-// migration's time and PUB none. From then on the trigger gives a project an SQL statement alone
-// makes private, or inserts private, the statement's time; keeps the time of a project that stays
+// Over a closing project (SHUT), a private one (PRIV) and a public one (PUB), the migration gives
+// SHUT its closing_since, PRIV the migration's time and PUB none. From then on the trigger gives
+// a project an SQL statement alone makes private, or inserts private, the statement's time;
+// keeps the time of a project that stays
 // closing or private, the switch's completion among them; and clears it once a project is public
 // and not closing.
 func TestEachClosingOrPrivateProjectHasAPrivateSinceFrom20261202191856(t *testing.T) {
@@ -29,9 +29,6 @@ func TestEachClosingOrPrivateProjectHasAPrivateSinceFrom20261202191856(t *testin
 		t.Fatalf("seed a closing, a private and a public project: %v", err)
 	}
 
-	if count, refused := censusOfOne(t, store, projectsPrivateSinceVersion); count != 0 || refused {
-		t.Fatalf("census of %d = %d (refused %t), want 0 and no refusal", projectsPrivateSinceVersion, count, refused)
-	}
 	var before time.Time
 	if err := store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&before); err != nil {
 		t.Fatalf("read the database's time: %v", err)

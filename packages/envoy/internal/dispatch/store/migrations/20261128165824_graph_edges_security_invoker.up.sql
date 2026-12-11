@@ -7,10 +7,10 @@
 --
 -- ALTER VIEW … SET (security_invoker = on) rewrites the view's options in pg_class alone and reads
 -- no row: it takes ACCESS EXCLUSIVE on the view for the moment it runs, bounded by the runner's
--- lock_timeout, and locks none of its base tables, so the census admits it as catalog-only. A
+-- lock_timeout, and locks none of its base tables. A
 -- later CREATE OR REPLACE VIEW of graph_edges replaces the view's options with the ones it states,
--- so it must state security_invoker = on again. No row is read, rewritten or refused, and the
--- census answers 0. Rollback is an image rollback: the release before this one reads the view as
+-- so it must state security_invoker = on again. No row is read, rewritten or refused.
+-- Rollback is an image rollback: the release before this one reads the view as
 -- the owner, whose row security is off.
 
 alter view public.graph_edges set (security_invoker = true);

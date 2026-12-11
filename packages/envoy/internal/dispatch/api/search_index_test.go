@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,7 +21,191 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
+
+// A meaning transaction must override an inherited generic-plan policy even after a
+// statement is cached, and release the connection with its original policy intact.
+func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	// Reopened from the system store with one connection whose session starts at
+	// force_generic_plan. The request store is opened over it and copies both, so the scans run on
+	// the request store beside its system store, as a search runs in production.
+	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
+	})
+	deps.Store, deps.System = testDeps(t, database).Store, database
+	// Every statement below runs on the request store, under a viewer that sees no project.
+	ctx := store.WithViewer(context.Background(), model.Viewer{})
+	tx, err := directServer(deps).beginMeaningScan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	const prepared = "meaning_value_aware_cache"
+	if _, err := tx.Conn().Prepare(ctx, prepared, searchQueryMeaningScoped); err != nil {
+		t.Fatal(err)
+	}
+	vector := embed.Literal(queryVector())
+	arguments := searchMeaningQueryArguments(
+		searchParameters{text: "cached meaning", project: "CACHE", limit: 5}, queryVector(), (&fakeEmbedder{}).Identity())
+	literals := make([]string, len(arguments))
+	for index, argument := range arguments {
+		literals[index] = searchSplitLiteral(t, argument, vector)
+	}
+	explain := "explain (analyze, format json) execute " + prepared + "(" +
+		strings.Join(searchSplitValues(literals, vector), ", ") + ")"
+	for execution := 1; execution <= 6; execution++ {
+		var raw []byte
+		if err := tx.QueryRow(ctx, explain).Scan(&raw); err != nil {
+			t.Fatalf("execution %d: %v", execution, err)
+		}
+		explaintest.OnePlan(t, raw)
+	}
+	var generic, custom int64
+	if err := tx.QueryRow(ctx,
+		"select generic_plans, custom_plans from pg_prepared_statements where name = $1", prepared).Scan(&generic, &custom); err != nil {
+		t.Fatal(err)
+	}
+	if generic != 0 || custom != 6 {
+		t.Errorf("after execution 6: generic=%d custom=%d, want 0 generic and 6 value-aware plans", generic, custom)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var restored string
+	if err := deps.Store.Pool.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored != "force_generic_plan" {
+		t.Fatalf("pooled plan policy = %q, want its original force_generic_plan", restored)
+	}
+	keyword, err := directServer(deps).beginKeywordScan(ctx, 15*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = keyword.Rollback(ctx) }()
+	if err := keyword.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+		t.Fatal(err)
+	}
+	if restored != "force_generic_plan" {
+		t.Fatalf("keyword plan policy = %q, want its unchanged force_generic_plan", restored)
+	}
+}
+
+// A large project among small ones must retain the message HNSW walk without the
+// artificial planner switches the one-row index-shape test below needs.
+func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
+	t.Parallel()
+	_, database, _ := newTestServer(t, testServerOptions{})
+	ctx := context.Background()
+	// Identical vectors let HNSW pack many row IDs into one graph node; the
+	// shared and partial graphs can then have inverted sizes on different runs.
+	// Give every row a distinct, repeatable vector near the query instead.
+	random := rand.New(rand.NewPCG(8426, 6601))
+	vector := queryVector()
+	vectors := make([]string, 25201)
+	for index := range vectors {
+		for axis := 1; axis < 64; axis++ {
+			vector[axis] = float32(0.08 * random.NormFloat64())
+		}
+		vectors[index] = embed.Literal(vector)
+	}
+	identity := (&fakeEmbedder{}).Identity()
+	for _, step := range []struct {
+		sql  string
+		args []any
+		want int64
+	}{
+		{`insert into projects (key, name, default_assignee)
+		  select key, key, 'alice' from (
+		    select 'CACHE' as key union all
+		    select 'CACHES' || n from generate_series(1, 100) n
+		  ) p`, nil, 101},
+		{`insert into issues (key, project_key, number, title, created_by, rank)
+		  select key || '-1', key, 1, 'A cache-plan owner', '{"kind":"user","id":"alice"}', 'A'
+		  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
+		{`insert into messages (issue_key, author, body)
+		  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
+		  from generate_series(1, 5000) n
+		  union all
+		  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
+		  from projects where key like 'CACHES%'`, nil, 5100},
+		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
+		         $1, ($2::text[])[(row_number() over (order by m.issue_key, m.body))::int]::vector, now(), array['b1']
+		  from messages m join issues i on i.key = m.issue_key
+		  where i.project_key = 'CACHE' or i.project_key like 'CACHES%'
+		  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
+		{`update embeddings e set embedding = v.embedding::vector, model = $1,
+		         embedded_hash = e.content_hash, embedded_at = now()
+		  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
+		          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
+		  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
+		{`insert into comments (issue_key, author, body)
+		  select 'CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind ' || n
+		  from generate_series(1, 20000) n`, nil, 20000},
+		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		  select 'comment_block', 'comment/' || c.id || '#b1', c.body, md5(c.body), md5(c.body),
+		         $1, ($2::text[])[(row_number() over (order by c.body))::int]::vector, now(), array['b1']
+		  from comments c where c.issue_key = 'CACHE-1'
+		  order by c.body`, []any{identity, vectors[5201:]}, 20000},
+	} {
+		tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tag.RowsAffected() != step.want {
+			t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+		t.Fatal(err)
+	}
+	var fixture string
+	if err := database.Pool.QueryRow(ctx, `select jsonb_build_object(
+	  'settings', (select jsonb_object_agg(name, setting) from pg_settings where name in
+	    ('random_page_cost','seq_page_cost','effective_cache_size','shared_buffers','work_mem',
+	     'max_parallel_workers_per_gather','cpu_tuple_cost','cpu_index_tuple_cost',
+	     'cpu_operator_cost','default_statistics_target','jit')),
+	  'relations', (select jsonb_agg(jsonb_build_object('name', relname, 'pages', relpages, 'tuples', reltuples))
+	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine'::regclass,
+	      'embeddings_cosine_message_block'::regclass)),
+	  'kind_stats', (select jsonb_build_object('values', most_common_vals::text, 'frequencies', most_common_freqs::text)
+	    from pg_stats where schemaname='public' and tablename='embeddings' and attname='kind')
+	)`).Scan(&fixture); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("analyzed planner fixture: %s", fixture)
+	parameters := searchParameters{text: "unmatchedlexeme", project: "CACHE", limit: 5,
+		kinds: searchNoKind &^ (1 << searchMessageKind)}
+	statement := parameters.kinds.statements().meaningScoped
+	settings := []string{
+		"set local hnsw.ef_search = 400",
+		"set local hnsw.iterative_scan = relaxed_order",
+		"set local plan_cache_mode = force_custom_plan",
+	}
+	arguments := searchMeaningQueryArguments(parameters, queryVector(), identity)
+	opaque := strings.Replace(statement, searchQOpener(12, true), searchQOpener(12, false), 1)
+	if opaque == statement {
+		t.Fatal("the fixture did not replace the live query-parameter CTE")
+	}
+	control := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, opaque, settings, arguments...)
+	for _, node := range explaintest.Nodes(t, control) {
+		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 {
+			t.Fatal("the fixture's materialized-parameter control already walks the kind index")
+		}
+	}
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, settings, arguments...)
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 && node.Rows > 0 {
+			return
+		}
+	}
+	t.Fatalf("the large project's message arm never walked embeddings_cosine_message_block:\n%s", plan)
+}
 
 // TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan proves each meaning candidate CTE's own
 // shape - `order by embedding <=> $qvec limit $k` against embeddings alone, with no shared window
@@ -132,7 +317,7 @@ func meaningPlanOf(
 }
 
 // planTreeOf is the plan Postgres builds for statement bound to arguments, under settings, as the
-// request role runs it (plan D6): in a transaction of the database's request store
+// request role runs it: in a transaction of the database's request store
 // (storetest.Request) under searchPlanViewer, which has taken dispatch_app and the viewer's
 // settings before settings, rolled back when the test ends. It answers the plan's root node and
 // the EXPLAIN output itself, which a failing test prints.
@@ -145,7 +330,7 @@ func planTreeOf(
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
-	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
 	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
@@ -261,6 +446,15 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 // window row's project is what the joined side must not hold, and the joined side's read of the
 // issue's project is what the scoped side replaces.
 //
+// Both sides are read as the request role reads them (planTreeOf), where every scan of
+// embeddings carries the table's row-security filter, dispatch_embedding_visible(project_key,
+// kind, id) (migration 20261128165800). That call names the column without testing it against
+// the project searched, and it keeps a row the fill has not labelled by the item the row embeds,
+// so the matcher of a test of the window row's project reads a comparison of the column
+// (readsTheWindowsProject), never a mention of it. Two controls hold the matcher to that both
+// ways on the same fixture: the joined statement with `e.project_key = $2` planted in its message
+// arm fails the joined side, and the scoped statement with it taken out fails the scoped side.
+//
 // The fixture is the shape the measurement was taken on: one small project beside a crowd of
 // another project's windows, analyzed so the planner's statistics hold the difference.
 // enable_seqscan is off, as every plan test of this package reads its plan; enable_sort is left
@@ -283,16 +477,21 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
 	const walk = "CTE meaning_message_walk"
+	// windowProjectTest matches a condition that compares a project_key column, on either side of
+	// the `=`, as EXPLAIN prints `e.project_key = $2` on a scan of embeddings
+	// (`project_key = 'SARM'::text`), and not the column named as a function's argument.
+	windowProjectTest := regexp.MustCompile(`\bproject_key = |= (\w+\.)?project_key\b`)
 	// readsTheWindowsProject matches a read of embeddings that tests the window row's own
-	// project: a scan naming the table, or an index of it, under a project_key condition.
+	// project: a scan naming the table, or an index of it, under a condition comparing
+	// project_key. The row-security filter's call alone is no such test (the comment above).
 	readsTheWindowsProject := func(node planNode) bool {
 		return (node.Relation == "embeddings" || strings.HasPrefix(node.IndexName, "embeddings")) &&
-			strings.Contains(strings.Join(node.conditions(), " "), "project_key")
+			windowProjectTest.MatchString(strings.Join(node.conditions(), " "))
 	}
 
 	recordEmbeddingProjectKeyFill(t, database, true)
-	root, planJSON := meaningPlanOf(t, database, embedder, meaningStatementAsSearchPicksIt(t, database, "SARM"),
-		"SARM", "set local enable_seqscan = off")
+	scoped := meaningStatementAsSearchPicksIt(t, database, "SARM")
+	root, planJSON := meaningPlanOf(t, database, embedder, scoped, "SARM", "set local enable_seqscan = off")
 	leg := root.find(func(node planNode) bool { return node.SubplanName == walk })
 	if leg == nil {
 		t.Fatalf("the plan has no node for %s:\n%s", walk, planString(t, planJSON))
@@ -334,6 +533,57 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 		t.Errorf("while the fill runs the joined message arm tests the window row's project at %s, which loses every row the fill has not labelled:\n%s",
 			window.NodeType, planString(t, planJSON))
 	}
+
+	// The controls, each a copy of one side's statement with the message arm's own comparison of
+	// the window row's project planted or taken out by its text in every copy of the arm's
+	// selection that searchMeaningCandidates writes: the walk, the count that judges whether a
+	// short walk reached every row in scope, and the exact sort that stands in for a short walk.
+	// Each is explained on the same fixture as the sides are.
+	const messageArm = "e.kind = 'message_block' and e.embedding is not null and e.model = $11"
+	windowsProject := meaningOneProject.candidateProject("")
+	// copies is how many times searchMeaningCandidates writes an arm's selection, read from the
+	// function itself, so a control plants on, or takes out of, each copy the statement holds.
+	const selection = "<the arm's selection>"
+	copies := strings.Count(searchMeaningCandidates("meaning_message", selection, "distance", "depth"), selection)
+	plantedWalk := func(t *testing.T, statement, arm, planted string) (*planNode, []byte) {
+		t.Helper()
+		if count := strings.Count(statement, arm); count != copies {
+			t.Fatalf("the statement holds %d of the message arm's predicate %q, want %d, one in each copy of the arm's selection searchMeaningCandidates writes (its walk, its exact-scope count and its exact sort): the control cannot plant on each of them",
+				count, arm, copies)
+		}
+		root, planJSON := meaningPlanOf(t, database, embedder, strings.ReplaceAll(statement, arm, planted),
+			"SARM", "set local enable_seqscan = off")
+		leg := root.find(func(node planNode) bool { return node.SubplanName == walk })
+		if leg == nil {
+			t.Fatalf("the control's plan has no node for %s:\n%s", walk, planString(t, planJSON))
+		}
+		return leg, planJSON
+	}
+	t.Run("the joined statement testing the window row's project", func(t *testing.T) {
+		arm := messageArm + meaningOneProjectJoined.candidateProject("i.project_key")
+		leg, planJSON := plantedWalk(t, joined, arm, arm+windowsProject)
+		limit := leg.find(func(node planNode) bool { return node.NodeType == "Limit" })
+		if limit == nil {
+			t.Fatalf("the control's joined message arm reads its candidates under no limit:\n%s", planString(t, planJSON))
+		}
+		window := limit.find(readsTheWindowsProject)
+		if window == nil {
+			t.Errorf("the control made the joined message arm test `e.project_key = $2` inside its limit, and the matcher found no test of the window row's project there:\n%s",
+				planString(t, planJSON))
+			return
+		}
+		t.Logf("the control made the joined message arm test `e.project_key = $2`, and the matcher found it at %s under %q",
+			window.NodeType, strings.TrimSpace(strings.Join(window.conditions(), " ")))
+	})
+	t.Run("the scoped statement testing no project", func(t *testing.T) {
+		leg, planJSON := plantedWalk(t, scoped, messageArm+windowsProject, messageArm)
+		if window := leg.find(readsTheWindowsProject); window != nil {
+			t.Errorf("the control took `e.project_key = $2` out of the scoped message arm, and the matcher still found a test of the window row's project at %s:\n%s",
+				window.NodeType, planString(t, planJSON))
+			return
+		}
+		t.Logf("the control took `e.project_key = $2` out of the scoped message arm, and the matcher found no test of the window row's project in its walk")
+	})
 }
 
 // meaningStatementAsSearchPicksIt is the meaning statement a scoped search of project runs on
@@ -601,7 +851,7 @@ const issuesSearchIndex = "issues_search"
 // reads does not move with the viewer, whose settings the policies read as the statement runs.
 var searchPlanViewer = model.Viewer{Open: true, AnyPrivate: true}
 
-// searchRequestRole is plan D2's settings statement for searchPlanViewer, written out whole, for a
+// searchRequestRole is the settings statement for searchPlanViewer, written out whole, for a
 // plan read on a connection of the system pool's (a prepared statement's generic plan, which the
 // request pool, handing out no connection, cannot prepare): it takes dispatch_app and the
 // viewer's settings for the rest of the transaction, as the request pool's own statement does,
@@ -631,8 +881,8 @@ func requestPlanWithoutSeqScans(t *testing.T, database *store.Store, statement s
 	return explaintest.OnePlan(t, raw)
 }
 
-// candidatePlanWithoutSeqScans is the plan of the body of function, an owner-run function of plan
-// D6's form F2 or F3, as the function runs it: as its owner and under its own plan_cache_mode
+// candidatePlanWithoutSeqScans is the plan of the body of function, an owner-run function of
+// form F2 or F3, as the function runs it: as its owner and under its own plan_cache_mode
 // (lookupBodyExplained), bound to arguments where that plan is made for them, with sequential
 // scans off. A statement's own plan shows the function as a Function Scan and nothing of what it
 // reads, so a test of the index a read keeps reads it here; the body is read from pg_proc, so it
@@ -681,8 +931,8 @@ func planCallsFunction(t *testing.T, plan json.RawMessage, function string) bool
 // index answers it; the issues the query names by key are a second arm, read through the
 // primary key.
 //
-// Under row security the match is the arm's candidate function's (dispatch_issue_matches, plan
-// D6's form F3), since `@@` is not leakproof and no index serves it for the request role. Three
+// Under row security the match is the arm's candidate function's (dispatch_issue_matches,
+// form F3), since `@@` is not leakproof and no index serves it for the request role. Three
 // things are held. The statement, planned as the request role runs it, calls the function; the
 // function's body reads issues_search under a condition naming nothing but the match; and no
 // condition of either plan tests the vector and the key together, which is the shape that cost
@@ -741,7 +991,7 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 
 // searchPlanSettings is what the plans of the search statements below are read under. The
 // request role and searchPlanViewer's settings come first (searchRequestRole), so each plan is the
-// one a request runs under row security (plan D6). Sequential scans off alone is not enough, for
+// one a request runs under row security. Sequential scans off alone is not enough, for
 // the reason refs' planSettings gives: the planner can still hash or merge a whole relation into a
 // join, reading it under a node that carries no index condition, so both are off as well, and
 // what is left is the nested loop over an index each arm is written for. Sorts are off for the

@@ -374,7 +374,7 @@ func TestLiveAndDocumentSocketsEnforceViewerAndRecheckOnAccessChange(t *testing.
 	}
 }
 
-// L1: bob, who sees rlsOpen and not rlsHush, subscribes; a write of rlsHush and then one of
+// socketRowL1: bob, who sees rlsOpen and not rlsHush, subscribes; a write of rlsHush and then one of
 // rlsOpen commit. The feed sends rlsOpen's and nothing of rlsHush's before it.
 func socketRowL1(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{})
@@ -387,7 +387,7 @@ func socketRowL1(t *testing.T) {
 	w.requireNoneOf(t, "bob's feed", read.events, rlsHush, rlsVeil)
 }
 
-// L2: rlsMover, on rlsHush's list, subscribes and is sent rlsHush's write. The owner takes him off
+// socketRowL2: rlsMover, on rlsHush's list, subscribes and is sent rlsHush's write. The owner takes him off
 // the list (project.access_changed); the subscription ends (behind) before any later event, and
 // nothing of rlsHush reaches him then or after his resubscribe.
 func socketRowL2(t *testing.T) {
@@ -405,7 +405,7 @@ func socketRowL2(t *testing.T) {
 	w.requireNothingOfAfterResubscribe(t, client, "e", after.last(seen.last(since)), rlsHush, rlsOpen, "L2")
 }
 
-// L3: rlsMover, on no list of rlsHush's, subscribes; the owner names him on rlsHush's list. The
+// socketRowL3: rlsMover, on no list of rlsHush's, subscribes; the owner names him on rlsHush's list. The
 // subscription ends (behind) before any later event, and after his resubscribe rlsHush's next
 // write reaches him.
 func socketRowL3(t *testing.T) {
@@ -421,20 +421,21 @@ func socketRowL3(t *testing.T) {
 	requireMarker(t, "mo's feed after the resubscribe", sent)
 }
 
-// L4: rlsMover, on rlsHush's list, subscribes; his listing is deleted by SQL alone, which appends
+// socketRowL4: rlsMover, on rlsHush's list, subscribes; his listing is deleted by SQL alone, which appends
 // no event and announces nothing. The heartbeat reads his sight again and ends the subscription
 // (behind); nothing of rlsHush reaches him after his resubscribe.
 func socketRowL4(t *testing.T) {
 	socketRowMissedChange(t, false)
 }
 
-// L4b: as L4, with store.AccessChangedChannel announced by the removal and no event read: the
-// notification ends the subscription (behind).
+// socketRowL4b: as socketRowL4, with store.AccessChangedChannel announced by the removal and no
+// event read: the notification ends the subscription (behind).
 func socketRowL4b(t *testing.T) {
 	socketRowMissedChange(t, true)
 }
 
-// socketRowMissedChange is L4 and L4b: an access change no event carries, announced or not.
+// socketRowMissedChange is socketRowL4 and socketRowL4b: an access change no event carries,
+// announced or not.
 func socketRowMissedChange(t *testing.T, announce bool) {
 	w := newSocketWorld(t, socketWorldOptions{})
 	w.listMover(t, rlsHush)
@@ -455,7 +456,7 @@ func socketRowMissedChange(t *testing.T, announce bool) {
 	w.requireNothingOfAfterResubscribe(t, client, "e", ended.last(seen.last(since)), rlsHush, rlsOpen, row)
 }
 
-// L5: while bob is away, rlsHush and then rlsOpen are written; his resume from before both is
+// socketRowL5: while bob is away, rlsHush and then rlsOpen are written; his resume from before both is
 // replayed rlsOpen's write and nothing of rlsHush's.
 func socketRowL5(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{})
@@ -469,7 +470,7 @@ func socketRowL5(t *testing.T) {
 	w.requireNoneOf(t, "bob's replay", read.events, rlsHush, rlsVeil)
 }
 
-// L6: liam, a limited member whose list names rlsVeil and rlsList, subscribes; the owner makes a
+// socketRowL6: liam, a limited member whose list names rlsVeil and rlsList, subscribes; the owner makes a
 // public project and an issue in it. Nothing of that project reaches him (no list names him on
 // it), and rlsList's next write does.
 func socketRowL6(t *testing.T) {
@@ -483,7 +484,7 @@ func socketRowL6(t *testing.T) {
 	w.requireNoneOf(t, "liam's feed", read.events, rlsNewProject, rlsOpen, rlsHush)
 }
 
-// L8: bob, who does not see every project, subscribes; the rule's read then fails, and an access
+// socketRowL8: bob, who does not see every project, subscribes; the rule's read then fails, and an access
 // change is announced. His socket's read of his sight fails, which closes the socket.
 func socketRowL8(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{})
@@ -493,7 +494,7 @@ func socketRowL8(t *testing.T) {
 	client.awaitEnd(t)
 }
 
-// L9: rlsMover, on rlsHush's list, watches a session that acted in rlsHush, and is sent its
+// socketRowL9: rlsMover, on rlsHush's list, watches a session that acted in rlsHush, and is sent its
 // responder and replay. The session acts in rlsVeil, which he does not see, announced on
 // events.SessionAccessChannel; the view ends before the session's next batch, which never reaches
 // his socket.
@@ -527,7 +528,7 @@ func requireEndedBeforeTheBatch(t *testing.T, client *socketClient, sub, what st
 	}
 }
 
-// L10: lena, a limited member whom rlsHush's list admits through the group rlsGroup and whom the
+// socketRowL10: lena, a limited member whom rlsHush's list admits through the group rlsGroup and whom the
 // row names on rlsList's, subscribes and is sent rlsHush's write. The group's owner takes her out
 // of the group (access_group.changed); the subscription ends (behind) before any later event, and
 // nothing of rlsHush reaches her after her resubscribe.
@@ -549,7 +550,7 @@ func socketRowL10(t *testing.T) {
 	w.requireNothingOfAfterResubscribe(t, client, "e", after.last(seen.last(since)), rlsHush, rlsList, "L10")
 }
 
-// L11: the newest event of the log is rlsHush's, which bob does not see, when he subscribes: his
+// socketRowL11: the newest event of the log is rlsHush's, which bob does not see, when he subscribes: his
 // subscription starts (events_start) and is sent nothing of it. His page then stops reading
 // (heldWrites) while three commits land: rlsOpen's, rlsHush's and rlsOpen's again, more than the
 // relay holds for one subscriber and fewer than the replay's bound. The relay drops him, and once
@@ -605,7 +606,7 @@ func socketRowL11(t *testing.T) {
 	}
 }
 
-// D1: bob dials the room of rlsHush's spec: the upgrade answers exactly what a room nobody holds
+// socketRowD1: bob dials the room of rlsHush's spec: the upgrade answers exactly what a room nobody holds
 // answers.
 func socketRowD1(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{})
@@ -616,13 +617,13 @@ func socketRowD1(t *testing.T) {
 	}
 }
 
-// D2: bob dials the room of rlsOpen's spec and is admitted.
+// socketRowD2: bob dials the room of rlsOpen's spec and is admitted.
 func socketRowD2(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{})
 	requireOpenRoom(t, "bob in OPEN's document", w.openRoom(t, rlsMember, w.spec[rlsOpen]))
 }
 
-// D3: rlsMover, on rlsHush's list, is admitted to the room of rlsHush's spec; the owner takes him
+// socketRowD3: rlsMover, on rlsHush's list, is admitted to the room of rlsHush's spec; the owner takes him
 // off the list, which announces store.AccessChangedChannel. The room closes his socket with
 // contracts.DocumentAdmissionRevokedCloseCode.
 func socketRowD3(t *testing.T) {
@@ -635,7 +636,7 @@ func socketRowD3(t *testing.T) {
 	}
 }
 
-// D4: rlsMover, on rlsHush's list, is admitted to the room of rlsHush's spec; an access change
+// socketRowD4: rlsMover, on rlsHush's list, is admitted to the room of rlsHush's spec; an access change
 // that keeps his room (rlsVeil's list names the group rlsGroup) is announced. His socket stays
 // open over the heartbeats that follow.
 func socketRowD4(t *testing.T) {
@@ -650,7 +651,7 @@ func socketRowD4(t *testing.T) {
 	requireOpenRoom(t, "mo in HUSH's document after a change that keeps it", peer)
 }
 
-// D5: rlsMover, on rlsHush's list, is admitted to the room of rlsHush's spec; his listing is
+// socketRowD5: rlsMover, on rlsHush's list, is admitted to the room of rlsHush's spec; his listing is
 // deleted by SQL alone, announced nowhere. The heartbeat closes his socket with
 // contracts.DocumentAdmissionRevokedCloseCode.
 func socketRowD5(t *testing.T) {
@@ -663,7 +664,7 @@ func socketRowD5(t *testing.T) {
 	}
 }
 
-// D6: rlsMover, on rlsHush's list, is admitted to the room of rlsHush's spec; the rule's read then
+// socketRowD6: rlsMover, on rlsHush's list, is admitted to the room of rlsHush's spec; the rule's read then
 // fails, and an access change is announced. The recheck's read fails, which closes the socket.
 func socketRowD6(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{})
@@ -673,7 +674,7 @@ func socketRowD6(t *testing.T) {
 	closedWith(t, "the close of mo's socket once the recheck's read failed", peer)
 }
 
-// A1: bob opens the agent view of a session that acted in rlsHush, which he does not see, and
+// socketRowA1: bob opens the agent view of a session that acted in rlsHush, which he does not see, and
 // which answers as a streaming session does. The view answers what the view of a session nobody
 // holds answers, the relay never tells the session a viewer is attached, and a frame it publishes
 // never reaches his socket.
@@ -699,7 +700,7 @@ func socketRowA1(t *testing.T) {
 	client.quiet(t, socketQuiet, agentFrameQuietWhy, "bob's view of a session that acted in HUSH")
 }
 
-// A2: bob watches a session that acted in rlsOpen alone; the session acts in rlsVeil, which he
+// socketRowA2: bob watches a session that acted in rlsOpen alone; the session acts in rlsVeil, which he
 // does not see. The view ends before the session's next batch, which never reaches his socket.
 func socketRowA2(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{})
@@ -714,7 +715,7 @@ func socketRowA2(t *testing.T) {
 	requireEndedBeforeTheBatch(t, client, "a", "bob's view of a session that acted in VEIL")
 }
 
-// A4: rlsMover, on rlsHush's list, watches a session that acted in rlsHush; the owner takes him
+// socketRowA4: rlsMover, on rlsHush's list, watches a session that acted in rlsHush; the owner takes him
 // off the list, which announces store.AccessChangedChannel. The view ends (behind), and the next
 // frame the session publishes never reaches his socket.
 func socketRowA4(t *testing.T) {
@@ -734,7 +735,7 @@ func socketRowA4(t *testing.T) {
 	client.quiet(t, socketQuiet, agentFrameQuietWhy, "mo's ended view of a session of HUSH")
 }
 
-// V1: bob subscribes the Legion board of rlsHush and the Legion state of its issue: each answers
+// socketRowV1: bob subscribes the Legion board of rlsHush and the Legion state of its issue: each answers
 // exactly what the same view naming a project or an issue nobody holds answers.
 func socketRowV1(t *testing.T) {
 	w := newSocketWorld(t, socketWorldOptions{})
@@ -764,7 +765,7 @@ func socketRowV1(t *testing.T) {
 	}
 }
 
-// V2: alice, who sees rlsHush, and bob, who does not, subscribe the same timeline. Each is sent a
+// socketRowV2: alice, who sees rlsHush, and bob, who does not, subscribe the same timeline. Each is sent a
 // body of its own: alice's holds both pull requests, bob's holds rlsOpen's alone, and no later
 // frame bob is sent holds a pull request or an issue of rlsHush's, while rlsOpen's next one
 // reaches him.
@@ -797,7 +798,7 @@ func socketRowV2(t *testing.T) {
 	}
 }
 
-// V4: rlsMover, on rlsHush's list, subscribes the timeline and is sent both pull requests; the
+// socketRowV4: rlsMover, on rlsHush's list, subscribes the timeline and is sent both pull requests; the
 // owner takes him off the list, which announces store.AccessChangedChannel. The view ends
 // (behind), no frame holding rlsHush's pull request or issue reaches him meanwhile, and his
 // resubscribe's snapshot holds rlsOpen's alone.
@@ -805,13 +806,14 @@ func socketRowV4(t *testing.T) {
 	socketRowViewLost(t, func(w *socketWorld) { w.unlistMover(t, rlsHush) })
 }
 
-// V5: as V4, with the listing deleted by SQL alone and announced nowhere: the heartbeat ends the
-// view.
+// socketRowV5: as socketRowV4, with the listing deleted by SQL alone and announced nowhere: the
+// heartbeat ends the view.
 func socketRowV5(t *testing.T) {
 	socketRowViewLost(t, func(w *socketWorld) { w.unlistMoverBySQL(t, rlsHush, false) })
 }
 
-// socketRowViewLost is V4 and V5: rlsMover loses rlsHush by change while his timeline is open.
+// socketRowViewLost is socketRowV4 and socketRowV5: rlsMover loses rlsHush by change while his
+// timeline is open.
 func socketRowViewLost(t *testing.T, change func(w *socketWorld)) {
 	w := newSocketWorld(t, socketWorldOptions{})
 	w.listMover(t, rlsHush)

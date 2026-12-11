@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -43,7 +44,7 @@ func TestAnAgentViewRechecksSessionPrivacyBeforeItsFirstOrRetriedReplay(t *testi
 				asked: make(chan *heldReplay, 2), release: make(chan struct{}),
 			}
 			release := sync.OnceFunc(func() { close(source.release) })
-			t.Cleanup(release)
+			testcleanup.Add(t, release)
 			fake := clocktest.New(time.Now())
 			rig := newLiveSocketRig(t, testServerOptions{
 				store: database, agentStream: source, clock: fake,
@@ -59,7 +60,7 @@ func TestAnAgentViewRechecksSessionPrivacyBeforeItsFirstOrRetriedReplay(t *testi
 				t.Fatalf("record the session's initial visible act: %v", err)
 			}
 
-			client := rig.dial(t, asUser(rlsMember))
+			client := rig.dialBuild(t, "dev", asUser(rlsMember))
 			client.subscribeAgent(t, "agent", plannerSessionID)
 			initial := testwait.Receive(t, "the first replay request while the session is visible", source.asked)
 			if row.retry {

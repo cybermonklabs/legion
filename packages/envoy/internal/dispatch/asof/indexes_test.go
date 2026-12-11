@@ -43,7 +43,7 @@ import (
 // seeded events, is what this test holds.
 //
 // Each read runs as production runs it, on the request store under a viewer who sees IDX in a
-// deployment that holds a private project, so no policy takes its fast path (plan D6). A shadow
+// deployment that holds a private project, so no policy takes its fast path. A shadow
 // reads its rows' events through an owner-run function given a row it read under row security
 // (form F2), whose body the statement's plan does not show: the plan under the request role must
 // call that function (lookup), and the plan of its body, as the function runs it (lookupBodyPlan:
@@ -432,7 +432,7 @@ func ownerEventsRead(t *testing.T, keys *explaintest.IndexKeys, eventIndexes map
 // statistics of a log of production's size (postEditStatistics).
 //
 // Each read runs as production runs it, on the request store under a viewer who sees IDX in a
-// deployment that holds a private project (plan D6), where it reads an item's events through an
+// deployment that holds a private project, where it reads an item's events through an
 // owner-run function given the id of a row it read under row security (form F2), whose body the
 // statement's plan does not show. So the scans of events held here are the statement's own and
 // those of the body of each owner lookup its plan calls, as the function runs it (lookupBodyPlan):
@@ -776,7 +776,7 @@ var postEditStatistics = []string{`
 // for nothing. The activity index names the whole-issue types as `type not in`, which its read
 // names the same way.
 //
-// A shadow reads those events through owner-run functions (plan D6, form F2), and so does each
+// A shadow reads those events through owner-run functions (form F2), and so does each
 // statement of an item's wording, anchor or body at a cut, and each candidate read (form F3): each
 // such function names, in its condition, the list of the index it reads, word for word and in its
 // order, so that the planner proves the index's predicate for it.
@@ -1050,7 +1050,7 @@ func seedLongHistory(t *testing.T, w world) {
 
 // planWithoutSequentialScans is the plan PostgreSQL makes for statement in a transaction of its
 // own on q, with sequential scans off: on the request store under a viewer, it is the plan the
-// request role makes (plan D6). The seed is far smaller than production's event log, and a table
+// request role makes. The seed is far smaller than production's event log, and a table
 // this small is read fastest whole however a statement is written; with sequential scans off, the
 // plan shows which index the statement's shape lets the planner read.
 func planWithoutSequentialScans(t *testing.T, ctx context.Context, q interface {

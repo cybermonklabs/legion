@@ -1,5 +1,5 @@
 -- 20261203222711_row_security_pull_request_link_reads.up.sql — row security on
--- pull_request_link_reads (class R-repo of plan D4).
+-- pull_request_link_reads (class R-repo, store.RowSecurityRepositories).
 --
 -- Class R-repo: pull_request_link_reads (20261202010918) holds one read of a pull request that a
 -- change of an issue's links, or an overtaken, incomplete or refused attribution, owes the merge
@@ -42,20 +42,19 @@
 --
 -- The table gets row security, not forced, and one policy named viewer, for all commands and to
 -- public, whose USING and WITH CHECK are the same three arms: the statement does not run as the
--- request role (dispatch_request_role), or the viewer is open while no project is private (the R5
+-- request role (dispatch_request_role), or the viewer is open while no project is private (the
 -- fast path), or the rule above. Only dispatch_app meets the third arm. The table's owner bypasses
 -- row security, which is not forced, so the migrations, the system pool and the release before
 -- this one, which run as the owner, read and write every row as before, and every other role (the
 -- read login) passes the first arm. The policy names no role, so it is made before dispatch_app
--- exists (20261209203104_dispatch_app_role makes it after every row-security migration, and its
+-- exists (20261210181340_dispatch_app_role makes it after every row-security migration, and its
 -- grant covers the tables made earlier). store.RowSecurityClasses names the table's class and
 -- reason, and store.TestEveryTableIsClassedForRowSecurity holds it to the catalog.
 --
 -- ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: each takes ACCESS
 -- EXCLUSIVE on pull_request_link_reads for the moment it runs, bounded by the runner's
--- lock_timeout and tried again as every lock wait is, and reads no row, so the census admits the
--- migration at any table size (pgmigrate's catalog-only kinds). No row is read, rewritten or
--- refused, and the census answers 0. Rollback is an image rollback: the release before this one
+-- lock_timeout and tried again as every lock wait is, and reads no row. No row is read, rewritten or
+-- refused. Rollback is an image rollback: the release before this one
 -- runs as the owner and meets no policy.
 
 alter table public.pull_request_link_reads enable row level security;

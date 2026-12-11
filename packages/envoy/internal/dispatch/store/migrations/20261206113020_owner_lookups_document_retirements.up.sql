@@ -1,5 +1,5 @@
 -- 20261206113020_owner_lookups_document_retirements.up.sql — the owner-run event reads of the
--- artifacts and artifact_retirements shadows (plan D6, form F2).
+-- artifacts and artifact_retirements shadows (form F2 of api's indexForm).
 --
 -- Each shadow reads its document and retirement rows under the viewer's row security, and passes
 -- only the document's id and issue_key to these lookups. RetireDocument appends document.retired
@@ -24,8 +24,8 @@
 -- PUBLIC execution stays read-only. The function registries review both lookups, and the viewer,
 -- index and retirement regression tests keep the shadows' row-security and cut semantics.
 --
--- This makes functions, reads or rewrites no existing row, and its census answers 0. It expands
--- the schema before 20261209203104_dispatch_app_role, which stays last. The preceding release
+-- This makes functions and reads or rewrites no existing row. It expands
+-- the schema before 20261210181340_dispatch_app_role, which stays last. The preceding release
 -- names neither function, so rollback is an image rollback alone.
 
 -- The role the document held before its first retirement, null for an absent or empty role.

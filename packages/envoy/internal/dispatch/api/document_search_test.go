@@ -308,7 +308,7 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 // A1. Each statement of R1 reaches its document arm through document_search's GIN index, and no
 // read of artifact_versions in its plan tests a tsquery: that test is what the new table exists
 // to move off a table no index can serve. Under row security the match is the document arm's
-// candidate function's (dispatch_document_matches, plan D6's form F3), since `@@` is not leakproof
+// candidate function's (dispatch_document_matches, form F3), since `@@` is not leakproof
 // and no index serves it for the request role: each statement, planned as the request role runs
 // it, calls the function, and the function's body reads the index. Naming the index is the
 // assertion, not merely the absence of a sequential scan - a scan can carry an index condition on

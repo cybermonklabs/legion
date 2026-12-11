@@ -15,7 +15,7 @@ type Credential struct {
 	Person, Browser, ResultsOnly bool
 }
 
-// CredentialCovers is the one statement of what a credential's list decides (R1, R3): whether
+// CredentialCovers is the one statement of what a credential's list decides: whether
 // cred's list lets it reach project, which is private or not, before its person's own limit,
 // which Sees adds.
 //
@@ -62,7 +62,7 @@ func CredentialCovers(cred Credential, project string, private bool) bool {
 // Sees reports whether the credential sees project, which is private or not: the one formula, the
 // projects its person sees that are public, or that its list names, or every one for the person's
 // browser (CredentialCovers within PersonSees). A credential of no person has no person's limit:
-// it sees every public project and the private projects it lists (R3).
+// it sees every public project and the private projects it lists.
 func (c Credential) Sees(project string, private bool) bool {
 	if c.Person && !slices.Contains(c.PersonSees, project) {
 		return false

@@ -252,7 +252,7 @@ func putActorPayloadSite(parent map[string]any, path []string, value any) {
 // Targeted comment frames keep their original quote but still reduce T's actor
 // and author; the unreachable quote-title path has its own sourced table reason.
 // One credential list decides which sessions a reader may learn of, whether a person is tied to
-// it or not (plan v120's rd-session-sight-copies, deliverymask.Readers.ownSight): the listener's
+// it or not (deliverymask.Readers.ownSight): the listener's
 // list while a stored answer of it has not expired, else the token list. The listener lists
 // neither recipient with projects, so each recipient's token list, which names rlsHush and
 // rlsOpen, is its list: the credential limit covers rlsHush for both, and the person each is tied

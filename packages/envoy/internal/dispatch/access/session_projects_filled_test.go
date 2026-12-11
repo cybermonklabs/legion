@@ -278,7 +278,7 @@ func planLoops(t *testing.T, q store.Queryer, relation, sql string, args ...any)
 // once a session, and each call reads route_roster_session_projects through its primary key,
 // keyed on id, in no node more than once. With no private project an open viewer's read calls it
 // not at all (R9). The function runs as its owner (security definer), as the policies that bind
-// SessionClause need, with search_path pinned to pg_catalog, public (plan D5), and names each table
+// SessionClause need, with search_path pinned to pg_catalog, public, and names each table
 // by its schema.
 //
 // Controls: drop route_roster_session_projects_pkey on the connection the read runs on, and each

@@ -457,7 +457,7 @@ func seenBy[T any](ctx context.Context, items []T, projectOf func(T) (string, bo
 }
 
 // viewerSees reports whether the request's viewer (store.ViewerFrom) sees project, private whether
-// that project is private, by the project rule every policy holds (plan D4): the viewer's Sees
+// that project is private, by the project rule every policy holds: the viewer's Sees
 // names it, or the viewer is open and the project public. A context that carries no viewer is the
 // server's own work, which reads every row as the owner does.
 func viewerSees(ctx context.Context, project string, private bool) bool {

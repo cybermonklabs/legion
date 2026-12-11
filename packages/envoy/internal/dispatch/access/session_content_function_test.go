@@ -18,7 +18,7 @@ import (
 // that ships without a migration replacing the function fails here rather than leaving the
 // database answering the old rule. The function runs as its owner (security definer), as the
 // policies that bind access.SessionContentClause need, with search_path pinned to pg_catalog,
-// public (plan D5), as session_clause_visible does, and is declared at the cost that keeps
+// public, as session_clause_visible does, and is declared at the cost that keeps
 // statements on their indexes.
 //
 // Control: a word of the rendered body changed (the open viewer's tie test dropped), and the test

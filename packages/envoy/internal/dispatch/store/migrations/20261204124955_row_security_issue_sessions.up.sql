@@ -9,7 +9,7 @@
 -- 20261128165703) does.
 -- The table gets row security, not forced, and one policy named viewer, for all commands and to
 -- public, whose USING and WITH CHECK are the same three arms: the statement does not run as the
--- request role (dispatch_request_role), or the viewer is open while no project is private (the R5
+-- request role (dispatch_request_role), or the viewer is open while no project is private (the
 -- fast path), or the issue the row names passes dispatch_issue_visible. Only dispatch_app meets
 -- the third arm. An event of an issue holds no project and no document (events_one_owner), so
 -- events' policy judges each one by the same dispatch_issue_visible: a request reads the pairs of
@@ -50,13 +50,12 @@
 -- ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: each takes ACCESS
 -- EXCLUSIVE on issue_sessions for the moment it runs, bounded by the runner's lock_timeout and
 -- tried again as every lock wait is, and reads no row. CREATE OR REPLACE FUNCTION writes the
--- function's row of pg_proc alone. So the census admits the migration at any table size
--- (pgmigrate's catalog-only kinds). No row is read, rewritten or refused, and the census answers
--- 0. Rollback is an image rollback: the release before this one runs as the owner and meets no
+-- function's row of pg_proc alone. No row is read, rewritten or refused.
+-- Rollback is an image rollback: the release before this one runs as the owner and meets no
 -- policy, and its writes fire the triggers, for which the functions write the rows they wrote
 -- before.
 --
--- It names no role, so it comes before 20261209203104_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 alter table public.issue_sessions enable row level security;
 create policy viewer on public.issue_sessions for all to public

@@ -147,7 +147,7 @@ func standingWalkSQL(name, kindExpr, idExpr string, carried *walkColumn) string 
 // The address's probe reads the address behind `offset 0` and joins artifacts on ref_key to it, as
 // documentIssueSQL does: under row security PostgreSQL holds split_part leaky in the lookup's own
 // condition, so the key would be tested in a filter after artifacts' policy over every document,
-// while two columns compared keep the unique index (form F1, plan D6).
+// while two columns compared keep the unique index (form F1).
 // Every read of the lens, finding, risk and constraint kinds binds it through the kind's predicate
 // (VisibleKind, VisibleKindRow, VisibleEnd, VisibleNode, VisibleRow), beside the state those reads
 // hold to not gone, so a stale node answers as a gone one does: 404 NOT_FOUND by its address, as an
@@ -226,7 +226,7 @@ func CurrentFarEndSQL(fromKind, fromID, kind string) string {
 // read by its primary key, its uuid read off the id behind `offset 0` in its canonical spelling
 // (store.CanonicalUUID), the one spelling id::text has, so the same row answers and an id that is
 // no uuid answers null; the comparison is uuid with uuid, which row security keeps on the key,
-// where a cast of the column in the lookup's own condition is held leaky (form F1, plan D6).
+// where a cast of the column in the lookup's own condition is held leaky (form F1).
 func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) string) string {
 	owner := `split_part(` + idExpr + `, '#', 1)`
 	var items, blocks strings.Builder
@@ -274,7 +274,7 @@ func spelledDocumentIssueSQL(address string) string {
 //   - A lens's is its verdict (graphstore.AttributeVerdict), and where it holds none, the words of
 //     its kind (LensKindSQL), so a lens with no verdict yet still reads as the kind of analysis it
 //     is; one with neither reads empty.
-//   - A finding's is the newest value of its `text` tuple (graphstore.AttributeText).
+//   - A finding's is the newest value of its `text` tuple (FindingTextSQL).
 //   - A risk's is its heading (graphstore.AttributeHeading).
 //   - A constraint's is its standard, or its measurement where it holds no standard.
 var standingText = map[string]func(alias, param string) string{
@@ -282,15 +282,7 @@ var standingText = map[string]func(alias, param string) string{
 		return `coalesce(nullif(` + alias + `.attributes->>'` + graphstore.AttributeVerdict + `', ''), (
 			` + LensKindSQL(alias, `kind_node.attributes->>'`+graphstore.AttributeWords+`'`, param) + `), '')`
 	},
-	graphstore.KindLensBlock: func(alias, _ string) string {
-		return `coalesce((
-			select case when said.asserted then said.to_id end
-			from graph_tuples said
-			where said.from_kind = ` + alias + `.kind and said.from_id = ` + alias + `.id
-				and said.kind = '` + graphstore.AttributeText + `' and said.to_kind = '` + graphstore.KindValue + `'
-			order by said.seq desc
-			limit 1), '')`
-	},
+	graphstore.KindLensBlock: func(alias, _ string) string { return FindingTextSQL(alias) },
 	graphstore.KindRisk: func(alias, _ string) string {
 		return `coalesce(` + alias + `.attributes->>'` + graphstore.AttributeHeading + `', '')`
 	},
@@ -298,6 +290,22 @@ var standingText = map[string]func(alias, param string) string{
 		return `coalesce(` + alias + `.attributes->>'` + graphstore.AttributeStandard + `', ` +
 			alias + `.attributes->>'` + graphstore.AttributeMeasurement + `', '')`
 	},
+}
+
+// FindingTextSQL is the text of the finding whose graph_nodes row alias names: the newest value of
+// its `text` tuple (graphstore.AttributeText), a value tuple of its block node and no attribute of
+// its row, and the empty string where that tuple was retracted or the finding holds none. It is
+// the one reading of a finding's text, which every read of one takes (standingText) and the
+// background display tree fill takes too (texttreefill), so the fill stores the tree of the text
+// the reads answer.
+func FindingTextSQL(alias string) string {
+	return `coalesce((
+			select case when said.asserted then said.to_id end
+			from graph_tuples said
+			where said.from_kind = ` + alias + `.kind and said.from_id = ` + alias + `.id
+				and said.kind = '` + graphstore.AttributeText + `' and said.to_kind = '` + graphstore.KindValue + `'
+			order by said.seq desc
+			limit 1), '')`
 }
 
 // LensKindSQL is the read of the kind of the lens whose graph_nodes row alias names, for the

@@ -1,6 +1,6 @@
 -- 20261203094538_events_session_title_claimed.up.sql — events_session_title, the trigger function
 -- that keeps session_titles in step with events, leaves the title of a claimed session that the
--- request's viewer does not see as it is (plan D5).
+-- request's viewer does not see as it is.
 --
 -- events_session_title runs as its owner (20261202060310) and upserts, at the commit of every
 -- write that appends an event of a session actor whose origin carries a session_title, that
@@ -26,15 +26,15 @@
 -- pinned to pg_catalog, public and every table and function named by its schema, as before
 -- (TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole).
 --
--- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone, so the census admits the
--- migration at any table size (pgmigrate's catalog-only kinds). It takes no lock on events, on
+-- CREATE OR REPLACE FUNCTION writes the function's row of pg_proc alone.
+-- It takes no lock on events, on
 -- session_titles or on session_projects, and it leaves the trigger as it is, which names the
 -- function by its oid, so no insert of an event waits for this migration and none runs without the
--- trigger. It neither reads, rewrites nor refuses any row, and the census answers 0. The release
+-- trigger. It neither reads, rewrites nor refuses any row. The release
 -- before this one runs as the owner and sets no viewer, for which the function writes the row it
 -- wrote before, so rollback is an image rollback alone.
 --
--- It names no role, so it comes before 20261209203104_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 create or replace function public.events_session_title() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public as $$

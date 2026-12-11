@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// requestRole is the role the request pool runs as (plan D1, D7).
+// requestRole is the role the request pool runs as.
 const requestRole = "dispatch_app"
 
 // The viewers of the request pool's rows: seesBoth sees PRIV and PUB, and seesPublic, an open
@@ -33,14 +33,15 @@ var (
 
 // deploymentWideCoverageTables are the tables of RowSecurityNoPrivilege (class X) whose privileges
 // the role migration revokes from dispatch_app: main's three search coverage tables
-// (20261124011834, plan departure 16), search_items (20261201082431, written only on the system
+// (20261124011834), search_items (20261201082431, written only on the system
 // pool and read by nothing in this release), main's pull_request_closes (20261202061244, read
 // and written only on the system pool) and main's three tables of the merge window's evaluator,
 // merge_window_verdicts (20261129143843), merge_window_passes and merge_window_post_attempts
 // (20261129191113), each read and written only on the system pool.
-// The fields fill's progress table, priority_members_fields_fill, the word classifier's reserved
-// cursor, writing_check_events and the cancellation worker's event and call tables use it too.
-var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "priority_members_fields_fill", "pull_request_closes",
+// The fields and order fills' progress tables, priority_members_fields_fill and
+// priority_members_order_fill, the word classifier's reserved cursor, writing_check_events and the
+// cancellation worker's event and call tables use it too.
+var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "priority_members_fields_fill", "priority_members_order_fill", "pull_request_closes",
 	"merge_window_verdicts", "merge_window_passes", "merge_window_post_attempts", "word_records_cursor", "writing_check_events", "merge_group_cancel_events", "merge_group_cancel_calls"}
 
 // deploymentWideCoverageSequences are the identity sequences of search_coverage_deltas,
@@ -55,7 +56,7 @@ var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", 
 // recomputes are given no issue, or an issue and a session no row holds;
 // search_coverage_issue_refresh is given a key no issue holds, so it deletes the state row it
 // made; and the question map's four bumps are given no key, so each returns before it reads a row.
-// 20261209203104_dispatch_app_role takes PUBLIC's EXECUTE from each.
+// 20261210181340_dispatch_app_role takes PUBLIC's EXECUTE from each.
 var ownerRunWriters = []string{
 	"select 1 from public.user_threads_record(null::uuid, null::text, null::text, null::text, null::timestamptz, null::uuid, false, null::text, null::uuid)",
 	"select 1 from public.delivery_change_log('settings', null::text, null::text, null::text, null::timestamptz, null::timestamptz)",
@@ -263,7 +264,7 @@ func collectKeys(t *testing.T) func(rows pgx.Rows, err error) []string {
 }
 
 // versionBeforeTheRequestRole is the newest shipped migration before the first one that names
-// dispatch_app (the row-security functions of plan D7, the readers among them), so that two
+// dispatch_app (the row-security functions, the readers among them), so that two
 // databases migrated through it apply this release's migrations, the role's among them, at once;
 // latestVersion while no migration names it.
 func versionBeforeTheRequestRole(t *testing.T) int {
@@ -316,7 +317,7 @@ func tablesMadeSinceThisRelease(t *testing.T, ctx context.Context, s *Store) []s
 		order by 1`, made))
 }
 
-// TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed (plan D1, D2, D3, D5, D7; R2, R3): the
+// TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed: the
 // request pool runs every statement as dispatch_app, a role that is no superuser, not BYPASSRLS
 // and owns no table, under the viewer the context carries, in a transaction of its own that
 // sends the viewer's settings first; it refuses a statement with neither a viewer nor the
@@ -1093,7 +1094,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 				}
 			}
 		}
-		// The settings statement's sixth setting (plan D2): a viewer's caller reaches
+		// The settings statement's sixth setting: a viewer's caller reaches
 		// dispatch_viewer_credential as its JSON object, the owner and the workload left out where
 		// they are unset, and a viewer that carries none reads null.
 		withCaller := seesPublic
@@ -1635,7 +1636,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 		}
 	})
 
-	// dispatch_repo_visible, the repository rule of plan D11, read under dispatch_app for limited
+	// dispatch_repo_visible, the repository rule, read under dispatch_app for limited
 	// members: an issue resolves to the repository the nearest issue of its own project on its
 	// parent chain names, else its project's default repository (refs.IssueRepoTerms), so RLSP's
 	// member reads org/rls-p-own, which RLSP-3 takes from its parent RLSP-2, and RLSP's default,

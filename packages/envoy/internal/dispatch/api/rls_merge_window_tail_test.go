@@ -21,8 +21,10 @@ func TestMergeWindowTailKeepsAHiddenRepositoryMissing(t *testing.T) {
 	w.served.deps.MergeWindowQueueCaps = mergewindow.QueueCaps{repo: 1}
 	for _, statement := range []string{
 		`update projects set default_repo = 'acme/private' where key = 'HUSH'`,
+		// The recorded base-branch required checks include the exact name merge-window
+		// (mergewindow.CheckRunName), so the configured cap applies (mergewindow.QueueCaps.Apply).
 		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		 values ('acme/private', 'main', 'base', '{}', now())`,
+		 values ('acme/private', 'main', 'base', '{merge-window}', now())`,
 		`insert into merge_window_queues (repo, read_at, entries) values ('acme/private', now(),
 		 '[{"number":1,"head":"one","position":1,"state":"QUEUED"},
 		   {"number":2,"head":"two","position":2,"state":"QUEUED"},

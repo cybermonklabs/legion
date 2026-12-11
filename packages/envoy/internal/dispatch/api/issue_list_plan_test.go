@@ -22,7 +22,9 @@ import (
 // it reads its index by and tests each row by, and the name of the subplan a node begins are what
 // the backlog move's check and the newest event's walk read (requireBacklogMoveThroughItsIndex,
 // logNewestEventWalk). A term of the statement's `with` list is planned as a subplan named
-// "CTE <term>", and a scan of one names its term.
+// "CTE <term>", and a scan of one names its term. A Sort node's keys, an index-only scan's reads of
+// the table's heap and each node's actual time on a loop are what a page of one priority's issues
+// is held to (TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex).
 type analyzedNode struct {
 	NodeType         string         `json:"Node Type"`
 	Relationship     string         `json:"Parent Relationship,omitempty"`
@@ -34,8 +36,11 @@ type analyzedNode struct {
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
 	IndexCond        string         `json:"Index Cond,omitempty"`
 	Filter           string         `json:"Filter,omitempty"`
+	SortKey          []string       `json:"Sort Key,omitempty"`
 	Rows             float64        `json:"Actual Rows"`
 	Loops            float64        `json:"Actual Loops"`
+	TotalTime        float64        `json:"Actual Total Time,omitempty"`
+	HeapFetches      float64        `json:"Heap Fetches,omitempty"`
 	RemovedByFilter  float64        `json:"Rows Removed by Filter,omitempty"`
 	RemovedByJoin    float64        `json:"Rows Removed by Join Filter,omitempty"`
 	RemovedByRecheck float64        `json:"Rows Removed by Index Recheck,omitempty"`
@@ -231,7 +236,7 @@ func TestTheListingReadsOpenAsksThroughTheirIndex(t *testing.T) {
 
 // The listing reads the move into `backlog` or `icebox` only when a request asks for it
 // (issueMovedJoin), and then only for the rows standing in one of the two. The move is read by the
-// owner lookup backlogMoveLookup (plan D6, form F2), so the gate holds on the lookup's call: the
+// owner lookup backlogMoveLookup (form F2), so the gate holds on the lookup's call: the
 // statement reads no event itself, as requireBacklogMoveThroughItsLookup holds it, and its plan
 // shows the call where it showed the read of events. Two of the fixture's issues are moved into
 // `backlog`, so each has an event the lookup would find. A request without `?moved=true` never

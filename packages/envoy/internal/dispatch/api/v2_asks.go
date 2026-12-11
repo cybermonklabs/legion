@@ -763,7 +763,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // askAuthorSessionCondition is the condition of GET /api/v2/asks' author_session, the session
-// bound as session: its asks are the ones dispatch_session_asks answers (plan D6, form F2,
+// bound as session: its asks are the ones dispatch_session_asks answers (form F2,
 // migration 20261129182417), which reads asks_session_author_created_at_id_idx as the owner, since
 // under row security no index serves the author's expression; each is read by its id under row
 // security.

@@ -21,12 +21,12 @@
 -- question_version_revisions gets row security, not forced, and one policy named viewer, for all
 -- commands and to public, whose USING and WITH CHECK are the same three arms: the statement does
 -- not run as the request role (dispatch_request_role), or the viewer is open while no project is
--- private (the R5 fast path), or the class's non-inlined owner-run predicate. Only dispatch_app
+-- private (the fast path), or the class's non-inlined owner-run predicate. Only dispatch_app
 -- meets the predicate. The table's owner bypasses row security, which is not forced, so the
 -- migrations, the system pool, the functions below and the release before this one, which run as
 -- the owner, read and write every row as before, and every other role (the read login) passes the
 -- first arm. A policy names no role, so it is made before dispatch_app exists
--- (20261209203104_dispatch_app_role, the last migration of this release, makes it, and its grant
+-- (20261210181340_dispatch_app_role, the last migration of this release, makes it, and its grant
 -- covers this table). store.RowSecurityClasses names the table's class and reason,
 -- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog, and store's
 -- TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee reads it as a viewer who does not
@@ -65,16 +65,15 @@
 -- ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: each takes ACCESS
 -- EXCLUSIVE on question_version_revisions for the moment it runs, bounded by the runner's
 -- lock_timeout and tried again as every lock wait is, and reads no row. CREATE OR REPLACE FUNCTION
--- writes the function's row of pg_proc alone and locks no table. So the census admits the
--- migration at any table size (pgmigrate's catalog-only kinds). The table has a migration of its
--- own because each of these migrations takes at most one lock of SHARE or stronger (plan v140,
--- rd-merge condition 10): the migration holds no table while it waits for another, so no request
--- can close a lock cycle with it. No row is read, rewritten or refused, and the census answers 0.
+-- writes the function's row of pg_proc alone and locks no table. The table has a migration of its
+-- own because each of these migrations takes at most one lock of SHARE or stronger:
+-- the migration holds no table while it waits for another, so no request
+-- can close a lock cycle with it. No row is read, rewritten or refused.
 -- Rollback is an image rollback: the release before this one runs as the owner and meets no
 -- policy, and its writes fire the triggers, for which the functions write the rows they wrote
 -- before.
 --
--- It names no role, so it comes before 20261209203104_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 alter table public.question_version_revisions enable row level security;
 create policy viewer on public.question_version_revisions for all to public

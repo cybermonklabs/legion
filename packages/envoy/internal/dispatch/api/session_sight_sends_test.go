@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -1255,7 +1256,7 @@ func TestDeliveryFramesReadFreshLimitsForEveryTry(t *testing.T) {
 			})
 			world = w
 			fake := clocktest.New(time.Now())
-			t.Cleanup(func() { fake.Advance(time.Hour) })
+			testcleanup.Add(t, func() { fake.Advance(time.Hour) })
 			w.served.deps.Clock = fake
 			note := serveFrameNote(t, w, kind)
 			note.await(t, "the first send to change HUSH's privacy", flipped)
@@ -1353,7 +1354,7 @@ func TestAnUnreadDeliveryFrameLimitsReadSendsNothingAndRetries(t *testing.T) {
 			}
 			// The fixture's direct probe above is outside both traced stores and counts no claim.
 			fake := clocktest.New(time.Now())
-			t.Cleanup(func() { fake.Advance(time.Hour) })
+			testcleanup.Add(t, func() { fake.Advance(time.Hour) })
 			w.served.deps.Clock = fake
 			note := serveFrameNote(t, w, kind)
 			note.await(t, "the first claim with the unread fact pair", firstClaim)

@@ -13,7 +13,7 @@ import (
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork), as
 // RunPriorityMembersFill does: the request store's statements under it run on the system pool
-// whatever context its caller hands it (plan D3), so the fill reads every issue and writes every
+// whatever context its caller hands it, so the fill reads every issue and writes every
 // row of issue_resolved as the owner.
 func RunIssueResolvedFill(ctx context.Context, database *store.Store) {
 	runUnleasedFill(store.WithSystemWork(ctx), clock.Real(), database, &store.IssueResolvedFill)

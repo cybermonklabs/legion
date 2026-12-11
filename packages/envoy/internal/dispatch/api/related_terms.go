@@ -353,7 +353,7 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 // every item of every project.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {
 	ctx = store.WithSystemWork(ctx)
 	started := time.Now()
@@ -418,7 +418,7 @@ func sweepSearchTermQueue(ctx context.Context, pool *store.Pool) int64 {
 // duty.RunLeased's, a ticker's: the first at the moment the call starts, then one each interval.
 //
 // It is the server's own work, so it marks ctx as such (store.WithSystemWork): the request store's
-// statements under it run on the system pool whatever context its caller hands it (plan D3).
+// statements under it run on the system pool whatever context its caller hands it.
 func RunSearchTermStatsRefresh(ctx context.Context, pool *store.Pool, interval time.Duration, leases duty.Leases) {
 	ctx = store.WithSystemWork(ctx)
 	duty.RunLeased(ctx, leases, searchTermStatsLease, interval, duty.TickAtStart, func(ctx context.Context) {

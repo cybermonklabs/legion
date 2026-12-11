@@ -6,8 +6,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // issuesRepoLowerVersion adds issues_repo_lower, check (repo = lower(repo)), not valid: the lower
@@ -35,27 +33,12 @@ func issuesRepoLowerValidated(t *testing.T, store *Store) (exists, validated boo
 	return exists, validated
 }
 
-// censusOfOne takes the pre-deploy census of the migrations through version, of which only version
-// is pending, and answers its count and whether the census refuses.
-func censusOfOne(t *testing.T, store *Store, version int) (int64, bool) {
-	t.Helper()
-	report, err := census(context.Background(), store.Pool.Config().ConnString(), migrationsThrough(t, version), pgmigrate.CensusOptions{})
-	if err != nil {
-		t.Fatalf("census of %d: %v", version, err)
-	}
-	if len(report.Pending) != 1 || report.Pending[0].Count == nil {
-		t.Fatalf("census of %d did not answer one count:\n%s", version, reportText(report))
-	}
-	return *report.Pending[0].Count, report.Refused()
-}
-
 // The repository rule compares a repository by the lower case form of the name it is given, so
 // both columns it reads hold only that form. Over an issue whose repository is stored as GitHub
-// spells it (ACME-3, Acme/Widgets), the census of each migration of issues_repo_lower counts that
-// issue alone and refuses the deploy. 20261130181114 still applies, since a not valid check reads no
+// spells it (ACME-3, Acme/Widgets), 20261130181114 still applies, since a not valid check reads no
 // row, and from then on refuses every write of a row whose repository is not lower case, ACME-3's
 // next write among them. 20261130181127 then refuses to validate it and applies nothing. Once the
-// repository is lowered, both pass, the check is validated, and an insert or an update of a
+// repository is lowered, validation passes, the check is validated, and an insert or an update of a
 // repository in mixed case is refused by issues_repo_lower, as one of a project's default
 // repository is by its own check.
 func TestAnIssueRepositoryIsLowerCaseFrom20261130181114AndEveryStoredOneFrom20261130181127(t *testing.T) {
@@ -72,9 +55,6 @@ func TestAnIssueRepositoryIsLowerCaseFrom20261130181114AndEveryStoredOneFrom2026
 		t.Fatalf("seed three issues, one of a repository in mixed case: %v", err)
 	}
 
-	if count, refused := censusOfOne(t, store, issuesRepoLowerVersion); count != 1 || !refused {
-		t.Fatalf("census of %d = %d (refused %t), want 1, ACME-3 alone, and a refusal", issuesRepoLowerVersion, count, refused)
-	}
 	if err := store.migrate(ctx, migrationsThrough(t, issuesRepoLowerVersion)); err != nil {
 		t.Fatalf("migrate to %d over a repository in mixed case: %v", issuesRepoLowerVersion, err)
 	}
@@ -89,9 +69,6 @@ func TestAnIssueRepositoryIsLowerCaseFrom20261130181114AndEveryStoredOneFrom2026
 	}
 
 	migrateAbove(t, store, issuesRepoLowerVersion, issuesRepoLowerValidatedVersion-1)
-	if count, refused := censusOfOne(t, store, issuesRepoLowerValidatedVersion); count != 1 || !refused {
-		t.Fatalf("census of %d = %d (refused %t), want 1, ACME-3 alone, and a refusal", issuesRepoLowerValidatedVersion, count, refused)
-	}
 	if err := store.migrate(ctx, migrationsThrough(t, issuesRepoLowerValidatedVersion)); !refusedByCheck(err, "issues_repo_lower") {
 		t.Fatalf("migrate to %d over ACME-3: %v, want SQLSTATE 23514 from issues_repo_lower", issuesRepoLowerValidatedVersion, err)
 	}
@@ -101,9 +78,6 @@ func TestAnIssueRepositoryIsLowerCaseFrom20261130181114AndEveryStoredOneFrom2026
 
 	if _, err := store.Pool.Exec(ctx, `update issues set repo = lower(repo) where key = 'ACME-3'`); err != nil {
 		t.Fatalf("lower ACME-3's repository: %v", err)
-	}
-	if count, refused := censusOfOne(t, store, issuesRepoLowerValidatedVersion); count != 0 || refused {
-		t.Fatalf("census of %d once ACME-3 is lowered = %d (refused %t), want 0 and no refusal", issuesRepoLowerValidatedVersion, count, refused)
 	}
 	if err := store.migrate(ctx, migrationsThrough(t, issuesRepoLowerValidatedVersion)); err != nil {
 		t.Fatalf("migrate to %d once ACME-3 is lowered: %v", issuesRepoLowerValidatedVersion, err)

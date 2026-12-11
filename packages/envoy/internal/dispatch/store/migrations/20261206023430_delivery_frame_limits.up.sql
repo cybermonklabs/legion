@@ -12,7 +12,7 @@
 --
 -- CREATE FUNCTION writes the catalog alone: no row is read, rewritten or refused by this
 -- migration, and no table is locked. It is expand-only, needs no down migration, and sorts before
--- 20261209203104_dispatch_app_role, which remains last.
+-- 20261210181340_dispatch_app_role, which remains last.
 
 create function public.dispatch_delivery_frame_limits()
 returns table (any_private boolean, hides boolean, failure text)

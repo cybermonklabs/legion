@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -60,7 +61,7 @@ func (s *server) loadAskEditsByAsk(ctx context.Context, q queryer, askIDs []stri
 
 // askEditsStatement is loadAskEditsByAsk's read at the present, $1 the asks' ids (text[]): the
 // asks are read under row security, and their ask.edited events through dispatch_ask_edit_events,
-// an owner lookup given each ask's id alone (plan D6, form F2), each event read by its id, each
+// an owner lookup given each ask's id alone (form F2), each event read by its id, each
 // ask keyed by its canonical id.
 const askEditsStatement = `
 		select k.id::text, e.payload->'previous', e.payload->'edited_by', e.created_at
@@ -128,7 +129,7 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 		threads[askID] = askThread{
 			Replies:   []shapedComment{},
 			Edits:     []askEditRead{},
-			Answers:   []model.AskAnswerWithTree{},
+			Answers:   []displaymodel.AskAnswerWithTree{},
 			Followers: []model.AskFollower{},
 		}
 	}

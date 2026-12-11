@@ -49,7 +49,7 @@ const destinationColumns = `select e.type, e.payload->>'id' as id, e.payload->'r
 // cut of a read at a past time (cutQuery's $4, cutPublicationQuery's $3), and empty in query.
 //
 // The events are dispatch_person_words_to's, the owner-run candidate function of migration
-// 20261129015910 (plan D6's form F3). Under row security no index serves the test of the topic
+// 20261129015910 (form F3). Under row security no index serves the test of the topic
 // (@>, arraycontains) or proves the index's predicate (actor->>'kind'), none of them leakproof,
 // so the function reads events_person_words_destinations as its owner, with the tests this
 // predicate made - the types are model.PersonWordsEventTypesSQL, written out in the function
@@ -72,7 +72,7 @@ func destinationPredicate(since, topic, cut string) string {
 
 // itemID is the uuid the id of the source row x names, as the column uuid of a lateral subquery
 // that `offset 0` keeps the planner from folding back into the join, which each item arm joins
-// its item's primary key on (plan D6's form F1). Under row security PostgreSQL uses no index for
+// its item's primary key on (form F1). Under row security PostgreSQL uses no index for
 // a condition that calls a function that is not leakproof, and the cast of a uuid to text, ~ and
 // the cast to uuid are none of them, so an arm that joined its item on `a.id::text = x.id` read
 // its items' whole table as the request role. Joined on the column, the condition is uuid_eq over
@@ -214,7 +214,7 @@ func queryAtCut(commandOutcomes bool) string {
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
 // ask.answered events of the asks answer_ids lists, from dispatch_ask_answered_events, the owner
-// lookup of migration 20261129015910 (plan D6's form F2): under row security no index serves their
+// lookup of migration 20261129015910 (form F2): under row security no index serves their
 // payload id, a ->> that is not leakproof, so the function reads them by that id alone through
 // events_ask_payload_id as its owner, given only the ids of answer_ids, which events the arm read
 // under row security name, and answer_events reads each event it answers by key under row
@@ -233,7 +233,7 @@ var cutAnswerEvents = asof.AskEventsAtCut(`array(select id from answer_ids)`, `$
 // failedReceiptEvents is the from item and the where clause of failed_receipt_ids: the
 // message.delivery events that the session $1 wrote with the state failed, since an hour before
 // the window's start $2. They are dispatch_session_failed_deliveries', the owner-run candidate
-// function of migration 20261207104620 (plan D6's form F3). The session is a key that no row the
+// function of migration 20261207104620 (form F3). The session is a key that no row the
 // viewer read gives. Under row security no index serves the actor's ->> or proves the predicate
 // of events_session_failed_message_deliveries, neither of them leakproof. So the function reads
 // that index as its owner, by the session and the window's start, applies events' policy itself

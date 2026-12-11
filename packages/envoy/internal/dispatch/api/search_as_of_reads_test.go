@@ -29,8 +29,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -867,7 +867,7 @@ func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) s
 // Dispatch-As-Of where cut is not empty and none where it is, and check finds no problem in its
 // answer (check answers the problem, or "" for none).
 func searchStatementSent(t *testing.T, statements *statementCounter, handler http.Handler, target, cut, what string,
-	match func(sql string) bool, check func(answer model.SearchResponse) string) explaintest.Statement {
+	match func(sql string) bool, check func(answer displaymodel.SearchResponse) string) explaintest.Statement {
 	t.Helper()
 	mark := statements.mark()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -877,7 +877,7 @@ func searchStatementSent(t *testing.T, statements *statementCounter, handler htt
 	if named := response.Header().Get(contracts.DispatchAsOfHeader); named != cut {
 		t.Fatalf("GET %s: %s is %q, want %q", target, contracts.DispatchAsOfHeader, named, cut)
 	}
-	if problem := check(decodeBody[model.SearchResponse](t, response)); problem != "" {
+	if problem := check(decodeBody[displaymodel.SearchResponse](t, response)); problem != "" {
 		t.Fatalf("GET %s %s", target, problem)
 	}
 	statements.mu.Lock()

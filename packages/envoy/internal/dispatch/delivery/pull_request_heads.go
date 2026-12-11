@@ -893,7 +893,7 @@ func (s headsStatement) query(answers HeadAnswers, args ...any) (string, []any) 
 // condition can read, and the relation holds those rows alone, each read by the primary key. A
 // statement whose condition compares the repository without case (lower(repo), which is not
 // leakproof) reads no index by it under row security, so the request role would read the table
-// whole (plan D6, group G); its keys come from an owner lookup that reads the index by the same
+// whole; its keys come from an owner lookup that reads the index by the same
 // comparison and applies the table's policy (dispatch_pull_request_heads_at_commit,
 // dispatch_pull_request_head_of, dispatch_pull_request_heads_merged_from), given values of a row
 // the caller read, and the statement's own condition, read again over the rows the keys name,
@@ -1501,8 +1501,8 @@ var newestPullRequestHeadRead = newHeadsStatement(headsText{statement: newestPul
 // `(lower(repo), head_sha)` for that reason: pull_request_heads_issue_head is partial on
 // `issue_key is not null` and keyed on the issue, so it serves no lookup by repository and head
 // commit. Under row security no index serves lower(repo), so the stored rows are read by the keys
-// dispatch_pull_request_heads_at_commit finds through that index (headsStoredAtCommit, plan D6,
-// group G), and the condition is read again over them.
+// dispatch_pull_request_heads_at_commit finds through that index (headsStoredAtCommit),
+// and the condition is read again over them.
 //
 // answers is the caller's request's, as HeadsAttributedTo takes them: a head an earlier
 // read-through of a read-only caller's request learned holds that read off GitHub, as the row a

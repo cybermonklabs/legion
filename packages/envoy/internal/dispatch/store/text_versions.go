@@ -104,7 +104,13 @@ func (p TextVersionParts) Whole() string {
 // post's words (R3 of dispatch://INFRA-1523), the words it held before its delete included, so a
 // reader leaves out or marks each version that carries it, as the present search stamps a
 // deleted post's hit. It is read by the post's primary key, only for a row the reader takes, and
-// an id that is no uuid, which names no post, answers null rather than failing the cast.
+// an id that is no uuid, which names no post, answers null rather than failing the cast. Each read
+// compares the key with the version's guarded cast in its own correlated sub-select. Under
+// dispatch_app its plan reads the post by its primary key with that comparison as its Index Cond:
+// api's requireComputedKeysKeepTheirIndexes measures it for each kind, and its control, the post
+// left joined at the version's own level on the same comparison, must read the post with no such
+// Index Cond. The measurement is of these two reads; it says nothing of any other comparison in a
+// correlated sub-select.
 //
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one
@@ -154,7 +160,7 @@ func TextVersionSearch(alias string) string {
 // statement read by its key, held at the cut, as SQL tests it: it started at or before the cut,
 // and no later version of the same item started at or before it. The later version is read by
 // dispatch_text_version_later_at (20261203222830), as the table's owner, keyed by the row's
-// kind, id and event_seq (plan D6, form F2): the request role, whose policy on the table reads
+// kind, id and event_seq (form F2): the request role, whose policy on the table reads
 // project_key, reads that probe through the primary key and each later version's row, where the
 // owner reads search_text_versions_item_start alone. The test reads one bit of the lookup, whether
 // a later version exists, and that bit may come from a version of a project the viewer does not
@@ -278,7 +284,7 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 // usesysid null too is no client (only client backends, WAL senders and background workers record
 // a user, and a client of another role shows its role), so it counts in neither answer.
 //
-// The second answer is the census's test (pgmigrate.Census's long transactions): a backend in a
+// The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
 // and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
 // began its transaction after pg_stat_activity was read, which is later than the T0 read before.

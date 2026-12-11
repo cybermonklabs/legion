@@ -8,7 +8,8 @@ import (
 )
 
 // TestARequestWriteKeepsHiddenAncestorMembershipAndStoredFields exercises the real issue and event writes.
-// The writer sees PUB but not its ancestor in PRIV. The owner still stores the full membership and fields.
+// The writer sees PUB but not its ancestor in PRIV. The owner still stores the full membership and
+// fields, the rank among them.
 func TestARequestWriteKeepsHiddenAncestorMembershipAndStoredFields(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -71,6 +72,9 @@ func TestARequestWriteKeepsHiddenAncestorMembershipAndStoredFields(t *testing.T)
 	if _, err := tx.Exec(viewed, `update issues set last_seq = 100, last_event_at = $1, last_event_at_seq = 100 where key = 'PUB-1'`, newest); err != nil {
 		t.Fatalf("write the child's newest-event pair: %v", err)
 	}
+	if _, err := tx.Exec(viewed, `update issues set rank = 'n' where key = 'PUB-1'`); err != nil {
+		t.Fatalf("write the child's rank: %v", err)
+	}
 	if err := tx.Commit(viewed); err != nil {
 		t.Fatalf("commit the request writes and their deferred triggers: %v", err)
 	}
@@ -78,8 +82,8 @@ func TestARequestWriteKeepsHiddenAncestorMembershipAndStoredFields(t *testing.T)
 	var fieldsMatch bool
 	var held string
 	if err := system.Pool.QueryRow(ctx, `select
-		(project_key, status, closed_at, claimed, last_seq, last_event_at, last_event_at_seq, own, inherited)
-			is not distinct from ('PUB'::text, 'testing'::text, $1::timestamptz, true, 100, $2::timestamptz, 100::bigint, false, true),
+		(project_key, status, closed_at, claimed, last_seq, last_event_at, last_event_at_seq, rank, own, inherited)
+			is not distinct from ('PUB'::text, 'testing'::text, $1::timestamptz, true, 100, $2::timestamptz, 100::bigint, 'n'::text, false, true),
 		row_to_json(m)::text
 		from priority_members m where priority_id = 'fields-hidden-ancestor' and issue_key = 'PUB-1'`, closed, newest).
 		Scan(&fieldsMatch, &held); err != nil {
@@ -103,32 +107,46 @@ func TestARequestWriteKeepsHiddenAncestorMembershipAndStoredFields(t *testing.T)
 	}
 }
 
-// priorityFieldWritersVersion is 20261206010200_row_security_priority_field_writers. It restores
-// owner execution, with search_path pinned, to the functions the stored-fields migrations replaced.
-const priorityFieldWritersVersion = 20261206010200
+// priorityFieldWritersVersion is 20261206095646_row_security_priority_field_writers. It restores
+// owner execution, with search_path pinned, to the functions the stored-fields and stored-order
+// migrations replaced or made. It sorts after the stored order's index
+// (priorityMembersOrderIndexVersion), since it restates the recompute 20261206095642 replaced.
+const priorityFieldWritersVersion = 20261206095646
 
 // TestThePriorityFieldsUpgradeKeepsFunctionSecurity compares the old release's catalog with the upgraded catalog.
-// Lock-only helpers stay invoker. Projection writers run as the owner, with the same bodies as the fields migration.
+// Lock-only helpers stay invoker. Projection writers run as the owner, with the bodies the
+// stored-fields and stored-order migrations gave them.
 func TestThePriorityFieldsUpgradeKeepsFunctionSecurity(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	before := migrationBefore(t, priorityMembersTwinVersion)
 	previous := openMigratedTestStore(t, before)
 	migrations := shippedMigrations(t)
-	// The fill table has no function. Include it so the current role migration can revoke its grant.
+	// The old release ran neither the stored fields' migrations (priorityMembersTwinVersion to
+	// inFlightIndexVersion) nor the stored order's and the restoration (priorityMembersOrderVersion
+	// to priorityFieldWritersVersion). The two fill tables have no function. Include them so the
+	// current role migration can revoke their grants.
 	// Every function and function grant in this fixture is still the old release's.
+	applied := func(version int) bool {
+		switch {
+		case version >= priorityMembersTwinVersion && version <= inFlightIndexVersion:
+			return version == priorityMembersFieldsFillVersion
+		case version >= priorityMembersOrderVersion && version <= priorityFieldWritersVersion:
+			return version == priorityMembersOrderFillVersion
+		}
+		return true
+	}
 	for _, migration := range migrations {
-		if migration.Version <= before || (migration.Version >= priorityMembersTwinVersion &&
-			migration.Version <= priorityFieldWritersVersion && migration.Version != priorityMembersFieldsFillVersion) {
+		if migration.Version <= before || !applied(migration.Version) {
 			continue
 		}
 		if err := previous.applyMigration(ctx, migrations, migration); err != nil {
 			t.Fatalf("apply the old release's migration %s: %v", migration.Name, err)
 		}
 	}
-	// The only migration between the fill's progress row and the restoration builds an index, so this
-	// schema holds every function the fields migrations left before the restoration.
-	unrestored := openMigratedTestStore(t, priorityMembersFieldsFillVersion)
+	// The migration right before the restoration is the stored order's index, so this schema holds
+	// every function the stored-fields and stored-order migrations left before the restoration.
+	unrestored := openMigratedTestStore(t, migrationBefore(t, priorityFieldWritersVersion))
 	current := openMigratedTestStore(t, latestVersion)
 	type catalogRow struct {
 		present bool
@@ -153,7 +171,7 @@ func TestThePriorityFieldsUpgradeKeepsFunctionSecurity(t *testing.T) {
 	for _, name := range []string{
 		"priority_members_mark_exclusive", "priority_members_lock_shared", "priority_members_trigger_lock",
 		"priority_members_recompute", "issues_priority_members_delete", "issues_priority_members_fields",
-		"issues_priority_members_pair", "events_session_title",
+		"issues_priority_members_pair", "issues_priority_members_rank", "events_session_title",
 	} {
 		t.Run(name, func(t *testing.T) {
 			reviewed, ok := reviewedFunctionSecurity[name]

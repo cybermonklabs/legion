@@ -36,13 +36,12 @@
 -- holds its answers to the rule's, and its buffers in the near-copy gate's statement while a
 -- project is private to four times those of the fast path.
 --
--- CREATE OR REPLACE FUNCTION writes only the function's row in pg_proc and takes no table lock,
--- so the census admits the migration at any table size (pgmigrate's catalog-only kinds). It
--- neither reads, rewrites nor refuses any row, and the census answers 0. Rollback is an image
+-- CREATE OR REPLACE FUNCTION writes only the function's row in pg_proc and takes no table lock.
+-- It neither reads, rewrites nor refuses any row. Rollback is an image
 -- rollback: the function keeps its signature and its answers, and the release before row security
 -- runs as the owner and meets no policy.
 --
--- It names no role, so it comes before 20261209203104_dispatch_app_role.
+-- It names no role, so it comes before 20261210181340_dispatch_app_role.
 
 create or replace function public.dispatch_document_matches(query tsquery, project text) returns table (artifact_id uuid)
 language sql stable rows 10 security definer set search_path = pg_catalog, public

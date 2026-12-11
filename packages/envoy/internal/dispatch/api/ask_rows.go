@@ -24,14 +24,28 @@ const askRowColumns = docs.AskColumns + `, ba.id::text, ba.slug, ba.is_primary,
 	aa.project_key, aa.slug, aa.name, aa.is_primary,
 	pa.project_key, pa.slug, pa.name, pa.is_primary`
 
-// askRowFrom is a var, not a const, because its anchor join is built from store.CastableUUID: a
-// stored anchor resolves to the document its artifact_id casts to, whatever the spelling, and one
-// whose artifact_id casts to no uuid resolves to no document instead of failing the read with
-// SQLSTATE 22P02.
+// askRowFrom is a var, not a const, because its anchor's document id is built from
+// store.CastableUUID: a stored anchor resolves to the document its artifact_id casts to, whatever
+// the spelling, and one whose artifact_id casts to no uuid resolves to no document instead of
+// failing the read with SQLSTATE 22P02.
+//
+// The anchor's and the approval request's document ids are read out of the ask's jsonb in a
+// lateral sub-select of their own, which `offset 0` keeps from being pulled up into the joins, so
+// each join to artifacts compares its primary key with a plain column (form F1). ->>, the guarded
+// cast and the cast to uuid are not leakproof, and PostgreSQL holds a join condition leaky when it
+// applies one of them to a column of the other side, so under row security a join on the
+// expression itself kept no index of artifacts and read the table whole for each ask.
+// TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole holds a read over it to
+// artifacts_pkey.
 var askRowFrom = `from asks a
 	left join artifacts ba on ba.id = a.block_artifact_id
-	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
-	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
+	cross join lateral (
+		select ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + ` as anchor_artifact_id,
+		       (a.approval->>'artifact_id')::uuid as approval_artifact_id
+		offset 0
+	) ask_documents
+	left join artifacts aa on aa.id = ask_documents.anchor_artifact_id
+	left join artifacts pa on pa.id = ask_documents.approval_artifact_id`
 
 // newestReply selects the newest comment in the thread of the ask aliased a: the one that
 // committed last, since a comment's created_at is when its insert ran (migration 0065) and every
@@ -122,7 +136,7 @@ const askedOfPersonExpression = `coalesce(a.asked_of, i.assignee, p.default_assi
 //
 // The key it joins by is the issue's project key when the row has an issue and the document's
 // otherwise, the key coalesce(i.project_key, ar.project_key) answers, spelled as a case over null
-// tests (plan D6, form F1). Under row security PostgreSQL keys projects_pkey only by a condition it
+// tests (form F1). Under row security PostgreSQL keys projects_pkey only by a condition it
 // can prove leakproof. It proves texteq, a case and a null test leakproof, and never a coalesce: with
 // coalesce the request role read every project and sorted the joined rows by that key to merge
 // them, where the owner read each row's project by its key (replies_plan_test.go).

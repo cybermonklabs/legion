@@ -27,12 +27,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -164,7 +166,7 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	broker := events.NewBroker()
 	stores := testDeps(t, rig.database)
 	rig.documents = docs.New(docs.Deps{Store: rig.database, Request: stores.Store, Events: broker, Identity: person, Settle: time.Hour})
-	t.Cleanup(func() { _ = rig.documents.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), rig.documents) })
 	deps, err := NewDeps(DepsInput{
 		Store: stores.Store, System: stores.System, Identity: rig.logins, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL: testServerURL, Docs: rig.documents, Events: broker, OIDC: serviceVerifier,
@@ -177,11 +179,11 @@ func newDocumentSocketTokenRig(t *testing.T, heartbeat time.Duration, fake *cloc
 	deps.LiveSocketPingClock = clocktest.Held()
 	mux := http.NewServeMux()
 	rig.served = register(mux, t.Context(), deps)
-	t.Cleanup(func() { waitBackgroundOf(t, rig.served) })
+	testcleanup.Add(t, func() { waitBackgroundOf(t, rig.served) })
 	rig.api = mux
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
-	t.Cleanup(rig.server.Close)
+	testcleanup.Add(t, rig.server.Close)
 
 	// A session cookie is issued at sign-in, and a sign-in records the person.
 	seedPeople(t, rig.database, documentSocketPerson)
@@ -447,7 +449,7 @@ func (c *verifierClock) hold(t *testing.T, from time.Time) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
 	release = sync.OnceFunc(func() { close(held) })
-	t.Cleanup(release)
+	testcleanup.Add(t, release)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.from, c.held = from, held
@@ -471,7 +473,7 @@ func (rig *documentSocketTokenRig) openDocument(t *testing.T, room string, withC
 		headers: headers, artifactID: room, doc: crdt.New(),
 	}
 	peer.connect(t)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	return peer
 }
 

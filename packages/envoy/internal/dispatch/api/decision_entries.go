@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -67,8 +68,8 @@ type decisionEntry struct {
 	Text string `json:"text"`
 	// TextTree is Text read as the tree a reader is shown, present only for a caller that sent
 	// `Dispatch-Trees: 1`.
-	TextTree   model.DisplayTree `json:"text_tree,omitempty"`
-	TextSHA256 string            `json:"text_sha256"`
+	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
+	TextSHA256 string                   `json:"text_sha256"`
 
 	Question    *string           `json:"question"`
 	Options     []model.AskOption `json:"options"`
@@ -79,13 +80,13 @@ type decisionEntry struct {
 	// AnswerTree is Answer read as the tree a reader is shown, present only for a caller that
 	// sent `Dispatch-Trees: 1` and only where the ask holds an answer's text: the Decisions tab
 	// draws a person's decision by that text.
-	AnswerTree   model.DisplayTree    `json:"answer_tree,omitempty"`
-	Selected     []string             `json:"selected"`
-	AnsweredBy   *string              `json:"answered_by"`
-	AnsweredAt   *time.Time           `json:"answered_at"`
-	Resolution   *model.AskResolution `json:"resolution"`
-	Declined     bool                 `json:"declined"`
-	DeclinedNote *string              `json:"declined_note"`
+	AnswerTree   displaymodel.DisplayTree `json:"answer_tree,omitempty"`
+	Selected     []string                 `json:"selected"`
+	AnsweredBy   *string                  `json:"answered_by"`
+	AnsweredAt   *time.Time               `json:"answered_at"`
+	Resolution   *model.AskResolution     `json:"resolution"`
+	Declined     bool                     `json:"declined"`
+	DeclinedNote *string                  `json:"declined_note"`
 
 	Uncertainty       *string          `json:"uncertainty"`
 	UncertaintyReason *string          `json:"uncertainty_reason"`
@@ -284,7 +285,7 @@ func decisionEntriesRead() string {
 // index and no row can say so yet: an answered ask whose block left its document keeps its row,
 // which still names that document, and names none, and so does one whose block id a block of
 // another type took, since that block is not the ask's.
-// kept_by and kept_text_sum are the Keep decisionread read (model.Decision's Kept), so they and
+// kept_by and kept_text_sum are the Keep decisionread read (displaymodel.Decision's Kept), so they and
 // `kept` are one read of the node.
 //
 // Open asks come first, oldest first, then every other entry by its time: an answer's, else a
@@ -294,11 +295,11 @@ func decisionEntriesRead() string {
 // decisionread refuses - is left out and logged, and the read goes on. reader is the answer's
 // own, and each entry registers its text with it once the slice has stopped growing.
 //
-// It answers too the Decisions read's old `decisions` member: decisionread's model.Decision of
+// It answers too the Decisions read's old `decisions` member: decisionread's displaymodel.Decision of
 // each entry that is a decision node or an answered ask, in the order of the entries, a `decision`
 // block a person decided and nobody kept answered kind `person` (compatDecision), so a page of the
 // release before reads what the store holds.
-func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []model.Decision, error) {
+func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []displaymodel.Decision, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
@@ -393,7 +394,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	if err := tx.Commit(ctx); err != nil {
 		return nil, nil, fmt.Errorf("close the read of the decisions of %s: %w", key, err)
 	}
-	byNode := make(map[decisionEntryNode]model.Decision, len(decided))
+	byNode := make(map[decisionEntryNode]displaymodel.Decision, len(decided))
 	for _, decision := range decided {
 		byNode[decisionEntryNode{Kind: decision.NodeKind, ID: decision.NodeID}] = decision
 	}
@@ -420,7 +421,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	entries = read
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
 	// kept for one release: compat-objects
-	decisions := []model.Decision{}
+	decisions := []displaymodel.Decision{}
 	// kept for one release: compat-objects
 	compatNodes := []decisionEntryNode{}
 	// kept for one release: compat-objects
@@ -488,7 +489,7 @@ func (s *server) entryFootnotes(ctx context.Context, entries []decisionEntry, re
 // entry keeps kind `agent`, the node's shape, with its decided_by beside it.
 //
 // kept for one release: compat-objects
-func compatDecision(entry decisionEntry, decision model.Decision) model.Decision {
+func compatDecision(entry decisionEntry, decision displaymodel.Decision) displaymodel.Decision {
 	if entry.Node.Kind == refs.BlockNodeKind && entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindPerson && decision.Kept == nil {
 		decision.Kind = "person"
 	}

@@ -137,7 +137,7 @@ const openApprovalAsksHead = `
 // document of each open request naming one of these documents, so a request that covers a spec
 // and its Verification document is found by either and reported on both. The requests are
 // dispatch_open_approval_asks's, the owner-run candidate function of migration 20261129015910
-// (plan D6's form F3): under row security no index serves `?|`, which is not leakproof, so the
+// (form F3): under row security no index serves `?|`, which is not leakproof, so the
 // function reads asks_open_approval_documents as its owner (the path docs.ApprovalDocumentsJSONPath
 // names, which the index is built on), applies asks' policy itself and answers the requests' ids,
 // by which the statement reads each ask under row security. dispatch_open_approval_asks keeps the
