@@ -106,7 +106,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -362,7 +363,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -522,7 +524,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                     "enum": [
                                       "person",
                                       "approve",
-                                      "p0"
+                                      "p0",
+                                      "issue-create"
                                     ]
                                   }
                                 }
@@ -706,7 +709,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -875,7 +879,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -1264,7 +1269,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -1424,7 +1430,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                     "enum": [
                                       "person",
                                       "approve",
-                                      "p0"
+                                      "p0",
+                                      "issue-create"
                                     ]
                                   }
                                 }
@@ -1608,7 +1615,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -1777,7 +1785,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -2057,7 +2066,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -2217,7 +2227,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                     "enum": [
                                       "person",
                                       "approve",
-                                      "p0"
+                                      "p0",
+                                      "issue-create"
                                     ]
                                   }
                                 }
@@ -2401,7 +2412,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -2570,7 +2582,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -2826,7 +2839,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                               "enum": [
                                 "person",
                                 "approve",
-                                "p0"
+                                "p0",
+                                "issue-create"
                               ]
                             }
                           }
@@ -3262,7 +3276,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -3512,7 +3527,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -3589,7 +3605,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -3805,7 +3822,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -4030,7 +4048,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -4609,7 +4628,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -4859,7 +4879,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -4936,7 +4957,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -5152,7 +5174,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -5377,7 +5400,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -5748,7 +5772,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                     "enum": [
                       "person",
                       "approve",
-                      "p0"
+                      "p0",
+                      "issue-create"
                     ]
                   }
                 }
@@ -6034,7 +6059,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -6284,7 +6310,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -6361,7 +6388,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -6577,7 +6605,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -6802,7 +6831,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -7016,7 +7046,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -7290,7 +7321,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -7459,7 +7491,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -7812,7 +7845,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -8058,7 +8092,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -8135,7 +8170,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -8351,7 +8387,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -8576,7 +8613,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -9085,7 +9123,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -9241,7 +9280,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -9563,7 +9603,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -9795,7 +9836,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -9963,7 +10005,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -10311,7 +10354,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -10806,7 +10850,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -11032,7 +11077,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -11182,7 +11228,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -11508,7 +11555,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -11769,7 +11817,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -12243,7 +12292,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -12393,7 +12443,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -12681,7 +12732,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -12917,7 +12969,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                   "enum": [
                                     "person",
                                     "approve",
-                                    "p0"
+                                    "p0",
+                                    "issue-create"
                                   ]
                                 }
                               }
@@ -13124,7 +13177,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -13295,7 +13349,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -13952,7 +14007,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -14203,7 +14259,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -14377,7 +14434,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -14543,7 +14601,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -14716,7 +14775,8 @@ const DispatchEventPayloadsSchemaJSON = `{
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }

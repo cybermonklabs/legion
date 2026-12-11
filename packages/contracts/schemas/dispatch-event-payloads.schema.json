@@ -98,7 +98,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -354,7 +355,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -514,7 +516,8 @@
                                     "enum": [
                                       "person",
                                       "approve",
-                                      "p0"
+                                      "p0",
+                                      "issue-create"
                                     ]
                                   }
                                 }
@@ -698,7 +701,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -867,7 +871,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -1256,7 +1261,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -1416,7 +1422,8 @@
                                     "enum": [
                                       "person",
                                       "approve",
-                                      "p0"
+                                      "p0",
+                                      "issue-create"
                                     ]
                                   }
                                 }
@@ -1600,7 +1607,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -1769,7 +1777,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -2049,7 +2058,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -2209,7 +2219,8 @@
                                     "enum": [
                                       "person",
                                       "approve",
-                                      "p0"
+                                      "p0",
+                                      "issue-create"
                                     ]
                                   }
                                 }
@@ -2393,7 +2404,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -2562,7 +2574,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -2818,7 +2831,8 @@
                               "enum": [
                                 "person",
                                 "approve",
-                                "p0"
+                                "p0",
+                                "issue-create"
                               ]
                             }
                           }
@@ -3254,7 +3268,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -3504,7 +3519,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -3581,7 +3597,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -3797,7 +3814,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -4022,7 +4040,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -4601,7 +4620,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -4851,7 +4871,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -4928,7 +4949,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -5144,7 +5166,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -5369,7 +5392,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -5740,7 +5764,8 @@
                     "enum": [
                       "person",
                       "approve",
-                      "p0"
+                      "p0",
+                      "issue-create"
                     ]
                   }
                 }
@@ -6026,7 +6051,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -6276,7 +6302,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -6353,7 +6380,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -6569,7 +6597,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -6794,7 +6823,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -7008,7 +7038,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -7282,7 +7313,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -7451,7 +7483,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -7804,7 +7837,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -8050,7 +8084,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -8127,7 +8162,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -8343,7 +8379,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -8568,7 +8605,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -9077,7 +9115,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -9233,7 +9272,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -9555,7 +9595,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -9787,7 +9828,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -9955,7 +9997,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -10303,7 +10346,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -10798,7 +10842,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -11024,7 +11069,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -11174,7 +11220,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -11500,7 +11547,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -11761,7 +11809,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -12235,7 +12284,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -12385,7 +12435,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -12673,7 +12724,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -12909,7 +12961,8 @@
                                   "enum": [
                                     "person",
                                     "approve",
-                                    "p0"
+                                    "p0",
+                                    "issue-create"
                                   ]
                                 }
                               }
@@ -13116,7 +13169,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -13287,7 +13341,8 @@
                                 "enum": [
                                   "person",
                                   "approve",
-                                  "p0"
+                                  "p0",
+                                  "issue-create"
                                 ]
                               }
                             }
@@ -13944,7 +13999,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -14195,7 +14251,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -14369,7 +14426,8 @@
                             "enum": [
                               "person",
                               "approve",
-                              "p0"
+                              "p0",
+                              "issue-create"
                             ]
                           }
                         }
@@ -14535,7 +14593,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
@@ -14708,7 +14767,8 @@
                         "enum": [
                           "person",
                           "approve",
-                          "p0"
+                          "p0",
+                          "issue-create"
                         ]
                       }
                     }
