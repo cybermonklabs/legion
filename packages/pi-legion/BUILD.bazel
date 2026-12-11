@@ -52,9 +52,10 @@ _COMPILED = [
 # (//packages/daemon:legion_go_srcs); scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
 # of daemon-pane.go in packages/daemon (//packages/daemon:daemon_pane_go_srcs); label-texts.sh's
 # `go test -c` of internal/workflow, internal/daemon and internal/api (their test_go_srcs);
-# rig.sh's builds of the listener, the connections reader and, through
-# packages/dispatch/e2e/run-server.sh, the Dispatch server; dispatch-blocks.ts's `go build -overlay`
-# of its parser in packages/envoy (//packages/envoy:pi_legion_go_srcs).
+# rig.sh's builds of the listener, the connections reader, loopbackhost, through
+# packages/envoy/scripts/lib/nats-host.sh, and, through packages/dispatch/e2e/run-server.sh, the
+# Dispatch server; dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
+# (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
     "//packages/daemon:legion_go_srcs",
