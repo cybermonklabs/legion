@@ -186,21 +186,23 @@ type RevisionLoop struct {
 // its last transition was applied in, and whether its series' receipt was applied (a tombstone until
 // the segment ends). It keeps no check run, suite, status or revision text.
 type revisionRow struct {
-	head       cievidence.Head
-	sourceRev  uint64
-	sentRev    uint64
-	owed       [2]owedRange
-	count      uint8
-	read       uint64
-	series     string
-	seriesRev  uint64
-	transition uint64
-	counts     ledgerCounts
-	sending    bool
-	deadline   int64
-	backstop   int64
-	segment    uint64
-	expired    bool
+	head                  cievidence.Head
+	sourceRev             uint64
+	sentRev               uint64
+	owed                  [2]owedRange
+	count                 uint8
+	read                  uint64
+	series                string
+	seriesRev             uint64
+	transition            uint64
+	counts                ledgerCounts
+	sending               bool
+	deadline              int64
+	backstop              int64
+	segment               uint64
+	expired               bool
+	legacyGuardAt         int64
+	legacyGuardUnreadable bool
 }
 
 // revisionHead is a head waiting in the loop's queue.
@@ -264,6 +266,44 @@ func StartRevisionLoop(ctx context.Context, store *Store, config RevisionLoopCon
 // Done is closed once the loop has stopped: its sends returned, its lease let go and its watch
 // ended.
 func (l *RevisionLoop) Done() <-chan struct{} { return l.done }
+
+// LegacyGuardStats counts heads waiting for a read to clear a legacy guard, separately from
+// unreadable heads that stay guarded until their source series expires.
+type LegacyGuardStats struct {
+	Heads            int64
+	OldestAgeSeconds int64
+	UnreadableHeads  int64
+}
+
+// LegacyGuardStats reads the compact index, refusing a copy its watcher cannot serve. The age is
+// whole seconds on the loop's clock since the oldest actionable guard, or zero when none remain.
+func (l *RevisionLoop) LegacyGuardStats() (LegacyGuardStats, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.watcher.Servable() != nil {
+		return LegacyGuardStats{}, false
+	}
+	var stats LegacyGuardStats
+	var oldest int64
+	now := l.clock.Now().UnixNano()
+	for _, row := range l.rows {
+		if row.expired || row.deadline > 0 && now >= row.deadline || row.backstop > 0 && now >= row.backstop {
+			continue
+		}
+		if row.legacyGuardUnreadable {
+			stats.UnreadableHeads++
+		} else if row.legacyGuardAt > 0 {
+			stats.Heads++
+			if oldest == 0 || row.legacyGuardAt < oldest {
+				oldest = row.legacyGuardAt
+			}
+		}
+	}
+	if oldest > 0 {
+		stats.OldestAgeSeconds = max(0, (now-oldest)/int64(time.Second))
+	}
+	return stats, true
+}
 
 // signal wakes the loop's dispatch, without blocking.
 func (l *RevisionLoop) signal() {

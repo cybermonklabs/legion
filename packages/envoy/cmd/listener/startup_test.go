@@ -568,8 +568,11 @@ func TestAListenerWithoutAGitHubRouteLeavesTheCIBucketAlone(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(health, `"status":"healthy"`) || !strings.Contains(health, `"ci_cache":"not_applicable"`) {
 		t.Fatalf("/healthz under a listener with no GitHub route: %d %s, want 200 healthy with ci_cache not_applicable", status, health)
 	}
-	if _, metrics := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics")); strings.Contains(metrics, "envoy_ci_legacy_records_held") {
-		t.Fatalf("/metrics under a listener with no GitHub route carries envoy_ci_legacy_records_held, which only a summary loop sets:\n%s", metrics)
+	_, metrics := do(t, mustRequest(t, http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(listener.port)+"/metrics"))
+	for _, name := range []string{"envoy_ci_legacy_records_held", "envoy_ci_legacy_guard_heads", "envoy_ci_legacy_guard_oldest_age_seconds", "envoy_ci_legacy_guard_unreadable_heads"} {
+		if strings.Contains(metrics, name) {
+			t.Fatalf("/metrics under a listener with no GitHub route carries %s:\n%s", name, metrics)
+		}
 	}
 }
 

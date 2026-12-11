@@ -505,6 +505,86 @@ func TestAnEqualObservationIsNoChange(t *testing.T) {
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("equal observation after another run committed")
 	}
+
+	t.Run("a source-established sparse queued run without a prior full row", func(t *testing.T) {
+		c := newCarriedRig(t)
+		queued := capturedRunAt(t, "queued")
+		queued.ObservedAt = queued.StartedAt
+		if err := c.main.Record(t.Context(), queued); err != nil {
+			t.Fatal(err)
+		}
+		legacy := c.record(t)
+		if check := legacy.Checks[queued.CheckName]; legacy.Ext != nil || check.Status != "queued" || check.ObservedAt != queued.ObservedAt {
+			t.Fatalf("the old writer did not leave genuine queued source with its observed time: %+v", legacy)
+		}
+		before := c.r.snapshot(t, c.head)
+		publishedBefore := c.r.streamLastSeq(t)
+		if before.source.Seq != 0 {
+			t.Fatal("the isolated fixture already has a source series")
+		}
+		if rewritten, err := c.r.store.bridgeBeforeClaim(c.key); err != nil || !rewritten {
+			t.Fatalf("the bridge of the genuine queued source answered %t, %v", rewritten, err)
+		}
+		created := c.value(t)
+		held := runIn(t, created, queued)
+		if created.Seq == 0 || created.Ledger.Changes != before.source.Ledger.Changes+1 ||
+			!held.Held || held.Status != cievidence.RunQueued || held.Seq != 0 || held.Unresolved ||
+			len(created.LowerBounds) != 0 || len(created.LastFull) != 0 {
+			t.Fatalf("initial series creation did not take genuine sparse queued source at one version, without a prior full row or display provenance: %+v", created)
+		}
+		if !held.StartedAt.Equal(parseEvidenceTime(queued.ObservedAt)) || !held.CompletedAt.IsZero() {
+			t.Fatalf("the sparse source lost the legacy ObservedAt-to-StartedAt mapping: %+v", held)
+		}
+		guard := liveGuard(t, created, queued)
+		if guard.Seq != created.Seq || created.LegacyGuardAt == 0 {
+			t.Fatalf("initial creation did not seed its live Option X guard: %+v", created.Guards)
+		}
+		revision := c.next(t, "the revision of the initial sparse queued series")
+		if revision.Complete || len(revision.Record.CheckRuns) != 0 || c.r.streamLastSeq(t) != publishedBefore+1 {
+			t.Fatalf("initial creation must publish exactly one incomplete revision with the held run omitted: %+v", revision)
+		}
+		assertEvidenceAsk(t, c.r.store, queued, true)
+
+		snapshot := c.r.snapshot(t, c.head)
+		if !snapshot.activatedBy(snapshot.sent) || len(snapshot.owed()) != 0 {
+			t.Fatal("the equality schedule needs an activated head with its initial revision drained")
+		}
+		source := snapshot.source
+		published := c.r.streamLastSeq(t)
+		full := evidenceRun(queued)
+		if full.ID != held.ID || full.Status != held.Status || full.Conclusion != held.Conclusion || !full.StartedAt.Equal(held.StartedAt) {
+			t.Fatalf("the full webhook differs in known ordering fields: held %+v, incoming %+v", held, full)
+		}
+		if order := cievidence.CompareRun(held, full); order != cievidence.Equal {
+			t.Fatalf("the full queued webhook compares %s, want Equal before metadata fill", order)
+		}
+		for _, what := range []string{"the metadata-only equal webhook", "its duplicate"} {
+			observeEvidence(t, c.r.store, queued)
+			after := c.r.snapshot(t, c.head)
+			value := after.source
+			if after.sourceSeq() != snapshot.sourceSeq() || value.Seq != source.Seq || !reflect.DeepEqual(value.Ledger, source.Ledger) ||
+				len(after.owed()) != 0 || c.r.streamLastSeq(t) != published {
+				t.Fatalf("%s changed source sequence %d to %d, ledger %+v to %+v, or revisions; want zero versions and revisions",
+					what, snapshot.sourceSeq(), after.sourceSeq(), source.Ledger, value.Ledger)
+			}
+			if run := runIn(t, value, queued); !run.Held || !reflect.DeepEqual(run, held) || len(value.LastFull) != 0 ||
+				len(value.LowerBounds) != 0 || !reflect.DeepEqual(value.Guards, source.Guards) ||
+				liveGuard(t, value, queued) != guard || value.LegacyGuardAt != source.LegacyGuardAt {
+				t.Fatalf("%s changed the held source, provenance or live guard: run %+v, retained %+v, bounds %+v, guards %+v",
+					what, run, value.LastFull, value.LowerBounds, value.Guards)
+			}
+			if record := value.revisionRecord(); value.Complete || len(record.CheckRuns) != 0 {
+				t.Fatalf("%s exposed a run without a prior full row: %+v", what, record)
+			}
+			if value.AskReason == "" || value.AskReason != source.AskReason {
+				t.Fatalf("%s changed the read owed from %q to %q", what, source.AskReason, value.AskReason)
+			}
+			if check := c.record(t).Checks[queued.CheckName]; check.Status != "in_progress" || check.Conclusion != "" {
+				t.Fatalf("%s removed the guarded projection: %+v", what, check)
+			}
+			assertEvidenceAsk(t, c.r.store, queued, true)
+		}
+	})
 }
 func TestARunOfUnknownAppIsLeftOutUntilAReadGivesItsApp(t *testing.T) {
 	s, w, _ := evidenceRig(t)

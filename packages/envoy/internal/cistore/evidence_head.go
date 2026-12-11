@@ -779,6 +779,13 @@ func slotPoll(attempt int) time.Duration {
 // fails is the change's error, so its caller gives the input again, and that retry, which changes
 // nothing, renews the request. It answers the value as apply left it and whether the change
 // committed.
+//
+// A change refused at a bound (bus.ErrTooLarge) whose value keeps a run's last full row
+// (evidenceValue.LastFull) commits nothing and keeps no row by dropping one: its input stays pending
+// with its caller, a source fact in a pull request's record. The read request its value owed is
+// renewed all the same, outside the refused commit, so Dispatch reads the head: the whole answer
+// gives the run whole, which ends the row before that answer's own value is judged against its
+// bounds. A renewal that fails is joined to the refusal.
 func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply func(*evidenceValue, uint64) bool) (evidenceValue, bool, error) {
 	if !s.evidence.Opened() {
 		return evidenceValue{}, false, nil
@@ -787,6 +794,11 @@ func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply 
 	defer cancel()
 	change, err := s.changeSource(ctx, head, func(value *evidenceValue, seq, _ uint64) bool { return apply(value, seq) })
 	if err != nil {
+		if refused := change.value; errors.Is(err, bus.ErrTooLarge) && len(refused.LastFull) > 0 && refused.AskReason != "" {
+			if renewal := s.renewAsk(ctx, head, refused.AskReason); renewal != nil {
+				err = errors.Join(err, renewal)
+			}
+		}
 		return evidenceValue{}, false, err
 	}
 	if change.owed != "" {
@@ -798,9 +810,10 @@ func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply 
 }
 
 // sourceChange is what one source change of a head did (changeSource), as the head fence's last
-// attempt of it left it: the value as apply left it, written or not; whether it committed; and the
-// read the head owes once it is done, as stored -- the committed value's AskReason, or, where
-// nothing committed, the stored series' ("" where the head holds no series).
+// attempt of it left it: the value as apply left it, written or not, and on a refusal the value the
+// refused attempt made, which no commit holds; whether it committed; and the read the head owes once
+// it is done, as stored -- the committed value's AskReason, or, where nothing committed, the stored
+// series' ("" where the head holds no series).
 type sourceChange struct {
 	value     evidenceValue
 	committed bool
@@ -814,25 +827,31 @@ type sourceChange struct {
 // (sourceTransition), unless its head owes two revisions already, where it waits for a slot and at
 // ctx's end fails with ErrRevisionSlotsFull, its refusal counted and logged (refuseChange). The head
 // fence runs apply once for each attempt it decides, and what changeSource answers is the last
-// attempt's: the one that committed, where one did. It renews no read request (changeEvidence).
+// attempt's: the one that committed, where one did. A committed change that began the head's
+// episode of live guards, its LegacyGuardAt moved from 0, is logged (logGuardSeeded). It renews no
+// read request (changeEvidence).
 func (s *Store) changeSource(ctx context.Context, head cievidence.Head, apply func(value *evidenceValue, seq, before uint64) bool) (sourceChange, error) {
 	var change sourceChange
 	var before uint64
 	var stored string
+	var guardAt int64
 	attempt := func(value *evidenceValue, seq uint64) bool { return apply(value, seq, before) }
 	committed, err := s.changeHead(ctx, head, func(snap *headSnapshot, op string) (*headWrite, error) {
-		before, stored = snap.sourceSeq(), snap.source.AskReason
+		before, stored, guardAt = snap.sourceSeq(), snap.source.AskReason, snap.source.LegacyGuardAt
 		return s.sourceTransition(snap, op, attempt, &change.value)
 	})
 	if errors.Is(err, ErrRevisionSlotsFull) {
 		s.refuseChange(head, refusedSlotsFull, err)
 	}
 	if err != nil {
-		return sourceChange{}, err
+		return sourceChange{value: change.value}, err
 	}
 	change.committed, change.owed = committed, stored
 	if committed {
 		change.owed = change.value.AskReason
+		if guardAt == 0 && change.value.LegacyGuardAt != 0 {
+			s.logGuardSeeded(head, change.value)
+		}
 	}
 	return change, nil
 }
@@ -893,6 +912,7 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 	if slot == slotFull {
 		return nil, errSlotWait
 	}
+	value.settleGuards(s.clock.Now())
 	acked := snap.acked()
 	if value.Kept != nil && value.Kept.Seq <= acked {
 		value.Kept = nil
@@ -934,7 +954,8 @@ func (s *Store) sourceTransition(snap *headSnapshot, op string, apply func(*evid
 // its current revision one a reader takes (the store's encoder, cievidence.EncodeRevision, which
 // writes no text that decompresses to more); and the framed value within its bound (frameEvidence).
 // A value that passes a bound is refused with its reason (refuseChange) and nothing is written: no
-// frozen text is trimmed and no accepted run dropped.
+// frozen text is trimmed, no accepted run dropped, and no run's last full row (LastFull) trimmed or
+// dropped, its output included, since a revision carries that row whole.
 func (s *Store) encodeEvidence(value *evidenceValue) ([]byte, error) {
 	head := value.Record.Head
 	record, decoded, err := recordBytes(value)
