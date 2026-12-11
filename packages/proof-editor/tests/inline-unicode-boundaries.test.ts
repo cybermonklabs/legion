@@ -19,6 +19,12 @@
  * reads the same inventory and reads this writer's Markdown, the live editor's and Go's own with
  * Go's reader and the engine's; `packages/dispatch/e2e/inline-writer-boundaries.e2e.ts` drives the
  * live editor and a priority's save in a browser over it.
+ *
+ * A run whose words start or end with U+000B or U+0085 is the other case: both readers decode a
+ * numeric reference to either as U+FFFD, so the writer writes the character itself, and the text
+ * survives where the mark cannot. The row `characters that decode as U+FFFD are written raw`
+ * holds this writer to that, and the browser row of the same name reads its Markdown, and the
+ * live editor's, with Go's reader too.
  */
 
 import { beforeAll, expect, test } from "bun:test";
@@ -203,4 +209,133 @@ test("headless Unicode boundary fixtures retain text and marks", () => {
   expect(misread, "the headless writings the engine reads otherwise than their fixtures").toEqual(
     []
   );
+});
+
+/** The characters whose numeric character reference both readers decode as U+FFFD
+ *  (micromark-util-decode-numeric-character-reference, and Go's reader alike): a vertical tab and
+ *  the next-line control. */
+const REPLACED = [0xb, 0x85];
+
+test("characters that decode as U+FFFD are written raw", () => {
+  // Plain `Alpha`, the mark over the character and `text` (leading) or over the mark's word and
+  // the character (trailing), and plain `Omega`, built as the document: no Markdown spelling of
+  // such a run reads as this tree in both readers.
+  const rows = (Object.keys(MARKS) as MarkName[]).flatMap((mark) =>
+    REPLACED.flatMap((point) =>
+      (["leading", "trailing"] as const).map((edge) => {
+        const char = String.fromCodePoint(point);
+        const marked = MARKED[edge](char, MARKS[mark].leftWord);
+        const content: DocumentJSON[] = [
+          { type: "text", text: "Alpha" },
+          { type: "text", text: marked, marks: [MARKS[mark].mark] },
+          { type: "text", text: "Omega" },
+        ];
+        return {
+          name: `${mark} U+${point.toString(16).toUpperCase().padStart(4, "0")} ${edge}`,
+          char,
+          point,
+          doc: documentFromJSON(engine.schema, {
+            type: "doc",
+            content: [{ type: "paragraph", content }],
+          }),
+          declared: {
+            text: `Alpha${marked}Omega`,
+            marks: [[MARKS[mark].mark.type, 5, 5 + [...marked].length]],
+          } satisfies Reading,
+        };
+      })
+    )
+  );
+
+  // Each input tree first reads as declared, so the writer is held only to the paragraph it is
+  // given.
+  const inputs = rows.flatMap(({ name, doc, declared }) => {
+    const reading = readingOf(doc);
+    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, reading }];
+  });
+  expect(inputs, "the input trees that are not their declared paragraphs").toEqual([]);
+
+  // The mark may be lost: no run beside such a character opens or closes for both readers.
+  const changed = rows.flatMap(({ name, char, point, doc }) => {
+    const written = engine.serializeMarkdown(doc);
+    const reading = readingOf(engine.parseMarkdown(written));
+    const text = typeof reading === "string" ? "" : reading.text;
+    const held = {
+      reference: new RegExp(`&#(?:x0*${point.toString(16)}|0*${point});`, "i").test(written),
+      character: [...text].filter((one) => one === char).length,
+      replacement: text.includes("\uFFFD"),
+    };
+    return Bun.deepEquals(held, { reference: false, character: 1, replacement: false }, true)
+      ? []
+      : [{ name, written, reading, held }];
+  });
+  expect(
+    changed,
+    "the headless writings that spell the character as a reference, or that the engine reads without it once or with U+FFFD"
+  ).toEqual([]);
+});
+
+test("touching underscore marks keep both marks", () => {
+  // Words under strong or emphasis held with the marker `_` or `*`, built as the document: `Zed`
+  // under a first mark directly followed by `More` under a second, two marks of one kind and one
+  // marker being one mark over `ZedMore`; and `b` alone under a mark held with `_`, between the
+  // letters `a` and `c`. The writer writes each mark with the marker it holds, and with `*` where a
+  // run of `_` could not open or close where it stands.
+  type Kind = "strong" | "emphasis";
+  const marked = (text: string, type: Kind, marker: string): DocumentJSON => ({
+    type: "text",
+    text,
+    marks: [{ type, attrs: { marker } }],
+  });
+  const touching: [Kind, string, Kind, string][] = [
+    ["strong", "_", "emphasis", "_"],
+    ["emphasis", "_", "strong", "_"],
+    ["strong", "_", "strong", "_"],
+    ["emphasis", "_", "emphasis", "_"],
+    ["strong", "_", "strong", "*"],
+    ["strong", "*", "strong", "_"],
+    ["emphasis", "_", "emphasis", "*"],
+    ["emphasis", "*", "emphasis", "_"],
+  ];
+  const rows = [
+    ...touching.map(([first, firstMarker, second, secondMarker]) => ({
+      name: `${first} ${firstMarker} then ${second} ${secondMarker}`,
+      content: [marked("Zed", first, firstMarker), marked("More", second, secondMarker)],
+      declared: {
+        text: "ZedMore",
+        marks:
+          first === second
+            ? [[first, 0, 7]]
+            : [
+                [first, 0, 3],
+                [second, 3, 7],
+              ],
+      } satisfies Reading,
+    })),
+    ...(["strong", "emphasis"] as const).map((kind) => ({
+      name: `${kind} _ alone`,
+      content: [{ type: "text", text: "a" }, marked("b", kind, "_"), { type: "text", text: "c" }],
+      declared: { text: "abc", marks: [[kind, 1, 2]] } satisfies Reading,
+    })),
+  ].map(({ name, content, declared }) => ({
+    name,
+    declared,
+    doc: documentFromJSON(engine.schema, {
+      type: "doc",
+      content: [{ type: "paragraph", content }],
+    }),
+  }));
+
+  const inputs = rows.flatMap(({ name, doc, declared }) => {
+    const reading = readingOf(doc);
+    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, reading }];
+  });
+  expect(inputs, "the input trees that are not their declared paragraphs").toEqual([]);
+
+  const misread = rows.flatMap(({ name, doc, declared }) => {
+    const written = engine.serializeMarkdown(doc);
+    const reading = readingOf(engine.parseMarkdown(written));
+    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, written, reading }];
+  });
+  expect(misread, "the headless writings the engine reads otherwise than their rows").toEqual([]);
 });
