@@ -1,4 +1,4 @@
-//go:build hotreadsprocess && multiprocess
+//go:build hotreadsprocess
 
 package main
 
@@ -90,7 +90,7 @@ func pageAccountingBuild(t *testing.T, root, out string) {
 			m.Binaries[program.name] = pendingBinaryInfo(t, to, module, pendingBuildArgv(built, "", program.target, flags))
 		}
 		if mutation.label == "head" {
-			cmd := exec.Command("go", "test", "-tags=hotreadsprocess,multiprocess", "-c", "-o", filepath.Join(bin, "driver"), "./cmd/cipherd")
+			cmd := exec.Command("go", "test", "-tags=hotreadsprocess", "-c", "-o", filepath.Join(bin, "driver"), "./cmd/cipherd")
 			cmd.Dir, cmd.Env = module, pageAccountingBuildEnv(t)
 			if output, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("page-accounting driver build: %v\n%s", err, output)

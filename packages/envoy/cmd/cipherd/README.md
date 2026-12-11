@@ -158,7 +158,7 @@ It changes no serving setting, query or paging contract.
 
 ### Page-accounting process driver
 
-The `hotreadsprocess,multiprocess` build also adds `TestCipherdPageAccountingProcess`.
+The `hotreadsprocess` build also adds `TestCipherdPageAccountingProcess`.
 It uses the supplied-binary `dev-stack.sh` stack, real Dispatch and disposable PostgreSQL 18.
 Build mode retains the exact sources, binaries and separate causal controls; run mode never invokes a compiler.
 All credentials and signed bodies are synthetic.
@@ -168,7 +168,7 @@ Do not publish that directory as ordinary broker logs.
 From `packages/envoy`, with absolute paths:
 
 ```sh
-go test -tags 'hotreadsprocess multiprocess' -c -o "$TMPDIR/page-accounting-bootstrap.test" ./cmd/cipherd
+go test -tags=hotreadsprocess -c -o "$TMPDIR/page-accounting-bootstrap.test" ./cmd/cipherd
 PAGE_ACCOUNTING_ACTION=build PAGE_ACCOUNTING_SOURCE_ROOT="$SOURCE_ROOT" \
   PAGE_ACCOUNTING_CAPTURE="$OUT/build" \
   "$TMPDIR/page-accounting-bootstrap.test" -test.run '^TestCipherdPageAccountingProcess$' -test.timeout=2h -test.v
@@ -211,13 +211,13 @@ Fast local checks of the numeric and real-wire trace validators are:
 
 ```sh
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
-  go test -tags 'hotreadsprocess multiprocess' ./cmd/cipherd \
+  go test -tags=hotreadsprocess ./cmd/cipherd \
   -run '^TestPageAccounting(Evidence|Trace)Controls$' -count=1 -parallel=1 -timeout=85s -v
 ```
 
 ### Membership initialization process driver
 
-The `hotreadsprocess,multiprocess` build adds `TestCipherdMembershipMigrateProcess`.
+The `hotreadsprocess` build also adds `TestCipherdMembershipMigrateProcess`.
 Run it by name on the external disposable PostgreSQL worker, never in an issue pod.
 It uses the existing compiled-broker lifecycle, synthetic issuer, signed-request helpers,
 source-copy builder and file-copy database clones.
@@ -228,7 +228,7 @@ reconciliation cursors, not request bodies or authentication traffic.
 Build and run from `packages/envoy`, with every path absolute and under `TMPDIR`:
 
 ```sh
-go test -tags=hotreadsprocess,multiprocess -c -o "$TMPDIR/membership-bootstrap.test" ./cmd/cipherd
+go test -tags=hotreadsprocess -c -o "$TMPDIR/membership-bootstrap.test" ./cmd/cipherd
 MEMBERSHIP_ACTION=build MEMBERSHIP_SOURCE_ROOT="$SOURCE_ROOT" MEMBERSHIP_CAPTURE="$OUT/build" \
   "$TMPDIR/membership-bootstrap.test" -test.run '^TestCipherdMembershipMigrateProcess$' -test.timeout=2h -test.v
 MEMBERSHIP_ACTION=run MEMBERSHIP_LABEL=head MEMBERSHIP_SOURCE_ROOT="$SOURCE_ROOT" \
@@ -297,7 +297,7 @@ For the fast driver smoke only, on a disposable local PostgreSQL server:
 
 ```sh
 BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
-  go test -tags=hotreadsprocess,multiprocess -vet=off ./cmd/cipherd \
+  go test -tags=hotreadsprocess -vet=off ./cmd/cipherd \
   -run '^TestMembershipDriverSmoke$' -count=1 -timeout=60s -v
 ```
 

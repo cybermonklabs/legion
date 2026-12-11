@@ -1,4 +1,4 @@
-//go:build hotreadsprocess && multiprocess
+//go:build hotreadsprocess
 
 package main
 
@@ -140,7 +140,7 @@ func membershipBuildInputs(t *testing.T, root, out string) {
 				manifest.Binaries[name] = pendingBinaryInfo(t, filepath.Join(bin, name), oldModule, pendingBuildArgv(old, "", "./cmd/cipherd", []string{"-trimpath", "-ldflags", "-X main.buildCommit=" + baseline}))
 			}
 		}
-		args := []string{"test", "-tags=hotreadsprocess,multiprocess", "-c", "-o", filepath.Join(bin, "driver"), "./cmd/cipherd"}
+		args := []string{"test", "-tags=hotreadsprocess", "-c", "-o", filepath.Join(bin, "driver"), "./cmd/cipherd"}
 		cmd := exec.Command("go", args...)
 		cmd.Dir = module
 		cmd.Env = append(pendingEnv(t), "GOWORK=off")
