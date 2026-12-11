@@ -123,9 +123,10 @@ for (const mode of ["caret", "select-all"]) {
   const name = new RegExp(`-fixed-placement_cost_${mode.replace("-", "_")}_1804_+$`);
   const dir = results.filter((d) => name.test(d)).at(-1);
   const attribution = dir && join(run, "results", dir, "placement-attribution.json");
-  if (profiled?.exit !== 0 || !attribution || !existsSync(attribution)) {
+  const attributed = Boolean(attribution) && existsSync(attribution);
+  if (profiled?.exit !== 0 || !attributed) {
     missing.push(
-      `the fixed build's ${mode} profile row exited ${profiled?.exit} with ${attribution ? "an" : "no"} attribution`
+      `the fixed build's ${mode} profile row exited ${profiled?.exit}, ${attributed ? "with" : "with no"} placement-attribution.json`
     );
   } else {
     const a = JSON.parse(readFileSync(attribution, "utf8"));

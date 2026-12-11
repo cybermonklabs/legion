@@ -104,8 +104,10 @@ manifest() {
 }
 build_manifest() {
   manifest job-build.json build_job "${name_prefix}build-" "$here/common.sh" "$here/job-build.sh" |
-    jq --arg sources "${sources# }" --arg bins "$bins_from" --arg out "${out_prefix}build/" '
-      .spec.template.spec.containers[0].env += [
+    jq --arg image "$image" --arg sources "${sources# }" --arg bins "$bins_from" \
+      --arg out "${out_prefix}build/" '
+      .spec.template.spec.containers[0].image = $image
+      | .spec.template.spec.containers[0].env += [
         {name: "OUTPUT_PREFIX", value: $out}, {name: "SOURCES", value: $sources},
         {name: "BINS_FROM", value: $bins}
       ]'
@@ -186,7 +188,7 @@ pod_of() {
   printf '%s %s' "$chosen" "$passed"
 }
 
-log "build Job: sources$sources, server binaries from $bins_from"
+log "build Job in $image: sources$sources, server binaries from $bins_from"
 build_manifest > "$out/job-build.json"
 build_job=$(create "$out/job-build.json")
 [ -n "$build_job" ] || fail "the cluster created no build Job"

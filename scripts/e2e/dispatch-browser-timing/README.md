@@ -67,7 +67,7 @@ KUBECONFIG=<kubeconfig> scripts/e2e/dispatch-browser-timing/drive.sh \
 
 - `--fixed` and `--base` are the two builds compared.
 - `--specs` is the commit whose browser rows, harness and server binaries run every case (default `--fixed`): it must hold `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts` and `big-document.ts`.
-  The browser Job's image is the one that commit's `.github/workflows/dispatch-browser.yaml` gives its `alone` job.
+  Both Jobs run in the image that commit's `.github/workflows/dispatch-browser.yaml` gives its `alone` job, one of the CI images of `.github/ci-images.yaml`.
 
 The driver:
 
@@ -92,7 +92,7 @@ It must exit 3, with the selection-cost timing and the timed block-place verdict
 Under `--out`:
 
 - `job-build.json` and `job-browser.json`, the manifests as created;
-- `run.json`: the driver's commit, the three commits, the browser image, each Job and pod, and each staged object with its generation and SHA-256;
+- `run.json`: the driver's commit, the three commits, the Jobs' image, each Job and pod, and each staged object with its generation and SHA-256;
 - `cases/`: the browser Job's cases, each case's log under `cases/logs/` and its Playwright output under `cases/results/`, the profiles' attribution among them;
 - `cases/summary.json` and `summary.txt`: the readings and the verdicts.
 

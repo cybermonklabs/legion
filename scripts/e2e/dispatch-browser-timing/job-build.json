@@ -18,16 +18,16 @@
         "automountServiceAccountToken": false,
         "restartPolicy": "Never",
         "securityContext": {
-          "fsGroup": 1000,
-          "runAsGroup": 1000,
+          "fsGroup": 1001,
+          "runAsGroup": 1001,
           "runAsNonRoot": true,
-          "runAsUser": 1000,
+          "runAsUser": 1001,
           "seccompProfile": { "type": "RuntimeDefault" }
         },
         "containers": [
           {
             "name": "build",
-            "image": "mirror.gcr.io/library/node@sha256:d862bb5d082c5ae0210ac07e8c0344cb8cf7bef6d78e9b8c50c179da923108ea",
+            "image": "",
             "command": ["/bin/bash", "-c"],
             "args": [],
             "env": [
