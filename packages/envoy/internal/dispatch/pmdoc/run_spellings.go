@@ -216,7 +216,7 @@ func runNeedsOf(nodes []*Node, context inlineContext, fused, misflanked bool) ru
 // back as those spaces and two more.
 func splitsCodeFence(nodes []*Node) bool {
 	for index := range len(nodes) - 1 {
-		if nodes[index].Type != "text" || !HasMark(nodes[index], "inlineCode") || nodes[index+1].Type != "text" || !HasMark(nodes[index+1], "inlineCode") {
+		if nodes[index].Type != "text" || nodes[index+1].Type != "text" || !HasMark(nodes[index], "inlineCode") || !HasMark(nodes[index+1], "inlineCode") {
 			continue
 		}
 		fence, padded := inlineCodeFence(nodes, index)

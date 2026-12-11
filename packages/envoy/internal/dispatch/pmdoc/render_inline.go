@@ -106,11 +106,11 @@ type markRun struct {
 // with, where each is a run of `*` or `~`. A run between two of their links' or code spans' syntax
 // has punctuation on both sides, which lets it open and close alike.
 func (r *renderer) recordMarkRuns(from, closed int) {
-	written := r.b.Bytes()
-	to := len(written)
-	if from == to {
+	if from == r.b.Len() {
 		return
 	}
+	written := r.b.Bytes()
+	to := len(written)
 	if char := written[from]; char == '*' || char == '~' {
 		end := from
 		for end < to && written[end] == char {
@@ -512,11 +512,14 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 		}
 		switch n.Type {
 		case "text", "math_inline":
-			cuts := r.segments.cutsIn(index, segment)
-			first := r.segments.spellingOf(segment, spelling)
-			spelling = r.segments.spellingOf(segment+len(cuts), spelling)
-			textSegment := segment
-			segment += len(cuts)
+			var cuts []runCut
+			first, textSegment := spelling, segment
+			if r.segments != nil {
+				cuts = r.segments.cutsIn(index, segment)
+				first = r.segments.spellingOf(segment, spelling)
+				spelling = r.segments.spellingOf(segment+len(cuts), spelling)
+				segment += len(cuts)
+			}
 			wwwBare := !spelling.angleURLs
 			// A www link is written bare only where the character written before it is one a www
 			// URL may follow (wwwMayFollow); elsewhere its marks are written again with the link.
@@ -783,6 +786,9 @@ func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, cand
 }
 
 func (r *renderer) closeMarks(marks []Mark, escapePipes bool) {
+	if len(marks) == 0 {
+		return
+	}
 	from := r.b.Len()
 	for i := len(marks) - 1; i >= 0; i-- {
 		r.closeInlineMark(marks[i], escapePipes)
