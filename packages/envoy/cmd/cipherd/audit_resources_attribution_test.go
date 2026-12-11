@@ -22,8 +22,8 @@ const (
 	resourceMeasuredScalarBytes int64 = 8_388_641
 )
 
-// These are the safe join columns of the existing fill logs and relay records. Neither
-// SQL, parameters nor native payloads are retained in the attribution evidence.
+// These are the safe join columns of the fill logs and relay records. Neither SQL,
+// parameters nor native payloads are retained in the attribution evidence.
 type resourceRowIdentity struct {
 	Generation string `json:"generation"`
 	At         string `json:"at"`
@@ -34,19 +34,110 @@ func resourceIdentity(id audit.ProjectionIdentity) resourceRowIdentity {
 	return resourceRowIdentity{audit.SourceGeneration(id.SourceGeneration).String(), id.At.UTC().Format(time.RFC3339Nano), id.AuditID}
 }
 
-func resourceNativeIdentity(c [][]byte) (resourceRowIdentity, bool) {
-	if len(c) < 4 || len(c[0]) != 16 || len(c[1]) != 8 || len(c[2]) != 8 || len(c[3]) != 2 {
-		return resourceRowIdentity{}, false
+// The columns of a native row of a projection's source query, by position: the audit row's
+// identity and the record kind; on a span row, its coordinates, its descriptor metadata and its
+// data; on the header, from resourceColumnCounts on, each segment's span count.
+const (
+	resourceColumnGeneration = iota
+	resourceColumnAt
+	resourceColumnAuditID
+	resourceColumnKind
+	resourceColumnSegment
+	resourceColumnOrdinal
+	resourceColumnSequence
+	resourceColumnPiece
+	resourceColumnOffset
+	resourceColumnSpanKind
+	resourceColumnLength
+	resourceColumnPieceBytes
+	resourceColumnBoolean
+	resourceColumnData
+	resourceColumnCounts
+	resourceColumns = 22
+)
+
+// The record kinds of a native row: its audit row's header, or one span of its projection.
+const (
+	resourceHeaderRecord int16 = iota
+	resourceSpanRecord
+)
+
+// resourceColumnWidth is the binary width of each fixed-width column, by position.
+var resourceColumnWidth = [resourceColumnData]int{
+	resourceColumnGeneration: 16, resourceColumnAt: 8, resourceColumnAuditID: 8, resourceColumnKind: 2,
+	resourceColumnSegment: 2, resourceColumnOrdinal: 8, resourceColumnSequence: 8, resourceColumnPiece: 8,
+	resourceColumnOffset: 8, resourceColumnSpanKind: 2, resourceColumnLength: 8, resourceColumnPieceBytes: 4,
+	resourceColumnBoolean: 1,
+}
+
+// resourceNativeHead is a kept native DataRow head of a projection's source query, decoded: its
+// audit row and record kind; where placed, its segment and ordinal, each -1 where both are NULL,
+// as on the header; and where span, a span row's other coordinates, its descriptor metadata and
+// its data column's width, which can count bytes beyond the kept head. It holds no payload byte.
+type resourceNativeHead struct {
+	row          resourceRowIdentity
+	kind         int16
+	placed, span bool
+	segment      int16
+	ordinal      int64
+	sequence     int64
+	piece        int64
+	offset       int64
+	spanKind     int16
+	length       int64
+	pieceBytes   int32
+	boolean      bool
+	payloadWidth int32
+}
+
+// resourceNativeHeadOf decodes head, of which projectionPrefixColumns reads the complete leading
+// columns. It is false where the row's identity does not decode to a positive audit id; a column
+// of another width than resourceColumnWidth leaves placed or span false.
+func resourceNativeHeadOf(head []byte) (resourceNativeHead, bool) {
+	c, widths := projectionPrefixColumns(head)
+	fixed := func(from, through int) bool {
+		for i := from; i <= through; i++ {
+			if i >= len(c) || len(c[i]) != resourceColumnWidth[i] {
+				return false
+			}
+		}
+		return true
 	}
-	var generation [16]byte
-	copy(generation[:], c[0])
-	micros := int64(binary.BigEndian.Uint64(c[1]))
+	if !fixed(resourceColumnGeneration, resourceColumnKind) {
+		return resourceNativeHead{}, false
+	}
+	micros := int64(binary.BigEndian.Uint64(c[resourceColumnAt]))
 	// Reject timestamptz infinities and overflow before translating PostgreSQL's epoch.
 	if micros > math.MaxInt64-resourcePostgresEpochMicros || micros == math.MinInt64 {
-		return resourceRowIdentity{}, false
+		return resourceNativeHead{}, false
 	}
-	id := audit.ProjectionIdentity{SourceGeneration: generation, AuditID: int64(binary.BigEndian.Uint64(c[2])), At: time.UnixMicro(micros + resourcePostgresEpochMicros)}
-	return resourceIdentity(id), id.AuditID > 0
+	id := audit.ProjectionIdentity{AuditID: int64(binary.BigEndian.Uint64(c[resourceColumnAuditID])), At: time.UnixMicro(micros + resourcePostgresEpochMicros)}
+	if id.AuditID <= 0 {
+		return resourceNativeHead{}, false
+	}
+	copy(id.SourceGeneration[:], c[resourceColumnGeneration])
+	h := resourceNativeHead{row: resourceIdentity(id), kind: int16(binary.BigEndian.Uint16(c[resourceColumnKind])), segment: -1, ordinal: -1}
+	switch {
+	case fixed(resourceColumnSegment, resourceColumnOrdinal):
+		h.placed = true
+		h.segment = int16(binary.BigEndian.Uint16(c[resourceColumnSegment]))
+		h.ordinal = int64(binary.BigEndian.Uint64(c[resourceColumnOrdinal]))
+	case len(c) > resourceColumnOrdinal:
+		h.placed = c[resourceColumnSegment] == nil && c[resourceColumnOrdinal] == nil
+	}
+	if !fixed(resourceColumnSegment, resourceColumnBoolean) || len(widths) <= resourceColumnData || c[resourceColumnBoolean][0] > 1 {
+		return h, true
+	}
+	h.span = true
+	h.sequence = int64(binary.BigEndian.Uint64(c[resourceColumnSequence]))
+	h.piece = int64(binary.BigEndian.Uint64(c[resourceColumnPiece]))
+	h.offset = int64(binary.BigEndian.Uint64(c[resourceColumnOffset]))
+	h.spanKind = int16(binary.BigEndian.Uint16(c[resourceColumnSpanKind]))
+	h.length = int64(binary.BigEndian.Uint64(c[resourceColumnLength]))
+	h.pieceBytes = int32(binary.BigEndian.Uint32(c[resourceColumnPieceBytes]))
+	h.boolean = c[resourceColumnBoolean][0] != 0
+	h.payloadWidth = widths[resourceColumnData]
+	return h, true
 }
 
 type resourceFillKey struct {
@@ -86,6 +177,46 @@ type resourceNativeMove struct {
 	To               int64 `json:"to_native_row"`
 }
 
+// resourcePortal follows a source operation's portal through its statements: at is the native
+// row it stands on, 0 before its first.
+type resourcePortal struct{ at int64 }
+
+// step moves p over q, the normalized text of a statement that answered rows native rows. A per-row
+// fill's MOVE ABSOLUTE puts p on its target (moved). A FETCH of either portal answers the rows
+// after from, which is where p stood or 0 on FETCH ABSOLUTE 1, and leaves p on its last row
+// (fetched). Any other statement leaves p where it stands.
+func (p *resourcePortal) step(q string, rows int) (from int64, moved, fetched bool) {
+	from = p.at
+	if target, ok := exportAbsolute(q, "move absolute ", " in "+auditFillCursor); ok {
+		p.at = target
+		return from, true, false
+	}
+	if !strings.HasPrefix(q, "fetch ") || !auditProjectionSQL(q) {
+		return from, false, false
+	}
+	if q == "fetch absolute 1 from "+auditFillCursor {
+		from = 0
+	}
+	p.at = from + int64(rows)
+	return from, false, true
+}
+
+// resourceFetch is one FETCH of a source operation's portal: its statement ordinal; move, the
+// index in the operation's Moves of the MOVE ABSOLUTE that was the portal's step right before it,
+// -1 where there was none; and the native rows whose kept heads decoded, in order.
+type resourceFetch struct {
+	ordinal int
+	move    int
+	rows    []resourceFetchedRow
+}
+
+// resourceFetchedRow is one native row a FETCH answered: the portal's row number for it and its
+// decoded kept head.
+type resourceFetchedRow struct {
+	position int64
+	head     resourceNativeHead
+}
+
 type resourceSourceObservation struct {
 	resourceFillKey
 	Native       resourceNativeOperation `json:"native"`
@@ -103,6 +234,9 @@ type resourceSourceObservation struct {
 	Moves        []resourceNativeMove `json:"moves,omitempty"`
 	Closed       bool                 `json:"closed"`
 	Joined       bool                 `json:"joined"`
+	// answered holds each FETCH of the portal with the native rows it answered (resourceFetch),
+	// which resourceObservedRewind reads; the evidence does not keep it.
+	answered []resourceFetch
 }
 
 type resourceFillObservation struct {
@@ -179,7 +313,8 @@ func resourceFillObservations(log string, txs []pgrelay.Transaction) resourceAtt
 		op := resourceSourceObservation{Kind: kind, Statements: len(tx.Statements), Closed: !tx.End.IsZero(), Begin: tx.Begin, End: tx.End}
 		op.Native = resourceNativeOperation{Conn: tx.Conn, PID: tx.PID, BeginOrdinal: tx.Statements[0].Ordinal, DeclareOrdinal: -1, CloseOrdinal: -1, EndOrdinal: tx.Statements[len(tx.Statements)-1].Ordinal}
 		labelled := false
-		position := int64(0)
+		var portal resourcePortal
+		lastMove := -1
 		for _, s := range tx.Statements {
 			q := sourceSQL(s.SQL)
 			if strings.Contains(q, "from audit ") || strings.Contains(q, "from audit as ") {
@@ -200,45 +335,43 @@ func resourceFillObservations(log string, txs []pgrelay.Transaction) resourceAtt
 			if op.Native.CloseOrdinal < 0 && (q == "close "+auditFillCursor || q == "close "+auditRunCursor || q == "rollback") {
 				op.Native.CloseOrdinal = s.Ordinal
 			}
-			if strings.HasPrefix(q, "move absolute ") {
-				if target, ok := exportAbsolute(q, "move absolute ", " in "+auditFillCursor); ok {
-					op.Moves = append(op.Moves, resourceNativeMove{StatementOrdinal: s.Ordinal, From: position, To: target})
-					position = target
-				}
+			from, moved, fetched := portal.step(q, s.Rows)
+			if moved {
+				lastMove = len(op.Moves)
+				op.Moves = append(op.Moves, resourceNativeMove{StatementOrdinal: s.Ordinal, From: from, To: portal.at})
 			}
-			if !strings.HasPrefix(q, "fetch ") || !auditProjectionSQL(q) {
+			if !fetched {
 				continue
 			}
 			op.Fetches++
 			if op.FirstFetchNS == 0 && !s.End.IsZero() {
 				op.FirstFetchNS = s.End.Sub(s.Start).Nanoseconds()
 			}
-			if q == "fetch absolute 1 from "+auditFillCursor {
-				position = 0
-			}
-			position += int64(s.Rows)
 			op.NativeRows += s.Rows
 			op.MaxRow = max(op.MaxRow, s.MaxRow)
 			if s.Rows != len(s.Heads) {
 				problem("native FETCH lacks retained identity headers")
 			}
-			for _, h := range s.Heads {
-				columns, _ := projectionPrefixColumns(h)
-				row, ok := resourceNativeIdentity(columns)
+			fetch := resourceFetch{ordinal: s.Ordinal, move: lastMove}
+			lastMove = -1
+			for i, h := range s.Heads {
+				head, ok := resourceNativeHeadOf(h)
 				if !ok {
 					problem("native FETCH has an undecodable row identity")
 					continue
 				}
-				op.Fetched = resourceAppendRow(op.Fetched, row)
+				op.Fetched = resourceAppendRow(op.Fetched, head.row)
+				fetch.rows = append(fetch.rows, resourceFetchedRow{position: from + int64(i) + 1, head: head})
 			}
+			op.answered = append(op.answered, fetch)
 		}
 		if labelled {
 			byLabel[op.resourceFillKey] = append(byLabel[op.resourceFillKey], len(out.Sources))
 		}
 		out.Sources = append(out.Sources, op)
 	}
-	// The run's complete selected identities come from the existing source operation's log,
-	// not its first/last id range and not the rows a FETCH happened to reach.
+	// The run's complete selected identities come from the source operation's log, not the rows
+	// a FETCH happened to reach.
 	for _, line := range recordsWith(log, "audit projection run", nil) {
 		read, ok := resourceLogInt(line, "read")
 		pid, pidOK := resourceLogInt(line, "backend_pid")

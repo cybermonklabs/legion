@@ -35,16 +35,16 @@ func runTransaction(begin time.Time, d time.Duration, statements ...pgrelay.Stat
 	return pgrelay.Transaction{Conn: 3, PID: 33, Begin: begin, End: begin.Add(d), Statements: statements}
 }
 
-// runHead is the kept head of a native row of audit row id: its header when segment is -1, else a
-// span at segment and ordinal.
+// runHead is the kept head of a native row of audit row id, of the zero generation at
+// PostgreSQL's epoch: its header when segment is -1, else a span at segment and ordinal.
 func runHead(id int64, segment int16, ordinal int64) []byte {
-	cols := make([][]byte, 22)
-	cols[0], cols[1], cols[2], cols[3] = make([]byte, 16), make([]byte, 8), binary.BigEndian.AppendUint64(nil, uint64(id)), []byte{0, 0}
-	if segment >= 0 {
-		cols[3] = []byte{0, 1}
-		cols[4] = binary.BigEndian.AppendUint16(nil, uint16(segment))
-		cols[5] = binary.BigEndian.AppendUint64(nil, uint64(ordinal))
+	identity := audit.ProjectionIdentity{AuditID: id, At: time.UnixMicro(resourcePostgresEpochMicros)}
+	if segment < 0 {
+		return pgrelay.EncodeDataRow(attributionColumns(identity, resourceHeaderRecord))
 	}
+	cols := attributionColumns(identity, resourceSpanRecord)
+	cols[resourceColumnSegment] = binary.BigEndian.AppendUint16(nil, uint16(segment))
+	cols[resourceColumnOrdinal] = binary.BigEndian.AppendUint64(nil, uint64(ordinal))
 	return pgrelay.EncodeDataRow(cols)
 }
 

@@ -467,7 +467,7 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		status, why := resourceGate(served && open && replays && perRow == 0 && !left, "no run was seen serving the replaying candidate row with its transaction open while the row's projection ran", reads.ok())
 		resourceRecord(e, selected, "one-selection-per-row", "run-rows", status, why, "each run transaction declares its NO SCROLL portal once, sends FETCH FORWARD alone and no other selection, and its FETCHes answer each row's header and spans once, through the replays of a run-served row", observed)
 	}
-	rewind, rewindJoined := resourceObservedRewind(txs, resourceIdentity(published[0].Identity), attribution)
+	rewind, rewindJoined := resourceObservedRewind(resourceIdentity(published[0].Identity), attribution)
 	rewindStatus, rewindWhy := resourceGate(rewindJoined, "the measured row lacks an unambiguous native read/fill join", rewind.MaxBackward > 8192)
 	resourceRecord(e, selected, "rewind-same-portal", "measured-8388641-byte-scalar", rewindStatus, rewindWhy, "backward native reposition of this published row's exact 8388641-byte scalar inside one fill exceeds 8192 bytes; redacted interval [11,31)", rewind)
 	resourceJudge(e, selected, "continuity-check", "native-header-and-absolute", complete, "all header/count and coordinate checks passed through full EOF", map[string]any{"rows": pieces, "complete": complete})

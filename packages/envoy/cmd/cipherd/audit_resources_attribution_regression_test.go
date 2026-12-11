@@ -21,56 +21,92 @@ func attributionIdentity(id int64, generation byte) audit.ProjectionIdentity {
 	return audit.ProjectionIdentity{SourceGeneration: [16]byte{generation}, AuditID: id, At: time.Unix(1800000000, int64(generation)*1000).UTC()}
 }
 
-// piece -2 is the row header; -1 is a scalar descriptor. length sizes the descriptor
-// or the captured payload width, never a payload's zero-valued descriptor metadata.
-func attributionHead(id audit.ProjectionIdentity, piece, offset, length, sequence int64, segment int16) []byte {
-	cols := make([][]byte, 22)
-	cols[0] = slices.Clone(id.SourceGeneration[:])
-	cols[1] = binary.BigEndian.AppendUint64(nil, uint64(id.At.UnixMicro()-resourcePostgresEpochMicros))
-	cols[2] = binary.BigEndian.AppendUint64(nil, uint64(id.AuditID))
-	cols[3] = []byte{0, 0}
-	if piece >= -1 {
-		cols[3] = []byte{0, 1}
-		cols[4] = binary.BigEndian.AppendUint16(nil, uint16(segment))
-		cols[5] = binary.BigEndian.AppendUint64(nil, uint64(sequence+piece+1))
-		cols[6] = binary.BigEndian.AppendUint64(nil, uint64(sequence))
-		cols[7] = binary.BigEndian.AppendUint64(nil, uint64(piece))
-		cols[8] = binary.BigEndian.AppendUint64(nil, uint64(offset))
-		cols[9] = binary.BigEndian.AppendUint16(nil, uint16(audit.SpanString))
-		cols[10] = binary.BigEndian.AppendUint64(nil, 0)
-		cols[11] = binary.BigEndian.AppendUint32(nil, 0)
-		cols[12] = []byte{0}
-		if piece == -1 {
-			cols[10] = binary.BigEndian.AppendUint64(nil, uint64(length))
-			cols[11] = binary.BigEndian.AppendUint32(nil, audit.MaxProjectionPayloadBytes)
-		} else {
-			cols[13] = make([]byte, min(int64(128), length-offset))
-		}
-	} else {
-		for i := 14; i < len(cols); i++ {
-			cols[i] = binary.BigEndian.AppendUint64(nil, 2)
-		}
+// attributionColumns are the native columns of a row of id of record kind: its identity and
+// kind, and every other column NULL.
+func attributionColumns(id audit.ProjectionIdentity, kind int16) [][]byte {
+	cols := make([][]byte, resourceColumns)
+	cols[resourceColumnGeneration] = slices.Clone(id.SourceGeneration[:])
+	cols[resourceColumnAt] = binary.BigEndian.AppendUint64(nil, uint64(id.At.UnixMicro()-resourcePostgresEpochMicros))
+	cols[resourceColumnAuditID] = binary.BigEndian.AppendUint64(nil, uint64(id.AuditID))
+	cols[resourceColumnKind] = binary.BigEndian.AppendUint16(nil, uint16(kind))
+	return cols
+}
+
+// attributionHeader is the kept head of id's header row, which counts two spans in each segment.
+func attributionHeader(id audit.ProjectionIdentity) []byte {
+	cols := attributionColumns(id, resourceHeaderRecord)
+	for i := resourceColumnCounts; i < resourceColumns; i++ {
+		cols[i] = binary.BigEndian.AppendUint64(nil, 2)
 	}
+	return pgrelay.EncodeDataRow(cols)
+}
+
+// attributionString is the columns of a span row of id's string scalar at segment and sequence:
+// its piece, -1 for its descriptor, at the byte offset that piece starts, with zero descriptor
+// metadata and no data.
+func attributionString(id audit.ProjectionIdentity, segment int16, sequence, piece int64) [][]byte {
+	cols := attributionColumns(id, resourceSpanRecord)
+	cols[resourceColumnSegment] = binary.BigEndian.AppendUint16(nil, uint16(segment))
+	cols[resourceColumnOrdinal] = binary.BigEndian.AppendUint64(nil, uint64(sequence+piece+1))
+	cols[resourceColumnSequence] = binary.BigEndian.AppendUint64(nil, uint64(sequence))
+	cols[resourceColumnPiece] = binary.BigEndian.AppendUint64(nil, uint64(piece))
+	cols[resourceColumnOffset] = binary.BigEndian.AppendUint64(nil, uint64(max(piece, 0)*audit.MaxProjectionPayloadBytes))
+	cols[resourceColumnSpanKind] = binary.BigEndian.AppendUint16(nil, uint16(audit.SpanString))
+	cols[resourceColumnLength] = binary.BigEndian.AppendUint64(nil, 0)
+	cols[resourceColumnPieceBytes] = binary.BigEndian.AppendUint32(nil, 0)
+	cols[resourceColumnBoolean] = []byte{0}
+	return cols
+}
+
+// attributionDescriptor is the kept head of the descriptor of id's string scalar at segment and
+// sequence, length bytes long in pieces of audit.MaxProjectionPayloadBytes.
+func attributionDescriptor(id audit.ProjectionIdentity, segment int16, sequence, length int64) []byte {
+	cols := attributionString(id, segment, sequence, -1)
+	cols[resourceColumnLength] = binary.BigEndian.AppendUint64(nil, uint64(length))
+	cols[resourceColumnPieceBytes] = binary.BigEndian.AppendUint32(nil, audit.MaxProjectionPayloadBytes)
+	return pgrelay.EncodeDataRow(cols)
+}
+
+// attributionPayload is the kept head of piece of that scalar: the first 256 bytes of its row, as
+// the relay keeps them, whose data column's length word counts the piece's whole width.
+func attributionPayload(id audit.ProjectionIdentity, segment int16, sequence, length, piece int64) []byte {
+	cols := attributionString(id, segment, sequence, piece)
+	width := min(audit.MaxProjectionPayloadBytes, length-piece*audit.MaxProjectionPayloadBytes)
+	cols[resourceColumnData] = make([]byte, min(128, width))
 	head := pgrelay.EncodeDataRow(cols)
-	if piece >= 0 {
-		dataLengthAt := 2
-		for _, col := range cols[:13] {
-			dataLengthAt += 4 + len(col)
-		}
-		// Keep exactly the prefix the relay retains, without allocating the uncaptured payload.
-		binary.BigEndian.PutUint32(head[dataLengthAt:], uint32(min(int64(262144), length-offset)))
+	dataLengthAt := 2
+	for _, col := range cols[:resourceColumnData] {
+		dataLengthAt += 4 + len(col)
 	}
+	// Keep exactly the prefix the relay retains, without allocating the uncaptured payload.
+	binary.BigEndian.PutUint32(head[dataLengthAt:], uint32(width))
 	return head[:min(len(head), 256)]
 }
 
-func attributionTx(read uint64, fill, conn, ordinal int, kind string, fetches ...pgrelay.Statement) pgrelay.Transaction {
+// attributionSource is a source transaction a fixture built, with a handle on each statement and
+// head a case changes, so that a change lands where the case names, whatever their order.
+type attributionSource struct {
+	pgrelay.Transaction
+	// declare is the DECLARE, closing the portal's CLOSE and commit the COMMIT that ends the
+	// transaction; sent are the statements between the DECLARE and the CLOSE, in their order.
+	declare, closing, commit *pgrelay.Statement
+	sent                     []*pgrelay.Statement
+	// A per-row fill's builder names its statements: header is the FETCH of the row's header,
+	// scalar the FETCH of its scalar's descriptor and first pieces, replayMove and replay the MOVE
+	// ABSOLUTE back and the FETCH that answers a piece again; descriptor and replayed are those
+	// two heads. Each is nil where the builder sent none.
+	header, scalar, replayMove, replay *pgrelay.Statement
+	descriptor, replayed               []byte
+}
+
+func attributionTx(read uint64, fill, conn, ordinal int, kind string, sent ...pgrelay.Statement) attributionSource {
 	cursor, scroll := auditFillCursor, "scroll"
 	if kind == "run" {
 		cursor, scroll = auditRunCursor, "no scroll"
 	}
 	declare := fmt.Sprintf("declare %s %s cursor without hold for WITH selected AS MATERIALIZED (SELECT a.id FROM audit AS a) SELECT * FROM selected /* audit_projection_read %d %d */", cursor, scroll, read, fill)
 	statements := []pgrelay.Statement{{SQL: runSQLBegin}, {SQL: runSQLIdle}, {SQL: declare}}
-	statements = append(statements, fetches...)
+	statements = append(statements, sent...)
 	statements = append(statements, pgrelay.Statement{SQL: "close " + cursor}, pgrelay.Statement{SQL: "commit"})
 	at := time.Unix(1800000000, 0)
 	for i := range statements {
@@ -79,7 +115,7 @@ func attributionTx(read uint64, fill, conn, ordinal int, kind string, fetches ..
 		s.Start, s.End, s.Ready, s.Status = at, at.Add(time.Millisecond), at.Add(2*time.Millisecond), 'T'
 		for _, h := range s.Heads {
 			_, widths := projectionPrefixColumns(h)
-			size := int64(7 + 22*4)
+			size := int64(7 + resourceColumns*4)
 			for _, width := range widths {
 				size += int64(max(width, 0))
 			}
@@ -87,14 +123,40 @@ func attributionTx(read uint64, fill, conn, ordinal int, kind string, fetches ..
 		}
 	}
 	statements[len(statements)-1].Status = 'I'
-	return pgrelay.Transaction{Conn: conn, PID: uint32(conn + 100), Begin: at, End: at.Add(time.Second), Statements: statements}
+	source := attributionSource{
+		Transaction: pgrelay.Transaction{Conn: conn, PID: uint32(conn + 100), Begin: at, End: at.Add(time.Second), Statements: statements},
+		declare:     &statements[2],
+		closing:     &statements[len(statements)-2],
+		commit:      &statements[len(statements)-1],
+	}
+	for i := range sent {
+		source.sent = append(source.sent, &statements[3+i])
+	}
+	return source
+}
+
+// attributionTxs are the relay's transactions of sources, in order.
+func attributionTxs(sources ...attributionSource) []pgrelay.Transaction {
+	txs := make([]pgrelay.Transaction, 0, len(sources))
+	for _, s := range sources {
+		txs = append(txs, s.Transaction)
+	}
+	return txs
 }
 
 func attributionFetch(sql string, heads ...[]byte) pgrelay.Statement {
 	return pgrelay.Statement{SQL: sql, Rows: len(heads), Heads: heads}
 }
 
-func attributionFill(id audit.ProjectionIdentity, read uint64, fill int, tx pgrelay.Transaction, run uint64, windows int, done, success bool) map[string]any {
+// attributionSwap puts with in the place of head among the heads s answered, and counts its rows
+// again. With nothing, s answers head no more.
+func attributionSwap(s *pgrelay.Statement, head []byte, with ...[]byte) {
+	at := slices.IndexFunc(s.Heads, func(h []byte) bool { return &h[0] == &head[0] })
+	s.Heads = slices.Replace(s.Heads, at, at+1, with...)
+	s.Rows = len(s.Heads)
+}
+
+func attributionFill(id audit.ProjectionIdentity, read uint64, fill int, tx attributionSource, run uint64, windows int, done, success bool) map[string]any {
 	row := resourceIdentity(id)
 	message := "audit projection fill"
 	if run != 0 {
@@ -120,12 +182,15 @@ func attributionLog(lines ...map[string]any) string {
 	return b.String()
 }
 
-func attributionSingle(id audit.ProjectionIdentity, read uint64, fill, ordinal int) pgrelay.Transaction {
-	return attributionTx(read, fill, 3, ordinal, "fill",
-		attributionFetch("fetch absolute 1 from "+auditFillCursor, attributionHead(id, -2, 0, 0, 0, 0)),
-		attributionFetch("fetch forward 16 from "+auditFillCursor,
-			attributionHead(id, -1, 0, resourceMeasuredScalarBytes, 2, 6),
-			attributionHead(id, 0, 0, resourceMeasuredScalarBytes, 2, 6)))
+// attributionSingle is a per-row fill that answers id's header, then its scalar's descriptor and
+// piece 0 in one FETCH.
+func attributionSingle(id audit.ProjectionIdentity, read uint64, fill, ordinal int) attributionSource {
+	descriptor := attributionDescriptor(id, 6, 2, resourceMeasuredScalarBytes)
+	s := attributionTx(read, fill, 3, ordinal, "fill",
+		attributionFetch("fetch absolute 1 from "+auditFillCursor, attributionHeader(id)),
+		attributionFetch("fetch forward 16 from "+auditFillCursor, descriptor, attributionPayload(id, 6, 2, resourceMeasuredScalarBytes, 0)))
+	s.header, s.scalar, s.descriptor = s.sent[0], s.sent[1], descriptor
+	return s
 }
 
 func TestResourceAttributionMixedRowsAndRepeatedReads(t *testing.T) {
@@ -133,7 +198,7 @@ func TestResourceAttributionMixedRowsAndRepeatedReads(t *testing.T) {
 	a, b := attributionIdentity(7, 1), attributionIdentity(7, 2)
 	first, other, repeat := attributionSingle(a, 11, 1, 0), attributionSingle(b, 12, 1, 20), attributionSingle(a, 13, 1, 40)
 	log := attributionLog(attributionFill(b, 12, 1, other, 0, 3, true, true), attributionFill(a, 13, 1, repeat, 0, 4, true, true), attributionFill(a, 11, 1, first, 0, 2, true, true))
-	got := resourceFillObservations(log, []pgrelay.Transaction{repeat, first, other})
+	got := resourceFillObservations(log, attributionTxs(repeat, first, other))
 	if status, _ := got.selectionStatus(); status != auditPass || len(got.Reads) != 3 || len(got.Fills) != 3 {
 		t.Fatalf("mixed/repeated reads: %+v", got)
 	}
@@ -148,9 +213,9 @@ func TestResourceAttributionMixedRowsAndRepeatedReads(t *testing.T) {
 		}
 	}
 	// A failed attempt and its later complete retry remain different reads of the same row.
-	first.Statements[len(first.Statements)-1].SQL = "rollback"
+	first.commit.SQL = "rollback"
 	failed := attributionFill(a, 11, 1, first, 0, 2, false, false)
-	retry := resourceFillObservations(attributionLog(failed, attributionFill(a, 13, 1, repeat, 0, 4, true, true)), []pgrelay.Transaction{first, repeat})
+	retry := resourceFillObservations(attributionLog(failed, attributionFill(a, 13, 1, repeat, 0, 4, true, true)), attributionTxs(first, repeat))
 	if len(retry.Problems) != 0 || len(retry.Reads) != 2 || !retry.Reads[0].Failed || retry.Reads[0].Complete || !retry.Reads[1].Complete || retry.Reads[0].Read == retry.Reads[1].Read {
 		t.Fatalf("failed attempt and retry lost their identities: %+v", retry)
 	}
@@ -159,44 +224,51 @@ func TestResourceAttributionMixedRowsAndRepeatedReads(t *testing.T) {
 func TestResourceAttributionRejectsMissingAmbiguousAndForeignJoins(t *testing.T) {
 	t.Parallel()
 	id := attributionIdentity(7, 1)
-	for _, name := range []string{"missing label", "malformed label", "duplicate label suffix", "missing log", "duplicate log", "duplicate native operation", "missing native header", "foreign generation", "foreign time", "wrong backend", "missing window count", "fill gap", "mixed rows in one transaction"} {
-		t.Run(name, func(t *testing.T) {
+	const (
+		label    = "source DECLARE has a missing, malformed or conflicting read/fill identity"
+		columns  = "caller fill has missing, invalid or repeated join columns"
+		disagree = "caller fill disagrees with native row, backend, membership or statement count"
+	)
+	// joinCase is what a case changes: the fill's transaction and its caller fill's log line, the
+	// relay's other transactions, and the log's lines, which hold that line.
+	type joinCase struct {
+		tx     attributionSource
+		line   map[string]any
+		others []attributionSource
+		lines  []map[string]any
+	}
+	// Each case breaks one join, and names the selection status and the problem that break causes.
+	for _, c := range []struct {
+		name    string
+		mutate  func(f *joinCase)
+		status  auditStatus
+		problem string
+	}{
+		{"missing label", func(f *joinCase) { f.tx.declare.SQL = strings.Split(f.tx.declare.SQL, " /*")[0] }, auditUnknown, label},
+		{"malformed label", func(f *joinCase) { f.tx.declare.SQL = strings.Replace(f.tx.declare.SQL, "read 11", "read 011", 1) }, auditUnknown, label},
+		{"duplicate label suffix", func(f *joinCase) { f.tx.declare.SQL += " /* audit_projection_read 11 1 */" }, auditUnknown, label},
+		{"missing log", func(f *joinCase) { f.lines = nil }, auditUnknown, "source operation lacks a complete log/native join or confirmed end"},
+		{"duplicate log", func(f *joinCase) { f.lines = append(f.lines, f.line) }, auditUnknown, columns},
+		{"duplicate native operation", func(f *joinCase) { f.others = append(f.others, attributionSingle(id, 11, 1, 20)) }, auditFail, "caller fill has no unique native operation"},
+		{"missing native header", func(f *joinCase) { f.tx.header.Heads = nil }, auditUnknown, "native FETCH lacks retained identity headers"},
+		{"foreign generation", func(f *joinCase) { f.line["generation"] = resourceIdentity(attributionIdentity(7, 2)).Generation }, auditUnknown, disagree},
+		{"foreign time", func(f *joinCase) { f.line["at"] = id.At.Add(time.Microsecond).Format(time.RFC3339Nano) }, auditUnknown, disagree},
+		{"wrong backend", func(f *joinCase) { f.line["backend_pid"] = f.tx.PID + 1 }, auditUnknown, disagree},
+		{"missing window count", func(f *joinCase) { delete(f.line, "window_calls") }, auditUnknown, columns},
+		{"fill gap", func(f *joinCase) { f.line["fill"] = 2 }, auditUnknown, "read has mixed rows, a fill gap, or fills after completion/failure"},
+		{"mixed rows in one transaction", func(f *joinCase) {
+			attributionSwap(f.tx.scalar, f.tx.descriptor, attributionPayload(attributionIdentity(8, 1), 6, 2, resourceMeasuredScalarBytes, 0))
+		}, auditUnknown, disagree},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			tx := attributionSingle(id, 11, 1, 0)
-			line := attributionFill(id, 11, 1, tx, 0, 2, true, true)
-			lines, txs := []map[string]any{line}, []pgrelay.Transaction{tx}
-			switch name {
-			case "missing label":
-				tx.Statements[2].SQL = strings.Split(tx.Statements[2].SQL, " /*")[0]
-			case "malformed label":
-				tx.Statements[2].SQL = strings.Replace(tx.Statements[2].SQL, "read 11", "read 011", 1)
-			case "duplicate label suffix":
-				tx.Statements[2].SQL += " /* audit_projection_read 11 1 */"
-			case "missing log":
-				lines = nil
-			case "duplicate log":
-				lines = append(lines, line)
-			case "duplicate native operation":
-				txs = append(txs, attributionSingle(id, 11, 1, 20))
-			case "missing native header":
-				tx.Statements[3].Heads = nil
-			case "foreign generation":
-				line["generation"] = resourceIdentity(attributionIdentity(7, 2)).Generation
-			case "foreign time":
-				line["at"] = id.At.Add(time.Microsecond).Format(time.RFC3339Nano)
-			case "wrong backend":
-				line["backend_pid"] = tx.PID + 1
-			case "missing window count":
-				delete(line, "window_calls")
-			case "fill gap":
-				line["fill"] = 2
-			case "mixed rows in one transaction":
-				tx.Statements[4].Heads[0] = attributionHead(attributionIdentity(8, 1), 0, 0, resourceMeasuredScalarBytes, 2, 6)
-			}
-			got := resourceFillObservations(attributionLog(lines...), txs)
-			status, _ := got.selectionStatus()
-			if status == auditPass || len(got.Problems) == 0 {
-				t.Fatalf("%s was treated as an attributed pass: %+v", name, got)
+			f := joinCase{tx: attributionSingle(id, 11, 1, 0)}
+			f.line = attributionFill(id, 11, 1, f.tx, 0, 2, true, true)
+			f.lines = []map[string]any{f.line}
+			c.mutate(&f)
+			got := resourceFillObservations(attributionLog(f.lines...), attributionTxs(append([]attributionSource{f.tx}, f.others...)...))
+			if status, _ := got.selectionStatus(); status != c.status || !slices.Contains(got.Problems, c.problem) {
+				t.Fatalf("%s: status %s with problems %q, want %s with %q: %+v", c.name, status, got.Problems, c.status, c.problem, got)
 			}
 		})
 	}
@@ -205,10 +277,10 @@ func TestResourceAttributionRejectsMissingAmbiguousAndForeignJoins(t *testing.T)
 func TestResourceAttributionSharedRunAndFallbackCosts(t *testing.T) {
 	t.Parallel()
 	a, b, c := attributionIdentity(7, 1), attributionIdentity(8, 1), attributionIdentity(9, 1)
-	run := attributionTx(20, 0, 4, 10, "run", attributionFetch(runSQLFetch, attributionHead(a, -2, 0, 0, 0, 0), attributionHead(b, -2, 0, 0, 0, 0)))
+	run := attributionTx(20, 0, 4, 10, "run", attributionFetch(runSQLFetch, attributionHeader(a), attributionHeader(b)))
 	fallback := attributionSingle(b, 23, 1, 50)
 	log := attributionLog(map[string]any{"message": "audit projection run", "read": 20, "backend_pid": run.PID, "selected_rows": []audit.ProjectionIdentity{a, b, c}}, attributionFill(a, 21, 1, run, 20, 2, true, true), attributionFill(b, 22, 1, run, 20, 0, false, false), attributionFill(b, 23, 1, fallback, 0, 3, true, true))
-	got := resourceFillObservations(log, []pgrelay.Transaction{run, fallback})
+	got := resourceFillObservations(log, attributionTxs(run, fallback))
 	if len(got.Problems) != 0 || len(got.Sources[0].Selected) != 3 || len(got.Sources[0].Fetched) != 2 || len(got.Reads) != 3 {
 		t.Fatalf("shared source/fallback lost actual membership: %+v", got)
 	}
@@ -252,131 +324,134 @@ func TestResourceAttributionSharedRunAndFallbackCosts(t *testing.T) {
 func TestResourceAttributionScalarRewindIsolation(t *testing.T) {
 	t.Parallel()
 	measured, foreign := attributionIdentity(7, 1), attributionIdentity(8, 1)
-	piece := func(id audit.ProjectionIdentity, high bool, length, sequence int64, segment int16) []byte {
-		if high {
-			return attributionHead(id, 4, 4*262144, length, sequence, segment)
-		}
-		return attributionHead(id, 0, 0, length, sequence, segment)
-	}
-	transaction := func(id audit.ProjectionIdentity, read uint64, fill, ordinal int, length int64, replay, high bool) pgrelay.Transaction {
-		heads := [][]byte{attributionHead(id, -1, 0, length, 2, 6)}
+	row := resourceIdentity(measured)
+	// transaction is a per-row fill of id's string scalar at segment 6 and sequence 2: its header,
+	// a MOVE ABSOLUTE forward, then its descriptor and piece 0, or pieces 0 through 4 where high;
+	// on a replay, a MOVE ABSOLUTE back to the descriptor's row and a FETCH of piece 0 again.
+	transaction := func(id audit.ProjectionIdentity, read uint64, fill, ordinal int, length int64, replay, high bool) attributionSource {
+		heads := [][]byte{attributionDescriptor(id, 6, 2, length)}
 		last := int64(0)
 		if high {
 			last = 4
 		}
 		for i := int64(0); i <= last; i++ {
-			heads = append(heads, attributionHead(id, i, i*262144, length, 2, 6))
+			heads = append(heads, attributionPayload(id, 6, 2, length, i))
 		}
-		fetches := []pgrelay.Statement{attributionFetch("fetch absolute 1 from "+auditFillCursor, attributionHead(id, -2, 0, 0, 0, 0)), {SQL: "move absolute 15 in " + auditFillCursor}, attributionFetch("fetch forward 16 from "+auditFillCursor, heads...)}
+		sent := []pgrelay.Statement{attributionFetch("fetch absolute 1 from "+auditFillCursor, attributionHeader(id)), {SQL: "move absolute 15 in " + auditFillCursor}, attributionFetch("fetch forward 16 from "+auditFillCursor, heads...)}
+		var replayed []byte
 		if replay {
-			fetches = append(fetches, pgrelay.Statement{SQL: "move absolute 16 in " + auditFillCursor}, attributionFetch("fetch forward 16 from "+auditFillCursor, piece(id, false, length, 2, 6)))
+			replayed = attributionPayload(id, 6, 2, length, 0)
+			sent = append(sent, pgrelay.Statement{SQL: "move absolute 16 in " + auditFillCursor}, attributionFetch("fetch forward 16 from "+auditFillCursor, replayed))
 		}
-		return attributionTx(read, fill, 3, ordinal, "fill", fetches...)
+		f := attributionTx(read, fill, 3, ordinal, "fill", sent...)
+		f.header, f.scalar, f.descriptor = f.sent[0], f.sent[2], heads[0]
+		if replay {
+			f.replayMove, f.replay, f.replayed = f.sent[3], f.sent[4], replayed
+		}
+		return f
 	}
 	large := transaction(foreign, 30, 1, 0, 160<<20, true, true)
 	first := transaction(measured, 31, 1, 20, resourceMeasuredScalarBytes, false, true)
 	repeat := transaction(measured, 32, 1, 40, resourceMeasuredScalarBytes, false, false)
 	log := attributionLog(attributionFill(foreign, 30, 1, large, 0, 2, true, true), attributionFill(measured, 31, 1, first, 0, 2, true, true), attributionFill(measured, 32, 1, repeat, 0, 2, true, true))
-	txs := []pgrelay.Transaction{large, first, repeat}
-	joined := resourceFillObservations(log, txs)
-	got, known := resourceObservedRewind(txs, resourceIdentity(measured), joined)
+	joined := resourceFillObservations(log, attributionTxs(large, first, repeat))
+	got, known := resourceObservedRewind(row, joined)
 	if !known || got.MaxBackward != 0 {
 		t.Fatalf("foreign large scalar/repeated read supplied rewind: %+v, joined=%+v", got, joined)
 	}
 	// Nor can two caller fills of one complete read supply a same-fill rewind.
 	secondFill := transaction(measured, 31, 2, 40, resourceMeasuredScalarBytes, false, false)
 	// A real continuation can fetch only payloads; its descriptor belongs to this read.
-	secondFill.Statements[5].Heads = secondFill.Statements[5].Heads[1:]
-	secondFill.Statements[5].Rows--
-	joined = resourceFillObservations(attributionLog(attributionFill(measured, 31, 1, first, 0, 2, false, true), attributionFill(measured, 31, 2, secondFill, 0, 2, true, true)), []pgrelay.Transaction{first, secondFill})
-	if got, known = resourceObservedRewind([]pgrelay.Transaction{first, secondFill}, resourceIdentity(measured), joined); !known || got.MaxBackward != 0 {
+	attributionSwap(secondFill.scalar, secondFill.descriptor)
+	joined = resourceFillObservations(attributionLog(attributionFill(measured, 31, 1, first, 0, 2, false, true), attributionFill(measured, 31, 2, secondFill, 0, 2, true, true)), attributionTxs(first, secondFill))
+	if got, known = resourceObservedRewind(row, joined); !known || got.MaxBackward != 0 {
 		t.Fatalf("separate fills supplied rewind: %+v, %+v", got, joined)
 	}
 	positive := transaction(measured, 33, 1, 60, resourceMeasuredScalarBytes, true, true)
-	joined = resourceFillObservations(attributionLog(attributionFill(measured, 33, 1, positive, 0, 3, true, true)), []pgrelay.Transaction{positive})
-	got, known = resourceObservedRewind([]pgrelay.Transaction{positive}, resourceIdentity(measured), joined)
-	if !known || got.MaxBackward != 5*262144 || got.Read != 33 || got.Fill != 1 || got.Segment != 6 || got.Sequence != 2 || got.MoveOrdinal != 66 || got.FetchOrdinal != 67 || got.Native.DeclareOrdinal != 62 || got.FromOffset != 5*262144 || got.ToOffset != 0 || got.FromOrdinal != 21 || got.ToOrdinal != 17 {
+	joined = resourceFillObservations(attributionLog(attributionFill(measured, 33, 1, positive, 0, 3, true, true)), attributionTxs(positive))
+	got, known = resourceObservedRewind(row, joined)
+	if !known || got.MaxBackward != 5*audit.MaxProjectionPayloadBytes || got.Read != 33 || got.Fill != 1 || got.Segment != 6 || got.Sequence != 2 || got.MoveOrdinal != 66 || got.FetchOrdinal != 67 || got.Native.DeclareOrdinal != 62 || got.FromOffset != 5*audit.MaxProjectionPayloadBytes || got.ToOffset != 0 || got.FromOrdinal != 21 || got.ToOrdinal != 17 {
 		t.Fatalf("same-fill scalar witness lost its exact coordinates: %+v / %+v", got, joined)
 	}
-	for _, dimension := range []string{"segment", "sequence", "scalar length", "scalar kind", "no backward MOVE", "missing join"} {
-		t.Run(dimension, func(t *testing.T) {
-			tx := transaction(measured, 33, 1, 60, resourceMeasuredScalarBytes, true, true)
-			switch dimension {
-			case "segment":
-				tx.Statements[7].Heads = [][]byte{
-					attributionHead(measured, -1, 0, resourceMeasuredScalarBytes, 2, 7),
-					piece(measured, false, resourceMeasuredScalarBytes, 2, 7)}
-				tx.Statements[7].Rows = len(tx.Statements[7].Heads)
-			case "sequence":
-				tx.Statements[7].Heads = [][]byte{
-					attributionHead(measured, -1, 0, resourceMeasuredScalarBytes, 3, 6),
-					piece(measured, false, resourceMeasuredScalarBytes, 3, 6)}
-				tx.Statements[7].Rows = len(tx.Statements[7].Heads)
-			case "scalar length":
-				// The whole other scalar, descriptor included, has the wrong decoded length.
-				tx = transaction(measured, 33, 1, 60, 160<<20, true, true)
-			case "scalar kind":
-				for _, statement := range []int{5, 7} {
-					for _, head := range tx.Statements[statement].Heads {
-						c, _ := projectionPrefixColumns(head)
-						binary.BigEndian.PutUint16(c[9], uint16(audit.SpanNumber))
-					}
+	// rewindCase is what a case changes: the positive fill above, the relay's other transactions
+	// and the log's lines, which hold the fill's caller fill.
+	type rewindCase struct {
+		fill   attributionSource
+		others []attributionSource
+		lines  []map[string]any
+	}
+	// Each case changes one thing of the positive fill. It names the attribution problem that
+	// change causes, "" for none; whether the rewind stays known; and the native rows the fill's
+	// MOVEs traverse, which the observation keeps beside a zero rewind, 0 where no fill joins.
+	for _, c := range []struct {
+		name      string
+		mutate    func(f *rewindCase)
+		problem   string
+		known     bool
+		traversed int64
+	}{
+		{"segment", func(f *rewindCase) {
+			attributionSwap(f.fill.replay, f.fill.replayed,
+				attributionDescriptor(measured, 7, 2, resourceMeasuredScalarBytes), attributionPayload(measured, 7, 2, resourceMeasuredScalarBytes, 0))
+		}, "", true, 19},
+		{"sequence", func(f *rewindCase) {
+			attributionSwap(f.fill.replay, f.fill.replayed,
+				attributionDescriptor(measured, 6, 3, resourceMeasuredScalarBytes), attributionPayload(measured, 6, 3, resourceMeasuredScalarBytes, 0))
+		}, "", true, 19},
+		// The whole other scalar, descriptor included, has the wrong decoded length.
+		{"scalar length", func(f *rewindCase) { f.fill = transaction(measured, 33, 1, 60, 160<<20, true, true) }, "", true, 19},
+		{"scalar kind", func(f *rewindCase) {
+			for _, s := range []*pgrelay.Statement{f.fill.scalar, f.fill.replay} {
+				for _, head := range s.Heads {
+					cols, _ := projectionPrefixColumns(head)
+					binary.BigEndian.PutUint16(cols[resourceColumnSpanKind], uint16(audit.SpanNumber))
 				}
-			case "no backward MOVE":
-				tx.Statements[6].SQL = "move absolute 30 in " + auditFillCursor
 			}
-			log := attributionLog(attributionFill(measured, 33, 1, tx, 0, 3, true, true))
-			if dimension == "missing join" {
-				log = ""
+		}, "", true, 19},
+		{"no backward MOVE", func(f *rewindCase) { f.fill.replayMove.SQL = "move absolute 30 in " + auditFillCursor }, "", true, 23},
+		{"missing join", func(f *rewindCase) { f.lines = nil }, "source operation lacks a complete log/native join or confirmed end", false, 0},
+		{"missing descriptor", func(f *rewindCase) { attributionSwap(f.fill.scalar, f.fill.descriptor) }, "", false, 18},
+		{"descriptor from another read", func(f *rewindCase) {
+			attributionSwap(f.fill.scalar, f.fill.descriptor)
+			other := attributionSingle(measured, 34, 1, 80)
+			f.others = append(f.others, other)
+			f.lines = append(f.lines, attributionFill(measured, 34, 1, other, 0, 1, true, true))
+		}, "", false, 18},
+		{"conflicting descriptor", func(f *rewindCase) {
+			f.fill.replay.Heads = append(f.fill.replay.Heads, attributionDescriptor(measured, 6, 2, resourceMeasuredScalarBytes+1))
+			f.fill.replay.Rows = len(f.fill.replay.Heads)
+		}, "", false, 19},
+		{"descriptor ordinal", func(f *rewindCase) {
+			cols, _ := projectionPrefixColumns(f.fill.descriptor)
+			binary.BigEndian.PutUint64(cols[resourceColumnOrdinal], 3)
+		}, "", false, 19},
+		{"payload offset", func(f *rewindCase) {
+			cols, _ := projectionPrefixColumns(f.fill.replayed)
+			binary.BigEndian.PutUint64(cols[resourceColumnOffset], 1)
+		}, "", false, 19},
+		{"payload descriptor metadata", func(f *rewindCase) {
+			cols, _ := projectionPrefixColumns(f.fill.replayed)
+			binary.BigEndian.PutUint64(cols[resourceColumnLength], uint64(resourceMeasuredScalarBytes))
+			binary.BigEndian.PutUint32(cols[resourceColumnPieceBytes], audit.MaxProjectionPayloadBytes)
+		}, "", false, 19},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := rewindCase{fill: transaction(measured, 33, 1, 60, resourceMeasuredScalarBytes, true, true)}
+			f.lines = []map[string]any{attributionFill(measured, 33, 1, f.fill, 0, 3, true, true)}
+			c.mutate(&f)
+			a := resourceFillObservations(attributionLog(f.lines...), attributionTxs(append([]attributionSource{f.fill}, f.others...)...))
+			if c.problem == "" && len(a.Problems) != 0 || c.problem != "" && !slices.Contains(a.Problems, c.problem) {
+				t.Fatalf("%s: attribution problems %q, want %q (none where empty)", c.name, a.Problems, c.problem)
 			}
-			a := resourceFillObservations(log, []pgrelay.Transaction{tx})
-			w, known := resourceObservedRewind([]pgrelay.Transaction{tx}, resourceIdentity(measured), a)
-			if dimension == "missing join" && known || dimension != "missing join" && (!known || w.MaxBackward != 0) {
-				t.Errorf("%s supplied a scalar rewind: %+v, known=%t", dimension, w, known)
+			want := resourceRewindObservation{Row: row, ScalarBytes: resourceMeasuredScalarBytes}
+			if c.traversed != 0 {
+				want.resourceFillKey, want.Native, want.Traversed, want.FirstFetchNS = resourceFillKey{Read: 33, Fill: 1}, a.Sources[0].Native, c.traversed, time.Millisecond.Nanoseconds()
+			}
+			if w, known := resourceObservedRewind(row, a); known != c.known || w != want {
+				t.Errorf("%s: rewind %+v, known=%t; want %+v, known=%t", c.name, w, known, want, c.known)
 			}
 		})
 	}
-	t.Run("native descriptor association", func(t *testing.T) {
-		for _, missing := range []string{"missing descriptor", "descriptor from another read", "conflicting descriptor", "descriptor ordinal", "payload offset", "payload descriptor metadata"} {
-			t.Run(missing, func(t *testing.T) {
-				tx := transaction(measured, 33, 1, 60, resourceMeasuredScalarBytes, true, true)
-				switch missing {
-				case "missing descriptor", "descriptor from another read":
-					tx.Statements[5].Heads = tx.Statements[5].Heads[1:]
-					tx.Statements[5].Rows--
-				case "conflicting descriptor":
-					tx.Statements[7].Heads = append(tx.Statements[7].Heads,
-						attributionHead(measured, -1, 0, resourceMeasuredScalarBytes+1, 2, 6))
-					tx.Statements[7].Rows++
-				case "descriptor ordinal":
-					c, _ := projectionPrefixColumns(tx.Statements[5].Heads[0])
-					binary.BigEndian.PutUint64(c[5], 3)
-				case "payload offset":
-					c, _ := projectionPrefixColumns(tx.Statements[7].Heads[0])
-					binary.BigEndian.PutUint64(c[8], 1)
-				case "payload descriptor metadata":
-					c, _ := projectionPrefixColumns(tx.Statements[7].Heads[0])
-					binary.BigEndian.PutUint64(c[10], uint64(resourceMeasuredScalarBytes))
-					binary.BigEndian.PutUint32(c[11], audit.MaxProjectionPayloadBytes)
-				}
-				txs := []pgrelay.Transaction{tx}
-				lines := []map[string]any{attributionFill(measured, 33, 1, tx, 0, 3, true, true)}
-				if missing == "descriptor from another read" {
-					other := attributionSingle(measured, 34, 1, 80)
-					txs = append(txs, other)
-					lines = append(lines, attributionFill(measured, 34, 1, other, 0, 1, true, true))
-				}
-				a := resourceFillObservations(attributionLog(lines...), txs)
-				if len(a.Problems) != 0 {
-					t.Fatal(a.Problems)
-				}
-				w, known := resourceObservedRewind(txs, resourceIdentity(measured), a)
-				if known || w.MaxBackward != 0 || w.Read != 33 || w.Native != a.Sources[0].Native || w.Traversed == 0 || w.FirstFetchNS != time.Millisecond.Nanoseconds() {
-					t.Fatalf("%s invented descriptor-bound evidence or lost safe fill metrics: %+v, known=%t", missing, w, known)
-				}
-			})
-		}
-	})
 }
 
 func TestResourceAttributionRunIdentityIsolation(t *testing.T) {
@@ -384,12 +459,12 @@ func TestResourceAttributionRunIdentityIsolation(t *testing.T) {
 	target, foreign := attributionIdentity(7, 1), attributionIdentity(7, 2)
 	tail := attributionIdentity(8, 2)
 	run := attributionTx(40, 0, 4, 0, "run",
-		attributionFetch(runSQLFetch, attributionHead(foreign, -2, 0, 0, 0, 0)),
-		attributionFetch(runSQLFetch, attributionHead(tail, -2, 0, 0, 0, 0)))
-	if served, open := resourceRunServedOpen([]pgrelay.Transaction{run}, target); served || open {
+		attributionFetch(runSQLFetch, attributionHeader(foreign)),
+		attributionFetch(runSQLFetch, attributionHeader(tail)))
+	if served, open := resourceRunServedOpen(attributionTxs(run), target); served || open {
 		t.Fatalf("another generation with the same audit id served target: served=%t open=%t", served, open)
 	}
-	if served, open := resourceRunServedOpen([]pgrelay.Transaction{run}, foreign); !served || !open {
+	if served, open := resourceRunServedOpen(attributionTxs(run), foreign); !served || !open {
 		t.Fatalf("actual run member lost its open-run witness: served=%t open=%t", served, open)
 	}
 	fill := attributionSingle(target, 41, 1, 20)
@@ -409,7 +484,7 @@ func TestResourceAttributionRunIdentityIsolation(t *testing.T) {
 	if fills, left := resourceRowPerRowServed(log, later); fills != 0 || left {
 		t.Fatalf("another time with the same generation/id borrowed counts: %d %t", fills, left)
 	}
-	if served, open := resourceRunServedOpen([]pgrelay.Transaction{run}, later); served || open {
+	if served, open := resourceRunServedOpen(attributionTxs(run), later); served || open {
 		t.Fatalf("another time borrowed run membership: %t %t", served, open)
 	}
 }
@@ -420,7 +495,7 @@ func TestResourceAttributionBackendLogWindows(t *testing.T) {
 	first, second := attributionSingle(id, 51, 1, 0), attributionSingle(id, 52, 1, 20)
 	at := first.Begin
 	first.End, second.End = at.Add(3*time.Millisecond), at.Add(9*time.Millisecond)
-	a := resourceFillObservations(attributionLog(attributionFill(id, 51, 1, first, 0, 1, true, true), attributionFill(id, 52, 1, second, 0, 1, true, true)), []pgrelay.Transaction{first, second})
+	a := resourceFillObservations(attributionLog(attributionFill(id, 51, 1, first, 0, 1, true, true), attributionFill(id, 52, 1, second, 0, 1, true, true)), attributionTxs(first, second))
 	if len(a.Problems) != 0 {
 		t.Fatal(a.Problems)
 	}
@@ -459,32 +534,41 @@ func TestResourceAttributionBackendLogWindows(t *testing.T) {
 func TestResourceAttributionRunMembershipMissingOrAmbiguous(t *testing.T) {
 	t.Parallel()
 	a, b := attributionIdentity(7, 1), attributionIdentity(8, 1)
-	for _, name := range []string{"missing membership", "duplicate membership", "missing row time", "foreign membership", "repeated member"} {
-		t.Run(name, func(t *testing.T) {
+	// Each case logs the run's membership line as mutate returns it, beside the run's caller fill,
+	// and names the problem that causes.
+	for _, c := range []struct {
+		name    string
+		mutate  func(membership map[string]any) []map[string]any
+		problem string
+	}{
+		{"missing membership", func(map[string]any) []map[string]any { return nil }, "source operation lacks a complete log/native join or confirmed end"},
+		{"duplicate membership", func(m map[string]any) []map[string]any { return []map[string]any{m, m} }, "run membership conflicts with its native operation"},
+		{"missing row time", func(m map[string]any) []map[string]any {
+			m["selected_rows"] = []map[string]any{{"SourceGeneration": a.SourceGeneration, "AuditID": a.AuditID}}
+			return []map[string]any{m}
+		}, "run membership lacks a complete row identity"},
+		{"foreign membership", func(m map[string]any) []map[string]any {
+			m["selected_rows"] = []audit.ProjectionIdentity{attributionIdentity(7, 2), b}
+			return []map[string]any{m}
+		}, "run FETCH answered a row outside its explicit membership"},
+		{"repeated member", func(m map[string]any) []map[string]any {
+			m["selected_rows"] = []audit.ProjectionIdentity{a, a}
+			return []map[string]any{m}
+		}, "run membership contains an invalid or repeated row identity"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			run := attributionTx(60, 0, 4, 0, "run", attributionFetch(runSQLFetch, attributionHead(a, -2, 0, 0, 0, 0)))
+			run := attributionTx(60, 0, 4, 0, "run", attributionFetch(runSQLFetch, attributionHeader(a)))
 			membership := map[string]any{"message": "audit projection run", "read": 60, "backend_pid": run.PID, "selected_rows": []audit.ProjectionIdentity{a, b}}
-			lines := []map[string]any{membership, attributionFill(a, 61, 1, run, 60, 2, true, true)}
-			switch name {
-			case "missing membership":
-				lines = lines[1:]
-			case "duplicate membership":
-				lines = append(lines, membership)
-			case "missing row time":
-				membership["selected_rows"] = []map[string]any{{"SourceGeneration": a.SourceGeneration, "AuditID": a.AuditID}}
-			case "foreign membership":
-				membership["selected_rows"] = []audit.ProjectionIdentity{attributionIdentity(7, 2), b}
-			case "repeated member":
-				membership["selected_rows"] = []audit.ProjectionIdentity{a, a}
-			}
-			got := resourceFillObservations(attributionLog(lines...), []pgrelay.Transaction{run})
+			lines := append(c.mutate(membership), attributionFill(a, 61, 1, run, 60, 2, true, true))
+			got := resourceFillObservations(attributionLog(lines...), attributionTxs(run))
 			status, _ := got.selectionStatus()
-			if status != auditUnknown || len(got.Problems) == 0 || len(got.Sources) != 1 {
-				t.Fatalf("%s borrowed a native association: %+v", name, got)
+			if status != auditUnknown || !slices.Contains(got.Problems, c.problem) || len(got.Sources) != 1 {
+				t.Fatalf("%s borrowed a native association: status %s with problems %q, want %q: %+v", c.name, status, got.Problems, c.problem, got)
 			}
-			op := backendOperation{Serial: 1, PID: run.PID, Conn: run.Conn, DeclareOrdinal: 2, CloseOrdinal: 4, TemporaryBytes: 100}
+			op := backendOperation{Serial: 1, PID: run.PID, Conn: run.Conn, DeclareOrdinal: run.declare.Ordinal, CloseOrdinal: run.closing.Ordinal, TemporaryBytes: 100}
 			if _, costs, err := resourceBackendAttribution([]backendOperation{op}, got, resourceMeasurementBoundary{}); err == nil || len(costs) != 0 {
-				t.Fatalf("%s fabricated row costs: %+v / %v", name, costs, err)
+				t.Fatalf("%s fabricated row costs: %+v / %v", c.name, costs, err)
 			}
 		})
 	}
@@ -494,12 +578,12 @@ func TestResourceAttributionCompleteRowCostsAcrossRetries(t *testing.T) {
 	t.Parallel()
 	id := attributionIdentity(7, 1)
 	failed, first, last := attributionSingle(id, 70, 1, 0), attributionSingle(id, 71, 1, 20), attributionSingle(id, 71, 2, 40)
-	failed.Statements[len(failed.Statements)-1].SQL = "rollback"
-	failed.Statements[len(failed.Statements)-2].Code = "57014"
-	failed.Statements[len(failed.Statements)-2].Status = 'E'
-	txs := []pgrelay.Transaction{failed, first, last}
+	failed.commit.SQL = "rollback"
+	failed.closing.Code = "57014"
+	failed.closing.Status = 'E'
+	sources := []attributionSource{failed, first, last}
 	log := attributionLog(attributionFill(id, 71, 2, last, 0, 4, true, true), attributionFill(id, 70, 1, failed, 0, 2, false, false), attributionFill(id, 71, 1, first, 0, 3, false, true))
-	a := resourceFillObservations(log, txs)
+	a := resourceFillObservations(log, attributionTxs(sources...))
 	if len(a.Problems) != 0 || len(a.Reads) != 2 || !a.Reads[0].Failed || !a.Reads[1].Complete || a.Reads[1].CallerFills != 2 || a.Reads[1].Windows != 7 {
 		t.Fatalf("retry/complete read lost its fills: %+v", a)
 	}
@@ -507,8 +591,8 @@ func TestResourceAttributionCompleteRowCostsAcrossRetries(t *testing.T) {
 		t.Fatalf("failed CLOSE must end the resource observation before its later ROLLBACK: %+v", a.Sources[0].Native)
 	}
 	var operations []backendOperation
-	for i, tx := range txs {
-		operations = append(operations, backendOperation{Serial: i + 1, PID: tx.PID, Conn: tx.Conn, DeclareOrdinal: tx.Statements[2].Ordinal, CloseOrdinal: tx.Statements[len(tx.Statements)-2].Ordinal, TemporaryBytes: int64(3 + 2*i), MemoryContexts: int64(100 + 10*i)})
+	for i, s := range sources {
+		operations = append(operations, backendOperation{Serial: i + 1, PID: s.PID, Conn: s.Conn, DeclareOrdinal: s.declare.Ordinal, CloseOrdinal: s.closing.Ordinal, TemporaryBytes: int64(3 + 2*i), MemoryContexts: int64(100 + 10*i)})
 	}
 	joined, rows, err := resourceBackendAttribution(operations, a, resourceMeasurementBoundary{})
 	if err != nil {
@@ -527,28 +611,28 @@ func TestResourceAttributionBackendCoverageRequiresEveryMeasuredSource(t *testin
 	first, last := attributionSingle(measuredRow, 81, 1, 20), attributionSingle(measuredRow, 81, 2, 40)
 	newRow := attributionIdentity(8, 1)
 	newConnection := attributionTx(82, 1, 9, 0, "fill",
-		attributionFetch("fetch absolute 1 from "+auditFillCursor, attributionHead(newRow, -2, 0, 0, 0, 0)),
+		attributionFetch("fetch absolute 1 from "+auditFillCursor, attributionHeader(newRow)),
 		attributionFetch("fetch forward 16 from "+auditFillCursor,
-			attributionHead(newRow, -1, 0, resourceMeasuredScalarBytes, 2, 6),
-			attributionHead(newRow, 0, 0, resourceMeasuredScalarBytes, 2, 6)))
-	txs := []pgrelay.Transaction{warm, first, last, newConnection}
+			attributionDescriptor(newRow, 6, 2, resourceMeasuredScalarBytes),
+			attributionPayload(newRow, 6, 2, resourceMeasuredScalarBytes, 0)))
+	sources := []attributionSource{warm, first, last, newConnection}
 	log := attributionLog(
 		attributionFill(warmRow, 80, 1, warm, 0, 1, true, true),
 		attributionFill(measuredRow, 81, 1, first, 0, 2, false, true),
 		attributionFill(measuredRow, 81, 2, last, 0, 3, true, true),
 		attributionFill(newRow, 82, 1, newConnection, 0, 1, true, true))
-	a := resourceFillObservations(log, txs)
+	a := resourceFillObservations(log, attributionTxs(sources...))
 	if len(a.Problems) != 0 {
 		t.Fatal(a.Problems)
 	}
 	// Include a connection with no earlier recorded statement only through its absence.
 	boundary := resourceBackendBoundary(warm.Statements)
-	if boundary[warm.Conn] != warm.Statements[len(warm.Statements)-1].Ordinal {
+	if boundary[warm.Conn] != warm.commit.Ordinal {
 		t.Fatalf("boundary did not retain the observed native prefix: %+v", boundary)
 	}
 	var operations []backendOperation
-	for i, tx := range txs[1:] {
-		operations = append(operations, backendOperation{Serial: i + 1, Conn: tx.Conn, PID: tx.PID, DeclareOrdinal: tx.Statements[2].Ordinal, CloseOrdinal: tx.Statements[len(tx.Statements)-2].Ordinal, TemporaryBytes: int64(11 + i), MemoryContexts: int64(100 + i)})
+	for i, s := range sources[1:] {
+		operations = append(operations, backendOperation{Serial: i + 1, Conn: s.Conn, PID: s.PID, DeclareOrdinal: s.declare.Ordinal, CloseOrdinal: s.closing.Ordinal, TemporaryBytes: int64(11 + i), MemoryContexts: int64(100 + i)})
 	}
 	joined, rows, err := resourceBackendAttribution(operations, a, boundary)
 	if err != nil {
@@ -569,7 +653,7 @@ func TestResourceAttributionBackendCoverageRequiresEveryMeasuredSource(t *testin
 			t.Errorf("missing measured operation %d yielded a complete row cost: %+v / %v", missing, costs, err)
 		}
 	}
-	atDeclare := resourceBackendBoundary(warm.Statements[:3])
+	atDeclare := resourceBackendBoundary([]pgrelay.Statement{*warm.declare})
 	if _, costs, err := resourceBackendAttribution(operations, a, atDeclare); err != nil || len(costs) != 2 {
 		t.Fatalf("a source DECLARE exactly at the excluded boundary needed a backend record: %+v / %v", costs, err)
 	}
@@ -591,7 +675,7 @@ func TestResourceAttributionBackendBoundaryRejectsStraddlingRows(t *testing.T) {
 	first, last := attributionSingle(id, 90, 1, 0), attributionSingle(id, 90, 2, 20)
 	a := resourceFillObservations(attributionLog(
 		attributionFill(id, 90, 1, first, 0, 1, false, true),
-		attributionFill(id, 90, 2, last, 0, 2, true, true)), []pgrelay.Transaction{first, last})
+		attributionFill(id, 90, 2, last, 0, 2, true, true)), attributionTxs(first, last))
 	if len(a.Problems) != 0 {
 		t.Fatal(a.Problems)
 	}
@@ -604,7 +688,7 @@ func TestResourceAttributionBackendBoundaryRejectsStraddlingRows(t *testing.T) {
 	repeated := attributionSingle(id, 91, 1, 20)
 	mixed := resourceFillObservations(attributionLog(
 		attributionFill(id, 90, 1, first, 0, 1, true, true),
-		attributionFill(id, 91, 1, repeated, 0, 2, true, true)), []pgrelay.Transaction{first, repeated})
+		attributionFill(id, 91, 1, repeated, 0, 2, true, true)), attributionTxs(first, repeated))
 	if _, costs, err := resourceBackendAttribution([]backendOperation{op}, mixed, resourceBackendBoundary(first.Statements)); err == nil || !strings.Contains(err.Error(), "both sides of the measurement boundary") || len(costs) != 0 {
 		t.Fatalf("warm-up/measured row mix was published as a complete cost: %+v / %v", costs, err)
 	}
@@ -613,22 +697,22 @@ func TestResourceAttributionBackendBoundaryRejectsStraddlingRows(t *testing.T) {
 func TestResourceAttributionZeroRewindRetainsJoinedFill(t *testing.T) {
 	t.Parallel()
 	id := attributionIdentity(7, 1)
-	heads := [][]byte{attributionHead(id, -1, 0, resourceMeasuredScalarBytes, 2, 6)}
+	heads := [][]byte{attributionDescriptor(id, 6, 2, resourceMeasuredScalarBytes)}
 	for i := int64(0); i <= 4; i++ {
-		heads = append(heads, attributionHead(id, i, i*262144, resourceMeasuredScalarBytes, 2, 6))
+		heads = append(heads, attributionPayload(id, 6, 2, resourceMeasuredScalarBytes, i))
 	}
 	first := attributionTx(100, 1, 3, 10, "fill",
-		attributionFetch("fetch absolute 1 from "+auditFillCursor, attributionHead(id, -2, 0, 0, 0, 0)),
+		attributionFetch("fetch absolute 1 from "+auditFillCursor, attributionHeader(id)),
 		pgrelay.Statement{SQL: "move absolute 15 in " + auditFillCursor},
 		attributionFetch("fetch forward 16 from "+auditFillCursor, heads...))
 	later := attributionSingle(id, 101, 1, 40)
 	a := resourceFillObservations(attributionLog(
 		attributionFill(id, 100, 1, first, 0, 2, true, true),
-		attributionFill(id, 101, 1, later, 0, 1, true, true)), []pgrelay.Transaction{first, later})
+		attributionFill(id, 101, 1, later, 0, 1, true, true)), attributionTxs(first, later))
 	if len(a.Problems) != 0 {
 		t.Fatal(a.Problems)
 	}
-	got, known := resourceObservedRewind([]pgrelay.Transaction{first, later}, resourceIdentity(id), a)
+	got, known := resourceObservedRewind(resourceIdentity(id), a)
 	// The portal moves from header row 1 to 15, then answers the descriptor and pieces 0–4.
 	if !known || got.MaxBackward != 0 || got.Row != resourceIdentity(id) || got.Read != 100 || got.Fill != 1 || got.Native != a.Sources[0].Native || got.Native.Conn != 3 || got.Native.PID != first.PID || got.Native.DeclareOrdinal != 12 || got.Traversed != 14 || got.FirstFetchNS != time.Millisecond.Nanoseconds() {
 		t.Fatalf("joined zero rewind lost its exact native witness: %+v, known=%t", got, known)
@@ -638,7 +722,7 @@ func TestResourceAttributionZeroRewindRetainsJoinedFill(t *testing.T) {
 	}
 	missing := a
 	missing.Sources = nil
-	if _, known := resourceObservedRewind([]pgrelay.Transaction{first, later}, resourceIdentity(id), missing); known {
+	if _, known := resourceObservedRewind(resourceIdentity(id), missing); known {
 		t.Fatal("missing native association became a known zero rewind")
 	}
 }

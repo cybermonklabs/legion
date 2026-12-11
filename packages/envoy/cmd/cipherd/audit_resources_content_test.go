@@ -133,23 +133,11 @@ type resourceNativeKey struct {
 	ordinal int64
 }
 
-// resourceNativeKeyOf decodes a kept native DataRow head's identity and coordinates, never its
-// payload.
+// resourceNativeKeyOf decodes a kept native DataRow head's identity and coordinates
+// (resourceNativeHeadOf), never its payload.
 func resourceNativeKeyOf(head []byte) (resourceNativeKey, bool) {
-	c, _ := projectionPrefixColumns(head)
-	row, valid := resourceNativeIdentity(c)
-	if !valid || len(c) < 6 {
-		return resourceNativeKey{}, false
-	}
-	k := resourceNativeKey{row: row, kind: int16(binary.BigEndian.Uint16(c[3])), segment: -1, ordinal: -1}
-	switch {
-	case c[4] == nil && c[5] == nil:
-	case len(c[4]) == 2 && len(c[5]) == 8:
-		k.segment, k.ordinal = int16(binary.BigEndian.Uint16(c[4])), int64(binary.BigEndian.Uint64(c[5]))
-	default:
-		return resourceNativeKey{}, false
-	}
-	return k, true
+	h, ok := resourceNativeHeadOf(head)
+	return resourceNativeKey{row: h.row, kind: h.kind, segment: h.segment, ordinal: h.ordinal}, ok && h.placed
 }
 
 // resourceRunRead is what one relay's run transactions show of their selections: the DECLAREs
@@ -251,29 +239,30 @@ func resourceRunServedOpen(txs []pgrelay.Transaction, identity audit.ProjectionI
 
 // resourceFillMovesBack counts, over a relay's statements, each per-row portal's MOVE ABSOLUTE
 // and those that move it below the highest native row that portal had already answered: a replay.
+// It follows each connection's portal from its per-row DECLARE on, as resourceFillObservations
+// follows a source operation's (resourcePortal).
 func resourceFillMovesBack(statements []pgrelay.Statement) (moves, back int) {
-	position, highest := map[int]int64{}, map[int]int64{}
+	portals, highest := map[int]resourcePortal{}, map[int]int64{}
 	for _, s := range statements {
 		q := sourceSQL(s.SQL)
+		if strings.HasPrefix(q, "declare "+auditFillCursor+" ") {
+			portals[s.Conn], highest[s.Conn] = resourcePortal{}, 0
+			continue
+		}
+		p := portals[s.Conn]
+		_, moved, fetched := p.step(q, s.Rows)
 		switch {
-		case strings.HasPrefix(q, "declare "+auditFillCursor+" "):
-			position[s.Conn], highest[s.Conn] = 0, 0
-		case q == "fetch absolute 1 from "+auditFillCursor:
-			position[s.Conn], highest[s.Conn] = 1, max(highest[s.Conn], 1)
-		case strings.HasPrefix(q, "fetch forward ") && strings.HasSuffix(q, " from "+auditFillCursor):
-			position[s.Conn] += int64(s.Rows)
-			highest[s.Conn] = max(highest[s.Conn], position[s.Conn])
-		default:
-			to, ok := exportAbsolute(q, "move absolute ", " in "+auditFillCursor)
-			if !ok {
-				continue
-			}
+		case moved:
 			moves++
-			if to < highest[s.Conn] {
+			if p.at < highest[s.Conn] {
 				back++
 			}
-			position[s.Conn] = to
+		case fetched:
+			highest[s.Conn] = max(highest[s.Conn], p.at)
+		default:
+			continue
 		}
+		portals[s.Conn] = p
 	}
 	return moves, back
 }
@@ -323,78 +312,55 @@ type resourceRewindObservation struct {
 	FirstFetchNS int64                   `json:"first_fetch_ns"`
 }
 
-func resourceObservedRewind(txs []pgrelay.Transaction, row resourceRowIdentity, attribution resourceAttribution) (resourceRewindObservation, bool) {
+// resourceObservedRewind is the largest backward reposition of row's measured scalar inside one
+// per-row fill joined to row alone, read from the native rows and portal positions
+// resourceFillObservations kept on each source. It is known only when such a fill joined, every
+// span row of row bound to a valid descriptor, and attribution has no problem.
+func resourceObservedRewind(row resourceRowIdentity, attribution resourceAttribution) (resourceRewindObservation, bool) {
 	out := resourceRewindObservation{Row: row, ScalarBytes: resourceMeasuredScalarBytes}
 	type scalar struct {
 		read     uint64
 		segment  int16
 		sequence int64
 	}
+	// A descriptor is its decoded head, conflicted where it was invalid or another differed.
 	type descriptor struct {
-		ordinal, length     int64
-		pieceBytes          int32
-		kind                int16
-		boolean, conflicted bool
+		resourceNativeHead
+		conflicted bool
 	}
-	type fill struct {
-		tx     *pgrelay.Transaction
-		source *resourceSourceObservation
+	var fills []*resourceSourceObservation
+	for i := range attribution.Sources {
+		if s := &attribution.Sources[i]; s.Kind == "fill" && s.Joined && len(s.Selected) == 1 && s.Selected[0] == row {
+			fills = append(fills, s)
+		}
 	}
-	var fills []fill
 	descriptors := map[scalar]descriptor{}
 	associated := true
 	// A continuation fill can start at a payload without fetching its descriptor again.
 	// Bind descriptor metadata within the same row/read; payload positions below stay local
 	// to one fill and its SCROLL portal. No descriptor or payload bytes enter the evidence.
-	for ti := range txs {
-		tx := &txs[ti]
-		var source *resourceSourceObservation
-		for i := range attribution.Sources {
-			s := &attribution.Sources[i]
-			if s.Kind == "fill" && s.Joined && s.Native.Conn == tx.Conn && s.Native.PID == tx.PID &&
-				len(tx.Statements) > 0 && s.Native.BeginOrdinal == tx.Statements[0].Ordinal && len(s.Selected) == 1 && s.Selected[0] == row {
-				source = s
-				break
-			}
-		}
-		if source == nil {
-			continue
-		}
-		fills = append(fills, fill{tx, source})
-		for _, s := range tx.Statements {
-			q := sourceSQL(s.SQL)
-			if !strings.HasPrefix(q, "fetch ") || !strings.HasSuffix(q, " from "+auditFillCursor) {
-				continue
-			}
-			for _, h := range s.Heads {
-				c, widths := projectionPrefixColumns(h)
-				id, ok := resourceNativeIdentity(c)
-				if !ok || id != row || int16(binary.BigEndian.Uint16(c[3])) != 1 {
+	for _, source := range fills {
+		for _, fetch := range source.answered {
+			for _, r := range fetch.rows {
+				h := r.head
+				if h.row != row || h.kind != resourceSpanRecord {
 					continue
 				}
-				if len(c) < 13 || len(widths) < 14 || len(c[4]) != 2 || len(c[5]) != 8 ||
-					len(c[6]) != 8 || len(c[7]) != 8 || len(c[8]) != 8 || len(c[9]) != 2 ||
-					len(c[10]) != 8 || len(c[11]) != 4 || len(c[12]) != 1 || c[12][0] > 1 {
+				if !h.span {
 					associated = false
 					continue
 				}
-				if int64(binary.BigEndian.Uint64(c[7])) != -1 {
+				if h.piece != -1 {
 					continue
 				}
-				key := scalar{source.Read, int16(binary.BigEndian.Uint16(c[4])), int64(binary.BigEndian.Uint64(c[6]))}
-				d := descriptor{
-					ordinal:    int64(binary.BigEndian.Uint64(c[5])),
-					length:     int64(binary.BigEndian.Uint64(c[10])),
-					pieceBytes: int32(binary.BigEndian.Uint32(c[11])),
-					kind:       int16(binary.BigEndian.Uint16(c[9])),
-					boolean:    c[12][0] != 0,
-				}
-				scalarKind := d.kind == int16(audit.SpanKey) || d.kind == int16(audit.SpanString) || d.kind == int16(audit.SpanNumber)
-				valid := key.segment >= 0 && key.segment <= int16(audit.SegmentFacts) && key.sequence >= 0 && d.ordinal >= key.sequence &&
-					d.kind >= 0 && d.kind <= int16(audit.SpanEndSegment) && int64(binary.BigEndian.Uint64(c[8])) == 0 &&
-					widths[13] == -1 && (!d.boolean || d.kind == int16(audit.SpanBoolean))
-				valid = valid && (scalarKind && d.length >= 0 && d.pieceBytes > 0 && d.pieceBytes <= audit.MaxProjectionPayloadBytes ||
-					!scalarKind && d.length == 0 && d.pieceBytes == 0)
+				key := scalar{source.Read, h.segment, h.sequence}
+				d := descriptor{resourceNativeHead: h}
+				scalarKind := h.spanKind == int16(audit.SpanKey) || h.spanKind == int16(audit.SpanString) || h.spanKind == int16(audit.SpanNumber)
+				valid := key.segment >= 0 && key.segment <= int16(audit.SegmentFacts) && key.sequence >= 0 && h.ordinal >= key.sequence &&
+					h.spanKind >= 0 && h.spanKind <= int16(audit.SpanEndSegment) && h.offset == 0 &&
+					h.payloadWidth == -1 && (!h.boolean || h.spanKind == int16(audit.SpanBoolean))
+				valid = valid && (scalarKind && h.length >= 0 && h.pieceBytes > 0 && h.pieceBytes <= audit.MaxProjectionPayloadBytes ||
+					!scalarKind && h.length == 0 && h.pieceBytes == 0)
 				if prior, exists := descriptors[key]; !valid || exists && prior != d {
 					d.conflicted, associated = true, false
 				}
@@ -403,12 +369,9 @@ func resourceObservedRewind(txs []pgrelay.Transaction, row resourceRowIdentity, 
 		}
 	}
 	joined := false
-	for _, f := range fills {
-		tx, source := f.tx, f.source
+	for _, source := range fills {
 		type position struct{ end, ordinal int64 }
 		seen := map[scalar]position{}
-		nativePosition := int64(0)
-		moveOrdinal := -1
 		best := resourceRewindObservation{Row: row, resourceFillKey: source.resourceFillKey, Native: source.Native, ScalarBytes: resourceMeasuredScalarBytes, FirstFetchNS: source.FirstFetchNS}
 		for _, move := range source.Moves {
 			distance := move.To - move.From
@@ -417,65 +380,41 @@ func resourceObservedRewind(txs []pgrelay.Transaction, row resourceRowIdentity, 
 			}
 			best.Traversed += distance
 		}
-		for _, s := range tx.Statements {
-			q := sourceSQL(s.SQL)
-			if strings.HasPrefix(q, "move absolute ") {
-				if target, ok := exportAbsolute(q, "move absolute ", " in "+auditFillCursor); ok {
-					moveOrdinal = -1
-					if target < nativePosition {
-						moveOrdinal = s.Ordinal
-					}
-					nativePosition = target
+		for _, fetch := range source.answered {
+			// The FETCH right after a MOVE ABSOLUTE below where the portal stood reads again.
+			moveOrdinal := -1
+			if fetch.move >= 0 && source.Moves[fetch.move].To < source.Moves[fetch.move].From {
+				moveOrdinal = source.Moves[fetch.move].StatementOrdinal
+			}
+			for _, r := range fetch.rows {
+				h := r.head
+				if h.row != row || h.kind != resourceSpanRecord || !h.span || h.piece < 0 {
 					continue
 				}
-			}
-			if !strings.HasPrefix(q, "fetch ") || !strings.HasSuffix(q, " from "+auditFillCursor) {
-				continue
-			}
-			if q == "fetch absolute 1 from "+auditFillCursor {
-				nativePosition = 0
-			}
-			for _, h := range s.Heads {
-				nativePosition++
-				c, widths := projectionPrefixColumns(h)
-				id, ok := resourceNativeIdentity(c)
-				if !ok || id != row || int16(binary.BigEndian.Uint16(c[3])) != 1 || len(c) < 13 || len(widths) < 14 ||
-					len(c[4]) != 2 || len(c[5]) != 8 || len(c[6]) != 8 || len(c[7]) != 8 ||
-					len(c[8]) != 8 || len(c[9]) != 2 || len(c[10]) != 8 || len(c[11]) != 4 || len(c[12]) != 1 {
-					continue
-				}
-				piece := int64(binary.BigEndian.Uint64(c[7]))
-				if piece < 0 {
-					continue
-				}
-				key := scalar{source.Read, int16(binary.BigEndian.Uint16(c[4])), int64(binary.BigEndian.Uint64(c[6]))}
+				key := scalar{source.Read, h.segment, h.sequence}
 				d, exists := descriptors[key]
-				offset := int64(binary.BigEndian.Uint64(c[8]))
-				ordinal := int64(binary.BigEndian.Uint64(c[5]))
-				if !exists || d.conflicted || d.pieceBytes <= 0 || d.length <= 0 || piece > (d.length-1)/int64(d.pieceBytes) ||
-					ordinal <= piece || ordinal-piece-1 != d.ordinal || offset != piece*int64(d.pieceBytes) ||
-					int16(binary.BigEndian.Uint16(c[9])) != d.kind || int64(binary.BigEndian.Uint64(c[10])) != 0 ||
-					int32(binary.BigEndian.Uint32(c[11])) != 0 || c[12][0] != 0 ||
-					int64(widths[13]) != min(int64(d.pieceBytes), d.length-offset) {
+				if !exists || d.conflicted || d.pieceBytes <= 0 || d.length <= 0 || h.piece > (d.length-1)/int64(d.pieceBytes) ||
+					h.ordinal <= h.piece || h.ordinal-h.piece-1 != d.ordinal || h.offset != h.piece*int64(d.pieceBytes) ||
+					h.spanKind != d.spanKind || h.length != 0 || h.pieceBytes != 0 || h.boolean ||
+					int64(h.payloadWidth) != min(int64(d.pieceBytes), d.length-h.offset) {
 					associated = false
 					continue
 				}
-				if d.length != resourceMeasuredScalarBytes || d.kind != int16(audit.SpanString) {
+				if d.length != resourceMeasuredScalarBytes || d.spanKind != int16(audit.SpanString) {
 					continue
 				}
-				prior := seen[key]
-				if moveOrdinal >= 0 && prior.end-offset > best.MaxBackward {
+				prior, end := seen[key], h.offset+int64(h.payloadWidth)
+				if moveOrdinal >= 0 && prior.end-h.offset > best.MaxBackward {
 					best.Segment, best.Sequence = key.segment, key.sequence
-					best.FromOffset, best.ToOffset = prior.end, offset
-					best.FromOrdinal, best.ToOrdinal = prior.ordinal, nativePosition
-					best.MoveOrdinal, best.FetchOrdinal = moveOrdinal, s.Ordinal
-					best.MaxBackward = prior.end - offset
+					best.FromOffset, best.ToOffset = prior.end, h.offset
+					best.FromOrdinal, best.ToOrdinal = prior.ordinal, r.position
+					best.MoveOrdinal, best.FetchOrdinal = moveOrdinal, fetch.ordinal
+					best.MaxBackward = prior.end - h.offset
 				}
-				if offset+int64(widths[13]) > prior.end {
-					seen[key] = position{offset + int64(widths[13]), nativePosition}
+				if end > prior.end {
+					seen[key] = position{end, r.position}
 				}
 			}
-			moveOrdinal = -1
 		}
 		if !joined || best.MaxBackward > out.MaxBackward {
 			out = best
