@@ -67,6 +67,7 @@ filegroup(
         "//packages/envoy/infra/writerhold:all_files",
         "//packages/envoy/infra/writerhold/heldcmd:all_files",
         "//packages/envoy/infra/writerhold/heldroute:all_files",
+        "//packages/envoy/infra/writerhold/heldstore:all_files",
         "//packages/envoy/infra/writerhold/holdnative:all_files",
         "//packages/envoy/infra/writerhold/holdnative/holddriver:all_files",
         "//packages/envoy/infra/writerhold/holdtest:all_files",
