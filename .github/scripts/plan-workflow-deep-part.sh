@@ -15,7 +15,7 @@
 #   TOOLS    the outcome of the part's install of the model tools;
 #   HOLDS    the hold properties, the fast run's HOLDS anchor.
 #
-# The array keeps below holds the four keep lists, DEEP_KEEPS, FAMILY_KEEPS, CORPUS_KEEPS and SIM_KEEPS,
+# The array keeps below holds the three keep lists, FAMILY_KEEPS, CORPUS_KEEPS and SIM_KEEPS,
 # each a JSON object of the formerly violate properties a text keeps, by text. They are here, not in
 # the step's env, so that ci-job-models.yaml stays within its 64,000 bytes.
 #
@@ -33,7 +33,7 @@
 #     part and the setups part's run of INFRA-1232 normal at the family's bounds;
 #   for the equality part of a shard, MODULE, the shard's main module, whose own compile it compares with the data
 #     route, from tests/models/plan-workflow, and EQUAL, the prefix of its traces and logs under $RUNNER_TEMP/traces;
-#   for a part that is no shard, each of the four keep lists of its text, which jq -e refuses, and
+#   for a part that is no shard, each of the three keep lists of its text, which jq -e refuses, and
 #     so this script, where an object has no list of that text. A shard's checker step holds every
 #     property family_data.qnt declares instead.
 #
@@ -41,7 +41,6 @@
 set -eo pipefail
 
 declare -A keeps=(
-  [DEEP_KEEPS]='{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
   [FAMILY_KEEPS]='{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
   [CORPUS_KEEPS]='{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
   [SIM_KEEPS]='{"approved":"attestedMerge onlyAllowedStarts oneRetroPerMerge completion noSilentStuck"}'
@@ -77,7 +76,7 @@ if [[ -n $gen ]]; then
 fi
 if [[ -n $module ]]; then printf 'MODULE=%s\nEQUAL=%s\n' "$module" "$equal" >> "$GITHUB_ENV"; fi
 if [[ $part != plan-workflow-shard-* ]]; then
-  for name in DEEP_KEEPS FAMILY_KEEPS CORPUS_KEEPS SIM_KEEPS; do
+  for name in FAMILY_KEEPS CORPUS_KEEPS SIM_KEEPS; do
     value=$(jq -er --arg text "$text" '.[$text]' <<< "${keeps[$name]}"); printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
   done
 fi

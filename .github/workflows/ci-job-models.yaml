@@ -353,11 +353,11 @@ jobs:
         run: ../../../.github/scripts/quint-check.sh test corpus/INFRA-1232-normal.qnt --seed 0x6542 --samples 1
 
       - id: check-plan-workflow-approved-hold
-        name: Hold all 33 properties in the approved text
+        name: Hold all 34 properties in the approved text
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'approved' }}
         env:
           HOLDS: &holds >-
-            attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone
+            attestedDone lastStepPass noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone
             closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures
             attestedMergeOnFixtures measureDecreases returnAccounting verificationLifecycle defectNotice versionEditable versionOwned
             versionReferences identity composedWaits handoverAndClaims childWaitsAndReadiness dispositionRetained externalInterruption
@@ -803,7 +803,7 @@ jobs:
         env: {FIXTURE: '${{ matrix.fixture }}'}
         run: ../../../.github/scripts/quint-check.sh typecheck "fixture_${FIXTURE//-/_}_approved.qnt"
       - id: check-plan-workflow-fixtures-hold
-        name: Hold all 33 properties on the fixture alone
+        name: Hold all 34 properties on the fixture alone
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part != 'typecheck' }}
         env:
           FIXTURE: '${{ matrix.fixture }}'
@@ -1039,13 +1039,13 @@ jobs:
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh compile deep.qnt "$RUNNER_TEMP/compiled/deep.tla"
       - id: check-plan-workflow-setups-deep-hold
-        name: Hold HOLDS and DEEP_KEEPS in deep.qnt
+        name: Hold every declared property in deep.qnt
         if: *setups
         env: {PROBE: hold}
         run: &refusal .github/scripts/plan-workflow-refusal.sh
       - id: check-plan-workflow-setups-family-hold
         name: Hold HOLDS and FAMILY_KEEPS on ${{ env.PLAN }} on the compiled module
-        if: ${{ !cancelled() && env.KIND == 'setups' }}
+        if: *setups
         working-directory: tests/models/plan-workflow
         run: ../../../.github/scripts/quint-check.sh tlc-data hold "$COMPILED" "$SHA256" "$DATA" FAMILY_PLANS=PlansData "$RUNNER_TEMP/traces/family-hold-$TEXT.json" ${{ env.HOLDS }} ${{ env.FAMILY_KEEPS }}
       - id: check-plan-workflow-setups-refusal-both-author
@@ -1074,7 +1074,7 @@ jobs:
         env: {PROBE: owner-and-implementation}
         run: *refusal
       - id: check-plan-workflow-setups-refusal-steps-and-owner
-        name: Hold steps-and-owner (counterfactual coverage limit)
+        name: Probe steps-and-owner (lastStepPass)
         if: *setups
         env: {PROBE: steps-and-owner}
         run: *refusal
@@ -1179,7 +1179,7 @@ jobs:
       - *fast-checkout
       - *patched-tools
       - *start-apalache
-      - name: Hold all 33 on the compile route
+      - name: Hold every declared property on the compile route
         run: ../../../.github/scripts/plan-workflow-equality.sh compile family_1232_approved.qnt "$RUNNER_TEMP/traces/equal-1232"
       - &equal-route-log
         name: Keep the route's log and traces
@@ -1207,7 +1207,7 @@ jobs:
         with: *compiled-artifact
       - name: Write INFRA-1232 normal's data module
         run: bun gen/families.ts corpus INFRA-1232-normal
-      - name: Hold all 33 on the data route
+      - name: Hold every declared property on the data route
         run: ../../../.github/scripts/plan-workflow-equality.sh data shards/plans_data_INFRA_1232_normal.tla "$RUNNER_TEMP/compiled/family_data.tla" "$SHA256" "$RUNNER_TEMP/traces/equal-1232"
       - *equal-route-log
   plan-workflow-equal-1232:

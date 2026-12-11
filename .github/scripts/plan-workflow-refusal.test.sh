@@ -33,16 +33,28 @@ if [[ $drop == refuse-attester-keyed ]]; then route=control; fi
 mode=$(cat "$CASE_ROOT/$route")
 if [[ $mode == remove-compiled ]]; then rm -- "$RUNNER_TEMP/compiled/deep.tla"; mode=normal; fi
 if [[ $mode == normal ]]; then
-  if [[ -z $focus || $focus == steps-and-owner || $route == control ]]; then mode=hold; else mode=violation; fi
+  if [[ -z $focus || $route == control ]]; then mode=hold; else mode=violation; fi
 fi
 case $mode in
   tool-error) echo 'Error: Parsing or semantic analysis failed.'; exit 150 ;;
   killed) echo 'Killed'; exit 137 ;;
   truncated) echo 'Computing initial states...'; exit 0 ;;
-  violation)
+  violation | wrong-invariant | wrong-completion | initial-state)
     property=completion
-    if [[ $focus == no-attester ]]; then property=attestedDone; fi
-    printf 'Error: Invariant %s is violated.\n' "$property"
+    case $focus in
+      both-author) property=completionOnFixtures ;;
+      no-attester) property=attestedDone ;;
+      steps-and-owner) property=lastStepPass ;;
+    esac
+    if [[ $mode == wrong-invariant ]]; then property=noOwnPass; fi
+    if [[ $mode == wrong-completion ]]; then
+      if [[ $property == completion ]]; then property=completionOnFixtures; else property=completion; fi
+    fi
+    if [[ $mode == initial-state ]]; then
+      printf 'Error: Invariant %s is violated by the initial state:\n' "$property"
+    else
+      printf 'Error: Invariant %s is violated.\n' "$property"
+    fi
     previous=
     for arg in "$@"; do
       if [[ $previous == json ]]; then printf '{"states":[{"value":1}]}\n' > "$arg"; break; fi
@@ -91,9 +103,7 @@ for focus in both-author ineligible review-by-implementer needs-added-part owner
   check 'the check accepts its expected verdict' "$(is "$status" 0)"
   prefix=$dir/traces/refusal-$focus
   check 'the probe log is retained' "$(is "$([[ -s $prefix.log ]] && echo yes || echo no)" yes)"
-  if [[ $focus != steps-and-owner ]]; then
-    check 'the violation trace is retained' "$(is "$([[ -s $prefix.json ]] && echo yes || echo no)" yes)"
-  fi
+  check 'the violation trace is retained' "$(is "$([[ -s $prefix.json ]] && echo yes || echo no)" yes)"
   case $focus in
     both-author | ineligible | review-by-implementer)
       check 'the separate substitution control log is retained' \
@@ -128,6 +138,30 @@ for mode in tool-error hold; do
     "$(is "$([[ -s $dir/traces/refusal-ineligible.log && -s $dir/traces/refusal-ineligible-substitution.log ]] && echo yes || echo no)" yes)"
 done
 
+for focus in both-author ineligible review-by-implementer; do
+  for mode in wrong-invariant wrong-completion; do
+    echo "case: $focus rejects $mode even with a good substitution control"
+    fixture "$focus-$mode"
+    printf '%s\n' "$mode" > "$dir/probe"
+    invoke "$focus"
+    check 'a different listed invariant fails the keyed check' "$(is "$status" 1)"
+    check 'the named-result gate explains the failure' \
+      "$(is "$([[ $out == *'TLC must name '* ]] && echo yes || echo no)" yes)"
+    check 'the same-command substitution control still runs and passes' \
+      "$(is "$([[ $out == *'substitution control completed a nonempty hold: pass'* ]] && echo yes || echo no)" yes)"
+  done
+done
+
+echo "case: a keyed probe reads the checker's normalized break when TLC names the initial state"
+fixture ineligible-initial-state
+printf 'initial-state\n' > "$dir/probe"
+invoke ineligible
+check 'the prescribed initial-state break passes' "$(is "$status" 0)"
+check "the checker names the prescribed invariant on its broken line" \
+  "$(is "$([[ $out == *'quint-check.sh: broken: completion'* ]] && echo yes || echo no)" yes)"
+check 'the substitution control still runs and passes' \
+  "$(is "$([[ $out == *'substitution control completed a nonempty hold: pass'* ]] && echo yes || echo no)" yes)"
+
 echo 'case: a missing compiled module at the control is not a successful negative control'
 fixture missing-control-module
 printf 'remove-compiled\n' > "$dir/probe"
@@ -136,11 +170,15 @@ check 'the check fails' "$(is "$status" 1)"
 check 'the control refusal log is retained' \
   "$(is "$([[ -s $dir/traces/refusal-review-by-implementer-substitution.log ]] && echo yes || echo no)" yes)"
 
-echo 'case: the bounded steps-and-owner hold must not become an expected violation'
-fixture finding-breaks
-printf 'violation\n' > "$dir/probe"
+echo 'case: steps-and-owner requires the independent declared-final-step break, not the historical hold'
+fixture ignored-tester-holds
+printf 'hold\n' > "$dir/probe"
 invoke steps-and-owner
-check 'a broken property fails the finding check' "$(is "$status" 1)"
+check 'a hold of the new canonical property list fails the check' "$(is "$status" 1)"
+fixture ignored-tester-wrong-break
+printf 'wrong-invariant\n' > "$dir/probe"
+invoke steps-and-owner
+check 'a different listed invariant cannot stand for lastStepPass' "$(is "$status" 1)"
 
 echo 'case: a missing module or digest and an unknown focus refuse'
 fixture missing-module

@@ -120,6 +120,25 @@ check "raw counts without route metadata: exits 1" "$(is "$status" 1)"
 run_script "$work" "$script" compare "$compile_log" "$compile_log"
 check "one route cannot stand for both: exits 1" "$(is "$status" 1)"
 
+# changed_pair <name> <sed expression>: the same change in both real route logs, written to distinct paths.
+changed_pair() {
+  sed -e "$2" -- "$compile_log" > "$work/$1-compile.log"
+  sed -e "$2" -- "$data_log" > "$work/$1-data.log"
+}
+
+echo "case: paired logs that agree but checked nothing or name no properties fail at each route's own guard"
+# Equal counts and equal (missing) property lists leave the comparison nothing to reject, so only the
+# validation of each route log can refuse these pairs.
+for change in \
+  'zero-generated|s/^58065 states generated/0 states generated/' \
+  'zero-distinct|s/4320 distinct states found/0 distinct states found/' \
+  'no-properties|1d'; do
+  IFS='|' read -r name edit <<< "$change"
+  changed_pair "pair-$name" "$edit"
+  run_script "$work" "$script" compare "$work/pair-$name-compile.log" "$work/pair-$name-data.log"
+  check "paired $name: exits 1" "$(is "$status" 1)"
+done
+
 echo "case: successful TLC output followed by a nonzero checker exit cannot pass"
 for route in compile data; do
   dir=$(run_dir "separate-$route-fails")

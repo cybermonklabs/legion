@@ -4,6 +4,7 @@
 # The non-check compile step writes compiled/deep.tla and its SHA-256 sidecar there.
 # Each run binds both constants with gen/families.ts and checks every family_data.qnt property,
 # in declaration order. Logs and violation traces stay under RUNNER_TEMP/traces for the leg's artifact.
+# Keyed probes pass only on their prescribed Completion invariant; steps-and-owner requires lastStepPass.
 #
 # A keyed probe also runs the same violation command with substitution enabled. That control must
 # fail with checker status 1 after TLC exits 0, completes without error and exhausts a nonempty search.
@@ -14,18 +15,19 @@ set -euo pipefail
 
 refuse() { printf 'plan-workflow-refusal.sh: %s\n' "$*" >&2; exit 2; }
 [[ $# == 0 && -n ${PROBE-} ]] || refuse 'set PROBE to hold or a measured refusal focus; no arguments are accepted'
-keyed= expected=violation focus=$PROBE
+keyed= required= expected=violation focus=$PROBE
 case $PROBE in
   hold) drop= focus= expected=hold ;;
-  both-author | ineligible | review-by-implementer) drop=probe-keyed-as-written keyed=yes ;;
+  both-author) drop=probe-keyed-as-written keyed=yes required=completionOnFixtures ;;
+  ineligible | review-by-implementer) drop=probe-keyed-as-written keyed=yes required=completion ;;
   needs-added-part) drop=refuse-needs-part ;;
-  owner-and-implementation | steps-and-owner) drop=refuse-steps-and-owner ;;
+  owner-and-implementation) drop=refuse-steps-and-owner ;;
+  steps-and-owner) drop=refuse-steps-and-owner required=lastStepPass ;;
   no-attester) drop=refuse-unattested ;;
   merge-cycle | early-merge-cycle) drop=refuse-wait-cycle ;;
   plain-cycle | refused-merge | needs-part) drop=probe-$PROBE ;;
   *) refuse "unknown probe '$PROBE'" ;;
 esac
-if [[ $PROBE == steps-and-owner ]]; then expected=hold; fi
 [[ -n ${RUNNER_TEMP-} ]] || refuse 'RUNNER_TEMP must name the directory of the setups compile'
 checker=$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/quint-check.sh
 cd tests/models/plan-workflow
@@ -67,13 +69,31 @@ completed_hold() {
   [[ -n $completed && -n $counted && -n $ended && -z $error ]]
 }
 
-prefix=refusal-$PROBE
-if [[ $PROBE == hold ]]; then prefix=deep-hold-approved; fi
-run "$drop" "$focus" "$expected" "$prefix"
+# named_break <log>: the checker's normalized broken line names the invariant this probe must establish.
+# quint-check.sh writes that line from TLC's message, whether TLC names a later state or the initial state.
+named_break() {
+  local line found=
+  local broken='^quint-check\.sh: broken: ([A-Za-z_][A-Za-z0-9_]*)$'
+  while IFS= read -r line; do
+    if [[ $line =~ $broken ]]; then
+      [[ ${BASH_REMATCH[1]} == "$required" ]] || return 1
+      found=yes
+    fi
+  done < "$1"
+  [[ -n $found ]]
+}
+
+probe_name=refusal-$PROBE
+if [[ $PROBE == hold ]]; then probe_name=deep-hold-approved; fi
+run "$drop" "$focus" "$expected" "$probe_name"
 probe_status=$status
+if [[ -n $required && $probe_status == 0 ]] && ! named_break "$RUNNER_TEMP/traces/$probe_name.log"; then
+  printf 'plan-workflow-refusal.sh: TLC must name %s as the broken invariant: fail\n' "$required" >&2
+  probe_status=1
+fi
 if [[ -n $keyed ]]; then
-  run refuse-attester-keyed "$focus" violation "$prefix-substitution"
-  if [[ $status != 1 ]] || ! completed_hold "$RUNNER_TEMP/traces/$prefix-substitution.log"; then
+  run refuse-attester-keyed "$focus" violation "$probe_name-substitution"
+  if [[ $status != 1 ]] || ! completed_hold "$RUNNER_TEMP/traces/$probe_name-substitution.log"; then
     printf 'plan-workflow-refusal.sh: substitution control must fail after a completed nonempty hold (checker exit %s): fail\n' "$status" >&2
     exit 1
   fi
