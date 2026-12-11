@@ -3281,7 +3281,7 @@ job's notices step.
 
 ## The native clock build in the slow infra job
 
-`envoy-infra-go` in `.github/workflows/ci-job-envoy-infra-go.yaml` runs its two standard Bazel units on separate matrix rows.
+`.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-go` runs its two standard Bazel units on separate matrix rows.
 The job's `if:` requires `inputs.job == 'envoy-infra-go'` and a selected unit.
 Selection fails open when `changes` did not succeed; otherwise `bazel_units` must list `envoy-infra-go/envoy-infra-go` or `envoy-infra-go/native-clock`.
 `matrix.unit` contains exactly the selected units, `envoy-infra-go` and/or `native-clock`, and contains both on fail-open.
@@ -3340,7 +3340,7 @@ Both rows usually miss the key because it includes the commit.
 The first row to finish successfully saves it; the other row's save of the same key produces a warning, not a job failure.
 The saved disk-cache entry holds that one row's outputs; the two runners' disk caches do not merge.
 A row can save even when the other row fails.
-Where setup-bazel starts the shared remote cache (`.github/ci-notes/ci-caches.md#the-remote-cache`), the lines it adds to the preserved `~/.bazelrc` also give the nested fixture Bazel that cache.
+Where setup-bazel starts the shared remote cache (.github/ci-notes/ci-caches.md#the-remote-cache), the lines it adds to the preserved `~/.bazelrc` also give the nested fixture Bazel that cache.
 `cache-policy.txt` records only the two local cache-path lines; `runner-bazelrc.sha256` hashes the whole file, remote-cache lines included.
 
 The native test stops only its fixture's Bazel servers, never the outer unit's server.
