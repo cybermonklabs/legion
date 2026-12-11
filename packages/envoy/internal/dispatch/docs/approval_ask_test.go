@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -45,6 +46,46 @@ func TestApprovalAskSummaryRoundTripsATwoDocumentQuestion(t *testing.T) {
 	ask.Question = ApprovalQuestion(documents[:1], "Both describe the live sync.")
 	if summary, err := ApprovalAskSummary(ask); err != nil || summary != "Both describe the live sync." {
 		t.Fatalf("summary after an older release reworded the question = %q, %v", summary, err)
+	}
+}
+
+// On a build that creates math, an approval request's question is stored with line feeds alone but
+// in the body of a display formula (ApprovalQuestionText), its summary read where the question
+// holds it, after the documents' names: a name that opens a code fence holds the summary's formula
+// in code, whose carriage returns are line feeds; a formula on a later line of the summary keeps its
+// body's; and a `$$` that starts the summary opens no formula, so its carriage returns are line
+// feeds. ApprovalAskSummary reads each summary back as the question holds it, from a question whose
+// prefix the read changed too, a name holding a CR LF.
+func TestAnApprovalQuestionReadsItsSummaryWhereTheQuestionHoldsIt(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes pmdoc's process-wide creation policy.
+	defer pmdoc.CreateStagedForTest()()
+	const formula = "Lead.\r\n\r\n$$\r\na\r\nb\n$$"
+	for _, row := range []struct {
+		name, document, summary, question, read string
+	}{
+		{"a name holding a line feed and a code fence's opener", "notes\n```\nx.md", formula,
+			"Approve notes\n```\nx.md (version 2)? Lead.\n\n$$\na\nb\n$$", "Lead.\n\n$$\na\nb\n$$"},
+		{"a plain name and a summary whose later line opens a display formula", "spec.md", formula,
+			"Approve spec.md (version 2)? Lead.\n\n$$\na\r\nb\n$$", "Lead.\n\n$$\na\r\nb\n$$"},
+		{"a summary that starts with $$ after the name", "spec.md", "$$\r\na\r\nb\n$$",
+			"Approve spec.md (version 2)? $$\na\nb\n$$", "$$\na\nb\n$$"},
+		{"a name holding a CR LF", "notes\r\nx.md", "Ships it.",
+			"Approve notes\nx.md (version 2)? Ships it.", "Ships it."},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			documents := []model.AskApprovalDocument{{ArtifactID: "artifact-1", Name: row.document, Version: 2, RequestedVersion: 2}}
+			question, err := ApprovalQuestionText(documents, row.summary)
+			if err != nil {
+				t.Fatalf("ApprovalQuestionText(%q): %v", row.summary, err)
+			}
+			if question != row.question {
+				t.Fatalf("ApprovalQuestionText(%q) = %q, want %q", row.summary, question, row.question)
+			}
+			ask := model.Ask{ID: "approval-1", Question: question, Approval: &model.AskApproval{Documents: documents}}
+			if read, err := ApprovalAskSummary(ask); err != nil || read != row.read {
+				t.Errorf("ApprovalAskSummary of the question %q = %q, %v, want %q", question, read, err, row.read)
+			}
+		})
 	}
 }
 

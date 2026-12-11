@@ -227,9 +227,11 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 // settlement's ledger and the block-id backfill's are in the context of the writes they own, so
 // this refuses neither.
 //
-// The new question, the approval it encodes, the references it cites, the parts it leaves and
-// its edited_at are worked out here; the update, the references' writes, the parts' writes, the
-// append and the stamp are one step (write).
+// The new question, which ApprovalQuestionText makes of documents and summary, the approval it
+// encodes, the references it cites, the parts it leaves and its edited_at are worked out here; the
+// update, the references' writes, the parts' writes, the append and the stamp are one step
+// (write). A read of the new question's line endings that panicked is the error, pmdoc.ErrPanic,
+// and nothing is written.
 // edited_at is clock_timestamp(), read here rather than in the update, so the event's copy of the
 // row carries it before the write phase runs, and so does ask, which a later step of the same
 // transaction queues from (carryApproval's answer).
@@ -263,7 +265,11 @@ func rewriteApprovalAsk(
 	}
 	sink := eventSink(ctx)
 	previous := model.NewAskEditPrevious(*ask)
-	ask.Question = ApprovalQuestion(documents, summary)
+	question, err := ApprovalQuestionText(documents, summary)
+	if err != nil {
+		return err
+	}
+	ask.Question = question
 	// A fresh approval rather than the old one changed in place: the event below keeps its own
 	// copy of the row, which a later rewording of the same request in this transaction must not
 	// reach before the event is appended.
@@ -333,6 +339,10 @@ func EncodeApproval(approval *model.AskApproval) ([]byte, error) {
 	return encoded, nil
 }
 
+// ApprovalQuestion is an approval request's question as built from documents and summary, before
+// its line endings are read: every document and version it names, then summary, when there is one.
+// A request stores it as ApprovalQuestionText makes it, and the prefix a summary follows is read
+// from it (ApprovalAskSummary).
 func ApprovalQuestion(documents []model.AskApprovalDocument, summary string) string {
 	named := make([]string, 0, len(documents))
 	for _, document := range documents {
@@ -345,6 +355,17 @@ func ApprovalQuestion(documents []model.AskApprovalDocument, summary string) str
 	return question + " " + summary
 }
 
+// ApprovalQuestionText is the question an approval request stores, ApprovalQuestion of documents
+// and summary with line feeds alone but in the body of a display formula, whose bytes are the
+// formula's (pmdoc.DisplayGrammar.LineFeeds), since every reader is shown the question as the
+// tree the server reads it into. The summary is read where the question holds it, after the
+// documents' names, whatever a name holds: a `$$` that starts the summary opens no formula, and a
+// formula of the summary that a name's code fence holds is code, whose line endings are line
+// feeds. A read that panicked is the error, pmdoc.ErrPanic.
+func ApprovalQuestionText(documents []model.AskApprovalDocument, summary string) (string, error) {
+	return pmdoc.DisplayGrammarNow().LineFeeds(ApprovalQuestion(documents, summary))
+}
+
 func joinWithAnd(parts []string) string {
 	if len(parts) < 2 {
 		return strings.Join(parts, "")
@@ -355,7 +376,9 @@ func joinWithAnd(parts []string) string {
 // ApprovalAskSummary parses the summary after the server-owned approval question prefix. A
 // question naming the request's first document alone is read too: that is what the release before
 // the one that grew a request to two documents writes when a version move rewords such a request
-// during a rolling deploy.
+// during a rolling deploy. Each prefix is tried as built and then with its line endings read as
+// the question that holds it stores them (ApprovalQuestionText), which a name holding a carriage
+// return changes. A read of a prefix's line endings that panicked is the error, pmdoc.ErrPanic.
 func ApprovalAskSummary(ask model.Ask) (string, error) {
 	candidates := [][]model.AskApprovalDocument{ask.Approval.Documents}
 	if len(ask.Approval.Documents) > 1 {
@@ -363,14 +386,34 @@ func ApprovalAskSummary(ask model.Ask) (string, error) {
 	}
 	for _, documents := range candidates {
 		prefix := ApprovalQuestion(documents, "")
-		if ask.Question == prefix {
-			return "", nil
+		if summary, ok := summaryAfter(ask.Question, prefix); ok {
+			return summary, nil
 		}
-		if summary, ok := strings.CutPrefix(ask.Question, prefix+" "); ok && summary != "" {
+		lined, err := pmdoc.DisplayGrammarNow().LineFeeds(prefix)
+		if err != nil {
+			return "", err
+		}
+		if lined == prefix {
+			continue
+		}
+		if summary, ok := summaryAfter(ask.Question, lined); ok {
 			return summary, nil
 		}
 	}
 	return "", fmt.Errorf("approval ask %s has a question not written by the approval route", ask.ID)
+}
+
+// summaryAfter is the summary of question after prefix, a question's prefix as ApprovalAskSummary
+// tries it: "" for a question that is prefix alone, the text after prefix and a space where that
+// text holds something, and false for any other question.
+func summaryAfter(question, prefix string) (string, bool) {
+	if question == prefix {
+		return "", true
+	}
+	if summary, ok := strings.CutPrefix(question, prefix+" "); ok && summary != "" {
+		return summary, true
+	}
+	return "", false
 }
 
 func approvalMoves(current, next []model.AskApprovalDocument) bool {

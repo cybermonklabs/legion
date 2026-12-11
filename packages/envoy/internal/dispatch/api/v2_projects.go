@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -457,9 +458,10 @@ type architectureSyncV2Input struct {
 // it (Importer.Sync). Every named source is held to exist before any is imported, and each is
 // imported whatever another's import did. A failure recorded on its row - an access failure
 // among them, which the one-source route of /api/v1 answers 409 SOURCE_ACCESS - is that row's
-// last_error at 200; only one that could not be recorded is a 500, and a named source removed
-// while the sync runs is the 404 of a source the project does not hold, once those before it are
-// imported.
+// last_error at 200; only one that could not be recorded, and a panic of pmdoc's (pmdoc.ErrPanic),
+// a bug of this build's that the row records, are answered as an internal error, and a named
+// source removed while the sync runs is the 404 of a source the project does not hold, once those
+// before it are imported.
 func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -509,6 +511,11 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		case err != nil && synced.Project == "":
 			// Sync could not even record the failure on the row: the database, not the model
 			// or GitHub, is what broke.
+			s.writeHandlerError(w, r, err)
+			return
+		case errors.Is(err, pmdoc.ErrPanic):
+			// The row records the failure, but pmdoc's reader, not the model or GitHub, is what
+			// broke: a bug of this build's, answered as an internal error.
 			s.writeHandlerError(w, r, err)
 			return
 		}

@@ -929,8 +929,8 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded model.Ac
 // premortemReadError is what ConvertPremortem answers for err, an error parsePremortem or
 // premortem.inInputGrammar answered for source's version, where problem is what a refusal from
 // that stage says of the version. A panic of pmdoc's (pmdoc.ErrPanic) is pmdoc's bug and no
-// refusal of the document, answered as an internal error, the route's 500 INTERNAL_ERROR, the
-// command's exit 2: it is err wrapped naming the version. Any other error is a refusal: the
+// refusal of the document, answered as an internal error (writeHandlerError), the command's exit
+// 2: it is err wrapped naming the version. Any other error is a refusal: the
 // PremortemDocumentError that names the version, then says problem and err, which the route
 // answers 400 ARTIFACT_INPUT and the command exits 1 on.
 func premortemReadError(source premortemSource, err error, problem string) error {

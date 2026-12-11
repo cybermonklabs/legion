@@ -26,7 +26,8 @@ body: |-
   Surrounding inline formula marks survive collaborative saves, including link updates and removal.
   Display fences keep browser indentation, tight-list spacing and every carriage return of their source, and formulas contribute their source to image alternative text.
   A carriage return inside a display formula ends its line in both writers and both readers, as CommonMark ends one, so a formula in a quote or list item reads the same from either engine's Markdown; ordinary Markdown and code keep Go's line endings.
-  Each write of a text a reader is shown as a display tree keeps every byte of its display formulas' bodies and converts line endings elsewhere as before: comments, messages, answers, ask questions and options, resolution reasons and decline notes, approval summaries, priority descriptions, reasoning texts, constraint fields, result readings, the reason an issue is not architectural, and imported component prose.
+  Each write of a text a reader is shown as a display tree keeps every byte of its display formulas' bodies and converts line endings elsewhere as before: comments, messages, answers, ask questions and options, resolution reasons and decline notes, approval questions with their summaries, priority descriptions, reasoning texts, constraint fields, result readings, the reason an issue is not architectural, and imported component prose.
+  A write that trims such a text finds its formulas in the trimmed text it stores, and an architecture sync whose read of that prose panics records the failure on its source and answers an internal error.
   A whitespace-only line in a footnoted display formula keeps the source's whitespace without gaining the footnote's indentation.
   Math typing scans escapes without backtracking; ordinary stored display trees retain their existing version.
   A binary that reaches an older store before its type migration installs only the native elements that store version reads.

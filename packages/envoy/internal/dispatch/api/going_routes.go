@@ -137,15 +137,15 @@ func (s *server) goingAsker(w http.ResponseWriter, r *http.Request) (model.Actor
 // route's own.
 func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, caller model.Actor, input createGoingRequestInput) {
 	// The words are the run's text, which a person's page shows the first line of, as the tree the
-	// server reads it into (goingRequest.texts), so they are read with line feeds alone but in the
-	// body of a display formula, whose bytes are the formula's (displayLineFeedsIn), as a comment's
-	// body is, before they are trimmed and counted.
-	words := input.Words
+	// server reads it into (goingRequest.texts), so they are trimmed and then read with line feeds
+	// alone but in the body of a display formula, whose bytes are the formula's
+	// (displayLineFeedsIn), as a comment's body is, before they are counted: trimmed first, so the
+	// formulas they keep are those of the text stored.
+	words := strings.TrimSpace(input.Words)
 	if err := displayLineFeedsIn(&words); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	words = strings.TrimSpace(words)
 	if words == "" {
 		writeError(w, r, apicode.GoingInput, "words is required: the question to answer")
 		return

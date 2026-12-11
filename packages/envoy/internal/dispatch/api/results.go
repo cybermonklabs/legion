@@ -381,8 +381,8 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 	if err := displayLineFeedsIn(&input.Observed); err != nil {
 		return refused(err)
 	}
-	// The surface, the run and the negative control are stored with line feeds alone
-	// (pmdoc.LineFeeds), as every text a write stores is.
+	// The surface, the run and the negative control are plain text that no reader is shown as a
+	// tree, so they are stored with line feeds alone (pmdoc.LineFeeds).
 	input.Surface = pmdoc.LineFeeds(input.Surface)
 	input.Run = pmdoc.LineFeeds(input.Run)
 	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)

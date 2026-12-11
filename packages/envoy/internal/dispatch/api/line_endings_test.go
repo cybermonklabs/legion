@@ -9,9 +9,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -313,7 +315,11 @@ func TestACommentBodyKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 // words, a constraint's five fields, a lens's verdict and finding, a finding added to a lens, a
 // risk's three texts and a result's reading are each stored with the formula's CR LF and lone
 // carriage return as they were sent and each other line ending a line feed, trimmed where the write
-// trims, and the display read of what is stored gives the formula the source it was sent with.
+// trims, and the display read of what is stored gives the formula the source it was sent with. A
+// write that trims a text it stores as a text of its own - a resolution's reason, a decline's note,
+// the reason an issue is not architectural and a question's words - trims it before it reads its
+// formulas, so those it keeps are the formulas of the text it stores, whatever an indented line the
+// trim moves to the margin opens there: a code fence or a display formula.
 func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes pmdoc's process-wide creation policy.
 	handler, _ := blockAskHandler(t)
@@ -410,13 +416,35 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 		t.Fatalf("the constraints read of %s lists no constraint %s", rig.issue, written.ID)
 		return nil
 	}
+	// trimming is how a write trims the text it stores: not at all; as a text of its own, which it
+	// trims before it reads the text's formulas (trimmedFirst); or where a question holds it, as an
+	// approval request's summary, whose formulas are read there (docs.ApprovalQuestionText).
+	type trimming int
+	const (
+		untrimmed trimming = iota
+		trimmedAlone
+		trimmedInQuestion
+	)
+	// sending is a text a write is sent, the text it then stores and the display sources of that.
+	type sending struct {
+		sent, stored string
+		sources      []string
+	}
+	// trimmedFirst is each other text a write that trims a text of its own is sent. Read before the
+	// trim, the first's indented backticks would be code and its formula's lone carriage return
+	// kept, which the trim would then leave in the code fence it opens; and the second's indented
+	// `$$` would be code and its formula's carriage return a line feed, which the trim would then
+	// leave in the formula it opens. So each fails a write that reads the text before it trims it.
+	trimmedFirst := []sending{
+		{"    ```\n$$\na\rb\n$$", "```\n$$\na\nb\n$$", nil},
+		{"    $$\na\rb\n$$", "$$\na\rb\n$$", []string{"a\rb"}},
+	}
 	for _, entry := range []struct {
-		name string
-		// trimmed is whether the write trims the text it stores.
-		trimmed bool
-		write   func(t *testing.T) []string
+		name  string
+		trim  trimming
+		write func(t *testing.T, sent string) []string
 	}{
-		{"an edited comment body", false, func(t *testing.T) []string {
+		{"an edited comment body", untrimmed, func(t *testing.T, sent string) []string {
 			key := issueKey(t)
 			written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Before the edit.\n"}, "alice")
 			if written.Code != http.StatusCreated {
@@ -429,7 +457,7 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 			}
 			return []string{listedComment(t, key)}
 		}},
-		{"a message body", false, func(t *testing.T) []string {
+		{"a message body", untrimmed, func(t *testing.T, sent string) []string {
 			key := issueKey(t)
 			posted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]any{"body": sent}, "alice")
 			if posted.Code != http.StatusCreated {
@@ -437,7 +465,7 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 			}
 			return []string{listedMessage(t, key)}
 		}},
-		{"an edited message body", false, func(t *testing.T) []string {
+		{"an edited message body", untrimmed, func(t *testing.T, sent string) []string {
 			key := issueKey(t)
 			posted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/messages", map[string]any{"body": "Before the edit.\n"}, "alice")
 			if posted.Code != http.StatusCreated {
@@ -450,7 +478,7 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 			}
 			return []string{listedMessage(t, key)}
 		}},
-		{"an ask answer", false, func(t *testing.T) []string {
+		{"an ask answer", untrimmed, func(t *testing.T, sent string) []string {
 			ask := createChangeableAsk(t, handler, issueKey(t))
 			answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
 				"selected": []string{"Ship"}, "text": sent, "expected_answer_at": nil,
@@ -464,20 +492,20 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 			}
 			return []string{*read.Answer.Text}
 		}},
-		{"an ask's question and option description", false, func(t *testing.T) []string {
+		{"an ask's question and option description", untrimmed, func(t *testing.T, sent string) []string {
 			opened := answered(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey(t)+"/asks", map[string]any{
 				"question": sent, "options": options,
 			}, "alice"), http.StatusCreated, "open the ask")
 			return askTexts(t, decodeBody[model.Ask](t, opened).ID)
 		}},
-		{"an edited ask's question and option description", false, func(t *testing.T) []string {
+		{"an edited ask's question and option description", untrimmed, func(t *testing.T, sent string) []string {
 			ask := createChangeableAsk(t, handler, issueKey(t))
 			answered(t, sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{
 				"question": sent, "options": options, "actor": sessionActor(),
 			}), http.StatusOK, "edit the ask")
 			return askTexts(t, ask.ID)
 		}},
-		{"a resolution's reason", true, func(t *testing.T) []string {
+		{"a resolution's reason", trimmedAlone, func(t *testing.T, sent string) []string {
 			key, _ := issueOn(t, rig.handler)
 			askID := openAskAs(t, rig.handler, key, "session-asking", "Which transport ships first?")
 			answered(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
@@ -485,7 +513,7 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 			}, "alice"), http.StatusOK, "resolve the ask")
 			return resolutionReason(t, askID)
 		}},
-		{"a decline's note", true, func(t *testing.T) []string {
+		{"a decline's note", trimmedAlone, func(t *testing.T, sent string) []string {
 			key, _ := issueOn(t, rig.handler)
 			askID := openAskAs(t, rig.handler, key, "session-asking", "Which transport ships last?")
 			answered(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/asks/"+askID+"/decline", map[string]any{
@@ -493,7 +521,7 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 			}, "alice"), http.StatusOK, "decline the ask")
 			return resolutionReason(t, askID)
 		}},
-		{"an approval request's summary", true, func(t *testing.T) []string {
+		{"an approval request's summary", trimmedInQuestion, func(t *testing.T, sent string) []string {
 			_, artifactID := issueOn(t, rig.handler)
 			requested := answered(t, sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", map[string]any{
 				"actor": sessionActor(), "summary": sent,
@@ -509,7 +537,7 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 			}
 			return []string{summary}
 		}},
-		{"a priority's description, written and edited over the description it read", false, func(t *testing.T) []string {
+		{"a priority's description, written and edited over the description it read", untrimmed, func(t *testing.T, sent string) []string {
 			created := answered(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/priorities", map[string]any{
 				"title": "Line endings of a description's formula", "description": sent,
 			}, "alice"), http.StatusCreated, "create the priority")
@@ -522,7 +550,7 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 			}, "alice"), http.StatusOK, "edit the description over the one the writer read")
 			return []string{written, readTestPriority(t, rig.handler, id).Description}
 		}},
-		{"the reason an issue is not architectural, written and edited", true, func(t *testing.T) []string {
+		{"the reason an issue is not architectural, written and edited", trimmedAlone, func(t *testing.T, sent string) []string {
 			key, _ := issueOn(t, rig.handler)
 			notArchitectural := map[string]any{"mode": "none", "reason": sent}
 			created := answered(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -533,7 +561,7 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 			}, "alice"), http.StatusOK, "edit the issue's components")
 			return []string{componentsReason(t, decodeBody[model.Issue](t, created).Key), componentsReason(t, key)}
 		}},
-		{"a question's words", true, func(t *testing.T) []string {
+		{"a question's words", trimmedAlone, func(t *testing.T, sent string) []string {
 			asked := answered(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/going/requests", map[string]any{
 				"words": sent,
 			}, "alice"), http.StatusCreated, "ask the question")
@@ -541,32 +569,32 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 				Words string `json:"words"`
 			}](t, asked).Words}
 		}},
-		{"a constraint's standard and reference", false, func(t *testing.T) []string {
+		{"a constraint's standard and reference", untrimmed, func(t *testing.T, sent string) []string {
 			return constraintTexts(t, map[string]any{"standard": sent, "reference": sent})
 		}},
-		{"a constraint's measurement, value and where it was taken", false, func(t *testing.T) []string {
+		{"a constraint's measurement, value and where it was taken", untrimmed, func(t *testing.T, sent string) []string {
 			return constraintTexts(t, map[string]any{"measurement": sent, "value": sent, "taken_where": sent})
 		}},
-		{"a lens's verdict and finding", false, func(t *testing.T) []string {
+		{"a lens's verdict and finding", untrimmed, func(t *testing.T, sent string) []string {
 			invoked := rig.invoke(rig.spec, "trade-off", "alice", map[string]any{"verdict": sent, "findings": []string{sent}})
 			if invoked.Verdict == nil || len(invoked.Findings) != 1 {
 				t.Fatalf("the lens answers the verdict %v and the findings %+v, want the verdict and the one finding written", invoked.Verdict, invoked.Findings)
 			}
 			return []string{*invoked.Verdict, invoked.Findings[0].Text}
 		}},
-		{"a finding added to a lens", false, func(t *testing.T) []string {
+		{"a finding added to a lens", untrimmed, func(t *testing.T, sent string) []string {
 			invoked := rig.invoke(rig.spec, "trade-off", "alice", nil)
 			added := answered(t, rig.post(nodePath("lens/"+invoked.ID, "findings"), map[string]any{"text": sent}, "alice"), http.StatusCreated, "add a finding")
 			return []string{decodeBody[lensFinding](t, added).Text}
 		}},
-		{"a risk's heading, early warning and prevention", false, func(t *testing.T) []string {
+		{"a risk's heading, early warning and prevention", untrimmed, func(t *testing.T, sent string) []string {
 			premortem := rig.invoke(rig.spec, graphstore.LensKindPreMortem, "alice", nil)
 			risk := decodeBody[riskWritten](t, answered(t, rig.post("/risks", map[string]any{
 				"lens": premortem.Address, "heading": sent, "early_warning": sent, "prevention": sent,
 			}, "alice"), http.StatusCreated, "write the risk"))
 			return []string{risk.Heading, risk.EarlyWarning, risk.Prevention}
 		}},
-		{"a result's reading", false, func(t *testing.T) []string {
+		{"a result's reading", untrimmed, func(t *testing.T, sent string) []string {
 			key, _ := issueOn(t, rig.handler)
 			uploadDocument(t, rig.handler, "/api/v1/issues/"+key, "verification.md", twoChecks)
 			body := resultBody("k1", "pass", headCommit, map[string]any{"observed": sent})
@@ -576,48 +604,173 @@ func TestEachBodyWriteKeepsEachCarriageReturnOfItsDisplayFormula(t *testing.T) {
 		}},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
-			want := stored
-			if entry.trimmed {
-				want = strings.TrimSpace(stored)
+			sends := []sending{{sent, stored, []string{"a\r\nb\rc"}}}
+			if entry.trim != untrimmed {
+				sends[0].stored = strings.TrimSpace(stored)
 			}
-			for _, text := range entry.write(t) {
-				if text != want {
-					t.Fatalf("the store holds %q, want %q", text, want)
-				}
-				var sources []string
-				pmdoc.Walk(pmdoc.ReadForDisplay(text, pmdoc.DisplayBody), func(node *pmdoc.Node) bool {
-					if node.Type == "math_block" {
-						sources = append(sources, pmdoc.MathSource(node))
+			if entry.trim == trimmedAlone {
+				sends = append(sends, trimmedFirst...)
+			}
+			for _, send := range sends {
+				for _, text := range entry.write(t, send.sent) {
+					if text != send.stored {
+						t.Fatalf("sent %q, the store holds %q, want %q", send.sent, text, send.stored)
 					}
-					return true
-				})
-				if want := []string{"a\r\nb\rc"}; !slices.Equal(sources, want) {
-					t.Errorf("the stored text %q draws the display sources %q, want %q", text, sources, want)
+					var sources []string
+					pmdoc.Walk(pmdoc.ReadForDisplay(text, pmdoc.DisplayBody), func(node *pmdoc.Node) bool {
+						if node.Type == "math_block" {
+							sources = append(sources, pmdoc.MathSource(node))
+						}
+						return true
+					})
+					if !slices.Equal(sources, send.sources) {
+						t.Errorf("the stored text %q draws the display sources %q, want %q", text, sources, send.sources)
+					}
 				}
 			}
 		})
 	}
 }
 
-// An approval request's summary stands after "Approve …?" on its question's first line
-// (docs.ApprovalQuestion), so a `$$` that starts the summary opens no display formula there: the
-// line endings after it are prose, converted as the question reads them, while a formula on a
-// later line of the summary keeps its body's carriage returns.
-func TestAnApprovalSummaryIsReadWhereItsQuestionHoldsIt(t *testing.T) {
+// On a build that creates math, each compare of a sent text with the text a write stored reads both
+// as the write stores them, a display formula's carriage returns kept: the same reason or note sent
+// again through PUT /api/v2/asks/{id}/state over the resolution or the decline it wrote, and the
+// same summary sent again over the approval request it opened, are retries that change nothing,
+// while each with its formula's CR LF written as a line feed is another text, which the route
+// answers as it answers any other there: 409 ASK_RESOLVED over the closed ask, and 409
+// APPROVAL_WAITS_ON_HUMAN over the request waiting on its person. A priority's description edited
+// over an expected description whose formula holds a line feed where the stored one's holds a CR LF
+// is refused 409 PRIORITY_CHANGED, and taken over the description as stored. A model's rewrite of a
+// question that is no decision block stores its body's formula with its carriage returns. Read with
+// line feeds alone on both sides (pmdoc.LineFeeds), each text with the formula's CR LF written as a
+// line feed reads as the one sent first, so each row fails where its site reads so.
+func TestACompareOrRewriteReadsADisplayFormulaAsItsWriteStoresIt(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes pmdoc's process-wide creation policy.
 	defer pmdoc.CreateStagedForTest()()
-	for _, row := range []struct{ name, summary, want string }{
-		{"a summary that starts with $$", "$$\r\na\r\nb\n$$", "$$\na\nb\n$$"},
-		{"a formula on a later line", "Lead.\r\n\r\n$$\r\na\r\nb\n$$", "Lead.\n\n$$\na\r\nb\n$$"},
+	rig := newReasoningRig(t)
+	const (
+		sent = "Lead.\r\n\r\n$$\r\na\r\nb\rc\n$$\r\n\r\nAfter.\r\n"
+		// relined is sent with its formula's CR LF written as a line feed: read with line feeds
+		// alone the two are one text, and read as a write stores them, two.
+		relined = "Lead.\r\n\r\n$$\r\na\nb\rc\n$$\r\n\r\nAfter.\r\n"
+	)
+	projects := 0
+	issue := func(t *testing.T) (key, artifactID string) {
+		t.Helper()
+		projects++
+		created := createInteractionIssue(t, rig.handler, fmt.Sprintf("FCA%c", 'A'+projects), "a formula compared", "Intro.\n")
+		return created.Key, created.PrimaryArtifactID
+	}
+	answered := func(t *testing.T, response *httptest.ResponseRecorder, status int, what string) {
+		t.Helper()
+		if response.Code != status {
+			t.Fatalf("%s: status=%d body=%s, want %d", what, response.Code, response.Body.String(), status)
+		}
+	}
+	// closedAgain closes an ask of a new issue in state through PUT /api/v2/asks/{id}/state with
+	// sent as its reason, sends sent again, a retry that writes nothing, and then relined, another
+	// reason, which the route refuses as it refuses any reason sent over a closed ask.
+	closedAgain := func(t *testing.T, state string) {
+		key, _ := issue(t)
+		askID := openAskAs(t, rig.handler, key, "session-asking", "Which transport ships first?")
+		put := func(reason string) *httptest.ResponseRecorder {
+			t.Helper()
+			return dispatchRequest(t, rig.handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+				"state": state, "reason": reason,
+			}, "alice")
+		}
+		resolutions := func() int64 {
+			t.Helper()
+			return countRows(t, rig.database, `select count(*) from events where issue_key = $1 and type = 'ask.resolved'`, key)
+		}
+		answered(t, put(sent), http.StatusOK, "close the ask "+state)
+		stored := storedAskResolution(t, rig.database, askID).Reason
+		answered(t, put(sent), http.StatusOK, "close the ask "+state+" again with the same reason")
+		if count := resolutions(); count != 1 {
+			t.Errorf("the same reason sent again left %d ask.resolved events, want the 1 that closed the ask", count)
+		}
+		requireRefused(t, put(relined), http.StatusConflict, apicode.AskResolved.Name())
+		if count := resolutions(); count != 1 {
+			t.Errorf("the reason with its formula's CR LF as a line feed left %d ask.resolved events, want the 1 that closed the ask", count)
+		}
+		if reason := storedAskResolution(t, rig.database, askID).Reason; reason != stored {
+			t.Errorf("the ask's resolution holds the reason %q, want %q as the close stored it", reason, stored)
+		}
+	}
+	for _, entry := range []struct {
+		name  string
+		check func(t *testing.T)
+	}{
+		// Fails where putAskStateV2's resolved arm reads both reasons with line feeds alone:
+		// relined is then the reason stored, a retry answered 200.
+		{"PUT /api/v2/asks/{id}/state resolved again", func(t *testing.T) { closedAgain(t, "resolved") }},
+		// Fails where its declined arm reads both notes with line feeds alone, as the row above.
+		{"PUT /api/v2/asks/{id}/state declined again", func(t *testing.T) { closedAgain(t, "declined") }},
+		// Fails where renewApprovalAsk reads both summaries with line feeds alone: relined is then
+		// the summary the request holds, a retry answered 200.
+		{"POST /api/v1/artifacts/{id}/approval-requests again over the request it opened", func(t *testing.T) {
+			_, artifactID := issue(t)
+			request := func(summary string) *httptest.ResponseRecorder {
+				t.Helper()
+				return sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", map[string]any{
+					"actor": sessionActor(), "summary": summary,
+				})
+			}
+			answered(t, request(sent), http.StatusCreated, "request approval")
+			answered(t, request(sent), http.StatusOK, "request approval again with the same summary")
+			// The request waits on its person, whose card another summary would rewrite.
+			requireRefused(t, request(relined), http.StatusConflict, apicode.ApprovalWaitsOnHuman.V1Name())
+		}},
+		// Fails where patchExpected and priorityChangedRefusal read a description with line feeds
+		// alone: relined is then the description stored, and the edit is taken.
+		{"PATCH /api/v1/priorities/{id} over an expected description", func(t *testing.T) {
+			created := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/priorities", map[string]any{
+				"title": "A description's formula compared", "description": sent,
+			}, "alice")
+			answered(t, created, http.StatusCreated, "create the priority")
+			id := decodeBody[struct {
+				ID string `json:"id"`
+			}](t, created).ID
+			stored := readTestPriority(t, rig.handler, id).Description
+			patch := func(expected string) *httptest.ResponseRecorder {
+				t.Helper()
+				return dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/priorities/"+id, map[string]any{
+					"description": "Edited.", "expected": map[string]any{"description": expected},
+				}, "alice")
+			}
+			requireRefused(t, patch(relined), http.StatusConflict, apicode.PriorityChanged.V1Name())
+			if description := readTestPriority(t, rig.handler, id).Description; description != stored {
+				t.Fatalf("the refused edit left the description %q, want %q as it was", description, stored)
+			}
+			answered(t, patch(stored), http.StatusOK, "edit the description over the one stored")
+		}},
+		// Fails where rewriteWording reads the rewrite's body with line feeds alone: the stored
+		// question then holds each carriage return of the formula as a line feed.
+		{"a model's rewrite of a question that is no decision block", func(t *testing.T) {
+			body := rewriteBody + "\n\n$$\na\r\nb\rc\n$$"
+			rewriter := newRewriteRig(t, []string{"steer"}, modeltest.Rule{
+				Contains: rewriteMarker,
+				Reply:    modeltest.Reply{Text: rewriteJSON(t, body, false, option("Ship it", "Release it today."), option("Do not file", "Wait."))},
+			})
+			id := rewriter.ask(rewriteQuestion)
+			rewriter.rewrite(id)
+			rewriter.waitRewrite(id, model.RewriteRewritten)
+			question := rewriter.question(id)
+			if question != body {
+				t.Fatalf("the rewritten ask asks %q, want the rewrite's body %q", question, body)
+			}
+			var sources []string
+			pmdoc.Walk(pmdoc.ReadForDisplay(question, pmdoc.DisplayBody), func(node *pmdoc.Node) bool {
+				if node.Type == "math_block" {
+					sources = append(sources, pmdoc.MathSource(node))
+				}
+				return true
+			})
+			if want := []string{"a\r\nb\rc"}; !slices.Equal(sources, want) {
+				t.Errorf("the rewritten question %q draws the display sources %q, want %q", question, sources, want)
+			}
+		}},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			got, err := approvalSummaryLineFeeds(row.summary)
-			if err != nil {
-				t.Fatalf("approvalSummaryLineFeeds(%q): %v", row.summary, err)
-			}
-			if got != row.want {
-				t.Errorf("approvalSummaryLineFeeds(%q) = %q, want %q", row.summary, got, row.want)
-			}
-		})
+		t.Run(entry.name, entry.check)
 	}
 }

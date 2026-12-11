@@ -183,6 +183,26 @@ func TestAnImportKeepsEachCarriageReturnOfAProseDisplayFormula(t *testing.T) {
 	if prose != want {
 		t.Fatalf("the component's row holds the prose %q, want %q", prose, want)
 	}
+	// The tree is read after the same commit is projected again through the boundary that takes a
+	// caller-owned model, as the test above reads its trees.
+	contents := map[string][]byte{}
+	for name, content := range files {
+		contents[name] = []byte(content)
+	}
+	parsed, err := notes.Parse(contents)
+	if err != nil {
+		t.Fatalf("parse the notes: %v", err)
+	}
+	source, err := importer.loadSourceByRepo(ctx, "CORE", archRepo)
+	if err != nil {
+		t.Fatalf("load the source for a repeated projection: %v", err)
+	}
+	if source.LastTreeSha == nil {
+		t.Fatal("the imported source has no tree SHA")
+	}
+	if _, err := importer.project(ctx, source, commitOne, *source.LastTreeSha, contents, parsed); err != nil {
+		t.Fatalf("project the same commit again: %v", err)
+	}
 	key := texttrees.Key{Sum: pmdoc.TextSum(want), Mode: pmdoc.DisplayLatest}
 	stored, err := texttrees.New(database.Pool).ReadKeys(ctx, []texttrees.Key{key})
 	if err != nil {

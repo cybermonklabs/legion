@@ -2536,7 +2536,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   `ParseForWrite` and `ParseInline` normalize CR LF and lone carriage returns to line feeds before decoding character references.
   A display formula's body is the exception wherever the grammar reads that formula:
   a write, a stored version's read and the display read keep each byte of it, carriage returns included, since they are bytes of the formula.
-  A comment's, a message's and an answer's body is stored the same way.
+  Every text a write stores that a reader is shown as a display tree is stored the same way: a comment's, a message's and an answer's body, an ask's question and options, a review's and a resolution's reason, an approval request's question, and the other display texts of the API and the architecture import; a write that trims such a text trims it first, so its formulas are read in the text as stored.
   A replace inside a display formula writes its `with` as the formula's source, carriage returns included.
   A carriage return decoded from a reference stays in the text.
   An exchange's code and front matter bodies keep their bytes, carriage returns included.
@@ -5960,7 +5960,7 @@ The document's old address then answers the lens: `GET /api/v1/references?to=<th
 `GET /api/v1/block-links` takes its two documents by id and reads no address, so it follows no move: a retired document keeps its row, its versions and its blocks, and the links to them read as before.
 A line of any other shape, a number the document does not hold, a number twice, a risk the document holds with no line, and an address that names no `check` block that is not `gone` are refused, exit 1, naming the line, and nothing is written; so is a document that is none, holds no verdict, risk or closing section, or was retired by anything but a conversion.
 A line naming a check of another project, a check of a retired document, or a check of the document being converted, which the conversion has retired by the time it writes the risks, is refused by the store's rule on `prevented_by` (`graphstore`'s `pointerRules`) as the write runs, exit 1, naming the line, its risk and the check by its address, with `--dry-run` as without it, and nothing is written: the document stays unretired.
-A panic of pmdoc's reader or writer while the conversion cuts the version or writes a cut (`pmdoc.ErrPanic`) is this build's bug, not the document's: the route answers it `500 INTERNAL_ERROR`, the command exits 2, and nothing is written.
+A panic of pmdoc's reader or writer while the conversion cuts the version or writes a cut (`pmdoc.ErrPanic`) is this build's bug, not the document's: the route answers it as an internal error, the command exits 2, and nothing is written.
 `--dry-run` runs every write in a savepoint it rolls back and prints what the conversion would write, with no address; a document whose address carries a `moved_to` tuple already is reported converted, naming its lens, and nothing is written.
 
 ### The type migrations of the block schema

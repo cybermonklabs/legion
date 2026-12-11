@@ -788,9 +788,9 @@ func TestAConversionCutsByTheStampAndWritesEachCutInTheInputGrammar(t *testing.T
 }
 
 // premortemReadError passes a panic of pmdoc's (pmdoc.ErrPanic) on as no refusal of the document,
-// which writePremortemConvertError answers 500 INTERNAL_ERROR as writeHandlerError answers a
-// fault, and any other error as the refusal writePremortemConvertError answers 400 ARTIFACT_INPUT,
-// saying the refusal's problem words and the error.
+// which writePremortemConvertError answers as writeHandlerError answers a fault, an internal error,
+// and any other error as the refusal writePremortemConvertError answers 400 ARTIFACT_INPUT, saying
+// the refusal's problem words and the error.
 func TestPremortemReadErrorPassesAPanicOnAsA500AndARefusalAsA400(t *testing.T) {
 	t.Parallel()
 	source := premortemSource{address: "dispatch://ACME-1/artifact/premortem", version: 3}

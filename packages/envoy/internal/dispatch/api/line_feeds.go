@@ -47,9 +47,8 @@ func optionLineFeedsOf(options *[]model.AskOption) *[]model.AskOption {
 // the tree the server reads it into: with line feeds alone but in the body of a display formula,
 // whose bytes are the formula's (pmdoc.DisplayGrammar.LineFeeds), so the display read of what is
 // stored gives each formula the source it was sent with. A read of a text's line endings that
-// panicked is the error, pmdoc.ErrPanic, which the write answers as it answers an error of its
-// own, 500 INTERNAL_ERROR (writeHandlerError), and never as a refusal of its input; that text and
-// the ones after it are left as they were.
+// panicked is the error, pmdoc.ErrPanic, which goes back to writeHandlerError as the write's own
+// error, never as a refusal of its input; that text and the ones after it are left as they were.
 func displayLineFeedsIn(texts ...*string) error {
 	grammar := pmdoc.DisplayGrammarNow()
 	for _, text := range texts {
