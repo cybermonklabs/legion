@@ -36,6 +36,11 @@ const writeReceiptLookupWorkers = 4
 const messageDeliverySettledSQL = `(withdrawn_at is not null or reply_id is not null or
 	(state = 'failed' and write_receipt_expired_at is null))`
 
+// pendingWriteReceiptSQL is every read of the deadline worker: due selection, the next deadline,
+// the recheck of a session not gone and the locked reconciliation. A stored reply, host failure,
+// withdrawal or nonpending receipt takes the attempt out of all of them, even where an older build
+// stored it and left write_receipt_due_at behind: that deadline causes no lookup and takes none of
+// a pass's 100 rows from due work.
 const pendingWriteReceiptSQL = `write_receipt = 'pending' and not ` + messageDeliverySettledSQL
 
 func messageDeliverySettled(attempt model.MessageDelivery) bool {
@@ -144,7 +149,8 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 			return err
 		})
 		if updated.State == model.DeliveryStatePending {
-			// The sender appends the one settled receipt, including this evidence.
+			// The sender appends the one settled receipt, including this evidence, and records
+			// the session node the attempt reached (completeMessageDelivery).
 			return nil
 		}
 		// A state transition and its session node share this batch and the receipt's cause.
@@ -174,6 +180,8 @@ func (s *server) writtenDelivery(w http.ResponseWriter, r *http.Request) {
 
 // No lease connection: the attempt row serializes every receipt, reply and expiry. Each process
 // has its own pglisten wake, and startup rereads deadlines, including work a dead process left.
+// It runs on a goroutine of its own, apart from the maintenance loop (RunMaintenanceSweep), so
+// neither that loop nor its send calls hold it up.
 func (s *server) runWriteReceipts(ctx context.Context, wake <-chan struct{}) {
 	ctx = store.WithTransactionTracking(ctx)
 	duty.RunWoken(ctx, duty.WokenLoop{

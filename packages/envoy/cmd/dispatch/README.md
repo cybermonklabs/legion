@@ -2694,68 +2694,6 @@ The file store and the embedder also bind only from the release after their rule
 a build before the rule writes no embedder identity and no `file_store`, or no `server_processes` row at all, and drops the vectors of every identity but its own.
 So turn on the file store, or change the embedder, no sooner than the release after the first one that carries the rule, and only after every process of the earlier release is gone.
 
-## Accepted user-turn recovery
-
-An accept reserves a person's Send or Aside but does not prove that its host wrote a transcript row.
-New plugins opt in with `POST /api/v1/messages/{id}/deliveries/{attempt}/accept?write_receipt=required`.
-The JSON body remains `{actor: {kind: "session", id: "<session>"}}`, with the optional log timing `envoy_stored_at` and `plugin_receipt_to_accept_ms` that a frame's first accept adds; the recover route takes the actor alone.
-The attempt then carries optional `write_receipt=pending` and, while unanswered, a persisted deadline.
-Legacy accepts omit receipt metadata and receive no new expiry.
-A repeated `required` accept returns the same session's existing reservation without upgrading a legacy acceptance.
-`POST /api/v1/messages/{id}/deliveries/{attempt}/recover` returns only an acceptance that already belongs to the same session.
-It cannot accept a previously handled but unaccepted frame, and an older server returns 404 without writing anything.
-It answers `409 RECOVER_NO_ACCEPTANCE` when this session has no stored acceptance of this attempt, and `409 ACCEPT_ALREADY_ACCEPTED` when another attempt of the message was accepted.
-After no acceptance, the host waits only while its accept request for that attempt is still open; otherwise it makes one ordinary accept and follows that answer.
-Repeating a `required` accept of the same session's accepted attempt is idempotent, including when an earlier accept commits late.
-`POST /api/v1/messages/{id}/deliveries/{attempt}/written` records a positive native write and returns `write_receipt=written` with `written_at`.
-A caller with no `Authorization` header gets `403 ACCEPT_FORBIDDEN` before Dispatch reads the body, as accept and recover refuse one.
-Both new routes use the same actor body as accept; the accept query accepts only `required`, not `recover` or `written`.
-Each answer returns optional `answered=true` when a stored reply, host failure or explicit withdrawal already settled the attempt.
-The host suppresses another native handoff for that durable outcome.
-Receipt evidence is independent: refusal and stored reply change state, error or reply_id without resetting the receipt to pending.
-
-The first reconciliation is due at `accepted_at + ENVOY_SESSION_GONE_HORIZON`.
-The default is one hour, taken from the listener's existing authoritative gone horizon.
-This is the first check, not permission to fail a session that remains live.
-The independent `RunWoken` worker asks the authoritative listener before opening a transaction.
-It preserves live and unresponsive sessions, including arbitrarily long model steps.
-A failed lookup leaves the result unknown.
-The lookup has a ten-second bound.
-Another check is due after `max(100ms, min(1m, gone_horizon / 10))`.
-Passes start at least 100ms apart.
-Listener or database outages delay confirmation rather than manufacture a gone session.
-
-Once the session is gone, the attempt becomes failed with `write_receipt=unconfirmed` and `write_receipt_expired_at`, the time Dispatch recorded that expiry.
-This is not a session-authored command refusal.
-The person can resend, but the original message can still arrive if its session resumes.
-A late native receipt changes that unconfirmed attempt to written and sent, which clears `write_receipt_expired_at`.
-A later host failure or stored reply clears it too, so a failed attempt without it is the host's own outcome, which settles the attempt.
-Native evidence for an attempt a Stop already withdrew records the write without changing its withdrawal, failed state or `write_receipt_expired_at`.
-Settledness, the deadline worker's due index and the live view read that field, never the error text, which is only what the person reads.
-The live view therefore shows a host failure stored after the expiry in the host's own words, not as a message that may still arrive.
-The host reconciles its own transcript before suppressing a replay or writing another turn.
-A stored reply always wins over expiry or a repeated reply.
-
-Deadlines survive Dispatch process death.
-Each process registers its own `pglisten.Hub` wake on `api.EventsChannel`, before starting the hub.
-The worker runs once at startup, then on event wakes and the earliest persisted deadline.
-Receipt, reply and expiry transitions serialize on the attempt row.
-Due selection, the next deadline and locked reconciliation all exclude stored replies, host failures, withdrawals and nonpending receipts.
-An old build's reply or failure can leave a deadline behind without causing repeated lookups or starving new work.
-A locked row that settled since selection loses only that obsolete deadline.
-A positive receipt leaves a pending attempt to its sender, which still records the envelope, duplicate result, settled event and reached-session node.
-If a late receipt itself moves an unconfirmed attempt to sent, that same write batch records the session node.
-The worker has no lease connection and does not wait behind delivery maintenance or its send calls.
-
-For an isolated probe, set the same `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` on both listeners and Dispatch.
-For example, use `10s` and `30s`, with `ENVOY_SESSION_REAP_INTERVAL=1s` on both listeners.
-These values change no production default.
-The first probe check is then due 30 seconds after acceptance, with three seconds between later checks.
-
-The served end-to-end proof's `codex-recovery` scenario (`scripts/e2e/docs/envoy-session-recovery.md`) drives Codex's recovery against a running Dispatch.
-It kills a Codex router child whose slash refusal is in flight and requires Dispatch's expiry, then one stored refusal from the resumed child.
-It kills one after Dispatch accepted a plain Send and requires the resumed child, whose admission hook is untrusted, to store its refusal once and post nothing on later heartbeats.
-
 ## Background loops
 
 Dispatch's background loops come in three shapes, so that a database nobody writes costs them nothing except where GitHub gives them no change to wake on.
