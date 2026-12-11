@@ -126,7 +126,7 @@ func (d *listenerDeps) keepRegistration(body listenerwire.SubscribeRequest, proj
 	}
 	if registered.delivery.answer != nil {
 		answer := *registered.delivery.answer
-		gap := false
+		gap := true
 		answer.Gap = &gap
 		registered.delivery.answer = &answer
 	}
