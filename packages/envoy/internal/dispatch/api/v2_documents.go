@@ -1191,6 +1191,7 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 // found only the versions before it.
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
 	body := v2Body[jsonArtifactUpload](r)
+	warnOfALoneCR(r, "name", body.Name)
 	var input artifactUploadInput
 	var err error
 	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {

@@ -34,6 +34,10 @@ const (
 	// A person's own sign-in holds it. A personal token holds it only where its maker
 	// gave it, and a Dispatch sign-in's broker token only where its person ticked it.
 	ScopeP0 = "p0"
+	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
+	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules.
+	// Readers retain this scope before sign-in and token APIs can grant it.
+	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 
 // ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. Where
@@ -48,7 +52,7 @@ const (
 // broker token's alone. A person-scoped broker token holds ScopePerson alone
 // (brokerPersonScopes), except a confirmed box sign-in and the approve-only token, which hold
 // ScopePerson and ScopeApprove (brokerSignInApproveScopes and brokerApproveOnlyScopes). A Dispatch
-// sign-in's token holds the ones of ScopePerson and ScopeP0
+// sign-in's token holds the ones of ScopePerson, ScopeP0 and ScopeIssueCreate
 // its person approved, never this scope either. DISPATCH_SCOPES in @legion/contracts and the
 // check on agent_tokens.scopes do not name it either, so no personal token can hold it. The word
 // is the broker's own (oauthwire), so the scope the broker grants and the one Dispatch reads are
@@ -57,11 +61,11 @@ const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 
 // Scopes is every OAuth scope a person's own credential can hold (ScopeLegionStatus is not one),
 // in the order a credential holding all of them carries them: the whole set a person's browser
-// sign-in holds, ScopeP0 among it. A personal token holds the set its row names, which may leave
-// any of them out, and a mint that names none gives every scope its maker holds but ScopeP0 (api's
-// callerScopes). Read it, never write it — every such credential shares this one slice, as every
-// surface shares DISPATCH_SCOPES in @legion/contracts.
-var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0}
+// sign-in holds. A personal token holds the set its row names, which may leave any of them out.
+// The token APIs accept only their own tokenWords; reading a new scope does not enable minting it.
+// Read it, never write it — every such credential shares this one slice, as every surface shares
+// DISPATCH_SCOPES in @legion/contracts.
+var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0, ScopeIssueCreate}
 
 // ScopeRead is the word that marks a read-only credential. GET /api/v1/whoami and GET /api/v2/me
 // list it among such a credential's scopes, and a read-only personal token's set holds it: POST
@@ -111,12 +115,13 @@ func (a *ActorAct) Holds(scope string) bool {
 // only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
 // tests rely on.
 type Credential struct {
-	// Scopes are the OAuth scopes the credential holds, any of ScopePerson, ScopeApprove and
-	// ScopeP0: a browser holds all three, and a personal token the set its row names, which may be
-	// none. A broker-issued token acting for its person holds ScopePerson alone
+	// Scopes are the OAuth scopes the credential holds, any of Scopes: a browser holds them all,
+	// and a personal token the set its row names, which may be none.
+	// A broker-issued token acting for its person holds ScopePerson alone
 	// (brokerPersonScopes), except a confirmed box sign-in or an approve-only token, which hold
 	// ScopePerson and ScopeApprove, and a Dispatch sign-in's token, which holds the ones of
-	// ScopePerson and ScopeP0 its person approved, possibly none (ciphertoken.Caller.Consented);
+	// ScopePerson, ScopeP0 and ScopeIssueCreate its person approved, possibly none
+	// (ciphertoken.Caller.Consented);
 	// no other broker-issued token holds ScopeP0. A named broker token (one the secrets broker
 	// scoped to a project) holds ScopeLegionStatus alone where the broker granted it, which the
 	// broker does for a Legion daemon's own token only (brokerTokenActor). No credential holds
@@ -1131,10 +1136,12 @@ type SearchIssue struct {
 // SearchQueryReading is how GET /api/v1/search and GET /api/v2/search-results read the words they
 // were given: Operators names the operator forms the query was read as using
 // (contracts.SearchOperatorPhrase, SearchOperatorOr, SearchOperatorExclude), empty for a query that
-// wrote none, and Broadened is whether the answer came from the fallback search over the query's
-// rarest words, which runs for a query the words as typed match nothing at all for (api.runSearch,
-// api.searchRarestWords). A caller showing a person what was done with their words reads it rather
-// than parsing them again. Mirrors contracts' SearchQueryReading.
+// wrote none. A caller showing a person what was done with their words reads it rather than
+// parsing them again. Mirrors contracts' SearchQueryReading.
+//
+// Broadened is false in every answer: search runs no second, broadened statement. The answer
+// still carries it because a client that requires it can still be running when the server deploys
+// (api's TestAClientBuiltBeforeTheRecordReadsTheAnswer holds it).
 type SearchQueryReading struct {
 	Operators []string `json:"operators"`
 	Broadened bool     `json:"broadened"`
@@ -1697,6 +1704,14 @@ type ArtifactApproval struct {
 	// so no record at that time gives them, and the read leaves Documents out and names it
 	// absent. It is never sent.
 	DocumentsUnknown bool `json:"-"`
+}
+
+// ReferencesPublishedEventPayload records a late index's publication position separately from
+// the event that recorded its document version. It has no event owner and never notifies.
+type ReferencesPublishedEventPayload struct {
+	ArtifactID     string `json:"artifact_id"`
+	Version        int    `json:"version"`
+	VersionEventID *int64 `json:"version_event_id"`
 }
 
 // ArtifactReviewEventPayload is the payload of artifact.approved and
@@ -3109,6 +3124,17 @@ type SessionAnswer struct {
 	Href          string            `json:"href"`
 	// CommandOutcome marks a person's direct / or ! Send or Aside as command history.
 	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
+	// Targeted marks a message the session's own delivery reached: a message that has a target
+	// (its row's target is set), whatever that target names. The outbox gives such a message no
+	// route, claim or author copy (outbox.eventDestinations), so it reaches a session only through
+	// a delivery attempt to it: a person's direct message, a message on an issue sent to the
+	// session or to a role the session holds (role:<name>), a person's reply that continues such a
+	// thread, which takes its root's target, and a broadcast copy, whose target is its recipient.
+	// A host can so keep it out of what it shows the model until it has taken that delivery. It is
+	// omitted on every other item: a message with no target, which reached the session only
+	// through its issue's route, its claim or its author route, and every answer, comment and
+	// decline.
+	Targeted bool `json:"targeted,omitempty" description:"True on a message the session's own delivery reached, whatever its target names: a direct message, a message on an issue sent to the session or to a role it holds, a reply continuing such a thread, or a broadcast copy, each delivered to the session by an attempt of its own. Omitted on every other item, a message that reached the session only through its issue's route, its claim or its author route among them."`
 }
 
 // SessionAnswersResponse is what people wrote to one session since Since, newest first by At,
@@ -4531,7 +4557,7 @@ type ArtifactReferences struct {
 // every node of another kind. A block of a comment or a message carries its post's EditedAt and
 // mark too, so a block quoted from a corrected post says so.
 type GraphNode struct {
-	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,risk,role,session"`
+	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
 	ID             string      `json:"id"`
 	BlockID        string      `json:"block_id,omitempty"`
 	IssueKey       *string     `json:"issue_key,omitempty"`
@@ -4611,7 +4637,8 @@ var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to
 
 // GraphEdge is one typed, timestamped edge of graph_edges seen from the queried node: Node is
 // the other end, Direction is "in" for edges pointing at the queried node and "out" for edges
-// it writes. SourceSeq is the events.id that introduced a mention; nil for structural edges.
+// it writes. SourceSeq is a mention's publication position in events.id; nil for structural
+// edges. A late index publishes an unlisted mention at the event its own transaction appends.
 // Block, on a document's read, names the document's block at the queried end: the block an
 // inbound edge points at, or the block that holds an outbound link.
 type GraphEdge struct {
