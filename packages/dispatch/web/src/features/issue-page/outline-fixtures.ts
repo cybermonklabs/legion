@@ -8,11 +8,11 @@ import { ROW_PAINT_PENDING_ATTRIBUTE } from "./row-paint";
 
 /**
  * What the outline's unit tests share (`IssueTree.test.tsx`, `outline-reads.test.tsx`, and the
- * stage's tests): frames run by hand (`framesByHand`), the
+ * stage's tests): frames and timers run by hand (`framesByHand`, `timersByHand`), the
  * comments the comments' read answers for the fixtures' issue (`issueDetails`), a wait inside
  * `act`, the boxes of a page happy-dom lays nothing out for (`htmlBoxes`, and `layOut` for a
- * row's cut), and the wait for the outline's drawing queue (`waitForRows`), for a test that reads
- * the outline's rows once all of them are drawn.
+ * row's cut), the wait for the outline's drawing queue (`waitForRows`), for a test that reads
+ * the outline's rows once all of them are drawn, and the ordered cleanup (`cleanUpInOrder`).
  */
 
 /** Lets `ms` pass inside `act`, after `first` where given, and React draw what changed by then. */
@@ -23,6 +23,25 @@ export function waitInAct(ms: number, first?: () => void): Promise<void> {
     setTimeout(waited.resolve, ms);
     await waited.promise;
   });
+}
+
+/** Runs every one of `steps` in order, each even where a step before it threw, as nested
+ *  `finally` blocks run them, then throws what the last step to throw threw, `undefined`
+ *  included. A case lists what it took in the order it gives it back: its outline first, then
+ *  the clock, the frames and the reads the outline could still use
+ *  (docs/testing/a-dispatch-unit-test-ends-with-the-outline-drawn.md). */
+export function cleanUpInOrder(...steps: (() => void)[]): void {
+  let failed = false;
+  let failure: unknown;
+  for (const step of steps) {
+    try {
+      step();
+    } catch (error) {
+      failed = true;
+      failure = error;
+    }
+  }
+  if (failed) throw failure;
 }
 
 /** Waits until the outline has drawn every row it holds, without running its focus frames by
@@ -97,9 +116,13 @@ export function layOut(height: number): () => void {
   });
   const box = htmlBoxes(() => new DOMRect(0, 0, 600, height));
   return () => {
-    if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
-    else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
-    box.mockRestore();
+    cleanUpInOrder(
+      () => {
+        if (own === undefined) Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
+        else Object.defineProperty(HTMLElement.prototype, "scrollHeight", own);
+      },
+      () => box.mockRestore()
+    );
   };
 }
 
@@ -126,10 +149,11 @@ export function framesByHand(): HeldFrames {
   });
   return {
     asked: () => [...asked.keys()],
-    restore: () => {
-      request.mockRestore();
-      cancel.mockRestore();
-    },
+    restore: () =>
+      cleanUpInOrder(
+        () => request.mockRestore(),
+        () => cancel.mockRestore()
+      ),
     run: (frames = [...asked.keys()]) =>
       act(async () => {
         for (const frame of frames) {
@@ -138,6 +162,47 @@ export function framesByHand(): HeldFrames {
           callback?.(performance.now());
         }
       }),
+  };
+}
+
+/** Timers held by one test until they run or their owner clears them (`timersByHand`). */
+export interface HeldTimers {
+  readonly due: () => Map<number, number>;
+  readonly run: (timer: number) => void;
+  readonly restore: () => void;
+}
+
+/** Holds timers set through `window.setTimeout` until `run` runs them or `restore` gives the
+ *  window its timers back. `due` names each held timer not run or cleared yet and its delay.
+ *  Timers set before this hold are cleared by the window's own `clearTimeout`. */
+export function timersByHand(): HeldTimers {
+  const held = new Map<number, { delay: number; handler: TimerHandler }>();
+  // Negative ids cannot name a timer the window set before this hold.
+  let last = 0;
+  const nativeClearTimeout = window.clearTimeout;
+  const set = spyOn(window, "setTimeout").mockImplementation(((
+    handler: TimerHandler,
+    delay?: number
+  ) => {
+    last -= 1;
+    held.set(last, { delay: delay ?? 0, handler });
+    return last;
+  }) as typeof window.setTimeout);
+  const clear = spyOn(window, "clearTimeout").mockImplementation((id) => {
+    if (typeof id !== "number" || !held.delete(id)) Reflect.apply(nativeClearTimeout, window, [id]);
+  });
+  return {
+    due: () => new Map([...held].map(([timer, { delay }]) => [timer, delay] as const)),
+    run: (timer) => {
+      const handler = held.get(timer)?.handler;
+      held.delete(timer);
+      if (typeof handler === "function") handler();
+    },
+    restore: () =>
+      cleanUpInOrder(
+        () => clear.mockRestore(),
+        () => set.mockRestore()
+      ),
   };
 }
 
