@@ -2,6 +2,7 @@ package storetext
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"sort"
 	"strings"
@@ -19,19 +20,80 @@ var parserClean = map[string]string{
 	daemonModule + "internal/ghrepo.Repository": "ghrepo.Parse",
 }
 
-// GraphQLError.Path comes from json.Unmarshal, which produces these values recursively.
-var jsonFields = map[string]string{
-	daemonModule + "internal/githubrest.GraphQLError.Path": "githubrest.exchange/json.Unmarshal",
+// The private fields of a cleaned value cannot be changed. These are the
+// types already reached there and why they are not stored text.
+var allowedPrivateTypes = map[string]string{
+	"*time.Location": "time.Time's location is timezone metadata, not stored text",
+	"time.Time":      "a time is stored as a timestamp, not its private location data",
+	"sync.Mutex":     "a mutex contains synchronization state, not text",
+	"bool":           "a boolean contains no text",
+	"int":            "an integer contains no text",
+	"int64":          "an integer contains no text",
+	"uint64":         "an integer contains no text",
+	"func()":         "a function is a runtime callback, not stored text",
+	"func(" + daemonModule + "internal/wakepace.Let)":  "a function is a runtime callback, not stored text",
+	daemonModule + "internal/wakepace.Queue":           "a queue is an integer pacing class",
+	daemonModule + "internal/wakepace.placeState":      "a place state is an integer pacing state",
+	daemonModule + "internal/wakepace.Joined":          "joined is pacing counts and a timestamp",
+	daemonModule + "internal/wakepace.Let":             "let is pacing counts and timestamps",
+	"*" + daemonModule + "internal/wakepace.keptToken": "a kept token is a runtime pacing handle",
+	"*" + daemonModule + "internal/wakepace.Pacer":     "a pacer is a runtime pacing handle",
+	"*" + daemonModule + "internal/supervise.Machine":  "the holder is a runtime machine identity, not stored text",
 }
 
 type textWalker struct {
 	concrete []*types.Named
 	bad      map[string]bool
 	parsers  map[string]bool
-	jsonSeen map[string]bool
+	allowed  map[string]bool
 }
 
-func (w *textWalker) walk(typ types.Type, path, field string, root, jsonValue bool, active map[types.Type]bool) {
+// canHoldText checks behind an unexported field, including fields reflection
+// cannot enter. Cycles are cut only along the current path.
+func canHoldText(typ types.Type, active map[types.Type]bool) bool {
+	typ = types.Unalias(typ)
+	if active[typ] {
+		return false
+	}
+	active[typ] = true
+	defer delete(active, typ)
+	if named, ok := typ.(*types.Named); ok {
+		if _, ok := parserClean[named.String()]; ok {
+			return false
+		}
+		return canHoldText(named.Underlying(), active)
+	}
+	switch typ := typ.(type) {
+	case *types.Basic:
+		return typ.Info()&types.IsString != 0
+	case *types.Pointer:
+		return canHoldText(typ.Elem(), active)
+	case *types.Array:
+		return canHoldText(typ.Elem(), active)
+	case *types.Slice:
+		return canHoldText(typ.Elem(), active)
+	case *types.Map:
+		return canHoldText(typ.Key(), active) || canHoldText(typ.Elem(), active)
+	case *types.Struct:
+		for i := range typ.NumFields() {
+			if canHoldText(typ.Field(i).Type(), active) {
+				return true
+			}
+		}
+		return false
+	case *types.Interface:
+		errorType := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
+		return !types.Implements(typ, errorType)
+	case *types.Signature, *types.Chan:
+		// Strings cannot inspect a function's closure or values held by a channel.
+		return false
+	default:
+		// Unknown type forms must not silently pass this check.
+		return true
+	}
+}
+
+func (w *textWalker) walk(typ types.Type, path string, root bool, active map[types.Type]bool) {
 	typ = types.Unalias(typ)
 	if active[typ] {
 		return
@@ -44,39 +106,28 @@ func (w *textWalker) walk(typ types.Type, path, field string, root, jsonValue bo
 			return
 		}
 		if _, ok := named.Underlying().(*types.Interface); !ok {
-			w.walk(named.Underlying(), path, named.String(), root, jsonValue, active)
+			w.walk(named.Underlying(), path, root, active)
 			return
 		}
 		typ = named.Underlying()
 	}
 	switch typ := typ.(type) {
 	case *types.Pointer:
-		w.walk(typ.Elem(), path+"*", field, root, jsonValue, active)
+		w.walk(typ.Elem(), path+"*", root, active)
 	case *types.Array:
-		w.walk(typ.Elem(), path+"[]", field, root, jsonValue, active)
+		w.walk(typ.Elem(), path+"[]", root, active)
 	case *types.Slice:
-		w.walk(typ.Elem(), path+"[]", field, root, jsonValue, active)
+		w.walk(typ.Elem(), path+"[]", root, active)
 	case *types.Map:
-		w.walk(typ.Key(), path+"[key]", field, root, jsonValue, active)
-		w.walk(typ.Elem(), path+"[value]", field, root, jsonValue, active)
+		w.walk(typ.Key(), path+"[key]", root, active)
+		w.walk(typ.Elem(), path+"[value]", root, active)
 	case *types.Interface:
 		errorType := types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 		if !root && types.Implements(typ, errorType) {
 			return
 		}
 		if !root {
-			if !jsonValue {
-				if _, ok := jsonFields[field]; !ok || typ.NumMethods() != 0 {
-					w.bad["unaccounted interface: "+path] = true
-					return
-				}
-				w.jsonSeen[field] = true
-			}
-			// encoding/json uses nil, bool, float64, string, []any and map[string]any.
-			// The active set ends the recursive slice and map cases after checking their shape.
-			for _, value := range []types.Type{types.Typ[types.Bool], types.Typ[types.Float64], types.Typ[types.String], types.NewSlice(typ), types.NewMap(types.Typ[types.String], typ)} {
-				w.walk(value, path+"(JSON)", field, false, true, active)
-			}
+			w.bad["unaccounted interface: "+path] = true
 			return
 		}
 		if typ.NumMethods() == 0 {
@@ -87,10 +138,10 @@ func (w *textWalker) walk(typ types.Type, path, field string, root, jsonValue bo
 		for _, named := range w.concrete {
 			matched = matched || types.Implements(named, typ) || types.Implements(types.NewPointer(named), typ)
 			if types.Implements(named, typ) {
-				w.walk(named, path+"("+named.String()+")", "", false, false, active)
+				w.walk(named, path+"("+named.String()+")", false, active)
 			}
 			if types.Implements(types.NewPointer(named), typ) {
-				w.walk(types.NewPointer(named), path+"(*"+named.String()+")", "", false, false, active)
+				w.walk(types.NewPointer(named), path+"(*"+named.String()+")", false, active)
 			}
 		}
 		if !matched {
@@ -101,12 +152,31 @@ func (w *textWalker) walk(typ types.Type, path, field string, root, jsonValue bo
 			f := typ.Field(i)
 			fieldPath := path + "." + f.Name()
 			if !f.Exported() {
-				if basic, ok := f.Type().Underlying().(*types.Basic); ok && basic.Info()&types.IsString != 0 {
-					w.bad["unexported string field: "+fieldPath] = true
+				if named, ok := types.Unalias(f.Type()).(*types.Named); ok {
+					if _, clean := parserClean[named.String()]; clean {
+						w.parsers[named.String()] = true
+						continue
+					}
+				}
+				if iface, ok := types.Unalias(f.Type()).Underlying().(*types.Interface); ok {
+					if !types.Implements(iface, types.Universe.Lookup("error").Type().Underlying().(*types.Interface)) {
+						w.bad["unaccounted interface: "+fieldPath] = true
+					}
+					continue
+				}
+				name := f.Type().String()
+				if reason, ok := allowedPrivateTypes[name]; ok && reason != "" {
+					w.allowed[name] = true
+					continue
+				}
+				if canHoldText(f.Type(), map[types.Type]bool{}) {
+					w.bad["unexported field can hold text: "+fieldPath+" ("+name+")"] = true
+				} else {
+					w.bad["unaccounted private type: "+fieldPath+" ("+name+")"] = true
 				}
 				continue
 			}
-			w.walk(f.Type(), fieldPath, field+"."+f.Name(), false, false, active)
+			w.walk(f.Type(), fieldPath, false, active)
 		}
 	case *types.TypeParam:
 		w.bad["unaccounted type parameter: "+path] = true
@@ -139,9 +209,8 @@ func TestEveryTypeThatStringsCleansHasNoUnexportedStringField(t *testing.T) {
 	if len(loadErrors) != 0 {
 		t.Fatalf("load production packages: %s", strings.Join(loadErrors, "\n"))
 	}
-	w := textWalker{bad: make(map[string]bool), parsers: make(map[string]bool), jsonSeen: make(map[string]bool)}
+	w := textWalker{bad: make(map[string]bool), parsers: make(map[string]bool), allowed: make(map[string]bool)}
 	seen := make(map[*types.Named]bool)
-	var graphQLError types.Type
 	for _, p := range loaded {
 		if p.TypesInfo == nil || !strings.HasPrefix(p.PkgPath, daemonModule) {
 			continue
@@ -159,17 +228,11 @@ func TestEveryTypeThatStringsCleansHasNoUnexportedStringField(t *testing.T) {
 			if _, isInterface := named.Underlying().(*types.Interface); !isInterface {
 				w.concrete = append(w.concrete, named)
 			}
-			if named.String() == daemonModule+"internal/githubrest.GraphQLError" {
-				graphQLError = named
-			}
 		}
 	}
-	if len(w.concrete) == 0 || graphQLError == nil {
-		t.Fatal("UNKNOWN: named production types or GraphQLError not found")
+	if len(w.concrete) == 0 {
+		t.Fatal("UNKNOWN: no named production types found")
 	}
-	// The error field is a leaf; also check the declared JSON row itself, even
-	// when GraphQLError is reachable only through such a field.
-	w.walk(graphQLError, graphQLError.String(), "", false, false, map[types.Type]bool{})
 	calls := 0
 	for _, p := range loaded {
 		if p.TypesInfo == nil {
@@ -211,7 +274,7 @@ func TestEveryTypeThatStringsCleansHasNoUnexportedStringField(t *testing.T) {
 				}
 				typ := p.TypesInfo.TypeOf(call.Args[0])
 				calls++
-				w.walk(typ, typ.String(), "", true, false, map[types.Type]bool{})
+				w.walk(typ, typ.String(), true, map[types.Type]bool{})
 				return true
 			})
 		}
@@ -224,9 +287,9 @@ func TestEveryTypeThatStringsCleansHasNoUnexportedStringField(t *testing.T) {
 			t.Errorf("UNKNOWN: parser-clean type %s was not reached", name)
 		}
 	}
-	for name := range jsonFields {
-		if !w.jsonSeen[name] {
-			t.Errorf("UNKNOWN: JSON field %s was not reached", name)
+	for name := range allowedPrivateTypes {
+		if !w.allowed[name] {
+			t.Errorf("UNKNOWN: allowed private type %s was not reached", name)
 		}
 	}
 	var paths []string
@@ -236,5 +299,86 @@ func TestEveryTypeThatStringsCleansHasNoUnexportedStringField(t *testing.T) {
 	sort.Strings(paths)
 	for _, path := range paths {
 		t.Error(path)
+	}
+}
+
+func TestTheTextWalkRefusesEveryHiddenTextShape(t *testing.T) {
+	t.Parallel()
+	pkg := types.NewPackage("example.test/probe", "probe")
+	text := types.Typ[types.String]
+	hidden := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "hiddenEmbedded", nil),
+		types.NewStruct([]*types.Var{types.NewField(token.NoPos, pkg, "text", text, false)}, nil), nil)
+	anything := types.NewInterfaceType(nil, nil).Complete()
+	unknown := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "UnknownCounter", nil), types.Typ[types.Int], nil)
+	repoPkg := types.NewPackage(daemonModule+"internal/ghrepo", "ghrepo")
+	parsed := types.NewNamed(types.NewTypeName(token.NoPos, repoPkg, "Repository", nil),
+		types.NewStruct([]*types.Var{types.NewField(token.NoPos, repoPkg, "owner", text, false)}, nil), nil)
+	fields := []*types.Var{
+		types.NewField(token.NoPos, pkg, "direct", text, false),
+		types.NewField(token.NoPos, pkg, "slice", types.NewSlice(text), false),
+		types.NewField(token.NoPos, pkg, "array", types.NewArray(text, 1), false),
+		types.NewField(token.NoPos, pkg, "mapKey", types.NewMap(text, types.Typ[types.Int]), false),
+		types.NewField(token.NoPos, pkg, "mapValue", types.NewMap(types.Typ[types.Int], text), false),
+		types.NewField(token.NoPos, pkg, "pointer", types.NewPointer(text), false),
+		types.NewField(token.NoPos, pkg, "structure", types.NewStruct([]*types.Var{types.NewField(token.NoPos, pkg, "text", text, false)}, nil), false),
+		types.NewField(token.NoPos, pkg, "nestedAny", types.NewStruct([]*types.Var{types.NewField(token.NoPos, pkg, "x", anything, false)}, nil), false),
+		types.NewField(token.NoPos, pkg, "anything", anything, false),
+		types.NewField(token.NoPos, pkg, "hiddenEmbedded", hidden, true),
+		types.NewField(token.NoPos, pkg, "number", types.Typ[types.Int], false),
+		types.NewField(token.NoPos, pkg, "privateError", types.Universe.Lookup("error").Type(), false),
+		types.NewField(token.NoPos, pkg, "parsed", parsed, false),
+		types.NewField(token.NoPos, pkg, "unknownNamed", unknown, false),
+		types.NewField(token.NoPos, pkg, "Unaccounted", anything, false),
+	}
+	w := textWalker{bad: map[string]bool{}, parsers: map[string]bool{}, allowed: map[string]bool{}}
+	w.walk(types.NewStruct(fields, nil), "probe", false, map[types.Type]bool{})
+	for _, field := range []string{"direct", "slice", "array", "mapKey", "mapValue", "pointer", "structure", "nestedAny", "anything", "hiddenEmbedded", "unknownNamed", "Unaccounted"} {
+		found := false
+		for failure := range w.bad {
+			found = found || strings.Contains(failure, "probe."+field)
+		}
+		if !found {
+			t.Errorf("walk did not refuse probe.%s: %v", field, w.bad)
+		}
+	}
+	if !w.bad["unaccounted interface: probe.Unaccounted"] {
+		t.Errorf("unaccounted interface was not named as such: %v", w.bad)
+	}
+	if !w.bad["unaccounted interface: probe.anything"] {
+		t.Errorf("private unaccounted interface was not named as such: %v", w.bad)
+	}
+	for failure := range w.bad {
+		if strings.Contains(failure, "probe.number") || strings.Contains(failure, "probe.privateError") ||
+			strings.Contains(failure, "probe.parsed") {
+			t.Errorf("walk refused a number, error or parser-clean field: %s", failure)
+		}
+	}
+	if !w.parsers[daemonModule+"internal/ghrepo.Repository"] {
+		t.Error("walk did not record the parser-clean field")
+	}
+}
+
+func TestTheTextWalkFollowsRecursiveTypes(t *testing.T) {
+	t.Parallel()
+	pkg := types.NewPackage("example.test/cycle", "cycle")
+	outer := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "Outer", nil), nil, nil)
+	inner := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "Inner", nil), nil, nil)
+	outer.SetUnderlying(types.NewStruct([]*types.Var{
+		types.NewField(token.NoPos, pkg, "Next", types.NewPointer(inner), false),
+	}, nil))
+	inner.SetUnderlying(types.NewStruct([]*types.Var{
+		types.NewField(token.NoPos, pkg, "Back", types.NewPointer(outer), false),
+		types.NewField(token.NoPos, pkg, "Text", types.Typ[types.String], false),
+	}, nil))
+	if !canHoldText(outer, map[types.Type]bool{}) {
+		t.Fatal("a recursive type whose text is behind a pointer was classified as text-free")
+	}
+	empty := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "Empty", nil), nil, nil)
+	empty.SetUnderlying(types.NewStruct([]*types.Var{
+		types.NewField(token.NoPos, pkg, "Next", types.NewPointer(empty), false),
+		types.NewField(token.NoPos, pkg, "Count", types.Typ[types.Int], false),
+	}, nil))
+	if canHoldText(empty, map[types.Type]bool{}) {
+		t.Fatal("a recursive number-only type was classified as text")
 	}
 }
