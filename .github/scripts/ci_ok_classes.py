@@ -86,8 +86,10 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
     """Validate placement and return policy, outputs, held_back and pull_request_legs.
 
     Receipt placement comes from actual producer edges, not receipt names or independent
-    policy entries. Validation runs on every event, including a failed Bazel answer.
-    No projection escapes this function until every workflow check has passed.
+    policy entries. Each receipt must admit successful producers and their planned outputs
+    on a pull request even while policy holds those producers, so it returns automatically
+    when a producer is released. Validation runs on every event, including a failed Bazel
+    answer. No projection escapes this function until every workflow check has passed.
     """
     # These readers import classes themselves. Import lazily so the expression library can
     # keep using this module without a circular module-initialization dependency.
@@ -412,17 +414,18 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                             for producer in needs}
 
                 baseline = context(inputs, needs=dependencies(set()))
+                if not evaluate(job, baseline, where):
+                    refuse(where, "receipt or aggregate gate suppresses successful producers on a pull request")
                 all_skipped = context(inputs, needs=dependencies(set(needs)))
                 if len(needs) == 1 and evaluate(job, all_skipped, where):
                     refuse(where, "receipt gate can run when all producers skipped")
                 if (any(producer not in held_jobs for producer in needs)
-                        and evaluate(job, baseline, where)
                         and not evaluate(job, context(inputs, needs=dependencies(set(needs) & held_jobs)), where)):
                     refuse(where, "receipt or aggregate gate suppresses admitted work because another producer is held")
                 condition = text(job, where)
                 explicit_failure_gate = (re.search(r"\b(?:always|cancelled)\s*\(", condition, re.I)
                                          and not re.search(r"\b(?:success|failure)\s*\(", condition, re.I))
-                if explicit_failure_gate and evaluate(job, baseline, where):
+                if explicit_failure_gate:
                     for producer in needs:
                         failed = dependencies(set())
                         failed[producer]["result"] = "failure"
