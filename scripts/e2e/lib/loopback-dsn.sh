@@ -1,24 +1,26 @@
 # shellcheck shell=bash
-# The two helpers a proof that writes a PostgreSQL server reads its caller's DSN with: which host
-# libpq reads from that DSN, and the connection string that gives the run its own database on
-# that host. lib/loopback-dsn.py answers both, and this file addresses it beside itself, so it
-# needs nothing of its caller's. A third helper, empty_public_schema, empties the database a run
-# was given, so that a server migrates it from nothing, and a fourth, psql_env, runs psql on the
-# DSN a variable holds. lib/rig.sh sources this file, and other callers source it on their own,
-# such as scripts/e2e/envoy-session-delivery.sh, which keeps an await_port_file and a keep_port of
-# its own, written for its own pid map. scripts/e2e/docs/lib/loopback-dsn.md's lib/loopback-dsn.sh
-# section says how each call site has this file.
+# The three readers a proof that writes a PostgreSQL server reads its caller's DSN with: which host
+# libpq reads from that DSN, that host where Go's net/url reads it from the DSN too
+# (require_loopback_url, for a proof that hands the DSN itself to net/url), and the connection
+# string that gives the run its own database on that host. lib/loopback-dsn.py answers all three,
+# and this file addresses it beside itself, so it needs nothing of its caller's. Two more helpers
+# sit beside them: empty_public_schema empties the database a run was given, so that a server
+# migrates it from nothing, and psql_env runs psql on the DSN a variable holds. lib/rig.sh sources
+# this file, and other callers source it on their own, such as
+# scripts/e2e/envoy-session-delivery.sh, which keeps an await_port_file and a keep_port of its own,
+# written for its own pid map. scripts/e2e/docs/lib/loopback-dsn.md's lib/loopback-dsn.sh section
+# says how each call site has this file.
 # Sourced, never run.
 #
 # Every function here that holds a DSN or a connection string turns the shell's xtrace off for
 # itself (`local -`), as lib/process-tree.sh's names_dir does for its environment read, so
 # a run under `bash -x` traces no password from inside them. A caller's own line that passes a DSN
 # still carries it into the trace. So a caller whose DSN is the value of NAME itself, `"$NAME"` at
-# the call, passes NAME alone, to require_loopback_env, run_database_url_env or psql_env. A caller
-# that keeps the DSN or a connection string in a variable of its own traces it wherever it expands
-# that variable, unless the shell's xtrace is off there: envoy-session-delivery.sh and
-# dispatch-session-settings.sh hand Dispatch the string run_database_url_env gave them from a
-# subshell that turns xtrace off first.
+# the call, passes NAME alone, to require_loopback_env, require_loopback_url_env,
+# run_database_url_env or psql_env. A caller that keeps the DSN or a connection string in a
+# variable of its own traces it wherever it expands that variable, unless the shell's xtrace is
+# off there: envoy-session-delivery.sh and dispatch-session-settings.sh hand Dispatch the string
+# run_database_url_env gave them from a subshell that turns xtrace off first.
 
 # require_loopback_dsn VAR NAME DSN WHAT assigns VAR the host libpq reads from DSN, which is
 # 127.0.0.1, localhost or ::1, and returns 0. For a DSN the guard refuses it assigns VAR the
@@ -32,8 +34,9 @@
 #
 # Every proof that writes a server its caller's DSN names reads that DSN with this guard before it
 # starts anything, because the server must be this machine's: directly, through
-# require_loopback_env, or through run_database_url or run_database_url_env, which begin with this
-# guard's own check. The lib/loopback-dsn.py section of scripts/e2e/docs/lib/loopback-dsn.md lists the call sites.
+# require_loopback_env, or through require_loopback_url, require_loopback_url_env,
+# run_database_url or run_database_url_env, which begin with this guard's own check. The
+# lib/loopback-dsn.py section of scripts/e2e/docs/lib/loopback-dsn.md lists the call sites.
 #
 # libpq's own parser answers which host the DSN names, because libpq and a URL parser read
 # different text as the host. libpq ends the user name at the first `@` and starts no query
@@ -75,6 +78,10 @@
 # anything starts, and the binary reads every DSN it builds from that one back with pgx inside
 # itself.
 #
+# Two proofs, dispatch-served-addresses.sh and dispatch-broker.sh, hand the DSN itself to Go's
+# net/url, which reads both DSNs above as a WHATWG URL does: require_loopback_url below says what
+# it refuses for them.
+#
 # The call runs after the caller's own tool check, because it is python3 that runs the guard.
 # The caller clears PGHOSTADDR, PGSERVICE and PGSERVICEFILE before its first connection, in its
 # sweep of the environment or in an unset of its own: this guard reads the DSN alone, psql reads
@@ -96,6 +103,40 @@ require_loopback_env() {
   local -
   set +x
   require_loopback_dsn "$1" "$2" "${!2-}" "$3"
+}
+
+# require_loopback_url VAR NAME DSN WHAT is require_loopback_dsn for a caller that hands DSN
+# itself to a program that reads it with Go's net/url: it assigns VAR the host libpq reads, or its
+# refusal line, with require_loopback_dsn's status. Past that guard's refusals it refuses a DSN
+# from which net/url reads another server than libpq: one that is no postgres:// or postgresql://
+# URL, one that holds a `#`, one whose user information libpq and net/url end at different `@`s,
+# one whose user information holds a character net/url refuses there, and one whose authority
+# names another host or port than libpq reads. lib/loopback-dsn.py's docstring, at `--url`, says
+# what net/url reads otherwise and why the host alone is not enough.
+#
+# Its callers hand that DSN to Go tests, as DISPATCH_TEST_DATABASE_URL or
+# BROKER_TEST_DATABASE_URL, which read it with url.Parse (serverFromEnv and openAdmin in
+# packages/envoy/internal/dispatch/store/storetest, and makeTemplate in
+# packages/envoy/internal/cipher/store/storetest), give it a path and parameters of their own,
+# and open pgx on the URL net/url writes back, which names the host net/url read: for
+# `postgres://u@localhost:5432@10.1.2.3/db`, which require_loopback_dsn takes as localhost, that
+# URL names the host 10.1.2.3, with all the text before the last `@` as its user name. It refuses
+# rather than rebuilds: those tests read a URL alone, so run_database_url's keyword/value string is
+# no answer for them, and a DSN it takes reaches them as the text the guard read. The
+# lib/loopback-dsn.py section of scripts/e2e/docs/lib/loopback-dsn.md names its callers.
+require_loopback_url() {
+  local -
+  set +x
+  _loopback_dsn "$1" "$2" "$3" "$4" --url
+}
+
+# require_loopback_url_env VAR NAME WHAT is require_loopback_url on the DSN the variable NAME
+# holds, read here rather than at the call, for the reason require_loopback_env above gives.
+# The lib/loopback-dsn.py section of scripts/e2e/docs/lib/loopback-dsn.md names its callers.
+require_loopback_url_env() {
+  local -
+  set +x
+  require_loopback_url "$1" "$2" "${!2-}" "$3"
 }
 
 # run_database_url VAR NAME DSN DATABASE WHAT assigns VAR the connection string that names the
@@ -206,11 +247,11 @@ end
     -c "$reset_sql" >/dev/null
 }
 
-# _loopback_dsn VAR NAME DSN WHAT [--dbname DATABASE] assigns VAR what lib/loopback-dsn.py
-# printed for the DSN, which is the host, the rebuilt connection string or the one refusal line,
-# and returns that helper's own status. require_loopback_dsn and run_database_url share this one
-# call to it. The locals' names are ones no caller passes: printf -v would otherwise assign the
-# local.
+# _loopback_dsn VAR NAME DSN WHAT [--dbname DATABASE | --url] assigns VAR what
+# lib/loopback-dsn.py printed for the DSN, which is the host, the rebuilt connection string or the
+# one refusal line, and returns that helper's own status. require_loopback_dsn,
+# require_loopback_url and run_database_url share this one call to it. The locals' names are ones
+# no caller passes: printf -v would otherwise assign the local.
 #
 # The DSN goes to the helper through the environment of this command substitution's own subshell.
 # `env NAME=$DSN python3 …` would put the password in env(1)'s argument list, which

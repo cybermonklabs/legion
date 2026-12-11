@@ -2105,7 +2105,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
-          ...[142, 98].map(
+          ...[139, 142, 98].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
               line +
@@ -2331,25 +2331,25 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       {
         why: "The indirect DSN read reaches the loopback helpers' arguments (:87, :133) and _loopback_dsn's caller-named variable (:214); it exports that DSN for python3 and assigns python3's answer by printf -v (:216). These words contain a DSN or its variable's name, not a NAME= setting in a process's arguments. A DSN may carry a password; the psql argument below is outside this NAME= rule.",
         refused: [
-          ...[133, 87].map(
+          ...[130, 133, 87].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
               line +
               ': "$1": an array whose words come at run time, from "${!2-}"'
           ),
-          ...[133, 87].map(
+          ...[130, 133, 87].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
               line +
               ': "$2": an array whose words come at run time, from "${!2-}"'
           ),
-          ...[133, 87].map(
+          ...[130, 133, 87].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
               line +
               ': "$3": an array whose words come at run time, from "${!2-}"'
           ),
-          ...[133, 87].map(
+          ...[130, 133, 87].map(
             (line) =>
               "scripts/e2e/lib/loopback-dsn.sh:" +
               line +

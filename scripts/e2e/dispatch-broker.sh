@@ -53,13 +53,14 @@
 # the broker's schema (BROKER_TEST_DATABASE_URL, which this script sets to it) and Dispatch's
 # database (its role must be allowed to create and drop databases, and the server must offer the
 # pgvector extension, which Dispatch's migrations create). That server must be this machine's:
-# lib/loopback-dsn.sh's require_loopback_env refuses a host that is not 127.0.0.1, localhost or
-# ::1 with exit 2, before anything builds or starts. The DSN is read by name and exported with
-# scoped xtrace suppression: `bash -x` prints no credentials, and no child argv holds the DSN.
-# Ordinary tracing resumes after the export. This script starts no database. It runs
-# `bun install --ignore-scripts` at the checkout's root when node_modules is missing, and builds
-# with GOCACHE when it is set, else a cache under TMPDIR. Nothing reaches a deployed broker,
-# Dispatch or GitHub.
+# lib/loopback-dsn.sh's require_loopback_url_env refuses a host that is not 127.0.0.1, localhost
+# or ::1 with exit 2, before anything builds or starts, and a DSN from which Go's net/url, which
+# the broker's tests read BROKER_TEST_DATABASE_URL with, reads another server than libpq. The DSN
+# is read by name and exported with scoped xtrace suppression: `bash -x` prints no credentials,
+# and no child argv holds the DSN. Ordinary tracing resumes after the export. This script starts
+# no database. It runs `bun install --ignore-scripts` at the checkout's root when node_modules is
+# missing, and builds with GOCACHE when it is set, else a cache under TMPDIR. Nothing reaches a
+# deployed broker, Dispatch or GitHub.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -81,9 +82,9 @@ done
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
-# require_loopback_env assigns db_host the host libpq reads, or its own refusal line.
+# require_loopback_url_env assigns db_host the host libpq reads, or its own refusal line.
 db_host=''
-require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
+require_loopback_url_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
 echo "PostgreSQL at $db_host (LEGION_TEST_PG_DSN, not printed); BROKER_TEST_DATABASE_URL is set to it"
 if [ ! -d "$root/node_modules" ]; then

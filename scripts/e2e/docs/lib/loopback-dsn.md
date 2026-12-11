@@ -1,12 +1,12 @@
 # lib/loopback-dsn.py
 
-Prints what libpq reads from a PostgreSQL DSN, rewrites that DSN to name a run's own database, or refuses the DSN in one line.
+Prints what libpq reads from a PostgreSQL DSN, rewrites that DSN to name a run's own database, checks that Go's `net/url` reads the same host and port from it, or refuses the DSN in one line.
 Python 3.9 or later, the standard library, and libpq itself, which it loads with `ctypes`.
 Every proof that creates, resets or drops something on the server its caller's DSN names reads that DSN with it before it starts anything, through [`lib/loopback-dsn.sh`](#libloopback-dsnsh)'s helpers.
 The call sites are grouped by how they pass the DSN:
 
 - With the DSN itself, through `require_loopback_dsn` or `run_database_url`:
-  [`plan-pointer-drive.sh`](../plan-pointer-drive.md#plan-pointer-drivesh), [`verification-results.sh`](../verification-results.md#verification-resultssh), [`dispatch-claimant-delivery.sh`](../dispatch-claimant-delivery.md#dispatch-claimant-deliverysh), [`clean-session-stop-tmux.sh`](../clean-session-stop-tmux.md#clean-session-stop-tmuxsh), [`envoy-session-states.sh`](../envoy-session-states.md#envoy-session-statessh), [`dispatch-broker.sh`](../dispatch-broker.md#dispatch-brokersh), [`dispatch-served-addresses.sh`](../dispatch-served-addresses.md#dispatch-served-addressessh), and [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh).
+  [`plan-pointer-drive.sh`](../plan-pointer-drive.md#plan-pointer-drivesh), [`verification-results.sh`](../verification-results.md#verification-resultssh), [`dispatch-claimant-delivery.sh`](../dispatch-claimant-delivery.md#dispatch-claimant-deliverysh), [`clean-session-stop-tmux.sh`](../clean-session-stop-tmux.md#clean-session-stop-tmuxsh), [`envoy-session-states.sh`](../envoy-session-states.md#envoy-session-statessh), and [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh).
   `lib/two-builds.sh` reads `DATABASE_URL` once for `dispatch-two-builds.sh` and `dispatch-search-two-builds.sh`.
 
 - With the variable's name, through `require_loopback_env`:
@@ -14,6 +14,9 @@ The call sites are grouped by how they pass the DSN:
   Through the copy that file sources, the negative controls of [`busy-relaunch-delivery.sh`](../busy-relaunch-delivery.md#busy-relaunch-deliverysh), [`left-session-claims.sh`](../left-session-claims.md#left-session-claimssh) and [`production-check-look-id.sh`](../production-check-look-id.md#production-check-look-idsh) check the DSN before each takes the base commit's tree.
   The `arguments` checks of [`approved-version-news.sh`](../approved-version-news.md#approved-version-newssh) and [`merger-queued-conflict.sh`](../merger-queued-conflict.md#merger-queued-conflictsh) use that copy before each builds or extracts anything.
   [`hook-prompt-two-builds.sh`](../hook-prompt-two-builds.md#hook-prompt-two-buildssh)'s `prerequisites` check reads the DSN before it takes the base commit's tree, sourcing [`lib/loopback-dsn.sh`](#libloopback-dsnsh) itself.
+
+- With the variable's name, through `require_loopback_url_env`, which also checks that Go's `net/url` reads the host libpq reads (`--url` below):
+  [`dispatch-broker.sh`](../dispatch-broker.md#dispatch-brokersh) and [`dispatch-served-addresses.sh`](../dispatch-served-addresses.md#dispatch-served-addressessh).
 
 - With the variable's name, through `run_database_url_env` alone, in the step that names the run's own database:
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh).
@@ -30,7 +33,7 @@ require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the d
 ```
 
 `require_loopback_env` takes the variable's name rather than its value and hands the value to `require_loopback_dsn` with the shell's xtrace off, so a run under `bash -x` traces no DSN, where a caller's own line that passed the DSN would trace it.
-`run_database_url_env` takes the variable's name in the same way.
+`require_loopback_url_env` and `run_database_url_env` take the variable's name in the same way.
 [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) create and drop their database with `psql_env`, which takes the name in the same way too.
 `envoy-session-delivery.sh` and `dispatch-session-settings.sh` pass the rebuilt connection string to Dispatch from a subshell.
 They turn xtrace off before that subshell expands the string, so `bash -x` traces no part of the DSN.
@@ -58,6 +61,15 @@ libpq decodes a percent sign in a parameter key too, so `%68ost=` reaches it as 
 A WHATWG `URL` ends the user name at the last `@` and starts the query at the first `?`, so it reads the host of `postgres://u@localhost:5432@10.1.2.3/db` as 10.1.2.3 and the host of `postgres://evil.example?@localhost/db` as evil.example, where libpq reads `localhost` in both and the helper prints it.
 Measured with psql 18.6: the first names the port `5432@10.1.2.3`, which psql refuses before it connects anywhere, and the second connects to `localhost (127.0.0.1)`.
 
+`loopback-dsn.py NAME WHAT --url` prints the host as host mode does, and takes the DSN only where Go's `net/url` reads the same host and port from the DSN's own text as libpq.
+[`dispatch-served-addresses.sh`](../dispatch-served-addresses.md#dispatch-served-addressessh) and [`dispatch-broker.sh`](../dispatch-broker.md#dispatch-brokersh) reach it through `require_loopback_url_env` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh): they hand `LEGION_TEST_PG_DSN` itself to Go tests, as `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL`, which read it with `url.Parse`, give it a path and parameters of their own, and open pgx on the URL `net/url` writes back.
+`net/url` reads the two DSNs above as a WHATWG `URL` does, so with host mode's answer alone those tests would make and drop databases on 10.1.2.3 and on evil.example.
+Past host mode's refusals, this mode refuses a DSN that is no `postgres://` or `postgresql://` URL, from which `net/url` reads no host; a DSN that holds a `#`, where `net/url` ends the URL and libpq reads on; a DSN whose user information libpq ends at another `@` than `net/url` (libpq at the first `@` before the first `/`, `net/url` at the last `@` before the first `/` or `?`); a DSN whose user information holds a character `url.Parse` refuses there, which is any but the ASCII letters, the digits and ``-._:~!$&'()*+,;=%`` (`validUserinfo` in Go's `net/url/url.go`); and a DSN whose authority `net/url` reads another host or port from than libpq reads, or none, such as one whose `host=` or `port=` parameter libpq reads over the authority's.
+The host alone is not enough: `net/url` reads the host `localhost` from `postgres://localhost?host=10.1.2.3&x=@localhost/db`, as libpq does, but starts its query at the first `?`, so the URL it writes back hands pgx `host=10.1.2.3`, which libpq read as part of the user name.
+Where these checks pass, the two read one authority and one query text, so the URL `net/url` writes back names the server libpq read.
+A user name or a password writes its `@`, `?` and `#`, and every other character outside that set, as its `%XX` escape (`%40`, `%3F`, `%23`).
+Each `net/url` reading here was measured with `url.Parse` of Go 1.27.3.
+
 `loopback-dsn.py NAME WHAT --dbname DATABASE` prints the connection string that gives a run its own database on the host the DSN names.
 The proofs reach it through `run_database_url` or `run_database_url_env` in [`lib/loopback-dsn.sh`](#libloopback-dsnsh).
 The string is the keywords libpq reads from the DSN, with DATABASE as `dbname`, written as `dbname='…' host='…'`: the keyword/value form libpq and pgx read wherever they read a URL.
@@ -80,12 +92,13 @@ There is no second, weaker check to fall back on.
 the DSN a run is given, `localhost` and `::1`, a `host=` parameter, a host name inside the user name, an empty `hostaddr=`, the two forms with a `?` inside the user name, a second `@` inside the authority, a `?` right before the `@`, a password of bytes that are no UTF-8 text, a `%68ost=` key, a Unix-socket directory, a newline before an `&host=`, a percent-encoded newline, a percent-encoded escape sequence and a percent-encoded C1 control in the host, two hosts, a `hostaddr`, a `service`, a remote host, a DSN with no host, a DSN libpq cannot parse, and an unset variable.
 It drives `run_database_url` over seven DSNs — a `?` in the user name, a host name in the user name, a DSN whose text ends in a `?`, the DSN a run is given, the two a WHATWG `URL` reads another host from, and one whose query sets `dbname` — and pins the string the rewrite answers with, which libpq has read back inside the helper.
 Two more cases pin a refusal of that mode: a password of bytes libpq reads as no UTF-8 text, and a percent-encoded newline in a password.
+It drives `require_loopback_url_env` as `dispatch-served-addresses.sh` and `dispatch-broker.sh` call it, which hands `require_loopback_url` the DSN, over five DSNs it takes — the DSN a run is given, one with no path, `::1`, a password whose `@`, `?` and `#` are percent-encoded, and an `@` past the path — and fifteen it refuses: the two a WHATWG `URL` reads another host from, a host parameter hidden in libpq's user name, a `?` in the user name, a `^` and a `|` in a password, a space in a password (which libpq refuses first), a `host=` and a `port=` parameter libpq reads over the authority's, an empty authority, a second `:`, an IPv4 address in brackets, a `#`, a keyword/value string and a remote host; each refusal holds no password, and every row but the first three carries one, the five whose refusal names what `net/url` read in the authority among them.
 
 # lib/loopback-dsn.sh
 
-The two helpers a proof that writes a PostgreSQL server reads its caller's DSN with, and the one copy of why they ask libpq.
-Both answers come from [`lib/loopback-dsn.py`](#libloopback-dsnpy), which this file addresses beside itself, so it needs nothing of its caller's.
-A third helper, `empty_public_schema`, empties the database a run was given, so that a server migrates it from nothing, and a fourth, `psql_env`, runs `psql` on the DSN a variable holds.
+The three readers a proof that writes a PostgreSQL server reads its caller's DSN with, `require_loopback_url` among them for a proof that hands the DSN itself to Go's `net/url`, and the one copy of why they ask libpq.
+All three answers come from [`lib/loopback-dsn.py`](#libloopback-dsnpy), which this file addresses beside itself, so it needs nothing of its caller's.
+Two more helpers sit beside them: `empty_public_schema` empties the database a run was given, so that a server migrates it from nothing, and `psql_env` runs `psql` on the DSN a variable holds.
 Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this file in one of three ways:
 
 - Through [`lib/rig.sh`](./rig.md#librigsh), which sources it: `plan-pointer-drive.sh`, `verification-results.sh`, `dispatch-claimant-delivery.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `dispatch-session-settings.sh`, `dispatch-live-stop.sh`, [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) and pi-legion's skill-scenario rig, `packages/pi-legion/scripts/skill-scenarios/rig.sh`.
@@ -112,6 +125,18 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
 
   is `require_loopback_dsn` on the DSN the variable NAME holds, read inside the function rather than passed by its caller.
   A caller's own `require_loopback_dsn VAR NAME "$NAME" WHAT` line carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries the variable's name alone.
+
+- `require_loopback_url VAR NAME DSN WHAT`
+
+  is `require_loopback_dsn` for a caller that hands DSN itself to a program that reads it with Go's `net/url`: it assigns VAR the host libpq reads, or its refusal line, with the same status.
+  Past that guard's refusals it refuses a DSN from which `net/url` reads another server than libpq, which [`lib/loopback-dsn.py`](#libloopback-dsnpy)'s `--url` mode says in full.
+  [`dispatch-served-addresses.sh`](../dispatch-served-addresses.md#dispatch-served-addressessh) and [`dispatch-broker.sh`](../dispatch-broker.md#dispatch-brokersh) call it through `require_loopback_url_env` on `LEGION_TEST_PG_DSN`; they hand that DSN to Go tests as `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL`.
+  It refuses rather than rebuilds: those tests read a URL alone, so `run_database_url`'s keyword/value string is no answer for them, and a DSN it takes reaches them as the text the guard read.
+
+- `require_loopback_url_env VAR NAME WHAT`
+
+  is `require_loopback_url` on the DSN the variable NAME holds, read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
+  [`dispatch-served-addresses.sh`](../dispatch-served-addresses.md#dispatch-served-addressessh) and [`dispatch-broker.sh`](../dispatch-broker.md#dispatch-brokersh) read `LEGION_TEST_PG_DSN` through it.
 
 - `run_database_url VAR NAME DSN DATABASE WHAT`
 
@@ -142,6 +167,6 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   A Legion pod's test server is one such case: every database made from its `template1` holds `vector`, and its login may not create it again.
   [`verification-results.sh`](../verification-results.md#verification-resultssh), [`dispatch-claimant-delivery.sh`](../dispatch-claimant-delivery.md#dispatch-claimant-deliverysh) and [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh)'s `two_builds_reset_database` call it
 
-`require_loopback_dsn` and `run_database_url` share one call to `lib/loopback-dsn.py`, which takes the DSN from the environment of a command substitution's own subshell, so no process list holds the password.
+`require_loopback_dsn`, `require_loopback_url` and `run_database_url` share one call to `lib/loopback-dsn.py`, which takes the DSN from the environment of a command substitution's own subshell, so no process list holds the password.
 Every helper here turns the shell's xtrace off for itself (`local -`), so a run under `bash -x` traces no DSN and no connection string from inside one.
-A caller whose DSN is the value of NAME itself passes NAME alone, to `require_loopback_env`, `run_database_url_env` or `psql_env`; a caller that keeps the DSN or a connection string in a variable of its own traces it wherever it expands that variable with xtrace on, which is why [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) start Dispatch on theirs from a subshell that turns xtrace off first.
+A caller whose DSN is the value of NAME itself passes NAME alone, to `require_loopback_env`, `require_loopback_url_env`, `run_database_url_env` or `psql_env`; a caller that keeps the DSN or a connection string in a variable of its own traces it wherever it expands that variable with xtrace on, which is why [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) start Dispatch on theirs from a subshell that turns xtrace off first.

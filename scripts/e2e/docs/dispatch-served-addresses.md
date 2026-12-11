@@ -26,6 +26,7 @@ Each item below names an input and its default, then what it means.
 - `LEGION_TEST_PG_DSN` — required
 
   a PostgreSQL server on `127.0.0.1`, `localhost` or `::1`: [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) asks libpq which host the DSN names, and the run refuses every other answer.
+  The tests read the DSN as `DISPATCH_TEST_DATABASE_URL` with Go's `net/url`, so it must also be a `postgres://` URL from which `net/url` reads the host and port libpq reads, which [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `require_loopback_url_env` checks: a user name or a password writes its `@`, `?` and `#`, and every other character but the ASCII letters, the digits and ``-._:~!$&'()*+,;=%``, as its `%XX` escape.
   The tests make a database of their own there for each server they start, copied from a template they migrate, as every Postgres-backed Dispatch test does (`storetest.Open`), and drop them when they end
 
 - `DISPATCH_BIN` — unset
@@ -50,7 +51,7 @@ Each item below names an input and its default, then what it means.
   the `bin/dispatch.ts` that `c-l-cli` runs with Bun, in a tree whose dependencies are installed; unset, this checkout's `packages/envoy-client/bin/dispatch.ts`
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `SERVED_ADDRESSES_E2E_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, and hands the tests their inputs as `SERVED_ADDRESSES_E2E_*` with `DISPATCH_TEST_DATABASE_URL`.
-[`require_loopback_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads `LEGION_TEST_PG_DSN` by its variable name.
+[`require_loopback_url_env`](./lib/loopback-dsn.md#libloopback-dsnsh) reads `LEGION_TEST_PG_DSN` by its variable name.
 The test child receives `DISPATCH_TEST_DATABASE_URL` and inherits `LEGION_TEST_PG_DSN` in its environment.
 Both variables hold the DSN.
 

@@ -4,6 +4,7 @@
 usage:
   loopback-dsn.py NAME WHAT
   loopback-dsn.py NAME WHAT --dbname DATABASE
+  loopback-dsn.py NAME WHAT --url
 
 NAME is the environment variable that holds the DSN. WHAT is what the run does on that server,
 in a few words, and a refusal that is about the host ends with it. The DSN is read from the
@@ -37,6 +38,30 @@ a line break in a string the caller writes into a file, and a byte that is no UT
 surrogate (U+DCFF for the byte 0xFF) that no file can carry back to psql. A refusal names the
 database, the host, and every keyword libpq does not read back as the DSN sets it.
 
+`--url` prints the host as host mode does, and takes the DSN only where Go's net/url reads the
+same host and port from the DSN's own text as libpq. It is the mode for a caller that hands the
+DSN itself to a program that reads it with net/url (url.Parse), as the Go tests of
+scripts/e2e/dispatch-served-addresses.sh and scripts/e2e/dispatch-broker.sh do. net/url reads a
+URL's authority otherwise than libpq: it ends the URL at the first `#`, starts the query at the
+first `?`, ends the authority at the first `/` or `?`, ends the user information at the
+authority's last `@`, and starts the port at the host's last `:`. libpq ends the user
+information at the first `@` before the first `/`, reads a `?` or `#` before that `@` as part of
+it, and reads a `host` or `port` parameter of the query over the authority's. So libpq reads the
+host localhost from `postgres://u@localhost:5432@10.1.2.3/db` and from
+`postgres://evil.example?@localhost/db`, where net/url reads 10.1.2.3 and evil.example (measured
+with url.Parse of Go 1.27.3). Past host mode's refusals, this mode refuses a DSN that is no
+`postgres://` or `postgresql://` URL, from which net/url reads no host; a DSN that holds a `#`; a
+DSN whose user information libpq and net/url end at different `@`s; a DSN whose user
+information holds a character url.Parse refuses there, which is any but the ASCII letters, the
+digits and -._:~!$&'()*+,;=% (validUserinfo in Go's net/url/url.go); and a DSN whose authority
+net/url reads another host or port from than libpq reads, or none. The host alone is not enough:
+net/url reads the host localhost from `postgres://localhost?host=10.1.2.3&x=@localhost/db`, as
+libpq does, and starts its query at the first `?`, so the URL it writes back hands pgx the
+parameter host=10.1.2.3, which libpq read as part of a user name. Where these checks pass, the
+two read the same authority and the same query text, so the URL net/url writes back, with a path
+and parameters of its own, names the server libpq read. A user name or a password writes its
+`@`, `?` and `#`, and every other character outside that set, as its %XX escape (%40, %3F, %23).
+
 libpq's own parser reads the DSN (PQconninfoParse, through ctypes), because a shell pattern and
 libpq disagree about which text is the host:
 
@@ -60,12 +85,20 @@ refused and the refusal names libpq: there is no second, weaker check to fall ba
 import ctypes
 import ctypes.util
 import os
+import string
 import sys
 
 USAGE = __doc__.split("\n\n", 2)[1]
 
 #: The three host names this helper accepts.
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+#: The two prefixes that make libpq read a DSN as a URL. It reads any other text as keyword/value.
+URL_PREFIXES = ("postgresql://", "postgres://")
+
+#: The characters Go's net/url takes in a URL's user information (validUserinfo in
+#: net/url/url.go, Go 1.27.3), less the `@` that ends it.
+USERINFO = frozenset(string.ascii_letters + string.digits + "-._:~!$&'()*+,;=%")
 
 
 class Refusal(Exception):
@@ -243,6 +276,87 @@ def rewritten(dsn, what, database):
     return string
 
 
+def net_url_host_and_port(hostport):
+    """Return the host and the port Go's net/url reads from hostport, the part of a URL's
+    authority past its user information, or None where url.Parse refuses it.
+
+    It is parseHost of Go's net/url/url.go (Go 1.27.3) for a scheme that is not http or https,
+    less the decode of a percent sign, which none of the three loopback names holds: a host that
+    starts with `[` is an IPv6 address that ends at the last `]`, a `[` anywhere else is refused,
+    any other host ends at its last `:`, and what follows the host is nothing, or a `:` and
+    decimal digits.
+    """
+    opening = hostport.rfind("[")
+    if opening > 0:
+        return None
+    if opening == 0:
+        closing = hostport.rfind("]")
+        if closing < 0:
+            return None
+        host, colon_port = hostport[1:closing], hostport[closing + 1 :]
+        if ":" not in host:
+            # A name or an IPv4 address: url.Parse refuses both in brackets.
+            return None
+    elif ":" in hostport:
+        host, _, port = hostport.rpartition(":")
+        colon_port = ":" + port
+    else:
+        host, colon_port = hostport, ""
+    if colon_port[:1] not in ("", ":") or not set(colon_port[1:]) <= set("0123456789"):
+        return None
+    return host, colon_port[1:]
+
+
+def url_host(dsn, what):
+    """Return the one loopback host libpq reads from dsn where Go's net/url reads the same
+    authority from the DSN's own text, or raise the Refusal dsn earns."""
+    host, read = host_and_keywords(dsn, what)
+    if not dsn.startswith(URL_PREFIXES):
+        raise Refusal(
+            f"must be a postgres:// or postgresql:// URL: libpq reads the host {host} from it, and"
+            " Go's net/url, which the run hands the DSN to, reads no host from a keyword/value"
+            " string"
+        )
+    if "#" in dsn:
+        raise Refusal(
+            "must hold no `#`: Go's net/url, which the run hands the DSN to, ends the URL at the"
+            " first `#`, where libpq reads on; write a `#` of a user name, a password or a"
+            " parameter as %23"
+        )
+    # libpq ends the user information at the first `@` before the first `/`. net/url ends the
+    # authority at the first `/` or `?`, and the user information at the authority's last `@`.
+    before_path = dsn.partition("://")[2].partition("/")[0]
+    authority = before_path.partition("?")[0]
+    at = authority.rfind("@")
+    if at != before_path.find("@"):
+        raise Refusal(
+            "must end its user information at the same `@` for libpq and for Go's net/url, which"
+            " the run hands the DSN to: libpq ends it at the first `@` before the first `/`, and"
+            " net/url at the last `@` before the first `/` or `?`, so the two read different hosts;"
+            " write an `@` or a `?` of the user name or the password as %40 or %3F"
+        )
+    if at >= 0 and not set(authority[:at]) <= USERINFO:
+        raise Refusal(
+            "must hold in its user name and password only the ASCII letters, the digits and"
+            " -._:~!$&'()*+,;=%, the characters Go's net/url, which the run hands the DSN to,"
+            " takes there; write each other character as its %XX escape"
+        )
+    reading = net_url_host_and_port(authority[at + 1 :])
+    if reading != (host, read.get("port", "")):
+        if reading is None:
+            reads = "no host and port it can parse"
+        elif reading[0] != host:
+            reads = f"the host {reading[0]}" if reading[0] else "no host"
+        else:
+            reads = f"the host {host} with another port"
+        raise Refusal(
+            "must name in its authority the host and port libpq reads, where Go's net/url, which"
+            f" the run hands the DSN to, reads them: libpq reads the host {host}, net/url reads"
+            f" {reads}, and {what}"
+        )
+    return host
+
+
 def main(argv):
     if argv[:1] in (["-h"], ["--help"]):
         print(__doc__, end="")
@@ -250,6 +364,8 @@ def main(argv):
     mode, database, rest = "host", "", argv
     if len(argv) == 4 and argv[2] == "--dbname" and argv[3] != "":
         mode, database, rest = "dbname", argv[3], argv[:2]
+    elif len(argv) == 3 and argv[2] == "--url":
+        mode, rest = "url", argv[:2]
     if len(rest) != 2:
         print(USAGE, file=sys.stderr)
         return 2
@@ -261,6 +377,8 @@ def main(argv):
     try:
         if mode == "dbname":
             print(rewritten(dsn, what, database))
+        elif mode == "url":
+            print(url_host(dsn, what))
         else:
             print(host_and_keywords(dsn, what)[0])
     except Refusal as refusal:
