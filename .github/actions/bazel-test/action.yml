@@ -271,6 +271,23 @@ runs:
         extra+=(--nocache_test_results --noremote_accept_cached --noremote_upload_local_results \
           --remote_download_outputs=all "--execution_log_compact_file=$out/execution-log.binpb.zst" \
           "--build_event_json_file=$out/bep.json" "--target_pattern_file=$out/targets.txt")
+        # Scratch-only capture correction (infra-8856-db-events-step-1). database-skips.test.sh
+        # copies each control's go test events to go-test-events/controls/database-skips.test.sh/
+        # only when RUNNER_TEMP is set. Give that one invocation a directory below this leg's
+        # evidence root, which the leg's bazel-bep artifact uploads. Refuse a shared invocation,
+        # so no other label receives this environment carrier.
+        if [ "$COMMAND" = test ] && grep -qxF //packages/envoy/scripts:database_skips_test "$out/targets.txt"; then
+          if [ "$(grep -cv '^[[:space:]]*$' "$out/targets.txt")" != 1 ]; then
+            echo "::error::own-servers capture: database_skips_test must run alone to receive RUNNER_TEMP" >&2
+            exit 1
+          fi
+          if [ -e "$out/database-skips-runner-temp" ]; then
+            echo "::error::own-servers capture: $out/database-skips-runner-temp already exists; the event tree must start empty" >&2
+            exit 1
+          fi
+          mkdir "$out/database-skips-runner-temp"
+          extra+=("--test_env=RUNNER_TEMP=$out/database-skips-runner-temp")
+        fi
         # Scratch-only capture. Record the complete actual argv before query/aquery/test.
         python3 .github/scripts/own-servers-capture.py metadata \
           --workflow "$WORKFLOW_FILE" --out "$out/pre-test" --targets "$out/targets.txt" \

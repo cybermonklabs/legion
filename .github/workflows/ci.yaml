@@ -44,9 +44,13 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/event-fields"
           bazel/bazel-select.sh event-fields > "$RUNNER_TEMP/event-fields/event-fields.json"
-      - name: Admit only the immutable LIST and its existing units
+      - name: Admit only the corrected database-control fixture
         id: select
-        run: python3 .github/scripts/own-servers-capture.py admit
+        run: |
+          python3 .github/scripts/own-servers-capture.py admit
+          # Fixture capture only: keep the original inventory, then narrow the caller outputs.
+          printf '%s\n' 'jobs=["envoy-go"]' 'bazel_units={"envoy-go":{"skips":[1]}}' >>"$GITHUB_OUTPUT"
+          printf '%s\n' '{"schema":1,"scope":"corrected database-control fixture only; not an all-27 or daily proof","jobs":["envoy-go"],"units":{"envoy-go":{"skips":[1]}},"labels":["//packages/envoy/scripts:database_skips_test"]}' >"$RUNNER_TEMP/bazel-reached/fixture-scope.json"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-reached
@@ -136,9 +140,10 @@ jobs:
       job: dispatch-browser-pr
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # Unit discovery reads both callers of ci-job-pi-legion.yaml. This one never runs.
+  # Unit discovery reads both callers of ci-job-pi-legion.yaml. Capture admits no build unit.
   pi-legion-build:
-    if: false
+    needs: changes
+    if: contains(fromJSON(needs.changes.outputs.jobs), 'pi-legion-build')
     uses: ./.github/workflows/ci-job-pi-legion.yaml
     with:
       job: pi-legion-build
