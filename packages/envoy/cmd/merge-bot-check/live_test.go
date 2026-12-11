@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func readFixture[T any](t *testing.T, sub, name string) T {
@@ -144,6 +146,11 @@ func TestWriterLiveUsesQueueReadsRatherThanBeforeCommit(t *testing.T) {
 
 func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	fixture := readFixture[goalRecord](t, "goal", "known-failure")
+	fixture.Runs = nil
+	for i := range 1400 {
+		fixture.Runs = append(fixture.Runs, workflowRun{ID: int64(5000 + i), Event: "merge_group", HeadSHA: "landed-c", Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: fixture.From.Add(time.Duration(i/700)*24*time.Hour + time.Hour)})
+	}
+	var saturated atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -168,7 +175,11 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"tree_checks": checks})
 		case "/repos/acme/widgets/actions/workflows/ci.yaml/runs":
-			_ = json.NewEncoder(w).Encode(map[string]any{"workflow_runs": fixture.Runs})
+			if saturated.Load() {
+				_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1000, "workflow_runs": []workflowRun{}})
+				return
+			}
+			serveCappedGoalRuns(t, w, r, fixture.Runs)
 		case "/repos/acme/widgets/actions/artifacts":
 			_, _ = fmt.Fprint(w, `{"artifacts":[{"id":701,"name":"main-record","created_at":"2026-12-09T00:00:00Z","workflow_run":{"id":700}}]}`)
 		case "/repos/acme/widgets/actions/runs/700":
@@ -196,13 +207,30 @@ func TestGoalLiveSelectsHistoricalExactTreeEvidence(t *testing.T) {
 	t.Setenv("DISPATCH_URL", server.URL)
 	record := filepath.Join(t.TempDir(), "goal.json")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09", "--days", "1", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09", "--days", "2", "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d: %s", code, &stderr)
+	}
+	b, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var collected goalRecord
+	if err := json.Unmarshal(b, &collected); err != nil {
+		t.Fatal(err)
+	}
+	if len(collected.Runs) != 1400 {
+		t.Fatalf("collected %d runs, want every one of 1400", len(collected.Runs))
 	}
 	stdout.Reset()
 	stderr.Reset()
 	if code := run(t.Context(), []string{"goal", "--from-file", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("replay exit %d: %s", code, &stderr)
+	}
+	saturated.Store(true)
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"goal", "--repo", "acme/widgets", "--from", "2026-12-09", "--days", "2", "--github-api", server.URL}, &stdout, &stderr); code != 3 || !strings.Contains(stderr.String(), "1000-result limit") || strings.Contains(stdout.String(), "PASS") {
+		t.Fatalf("saturated slice exit=%d stdout=%s stderr=%s", code, &stdout, &stderr)
 	}
 }
 
