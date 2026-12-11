@@ -38,6 +38,7 @@ go_test(
         "live_test.go",
         "main_test.go",
         "native_archive_test.go",
+        "native_artifact_test.go",
         "native_cache_test.go",
         "native_invocation_test.go",
         "required_set_test.go",

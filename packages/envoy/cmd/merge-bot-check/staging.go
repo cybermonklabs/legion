@@ -124,7 +124,7 @@ func collectStaging(ctx context.Context, c *apiClient, o options, data any) erro
 				return err
 			}
 			r.JobLogs[strconv.FormatInt(j.ID, 10)] = string(log)
-			invocations, err := c.jobCacheInvocations(ctx, o.repo, j, artifacts)
+			invocations, err := c.jobCacheInvocations(ctx, o.repo, j, artifacts, r.Plan.Lint)
 			if err != nil {
 				return err
 			}
@@ -171,6 +171,9 @@ func checkStaging(data any, o options) result {
 		out.unread("shard-plan head is unreadable")
 	} else if r.Plan.Head != r.Run.HeadSHA {
 		out.fail("shard-plan head %s differs from head_sha %s", r.Plan.Head, r.Run.HeadSHA)
+	}
+	if len(r.Plan.Lint) != 1 || r.Plan.Lint[0].Entry == "" {
+		out.unread("lint invocation artifact requires exactly one plan entry")
 	}
 	if len(r.Configurations.Configurations) == 0 {
 		out.unread("configurations.json enumerated no configurations")

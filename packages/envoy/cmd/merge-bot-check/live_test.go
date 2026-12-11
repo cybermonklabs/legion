@@ -58,7 +58,7 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 				{ID: 603, Name: "bazel-results-browser-report-1"},
 				{ID: 606, Name: "bazel-results-shard-x86-64-3-1"},
 				{ID: 607, Name: "bazel-results-browser-arm64-1-1"},
-				{ID: 608, Name: "bazel-results-lint-1"},
+				{ID: 608, Name: "bazel-results-lint-lint-1"},
 			}})
 		case "/repos/acme/widgets/actions/artifacts/501/zip":
 			zipJSON(t, w, "shard-plan.json", fixture.Plan)

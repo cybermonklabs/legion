@@ -123,17 +123,26 @@ func decodeCacheInvocation(reader io.Reader) (cacheInvocation, error) {
 	return result, nil
 }
 
-func invocationArtifactName(name string) string {
+func invocationArtifactName(name string, lint []planEntry) (string, error) {
+	if name == "lint" {
+		if len(lint) != 1 || lint[0].Entry == "" {
+			return "", errors.New("lint invocation artifact requires exactly one plan entry")
+		}
+		return "bazel-results-lint-" + lint[0].Entry + "-1", nil
+	}
 	for _, kind := range []string{"shard", "browser"} {
 		if entry, ok := strings.CutPrefix(name, kind+" ("); ok {
-			return "bazel-results-" + kind + "-" + strings.TrimSuffix(entry, ")") + "-1"
+			return "bazel-results-" + kind + "-" + strings.TrimSuffix(entry, ")") + "-1", nil
 		}
 	}
-	return "bazel-results-" + name + "-1"
+	return "bazel-results-" + name + "-1", nil
 }
 
-func (c *apiClient) jobCacheInvocations(ctx context.Context, repo string, j job, artifacts []artifact) ([]cacheInvocation, error) {
-	name := invocationArtifactName(j.Name)
+func (c *apiClient) jobCacheInvocations(ctx context.Context, repo string, j job, artifacts []artifact, lint []planEntry) ([]cacheInvocation, error) {
+	name, err := invocationArtifactName(j.Name, lint)
+	if err != nil {
+		return nil, err
+	}
 	var selected *artifact
 	for i := range artifacts {
 		if artifacts[i].Name == name {
