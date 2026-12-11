@@ -124,13 +124,92 @@ test("text typed over a selection whose direction alone changed comes back in th
   expect(history.undo()).toEqual({ text: "one two", ...backward });
 });
 
-test("redo gives back the selection the undo found, backward too, though it moved with no input", () => {
+test("undo gives back a step's first selection and redo its last, though the selection moved after the step closed", () => {
   const [history, box] = open("Hello", 5);
   typeRun(history, box, "!!", START);
-  // The reader then selects "Hello" from its end, which changes no text.
-  history.select({ start: 0, end: 5, backward: true });
+  // Before each key the reader selects "Hello" from its end with a caret key or a pointer press,
+  // which closes the step and changes no text.
+  const selectHello = () => {
+    history.close();
+    history.select({ start: 0, end: 5, backward: true });
+  };
+  selectHello();
   expect(history.undo()).toEqual({ text: "Hello", start: 5, end: 5 });
-  expect(history.redo()).toEqual({ text: "Hello!!", start: 0, end: 5, backward: true });
+  selectHello();
+  expect(history.redo()).toEqual({ text: "Hello!!", start: 7, end: 7 });
+  selectHello();
+  expect(history.undo()).toEqual({ text: "Hello", start: 5, end: 5 });
+});
+
+test("a selection that moves while its step is open is where the step ends, and redo puts it back", () => {
+  // " XY" dropped at the end is selected when the drop's input comes, and the selection settles
+  // after it before the step closes.
+  const [history, box] = open("abcd", 0);
+  history.input(box, { text: "abcd XY", start: 5, end: 7 }, { time: START });
+  history.select({ start: 7, end: 7 });
+  history.close();
+  // A click once the step closed changes no step.
+  history.select({ start: 2, end: 2 });
+  expect(history.undo()).toEqual({ text: "abcd", start: 0, end: 0 });
+  expect(history.redo()).toEqual({ text: "abcd XY", start: 7, end: 7 });
+});
+
+test("each of two steps undone and redone gives back its own selections, wherever the caret stood", () => {
+  const [history, box] = open("Hello", 5);
+  typeRun(history, box, " world", START);
+  // The reader selects "Hello" and types over it.
+  typeRun(history, { text: "Hello world", start: 0, end: 5 }, "Hi", START + 2000);
+  expect(history.text).toBe("Hi world");
+  // Before each key the reader clicks somewhere in the text: the press closes the step, and the
+  // click changes no text.
+  const keys = [
+    [4, () => history.undo(), { text: "Hello world", start: 0, end: 5 }],
+    [1, () => history.undo(), { text: "Hello", start: 5, end: 5 }],
+    [0, () => history.redo(), { text: "Hello world", start: 11, end: 11 }],
+    [3, () => history.redo(), { text: "Hi world", start: 2, end: 2 }],
+    [6, () => history.undo(), { text: "Hello world", start: 0, end: 5 }],
+    [9, () => history.undo(), { text: "Hello", start: 5, end: 5 }],
+  ] as const;
+  for (const [caret, key, restored] of keys) {
+    history.close();
+    history.select({ start: caret, end: caret });
+    expect({ caret, restored: key() }).toEqual({ caret, restored });
+  }
+  expect([history.canUndo, history.canRedo]).toEqual([false, true]);
+});
+
+test("a step that leaves its text selected backward is redone with it selected backward", () => {
+  // The input writes " three" and selects "three" from its end.
+  const [history, box] = open("one two", 7);
+  const written = { text: "one two three", start: 8, end: 13, backward: true };
+  history.input(box, written, { time: START });
+  // Before each key the reader clicks in the text, which closes the step and changes no text.
+  history.close();
+  history.select({ start: 0, end: 0 });
+  expect(history.undo()).toEqual({ text: "one two", start: 7, end: 7 });
+  history.close();
+  history.select({ start: 2, end: 2 });
+  expect(history.redo()).toEqual(written);
+});
+
+test("steps past prosemirror-history's depth are cut, and the steps kept undo and redo in order", () => {
+  // prosemirror-history keeps 100 steps, and cuts the oldest once an input makes 121.
+  const [history, box] = open("", 0);
+  let at = box;
+  for (let step = 0; step < 121; step++) {
+    history.close();
+    at = type(history, at, "x", START + 100 * step);
+  }
+  const undone: (TextSnapshot | null)[] = [];
+  while (history.canUndo) undone.push(history.undo());
+  expect(undone).toHaveLength(100);
+  expect(undone.at(-1)).toEqual({ text: "x".repeat(21), start: 21, end: 21 });
+  expect(history.undo()).toBeNull();
+  const redone: (TextSnapshot | null)[] = [];
+  while (history.canRedo) redone.push(history.redo());
+  expect(redone).toHaveLength(100);
+  expect(redone.at(-1)).toEqual(at);
+  expect(history.redo()).toBeNull();
 });
 
 test("text typed into a run of one character is one undo with the text typed after it", () => {

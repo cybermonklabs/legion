@@ -12,7 +12,13 @@
 
 import { closeHistory, history, redo, redoDepth, undo, undoDepth } from "prosemirror-history";
 import { type Node, Schema } from "prosemirror-model";
-import { type Command, EditorState, TextSelection } from "prosemirror-state";
+import {
+  type Command,
+  EditorState,
+  type Selection,
+  type SelectionBookmark,
+  TextSelection,
+} from "prosemirror-state";
 import { hasMod } from "./outliner-keys";
 
 export type UndoAction = "undo" | "redo";
@@ -133,9 +139,23 @@ function keptCompared(old: string, next: string, before: TextRange, after: TextR
   return [prefix, suffix];
 }
 
-/** One box's undo history, fed each of the box's `input` events. */
+/** One box's undo history, fed each of the box's `input` events. As in a native box, an undo puts
+ *  back the selection that stood before the step it takes back, and a redo the one the step ended
+ *  at, wherever the box's selection stands when either runs. */
 export class TextHistory {
   private state: EditorState;
+  /** The selection each undo step ended at, oldest first, one for each step `undoDepth` counts:
+   *  where the step's last input left it, or where it moved before the step closed (`select`).
+   *  prosemirror-history saves the selection an undo finds as the one its redo puts back, so an
+   *  undo first takes this one. */
+  private endings: SelectionBookmark[] = [];
+  /** The selection each step undone started from, oldest first, one for each step `redoDepth`
+   *  counts: the one its undo put back. prosemirror-history saves the selection a redo finds as
+   *  the one the next undo puts back, so a redo first takes this one. */
+  private starts: SelectionBookmark[] = [];
+  /** The last undo step is open: no close, undo, redo or reset has come since the input that
+   *  recorded it. */
+  private open = false;
 
   constructor(text: string, selection: TextRange) {
     this.state = stateOf(text, selection);
@@ -159,18 +179,21 @@ export class TextHistory {
    *  caret, so text typed into a run of one character goes where it was typed. Where the text
    *  outside the two selections is as it was, as after a key, the stretch is found between them
    *  (`keptAround`), and any other change by comparing the two texts from either end; both find
-   *  the same stretch. An undo of the step puts back the selection `before` it, in its
-   *  direction; an input that leaves the text as it was records no step. */
+   *  the same stretch. The input starts an undo step or joins the last one, which stays open
+   *  until a close, an undo, a redo or a reset: an undo of the step puts back the selection
+   *  `before` its first input, and a redo the selection `after` its last, each in its direction,
+   *  or where the selection moved while the step was open (`select`). An input that leaves the
+   *  text as it was records no step and changes none. */
   input(before: TextRange, after: TextSnapshot, options: InputOptions = {}): void {
     const old = this.text;
     const next = after.text;
     if (next === old) {
-      this.select(after);
+      this.place(selectionAt(this.state.doc, after));
       return;
     }
     // prosemirror-history saves the selection of the state an undo step starts from, and a
     // transaction with no steps leaves the history as it was.
-    this.select(before);
+    this.place(selectionAt(this.state.doc, before));
     const [prefix, suffix] =
       keptAround(old, next, before, after) ?? keptCompared(old, next, before, after);
     const from = prefix + 1;
@@ -182,47 +205,84 @@ export class TextHistory {
     tr.setSelection(selectionAt(tr.doc, after));
     if (options.composition !== undefined) tr.setMeta("composition", options.composition);
     if (options.time !== undefined) tr.setTime(options.time);
+    const depth = undoDepth(this.state);
     this.state = this.state.apply(tr);
+    // The same count of steps: the input joined the last step, which now ends where the input
+    // left the selection. A step that takes the count past prosemirror-history's depth cuts its
+    // oldest steps, and their endings go with them. Any step empties the redo stack.
+    const steps = undoDepth(this.state);
+    if (steps === depth) this.endings.pop();
+    this.endings.push(this.state.selection.getBookmark());
+    this.endings.splice(0, this.endings.length - steps);
+    this.starts = [];
+    this.open = true;
   }
 
   /** Ends the current undo step: the next input starts another. */
   close(): void {
     this.state = this.state.apply(closeHistory(this.state.tr));
+    this.open = false;
   }
 
   /** Starts over at `text` and `selection`, with nothing to undo or redo. */
   reset(text: string, selection: TextRange): void {
     this.state = stateOf(text, selection);
+    this.endings = [];
+    this.starts = [];
+    this.open = false;
   }
 
-  /** Takes back the last undo step: the text and the selection before it, or null with nothing to
-   *  undo. */
+  /** Takes back the last undo step: the text and the selection before the step's first input, or
+   *  null with nothing to undo. */
   undo(): TextSnapshot | null {
-    return this.run(undo);
+    return this.run(undo, this.endings, this.starts);
   }
 
-  /** Puts back the last step undone: the text and the selection the undo found, or null with
+  /** Puts back the last step undone: the text and the selection the step ended at, or null with
    *  nothing to redo. */
   redo(): TextSnapshot | null {
-    return this.run(redo);
+    return this.run(redo, this.starts, this.endings);
   }
 
-  /** Takes the box's selection `range`, which moved with no `input`: an undo saves the selection
-   *  it finds for its redo to put back, and a redo saves it for the undo after it. */
+  /** Takes the box's selection `range`, which moved with no `input`. While the last undo step is
+   *  open, that is where the step ends, and a redo of it puts it back: a drop's selection settles
+   *  after the drop's `input`, as the drop's own end. After a close, a move of the selection
+   *  changes no step: no undo or redo reads it, since each puts back a selection of its step's
+   *  own. */
   select(range: TextRange): void {
-    const selection = selectionAt(this.state.doc, range);
-    // A selection that already stands, in the same direction, takes no transaction.
+    this.place(selectionAt(this.state.doc, range));
+    if (this.open) this.endings[this.endings.length - 1] = this.state.selection.getBookmark();
+  }
+
+  /** Sets the state's selection to `selection` in a transaction with no steps, which leaves the
+   *  history as it was. A selection that already stands, in the same direction, takes none. */
+  private place(selection: Selection): void {
     if (selection.eq(this.state.selection)) return;
     this.state = this.state.apply(this.state.tr.setSelection(selection));
   }
 
-  private run(command: Command): TextSnapshot | null {
+  /** Runs prosemirror-history's `command`, its undo or its redo, which moves the last step of one
+   *  of its stacks onto the other and saves the selection it finds as the step's selection there.
+   *  So the command first takes the selection `from` holds for the step, and the selection it
+   *  restores goes on `to`, for the command that moves the step back. A command moves one step
+   *  while its stack holds one, and cuts none, since the two stacks together hold no more steps
+   *  than an input leaves: each array keeps one selection for each step of its stack. */
+  private run(
+    command: Command,
+    from: SelectionBookmark[],
+    to: SelectionBookmark[]
+  ): TextSnapshot | null {
+    const found = from.pop();
+    if (found === undefined) return null;
+    this.open = false;
+    this.place(found.resolve(this.state.doc));
     const state = this.state;
     command(state, (tr) => {
       this.state = state.apply(tr);
     });
-    if (this.state === state) return null;
-    const { anchor, head } = this.state.selection;
+    const { selection } = this.state;
+    to.push(selection.getBookmark());
+    const { anchor, head } = selection;
     const restored = {
       text: this.text,
       start: Math.min(anchor, head) - 1,

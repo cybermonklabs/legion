@@ -39,7 +39,8 @@
  *   changes. Text dropped from another box is a step of this box alone: that box keeps the step
  *   of its own deletion. The drop's step ends at the next key, pointer press, composition or
  *   input that is none of its own, never at a change of focus between its two changes or from a
- *   task or a microtask. A drop the page cancels, as it cancels a file's, makes no step.
+ *   task or a microtask, and ends at the selection the drop settled at, which its redo puts
+ *   back. A drop the page cancels, as it cancels a file's, makes no step.
  * - A box whose text differs from the history's when the binding next looks - before a key or an
  *   input, on focus, and after each commit that draws a new text (`useTextareaHistory`) - was
  *   written by its host with no `input`. Where the host noted that write as edits of the box's
@@ -334,9 +335,21 @@ class BoxHistory {
     this.rest = after;
   }
 
-  /** Ends the drop under way, and its undo step with it. */
+  /** Ends the drop under way, and its undo step with it, at the selection the drop settled at:
+   *  the browser can move the selection after the drop's last `input`, with no event the box
+   *  hears, and a redo of the drop puts that selection back (`TextHistory.select`). A key, a
+   *  pointer press, a composition, a `beforeinput` or another drop ends the drop before it moves
+   *  the selection. An `input` that came with no `beforeinput` ends it once it has changed the
+   *  box, whose selection is then the input's: the box holds a text the history has not taken,
+   *  and the drop's step keeps the selection its last input left. */
   private endDrop(): void {
-    if (this.drop?.recorded === true) this.model.history.close();
+    if (this.drop?.recorded === true) {
+      const { history } = this.model;
+      if (this.holds(this.node.value)) {
+        history.select(within(selectionOf(this.node), history.text.length));
+      }
+      history.close();
+    }
     this.drop = undefined;
   }
 
@@ -352,17 +365,15 @@ class BoxHistory {
   /** Runs `action` and writes what it restores back into the box the reader is in: this box, or
    *  another box of the same draft where that one holds the focus, since WebKit sends its own
    *  Undo and Redo to the box of its last native edit, which need not be the box the reader is
-   *  in. A box that takes no typing takes no undo either. The history first takes that box's
-   *  selection, which can have moved since its last change with no `input` - a click, a key, or
-   *  the browser settling a drop's selection - so a redo puts back the selection the undo found,
-   *  and an undo after a redo the one the redo found. */
+   *  in. A box that takes no typing takes no undo either. As in a native box, an undo restores
+   *  the selection its step started from and a redo the one the step ended at, so where the
+   *  box's selection stands at the key changes neither. */
   private answer(action: UndoAction): void {
     const active = this.node.ownerDocument.activeElement;
     let target: BoxHistory = this;
     for (const box of this.model.boxes) if (box.node === active) target = box;
     if (refusesTyping(target.node)) return;
     const { history } = this.model;
-    history.select(within(selectionOf(target.node), history.text.length));
     const restored = action === "undo" ? history.undo() : history.redo();
     if (restored !== null) target.writeBack(restored);
   }

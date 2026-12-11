@@ -5,8 +5,8 @@ body: |-
   A pause over 500 ms or a move of the caret ends the run. Picks, slash commands, delivery-mode
   picks, attachment references, Quote replies, pastes and cuts each take one undo step. Moving
   text within a box also takes one step. Undo restores the text and selection before the edit,
-  including a backward selection. Two boxes that show one ask's unsent answer or reply share
-  one history.
+  including a backward selection, and redo restores the text and selection the edit left. Two
+  boxes that show one ask's unsent answer or reply share one history.
 time: 2026-12-09T16:30:48Z
 custom:
   Issue: LINUX-3326

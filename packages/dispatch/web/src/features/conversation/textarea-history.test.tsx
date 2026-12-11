@@ -537,6 +537,22 @@ test("Ctrl+Shift+Z and Ctrl+Y redo what Ctrl+Z took back", async () => {
   expect(box().value).toBe("hello");
 });
 
+test("Ctrl+Shift+Z puts the caret back after the text it redoes, though the caret moved before Ctrl+Z", async () => {
+  const user = userEvent.setup();
+  render(<Page />);
+  await user.click(box());
+  await user.keyboard(`abcde${"{ArrowLeft}".repeat(5)}`);
+  expect(selection(box())).toEqual([0, 0]);
+
+  // The typed run is one step: the arrow keys end it and make none.
+  await user.keyboard(UNDO);
+  expect(box().value).toBe("");
+  expect(selection(box())).toEqual([0, 0]);
+  await user.keyboard(REDO);
+  expect(box().value).toBe("abcde");
+  expect(selection(box())).toEqual([5, 5]);
+});
+
 test("an input method's composition is one undo step however long it pauses", async () => {
   const user = userEvent.setup();
   render(<Page />);
@@ -718,7 +734,7 @@ test("text dropped into the box is one undo step, back to the selection the box 
   await user.keyboard(UNDO);
   expect(field.value).toBe("abcd");
   expect(selection(field)).toEqual([0, 0]);
-  // Redo puts back the selection the drop left, as it stood when Ctrl+Z took the drop back.
+  // Redo puts back the selection the drop settled at.
   await user.keyboard(REDO);
   expect(field.value).toBe("abcd XY");
   expect(selection(field)).toEqual([7, 7]);
