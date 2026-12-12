@@ -203,6 +203,7 @@ function askListRow(ids: IdMap, readThrough: Place, unread: number) {
   return {
     thread_id: ids.askId,
     kind: "ask" as const,
+    ask_type: "question" as const,
     ref: `/issues/${ids.askIssue}/asks/${ids.askId}`,
     issue: { key: ids.askIssue, title: "Lease handover" },
     resolved_priority: null,
@@ -230,6 +231,7 @@ function blockListRow(ids: IdMap) {
   return {
     thread_id: ids.blockAskId,
     kind: "ask" as const,
+    ask_type: "decision" as const,
     ref: `/issues/${ids.blockIssue}/asks/${ids.blockAskId}`,
     issue: { key: ids.blockIssue, title: "Replay window" },
     resolved_priority: null,
@@ -631,6 +633,7 @@ const OWNER_COMPARE = [
   { kind: "value", pointer: "/rows/0/unread" },
   { kind: "value", pointer: "/rows/0/unread_count" },
   { kind: "value", pointer: "/rows/0/subject_tree" },
+  { kind: "value", pointer: "/rows/0/ask_type" },
 ] as const;
 
 const OWNER_MINTED = ["/as_of", ...LIST_ROW_MINTED.map((pointer) => `/rows/0${pointer}`)];
@@ -714,6 +717,8 @@ const INBOX_COMPARE = [
         { kind: "value", pointer: `/rows/${row}/subject_tree` },
       ] as const
   ),
+  { kind: "value", pointer: "/rows/0/ask_type" },
+  { kind: "value", pointer: "/rows/1/ask_type" },
 ] as const;
 
 const INBOX_MINTED = [

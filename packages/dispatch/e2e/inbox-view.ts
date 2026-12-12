@@ -123,7 +123,7 @@ export function everyFieldRows(ids: EveryFieldIds): ViewRow[] {
     issueKey: ids.comment.issue,
     priority: `P${EVERY_FIELD_COMMENT.priority}`,
     project: EVERY_FIELD_CORE.key,
-    type: "reply",
+    type: "comment",
     urgency: "none",
   });
   rows.push({
@@ -132,7 +132,7 @@ export function everyFieldRows(ids: EveryFieldIds): ViewRow[] {
     issueKey: ids.message.issue,
     priority: "none",
     project: EVERY_FIELD_MIRROR.key,
-    type: "reply",
+    type: "message",
     urgency: "none",
   });
   rows.push({
@@ -150,7 +150,7 @@ export function everyFieldRows(ids: EveryFieldIds): ViewRow[] {
     issueKey: ids.read.issue,
     priority: "none",
     project: EVERY_FIELD_CORE.key,
-    type: "reply",
+    type: "comment",
     urgency: "none",
   });
   return rows;
@@ -288,7 +288,7 @@ const VALUE_ORDER: Record<string, readonly string[]> = {
   assignee: [],
   priority: ["P0", "P1", "P2", "P3"],
   project: [],
-  type: ["question", "decision", "approval", "reply", "agent"],
+  type: ["question", "decision", "approval", "comment", "message", "agent"],
   urgency: ["blocking", "high", "med", "low"],
 };
 
@@ -297,21 +297,23 @@ const VALUE_LABELS: Record<string, string> = {
   agent: "Agent message",
   approval: "Approval",
   blocking: "Blocking",
+  comment: "Comment",
   decision: "Decision",
   high: "High",
   low: "Low",
   med: "Medium",
+  message: "Message",
   question: "Question",
-  reply: "Reply",
 };
 
 /** The plural each Type band is headed by. */
 const TYPE_BANDS: Record<string, string> = {
   agent: "Agent messages",
   approval: "Approvals",
+  comment: "Comments",
   decision: "Decisions",
+  message: "Messages",
   question: "Questions",
-  reply: "Replies",
 };
 
 export function valueLabel(field: string, value: string): string {

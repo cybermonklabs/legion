@@ -523,6 +523,7 @@ function twelveThreadRows(ids: IdMap) {
     replyThreadRow({
       threadId: ids.askThread,
       kind: "ask",
+      askType: "question",
       issueKey: ids.windowIssue,
       issueTitle: "Window size",
       subject: "threads-order-block-question",
@@ -692,6 +693,7 @@ export const inboxThreadsTwelveThreads = defineGetEntry(inboxThreadsTwelveState,
   compare: [
     { kind: "length", pointer: "/rows" },
     ...[0, 1, 2, 3, 4, 5, 6].flatMap(threadRowCompare),
+    { kind: "value", pointer: "/rows/3/ask_type" },
     { kind: "value", pointer: "/total" },
   ],
   minted: ["/as_of", ...[0, 1, 2].flatMap((at) => threadRowMinted(at, true))].concat(

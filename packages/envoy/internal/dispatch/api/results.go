@@ -361,7 +361,7 @@ func (s *server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 func refuseMissingNegativeControl(blockID, when string, input checkResultInput) error {
 	if input.Verdict == "pass" && when == docs.CheckWhenBeforeMerge && strings.TrimSpace(input.NegativeControl) == "" {
 		return errorf(apicode.NegativeControlRequired,
-			"negative_control is required: a pass of %s, a before_merge check, states the negative control that would have caught its failure (the deliberately broken input and the refusal seen)", blockID)
+			"negative_control is required: a pass of %s, a before_merge check, states a negative_control that breaks the behaviour proved: remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient", blockID)
 	}
 	return nil
 }
@@ -374,6 +374,16 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return resultRequest{}, false
 	}
+	// The reading is markdown every reader of the result is shown as the tree the server reads it
+	// into, so it is stored with line feeds alone (pmdoc.LineFeeds), as a comment's body is, and the
+	// dry run's line reads the same text the record's does.
+	input.Observed = pmdoc.LineFeeds(input.Observed)
+	// The surface, the run and the negative control are stored with line feeds alone too, as every
+	// text a write stores is.
+	input.Surface = pmdoc.LineFeeds(input.Surface)
+	input.Run = pmdoc.LineFeeds(input.Run)
+	input.NegativeControl = pmdoc.LineFeeds(input.NegativeControl)
+	warnOfALoneCR(r, "screenshots", input.Screenshots...)
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return resultRequest{}, false
@@ -649,8 +659,8 @@ func (s *server) recordResultUnderOwnerLocks(
 		return recordedCheckResult{}, indexedCheck{}, errorf(apicode.IssueClosed,
 			"issue is closed: only a result for a check whose when is after_merge or default_branch is recorded there, and %s is %s", check.BlockID, resolved.Attributes.When)
 	}
-	// A passing before_merge result states the negative control that would have caught its
-	// failure: the deliberately broken input and the refusal seen. A pass of an after_merge or
+	// A control must break the behaviour proved, not merely fail on unrelated invalid input.
+	// A pass states the removed rule or property, or an input that rule must refuse. An after_merge or
 	// default_branch check and any fail may leave it empty, and a row stored with an empty one
 	// before this rule reads back as it was stored. It is judged after the closed-issue refusal,
 	// so a closed issue answers ISSUE_CLOSED whatever the result states.
@@ -834,6 +844,12 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
 	if !atCut {
+		if s.deps.GitHub != nil {
+			if err := s.takeResultsRead(ctx); err != nil {
+				return issueCheckResults{}, nil, err
+			}
+			defer func() { <-s.resultsReads }()
+		}
 		reader = newComparisonReader(ctx, s, at)
 		reader.learn(ctx, checks)
 		headCI, err := s.deriveCIResults(ctx, reader, issueKey, checks)

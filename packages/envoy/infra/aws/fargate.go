@@ -26,6 +26,14 @@ func childOptions(comp pulumi.Resource, adopt bool) []pulumi.ResourceOption {
 	return child
 }
 
+// disableExec rolls existing tasks when Exec is disabled on an existing service.
+func disableExec(service *ecs.ServiceArgs, enabled bool) {
+	if !enabled {
+		service.ForceNewDeployment = pulumi.Bool(true)
+		service.Triggers = pulumi.StringMap{"ecsExec": pulumi.String("false")}
+	}
+}
+
 // refuseServiceTag refuses baseTags holding service, which serviceTags sets on each child.
 func refuseServiceTag(baseTags map[string]string) error {
 	if _, ok := baseTags["service"]; ok {
@@ -41,11 +49,11 @@ func serviceTags(baseTags map[string]string, service string) pulumi.StringMap {
 	return pulumi.ToStringMap(tags)
 }
 
-// newLogGroup registers <name>-log-group, the log group groupName kept retentionDays days.
-func newLogGroup(ctx *pulumi.Context, name, groupName string, retentionDays int, tags pulumi.StringMap,
+// newLogGroup registers logical, the log group groupName kept retentionDays days.
+func newLogGroup(ctx *pulumi.Context, logical, groupName string, retentionDays int, tags pulumi.StringMap,
 	child []pulumi.ResourceOption,
 ) (*cloudwatch.LogGroup, error) {
-	return cloudwatch.NewLogGroup(ctx, name+"-log-group", &cloudwatch.LogGroupArgs{
+	return cloudwatch.NewLogGroup(ctx, logical, &cloudwatch.LogGroupArgs{
 		Name:            pulumi.String(groupName),
 		RetentionInDays: pulumi.Int(retentionDays),
 		Tags:            tags,

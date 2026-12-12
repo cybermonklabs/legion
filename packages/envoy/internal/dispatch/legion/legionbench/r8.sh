@@ -121,7 +121,7 @@ trap cleanup EXIT
   -c logging_collector=on -c log_destination=jsonlog -c log_directory=$work/pglog \
   -c log_filename=postgres.log -c log_rotation_age=0 -c log_rotation_size=0 -c log_timezone=UTC \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c wal_level=minimal -c max_wal_senders=0 \
-  -c max_wal_size=8GB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off" start
+  -c max_wal_size=8GB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c pg_textsearch.compress_segments=off" start
 admin_url="postgres://postgres@127.0.0.1:$port/postgres?sslmode=disable"
 psql "$admin_url" -Atc 'select version()'
 pg_log=$work/pglog/postgres.json

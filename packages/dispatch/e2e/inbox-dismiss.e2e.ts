@@ -47,10 +47,11 @@ import { asUser } from "./users";
 /**
  * The Inbox's **Dismiss** (INFRA-450, A12): reading a thread changes how its row is drawn
  * (`e2e/inbox-read-state.e2e.ts`), and so does **Mark all read** (`e2e/inbox-mark-all.e2e.ts`).
- * The reader's own answer or reply dismisses its thread. **Dismiss** also takes a row out, by
- * its own control, by the selection bar or by `e`. **Show: Dismissed** lists the threads that
- * moved out and **Move to Inbox** puts them back. A reply somebody else writes brings a
- * dismissed thread back unread; the reader's own reply to a dismissed thread leaves it there.
+ * The reader's own answer of an ask dismisses its thread, and their own reply keeps a thread in
+ * the Inbox. **Dismiss** takes a row out, by its own control, by the selection bar or by `e`.
+ * **Show: Dismissed** lists the threads that moved out and **Move to Inbox** puts them back. A
+ * reply somebody else writes brings a dismissed thread back unread; the reader's own reply to a
+ * dismissed thread leaves it there.
  *
  * A press that names its rows carries what the page drew in each of them (`seen_replies`) - a
  * Reply row's own version, an Agent row's newest session reply and the ids it drew as unread -
@@ -239,7 +240,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     await expect(rows).toHaveCount(3);
     await expectSidebarInboxCount(page, 3);
     expect(await bandHeadings(page)).toEqual(["P2 (2)", "No priority (1)"]);
-    expect(await typeFilterCount(page, "Reply")).toBe(1);
+    expect(await typeFilterCount(page, "Comment")).toBe(1);
     expect(await typeFilterCount(page, "Agent message")).toBe(1);
 
     // The selected row draws its Dismiss twice - on the short row and in the column's head -
@@ -268,7 +269,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
 
     // And out of the Filter control's count and the band's.
     expect(await bandHeadings(page)).toEqual(["P2 (1)", "No priority (1)"]);
-    expect(await typeFilterCount(page, "Reply")).toBe(0);
+    expect(await typeFilterCount(page, "Comment")).toBe(0);
     expect(await typeFilterCount(page, "Agent message")).toBe(1);
 
     // The server holds the same: one thread dismissed, one left in the Inbox.
@@ -282,7 +283,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
 
 // On a phone the short row owns the mark, and the reading view owns the reply box and Dismiss.
 // SLOW(>=2s): three rows seeded, then a mark, a reply and a separate Dismiss read back from the server.
-test("on a phone a row is marked from its short row, a thread's reply takes it out and another's Dismiss in the reading view its row opens @phone @phone-only", async ({
+test("on a phone a row is marked from its short row, a thread's reply keeps it and another's Dismiss in the reading view its row opens @phone @phone-only", async ({
   browser,
 }) => {
   const seeded = await seedInbox();
@@ -315,15 +316,14 @@ test("on a phone a row is marked from its short row, a thread's reply takes it o
       "Two hours from tonight, then."
     );
     expect(written.reply_to).toBe(seeded.reply);
-    await expect.poll(async () => dismissedThreads()).toBe(1);
-    await expect(replyRow).toHaveCount(0);
-    await expect(readingView(page)).toBeVisible();
-    await expect(readingView(page)).not.toHaveAttribute(
+    // The reply keeps its thread: nothing is dismissed, and the view stays on the thread's row.
+    expect(await inboxThreads()).toBe(2);
+    expect(await dismissedThreads()).toBe(0);
+    await expect(readingView(page)).toHaveAttribute(
       "data-inbox-reading-row",
       replyRowId(seeded.reply)
     );
     await expect(page.locator("[data-inbox-row-left]")).toBeEmpty();
-
     // The selection bar replaces Back, so return to the list with Escape.
     await paneScroller(page).focus();
     await page.keyboard.press("Escape");
@@ -339,15 +339,15 @@ test("on a phone a row is marked from its short row, a thread's reply takes it o
     const sent = nextDismiss(page);
     await page.keyboard.press("e");
     expect((await sent).postDataJSON()).toMatchObject({ threads: [agentRowId(seeded.agent)] });
-    await expect.poll(async () => dismissedThreads()).toBe(2);
+    await expect.poll(async () => dismissedThreads()).toBe(1);
 
     // The selection bar still replaces Back. Escape from the reading scroller returns to the list.
     await paneScroller(page).focus();
     await page.keyboard.press("Escape");
     await expect(readingView(page)).toHaveCount(0);
-    await expect(replyRow).toHaveCount(0);
+    await expect(replyRow).toHaveCount(1);
     await expect(agentRow).toHaveCount(0);
-    await expect(rows).toHaveCount(1);
+    await expect(rows).toHaveCount(2);
     await expect(askRow.getByRole("checkbox")).toBeChecked();
     await assertPageFits(page);
   } finally {

@@ -84,7 +84,7 @@ func Follow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.A
 		return followed, nil
 	}
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{relation}); err != nil {
-		return Followed{}, fmt.Errorf("state that %q follows ask %q: %w", sessionID, askID, err)
+		return Followed{}, fmt.Errorf("state that a session follows ask %q: %w", askID, err)
 	}
 	return followed, nil
 }
@@ -145,12 +145,12 @@ func queueFollow(b *store.WriteBatch, askID, sessionID string, who model.Actor, 
 		arms, params, err = graphstore.WriteArms(6, nodes, nil, nil)
 	}
 	if err != nil {
-		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q as %q: %w", askID, sessionID, err)
+		return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", askID, err)
 	}
 	if arms != "" {
 		arms = ",\n" + arms
 	}
-	b.Queue(fmt.Sprintf("follow ask %q as %q", askID, sessionID), `
+	b.Queue(fmt.Sprintf("follow ask %q", askID), `
 		with followed as (
 			insert into ask_followers (ask_id, session_id, node_kind, node_address, since)
 			values ($1, $2,
@@ -269,7 +269,7 @@ func PlanFollowAuthor(ctx context.Context, q store.Queryer, askID string, author
 		from (select 1) one
 		left join ask_followers f on f.ask_id = $1::uuid and f.session_id = $2
 	`, askID, author.ID, graphstore.KindAsk).Scan(&named, &held, &marked, &since, &now); err != nil {
-		return PlannedFollow{}, fmt.Errorf("read the follow of ask %q by %q: %w", askID, author.ID, err)
+		return PlannedFollow{}, fmt.Errorf("read the follow of ask %q: %w", askID, err)
 	}
 	plan.Added = !held
 	if !graphstore.AddressFits(author.ID) || !named {
@@ -301,8 +301,8 @@ func (p PlannedFollow) Queue(b *store.WriteBatch, event int64) (graphstore.Uncau
 	}
 	held, err := queueFollow(b, p.askID, p.sessionID, p.who, p.at, since, event, func(got followResult) error {
 		if got.marked != p.marks || got.marked && !got.since.Equal(p.since) {
-			return fmt.Errorf("follow ask %q as %q: the statement marked the follower row %t at %s, the plan read %t at %s",
-				p.askID, p.sessionID, got.marked, got.since, p.marks, p.since)
+			return fmt.Errorf("follow ask %q: the statement marked the follower row %t at %s, the plan read %t at %s",
+				p.askID, got.marked, got.since, p.marks, p.since)
 		}
 		return nil
 	})
@@ -342,7 +342,7 @@ func Unfollow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model
 		return Unfollowed{}, nil
 	}
 	if err != nil {
-		return Unfollowed{}, fmt.Errorf("unfollow ask %q as %q: %w", askID, sessionID, err)
+		return Unfollowed{}, fmt.Errorf("unfollow ask %q: %w", askID, err)
 	}
 	unfollowed := Unfollowed{Removed: true}
 	if marked {
@@ -378,11 +378,11 @@ func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, ad
 			return false, nil
 		}
 		if err != nil {
-			return false, fmt.Errorf("mark the follow of ask %q by %q: %w", askID, sessionID, err)
+			return false, fmt.Errorf("mark the follow of ask %q: %w", askID, err)
 		}
 		nodes := []graphstore.Node{graphstore.SessionNode(sessionID, who, since, event)}
 		if err := graphstore.Write(ctx, tx, nodes, []graphstore.Tuple{FollowedBy(askID, sessionID, true, who, since, event)}); err != nil {
-			return false, fmt.Errorf("state that %q follows ask %q: %w", sessionID, askID, err)
+			return false, fmt.Errorf("state that a session follows ask %q: %w", askID, err)
 		}
 		return true, nil
 	}
@@ -394,13 +394,13 @@ func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, ad
 		                   and t.to_kind = $5 and t.to_id = $2
 		                 order by t.seq desc limit 1), false)
 	`, askID, sessionID, graphstore.KindAsk, graphstore.TupleFollowedBy, graphstore.KindSession).Scan(&gone, &asserted); err != nil {
-		return false, fmt.Errorf("read the unfollow of ask %q by %q: %w", askID, sessionID, err)
+		return false, fmt.Errorf("read the unfollow of ask %q: %w", askID, err)
 	}
 	if !gone || !asserted {
 		return false, nil
 	}
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{FollowedBy(askID, sessionID, false, who, at, event)}); err != nil {
-		return false, fmt.Errorf("state that %q no longer follows ask %q: %w", sessionID, askID, err)
+		return false, fmt.Errorf("state that a session no longer follows ask %q: %w", askID, err)
 	}
 	return true, nil
 }

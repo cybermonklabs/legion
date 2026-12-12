@@ -209,10 +209,12 @@ function threadRef(kind: "comment" | "message" | "ask", issueKey: string, thread
 }
 
 /** A Reply row: a thread on an issue the reader wrote in, with its newest reply, unread past the
- *  reader's mark unless `read`. */
+ *  reader's mark unless `read`. An ask's thread carries its ask's type, as the server's
+ *  replies.go (`askThreadTypeOf`) writes it. */
 export function replyThreadRow(o: {
   readonly threadId: string;
   readonly kind: "comment" | "message" | "ask";
+  readonly askType?: "question" | "decision" | "approval";
   readonly issueKey: string;
   readonly issueTitle: string;
   readonly subject: StubTreeName;
@@ -229,6 +231,7 @@ export function replyThreadRow(o: {
   return {
     thread_id: o.threadId,
     kind: o.kind,
+    ...(o.askType === undefined ? {} : { ask_type: o.askType }),
     ref: threadRef(o.kind, o.issueKey, o.threadId),
     issue: { key: o.issueKey, title: o.issueTitle },
     // The issue's own priority, which the server writes only where the issue holds one.
