@@ -537,9 +537,9 @@ func TestPublishIfLastSubjectSequenceKeepsEveryOtherHeaderNatsTTLAmongThem(t *te
 	}
 }
 
-// expectedStreamMismatch is nats-server's refusal of a publish whose Nats-Expected-Stream names
+// expectedStreamMismatchCode is nats-server's refusal of a publish whose Nats-Expected-Stream names
 // another stream than the one that captures its subject (v2.15.1 JSStreamNotMatchErr).
-const expectedStreamMismatch = jetstream.ErrorCode(10060)
+const expectedStreamMismatchCode = jetstream.ErrorCode(10060)
 
 // The conditional write names the stream whose subject sequence it is fenced on: a subject
 // another stream captures is refused with ErrStreamRefused, beside the stream's own answer, and
@@ -555,8 +555,8 @@ func TestPublishIfLastSubjectSequenceRefusesASubjectAnotherStreamCaptures(t *tes
 	}
 	_, err := client.PublishIfLastSubjectSequence(ctx, named, SubjectWrite{Subject: subject, Data: []byte("record")}, "", 0)
 	var refusal *jetstream.APIError
-	if !errors.As(err, &refusal) || refusal.ErrorCode != expectedStreamMismatch || errors.Is(err, ErrWrongLastSequence) || !errors.Is(err, ErrStreamRefused) {
-		t.Fatalf("the write naming %s on a subject %s captures = %v, want ErrStreamRefused beside the stream's refusal %d", named, other, err, expectedStreamMismatch)
+	if !errors.As(err, &refusal) || refusal.ErrorCode != expectedStreamMismatchCode || errors.Is(err, ErrWrongLastSequence) || !errors.Is(err, ErrStreamRefused) {
+		t.Fatalf("the write naming %s on a subject %s captures = %v, want ErrStreamRefused beside the stream's refusal %d", named, other, err, expectedStreamMismatchCode)
 	}
 	if message, err := client.LastBySubject(ctx, other, subject); !errors.Is(err, ErrNoMessage) {
 		t.Fatalf("%s's read of %s after the refusal = %v, %v; want ErrNoMessage", other, subject, message, err)
