@@ -15,7 +15,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"approval request, check result, read mark or link from anything in Dispatch is 409 ARTIFACT_NOT_UNTOUCHED, " +
 			"saying which of those it is; the issue's spec, a document that plays a role and an artifact that is no " +
 			"document read the same refusal; a project's document is 400 ARTIFACT_PROJECT_DOCUMENT; a closed issue's 409 " +
-			"ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND.",
+			"ISSUE_CLOSED; 404 ARTIFACT_NOT_FOUND. If a lens subtree changes while its transaction plan takes the " +
+			"graph heads, the server rolls back the whole attempt and replans in a fresh transaction, up to three total " +
+			"attempts. Only if the subtree changes in every attempt is the removal 409 STATE_CONTENDED with " +
+			"Retry-After: 1 and nothing written; read again and retry under a new Idempotency-Key.",
 		Handler:  s.removeArtifact,
 		Resource: "artifacts", Kind: kindItem, Key: "{id}",
 		Shape:       routeShape{Status: http.StatusNoContent},
@@ -26,6 +29,7 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal,
 			{Condition: apicode.ArtifactTouched, Code: apicode.ArtifactNotUntouched},
 			{Condition: apicode.ProjectDocumentRemoved, Code: apicode.ArtifactProjectDocument},
+			{Condition: apicode.StateSubtreeMoved, Code: apicode.StateContended},
 		},
 	}
 })

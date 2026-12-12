@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -22,7 +23,7 @@ import (
 // title and never written in. It answers 204 and no body.
 //
 // It needs the person scope (its route's OAuthScopes) and takes two locks: the owner's lock (store.LockOwner,
-// which beginArtifactWrite takes), as the title correction does (renameArtifact), so a correction
+// which beginArtifactWriteAttempt takes), as the title correction does (renameArtifact), so a correction
 // and a removal of one owner cannot each miss the other, and then the document's room
 // (docs.LockDocumentRoom), which is the lock a durable write of the document takes. In that
 // order, which is the one docs/persistence.go states: the owner's lock first, then the room, as a
@@ -38,7 +39,7 @@ import (
 //
 // Four refusals read the artifact row alone: the kind, the role, the issue's spec and a
 // project's document (artifactRowIsUntouched). The removal answers them from the row
-// beginArtifactWrite re-read, before the room's lock. A DELETE of the spec, of a role document
+// beginArtifactWriteAttempt re-read, before the room's lock. A DELETE of the spec, of a role document
 // or of a picture then waits for no room lock that a room's batch, a compaction or a snapshot
 // holds, and it frees the issue's owner lock at once for every comment, ask and upload of that
 // issue.
@@ -114,43 +115,66 @@ import (
 // commit - queued behind this transaction for the owner's lock, or started before the eviction
 // ended what the room had armed - reads the row gone and ends without a word
 // (docs.Service.settleRoomWithin).
+// A changed lens subtree rolls back the whole attempt and replans on the server,
+// up to statePlanAttempts total attempts, before answering 409 STATE_CONTENDED.
 func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
-	tx, artifact, _, ok := s.beginArtifactWrite(w, r)
-	if !ok {
+	for range statePlanAttempts {
+		artifactID, event, err := s.removeArtifactAttempt(r.Context(), r.PathValue("id"), actor)
+		if errors.Is(err, graphstore.ErrStatePlanChanged) {
+			continue
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.publish(r.Context(), event)
+		// The eviction outlives the request: a caller that hung up still leaves no room open on a
+		// row that has gone. A room this server could not close is logged, not answered: the
+		// document is removed, which is what the caller asked for and what every later read sees.
+		if err := s.deps.Docs.Evict(context.WithoutCancel(r.Context()), artifactID); err != nil {
+			slog.Error("dispatch: close the editor room of a removed document", "artifact", artifactID, "error", err)
+		}
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	defer tx.Rollback(r.Context())
+	s.writeHandlerError(w, r, errStateContended)
+}
+
+// removeArtifactAttempt owns one removal transaction. It returns the removed id
+// and event only after committing, leaving response, publication and eviction to its caller.
+func (s *server) removeArtifactAttempt(ctx context.Context, id string, actor model.Actor) (string, model.Event, error) {
+	tx, artifact, _, err := s.beginArtifactWriteAttempt(ctx, id)
+	if err != nil {
+		return "", model.Event{}, err
+	}
+	defer tx.Rollback(ctx)
 	// The refusals the artifact row alone answers, judged before the room's lock: the removal of
 	// the spec, of a role document or of anything that is no document waits for no lock a room's
 	// own writers hold.
 	if refusal := artifactRowIsUntouched(artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
+		return "", model.Event{}, refusal
 	}
 	// From here on each lock the removal waits for, the room's first, waits at most
 	// artifactRemovalLockTimeout; the owner's lock above was waited for as every writer of the
 	// issue waits for it.
-	if _, err := tx.Exec(r.Context(), artifactRemovalLockTimeout); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("bound the lock waits of the removal of %s: %w", artifact.ID, err))
-		return
+	if _, err := tx.Exec(ctx, artifactRemovalLockTimeout); err != nil {
+		return "", model.Event{}, fmt.Errorf("bound the lock waits of the removal of %s: %w", artifact.ID, err)
 	}
 	// The document's room, taken after the owner's lock and before anything of the document is
 	// read: an append that commits between the read of its stored updates and their delete
 	// would be deleted with the document, and one still in flight at the artifact's own delete
 	// would meet the foreign key of doc_updates rather than this handler's refusal.
-	if err := docs.LockDocumentRoom(r.Context(), tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if err := docs.LockDocumentRoom(ctx, tx, artifact.ID); err != nil {
+		return "", model.Event{}, err
 	}
 	// The refusals that need the lock: the versions, the edits that have not settled, what
 	// points at the document and what links to it.
-	if refusal := artifactIsUntouched(r.Context(), tx, artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
+	if refusal := artifactIsUntouched(ctx, tx, artifact); refusal != nil {
+		return "", model.Event{}, refusal
 	}
 	// What the document's node write reads - whether the store holds the node, each
 	// changed_by_run it states now, the time its gone statement takes, and whether a lens stands on
@@ -164,54 +188,61 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	// one is given below, which is dated at the document's creation.
 	fits := graphstore.AddressFits(artifact.RefKey)
 	var held, lensed bool
+	var cascade []graphstore.Node
 	var removedAt time.Time
 	var marks []graphstore.Tuple
 	if fits {
 		var err error
-		if _, held, err = graphstore.ReadNode[graphstore.NoAttributes](r.Context(), tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if _, held, err = graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
+			return "", model.Event{}, err
 		}
-		if removedAt, err = graphstore.StatementTime(r.Context(), tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+		if removedAt, err = graphstore.StatementTime(ctx, tx, graphstore.KindArtifact, artifact.RefKey); err != nil {
+			return "", model.Event{}, err
 		}
 		if !held && !removedAt.After(artifact.CreatedAt) {
 			removedAt = artifact.CreatedAt.Add(time.Microsecond)
 		}
 		if held {
-			if marks, err = graphstore.CurrentOut(r.Context(), tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TupleChangedByRun}); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
+			if marks, err = graphstore.CurrentOut(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TupleChangedByRun}); err != nil {
+				return "", model.Event{}, err
 			}
 		}
-		placed, err := graphstore.CurrentIn(r.Context(), tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TuplePartOf})
+		placed, err := graphstore.CurrentIn(ctx, tx, graphstore.KindArtifact, artifact.RefKey, []string{graphstore.TuplePartOf})
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return "", model.Event{}, err
 		}
 		lensed = slices.ContainsFunc(placed, func(tuple graphstore.Tuple) bool { return tuple.FromKind == graphstore.KindLens })
+		if lensed {
+			cascade, err = documentLensCascade(ctx, tx, placed)
+			if err != nil {
+				return "", model.Event{}, err
+			}
+		}
 	}
 	for _, clear := range artifactRemovalClears(artifact) {
-		if _, err := tx.Exec(r.Context(), clear.statement, clear.args...); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
-			return
+		if _, err := tx.Exec(ctx, clear.statement, clear.args...); err != nil {
+			return "", model.Event{}, fmt.Errorf("clear the %s of the removed document: %w", clear.what, err)
 		}
 	}
 	// What package refs holds for the document: its own mentions, the index it is owed and the
 	// backoff its own mentions were deferred under, through that package's own statements.
-	if err := refs.ForgetDocument(r.Context(), tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
+		return "", model.Event{}, err
 	}
 	// The document's node, stated gone before its row goes; its state tuple waits for the event.
 	var goneNode graphstore.Uncaused
 	if fits {
+		if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+			return "", model.Event{}, err
+		}
 		if !held {
 			made := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), artifact.CreatedBy, artifact.CreatedAt)
-			if err := graphstore.Write(r.Context(), tx, []graphstore.Node{made}, nil); err != nil {
-				s.writeHandlerError(w, r, fmt.Errorf("write the node of the removed document %s: %w", artifact.ID, err))
-				return
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				graphstore.RegisterWrite(b, graphstore.Uncaused{Nodes: cascade})
+				graphstore.QueueWrite(b, []graphstore.Node{made}, nil)
+				return nil
+			}); err != nil {
+				return "", model.Event{}, fmt.Errorf("write the node of the removed document %s: %w", artifact.ID, err)
 			}
 		}
 		gone := graphstore.ArtifactNode(artifact.RefKey, artifact.Project, deref(artifact.SessionID), actor, removedAt)
@@ -227,58 +258,86 @@ func (s *server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		goneNode = graphstore.PlanUncaused([]graphstore.Node{gone}, retractions)
-		if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			graphstore.RegisterWrite(b, graphstore.Uncaused{Nodes: cascade})
 			graphstore.QueueNodes(b, goneNode)
 			return nil
 		}); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err))
-			return
+			return "", model.Event{}, fmt.Errorf("state the node of the removed document %s gone: %w", artifact.ID, err)
+		}
+		// The first graph batch held the complete pre-delete plan. Compare the
+		// placement and subtree again under those heads before removing the row;
+		// neither a lost node nor a new node may turn this cascade into a subset.
+		if err := checkDocumentLensPlan(ctx, tx, artifact.RefKey, cascade); err != nil {
+			return "", model.Event{}, err
 		}
 	}
-	if _, err := tx.Exec(r.Context(), `delete from artifacts where id = $1`, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("remove the document %s: %w", artifact.ID, err))
-		return
+	if _, err := tx.Exec(ctx, `delete from artifacts where id = $1`, artifact.ID); err != nil {
+		return "", model.Event{}, fmt.Errorf("remove the document %s: %w", artifact.ID, err)
 	}
 	// Every lens on the document is stale from the delete on, since the row it recorded no longer
 	// stands at the address; each goes gone with all that stands under it, by the person who removed
 	// the document at the same time, in this transaction (spec requirement r-proposed).
 	if lensed {
-		lenses, err := refs.StaleLensesOn(r.Context(), tx, artifact.RefKey)
+		lenses, err := refs.StaleLensesOn(ctx, tx, artifact.RefKey)
 		if err == nil {
-			_, err = graphstore.WriteState(r.Context(), tx, lenses, graphstore.StateGone, removedAt.UTC(), actor)
+			_, err = graphstore.WriteState(ctx, tx, lenses, graphstore.StateGone, removedAt.UTC(), actor)
 		}
 		if err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("state the lenses on the removed document %s gone: %w", artifact.ID, err))
-			return
+			return "", model.Event{}, fmt.Errorf("state the lenses on the removed document %s gone: %w", artifact.ID, err)
 		}
 	}
 	// Every process closes its room of the document, from this transaction's commit. Sent here,
 	// after the row is gone and before the commit, for the reason the seam gives: a removal that
 	// fails to commit announces nothing.
-	if err := docs.AnnounceDocumentRemoved(r.Context(), tx, artifact.ID); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if err := docs.AnnounceDocumentRemoved(ctx, tx, artifact.ID); err != nil {
+		return "", model.Event{}, err
 	}
 	// The event and the gone statement it causes, in one batch (appendCausingEvent).
-	event, err := s.appendCausingEvent(r.Context(), tx, ownerForArtifact(artifact).event(
+	event, err := s.appendCausingEvent(ctx, tx, ownerForArtifact(artifact).event(
 		"artifact.removed", actor, map[string]any{"artifact": artifact},
 	), goneNode)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+		return "", model.Event{}, err
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	if err := tx.Commit(ctx); err != nil {
+		return "", model.Event{}, err
 	}
-	s.publish(r.Context(), event)
-	// The eviction outlives the request: a caller that hung up still leaves no room open on a
-	// row that has gone. A room this server could not close is logged, not answered: the
-	// document is removed, which is what the caller asked for and what every later read sees.
-	if err := s.deps.Docs.Evict(context.WithoutCancel(r.Context()), artifact.ID); err != nil {
-		slog.Error("dispatch: close the editor room of a removed document", "artifact", artifact.ID, "error", err)
+	return artifact.ID, event, nil
+}
+
+// checkDocumentLensPlan rereads the document's lens cascade under its held heads
+// and refuses a changed set before the document's row is deleted.
+func checkDocumentLensPlan(ctx context.Context, q store.Queryer, refKey string, planned []graphstore.Node) error {
+	placed, err := graphstore.CurrentIn(ctx, q, graphstore.KindArtifact, refKey, []string{graphstore.TuplePartOf})
+	if err != nil {
+		return err
 	}
-	w.WriteHeader(http.StatusNoContent)
+	current, err := documentLensCascade(ctx, q, placed)
+	if err != nil {
+		return err
+	}
+	return graphstore.CheckStatePlan(planned, current)
+}
+
+// documentLensCascade reads every non-gone lens placed on the document and its
+// complete subtree, including nodes hidden from the caller.
+func documentLensCascade(ctx context.Context, q store.Queryer, placed []graphstore.Tuple) ([]graphstore.Node, error) {
+	var lenses []graphstore.Node
+	for index := range placed {
+		placement := &placed[index]
+		if placement.FromKind != graphstore.KindLens {
+			continue
+		}
+		node, found, err := graphstore.ReadNode[graphstore.LensAttributes](ctx, q, placement.FromKind, placement.FromID)
+		if err != nil {
+			return nil, err
+		}
+		if found && node.State != graphstore.StateGone {
+			lenses = append(lenses, node)
+		}
+	}
+	return graphstore.StateNodes(ctx, q, lenses, graphstore.StateGone)
 }
 
 // artifactRemovalLockTimeout bounds each lock wait of a removal once it holds the issue's owner
@@ -303,7 +362,7 @@ const artifactRemovalLockTimeout = `set local lock_timeout = '5s'`
 
 // artifactRowIsUntouched answers the refusal the artifact's own row reads, or nil when that row
 // is a document of an issue. These are the four tests R10 names first - the kind, the role, the
-// issue's spec and the owner - and each reads a column of the row beginArtifactWrite re-read
+// issue's spec and the owner - and each reads a column of the row beginArtifactWriteAttempt re-read
 // under the owner's lock, so the removal answers them before it takes the room's lock
 // (removeArtifact). A project's document reads a refusal of its own, because a project
 // document's events are its own (events.artifact_id under events_one_owner) and its removal

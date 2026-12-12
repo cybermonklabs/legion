@@ -3233,21 +3233,28 @@ func newArtifactKeyRefusal(target artifactTarget, slug string) error {
 // The caller rolls back the transaction it is answered, as it commits it; a preamble that
 // refuses rolls its own transaction back and writes the refusal itself.
 func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, artifactTarget, bool) {
-	ctx := r.Context()
-	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, r.PathValue("id"))
+	tx, artifact, target, err := s.beginArtifactWriteAttempt(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, model.Artifact{}, artifactTarget{}, false
+	}
+	return tx, artifact, target, true
+}
+
+// beginArtifactWriteAttempt preserves the shared read, owner lock and locked reread
+// without writing a response. A failed preamble rolls back its own transaction.
+func (s *server) beginArtifactWriteAttempt(ctx context.Context, id string) (pgx.Tx, model.Artifact, artifactTarget, error) {
+	artifact, err := loadArtifactRowByID(ctx, s.deps.Store.Pool, id)
+	if err != nil {
+		return nil, model.Artifact{}, artifactTarget{}, err
 	}
 	tx, err := s.begin(ctx)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, model.Artifact{}, artifactTarget{}, false
+		return nil, model.Artifact{}, artifactTarget{}, err
 	}
-	refused := func(err error) (pgx.Tx, model.Artifact, artifactTarget, bool) {
+	refused := func(err error) (pgx.Tx, model.Artifact, artifactTarget, error) {
 		_ = tx.Rollback(ctx)
-		s.writeHandlerError(w, r, err)
-		return nil, model.Artifact{}, artifactTarget{}, false
+		return nil, model.Artifact{}, artifactTarget{}, err
 	}
 	var target artifactTarget
 	switch {
@@ -3278,7 +3285,7 @@ func (s *server) beginArtifactWrite(w http.ResponseWriter, r *http.Request) (pgx
 	if err != nil {
 		return refused(err)
 	}
-	return tx, locked, target, true
+	return tx, locked, target, nil
 }
 
 func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifactTarget, name string) (string, error) {

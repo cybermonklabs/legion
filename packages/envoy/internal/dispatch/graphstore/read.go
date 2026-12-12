@@ -324,46 +324,75 @@ const nodesOfKind = `
 // start too. The statement binds `to_kind <> 'value'` as a literal, as CurrentIn does, so the
 // planner proves the predicate of graph_tuples_as_of_in for an end the walk reads off a row it
 // reached, and walks that index from each such end. WriteState reads what stands beneath each node
-// it takes gone so, through withBeneath. Each node's attributes are read into the struct its
-// supertag has (ScanAnyNode), so the write into gone writes them back as the store holds them.
+// through StateNodes before its plan and queueStateNodes under its heads, using this same statement.
+// Each node's attributes are decoded by ScanAnyNode, so a gone write preserves them.
 func nodesBeneath(ctx context.Context, q store.Queryer, kind, id string) ([]Node, error) {
 	rows, err := q.Query(ctx, nodesBeneathStatement, kind, id, StateGone)
 	if err != nil {
 		return nil, fmt.Errorf("read the nodes beneath %s/%s: %w", kind, id, err)
 	}
-	beneath, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) { return ScanAnyNode(row) })
+	beneath, err := collectBeneath(rows)
 	if err != nil {
 		return nil, fmt.Errorf("read the nodes beneath %s/%s: %w", kind, id, err)
 	}
 	return beneath, nil
 }
 
+// collectBeneath decodes nodesBeneathStatement's rows, whether sent alone or on a batch.
+func collectBeneath(rows pgx.Rows) ([]Node, error) {
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Node, error) { return ScanAnyNode(row) })
+}
+
+// queueStateNodes queues the same subtree read as StateNodes. Its result is read only
+// after the batch has acquired the declared heads and consumed every result.
+func queueStateNodes(b *store.WriteBatch, roots []Node) func() []Node {
+	var nodes []Node
+	taken := map[[2]string]bool{}
+	for _, root := range roots {
+		b.Queue(fmt.Sprintf("read the nodes beneath %s/%s", root.Kind, root.ID),
+			nodesBeneathStatement, root.Kind, root.ID, StateGone).Query(func(rows pgx.Rows) error {
+			read, err := collectBeneath(rows)
+			if err == nil {
+				nodes = appendBeneath(nodes, taken, root, read)
+			}
+			return err
+		})
+	}
+	return func() []Node { return nodes }
+}
+
 // withBeneath answers roots, each followed by what nodesBeneath reads beneath it, root by root in
 // the order roots holds them, and each node once, as the store keys it, by kind and id: where a node
 // is met twice - a root an earlier root's subtree holds, or a node two roots' subtrees share - the
 // answer keeps it where it was first met, as that read answered it. It reads beneath every root, one
-// nodesBeneath each, whether or not it met the root already. It is WriteState's read of what a
+// nodesBeneath each, whether or not it met the root already. StateNodes reads what a
 // write into gone takes with it.
 func withBeneath(ctx context.Context, q store.Queryer, roots []Node) ([]Node, error) {
 	var nodes []Node
 	taken := map[[2]string]bool{}
+	for _, root := range roots {
+		read, err := nodesBeneath(ctx, q, root.Kind, root.ID)
+		if err != nil {
+			return nil, err
+		}
+		nodes = appendBeneath(nodes, taken, root, read)
+	}
+	return nodes, nil
+}
+
+// appendBeneath keeps each root and descendant once, in the order withBeneath promises.
+func appendBeneath(nodes []Node, taken map[[2]string]bool, root Node, beneath []Node) []Node {
 	take := func(node Node) {
 		if key := [2]string{node.Kind, node.ID}; !taken[key] {
 			taken[key] = true
 			nodes = append(nodes, node)
 		}
 	}
-	for _, root := range roots {
-		take(root)
-		beneath, err := nodesBeneath(ctx, q, root.Kind, root.ID)
-		if err != nil {
-			return nil, err
-		}
-		for _, node := range beneath {
-			take(node)
-		}
+	take(root)
+	for _, node := range beneath {
+		take(node)
 	}
-	return nodes, nil
+	return nodes
 }
 
 // nodesBeneathStatement is the statement of nodesBeneath: $1 and $2 the start's kind and id and $3

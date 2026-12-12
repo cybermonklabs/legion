@@ -1499,6 +1499,7 @@ go_test(
         "reasoning_attribution_test.go",
         "reasoning_display_trees_test.go",
         "reasoning_routes_test.go",
+        "reasoning_transaction_plan_test.go",
         "reasoning_write_test.go",
         "rebuild_test.go",
         "reference_excerpts_test.go",
@@ -2103,10 +2104,11 @@ go_test_part(
     env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
 )
 
-# The six tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
-# service's Postgres. Only two of them read raceEnabled, the two tests of the work of the walks of
-# the list of terms: the plain build counts each walk's statements in a counted test binary it
-# builds with the host go in the checkout (spec_form_terms_counted_test.go). The other four are in
+# The eight tests envoy-go's race-impossible unit runs in the plain build, at full size and on the
+# service's Postgres. The two pre-mortem conversion tests also run their positive proofs in the
+# race build; their host fault builds run only here. Two tests of the work of the walks of the
+# list of terms count each walk's statements in a test binary compiled with the host go in the
+# checkout (spec_form_terms_counted_test.go). The other four are in
 # //go:build !race files: the read route's 1 MB bound, a ratio of the judging thread's CPU time and
 # of the process's heap allocation (spec_form_bound_plain_test.go); the two tests of the priorities
 # read across the fill of the fields priority_members stores (priority_read_fields_fill_test.go);
@@ -2119,6 +2121,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored([
+            "TestAConversionPlansItsWholeTransactionBeforeItsFirstLock",
+            "TestADryRunConvertsInARollbackOnlyTransaction",
             "TestAnAppendWaitsAtMostOneFillBatchWithThePairStored",
             "TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms",
             "TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill",
