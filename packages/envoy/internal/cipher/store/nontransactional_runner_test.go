@@ -194,7 +194,7 @@ func TestBrokerConcurrentMigrationKeepsTheLockUntilVersionIsRecorded(t *testing.
 	go func() { one <- s.migrate(ctx, set) }()
 	testwait.Until(t, "the first runner to wait while recording its built index", func() (bool, bool) {
 		var waiting bool
-		err := s.Pool.QueryRow(ctx, `select exists(select from pg_locks where locktype='advisory' and objid=777 and not granted)`).Scan(&waiting)
+		err := s.Pool.QueryRow(ctx, `select exists(select from pg_locks where locktype='advisory' and database=(select oid from pg_database where datname=current_database()) and objid=777 and not granted)`).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,7 +203,7 @@ func TestBrokerConcurrentMigrationKeepsTheLockUntilVersionIsRecorded(t *testing.
 	go func() { two <- s.migrate(ctx, set) }()
 	testwait.Until(t, "the second runner to wait on the broker migration lock", func() (bool, bool) {
 		var waiting bool
-		err := s.Pool.QueryRow(ctx, `select exists(select from pg_locks where locktype='advisory' and objid=8330001 and not granted)`).Scan(&waiting)
+		err := s.Pool.QueryRow(ctx, `select exists(select from pg_locks where locktype='advisory' and database=(select oid from pg_database where datname=current_database()) and objid=8330001 and not granted)`).Scan(&waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
