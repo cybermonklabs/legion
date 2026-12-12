@@ -28,6 +28,7 @@ import {
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
+import { owesRefresh } from "../../api/query-refresh";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -360,8 +361,9 @@ function singleRead(
  * at the page's next flush, and no reader's hold keeps it back. A first read takes, with no
  * request, the answer another query holds of the same single read where that query says its
  * answer may stand for its siblings' (`referenceReadAnswersSiblings`: every event that refreshes
- * them refreshes it), so two keys of one read make one member; it takes none that an event has
- * marked stale or whose last read failed. Elsewhere, `options` as they are.
+ * them refreshes it), so two keys of one read make one member; it takes none whose event refresh
+ * is still owed (`owesRefresh`), none an event marked stale and none whose last read failed.
+ * Elsewhere, `options` as they are.
  */
 export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
   options: TOptions,
@@ -386,6 +388,7 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
             query.meta?.referenceReadAnswersSiblings === true &&
             query.state.status === "success" &&
             !query.state.isInvalidated &&
+            !owesRefresh(context.client, query) &&
             query.state.data !== undefined,
         });
         if (sibling !== undefined) return sibling.state.data;

@@ -1,6 +1,6 @@
 import { expect, jest, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import {
@@ -9,6 +9,7 @@ import {
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "../../api/client";
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../../api/query-client";
+import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
 import {
   fullBatches,
   type ReadMember,
@@ -41,12 +42,14 @@ const comment = (index: number) =>
 /** A question map's single read, which a reader holds the page's reads for. */
 const QUESTION_MAP = "/api/v1/references/questions?id=doc-1&kind=artifact";
 
-/** A read of several records whose every member answers 200 with a body naming its read, and
- *  the reads each request it was sent named. */
-function answeringEach(): {
+/** A stub read of several records, and the reads each request it was sent named. */
+interface StubReads {
   readonly sent: string[][];
   readonly readSeveral: (reads: readonly string[]) => Promise<ReadSeveralAnswer>;
-} {
+}
+
+/** A read of several records whose every member answers 200 with a body naming its read. */
+function answeringEach(): StubReads {
   const sent: string[][] = [];
   return {
     readSeveral: (reads) => {
@@ -59,15 +62,29 @@ function answeringEach(): {
   };
 }
 
-// Two keys can name one single read, as an ask's thread and the ask a `#id` names both read
-// `GET /api/v1/asks/{id}`. A key's first read takes the answer of a query that says its answer
-// may stand for its siblings' (the thread, which every event that refreshes the ask refreshes
-// too), so the page reads the record once; a refresh still reads, and so does a first read beside
-// a query an event marked stale, a query whose last read failed, a query that names another read,
-// or a query that makes no such promise.
-function gatheredAskReads() {
+/** `answeringEach`, but each request answers only once `release` is called, so a row can hold a
+ *  read out while it asks for more. */
+function holdingEach(): StubReads & { readonly release: () => void } {
+  const sent: string[][] = [];
+  const held: (() => void)[] = [];
+  return {
+    readSeveral: (reads) => {
+      sent.push([...reads]);
+      const { promise, resolve } = Promise.withResolvers<ReadSeveralAnswer>();
+      held.push(() =>
+        resolve({ items: reads.map((read): ReadMember => ({ body: { read }, read, status: 200 })) })
+      );
+      return promise;
+    },
+    release: () => {
+      for (const answer of held.splice(0)) answer();
+    },
+    sent,
+  };
+}
+
+function gatheredAskReads(reads: StubReads = answeringEach()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const reads = answeringEach();
   const together = new ReadsTogether(reads.readSeveral);
   const path = "/api/v1/asks/shared";
   together.open();
@@ -89,6 +106,58 @@ function gatheredAskReads() {
     together,
   };
 }
+
+test("a first read does not take a sibling's answer that an event's refresh still owes", async () => {
+  const held = holdingEach();
+  const { client, path, target, thread } = gatheredAskReads(held);
+  trackQueryFetches(client);
+  const unsubscribe = new QueryObserver(client, thread).subscribe(() => undefined);
+  try {
+    await until("the thread's first read is sent", () => held.sent.length === 1);
+    held.release();
+    await until("the thread holds its first answer", () => client.getQueryData(thread.queryKey));
+    const refetch = client.refetchQueries({ exact: true, queryKey: thread.queryKey });
+    await until("the thread's second read is sent", () => held.sent.length === 2);
+    refreshQueries(client, [{ queryKey: ["ask-thread"] }]);
+    held.release();
+    await refetch;
+    // The read begun before the event landed and cleared the stale mark; the refresh it owes
+    // waits for the scheduler's interval.
+    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
+    const answer = client.fetchQuery(target);
+    await until("the ask's own read is sent", () => held.sent.length === 3);
+    held.release();
+    expect(await answer).toEqual({ read: path });
+  } finally {
+    unsubscribe();
+    held.release();
+    client.clear();
+  }
+});
+
+test("a first read does not take a sibling's answer while an event's check waits on its fetch", async () => {
+  const held = holdingEach();
+  const { client, path, target, thread } = gatheredAskReads(held);
+  const unsubscribe = new QueryObserver(client, thread).subscribe(() => undefined);
+  try {
+    await until("the thread's first read is sent", () => held.sent.length === 1);
+    held.release();
+    await until("the thread holds its first answer", () => client.getQueryData(thread.queryKey));
+    const refetch = client.refetchQueries({ exact: true, queryKey: thread.queryKey });
+    await until("the thread's second read is sent", () => held.sent.length === 2);
+    refreshQueries(client, [{ queryKey: ["ask-thread"], when: () => true }]);
+    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
+    const answer = client.fetchQuery(target);
+    await until("the ask's own read is sent", () => held.sent.length === 3);
+    held.release();
+    expect(await answer).toEqual({ read: path });
+    await refetch;
+  } finally {
+    unsubscribe();
+    held.release();
+    client.clear();
+  }
+});
 
 test("a first read reuses a successful sibling's answer without another request", async () => {
   const { client, path, reads, target, thread } = gatheredAskReads();
