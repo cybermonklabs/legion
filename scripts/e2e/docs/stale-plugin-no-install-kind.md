@@ -87,5 +87,7 @@ The older daemon's HTTPS requests use the closed `loopbackGitHub` CONNECT fixtur
 Its `NO_PROXY` names the Kubernetes control-plane host, the driver's own address and loopback; no HTTP proxy handles the plain-HTTP stand-ins.
 Both boots configure the same leak check, and their GitHub App tokens and the roles' gh files hold placeholders.
 Claude Code's model is a stand-in.
+Oh My Pi's model route is a ConfigMap of the driver's, mounted in every pod and named in `PI_CONFIG_FILES` at both boots, as the role-profile and automatic-upgrade kind proofs mount theirs: a `models.yml` serving the stand-in's model and an overlay that sets every model role to it.
+The older daemon's boot probe runs Oh My Pi in a pod of its own and refuses an image whose prompt-dispatched task agents name a model role (`@deep`, `@oracle`, `@review`) the operator's settings leave unconfigured.
 The loader, the daemon, the runtime, Agent Sandbox's pod, the repository cache, the launcher, Claude Code, claude-envoy, Postgres, NATS and gVisor are the real ones.
 `STALE_PLUGIN_NO_INSTALL_EVIDENCE_DIR` (default a fresh `/tmp` directory, kept and printed) keeps the transcript, `images.txt`, `build-older.log`, `old-contracts.txt`, `driver.log`, `old-daemon.log`, `daemon.log`, `dispatch-pod-requests.log`, `legion-boot-older-image.yaml`, `legion-boot-head-image.yaml`, `pod.yaml` and `roles.log`, and on a failure the lib's `cluster-at-failure.txt`.

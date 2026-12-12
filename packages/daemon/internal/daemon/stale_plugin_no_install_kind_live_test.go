@@ -70,6 +70,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -101,6 +102,12 @@ const (
 	noInstallAPIPort    = 13370
 	noInstallStreamPort = 13371
 )
+
+// noInstallRouteConfigMap holds the pods' Oh My Pi model route (roleProfileModels and
+// roleProfileOverlay), mounted in every pod as kindRoutePod mounts it. The older daemon's boot
+// probe runs Oh My Pi in its own pod and refuses an image whose prompt-dispatched task agents
+// name a model role (@deep, @oracle, @review) the operator's settings leave unconfigured.
+const noInstallRouteConfigMap = "stale-plugin-no-install-route"
 
 // The daemon's routes the pod's claude-envoy calls, which the first two checks read.
 const (
@@ -296,6 +303,12 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 		t.Fatal(err)
 	}
 	r.putProvidersSecret(cfg)
+	(&roleProfileRun{t: t, kube: r.clients}).apply(&corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: noInstallRouteConfigMap, Namespace: cfg.Runtime.Kubernetes.Namespace},
+		Data:       map[string]string{"models.yml": roleProfileModels(r.model.url), "overlay.yml": roleProfileOverlay(roleProfileModel)},
+	})
+	fmt.Printf("   model route ConfigMap %s/%s: every model role on the stand-in's %s\n",
+		cfg.Runtime.Kubernetes.Namespace, noInstallRouteConfigMap, roleProfileModel)
 	return r
 }
 
@@ -305,6 +318,9 @@ func newNoInstallKind(t *testing.T) *noInstallKind {
 // the first boot launched is the second boot's as it stands. The implementer runs on Claude Code;
 // its model route is the deployment's own, as docs/deployment.md says to give it: ANTHROPIC_API_KEY
 // through provider_keys, ANTHROPIC_BASE_URL and ANTHROPIC_MODEL in runtime.kubernetes.pod.env.
+// Oh My Pi's route, which the older daemon's image probe reads, is the ConfigMap
+// noInstallRouteConfigMap, mounted in every pod and named in PI_CONFIG_FILES as kindRoutePod
+// does; both boots mount it, so HEAD sees no mount drift on the kept pod.
 // runtime.kubernetes.plugins names a pair, so the daemon can relaunch onto a plugin
 // (plan.pluginRelaunchable) and the claim is kept by the no-install rule alone; nothing is at the
 // two paths, since no launch of this run may install them. The issue pod's reservation is the
@@ -323,10 +339,20 @@ func (r *noInstallKind) config(name, image string) config.Config {
 		}
 	}
 	var podEnv strings.Builder
-	for _, pair := range append([]string{"ANTHROPIC_BASE_URL=" + r.model.url, "ANTHROPIC_MODEL=" + stepModelsClaudeModel}, stepModelsClaudeQuiet...) {
+	for _, pair := range append([]string{"ANTHROPIC_BASE_URL=" + r.model.url, "ANTHROPIC_MODEL=" + stepModelsClaudeModel,
+		"PI_CONFIG_FILES=" + roleProfileOverlayPath}, stepModelsClaudeQuiet...) {
 		variable, value, _ := strings.Cut(pair, "=")
 		fmt.Fprintf(&podEnv, "        %s: %q\n", variable, value)
 	}
+	route := fmt.Sprintf(`      volumes:
+        - name: %[1]s
+          config_map:
+            name: %[1]s
+            items: [{key: models.yml, path: models.yml}, {key: overlay.yml, path: overlay.yml}]
+      volume_mounts:
+        - {volume: %[1]s, mount_path: %[2]s, sub_path: models.yml}
+        - {volume: %[1]s, mount_path: %[3]s, sub_path: overlay.yml}
+`, noInstallRouteConfigMap, roleProfileModelsPath, roleProfileOverlayPath)
 	kubeconfig, kubeContext := r.kubeconfig, r.kubeContext
 	setting, err := liveLeakCheckSetting()
 	if err != nil {
@@ -380,9 +406,9 @@ runtime:
       pi_envoy: /opt/legion/stale-plugin-no-install/pi-envoy.tgz
     pod:
       env:
-%[15]s%[16]s`, r.project, r.storeDSN, filepath.Join(r.dir, "state"), r.host, noInstallAPIPort, noInstallStreamPort,
+%[15]s%[21]s%[16]s`, r.project, r.storeDSN, filepath.Join(r.dir, "state"), r.host, noInstallAPIPort, noInstallStreamPort,
 		r.answers.url, r.envoyURL, r.board.url, r.natsURL, claudeKeyVariable, image, kubeconfig, kubeContext, podEnv.String(), sharedCloneLiveResources,
-		app("implement"), app("review"), setting.Repository.String(), setting.ManifestSHA256)
+		app("implement"), app("review"), setting.Repository.String(), setting.ManifestSHA256, route)
 	path := filepath.Join(dir, "legion.yaml")
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		r.t.Fatal(err)
