@@ -6097,10 +6097,9 @@ operator connects with that inbox prefix, which sits under the one reply root `_
   `KV_envoy_session_consumers` and each copied bucket (`envoy_interests`, `envoy_roles`,
   `envoy_sessions`, `envoy_known_sessions`, `envoy_ci_state`); the stored-message get of
   `KV_envoy_session_consumers`, the consumer names and infos of `ENVOY_NOTIFICATIONS`, and the info
-  of `ENVOY_MEASURE`. Its one backup is a records-only copy of `KV_envoy_session_consumers`, its
-  messages read one by one with that get (`internal/bus/kvrecords`, format `envoy-kv-records-v1`),
-  each with its sequence, subject, headers, time and data, signed with the operator's hold key. A
-  restore from it writes each message again, so it cannot reproduce the stream's `last_seq`. No
+  of `ENVOY_MEASURE`. Its one backup is `KV_envoy_session_consumers` read message by message with
+  that get, each message with its sequence, subject, headers, time and data. A restore from it
+  writes each message again, so it cannot reproduce the stream's `last_seq`. No
   snapshot and no stream create is in `released`: nats-server checks a snapshot's deliver subject
   for its syntax alone and sends every chunk there from the stream's own sender, and a create
   carries a republish or a source of the caller's choosing, so either writes any subject, a
@@ -6470,8 +6469,7 @@ then by cause:
   restore the row `held` with the live hold's id.
 
 **Rotating the hold signing key.** `BROKER_NATS_HOLD_SIGNING_KEYS` is the one list every hold row,
-record, log entry, record delete and cutover row verifies against, and so is every records-only
-copy (`internal/bus/kvrecords`), which is signed with the same key. Every signature names its key:
+record, log entry, record delete and cutover row verifies against. Every signature names its key:
 it is `<key id>.<signature>`, the key id the unpadded base64url of the first 8 bytes of the public
 key's SHA-256 (`signedrecord.KeyID`), which holds no key material. A record whose key has left the
 list reads as unknown, and a done record that does then refuses every `released` restore, naming
@@ -6487,7 +6485,7 @@ takes any write a listed key signs. So a rotation goes in this order:
 2. Sign with the new key alone, and destroy the old private key: the operator's commands hold only
    the newest private key. Then, in a routine rotation, run one hold under the new key, which
    re-signs the hold row, and within it re-sign each family's cutover row with `PutCutover` at the
-   state it holds, so the first read in step 3 lists neither and step 4 deletes neither.
+   state it holds, so the read in step 3 lists neither and step 4 deletes neither.
 3. Read which stored rows the old key signed, by its id (`<old>` below). A signature written before
    signatures named their key has no dot, so `split_part` gives the whole signature and the read
    lists it too:
@@ -6500,23 +6498,8 @@ takes any write a listed key signs. So a rotation goes in this order:
    union all select 'nats_cutover', family from nats_cutover where split_part(sig, '.', 1) in ('<old>', sig);
    ```
 
-   Then read which records-only copies it signed, with `<copies>` the directory the copies are
-   kept under: each copy is a directory whose `manifest.sig` opens with its key's id and a dot, or
-   holds no dot when it was written before signatures named their key. The read first counts the
-   copies, and when the directory holds none it says so on stderr, naming the directory. Its exit
-   status is 0 when it lists a copy the old key signed, 1 when the directory holds copies and none
-   is the old key's (the clean answer), and 2 when the directory holds no copy at all, so a wrong
-   directory never reads as clean, to a person or to a script that reads stdout or the exit status.
-   It runs in a subshell, so pasted into an interactive shell its exit does not close that shell:
-
-   ```sh
-   ( count=$(find <copies> -name manifest.sig | wc -l)
-   if [ "$count" -eq 0 ]; then echo "no manifest.sig under <copies>: not the records-only copies' directory" >&2; exit 2; fi
-   grep -rlE --include=manifest.sig '^(<old>\.|[^.]+$)' <copies> )
-   ```
-
 4. The hand repair, which removes the old key. With no hold live, a database admin deletes by name
-   every row the first read lists, the hold row and the cutover rows included, and for each log
+   every row step 3's read lists, the hold row and the cutover rows included, and for each log
    entry it lists, first the journal of that entry's hold, since the journal names the entry (one
    the new key wrote last, of a hold that began under the old key, still names rows the old key
    signed, and the restore reads a journal naming rows its log does not hold as unknown):

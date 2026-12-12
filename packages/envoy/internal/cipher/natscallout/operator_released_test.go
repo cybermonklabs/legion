@@ -4,8 +4,8 @@ package natscallout
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,27 +13,26 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // The operator's grant outside a hold names no subject that writes. It reads every info the hold's
-// first step reads, backs up KV_envoy_session_consumers as a records-only copy read message by
-// message and signed with the hold key (kvrecords.Write), each walked message with its sequence,
-// headers and time, and reads what consumer-names status reads. Of the writes it once held, a
-// snapshot delivered to a protected key, and a create of an absent ENVOY_MEASURE whose republish
-// targets a protected key followed by a publish the grant holds, are each refused, and both keys
-// are unchanged; it creates, changes and deletes no protected stream, its consumer creates are
-// refused, and the retired hold bucket is not reachable. Each refused request waits through
-// outcome for its own publish permissions violation rather than an answer or no-responders, and
-// each protected key is read once both writes have settled. What the grant can still store is what
-// any JetStream request in $G can: the server's JSON answer, on a subject it names as the
+// first step reads, reads KV_envoy_session_consumers record by record, its info and each stored
+// message with STREAM.MSG.GET, each with its sequence, subject, time, headers and data, a delete
+// marker's headers among them, and reads what consumer-names status reads. Of the writes it once
+// held, a snapshot delivered to a protected key, and a create of an absent ENVOY_MEASURE whose
+// republish targets a protected key followed by a publish the grant holds, are each refused, and
+// both keys are unchanged; it creates, changes and deletes no protected stream, its consumer
+// creates are refused, and the retired hold bucket is not reachable. Each refused request waits
+// through outcome for its own publish permissions violation rather than an answer or no-responders,
+// and each protected key is read once both writes have settled. What the grant can still store is
+// what any JetStream request in $G can: the server's JSON answer, on a subject it names as the
 // request's reply (natsgrant's operatorReleased says who can store more).
 //
 // It fails when released's grant holds a write again: run by hand against the grant that held
 // STREAM.SNAPSHOT and STREAM.CREATE.ENVOY_MEASURE, both requests are answered, and the test fails
-// naming each. And it fails when released loses a read the records copy needs.
+// naming each. And it fails when released loses a read of the session consumers' records.
 func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	t.Parallel()
 	r := newOperatorRig(t, nil)
@@ -43,7 +42,7 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	_, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{Name: "session-a", AckPolicy: nats.AckExplicitPolicy, InactiveThreshold: time.Hour})
 	require.NoError(t, err)
 	// A retired session's record, deleted: its DEL marker is a stored message with headers, which
-	// the copy must keep.
+	// the operator's read must carry.
 	recordsBucket, err := js.KeyValue(sessionConsumers)
 	require.NoError(t, err)
 	writeWhenRouted(t, "the admin's put of s-ses_retired in "+sessionConsumers, func() error {
@@ -57,24 +56,23 @@ func TestTheReleasedOperatorReadsAndBacksUp(t *testing.T) {
 	operator := r.connectOperator(t, hourLong(operatorAccount))
 	requireOperatorDecision(t, r.decisions.after(t, operatorName, 0), natsgrant.OperatorPhaseReleased)
 
-	// The records copy first, so a grant without a read it needs fails the test inside it.
-	dir := filepath.Join(t.TempDir(), "consumer-names")
-	manifest, err := kvrecords.Write(t.Context(), operator.Conn, sessionConsumers, dir, r.signer.key)
-	require.NoError(t, err, "the released operator's records copy of %s; the server sent:\n%s", kvBucket(sessionConsumers), operator.errs)
-	_, records, err := kvrecords.Read(dir, sessionConsumers, r.signer.HoldKeys, manifest.ManifestSHA256)
-	require.NoError(t, err)
+	// The records first, so a grant without a read they need fails the test inside it. The admin's
+	// read holds the delete marker and its headers before any record is compared, so a read that
+	// dropped every message's headers cannot pass as equal.
 	want := storedMessages(t, adminNC, kvBucket(sessionConsumers))
-	require.Equal(t, len(want), manifest.Records)
-	require.Len(t, records, len(want), "the copy holds %d of the %d stored messages", len(records), len(want))
+	marker := "$KV." + sessionConsumers + ".s-ses_retired"
+	require.True(t, slices.ContainsFunc(want, func(message storedMessage) bool {
+		return message.Subject == marker && strings.Contains(string(message.Header), "KV-Operation: DEL")
+	}), "%s stores no delete marker of %s with its headers, so the records' headers go untested", kvBucket(sessionConsumers), marker)
+	records := storedMessages(t, operator.Conn, kvBucket(sessionConsumers))
+	require.Len(t, records, len(want), "the released operator read %d of the %d stored messages; the server sent:\n%s", len(records), len(want), operator.errs)
 	for index, record := range records {
 		require.Equal(t, want[index].Seq, record.Seq, "record %d's sequence", index)
 		require.Equal(t, want[index].Subject, record.Subject, "sequence %d's subject", record.Seq)
 		require.True(t, want[index].Time.Equal(record.Time), "sequence %d stored at %s, the record says %s", record.Seq, want[index].Time, record.Time)
-		require.Equal(t, string(want[index].Header), string(record.Headers.Block()), "sequence %d's headers", record.Seq)
+		require.Equal(t, string(want[index].Header), string(record.Header), "sequence %d's headers", record.Seq)
 		require.Equal(t, string(want[index].Data), string(record.Data), "sequence %d's data", record.Seq)
 	}
-	require.True(t, slices.ContainsFunc(records, func(record kvrecords.Record) bool { return len(record.Headers) > 0 }),
-		"no record carries headers, so the copy's headers went untested")
 
 	succeeds(t, operator.Conn, "$JS.API.INFO", nil)
 	for _, stream := range append([]string{bus.Stream, kvBucket(sessionConsumers)}, mapped(copiedBuckets, kvBucket)...) {

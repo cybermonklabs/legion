@@ -1212,9 +1212,9 @@ func otherDeclaredStreams() []string {
 // infos of the notification stream, the session consumers' records and each copied bucket;
 // consumer-names status's reads, the records read message by message with STREAM.MSG.GET and the
 // notification stream's consumer names and infos; and the info of ENVOY_MEASURE. It names no
-// subject that writes. Its one backup is that walk of the session consumers' records
-// (internal/bus/kvrecords): a records-only copy, each message's sequence, subject, headers, time
-// and data, which a restore writes again, so it cannot reproduce the stream's last_seq. A snapshot
+// subject that writes. Its one backup is that walk of the session consumers' records, each
+// message's sequence, subject, headers, time and data, which a restore writes again, so it cannot
+// reproduce the stream's last_seq. A snapshot
 // (STREAM.SNAPSHOT) and a stream create are held's: nats-server checks a snapshot's deliver subject
 // for its syntax alone (jetstream_api.go, jsStreamSnapshotRequest) and sends every chunk to it from
 // the stream's own sender, and a create carries a republish or a source of the caller's choosing,

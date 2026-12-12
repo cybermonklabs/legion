@@ -191,9 +191,9 @@ func New(cfg Config) (*Client, error) {
 }
 
 // VerifyKeys answers a copy of the keys the client verifies every answer under
-// (Config.VerifyKeys), so a command that reads other records the operator signed, the session
-// consumers' records copy among them, verifies them under the same keys. Changing the copy, a key's
-// bytes included, changes nothing the client verifies with.
+// (Config.VerifyKeys), so a command that reads other records the operator signed verifies them
+// under the same keys. Changing the copy, a key's bytes included, changes nothing the client
+// verifies with.
 func (c *Client) VerifyKeys() []ed25519.PublicKey {
 	out := make([]ed25519.PublicKey, len(c.cfg.VerifyKeys))
 	for i, key := range c.cfg.VerifyKeys {

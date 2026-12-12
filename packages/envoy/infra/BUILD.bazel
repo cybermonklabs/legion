@@ -24,10 +24,7 @@ exports_files(
     [
         "README.md",
     ],
-    visibility = [
-        "//packages/envoy/internal/bus/kvrecords:__pkg__",
-        "//packages/envoy/internal/holdrecord:__pkg__",
-    ],
+    visibility = ["//packages/envoy/internal/holdrecord:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
