@@ -7,6 +7,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -18,6 +19,7 @@ import (
 	"io"
 	"maps"
 	"math/big"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +29,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -948,28 +951,69 @@ func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 	t.Helper()
 	ctx, cancel := callContext(t)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", nil)
+	scrape, err := readMetric(ctx, addr, metric)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return scrape.Samples
+}
+
+type metricScrape struct {
+	Samples map[string]float64
+	// EstablishedCounter distinguishes positive evidence of an absent series
+	// from a successful but empty, arbitrary or incomplete HTTP response. Existing
+	// scrapeMetric callers retain their original target-only parsing contract.
+	EstablishedCounter bool
+}
+
+var metricSeriesPattern = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*(\{([a-zA-Z_][a-zA-Z0-9_]*="([^"\\\n]|\\[\\n"])*"(,[a-zA-Z_][a-zA-Z0-9_]*="([^"\\\n]|\\[\\n"])*")*,?)?\})?$`)
+
+// readMetric is the one fetch/parser for both ordinary metric assertions and
+// cause observations. Only a malformed matching value is an error for the old
+// convenience wrapper; stronger whole-exposition checks are retained separately.
+func readMetric(ctx context.Context, addr, metric string) (metricScrape, error) {
+	result := metricScrape{Samples: map[string]float64{}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/metrics", nil)
+	if err != nil {
+		return result, err
+	}
 	resp, err := brokerHTTP.Do(req)
 	if err != nil {
-		t.Fatalf("GET http://%s/metrics: %v", addr, err)
+		return result, fmt.Errorf("GET http://%s/metrics: %w", addr, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(resp.Body)
 	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET http://%s/metrics = %d, %v; want 200:\n%s", addr, resp.StatusCode, err, body)
+		return result, fmt.Errorf("GET http://%s/metrics = %d, %v; want 200:\n%s", addr, resp.StatusCode, err, body)
 	}
-	samples := map[string]float64{}
+	media, params, mediaErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	intact := mediaErr == nil && media == "text/plain" && params["version"] == "0.0.4" && len(body) > 0 && body[len(body)-1] == '\n'
+	helps, types := 0, 0
 	for line := range strings.Lines(string(body)) {
 		line = strings.TrimSuffix(line, "\n")
-		// The value is the line's last field: a label value may hold a space, never a line's end.
+		if strings.HasPrefix(line, "#") {
+			if strings.HasPrefix(line, "# HELP "+metric+" ") {
+				helps++
+			}
+			if strings.HasPrefix(line, "# TYPE "+metric+" ") {
+				types++
+				intact = intact && line == "# TYPE "+metric+" counter"
+			}
+			continue
+		}
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		// Keep label text unchanged: spaces and escapes inside label values are
+		// part of callers' existing map keys, not field separators.
 		cut := strings.LastIndexByte(line, ' ')
-		if strings.HasPrefix(line, "#") || cut < 0 {
+		if cut < 0 {
+			intact = false
 			continue
 		}
 		series, labels := line[:cut], ""
+		value, valueErr := strconv.ParseFloat(line[cut+1:], 64)
+		intact = intact && valueErr == nil && metricSeriesPattern.MatchString(series)
 		if series != metric {
 			inner, ok := strings.CutPrefix(series, metric+"{")
 			if !ok || !strings.HasSuffix(inner, "}") {
@@ -977,13 +1021,16 @@ func scrapeMetric(t *testing.T, addr, metric string) map[string]float64 {
 			}
 			labels = strings.TrimSuffix(inner, "}")
 		}
-		value, err := strconv.ParseFloat(line[cut+1:], 64)
-		if err != nil {
-			t.Fatalf("the scrape at %s holds a %s sample whose value is no number: %q", addr, metric, line)
+		if valueErr != nil {
+			return result, fmt.Errorf("the scrape at %s holds a %s sample whose value is no number: %q", addr, metric, line)
 		}
-		samples[labels] = value
+		if _, duplicate := result.Samples[labels]; duplicate {
+			intact = false
+		}
+		result.Samples[labels] = value
 	}
-	return samples
+	result.EstablishedCounter = intact && helps == 1 && types == 1
+	return result, nil
 }
 
 // AwaitListening waits for the broker's "broker listening" line and records the address it names

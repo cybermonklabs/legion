@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -217,6 +218,7 @@ func (s *membershipSuite) backfillRaces(t *testing.T, dsn string, db *pgx.Conn, 
 			writer := membershipBegin(t, membershipConnect(t, dsn), iso)
 			done := membershipAsyncSQL(t.Context(), writer, `update requests set state='expired',decided_at=now()where id=$1`, request)
 			waited := false
+			writerCommittedBeforeReplay := false
 			if s.e.label == "stale-backfill" {
 				// The control derives before taking the anchor lock. Commit the
 				// newer source version before releasing its stale update.
@@ -224,6 +226,7 @@ func (s *membershipSuite) backfillRaces(t *testing.T, dsn string, db *pgx.Conn, 
 				if err != nil || writer.Commit(t.Context()) != nil {
 					t.Fatal("stale replay's newer source writer failed")
 				}
+				writerCommittedBeforeReplay = true
 			} else {
 				waited = membershipBehind(t, db, held.PID, writer.Conn().PgConn().PID())
 			}
@@ -239,13 +242,20 @@ func (s *membershipSuite) backfillRaces(t *testing.T, dsn string, db *pgx.Conn, 
 			}
 			a := r.finish(t, db)
 			state := membershipSQLState(err)
-			ok := waited && a.Exit == 0 && membershipLists(t, db)
+			queries := &membershipHistoryQueries{Querier: db}
+			equal := membershipLists(t, queries)
+			target, targetErr := membershipReadTarget(t.Context(), db, id)
+			ok := waited && a.Exit == 0 && equal
 			if iso == "repeatable_read_by_default" {
 				ok = ok && state == "40001"
 			} else {
 				ok = ok && state == ""
 			}
-			s.e.judge(t, prefix+"backfill-then-writer", ok, map[string]any{"attempt": a, "writer_sqlstate": state, "record_id": id, "waited": waited})
+			cause := writerCommittedBeforeReplay && state == "" && held.Class == "backfill_update" &&
+				target.stale() && target.SourceState == "expired" && !target.SourceStored && target.Active &&
+				membershipPhaseFailure(a, "reconciliation") && !a.Progress.Ready && a.Progress.Uncomputed == 0
+			s.e.judgeLegacy(t, prefix+"backfill-then-writer", ok, cause, append(membershipQueryErrors(targetErr), queries.errors...),
+				map[string]any{"attempt": a, "writer_sqlstate": state, "record_id": id, "waited": waited, "writer_committed_before_replay": writerCommittedBeforeReplay, "held_statement": held, "target": target, "lists_equal": equal})
 		})
 	}
 	if s.e.label == "head" {
@@ -284,17 +294,19 @@ func (s *membershipSuite) backfillRaces(t *testing.T, dsn string, db *pgx.Conn, 
 			proxy := membershipDatabaseProxy(t, dsn)
 			r := membershipStartMigrate(t, s.inputs, dsn, "membership-opposite-order", proxy)
 			waiting, samples := false, 0
+			var runnerPID int32
+			holderPID := holder.Conn().PgConn().PID()
 			ticker := time.NewTicker(10 * time.Millisecond)
 			defer ticker.Stop()
 		observe:
 			for {
-				var blocked bool
-				err := db.QueryRow(t.Context(), `select exists(select 1 from pg_stat_activity where application_name=$1 and $2::int=any(pg_blocking_pids(pid)))`, r.app, int32(holder.Conn().PgConn().PID())).Scan(&blocked)
+				var blockers int
+				err := db.QueryRow(t.Context(), `select count(*),coalesce(min(pid),0) from pg_stat_activity where datname=current_database() and application_name=$1 and $2::int=any(pg_blocking_pids(pid))`, r.app, int32(holderPID)).Scan(&blockers, &runnerPID)
 				if err != nil {
 					t.Fatal("observe attributed backfill blocker")
 				}
 				samples++
-				if blocked {
+				if blockers > 0 && runnerPID > 0 {
 					waiting = true
 					r.p.Terminate(t)
 					break
@@ -310,11 +322,18 @@ func (s *membershipSuite) backfillRaces(t *testing.T, dsn string, db *pgx.Conn, 
 			a := r.finish(t, db)
 			_ = holder.Rollback(t.Context())
 			deadlock := false
+			unrelatedError := false
 			for _, stmt := range proxy.snapshot() {
 				deadlock = deadlock || stmt.SQLState == "40P01"
+				unrelatedError = unrelatedError || stmt.SQLState != "" && stmt.SQLState != "57014"
 			}
 			ok := !waiting && !deadlock && samples > 0 && a.Exit != 0 && !a.Progress.Ready && a.Progress.Uncomputed == 2
-			s.e.judge(t, prefix+"opposite-order-sweep-backfill", ok, map[string]any{"attempt": a, "backfill_waited_on_writer": waiting, "deadlock": deadlock, "blocking_samples": samples, "opposite_ids": ids})
+			attributed := slices.ContainsFunc(proxy.snapshot(), func(stmt membershipStatement) bool {
+				return stmt.PID == uint32(runnerPID) && stmt.Class == "backfill_select"
+			})
+			cause := waiting && attributed && holderPID != 0 && runnerPID != 0 && samples > 0 && !deadlock && !unrelatedError &&
+				membershipPhaseFailure(a, "backfill") && !a.Progress.Ready && a.Progress.Uncomputed == 2
+			s.e.judgeLegacy(t, prefix+"opposite-order-sweep-backfill", ok, cause, nil, map[string]any{"attempt": a, "backfill_waited_on_writer": waiting, "runner_pid": runnerPID, "holder_pid": holderPID, "deadlock": deadlock, "unrelated_error": unrelatedError, "blocking_samples": samples, "opposite_ids": ids})
 			if s.e.label == "head" {
 				resume := membershipStartMigrate(t, s.inputs, dsn, "membership-opposite-order-resume", nil).finish(t, db)
 				if resume.Exit != 0 || !resume.Progress.complete() {

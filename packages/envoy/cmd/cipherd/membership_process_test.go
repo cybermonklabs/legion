@@ -142,6 +142,7 @@ type membershipEvidence struct {
 	required             []string
 	failed               []string
 	manifest             membershipInputs
+	causes               map[string]bool
 	completed, designGap bool
 	// component marks a TestCipherdMembershipFreshBootProcess run: its terminal row is not
 	// the M4 summary.
@@ -202,7 +203,13 @@ func (e *membershipEvidence) finish(t testing.TB) {
 	slices.Sort(got)
 	if e.label != "head" {
 		control = "UNJUDGED"
-		if verdict != "UNKNOWN" && len(want) > 0 && slices.Equal(want, got) {
+		qualified := true
+		if membershipLegacyControl(e.label) {
+			for _, row := range got {
+				qualified = qualified && e.causes[row]
+			}
+		}
+		if verdict != "UNKNOWN" && qualified && len(want) > 0 && slices.Equal(want, got) {
 			control = "CAUGHT"
 		} else {
 			verdict = "UNKNOWN"

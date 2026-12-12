@@ -5,7 +5,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -17,6 +16,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (s *membershipSuite) run(t *testing.T) {
@@ -103,54 +103,111 @@ func (s *membershipSuite) checkpoint(t *testing.T, stage string) {
 	gate.open()
 	a := r.finish(t, db)
 	var committed int64
+	var countErr error
 	if stage == "seed" {
-		_ = db.QueryRow(t.Context(), `select count(*) from pending_memberships where record_id<=$1`, before.Cursor).Scan(&committed)
+		countErr = db.QueryRow(t.Context(), `select count(*) from pending_memberships where record_id<=$1`, before.Cursor).Scan(&committed)
 	} else {
-		_ = db.QueryRow(t.Context(), `select count(*) from pending_memberships where computed`).Scan(&committed)
+		countErr = db.QueryRow(t.Context(), `select count(*) from pending_memberships where computed`).Scan(&committed)
 	}
 	progress := before.Seeded
 	if stage == "backfill" {
 		progress = before.Backfilled
 	}
-	ok := a.Exit != 0 && a.ReadbackValid && !a.Progress.Ready && progress == 1000 && committed >= progress
+	ok := countErr == nil && a.Exit != 0 && a.ReadbackValid && !a.Progress.Ready && progress == 1000 && committed >= progress
 	rerun := membershipStartMigrate(t, s.inputs, dsn, "membership-resume-"+stage, nil).finish(t, db)
-	ok = ok && rerun.Exit == 0 && rerun.Progress.complete() && membershipLists(t, db)
-	s.e.judge(t, "checkpoint/"+stage, ok, map[string]any{"held_statement": statement, "before_interrupt": before, "committed_data_rows": committed, "interrupted_attempt": a, "resumed_attempt": rerun})
+	queries := &membershipHistoryQueries{Querier: db}
+	equal := membershipLists(t, queries)
+	ok = ok && rerun.Exit == 0 && rerun.Progress.complete() && equal
+	var resumedRows int64
+	resumeErr := db.QueryRow(t.Context(), `select count(*) from pending_memberships`).Scan(&resumedRows)
+	cause := stage == "seed" && statement.Class == "seed_select" && before.Cursor != "" && before.Seeded == 1000 &&
+		committed < before.Seeded && !before.Ready && membershipPhaseFailure(a, "seed") &&
+		a.Progress.Cursor == before.Cursor && a.Progress.Seeded == before.Seeded &&
+		rerun.Progress.Generation == before.Generation &&
+		(membershipSucceeded(rerun) || membershipPhaseFailure(rerun, "reconciliation") && !rerun.Progress.Ready && resumedRows < rerun.Progress.Seeded)
+	errors := append(membershipQueryErrors(countErr, resumeErr), queries.errors...)
+	s.e.judgeLegacy(t, "checkpoint/"+stage, ok, cause, errors, map[string]any{"held_statement": statement, "before_interrupt": before, "committed_data_rows": committed, "resumed_data_rows": resumedRows, "interrupted_attempt": a, "resumed_attempt": rerun, "lists_equal": equal})
 }
 func (s *membershipSuite) singleConnection(t *testing.T) {
 	dsn := s.clone(t, 1)
 	db := membershipConnect(t, dsn)
 	proxy := membershipDatabaseProxy(t, dsn)
+	migrations := membershipBootMigrations(t, s.e.manifest.Source)
+	queries := &membershipHistoryQueries{Querier: db}
+	finalPending, pending := membershipLastPendingMigration(t.Context(), queries, migrations)
+	if !pending || len(queries.errors) != 0 {
+		t.Fatal("UNKNOWN: cannot identify the final pending migration file")
+	}
 	files := proxy.arm("migration_record", membershipPendingRecords(t, db, s.e.manifest.Source))
 	defer files.open()
 	gate := proxy.arm("seed_select", 1)
 	defer gate.open()
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-size-one", proxy)
-	// A second-pool-acquisition control runs every migration file on the runner's
-	// connection, then cannot reach the seed gate. Observe its one live runner and
-	// its lack of progress for five seconds from the last version record.
 	recorded := membershipAwaitGate(t, files, r)
+	before := membershipRead(t, db)
 	files.open()
-	reached := false
+	testwait.Until(t, "the final migration file to commit", func() (bool, bool) {
+		committed := membershipMigrationCommitted(t.Context(), queries, finalPending)
+		if len(queries.errors) != 0 {
+			t.Fatal("UNKNOWN: cannot read committed migration identities")
+		}
+		select {
+		case <-r.p.Exited:
+			t.Fatal("UNKNOWN: migrate exited before committed-file ownership observation")
+		default:
+		}
+		return committed, committed
+	})
+	reached, fullWindow, liveOwned := false, false, true
+	start := time.Now()
 	timer := time.NewTimer(5 * time.Second)
 	defer timer.Stop()
-	select {
-	case <-gate.entered:
-		reached = true
-	case <-timer.C:
-	case <-r.p.Exited:
-	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
 	var count int
 	var backend int32
-	err := db.QueryRow(t.Context(), `select count(*),coalesce(min(pid),0) from pg_stat_activity where datname=current_database() and application_name=$1`, r.app).Scan(&count, &backend)
+	var queryErrors []string
+	samples := 0
+observe:
+	for {
+		var idle bool
+		err := db.QueryRow(t.Context(), `select count(*),coalesce(min(pid),0),coalesce(bool_and(state='idle' and xact_start is null),false) from pg_stat_activity where datname=current_database() and application_name=$1`, r.app).Scan(&count, &backend, &idle)
+		queryErrors = append(queryErrors, membershipQueryErrors(err)...)
+		liveOwned = liveOwned && err == nil && count == 1 && uint32(backend) == recorded.PID && idle
+		samples++
+		select {
+		case <-gate.entered:
+			reached = true
+			break observe
+		case <-timer.C:
+			fullWindow = true
+			break observe
+		case <-r.p.Exited:
+			liveOwned = false
+			break observe
+		case <-ticker.C:
+		case <-t.Context().Done():
+			t.Fatal("UNKNOWN: size-one observation cancelled")
+		}
+	}
+	window := time.Since(start).Seconds()
+	after := membershipRead(t, db)
+	select {
+	case <-r.p.Exited:
+		liveOwned = false
+	default:
+	}
+	statements := proxy.snapshot()
 	if !reached {
 		r.p.Terminate(t)
 	}
 	gate.open()
 	a := r.finish(t, db)
 	problems := membershipRunnerProblems(proxy.snapshot(), recorded.PID)
-	ok := reached && err == nil && count == 1 && uint32(backend) == recorded.PID && len(problems) == 0 && a.Exit == 0
-	s.e.judge(t, "runner/size-one-owned-connection", ok, map[string]any{"attempt": a, "connection_count": count, "activity_pid": backend, "runner_pid": recorded.PID, "last_migration_record": recorded, "seed_gate_reached": reached, "phase_problems": problems})
+	ok := reached && len(queryErrors) == 0 && count == 1 && uint32(backend) == recorded.PID && len(problems) == 0 && a.Exit == 0
+	cause := membershipSecondAcquisition(recorded.PID, statements, before, after, fullWindow && window >= 5, liveOwned, reached) &&
+		a.Exit == 1 && len(a.Readback) == 0 && len(a.NativeErrors) == 1 && strings.HasPrefix(a.NativeErrors[0], "migrate: ") && !membershipPhaseError.MatchString(a.NativeErrors[0]) && samples > 1
+	s.e.judgeLegacy(t, "runner/size-one-owned-connection", ok, cause, queryErrors, map[string]any{"attempt": a, "connection_count": count, "activity_pid": backend, "runner_pid": recorded.PID, "last_migration_record": recorded, "final_pending_file": map[string]any{"version": finalPending.Version, "identity": finalPending.RecordedIdentity(), "applied_checksum": finalPending.Checksum}, "seed_gate_reached": reached, "phase_problems": problems, "window_seconds": window, "full_window": fullWindow, "live_owned_throughout": liveOwned, "samples": samples, "before": before, "after": after, "statements": statements})
 }
 
 // membershipPendingRecords is how many version records migrate writes on db: one for
@@ -294,29 +351,45 @@ func (s *membershipSuite) reconciliation(t *testing.T) {
 		t.Fatal("read early anchor identity")
 	}
 	membershipSQL(t, db, `update pending_memberships set stored_pending=tstzrange('1900-01-01','1900-01-02','[)')where record_id=$1`, id)
+	queries := &membershipHistoryQueries{Querier: db}
+	corrupt := queries.holds(t.Context(), `select stored_pending=tstzrange('1900-01-01','1900-01-02','[)') from pending_memberships where record_id=$1`, id)
 	nextProxy := membershipDatabaseProxy(t, dsn)
 	next := membershipStartMigrate(t, s.inputs, dsn, "membership-reconcile-restart", nextProxy).finish(t, db)
 	var startCursor string
 	seen := false
 	for _, stmt := range nextProxy.snapshot() {
 		if stmt.Class == "reconcile_anchors" {
-			startCursor = stmt.Cursor
-			seen = true
+			startCursor, seen = stmt.Cursor, true
 			break
 		}
 	}
-	s.e.judge(t, "reconciliation/restarts-from-beginning", first.Cursor != "" && interrupted.Exit != 0 && !interrupted.Progress.Ready && seen && startCursor == "" && next.Exit != 0 && !next.Progress.Ready, map[string]any{"interrupted": interrupted, "first_run_cursor": first.Cursor, "restart_cursor": startCursor, "restart": next})
-	s.e.judge(t, "reconciliation/refuses-corruption", next.Exit != 0 && !next.Progress.Ready && strings.Contains(strings.Join(next.Readback, "\n"), "failing_stage=reconciliation"), next)
+	retained := queries.holds(t.Context(), `select stored_pending=tstzrange('1900-01-01','1900-01-02','[)') from pending_memberships where record_id=$1`, id)
+	fast := membershipPrematureReady(interrupted) && membershipPhaseFailure(interrupted, "reconciliation") &&
+		corrupt && retained && membershipReadyFastPath(next, nextProxy.snapshot()) && next.Progress.Generation == interrupted.Progress.Generation
+	observation := map[string]any{"interrupted": interrupted, "first_run_cursor": first.Cursor, "restart_cursor": startCursor, "restart_page_seen": seen, "restart": next, "corrupt_record": id, "corruption_staged": corrupt, "corruption_retained": retained, "restart_statements": nextProxy.snapshot()}
+	s.e.judgeLegacy(t, "reconciliation/restarts-from-beginning", first.Cursor != "" && interrupted.Exit != 0 && !interrupted.Progress.Ready && seen && startCursor == "" && next.Exit != 0 && !next.Progress.Ready, first.Cursor != "" && !seen && fast, queries.errors, observation)
+	s.e.judgeLegacy(t, "reconciliation/refuses-corruption", next.Exit != 0 && !next.Progress.Ready && strings.Contains(strings.Join(next.Readback, "\n"), "failing_stage=reconciliation"), fast, queries.errors, map[string]any{"attempt": next, "corrupt_record": id, "corruption_staged": corrupt, "corruption_retained": retained})
 	membershipSQL(t, db, `select pending_membership_refresh($1)`, id)
 	var record string
 	if db.QueryRow(t.Context(), `select record_id from requests where state='pending'limit 1`).Scan(&record) != nil {
 		t.Fatal("read multiplicity record")
 	}
 	membershipSQL(t, db, `insert into requests(id,enrollment_id,record_id,reason,state,rules_version)select gen_random_uuid(),enrollment_id,record_id,'membership-duplicate','pending',rules_version from requests where record_id=$1 limit 1`, record)
-	duplicate := membershipStartMigrate(t, s.inputs, dsn, "membership-multiplicity", nil).finish(t, db)
-	s.e.judge(t, "reconciliation/refuses-multiplicity", duplicate.Exit != 0 && !duplicate.Progress.Ready, duplicate)
+	var duplicates, retainedDuplicates int64
+	_ = queries.QueryRow(t.Context(), `select count(*) from requests where record_id=$1`, record).Scan(&duplicates)
+	duplicateProxy := membershipDatabaseProxy(t, dsn)
+	duplicate := membershipStartMigrate(t, s.inputs, dsn, "membership-multiplicity", duplicateProxy).finish(t, db)
+	_ = queries.QueryRow(t.Context(), `select count(*) from requests where record_id=$1`, record).Scan(&retainedDuplicates)
+	s.e.judgeLegacy(t, "reconciliation/refuses-multiplicity", duplicate.Exit != 0 && !duplicate.Progress.Ready,
+		fast && duplicates > 1 && retainedDuplicates == duplicates && membershipReadyFastPath(duplicate, duplicateProxy.snapshot()),
+		queries.errors, map[string]any{"attempt": duplicate, "record_id": record, "source_requests_before": duplicates, "source_requests_after": retainedDuplicates, "statements": duplicateProxy.snapshot()})
 	membershipSQL(t, db, `delete from requests where reason='membership-duplicate'`)
-	last := membershipStartMigrate(t, s.inputs, dsn, "membership-reconcile-complete", nil).finish(t, db)
+	lastProxy := membershipDatabaseProxy(t, dsn)
+	last := membershipStartMigrate(t, s.inputs, dsn, "membership-reconcile-complete", lastProxy).finish(t, db)
+	s.e.write(t, map[string]any{"kind": "reconciliation-recovery", "attempt": last, "statements": lastProxy.snapshot()})
+	if s.e.label == "early-ready" && !membershipReadyFastPath(last, lastProxy.snapshot()) {
+		t.Fatal("UNKNOWN: premature-ready recovery has unrelated native output or work")
+	}
 	if s.e.label != "early-ready" && (last.Exit != 0 || !last.Progress.complete() || !last.ReadbackValid) {
 		t.Fatal("repaired reconciliation did not complete")
 	}
@@ -328,8 +401,10 @@ func (s *membershipSuite) cancellation(t *testing.T) {
 	gate := proxy.arm("backfill_select", 2)
 	defer gate.open()
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-cancellation", proxy)
-	membershipAwaitGate(t, gate, r)
-	r.p.Terminate(t)
+	marker := membershipAwaitGate(t, gate, r)
+	before := membershipRead(t, db)
+	signalErr := r.p.Cmd.Process.Signal(syscall.SIGTERM)
+	released := time.Now()
 	gate.open()
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
@@ -339,11 +414,17 @@ func (s *membershipSuite) cancellation(t *testing.T) {
 		exited = true
 	case <-timer.C:
 	}
+	window := time.Since(released).Seconds()
+	after := membershipRead(t, db)
+	var killErr error
 	if !exited {
-		_ = r.p.Cmd.Process.Kill()
+		killErr = r.p.Cmd.Process.Kill()
 	}
 	a := r.finish(t, db)
-	s.e.judge(t, "cancellation/no-false-ready", exited && a.Exit == 1 && !a.Progress.Ready && a.Progress.Backfilled >= 1000 && strings.Contains(strings.Join(a.Readback, "\n"), "failing_stage=backfill"), a)
+	continuation := membershipContinuation{Marker: marker, Before: before, After: after, Attempt: a, Statements: proxy.snapshot(), ReleasedAt: released,
+		SignalSent: signalErr == nil, ExitedInWindow: exited, ForcedStop: !exited && killErr == nil, WindowSeconds: window}
+	s.e.judgeLegacy(t, "cancellation/no-false-ready", exited && a.Exit == 1 && !a.Progress.Ready && a.Progress.Backfilled >= 1000 && strings.Contains(strings.Join(a.Readback, "\n"), "failing_stage=backfill"), continuation.ignoredCancellation(), membershipQueryErrors(signalErr, killErr),
+		map[string]any{"attempt": a, "held_statement": marker, "before": before, "after_window": after, "continuation": continuation})
 }
 func (s *membershipSuite) deadline(t *testing.T, stage string) {
 	// A protocol gate can idle inside a transaction for this entire obligation.
@@ -371,14 +452,18 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 		defer files.open()
 	}
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-deadline-"+stage, proxy)
+	var preparedAt, phaseReleased time.Time
 	if files != nil {
 		membershipAwaitGate(t, files, r)
+		preparedAt = time.Now()
 		// Spend a minute before the phase starts. A fresh phase-local context
 		// then outlives the original command end by a measurable minute.
 		membershipSleepUntil(t, r, r.start.Add(time.Minute))
+		phaseReleased = time.Now()
 		files.open()
 	}
 	marker := membershipAwaitGate(t, gate, r)
+	beforeEnd := membershipRead(t, db)
 	var holder pgx.Tx
 	var released time.Time
 	if stage == "continuous-cutover-contention" {
@@ -395,16 +480,22 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 		gate.open()
 	}
 	membershipSleepUntil(t, r, r.start.Add(1800*time.Second))
-	_ = r.p.Cmd.Process.Signal(syscall.SIGTERM)
+	signalErr := r.p.Cmd.Process.Signal(syscall.SIGTERM)
+	signalAt := time.Now()
 	gate.open()
 	grace := time.NewTimer(10 * time.Second)
 	defer grace.Stop()
+	exitedInGrace := false
+	var killErr error
 	select {
 	case <-r.p.Exited:
+		exitedInGrace = true
 	case <-grace.C:
-		_ = r.p.Cmd.Process.Kill()
+		killErr = r.p.Cmd.Process.Kill()
 	}
+	graceSeconds := time.Since(signalAt).Seconds()
 	a := r.finish(t, db)
+	afterEnd := membershipRead(t, db)
 	if holder != nil {
 		_ = holder.Rollback(t.Context())
 	}
@@ -448,7 +539,24 @@ func (s *membershipSuite) deadline(t *testing.T, stage string) {
 	ok = ok && cursorOK && resumed.Exit == 0 && resumed.ReadbackValid && resumed.Progress.complete()
 	evidence["resume"] = resumed
 	evidence["reconciliation_restarted"] = cursorOK
-	s.e.judge(t, "deadline/"+stage, ok, evidence)
+	evidence["before_original_end"], evidence["after_original_end"] = beforeEnd, afterEnd
+	evidence["signal_sent"], evidence["exited_in_grace"] = signalErr == nil, exitedInGrace
+	evidence["pre_phase_gate_at_seconds"] = preparedAt.Sub(r.start).Seconds()
+	evidence["phase_released_at_seconds"] = phaseReleased.Sub(r.start).Seconds()
+	evidence["continued_runner_work"] = membershipRunnerAdvanced(proxy.snapshot(), marker.PID, r.start.Add(1800*time.Second))
+	continuation := membershipContinuation{Marker: marker, Before: beforeEnd, After: afterEnd, Attempt: a, Statements: proxy.snapshot(), ReleasedAt: signalAt,
+		SignalSent: signalErr == nil, ExitedInWindow: exitedInGrace, ForcedStop: !exitedInGrace && killErr == nil, WindowSeconds: graceSeconds}
+	evidence["continuation"] = continuation
+	cause := false
+	if stage == "unfinished-seed" && cursorOK && membershipSucceeded(resumed) {
+		switch s.e.label {
+		case "false-success":
+			cause = membershipFalseSuccess(a, marker, beforeEnd)
+		case "phase-local-deadline-reset":
+			cause = continuation.deadlineReset(r.start, preparedAt, phaseReleased)
+		}
+	}
+	s.e.judgeLegacy(t, "deadline/"+stage, ok, cause, membershipQueryErrors(killErr), evidence)
 }
 func membershipSleepUntil(t *testing.T, r *membershipRunning, at time.Time) {
 	t.Helper()
@@ -477,10 +585,20 @@ func (s *membershipSuite) bootNoBackfill(t *testing.T) {
 	gate.open()
 	a := r.finish(t, db)
 	before := membershipRead(t, db)
-	p := membershipStartBroker(t, s.fixture, filepath.Join(s.inputs, "bin/broker"), dsn, s.origin.URL)
+	bootProxy := membershipDatabaseProxy(t, dsn)
+	p := membershipStartBroker(t, s.fixture, filepath.Join(s.inputs, "bin/broker"), bootProxy.url(t, dsn), s.origin.URL)
 	after := membershipRead(t, db)
 	membershipStopBroker(t, p)
-	s.e.judge(t, "serving/boot-no-backfill", a.Exit != 0 && !after.Ready && before == after, map[string]any{"before": before, "after": after, "pid": p.Cmd.Process.Pid})
+	classes := map[string]int{}
+	cleanBoot := true
+	for _, stmt := range bootProxy.snapshot() {
+		classes[stmt.Class]++
+		cleanBoot = cleanBoot && stmt.SQLState == ""
+	}
+	cause := membershipPhaseFailure(a, "backfill") && before.Generation > 0 && before.SeedComplete && before.Tracking && !before.Ready && !before.Reconciled && before.Uncomputed > 0 &&
+		after.Generation == before.Generation && after.Backfilled > before.Backfilled && after.complete() &&
+		cleanBoot && classes["backfill_select"] > 0 && classes["reconcile_anchors"] > 0 && classes["reconcile_sources"] > 0 && classes["reconcile_entries"] > 0 && classes["ready_commit"] > 0
+	s.e.judgeLegacy(t, "serving/boot-no-backfill", a.Exit != 0 && !after.Ready && before == after, cause, nil, map[string]any{"preparation": a, "before": before, "after": after, "pid": p.Cmd.Process.Pid, "boot_statement_classes": classes})
 }
 
 func (s *membershipSuite) activation(t *testing.T) {
@@ -493,31 +611,53 @@ func (s *membershipSuite) activation(t *testing.T) {
 	membershipAwaitGate(t, gate, r)
 	r.p.Terminate(t)
 	gate.open()
-	_ = r.finish(t, db)
+	prepared := r.finish(t, db)
 	before := membershipRead(t, db)
-	f := s.fixture
-	public := s.origin
+	f, public := s.fixture, s.origin
 	pageProxy := membershipDatabaseProxy(t, dsn)
 	p := membershipStartBroker(t, f, filepath.Join(s.inputs, "bin/broker"), pageProxy.url(t, dsn), public.URL)
 	public.route(t, p)
-	status, body := membershipHTTP(t, public.URL, f.dispatchToken(t), http.MethodGet, "/v1/pending?approver="+ada+"&limit=100", nil)
-	_, cursor := body["next_after"]
-	var rows []json.RawMessage
-	_ = json.Unmarshal(body["pending"], &rows)
-	s.e.judge(t, "serving/unready-legacy-complete", status == 200 && !cursor && len(rows) > 100, map[string]any{"status": status, "next_after_present": cursor, "rows": len(rows)})
-	warnings := recordsWith(p.Log(), "broker: pending membership generation is not ready; returning the legacy complete list", map[string]any{"generation": float64(before.Generation)})
-	response, err := brokerHTTP.Get("http://" + p.MetricsAddr(t) + "/metrics")
-	metric := ""
-	if err == nil {
-		raw, _ := io.ReadAll(response.Body)
-		_ = response.Body.Close()
-		metric = string(raw)
+	const metricName = "broker_pending_generation_unready_total"
+	baselineMetric, baselineErr := readMetric(t.Context(), p.MetricsAddr(t), metricName)
+	keys := membershipExpectedPages(t, db, ada, nil)
+	expected := make([]string, len(keys))
+	for i, key := range keys {
+		expected[i] = key.ID
 	}
-	unready := fmt.Sprintf(`broker_pending_generation_unready_total{generation="%d"} 1`, before.Generation)
-	s.e.judge(t, "serving/unready-observability", len(warnings) == 1 && strings.Contains(metric, unready), map[string]any{"warn_count": len(warnings), "generation": before.Generation, "metric_present": strings.Contains(metric, "broker_pending_generation_unready_total")})
+	status, body := membershipHTTP(t, public.URL, f.dispatchToken(t), http.MethodGet, "/v1/pending?approver="+ada+"&limit=100", nil)
+	cursorRaw, cursor := body["next_after"]
+	var next string
+	cursorErr := error(nil)
+	if cursor {
+		cursorErr = json.Unmarshal(cursorRaw, &next)
+	}
+	var rows []struct {
+		ID string `json:"record_id"`
+	}
+	pageErr := json.Unmarshal(body["pending"], &rows)
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	slices.Sort(ids)
+	slices.Sort(expected)
+	legacyComplete := pageErr == nil && slices.Equal(ids, expected)
+	warnings := recordsWith(p.Log(), "broker: pending membership generation is not ready; returning the legacy complete list", map[string]any{"generation": float64(before.Generation)})
+	metric, metricErr := readMetric(t.Context(), p.MetricsAddr(t), metricName)
+	generationLabel := fmt.Sprintf(`generation="%d"`, before.Generation)
+	metricValid := baselineErr == nil && metricErr == nil && baselineMetric.EstablishedCounter && metric.EstablishedCounter &&
+		len(baselineMetric.Samples) <= 1 && len(metric.Samples) <= 1
+	for label := range baselineMetric.Samples {
+		metricValid = metricValid && label == generationLabel
+	}
+	for label := range metric.Samples {
+		metricValid = metricValid && label == generationLabel
+	}
 	observed := pageProxy.snapshot()
 	selection, empty, candidates, loads, legacy := 0, 0, 0, 0, 0
+	traceValid := true
 	for _, stmt := range observed {
+		traceValid = traceValid && stmt.SQLState == ""
 		switch stmt.Class {
 		case "page_selection":
 			selection++
@@ -534,14 +674,37 @@ func (s *membershipSuite) activation(t *testing.T) {
 	pageProxy.mu.Lock()
 	selector, args := pageProxy.selector, pageProxy.selectorArgs
 	pageProxy.mu.Unlock()
-	noScans, plan := membershipUnreadyPlan(t, db, selector, args)
-	s.e.judge(t, "serving/no-unready-anchor-read", selection == 1 && empty == 1 && candidates == 0 && loads == 0 && legacy == 1 && noScans,
-		map[string]any{"guarded_selectors": selection, "empty_candidate_rows": empty, "candidate_ids": candidates, "loading_statements": loads, "legacy_statements": legacy, "selector_sha256": membershipTextDigest(selector), "explain": plan})
+	queries := &membershipHistoryQueries{Querier: db}
+	noScans, plan := membershipUnreadyPlan(t, queries, selector, args)
+	after := membershipRead(t, db)
+	observation := membershipUnreadyObservation{
+		Prepared: membershipPhaseFailure(prepared, "backfill") && !before.Ready && before.Uncomputed > 0,
+		Unready:  before.Generation > 0 && before.Generation == after.Generation && !before.Ready && !after.Ready,
+		Status:   status, Rows: len(rows), ExpectedRows: len(keys), Decoded: pageErr == nil && cursorErr == nil, CursorPresent: cursor, Cursor: next,
+		LegacyComplete: legacyComplete, Warnings: len(warnings), MetricValid: metricValid,
+		MetricBefore: baselineMetric.Samples[generationLabel], MetricAfter: metric.Samples[generationLabel],
+		Selection: selection, Empty: empty, Candidates: candidates, Loads: loads, Legacy: legacy, NoScans: noScans, TraceValid: traceValid,
+	}
+	bypass := observation.bypass()
+	silent := observation.silent()
+	errors := append(membershipQueryErrors(baselineErr, metricErr), queries.errors...)
+	evidence := func() map[string]any {
+		return map[string]any{"page": observation, "before": before, "after": after, "preparation": prepared, "metric_before": baselineMetric, "metric_after": metric,
+			"metric_fetch_succeeded": baselineErr == nil && metricErr == nil, "selector_sha256": membershipTextDigest(selector), "explain": plan}
+	}
+	s.e.judgeLegacy(t, "serving/unready-legacy-complete", status == 200 && !cursor && len(rows) > 100, bypass, errors, evidence())
+	s.e.judgeLegacy(t, "serving/unready-observability", len(warnings) == 1 && metric.Samples[generationLabel] == 1,
+		bypass && s.e.label == "explicit-unready-page" || silent && s.e.label == "silent-fallback", errors, evidence())
+	s.e.judgeLegacy(t, "serving/no-unready-anchor-read", selection == 1 && empty == 1 && candidates == 0 && loads == 0 && legacy == 1 && noScans, bypass, errors, evidence())
 	complete := membershipStartMigrate(t, s.inputs, dsn, "membership-activation", nil).finish(t, db)
 	equal := membershipComparePages(t, s.e, db, func(q url.Values) (int, map[string]json.RawMessage) {
 		return membershipHTTP(t, public.URL, f.dispatchToken(t), http.MethodGet, "/v1/pending?"+q.Encode(), nil)
 	})
-	s.e.judge(t, "serving/same-process-activation", complete.Exit == 0 && complete.Progress.complete() && equal && membershipIndexValidity(t, db), map[string]any{"same_pid": p.Cmd.Process.Pid, "attempt": complete, "list_equality": equal})
+	if s.e.label != "head" && !membershipSucceeded(complete) {
+		s.e.unknown(t, "serving/same-process-activation", map[string]any{"attempt": complete, "invalid_native_completion": true})
+	} else {
+		s.e.judgeLegacy(t, "serving/same-process-activation", complete.Exit == 0 && complete.Progress.complete() && equal && membershipIndexValidity(t, db), false, nil, map[string]any{"same_pid": p.Cmd.Process.Pid, "attempt": complete, "list_equality": equal})
+	}
 }
 
 type membershipPlanNode struct {
@@ -550,7 +713,7 @@ type membershipPlanNode struct {
 	Plans    []membershipPlanNode `json:"Plans"`
 }
 
-func membershipUnreadyPlan(t *testing.T, db *pgx.Conn, sql string, args []any) (bool, json.RawMessage) {
+func membershipUnreadyPlan(t *testing.T, db membershipQueryer, sql string, args []any) (bool, json.RawMessage) {
 	t.Helper()
 	if sql == "" || len(args) != 2 {
 		return false, nil

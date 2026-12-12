@@ -142,69 +142,98 @@ func membershipBodyPopulation(t testing.TB, e *membershipEvidence, f approvalFix
 func (s *membershipSuite) onlineWriters(t *testing.T) {
 	dsn := s.clone(t, 1)
 	db := membershipConnect(t, dsn)
+	observer := membershipConnect(t, dsn)
 	proxy := membershipDatabaseProxy(t, dsn)
 	gate := proxy.arm("backfill_stage", 1)
 	defer gate.open()
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-online-backfill", proxy)
-	membershipAwaitGate(t, gate, r)
+	marker := membershipAwaitGate(t, gate, r)
 	var latencies []float64
 	var samples []map[string]any
+	var lockObservations []membershipSourceLock
+	var queryErrors []string
 	overlap := true
+	writersComplete := true
 	var overlapProgress []membershipProgress
 	for _, which := range []string{"old", "head"} {
-		f := s.fixture
-		front := s.origin
+		f, front := s.fixture, s.origin
 		binary := "broker"
 		if which == "old" {
 			binary = "baseline-broker"
 		}
-		p := membershipStartBroker(t, f, filepath.Join(s.inputs, "bin", binary), dsn, front.URL)
+		app := "membership-online-" + which
+		writerProxy := membershipDatabaseProxy(t, dsn)
+		p := membershipStartBroker(t, f, filepath.Join(s.inputs, "bin", binary), writerProxy.url(t, membershipDSN(t, dsn, "application_name", app)), front.URL)
 		front.route(t, p)
 		pods := f.pods(t, front.URL)
 		launch := pods.LogIn(approvalLauncherService, approvalLauncherAccount)
-		ok := true
+		ok, targetsValid, staleWrites := true, true, 0
+		var imageSamples []map[string]any
+		var imageErrors []string
 		if which == "old" {
-			// Boot finishes before releasing backfill, so a long-lock control
-			// cannot spend its lock interval merely stalling broker startup.
+			// Boot finishes before releasing backfill, so its lock interval
+			// cannot be spent merely stalling broker startup.
 			gate.open()
 		}
 		for range 100 {
 			pod := pods.Enroll(launch, "online-"+uuid.NewString(), approvalPodAccount)
-			start := time.Now()
-			reply := pods.Ask(pod, approvalSecretName)
-			created := time.Since(start).Seconds()
-			latencies = append(latencies, created)
+			var reply podclient.RequestReply
+			create := membershipWatchSourceWrite(t, observer, writerProxy, app, marker.PID, func() { reply = pods.Ask(pod, approvalSecretName) })
+			latencies = append(latencies, create.Seconds)
 			if reply.RecordID == nil {
 				t.Fatal("native online request has no immutable record")
 			}
-			var active bool
-			_ = db.QueryRow(t.Context(), `select coalesce(stored_pending @> now(),false) from pending_memberships where record_id=$1`, *reply.RecordID).Scan(&active)
-			before := membershipRevision(t, db, *reply.RecordID)
-			start = time.Now()
-			pods.Cancel(pod, reply.RequestID)
-			decided := time.Since(start).Seconds()
-			latencies = append(latencies, decided)
-			after := membershipRevision(t, db, *reply.RecordID)
-			ok = ok && active && after > before
-			var waiters int
-			_ = db.QueryRow(t.Context(), `select count(*)from pg_stat_activity where datname=current_database()and cardinality(pg_blocking_pids(pid))>0`).Scan(&waiters)
-			samples = append(samples, map[string]any{"image": which, "create_seconds": created, "decision_seconds": decided, "lock_waiters": waiters, "record_id": *reply.RecordID, "revision_before": before, "revision_after": after})
+			createAssociated := create.associate("source_record_insert", *reply.RecordID)
+			lockObservations = append(lockObservations, create.Locks...)
+			queryErrors = append(queryErrors, create.QueryErrors...)
+			before, beforeErr := membershipReadTarget(t.Context(), db, *reply.RecordID)
+			cancel := membershipWatchSourceWrite(t, observer, writerProxy, app, marker.PID, func() { pods.Cancel(pod, reply.RequestID) })
+			latencies = append(latencies, cancel.Seconds)
+			cancelAssociated := cancel.associate("source_request_update", reply.RequestID)
+			lockObservations = append(lockObservations, cancel.Locks...)
+			queryErrors = append(queryErrors, cancel.QueryErrors...)
+			if !createAssociated || !cancelAssociated {
+				imageErrors = append(imageErrors, "source_operation_unattributed")
+			}
+			after, afterErr := membershipReadTarget(t.Context(), db, *reply.RecordID)
+			imageErrors = append(imageErrors, membershipQueryErrors(beforeErr, afterErr)...)
+			valid := beforeErr == nil && afterErr == nil && before.Found && after.Found && before.Anchor && after.Anchor && before.Computed && after.Computed &&
+				before.SourceState == "pending" && before.RequestState == "pending" && before.SourceStored && !after.SourceStored && after.RequestState == "cancelled"
+			targetsValid = targetsValid && valid
+			if valid && (before.stale() && !before.Active || after.Revision <= before.Revision) {
+				staleWrites++
+			}
+			ok = ok && before.Active && after.Revision > before.Revision
+			sample := map[string]any{"image": which, "create_seconds": create.Seconds, "decision_seconds": cancel.Seconds, "record_id": *reply.RecordID, "request_id": reply.RequestID, "revision_before": before.Revision, "revision_after": after.Revision, "before_cancel": before, "after_cancel": after, "create": create, "cancel": cancel, "create_associated": createAssociated, "cancel_associated": cancelAssociated}
+			samples = append(samples, sample)
+			imageSamples = append(imageSamples, sample)
 		}
 		progress := membershipRead(t, db)
 		overlapProgress = append(overlapProgress, progress)
+		writersComplete = writersComplete && targetsValid
 		overlap = overlap && progress.Stage == "backfill" && progress.Uncomputed > 0 && !progress.Ready
 		select {
 		case <-r.p.Exited:
 			overlap = false
 		default:
 		}
-		s.e.judge(t, "writers/"+which+"-during-backfill", ok, map[string]any{"process_pid": p.Cmd.Process.Pid, "operations": 100, "source": binary})
+		s.e.judgeLegacy(t, "writers/"+which+"-during-backfill", ok, targetsValid && staleWrites > 0 && len(imageSamples) == 100, imageErrors,
+			map[string]any{"process_pid": p.Cmd.Process.Pid, "operations": 100, "source": binary, "stale_writes": staleWrites, "targets": imageSamples})
+		queryErrors = append(queryErrors, imageErrors...)
 		membershipStopBroker(t, p)
 	}
 	a := r.finish(t, db)
 	slices.Sort(latencies)
 	p95, p99 := latencies[(len(latencies)*95-1)/100], latencies[(len(latencies)*99-1)/100]
-	s.e.judge(t, "source_write_latency_and_lock_waits_during_backfill", overlap && a.Exit == 0 && membershipLists(t, db) && p95 <= 0.5 && p99 <= 2, map[string]any{"p95_seconds": p95, "p99_seconds": p99, "samples": samples, "backfill_still_active_after_writes": overlap, "overlap_progress": overlapProgress, "attempt": a})
+	queries := &membershipHistoryQueries{Querier: db}
+	equal := membershipLists(t, queries)
+	cause := overlap && writersComplete && membershipSucceeded(a) && equal && membershipSourceLockViolation(lockObservations, marker.PID, p95, p99, len(latencies))
+	evidence := map[string]any{"p95_seconds": p95, "p99_seconds": p99, "samples": samples, "source_lock_observations": lockObservations, "backfill_still_active_after_writes": overlap, "overlap_progress": overlapProgress, "attempt": a, "lists_equal": equal}
+	if s.e.label != "head" && !membershipSucceeded(a) {
+		s.e.unknown(t, "source_write_latency_and_lock_waits_during_backfill", evidence)
+	} else {
+		s.e.judgeLegacy(t, "source_write_latency_and_lock_waits_during_backfill", overlap && a.Exit == 0 && equal && p95 <= 0.5 && p99 <= 2, cause, append(queryErrors, queries.errors...), evidence)
+	}
 }
 
 func membershipDevice(t *testing.T, f approvalFixture, base string) (string, string) {

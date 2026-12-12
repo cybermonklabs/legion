@@ -192,6 +192,9 @@ func (s *membershipSuite) compatibilityHistory(t *testing.T) {
 	}
 	r := membershipStartMigrate(t, s.inputs, dsn, "membership-compatibility-history", proxy)
 	ok, noEarly := true, true
+	queries := &membershipHistoryQueries{Querier: db}
+	refusals, onlySeedRefusals, seedAtBoundary := 0, true, false
+	var boundaryTriggers int64
 	var observations []map[string]any
 	for i, g := range gates {
 		stmt := membershipAwaitGate(t, g, r)
@@ -226,17 +229,29 @@ func (s *membershipSuite) compatibilityHistory(t *testing.T) {
 		})
 		exit, code := got.exit, got.code
 		ok = ok && exit == 0 && code == ""
-		if classes[i] == "seed_lock" {
-			var n int
-			err := db.QueryRow(t.Context(), `select count(*)from pg_trigger where not tgisinternal and tgname like 'pending_membership_%'and tgrelid=any(array['credential_requests'::regclass,'requests'::regclass,'credential_request_events'::regclass,'credential_request_dismissals'::regclass])`).Scan(&n)
-			noEarly = err == nil && n == 0
+		var sourceCommitted, seed, anchorGrant bool
+		_ = queries.QueryRow(t.Context(), `select exists(select 1 from credential_requests where id=$1),
+ exists(select 1 from pg_trigger where tgrelid='credential_requests'::regclass and tgname='pending_membership_seed' and not tgisinternal and tgenabled in('O','A') and tgfoid=to_regprocedure('pending_membership_seed_record()')),
+ case when to_regclass('pending_memberships') is null then false else has_table_privilege($2,to_regclass('pending_memberships'),'INSERT') end`, id, role.name).Scan(&sourceCommitted, &seed, &anchorGrant)
+		prePhase := classes[i] == "migration_record" || classes[i] == "concurrent_index"
+		refused := prePhase && seed && !anchorGrant && exit != 0 && code == "42501" && !sourceCommitted
+		if exit != 0 || code != "" || !sourceCommitted {
+			refusals++
+			onlySeedRefusals = onlySeedRefusals && refused
 		}
-		observations = append(observations, map[string]any{"interval": classes[i], "statement": stmt, "writer_exit": exit, "sqlstate": code, "record_id": id})
+		if classes[i] == "seed_lock" {
+			err := queries.QueryRow(t.Context(), `select count(*)from pg_trigger where not tgisinternal and tgname like 'pending_membership_%'and tgrelid=any(array['credential_requests'::regclass,'requests'::regclass,'credential_request_events'::regclass,'credential_request_dismissals'::regclass])`).Scan(&boundaryTriggers)
+			noEarly = err == nil && boundaryTriggers == 0
+			seedAtBoundary = seed && boundaryTriggers == 1
+		}
+		observations = append(observations, map[string]any{"interval": classes[i], "statement": stmt, "writer_exit": exit, "sqlstate": code, "record_id": id, "source_committed": sourceCommitted, "seed_trigger_enabled": seed, "anchor_insert_granted": anchorGrant, "early_seed_refusal": refused})
 		g.open()
 	}
 	a := r.finish(t, db)
-	s.e.judge(t, "compatibility/insert-history", ok && a.Exit == 0 && a.Progress.complete() && membershipLists(t, db), map[string]any{"intervals": observations, "attempt": a, "login": role.name})
-	s.e.judge(t, "compatibility/no-trigger-between-files-and-phase", noEarly, map[string]any{"no_source_triggers": noEarly})
+	equal := membershipLists(t, queries)
+	cause := refusals > 0 && onlySeedRefusals && seedAtBoundary && membershipSucceeded(a) && equal
+	s.e.judgeLegacy(t, "compatibility/insert-history", ok && a.Exit == 0 && a.Progress.complete() && equal, cause, queries.errors, map[string]any{"intervals": observations, "attempt": a, "login": role.name, "lists_equal": equal})
+	s.e.judgeLegacy(t, "compatibility/no-trigger-between-files-and-phase", noEarly, cause, queries.errors, map[string]any{"no_source_triggers": noEarly, "source_triggers": boundaryTriggers, "early_seed_trigger": seedAtBoundary, "restricted_seed_refusals": refusals})
 }
 func (s *membershipSuite) rights(t *testing.T, iso string) {
 	dsn := membershipDefault(t, s.clone(t, 1), iso)

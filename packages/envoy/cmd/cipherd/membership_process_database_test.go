@@ -2,9 +2,11 @@
 
 package main
 
-// This observer forwards authenticated PostgreSQL connections. Gates stop a Bind
-// before PostgreSQL fixes its portal snapshot, not after the command reports its
-// final result. Only statement fingerprints, classes, PIDs and SQLSTATEs survive.
+// This private observer forwards authenticated PostgreSQL connections. Gates stop
+// a Bind before PostgreSQL fixes its portal snapshot, not after the command reports
+// its result. Retained fields are fingerprints, classes, PIDs, SQLSTATEs,
+// reconciliation cursors and validated opaque IDs of recognized source writes.
+// No SQL text or other Bind value is published; failed source-ID decodes retain none.
 import (
 	"bufio"
 	"context"
@@ -19,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -33,6 +36,7 @@ type membershipStatement struct {
 	ReadOnly  bool      `json:"read_only,omitempty"`
 	Cursor    string    `json:"cursor,omitempty"`
 	SQLState  string    `json:"sqlstate,omitempty"`
+	SourceID  string    `json:"source_id,omitempty"`
 }
 
 type membershipGate struct {
@@ -123,8 +127,8 @@ func (p *membershipProxy) snapshot() []membershipStatement {
 	defer p.mu.Unlock()
 	return append([]membershipStatement(nil), p.statements...)
 }
-func (p *membershipProxy) statement(class, sql string, pid uint32, cursor, iso string, ro bool) bool {
-	s := membershipStatement{Class: class, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(sql))), PID: pid, At: time.Now().UTC(), Isolation: iso, ReadOnly: ro, Cursor: cursor}
+func (p *membershipProxy) statement(class, sql string, pid uint32, cursor, sourceID, iso string, ro bool) bool {
+	s := membershipStatement{Class: class, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(sql))), PID: pid, At: time.Now().UTC(), Isolation: iso, ReadOnly: ro, Cursor: cursor, SourceID: sourceID}
 	p.mu.Lock()
 	p.statements = append(p.statements, s)
 	var gate *membershipGate
@@ -217,6 +221,10 @@ func membershipClass(sql string) string {
 		return "commit"
 	case q == "rollback":
 		return "rollback"
+	case strings.HasPrefix(q, "insert into credential_requests ") || strings.HasPrefix(q, "insert into credential_requests("):
+		return "source_record_insert"
+	case strings.Contains(q, "update requests set state=") || strings.Contains(q, "update requests set state ="):
+		return "source_request_update"
 	case strings.Contains(q, "pending_membership_generations") || strings.Contains(q, "pending_membership_version(") || strings.Contains(q, "pending_membership_entries"):
 		// Keep a separate readiness/schema query visible beside the guarded selector.
 		// Classify after every specific runner, page and concurrent-index statement.
@@ -345,6 +353,7 @@ func (p *membershipProxy) serve(client net.Conn) {
 	}()
 	defer func() { _ = server.Close(); _ = client.Close(); <-done }()
 	prepared := map[string]string{}
+	types := pgtype.NewMap()
 	iso := ""
 	ro := false
 	for {
@@ -352,7 +361,7 @@ func (p *membershipProxy) serve(client net.Conn) {
 		if err != nil {
 			return
 		}
-		sql, cursor := "", ""
+		sql, cursor, sourceID, class := "", "", "", ""
 		switch kind {
 		case 'P':
 			var m pgproto3.Parse
@@ -366,19 +375,19 @@ func (p *membershipProxy) serve(client net.Conn) {
 				return
 			}
 			sql = prepared[m.PreparedStatement]
-			if membershipClass(sql) == "page_selection" && len(m.Parameters) == 2 {
-				format := func(i int) int16 {
-					if len(m.ParameterFormatCodes) == 1 {
-						return m.ParameterFormatCodes[0]
-					}
-					if len(m.ParameterFormatCodes) > i {
-						return m.ParameterFormatCodes[i]
-					}
-					return 0
+			format := func(i int) int16 {
+				if len(m.ParameterFormatCodes) == 1 {
+					return m.ParameterFormatCodes[0]
 				}
+				if len(m.ParameterFormatCodes) > i {
+					return m.ParameterFormatCodes[i]
+				}
+				return 0
+			}
+			class = membershipClass(sql)
+			if class == "page_selection" && len(m.Parameters) == 2 {
 				var identities []string
 				var size int64
-				types := pgtype.NewMap()
 				if types.Scan(pgtype.TextArrayOID, format(0), m.Parameters[0], &identities) == nil &&
 					types.Scan(pgtype.Int8OID, format(1), m.Parameters[1], &size) == nil {
 					p.mu.Lock()
@@ -386,7 +395,7 @@ func (p *membershipProxy) serve(client net.Conn) {
 					p.mu.Unlock()
 				}
 			}
-			if membershipClass(sql) == "stage" && len(m.Parameters) > 1 {
+			if class == "stage" && len(m.Parameters) > 1 {
 				stage := string(m.Parameters[1])
 				class := ""
 				switch stage {
@@ -401,12 +410,14 @@ func (p *membershipProxy) serve(client net.Conn) {
 					stateMu.Lock()
 					backend := pid
 					stateMu.Unlock()
-					if !p.statement(class, sql, backend, "", iso, ro) {
+					if !p.statement(class, sql, backend, "", "", iso, ro) {
 						return
 					}
 				}
 			}
-			class := membershipClass(sql)
+			if len(m.Parameters) > 0 {
+				sourceID = membershipSourceIdentity(types, class, format(0), m.Parameters[0])
+			}
 			if (class == "reconcile_anchors" || class == "reconcile_sources" || class == "reconcile_entries") && len(m.Parameters) > 0 {
 				cursor = string(m.Parameters[0])
 			}
@@ -418,7 +429,9 @@ func (p *membershipProxy) serve(client net.Conn) {
 			sql = m.String
 		}
 		if sql != "" {
-			class := membershipClass(sql)
+			if class == "" {
+				class = membershipClass(sql)
+			}
 			if class == "begin" {
 				iso, ro = membershipTransaction(sql)
 			}
@@ -426,7 +439,7 @@ func (p *membershipProxy) serve(client net.Conn) {
 			backend := pid
 			activeClass = class
 			stateMu.Unlock()
-			if !p.statement(class, sql, backend, cursor, iso, ro) {
+			if !p.statement(class, sql, backend, cursor, sourceID, iso, ro) {
 				return
 			}
 			// COMMIT and ROLLBACK carry the label of the transaction they end.
@@ -437,5 +450,35 @@ func (p *membershipProxy) serve(client net.Conn) {
 		if _, err := server.Write(raw); err != nil {
 			return
 		}
+	}
+}
+
+func membershipSourceIdentity(types *pgtype.Map, class string, format int16, raw []byte) string {
+	if raw == nil {
+		return ""
+	}
+	var id string
+	switch class {
+	case "source_record_insert":
+		if types.Scan(pgtype.TextOID, format, raw, &id) != nil || len(id) != 64 {
+			return ""
+		}
+		for _, c := range id {
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+				return ""
+			}
+		}
+		return id
+	case "source_request_update":
+		if types.Scan(pgtype.UUIDOID, format, raw, &id) != nil {
+			return ""
+		}
+		parsed, err := uuid.Parse(id)
+		if err != nil {
+			return ""
+		}
+		return parsed.String()
+	default:
+		return ""
 	}
 }
