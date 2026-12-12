@@ -1,7 +1,7 @@
 /** @stack real writes after load, counted reads and the server's event feed */
 import { writeFile } from "node:fs/promises";
 
-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/timing";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import { plannerSession, setLiveSessions } from "./agents";
@@ -160,7 +160,7 @@ async function settled(traffic: Traffic): Promise<void> {
 }
 
 /** The gap between two paced writes: above `BATCH_WINDOW_MS` (100 ms,
- *  `web/src/api/event-feed.ts`), so each write is still its own event batch, and no wider, so the
+ *  `web/src/api/timing.ts`), so each write is still its own event batch, and no wider, so the
  *  span the budget below is derived from is as short as that rule allows. */
 const WRITE_PACING_MS = 150;
 

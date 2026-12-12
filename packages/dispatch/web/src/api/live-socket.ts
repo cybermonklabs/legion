@@ -15,10 +15,7 @@
 
 import type { AgentStreamResponder } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
-import {
-  LIVE_SOCKET_BUILD_RETIRED_CLOSE,
-  LIVE_SOCKET_WEB_BUILD_PARAM,
-} from "@legion/contracts/dispatch-api-limits";
+import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
@@ -28,8 +25,10 @@ import type { SocketRoundTrip } from "../lib/timing-contract";
 import { runningBuild } from "./build";
 import { ApiError } from "./client";
 import { requireBuildReload } from "./event-compatibility";
+import { liveSocketAddress } from "./live-socket-url";
 import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
+import { LIVE_SOCKET_SILENT_MS } from "./timing";
 import type {
   DeliveryLiveBody,
   DeliveryLiveDelta,
@@ -43,11 +42,6 @@ import type {
   LiveServerFrame,
   LiveSubscribe,
 } from "./types";
-
-/** A socket that has carried no frame for this long, three of the server's 15 s heartbeats
- *  (`StreamHeartbeat`), is replaced. Any frame counts, `heartbeat` included: a browser never shows
- *  the page the socket's own pings. */
-export const LIVE_SOCKET_SILENT_MS = 45_000;
 
 /** Reconnecting this long reads as stuck: the page says live updates are not reaching it. */
 export const LIVE_SOCKET_STUCK_MS = 120_000;
@@ -280,11 +274,7 @@ type Subscription = DeliverySubscription | EventsSubscription | AgentSubscriptio
 /** The live route on this page's own origin, as the document socket builds its own, naming the
  *  page's build where it has one. */
 function liveSocketUrl(): string {
-  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-  const build = runningBuild();
-  const query =
-    build === "" ? "" : `?${new URLSearchParams({ [LIVE_SOCKET_WEB_BUILD_PARAM]: build })}`;
-  return `${protocol}//${window.location.host}/ws/live${query}`;
+  return liveSocketAddress(window.location, runningBuild());
 }
 
 /** `fn` after `ms`, and the function that cancels it. */

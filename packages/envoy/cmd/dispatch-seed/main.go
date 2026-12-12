@@ -32,9 +32,16 @@
 // sized so that the Legion facts consumer's admission page of the project at --scale 1 is at
 // least production INFRA's (sizes.admissionPage).
 //
+// With --counts <file> it seeds one named shape in place of that data set (shape.go,
+// write_shape.go): the resolved counts a measure of the web app's work runs on, written as JSON by
+// `bun run shapes:counts` in packages/dispatch and read strictly. The shape's rows go through the
+// writers and indexers above, and its subject issue's spec through the document service, so it
+// reads back whole. --subjects <file> writes the rows the shape names (ShapeSubjects), for the
+// measure to open its pages.
+//
 // Usage:
 //
-//	go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
+//	go run ./cmd/dispatch-seed --database-url <url> [[--profile expert-press] [--scale <f>] | --counts <file> [--subjects <file>]] [--no-migrate]
 package main
 
 import (
@@ -73,8 +80,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
-	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus")
+	profile := flags.String("profile", "", "use expert-press instead of the default measurement corpus (cannot be used with --counts)")
 	scale := flags.Float64("scale", 1, "multiplier on the selected corpus; 0.01 seeds about 200 issues in the default corpus")
+	counts := flags.String("counts", "", "path to a resolved shape counts JSON file (cannot be used with --scale or --profile)")
+	subjects := flags.String("subjects", "", "path to write the seeded shape's subjects JSON file (requires --counts)")
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database or build its search indexes; use it as somebody else migrated it")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
@@ -104,7 +113,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", pgdsn.ConnectError("--database-url", *databaseURL, err))
 		return 2
 	}
-	if !(*scale > 0) || *scale > 1000 {
+	visited := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if *counts != "" && visited["scale"] {
+		fmt.Fprintln(stderr, "dispatch-seed: --counts cannot be used with --scale")
+		return 2
+	}
+	if *counts != "" && visited["profile"] {
+		fmt.Fprintln(stderr, "dispatch-seed: --counts cannot be used with --profile")
+		return 2
+	}
+	if *subjects != "" && *counts == "" {
+		fmt.Fprintln(stderr, "dispatch-seed: --subjects requires --counts")
+		return 2
+	}
+	if *counts == "" && (!(*scale > 0) || *scale > 1000) {
 		fmt.Fprintf(stderr, "dispatch-seed: --scale must be above 0 and at most 1000, not %v\n", *scale)
 		return 2
 	}
@@ -112,7 +135,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "dispatch-seed: --profile must be omitted or set to expert-press")
 		return 2
 	}
-	if err := Seed(ctx, Options{DatabaseURL: *databaseURL, Profile: *profile, Scale: *scale, Migrate: !*noMigrate, Out: stdout}); err != nil {
+	if err := Seed(ctx, Options{
+		DatabaseURL:  *databaseURL,
+		Profile:      *profile,
+		Scale:        *scale,
+		CountsPath:   *counts,
+		SubjectsPath: *subjects,
+		Migrate:      !*noMigrate,
+		Out:          stdout,
+	}); err != nil {
 		fmt.Fprintf(stderr, "dispatch-seed: %v\n", err)
 		return 1
 	}
@@ -161,24 +192,30 @@ func flagRefusal(err error) string {
 // flagNameShape is the shape of a flag's name: a letter, then letters, digits and "-".
 var flagNameShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9-]*$`)
 
-// Options are one run of the seed: the database it fills, how much of the full data set it writes
-// (Scale), whether it brings the database to the current schema itself, and where it reports.
+// Options are one run of the seed: the database it fills, the corpus it writes (Profile, empty for
+// the default one) and how much of it (Scale), or the resolved counts file of the named shape it
+// writes in their place (CountsPath, which takes no Profile and no Scale) and the file it writes
+// that shape's subjects to (SubjectsPath, empty for none), whether it brings the database to the
+// current schema itself, and where it reports.
 type Options struct {
-	DatabaseURL string
-	Profile     string
-	Scale       float64
-	Migrate     bool
-	Out         io.Writer
+	DatabaseURL  string
+	Profile      string
+	Scale        float64
+	CountsPath   string
+	SubjectsPath string
+	Migrate      bool
+	Out          io.Writer
 }
 
-// Seed fills the database Options names and reports every row count, distribution and measurement
-// subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
-// subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
-// data set it is building, and then builds the search indexes as a server's boot does. --no-migrate
-// leaves both to the caller, which is what the two-commit measurement needs: the "before" side
-// migrates from the release before this one and seeds with this tool, and that release's schema
-// may hold no search_items or none of the indexes this release builds on it
-// (TestSeedWithoutMigratingBuildsNoSearchIndex).
+// Seed fills the database Options names. Of the default data set it reports every row count,
+// distribution and measurement subject it wrote (report); of a shape (CountsPath) it writes a line
+// for each step and the subjects file instead (seedCounts). It migrates the database with
+// store.Migrate, the way cmd/dispatch's own subcommands do (openMigrated), rather than by booting a
+// server, whose loops would write to the data set it is building, and then builds the search
+// indexes as a server's boot does. --no-migrate leaves both to the caller, which is what the
+// two-commit measurement needs: the "before" side migrates from the release before this one and
+// seeds with this tool, and that release's schema may hold no search_items or none of the indexes
+// this release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex).
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -187,6 +224,9 @@ type Options struct {
 func Seed(ctx context.Context, options Options) error {
 	if !validProfile(options.Profile) {
 		return errors.New("profile must be empty or expert-press")
+	}
+	if options.CountsPath != "" && options.Profile != "" {
+		return errors.New("a shape (CountsPath) takes no profile")
 	}
 	var s sizes
 	if options.Profile == expertPressProfile {
@@ -197,6 +237,14 @@ func Seed(ctx context.Context, options Options) error {
 	out := options.Out
 	if out == nil {
 		out = io.Discard
+	}
+	var shapeCounts ShapeCounts
+	if options.CountsPath != "" {
+		var err error
+		shapeCounts, err = readShapeCounts(options.CountsPath)
+		if err != nil {
+			return fmt.Errorf("read --counts %s: %w", options.CountsPath, err)
+		}
 	}
 	database, err := store.Open(ctx, options.DatabaseURL)
 	if err != nil {
@@ -219,6 +267,9 @@ func Seed(ctx context.Context, options Options) error {
 		if _, err := database.BuildSearchIndexes(ctx); err != nil {
 			return fmt.Errorf("build the search indexes: %w", err)
 		}
+	}
+	if options.CountsPath != "" {
+		return seedCounts(ctx, database, shapeCounts, options.SubjectsPath, out)
 	}
 	_, err = seed(ctx, database, s, out)
 	return err

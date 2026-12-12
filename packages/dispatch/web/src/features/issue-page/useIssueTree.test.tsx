@@ -9,7 +9,8 @@ import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
 import { referenceTargetsQuery } from "../../api/queries";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import { refreshQueries } from "../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../../api/timing";
 import type {
   Artifact,
   ArtifactBlock,

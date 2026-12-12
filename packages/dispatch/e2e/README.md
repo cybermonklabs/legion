@@ -644,6 +644,10 @@ threads: at most 1.25 times the median with 250, from eleven loads of each.
 `chromium-alone` also runs `e2e/conversation-large.e2e.ts`, which holds the Conversation of an
 issue larger than the largest in production to every card drawn within 10 s of the press, with no
 long task over 500 ms, at 1440 px and at 390 px, and to a failed comments read that the tab says.
+`e2e/tab-work-task-time.e2e.ts` holds the tab-work measure's task-time reader
+(`e2e/tab-work/task-time.ts`) to a page's own work: a page that holds its main thread about 5 s
+with fixed work reads a `TaskDuration` change of at least 4 s, and an idle page over the same wall
+time reads a change below 1 s.
 `firefox-alone` and `webkit-alone` run `e2e/heavy-bodies.e2e.ts` in the other two engines.
 Each sets `default: false`, so a run that names no project runs none of their rows. Each caps
 its own workers at one.
@@ -651,8 +655,9 @@ Run wall-clock tests with one worker so that other rows do not affect the readin
 `e2e/main-thread-hold.ts` fails a measuring row of `e2e/heavy-bodies.e2e.ts` or
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
 `e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`,
-`e2e/selection-in-view-cost.e2e.ts`, `e2e/block-places.e2e.ts` and
-`e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and take the one worker from the
+`e2e/selection-in-view-cost.e2e.ts`, `e2e/block-places.e2e.ts`,
+`e2e/inbox-dismissed-timing.e2e.ts`, `e2e/priority-page-lab.e2e.ts` and
+`e2e/tab-work-task-time.e2e.ts` read their own clocks and take the one worker from the
 command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
@@ -1415,8 +1420,9 @@ worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row
 the run to that: its guard fails a measuring row in a run of more than one worker rather than
 letting it report a reading of what the other workers were running, so such a reading survives
 only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`,
-`agent-workspace-budget.e2e.ts`, `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts` and
-`inbox-dismissed-timing.e2e.ts` read their own clocks rather than using that guard.
+`agent-workspace-budget.e2e.ts`, `selection-in-view-cost.e2e.ts`, `block-places.e2e.ts`,
+`inbox-dismissed-timing.e2e.ts`, `priority-page-lab.e2e.ts` and
+`tab-work-task-time.e2e.ts` read their own clocks rather than using that guard.
 For those files, the refusal at the top of `e2e/playwright.config.ts` (`clockFile`) prints `--workers=1`, and
 `bun run e2e:clock` names it too.
 Each still caps its own workers at one, which holds a project's own rows to one at a time
@@ -1444,6 +1450,8 @@ it reads (the CDP `TaskDuration` metric).
 `block-places.e2e.ts` also runs only in `chromium-alone`, since it profiles placement work with CDP.
 `inbox-dismissed-timing.e2e.ts` also runs only in `chromium-alone`; the focus and row-count
 proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
+`tab-work-task-time.e2e.ts` also runs only in `chromium-alone`: `TaskDuration` is a metric of
+Chromium's DevTools protocol, which the tab-work measure reads in Chromium alone.
 The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and

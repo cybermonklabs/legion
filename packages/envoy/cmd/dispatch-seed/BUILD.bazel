@@ -10,6 +10,7 @@ go_library(
         "report.go",
         "run.go",
         "settle.go",
+        "shape.go",
         "sizes.go",
         "term_statistics.go",
         "text.go",
@@ -21,6 +22,7 @@ go_library(
         "write_items.go",
         "write_legion.go",
         "write_priorities.go",
+        "write_shape.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-seed",
     visibility = ["//visibility:private"],
@@ -63,6 +65,7 @@ go_test(
     name = "dispatch-seed_test",
     srcs = [
         "ask_nodes_test.go",
+        "counts_test.go",
         "decision_step_tick_test.go",
         "expert_press_test.go",
         "keyword_fill_test.go",
@@ -111,4 +114,15 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@org_golang_x_sync//errgroup",
     ],
+)
+
+# The seed count fixtures e2e/__tests__/shapes.test.ts compares with shapes:counts.
+# keep
+filegroup(
+    name = "reads_dispatch_harness",
+    srcs = [
+        "testdata/counts-ci.json",
+        "testdata/counts-empty.json",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
 )

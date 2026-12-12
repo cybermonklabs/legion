@@ -1,5 +1,5 @@
 /** @stack real follower and subscriber writes change what the server delivers */
-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/timing";
 
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {

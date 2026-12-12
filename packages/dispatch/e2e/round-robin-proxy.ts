@@ -20,7 +20,10 @@
  *  - An HTTP request whose path contains `/_test/` (a `DISPATCH_TEST_HOOKS` route: close every
  *    live socket, quiesce every document) goes to both processes whatever its pin, since each
  *    holds its own connections and rooms, or to the remaining process alone while the other is
- *    stopped. The answer is A's, or the first non-2xx of A's and B's.
+ *    stopped. The answer is A's, or the first non-2xx of A's and B's. The one exception is the
+ *    hook that publishes an event (`publishesAnEvent`): it goes to the request's pinned process,
+ *    else to A, or to the remaining process while the other is stopped, and takes no turn from
+ *    the alternation.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
  *    lists every HTTP request forwarded (`[{path, method, upstream}]`, path with its query), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
@@ -106,6 +109,22 @@ const captureRum = process.env.DISPATCH_E2E_RUM_FIXTURE === "1";
 
 function takeTurn(kind: keyof typeof turns): DispatchProcess {
   return dispatchProcesses[turns[kind]++ % dispatchProcesses.length] as DispatchProcess;
+}
+
+/** Whether `pathname` is the test hook that publishes an event (POST /api/v1/events/_test/publish
+ *  and its /api/v2 form, POST /api/v2/_test/events/publish): it appends one event to the log both
+ *  processes share, and each process's event stream relay carries it to that process's sockets
+ *  (api/event_stream_relay.go), so one call sent to both would write two events. Each form is
+ *  read by its segments: `api`, its version, and the path the server's rule for a hook's two
+ *  forms gives that version (packages/envoy/cmd/dispatch/README.md, `DISPATCH_TEST_HOOKS`). */
+function publishesAnEvent(pathname: string): boolean {
+  const [root, api, version, ...rest] = pathname.split("/");
+  if (root !== "" || api !== "api") return false;
+  const path = rest.join("/");
+  return (
+    (version === "v1" && path === "events/_test/publish") ||
+    (version === "v2" && path === "_test/events/publish")
+  );
 }
 
 function runningProcesses(): readonly DispatchProcess[] {
@@ -317,6 +336,11 @@ const listener = Bun.serve<RoundRobinSocket>({
     const body = await requestBody(request);
     if (!pathname.includes("/_test/")) {
       const target = chooseTarget("http", pin);
+      if (target === undefined) return noProcessRunning();
+      return forward(request, target, headers, body);
+    }
+    if (publishesAnEvent(pathname)) {
+      const target = chooseTarget("http", pin ?? "a");
       if (target === undefined) return noProcessRunning();
       return forward(request, target, headers, body);
     }

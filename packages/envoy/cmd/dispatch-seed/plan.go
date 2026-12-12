@@ -99,6 +99,17 @@ type documentPlan struct {
 	// Chain is the document this one's text mentions, for the chains main's eight-hop closure
 	// statement walked (mainClosureQuery in refs/closure_test.go), or -1.
 	Chain int
+	// LiveSpec, when non-nil, is written through docs.Service so it carries live ygo state
+	// (writeLiveSpec), and never by writeDocument; only a --counts shape's subject spec sets it.
+	LiveSpec *liveSpecPlan
+}
+
+// liveSpecPlan carries what writeLiveSpec writes a spec through the run's document service with
+// (seedRun.documents): the author the issue-create steps credit, and the markdown seeded as the
+// document.
+type liveSpecPlan struct {
+	Actor    model.Actor
+	Markdown string
 }
 
 // askPlan is one ask. Exactly one of Issue and Document owns it (asks_one_owner); an anchored ask
@@ -120,6 +131,14 @@ type askPlan struct {
 	Withdrawn bool
 	CreatedAt time.Time
 	Follower  string
+	// Optional overrides a --counts shape sets; every one is zero for the default data set, which
+	// then writes the rows it always wrote.
+	Author    *model.Actor
+	Question  string
+	AskedOf   string
+	AskedOfBy string
+	EventID   int64
+	EventSeq  int
 }
 
 // commentPlan is one comment. Exactly one of Issue and Document owns it; the rest of the fields
@@ -143,6 +162,10 @@ type commentPlan struct {
 	CreatedAt  time.Time
 	MentionTo  int // the mention kind this comment writes, or -1 for none
 	MentionNth int
+	// Optional overrides a --counts shape sets; zero for the default data set.
+	Author          *model.Actor
+	Body            string
+	ResolveMentions bool
 }
 
 // messagePlan is one message of an issue thread: a root, or a reply to a root, and for some a

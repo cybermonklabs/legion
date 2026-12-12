@@ -47,6 +47,7 @@ interface FakeGithubRepo {
   readonly branch_commits?: Record<string, readonly string[]>;
   readonly commits?: readonly string[];
   readonly installation_missing?: boolean;
+  readonly issues?: Record<string, { readonly title: string; readonly body?: string }>;
 }
 
 /** Replaces the fake GitHub's installations wholesale: repositories present are

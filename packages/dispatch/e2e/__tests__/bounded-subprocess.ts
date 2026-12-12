@@ -1,5 +1,5 @@
 /** The module that starts every one-shot subprocess a row or hook of this directory waits for,
- *  but the two stated edges below: the argv, the working directory, the environment the caller
+ *  but the four stated edges below: the argv, the working directory, the environment the caller
  *  chose, how the pipes are read, the bound that stops a child that is stuck, and the line the
  *  run that started a child prints on its own stderr when that child ends. It also holds the
  *  limit a row states for itself, which is read from the bounds of what that row waits for, and
@@ -23,7 +23,7 @@
  * starts, one for each fake a row of the four `outside-path-reach*` test files or of the three
  * `outside-edge-refusals*` ones asks for, the processes `local-instance-support.test.ts` starts
  * through its `Supervisor`, and the stand-in Dispatches `prepareStandIn` of
- * `outside-agent-tailnet-stand-ins.ts` starts. Three subprocesses a row
+ * `outside-agent-tailnet-stand-ins.ts` starts. Four subprocesses a row
  * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
  * hooks of `psql-session.test.ts`, and the scratch databases of `replace-blocks-guard.test.ts`),
  * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
@@ -31,7 +31,13 @@
  * machine with no `/proc`, here (`processTable`), which runs with no bound.
  * Linux lists its processes under `/proc` and never runs that `ps`. The third is
  * the shell of the stand-in Dispatch's synchronous readiness wait in
- * `outside-agent-tailnet-stand-ins.ts`, ended by its own clock within 11 s.
+ * `outside-agent-tailnet-stand-ins.ts`, ended by its own clock within 11 s. The fourth is git,
+ * up to three children one after another, which `readGitRun` of `e2e/tab-work/report.ts` starts
+ * with `spawnSync`. `report.ts` is production code, loaded by the runner `e2e/tools/tab-work.ts`,
+ * and does not import this test module, so those children print no cost line. Their bound is
+ * opt-in: where the caller passes a timeout, `spawnSync` kills each git child with SIGKILL at it,
+ * and `readGitRun` reads the kill as a refusal, `"unknown"`. `tab-work-compare.test.ts` passes
+ * `bounds.short`; the runner passes none.
  *
  * `bun test` collects only a file whose name carries a `test` or `spec` token, `*.test.ts` and
  * its kin, so a plain `.ts` module under `__tests__/` runs nowhere by itself, and
@@ -98,10 +104,9 @@
  * the failure rather than losing it to a kill from outside. The edge check's host-name row, which
  * runs the check twice, states 1 110 000 ms; a hung run of it fails at its own 540 s bound, and
  * the row's limit fires only when the row itself stalls outside its children. Each row that runs
- * the edge check once states 570 000 ms, and the two rows that start seven `short` children one
- * after another state 450 000 ms (the first rows of `harness-signin.test.ts` and of the
- * `DISPATCH_E2E_PROCESSES` block of `round-robin-proxy.test.ts`, each read from its lists through
- * a spread): a hung child of either fails at its own 60 s bound.
+ * the edge check once states 570 000 ms.
+ * Seven sequential `short` children give a row limit of 450 000 ms, and eight give 510 000 ms.
+ * A hung `short` child fails at its own 60 s bound.
  */
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";

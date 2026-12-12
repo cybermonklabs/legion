@@ -26,6 +26,10 @@ const dispatchFrameOutputs = [
   resolve(import.meta.dir, "../schemas/dispatch-frame.schema.json"),
   resolve(import.meta.dir, "../fixtures/dispatch-frame-verdicts.json"),
 ];
+const eventPayloadsOutputs = [
+  resolve(import.meta.dir, "../schemas/dispatch-event-payloads.schema.json"),
+  resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_event_payloads_generated.go"),
+];
 const historicalTreeShapesOutput = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
@@ -40,6 +44,7 @@ const generated = [
   blockSchemaTypes,
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
+  ...eventPayloadsOutputs,
   historicalTreeShapesOutput,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
 ];
@@ -63,6 +68,8 @@ test("gen-go creates missing outputs from the web stage's copied inputs", async 
     coverage: true,
     testdata: true,
     ".changes": true,
+    "dispatch-openapi.json": true,
+    "dispatch-openapi-v2.json": true,
   };
   try {
     mkdirSync(dirname(packageDir), { recursive: true });

@@ -1,7 +1,7 @@
 /** @stack real writes after load must reach the open page within 2 s */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/timing";
 import {
   createArtifactComment,
   createAsk,

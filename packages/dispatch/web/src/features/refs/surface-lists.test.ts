@@ -2420,6 +2420,18 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
       "the reader's own unsent text a write in this tab kept (an edit an older page kept, or a conflict's draft), which no server stored, offered to copy as they wrote it",
     written: "text",
   },
+  {
+    file: `${FEATURES}/writes/write-store.ts`,
+    holds:
+      "the surface subject a reader picks writes by (`WritePick`), the dashboard's own key for a surface such as `answer:<ask id>`, which the store names the group of those writes by (`groupOf`), drawn nowhere",
+    written: "pick.subject",
+  },
+  {
+    file: `${FEATURES}/writes/write-store.ts`,
+    holds:
+      "the surface subject a write is drawn for (`WriteSpec.subject`), the dashboard's own key for a surface such as `answer:<ask id>`, which the store names one group the write sits in by (`groupsOf`), drawn nowhere",
+    written: "write.subject",
+  },
 ];
 
 /** Whether `draw` is one the list of fields that hold no stored text names. */

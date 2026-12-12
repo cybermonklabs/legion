@@ -1,11 +1,12 @@
-// The signals this process was started with ignored, read for e2e/harness-up.ts and
-// e2e/harness-pool.ts, each of which arms listeners that stop the stack on a signal.
+// The signals this process was started with ignored, read for e2e/harness-up.ts,
+// e2e/harness-pool.ts, e2e/tools/tab-work.ts and e2e/tools/capture-live.ts, each of which arms
+// listeners that stop its work on a signal.
 //
 // A listener for a signal undoes an inherited ignore for good: Bun, as Node does, takes the signal
 // over while a listener is armed, and puts back the default action, not the ignore, when the last
 // one is taken off. So a process started under `nohup`, which ignores SIGHUP, or as a
 // non-interactive shell's `&` job, which ignores SIGINT and SIGQUIT, would end on that signal from
-// its first such listener on: the one thing it was started to avoid. Those two modules therefore
+// its first such listener on: the one thing it was started to avoid. Those modules therefore
 // arm a stop listener only where `armsStopListener` says so, as the Go commands arm none for a
 // SIGHUP that `signal.Ignored` names (packages/daemon/cmd/legion/signal_status.go, hangupCancels).
 //

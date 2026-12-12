@@ -53,7 +53,7 @@ type deliverySettingsInput struct {
 // putArchitectureSourceFrom, the save both versions make, this is a bare pool write with no
 // appended event: every sibling settings route scopes its event to the project it changes
 // (projectOwner), but delivery_settings is a true singleton with no project, issue, or artifact to
-// own it, and events/broker.go's eventOwnerKey refuses an event with none of those unless its
+// own it, and events/broker.go's EventOwnerKey refuses an event with none of those unless its
 // payload names a specific session target or is a priority's write (the ownerless-event paths
 // exist for session-addressed messages and the cross-project priority node, not settings) -- there
 // is no project-scoped equivalent for a cross-project configuration table, so this intentionally

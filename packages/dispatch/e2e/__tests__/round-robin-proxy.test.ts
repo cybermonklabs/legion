@@ -154,8 +154,9 @@ afterAll(() => {
   b.server.stop(true);
 });
 
-const get = (path: string, headers: Record<string, string> = {}) =>
-  Bun.fetch(`${origin}${path}`, { headers });
+/** One request to the proxy: `get` and the publish row's POSTs are its callers. */
+const send = (path: string, init: RequestInit = {}) => Bun.fetch(`${origin}${path}`, init);
+const get = (path: string, headers: Record<string, string> = {}) => send(path, { headers });
 const answeredBy = async (path: string, headers: Record<string, string> = {}) =>
   (await get(path, headers)).text();
 const proxyRequests = async () =>
@@ -361,6 +362,32 @@ describe("round-robin proxy", () => {
     expect(await answeredBy("/who")).toBe("a");
   });
 
+  test("a publish hook call reaches one process, and a rotate reaches both", async () => {
+    // The publish hook appends one event to the log both processes share, which each process's
+    // relay carries to its own sockets: it goes to the pinned process, else to A.
+    const call = (path: string, headers: Record<string, string> = {}) =>
+      send(path, { body: "{}", headers, method: "POST" });
+    const unpinned = await call("/api/v1/events/_test/publish");
+    expect([unpinned.status, await unpinned.text()]).toEqual([200, "hook on a"]);
+    const pinned = await call("/api/v2/_test/events/publish", { "X-Dispatch-E2E-Process": "b" });
+    expect([pinned.status, await pinned.text()]).toEqual([200, "hook on b"]);
+    const cookiePinned = await call("/api/v1/events/_test/publish", {
+      Cookie: "dispatch-e2e-api=b",
+    });
+    expect([cookiePinned.status, await cookiePinned.text()]).toEqual([200, "hook on b"]);
+    const rotated = await call("/api/v1/live/_test/rotate", { "X-Dispatch-E2E-Process": "b" });
+    expect([rotated.status, await rotated.text()]).toEqual([200, "hook on a"]);
+    expect(await proxyRequests()).toEqual([
+      { method: "POST", path: "/api/v1/events/_test/publish", upstream: "a" },
+      { method: "POST", path: "/api/v2/_test/events/publish", upstream: "b" },
+      { method: "POST", path: "/api/v1/events/_test/publish", upstream: "b" },
+      { method: "POST", path: "/api/v1/live/_test/rotate", upstream: "a" },
+      { method: "POST", path: "/api/v1/live/_test/rotate", upstream: "b" },
+    ]);
+    // None of them took a turn.
+    expect(await answeredBy("/who")).toBe("a");
+  });
+
   test("a /_proxy/ path is answered by the proxy and never forwarded", async () => {
     expect(await answeredBy("/who")).toBe("a");
     expect((await get("/_proxy/elsewhere")).status).toBe(404);
@@ -507,6 +534,21 @@ describe("round-robin proxy", () => {
     expect(await proxyRequests()).toEqual([
       { method: "POST", path: "/api/v1/live/_test/disconnect", upstream: "b" },
       { method: "POST", path: "/api/v1/live/_test/disconnect", upstream: "b" },
+    ]);
+  });
+
+  test("a publish hook call while a process is stopped reaches the other once, pinned or not", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    const call = (headers: Record<string, string> = {}) =>
+      send("/api/v1/events/_test/publish", { body: "{}", headers, method: "POST" });
+    const unpinned = await call();
+    expect([unpinned.status, await unpinned.text()]).toEqual([200, "hook on b"]);
+    const pinned = await call({ "X-Dispatch-E2E-Process": "a" });
+    expect([pinned.status, await pinned.text()]).toEqual([200, "hook on b"]);
+    expect(a.seen).toEqual([]);
+    expect(await proxyRequests()).toEqual([
+      { method: "POST", path: "/api/v1/events/_test/publish", upstream: "b" },
+      { method: "POST", path: "/api/v1/events/_test/publish", upstream: "b" },
     ]);
   });
 

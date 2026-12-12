@@ -232,7 +232,7 @@ test("a second event during a catch-up stops the first list and runs its own who
 // The tab's reads keep the event refresh's bound of one read of a query a second
 // (`MIN_REFETCH_INTERVAL_MS`) however its starts fall: a start inside the second after a read
 // reads when that second ends, and its own list counts from the start. The feed sends a batch
-// every 100 ms at most (`BATCH_WINDOW_MS` in `api/event-feed.ts`).
+// every 100 ms at most (`BATCH_WINDOW_MS` in `api/timing.ts`).
 test("two events 100 ms apart read once, and again when the second ends with what the second brought", async () => {
   await onFakeClock(async () => {
     let answer = NO_STEPS;

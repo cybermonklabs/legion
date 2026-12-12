@@ -311,9 +311,11 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
  *  what another reader's typing costs a reader who holds a selection, measured by
  *  `selection-in-view-cost.e2e.ts`, what publishing its block and mark placements costs,
  *  profiled by `block-places.e2e.ts`, and how long the Inbox's Dismissed view takes to draw its
- *  first row, measured by `inbox-dismissed-timing.e2e.ts`. They run one row at a time so that
- *  a reading measures the page's own work. They are named here for the reason `stubProjectNames`
- *  above gives: the config selects its projects with this list, a bun test holds each of them to the fields
+ *  first row, measured by `inbox-dismissed-timing.e2e.ts`, and the task time
+ *  `tab-work-task-time.e2e.ts` reads against a page held busy for a wall-clock span.
+ *  They run one row at a time so that a reading measures the page's own work.
+ *  They are named here for the reason `stubProjectNames` above gives: the config selects its
+ *  projects with this list, a bun test holds each of them to the fields
  *  that keep them out of the default selection and at one row at a time, and the three modules
  *  that account for the whole suite list these projects beside the default ones, since a listing
  *  that names no project holds no row of theirs once they are out of the default selection. A
@@ -338,6 +340,7 @@ export const clockSpecNames: readonly string[] = [
   "nested-directive",
   "priority-page-lab",
   "selection-in-view-cost",
+  "tab-work-task-time",
 ];
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in

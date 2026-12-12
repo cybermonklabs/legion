@@ -3,7 +3,8 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
-import { MIN_REFETCH_INTERVAL_MS, refreshQueries, trackQueryFetches } from "./query-refresh";
+import { refreshQueries, trackQueryFetches } from "./query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "./timing";
 import type { DispatchEvent } from "./types";
 
 // The scheduler runs on the clock - it holds a second fetch of one query to

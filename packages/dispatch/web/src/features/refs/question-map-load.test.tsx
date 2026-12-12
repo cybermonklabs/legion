@@ -7,11 +7,8 @@ import { MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
-import {
-  MIN_REFETCH_INTERVAL_MS,
-  refreshQueries,
-  trackQueryFetches,
-} from "../../api/query-refresh";
+import { refreshQueries, trackQueryFetches } from "../../api/query-refresh";
+import { MIN_REFETCH_INTERVAL_MS } from "../../api/timing";
 import type { AskRead, DispatchEvent, EventType, ReferenceQuestions } from "../../api/types";
 import { appClient } from "../issue-page/window-focus-fixture";
 import { MarkdownBody } from "./MarkdownBody";

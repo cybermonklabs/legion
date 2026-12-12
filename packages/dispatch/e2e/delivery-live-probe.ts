@@ -62,11 +62,8 @@ import {
 } from "@legion/contracts";
 
 import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
-import {
-  LIVE_SOCKET_SILENT_MS,
-  RECONNECT_SPREAD_MS,
-  reconnectDelayMs,
-} from "../web/src/api/live-socket";
+import { RECONNECT_SPREAD_MS, reconnectDelayMs } from "../web/src/api/live-socket";
+import { LIVE_SOCKET_SILENT_MS } from "../web/src/api/timing";
 import type {
   DeliveryLiveBody,
   DeliveryLiveCounts,

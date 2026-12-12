@@ -83,6 +83,7 @@ go_library(
         "envelope_v2.go",
         "envoy_resolve.go",
         "event_marks.go",
+        "event_publish_hook.go",
         "event_stream_relay.go",
         "event_trees.go",
         "events.go",
@@ -319,6 +320,7 @@ go_library(
         "route_api_v1_deploys+get.go",
         "route_api_v1_deploys+post.go",
         "route_api_v1_events_log+get.go",
+        "route_api_v1_events_~test_publish+post.go",
         "route_api_v1_github_app-installation_{owner}_{repo}+get.go",
         "route_api_v1_going_capability+get.go",
         "route_api_v1_going_catalogue+get.go",
@@ -833,6 +835,7 @@ go_library(
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
         "@com_github_swaggest_openapi_go//openapi31",
         "@org_golang_x_sync//errgroup",
@@ -1157,6 +1160,7 @@ go_test(
         "event_horizon_helpers_test.go",
         "event_insert_guard_test.go",
         "event_list_bounds_test.go",
+        "event_publish_hook_test.go",
         "event_stream_relay_cadence_test.go",
         "event_stream_relay_test.go",
         "events_exclude_test.go",
@@ -1841,6 +1845,7 @@ go_test(
         "//packages/contracts:fixtures/ask-reply-recipients.json",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/contracts:fixtures/dispatch-openapi-v2-cli-members.json",  # keep
+        "//packages/contracts:fixtures/event-payloads.json",  # keep
         "//packages/contracts:fixtures/live/event.json",  # keep
         "//packages/contracts:fixtures/priority-ids.json",  # keep
         "//packages/contracts:srcs",  # keep

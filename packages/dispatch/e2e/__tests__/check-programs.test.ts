@@ -87,24 +87,24 @@ async function census(repo: string): Promise<{ code: number; lines: string[] }> 
 test(
   "CP1: a tree whose every tracked TypeScript file is a root of exactly one program passes and prints each program's count",
   async () => {
-    expect(await census(committed(scratch, clean))).toEqual({
+    expect(await census(await committed(scratch, clean))).toEqual({
       code: 0,
       lines: [...cleanPrograms, counts(4, 4)],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
   "CP2: a tracked file no program holds is named and fails the census",
   async () => {
     const tree = { ...clean, "packages/dispatch/web/orphan.ts": "export const orphan = 1;\n" };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [...cleanPrograms, counts(5, 4), "in no program: packages/dispatch/web/orphan.ts"],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -114,7 +114,7 @@ test(
       ...clean,
       "packages/dispatch/e2e/tsconfig.json": json({ include: ["**/*.ts", "../web/src/app.ts"] }),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -126,7 +126,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // The parse keeps the `.ts` of two files whose names differ only in their extension and drops the
@@ -139,7 +139,7 @@ test(
       "packages/dispatch/web/src/view.ts": "export const view = 2;\n",
       "packages/proof-editor/src/editor.d.ts": "export declare const editor: number;\n",
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -151,7 +151,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // The package's typecheck target names its own `tsc -b` and builds only the app's program.
@@ -164,7 +164,7 @@ test(
         target("typecheck", 'command = ["bun", "x", "tsc", "-b", "web/tsconfig.app.json"]')
       ),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -173,7 +173,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // A second target compiles the solution as a project of its own (`-p .`), which is no program once
@@ -188,7 +188,7 @@ test(
         target("typecheck_solution", 'command = ["bun", "x", "tsc", "--noEmit", "-p", "."]')
       ),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -198,7 +198,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -211,7 +211,7 @@ test(
         target("typecheck_again", 'script = "typecheck"')
       ),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -221,7 +221,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // The typecheck target's `tsc -b` builds the solution, so a reference added to it is compiled too.
@@ -245,7 +245,7 @@ test(
       "packages/dispatch/web/tsconfig.test.json": json({ include: ["src/**/*.test.ts"] }),
       "packages/dispatch/web/src/app.test.ts": "export const appTest = 1;\n",
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -256,7 +256,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // Both trees hold the editor's `tsconfig.json` beside its `tsconfig.check.json`, so a census that
@@ -273,7 +273,7 @@ test(
         scripts: { typecheck: "bunx tsc --noEmit --project tsconfig.check.json" },
       }),
     };
-    expect(await census(committed(scratch, named))).toEqual({
+    expect(await census(await committed(scratch, named))).toEqual({
       code: 0,
       lines: [...cleanPrograms, counts(4, 4)],
     });
@@ -281,7 +281,7 @@ test(
       ...named,
       "packages/proof-editor/package.json": json({ scripts: { typecheck: "bunx tsc --noEmit" } }),
     };
-    expect(await census(committed(scratch, unnamed))).toEqual({
+    expect(await census(await committed(scratch, unnamed))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -291,7 +291,7 @@ test(
       ],
     });
   },
-  rowLimit("short", "short")
+  rowLimit("short", "short", "short", "short", "short", "short", "short", "short")
 );
 
 test(
@@ -301,7 +301,7 @@ test(
       ...clean,
       "packages/dispatch/e2e/tsconfig.json": json({ include: ["**/*.tsx"] }),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -316,7 +316,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // One `tsconfig.json` that includes every file, which the typecheck target's `tsc -b` builds.
@@ -336,7 +336,7 @@ test(
         include: ["web/src/**/*.ts", "web/src/**/*.tsx", "e2e/**/*.ts"],
       }),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/tsconfig.json, root files: 3",
@@ -345,7 +345,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // `tsc --showConfig` leaves `web/scripts/today.ts` out of the `files` it prints for these
@@ -370,7 +370,7 @@ test(
       "packages/dispatch/web/vite.config.ts": "export default {};\n",
       "packages/dispatch/scripts/search.ts": "export const search = 1;\n",
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 0,
       lines: [
         "program packages/dispatch/web/tsconfig.app.json, root files: 2",
@@ -381,7 +381,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // The app program also lists a JSON file and a file of the repository's own `scripts`, as the
@@ -400,7 +400,7 @@ test(
       "packages/dispatch/web/src/data.json": json({ data: 1 }),
       "scripts/notices.ts": "export const notices = 1;\n",
     };
-    const repo = committed(scratch, tree);
+    const repo = await committed(scratch, tree);
     expect(parseProgram(join(repo, "packages/dispatch/web/tsconfig.app.json")).roots).toEqual(
       expect.arrayContaining([
         join(repo, "packages/dispatch/web/src/data.json"),
@@ -409,7 +409,7 @@ test(
     );
     expect(await census(repo)).toEqual({ code: 0, lines: [...cleanPrograms, counts(4, 4)] });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // The typecheck target names e2e's program by its directory.
@@ -422,12 +422,12 @@ test(
         target("typecheck", 'command = ["bun", "x", "tsc", "-b", "web/tsconfig.app.json", "e2e"]')
       ),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 0,
       lines: [...cleanPrograms, counts(4, 4)],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 // The census reads a target's script from a literal alone, so one it cannot read refuses the
@@ -439,7 +439,7 @@ test(
       ...clean,
       "packages/dispatch/BUILD.bazel": build(target("typecheck", "script = _TYPECHECK")),
     };
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -449,7 +449,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
 
 test(
@@ -458,7 +458,7 @@ test(
     const tree = Object.fromEntries(
       Object.entries(clean).filter(([path]) => path !== "packages/proof-editor/BUILD.bazel")
     );
-    expect(await census(committed(scratch, tree))).toEqual({
+    expect(await census(await committed(scratch, tree))).toEqual({
       code: 1,
       lines: [
         ...cleanPrograms,
@@ -468,5 +468,5 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("short", "short", "short", "short")
 );
