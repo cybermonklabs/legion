@@ -147,3 +147,49 @@ func TestEndedWithAnswersCtxsErrorAloneOnlyForACallItsCtxEnded(t *testing.T) {
 		}
 	}
 }
+
+// Abandoned reports a call as abandoned where the wait did not answer it or where its own error is
+// its ctx's end (EndedWith), and returns the error as EndedWith names it. Each row fails under one
+// wrong rule:
+//   - an answered call with no error under a live ctx: an Abandoned that drops err != nil, under
+//     which nil equals the live ctx's nil Err and every call that answered is refused;
+//   - a wait lost with its connection under a live ctx (answered false): one that ignores answered
+//     and asks only whether err is ctx's end;
+//   - a leader read whose own error is ctx's, ctx's deadline passed: one that skips EndedWith, under
+//     which the read's own words never equal ctx.Err();
+//   - an answered read's own refusal under an ended ctx: one that reports every call abandoned once
+//     ctx has ended, rather than only a call ctx ended;
+//   - a reconnect that carries ctx's error, answered: one that asks errors.Is(err, ctx.Err()) in
+//     place of EndedWith, which drops why the call ended.
+func TestAbandonedReportsOnlyAnUnansweredCallOrOneItsCtxEnded(t *testing.T) {
+	t.Parallel()
+	passed, cancelPassed := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer cancelPassed()
+	live, cancelLive := context.WithCancel(context.Background())
+	defer cancelLive()
+	leaderRead := func(err error) error {
+		return fmt.Errorf("read key role-x of KV bucket envoy_roles from its stream's leader: %w", err)
+	}
+	lost := fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection)
+	ended := leaderRead(passed.Err())
+	reconnect := leaderRead(reconnectingSend{refusal: passed.Err()})
+	for _, row := range []struct {
+		name          string
+		ctx           context.Context
+		answered      bool
+		err           error
+		wantAbandoned bool
+		wantErr       error
+	}{
+		{"an answered call with no error under a live ctx", live, true, nil, false, nil},
+		{"a wait lost with its connection under a live ctx", live, false, lost, true, lost},
+		{"a leader read ctx's deadline ended", passed, true, ended, true, passed.Err()},
+		{"an answered read's own refusal under an ended ctx", passed, true, nats.ErrKeyNotFound, false, nats.ErrKeyNotFound},
+		{"an answered reconnect that carries ctx's error", passed, true, reconnect, false, reconnect},
+	} {
+		abandoned, err := Abandoned(row.ctx, row.answered, row.err)
+		if abandoned != row.wantAbandoned || err != row.wantErr {
+			t.Errorf("%s: Abandoned(ctx whose Err is %v, answered %t, %v) = %t, %v; want %t, %v", row.name, row.ctx.Err(), row.answered, row.err, abandoned, err, row.wantAbandoned, row.wantErr)
+		}
+	}
+}

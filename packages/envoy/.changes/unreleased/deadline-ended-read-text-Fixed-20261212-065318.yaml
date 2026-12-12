@@ -1,11 +1,12 @@
 kind: Fixed
 body: |-
-  A role claim, interest, session or chunk read or write that the caller's deadline ends is now
-  always refused with the operation's own words and `context deadline exceeded`. Before, where the
-  read inside the bound took the same context, the refusal carried the leader read's wording
-  instead (`read key ... from its stream's leader: context deadline exceeded`) whenever that read
-  saw the deadline before the bound did. A deadline a read set for itself, a reconnect and a
-  refusal keep their own words.
+  A role claim, interest, session, chunk or role-bucket read or write that the caller's deadline
+  ends is now always refused with the operation's own words and `context deadline exceeded`.
+  Before, where the call inside the bound took the same context, the refusal carried the inner
+  call's own wording instead, or none (a leader read's `read key ... from its stream's leader:
+  context deadline exceeded`, or a role bucket open's bare `context deadline exceeded`), whenever
+  that call saw the deadline before the bound did. A deadline a read set for itself, a reconnect
+  and a refusal keep their own words.
 time: 2026-12-12T06:53:18Z
 custom:
     Issue: deadline-ended-read-text

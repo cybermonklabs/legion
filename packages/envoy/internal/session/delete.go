@@ -27,7 +27,7 @@ import (
 // than deleted at no revision, which would take the entry a registration wrote between that read
 // and the delete. One still waiting for a connection nats.go is reconnecting when ctx ends is
 // never sent. One ctx ended reads `delete session <session> from the bucket: <ctx's error>`
-// whichever of the wait and the delete's leader read saw ctx end first (bus.EndedWith).
+// whichever of the wait and the delete's leader read saw ctx end first (bus.Abandoned).
 func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 	// The fence read before the delete is the bucket's this handle reaches only when the read under
 	// way began in its epoch (kvwatch.Copy.FenceFor).
@@ -36,7 +36,8 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 	revision := r.cache.FenceFor(epoch, sessionID)
 	r.mu.RUnlock()
 	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID) })
-	if err = bus.EndedWith(ctx, err); !answered || (err != nil && err == ctx.Err()) {
+	abandoned, err := bus.Abandoned(ctx, answered, err)
+	if abandoned {
 		return fmt.Errorf("delete session %s from the bucket: %w", sessionID, err)
 	}
 	if err != nil {
@@ -155,7 +156,7 @@ func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 // entry stayed, and the caller keeps whatever it names; an error means the bucket did not answer,
 // ctx's end among them, and the outcome is EntryUnanswered. A read or a delete ctx ended is named
 // as one the wait abandoned is, with ctx's error alone, whichever of the wait and the leader read
-// inside it saw ctx end first (bus.EndedWith). The cache follows the bucket afterwards exactly as
+// inside it saw ctx end first (bus.Abandoned). The cache follows the bucket afterwards exactly as
 // it does after Delete. A delete ctx abandoned may still land after this answer, and that is safe:
 // it deletes only the revision it compared.
 //
@@ -180,7 +181,8 @@ func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, condit
 	fromLeader, lost := false, false
 	for {
 		entry, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return r.readForStop(ctx, kv, sessionID, fromLeader) })
-		if err = bus.EndedWith(ctx, err); !answered || (err != nil && err == ctx.Err()) {
+		abandoned, err := bus.Abandoned(ctx, answered, err)
+		if abandoned {
 			return EntryUnanswered, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 		}
 		if errors.Is(err, nats.ErrKeyNotFound) {
@@ -230,7 +232,7 @@ func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, condit
 		deletedAt, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
 			return kv.DeleteAt(ctx, sessionID, revision)
 		})
-		if err = bus.EndedWith(ctx, err); !answered || (err != nil && err == ctx.Err()) {
+		if abandoned, err = bus.Abandoned(ctx, answered, err); abandoned {
 			return EntryUnanswered, fmt.Errorf("delete session %s from the bucket at revision %d: %w", sessionID, revision, err)
 		}
 		switch {

@@ -347,8 +347,10 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			if !freeze.callerEndsWrite {
 				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
 				// The route's deadline ends the frozen read. The store names that read with the
-				// deadline's error alone, whether its wait or the leader read itself saw the deadline
-				// first (store's leaderClaimReadFailed). A JetStream timeout lacks that diagnostic.
+				// deadline's error alone (bus.EndedWith in store.Registry.roleClaimToWrite): a hard
+				// claim's leader read takes the route's ctx, so its wait or the read itself may see
+				// the deadline first; a soft claim's direct get takes none, so only the wait ends it.
+				// A JetStream timeout lacks that diagnostic.
 				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
 				if !strings.HasSuffix(refusal, want) {
 					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)

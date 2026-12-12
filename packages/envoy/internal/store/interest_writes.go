@@ -27,7 +27,7 @@ import (
 // is safe: it deletes only the revision it read, so a write that landed since is kept, and its
 // chunks are left to the reaper's collection. One ctx ended reads `delete <session>'s interest
 // record: <ctx's error>` whichever of the wait and the delete's leader read saw ctx end first
-// (bus.EndedWith). A record the read found absent is left alone, delete and all, so a registration
+// (bus.Abandoned). A record the read found absent is left alone, delete and all, so a registration
 // that stored the session's row between that read and this delete keeps it; the cache is brought
 // in line with the bucket either way (reconcileDeleted).
 func (r *Registry) deleteInterest(ctx context.Context, sessionID string) error {
@@ -39,7 +39,8 @@ func (r *Registry) deleteInterest(ctx context.Context, sessionID string) error {
 	held, _ := r.cache.Get(sessionID)
 	r.mu.RUnlock()
 	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID) })
-	if err = bus.EndedWith(ctx, err); !answered || (err != nil && err == ctx.Err()) {
+	abandoned, err := bus.Abandoned(ctx, answered, err)
+	if abandoned {
 		return fmt.Errorf("delete %s's interest record: %w", sessionID, err)
 	}
 	if err != nil {

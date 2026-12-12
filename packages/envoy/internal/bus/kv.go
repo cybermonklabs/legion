@@ -660,10 +660,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 // then, which wins (boundedBeside). The two are one call ended by one deadline, so its caller names
 // the error EndedWith gives as it names an abandoned call, and a call its ctx ended reads
 // `<the caller's words>: <ctx's error>` whichever goroutine saw ctx end first. A caller that names
-// only an abandoned call (answered false) and passes a call's own errors through tells the error
-// EndedWith gave by err != nil && err == ctx.Err(): ctx.Err() answers the same value at every call
-// once ctx has ended, and a call's own error equal to it is ctx's end too. answered stays the
-// wait's own: an answered call is one that answered, whatever its error is named.
+// only an abandoned call and passes a call's own errors through asks Abandoned instead.
 //
 // Every other err is returned as it is: one that ended at a bound the call armed itself where ctx
 // carries no deadline (ReadFromLeader's), which is not ctx's error; a reconnect, which carries ctx's
@@ -674,6 +671,20 @@ func EndedWith(ctx context.Context, err error) error {
 		return ended
 	}
 	return err
+}
+
+// Abandoned is EndedWith for a caller that names only an abandoned call and passes a call's own
+// errors through: it reports whether the caller names the call as abandoned, which is a wait that
+// did not answer (answered false: ctx's end, a wait for a reconnecting connection that ctx ended,
+// or the loss of the connection) or a call whose own error is ctx's end (EndedWith), and returns
+// err as EndedWith names it. ctx.Err() answers the same value at every call once ctx has ended, so
+// a call's own error equal to it is ctx's end too. A nil err is never ctx's end, though under a
+// live ctx ctx.Err() is nil as well, so an answered call with no error is never abandoned.
+// answered stays the wait's own: an answered call is one that answered, whatever its error is
+// named.
+func Abandoned(ctx context.Context, answered bool, err error) (bool, error) {
+	err = EndedWith(ctx, err)
+	return !answered || (err != nil && err == ctx.Err()), err
 }
 
 // BoundedOnConnection is BoundedOn for a call on client's connection, the one client serves with

@@ -181,7 +181,7 @@ func (r *Registry) getLatest(ctx context.Context, sessionID string, read interes
 // session's key here, and the leader reads of a chunked record's chunks (decodeEntry, kvchunk.Read).
 // The read of the key waits on ctx itself where it reads the stream's leader (readLeader, and the
 // second read of a value that is no row of the session), so a read ctx ended is named as one the
-// wait abandoned is, with ctx's error alone, whichever of the two saw ctx end first (bus.EndedWith).
+// wait abandoned is, with ctx's error alone, whichever of the two saw ctx end first (bus.Abandoned).
 func (r *Registry) readInterest(ctx context.Context, sessionID string, read interestRead, latest bool) (storedRow, uint64, error) {
 	if kvchunk.IsChunkKey(sessionID) {
 		return storedRow{}, 0, nats.ErrKeyNotFound
@@ -201,9 +201,9 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 	var revision uint64
 	if read == readLeader {
 		leader, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.ReadFromLeader(ctx, sessionID) })
-		err = bus.EndedWith(ctx, err)
+		abandoned, err := bus.Abandoned(ctx, answered, err)
 		switch {
-		case !answered, err != nil && err == ctx.Err():
+		case abandoned:
 			return storedRow{}, 0, fmt.Errorf("read %s's interest record from the stream's leader: %w", sessionID, err)
 		case err != nil:
 			return storedRow{}, 0, err
@@ -224,7 +224,8 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 			entry, err := kv.ReadStored(ctx, sessionID, rowOf(sessionID))
 			return bus.LatestEntry{Entry: entry}, err
 		})
-		if err = bus.EndedWith(ctx, err); !answered || (err != nil && err == ctx.Err()) {
+		abandoned, err := bus.Abandoned(ctx, answered, err)
+		if abandoned {
 			return storedRow{}, 0, fmt.Errorf("read %s's interest record: %w", sessionID, err)
 		}
 		if err != nil {

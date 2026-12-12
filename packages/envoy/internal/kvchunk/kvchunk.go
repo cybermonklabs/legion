@@ -322,7 +322,7 @@ func (l Layout) join(chunk func(key string) ([]byte, error)) ([]byte, error) {
 // and ends at the loss of the connection it went out on (bus.BoundedOn), as the read of the key it
 // follows does: a store decides its write or its delete on what this answers. A read ctx ended is
 // named as one the wait abandoned is, with ctx's error alone, whichever of the wait and the leader
-// read saw ctx end first (bus.EndedWith).
+// read saw ctx end first (bus.Abandoned).
 //
 // The read again of the record's key is a leader read too, so a rewrite that made the record a
 // whole value of more than three quarters of the max payload answers it base64-encoded past that
@@ -330,9 +330,12 @@ func (l Layout) join(chunk func(key string) ([]byte, error)) ([]byte, error) {
 // max payload on what it forwards, would not. The hubs envoy-infra renders configure no leafnode
 // (infra/gcp's clustered hub turns its leafnode port off).
 func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revision uint64) ([]byte, Layout, uint64, error) {
+	// fromLeader reports whether the read is named as abandoned (bus.Abandoned) beside its error as
+	// bus.EndedWith names it, which the read again of the key wraps in its own words either way.
 	fromLeader := func(key string) (nats.KeyValueEntry, bool, error) {
 		read, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, key) })
-		return read, answered, bus.EndedWith(ctx, err)
+		abandoned, err := bus.Abandoned(ctx, answered, err)
+		return read, abandoned, err
 	}
 	for attempt := 1; ; attempt++ {
 		layout, err := ReadLayout(value)
@@ -343,9 +346,9 @@ func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revisi
 			return value, layout, revision, nil
 		}
 		record, err := layout.join(func(chunk string) ([]byte, error) {
-			read, answered, err := fromLeader(chunk)
+			read, abandoned, err := fromLeader(chunk)
 			switch {
-			case !answered, err != nil && err == ctx.Err():
+			case abandoned:
 				return nil, fmt.Errorf("read %s from the stream's leader: %w", chunk, err)
 			case errors.Is(err, nats.ErrKeyNotFound):
 				return nil, fmt.Errorf("%w: the bucket holds no %s", errMissing, chunk)
@@ -360,9 +363,9 @@ func Read(ctx context.Context, kv bus.KeyValue, key string, value []byte, revisi
 		if !errors.Is(err, errMissing) {
 			return record, layout, revision, err
 		}
-		latest, answered, readErr := fromLeader(key)
+		latest, abandoned, readErr := fromLeader(key)
 		switch {
-		case !answered:
+		case abandoned:
 			return nil, Layout{}, 0, fmt.Errorf("read %s again after a chunk was not there: %w", key, readErr)
 		case errors.Is(readErr, nats.ErrKeyNotFound):
 			return nil, Layout{}, 0, readErr
