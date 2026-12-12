@@ -1292,6 +1292,7 @@ go_srcs(
         "//packages/envoy/infra/gcp:__pkg__",
         "//packages/envoy/infra/host/heldportwrapper:__pkg__",
         "//packages/envoy/internal/listenertest:__pkg__",
+        "//packages/envoy/loadtest/envoyload:__pkg__",
     ],
     deps = ["//packages/envoy/cmd/listener"],
 )

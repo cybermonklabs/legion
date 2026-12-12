@@ -1,0 +1,725 @@
+package envoyload
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/cmd/envoy-probe/probe"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// probeTestBase is where the fake wall clock of each stop row starts.
+var probeTestBase = time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+
+// controlRequest is one request a fake probe control took: the fake wall clock's moment, the
+// method, the route and the body, and whether its process had been killed.
+type controlRequest struct {
+	at     time.Time
+	method string
+	route  string
+	body   string
+	dead   bool
+}
+
+// fakeControl is a probe control server that records each request and answers each POST 204, as
+// the observation build answers every route but /test/clock. before, when set, runs before the
+// answer, so a row can make an answer late on the fake wall clock.
+type fakeControl struct {
+	clock  *clocktest.Fake
+	server *httptest.Server
+	before func(route string)
+
+	mu       sync.Mutex
+	requests []controlRequest
+}
+
+func newFakeControl(t *testing.T, clk *clocktest.Fake) *fakeControl {
+	t.Helper()
+	f := &fakeControl{clock: clk}
+	f.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.requests = append(f.requests, controlRequest{at: clk.Now(), method: r.Method, route: r.URL.Path, body: string(body)})
+		before := f.before
+		f.mu.Unlock()
+		if before != nil {
+			before(r.URL.Path)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func (f *fakeControl) taken() []controlRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.requests)
+}
+
+// await waits until the fake has taken n requests and answers them.
+func (f *fakeControl) await(t *testing.T, what string, n int) []controlRequest {
+	t.Helper()
+	return testwait.Until(t, what, func() ([]controlRequest, bool) {
+		requests := f.taken()
+		return requests, len(requests) >= n
+	})
+}
+
+// process is a probe process whose control is the fake's.
+func (f *fakeControl) process(lines *ProbeLines) *ProbeProcess {
+	return &ProbeProcess{Control: NewProbeControl(strings.TrimPrefix(f.server.URL, "http://"), f.clock), Lines: lines}
+}
+
+// fedLine is one line the probe writes on its standard output, as package probe writes it.
+type fedLine struct {
+	Event   string     `json:"event"`
+	Server  string     `json:"server,omitempty"`
+	Addr    string     `json:"addr,omitempty"`
+	Path    string     `json:"path,omitempty"`
+	ID      string     `json:"id,omitempty"`
+	Result  string     `json:"result,omitempty"`
+	Status  int        `json:"status,omitempty"`
+	SentAt  *time.Time `json:"sent_at,omitempty"`
+	At      *time.Time `json:"at,omitempty"`
+	Seconds *float64   `json:"seconds,omitempty"`
+	Overdue bool       `json:"overdue,omitempty"`
+	Copies  int        `json:"copies,omitempty"`
+}
+
+// feed writes l to lines as the probe's standard output carries it, one JSON object and a newline.
+func feed(t *testing.T, lines io.Writer, l fedLine) {
+	t.Helper()
+	raw, err := json.Marshal(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lines.Write(append(raw, '\n')); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func messageID(run, path string, n int) string { return run + "-" + path + "-" + strconv.Itoa(n) }
+
+func sendLine(run, path string, n int, sentAt time.Time) fedLine {
+	return fedLine{Event: "send", Path: path, ID: messageID(run, path, n), Result: probe.ResultAccepted, Status: http.StatusAccepted, SentAt: &sentAt}
+}
+
+func receiptLine(run, path string, n int, sentAt, at time.Time) fedLine {
+	seconds := at.Sub(sentAt).Seconds()
+	return fedLine{Event: "receipt", Path: path, ID: messageID(run, path, n), SentAt: &sentAt, At: &at, Seconds: &seconds}
+}
+
+func heldLine(run, path string, n int, sentAt, until time.Time) fedLine {
+	return fedLine{Event: "held", Path: path, ID: messageID(run, path, n), SentAt: &sentAt, At: &until, Copies: 1}
+}
+
+// stopOf runs stop on a goroutine of its own and answers the channel its record comes on.
+func stopOf(stop func() ProbeStopRecord) <-chan ProbeStopRecord {
+	done := make(chan ProbeStopRecord, 1)
+	go func() { done <- stop() }()
+	return done
+}
+
+// fakeProbe is a probe process of the observation build as its control answers: a clock that
+// moves only through POST /test/clock, sends every 15 s of it once the clock passes them unless
+// paused, each written to lines as the probe writes a send line, 204 to every other POST, and
+// every request recorded on the fake wall clock. Its first send is armed 15 s after the clock it
+// starts at, as the probe's startSending arms it.
+type fakeProbe struct {
+	wall   *clocktest.Fake
+	run    string
+	lines  *ProbeLines
+	server *httptest.Server
+
+	mu       sync.Mutex
+	now      time.Time
+	nextSend time.Time
+	sends    int
+	paused   bool
+	dead     bool
+	requests []controlRequest
+}
+
+func newFakeProbe(t *testing.T, wall *clocktest.Fake, run string, start time.Time) *fakeProbe {
+	t.Helper()
+	p := &fakeProbe{wall: wall, run: run, lines: NewProbeLines(wall), now: start, nextSend: start.Add(probe.DefaultInterval)}
+	p.server = httptest.NewServer(http.HandlerFunc(p.serve))
+	t.Cleanup(p.server.Close)
+	return p
+}
+
+func (p *fakeProbe) serve(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.requests = append(p.requests, controlRequest{at: p.wall.Now(), method: r.Method, route: r.URL.Path, body: string(body), dead: p.dead})
+	if p.dead {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	switch r.Method + " " + r.URL.Path {
+	case "GET /test/clock":
+	case "POST /test/clock":
+		var move struct {
+			Set *time.Time `json:"set"`
+		}
+		if json.Unmarshal(body, &move) != nil || move.Set == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for !p.nextSend.After(*move.Set) {
+			if !p.paused {
+				p.sends++
+				for _, path := range []string{probe.PathDirect, probe.PathRole} {
+					raw, _ := json.Marshal(sendLine(p.run, path, p.sends, p.nextSend))
+					_, _ = p.lines.Write(append(raw, '\n'))
+				}
+			}
+			p.nextSend = p.nextSend.Add(probe.DefaultInterval)
+		}
+		if move.Set.After(p.now) {
+			p.now = *move.Set
+		}
+	case "POST /test/sends":
+		var pause struct {
+			Paused bool `json:"paused"`
+		}
+		_ = json.Unmarshal(body, &pause)
+		p.paused = pause.Paused
+		w.WriteHeader(http.StatusNoContent)
+		return
+	case "POST /test/holds", "POST /test/holds/release", "POST /test/holds/next", "POST /test/role":
+		w.WriteHeader(http.StatusNoContent)
+		return
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"now": p.now, "armed": []time.Time{p.now.Add(time.Second), p.nextSend}})
+}
+
+func (p *fakeProbe) taken() []controlRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.requests)
+}
+
+func (p *fakeProbe) killed() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.dead
+}
+
+func (p *fakeProbe) process() *ProbeProcess {
+	return &ProbeProcess{
+		Control: NewProbeControl(strings.TrimPrefix(p.server.URL, "http://"), p.wall),
+		Lines:   p.lines,
+		Kill: func() error {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.dead = true
+			return nil
+		},
+	}
+}
+
+// routes is each request's method, route and body, for a failure's text and an order's check.
+func routes(requests []controlRequest) []string {
+	out := make([]string, 0, len(requests))
+	for _, r := range requests {
+		out = append(out, strings.TrimSpace(r.method+" "+r.route+" "+r.body))
+	}
+	return out
+}
+
+// TestEachProbeStopIsTimedToItsPhase holds the stops P1 to P5 of H11 (COUNTERS.md, "The probe and
+// its stops") on a fake wall clock, fed the probe's output lines and Prometheus's lastScrape: each
+// stop acts on the line it is timed to within 1 s and undoes its act 3 minutes later, a late act
+// fails its stop, P4 reads no clock while its process is down and seeds the restarted probe before
+// its first send, and P5 answers one message at 58 s at each phase of the scrape it can reach.
+func TestEachProbeStopIsTimedToItsPhase(t *testing.T) {
+	t.Parallel()
+	const run = "run0"
+	hold := 3 * time.Minute
+
+	// A hold stop (P1, P2, P3): the lines before its phase and the lines in it that are not its
+	// trigger move nothing; its trigger line does, at once, and its undo comes 3 minutes later.
+	type holdRow struct {
+		stop      string
+		alert     string
+		run       func(ProbeStops, context.Context, *ProbeProcess, LineMark) ProbeStopRecord
+		before    []fedLine
+		trigger   fedLine
+		act, undo string
+	}
+	sentAt := probeTestBase.Add(-15 * time.Second)
+	at := probeTestBase.Add(-14900 * time.Millisecond)
+	for _, row := range []holdRow{
+		{
+			stop: "P1", alert: "envoy_probe_delivery_overdue",
+			run:     ProbeStops.RolePath,
+			before:  []fedLine{receiptLine(run, probe.PathDirect, 1, sentAt, at), sendLine(run, probe.PathRole, 2, probeTestBase)},
+			trigger: receiptLine(run, probe.PathRole, 1, sentAt, at),
+			act:     `POST /test/role {"claim":false}`, undo: `POST /test/role {"claim":true}`,
+		},
+		{
+			stop: "P2", alert: "envoy_probe_delivery_overdue",
+			run:     ProbeStops.BothPaths,
+			before:  []fedLine{sendLine(run, probe.PathDirect, 2, probeTestBase)},
+			trigger: receiptLine(run, probe.PathDirect, 1, sentAt, at),
+			act:     `POST /test/holds {"paths":["direct","role"]}`, undo: `POST /test/holds/release {"paths":["direct","role"]}`,
+		},
+		{
+			stop: "P3", alert: "envoy_probe_stopped",
+			run:     ProbeStops.Sends,
+			before:  []fedLine{receiptLine(run, probe.PathRole, 1, sentAt, at)},
+			trigger: sendLine(run, probe.PathRole, 2, probeTestBase),
+			act:     `POST /test/sends {"paused":true}`, undo: `POST /test/sends {"paused":false}`,
+		},
+	} {
+		t.Run(row.stop, func(t *testing.T) {
+			t.Parallel()
+			clk := clocktest.New(probeTestBase)
+			control := newFakeControl(t, clk)
+			lines := NewProbeLines(clk)
+			// A line of the trigger's kind before the phase starts is not the stop's.
+			feed(t, lines, row.trigger)
+			from := lines.Mark()
+			done := stopOf(func() ProbeStopRecord {
+				return row.run(ProbeStops{Clock: clk}, testwait.Context(t), control.process(lines), from)
+			})
+			for _, l := range row.before {
+				feed(t, lines, l)
+			}
+			if requests := control.taken(); len(requests) != 0 {
+				t.Fatalf("%s acted before its trigger line: %v", row.stop, routes(requests))
+			}
+			feed(t, lines, row.trigger)
+			acted := control.await(t, row.stop+"'s act", 1)
+			clk.AwaitArmedAt(t, row.stop+"'s 3-minute hold", probeTestBase.Add(hold))
+			clk.Advance(hold)
+			record := testwait.Receive(t, row.stop+"'s record", done)
+			requests := control.taken()
+			if got := routes(requests); !slices.Equal(got, []string{row.act, row.undo}) {
+				t.Fatalf("%s made %q, want %q then %q", row.stop, got, row.act, row.undo)
+			}
+			if !acted[0].at.Equal(probeTestBase) || !requests[1].at.Equal(probeTestBase.Add(hold)) {
+				t.Fatalf("%s acted at %s and undid at %s, want at its trigger line %s and 3 minutes later", row.stop, acted[0].at, requests[1].at, probeTestBase)
+			}
+			want := row.trigger.SentAt
+			if row.trigger.At != nil {
+				want = row.trigger.At
+			}
+			if record.Stop != row.stop || record.Verdict != "pass" || record.Alert == nil || *record.Alert != row.alert || record.Failure != nil ||
+				record.TimedToLineAt == nil || !record.TimedToLineAt.Equal(*want) || record.Line == nil || record.Line.ID != row.trigger.ID ||
+				record.ActionAt == nil || !record.ActionAt.Equal(probeTestBase) || record.EndedAt == nil || !record.EndedAt.Equal(probeTestBase.Add(hold)) {
+				t.Fatalf("%s's record is %+v, want a pass timed to %s at %s, acting at %s and ending 3 minutes later, for %s", row.stop, record, row.trigger.ID, *want, probeTestBase, row.alert)
+			}
+		})
+	}
+
+	// An act the control answers more than 1 s after its line fails the stop, which undoes it at
+	// once rather than hold the probe stopped for 3 minutes.
+	t.Run("late act", func(t *testing.T) {
+		t.Parallel()
+		clk := clocktest.New(probeTestBase)
+		control := newFakeControl(t, clk)
+		control.before = func(route string) {
+			if route == "/test/holds" {
+				clk.Advance(2 * time.Second)
+			}
+		}
+		lines := NewProbeLines(clk)
+		from := lines.Mark()
+		done := stopOf(func() ProbeStopRecord {
+			return ProbeStops{Clock: clk}.BothPaths(testwait.Context(t), control.process(lines), from)
+		})
+		feed(t, lines, receiptLine(run, probe.PathRole, 1, sentAt, at))
+		record := testwait.Receive(t, "the late stop's record", done)
+		late := probeTestBase.Add(2 * time.Second)
+		if got := routes(control.taken()); !slices.Equal(got, []string{`POST /test/holds {"paths":["direct","role"]}`, `POST /test/holds/release {"paths":["direct","role"]}`}) {
+			t.Fatalf("the late stop made %q, want its hold and its release at once", got)
+		}
+		if record.Verdict != "fail" || record.Failure == nil || !strings.Contains(*record.Failure, "2s") || record.ActionAt == nil || !record.ActionAt.Equal(late) || record.EndedAt == nil || !record.EndedAt.Equal(late) {
+			t.Fatalf("the late stop's record is %+v, want a failure naming its 2s and its release at once at %s", record, late)
+		}
+	})
+
+	t.Run("P4", func(t *testing.T) {
+		t.Parallel()
+		clk := clocktest.New(probeTestBase)
+		ctx := testwait.Context(t)
+		// The first process's clock starts 14.5 s behind the wall clock, so its first send is due
+		// half a second after its seed. The restarted one's starts 29 s behind, so the seed passes
+		// its first send while the sends are paused and its next comes a second after the seed.
+		var fakes []*fakeProbe
+		var mu sync.Mutex
+		start := func(_ context.Context, generation int) (*ProbeProcess, error) {
+			behind := 14500 * time.Millisecond
+			if generation > 1 {
+				behind = 29 * time.Second
+			}
+			f := newFakeProbe(t, clk, "gen"+strconv.Itoa(generation), clk.Now().Add(-behind))
+			mu.Lock()
+			fakes = append(fakes, f)
+			mu.Unlock()
+			return f.process(), nil
+		}
+		paced, started, err := StartPacedProbe(ctx, clk, start, time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(paced.Stop)
+		first := fakes[0]
+		wantStart := []string{
+			`POST /test/sends {"paused":true}`,
+			"GET /test/clock",
+			`POST /test/clock {"set":"2026-12-12T09:00:00Z"}`,
+			"GET /test/clock",
+			`POST /test/sends {"paused":false}`,
+		}
+		if got := routes(first.taken()); len(got) < len(wantStart) || !slices.Equal(got[:len(wantStart)], wantStart) {
+			t.Fatalf("the first process's start made %q, want %q first: paused before its seed, resumed after its first read", got, wantStart)
+		}
+		if started.Generation != 1 || !started.SeededAt.Equal(probeTestBase) || !started.FirstReadAt.Equal(probeTestBase) {
+			t.Fatalf("the first start is %+v, want generation 1 seeded and read at %s", started, probeTestBase)
+		}
+
+		from := paced.Current().Lines.Mark()
+		done := stopOf(func() ProbeStopRecord { return ProbeStops{Clock: clk}.ProcessEnd(ctx, paced, from) })
+		// The pacer moves the clock every 100 ms of the wall clock: the fifth move passes the
+		// first send, whose line the stop is timed to.
+		step := func(what string) {
+			t.Helper()
+			next := clk.Now().Add(100 * time.Millisecond)
+			clk.AwaitArmedAt(t, what, next)
+			clk.Advance(100 * time.Millisecond)
+		}
+		for range 5 {
+			step("the first pacer's next move")
+		}
+		testwait.Until(t, "the stop to kill the first process", func() (bool, bool) { return first.killed(), first.killed() })
+		killedAt := probeTestBase.Add(500 * time.Millisecond)
+		clk.AwaitArmedAt(t, "P4's 3 minutes down", killedAt.Add(hold))
+		takenAtKill := len(first.taken())
+		clk.Advance(hold)
+		second := testwait.Until(t, "the restarted process", func() (*fakeProbe, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			if len(fakes) < 2 {
+				return nil, false
+			}
+			return fakes[1], true
+		})
+		restartedAt := killedAt.Add(hold)
+		for range 10 {
+			step("the restarted pacer's next move")
+		}
+		record := testwait.Receive(t, "P4's record", done)
+
+		if dead := first.taken()[takenAtKill:]; len(dead) != 0 {
+			t.Fatalf("the first process took %q after it was killed: the pacer read its clock while it was down", routes(dead))
+		}
+		for _, r := range first.taken() {
+			if r.dead {
+				t.Fatalf("the first process took %s %s while it was down", r.method, r.route)
+			}
+		}
+		taken := second.taken()
+		wantRestart := []string{
+			`POST /test/sends {"paused":true}`,
+			"GET /test/clock",
+			`POST /test/clock {"set":"2026-12-12T09:03:00.5Z"}`,
+			"GET /test/clock",
+			`POST /test/sends {"paused":false}`,
+		}
+		if got := routes(taken); len(got) < len(wantRestart) || !slices.Equal(got[:len(wantRestart)], wantRestart) || !taken[0].at.Equal(restartedAt) {
+			t.Fatalf("the restarted process took %q from %s, want %q first at %s: paused, seeded, read, resumed", got, taken[0].at, wantRestart, restartedAt)
+		}
+		sends := slices.DeleteFunc(second.lines.All(), func(l ProbeLine) bool { return l.Event != "send" })
+		if len(sends) == 0 || sends[0].SentAt == nil || !sends[0].SentAt.Equal(restartedAt.Add(time.Second)) || !strings.HasSuffix(sends[0].ID, "-1") {
+			t.Fatalf("the restarted process's sends are %+v, want its first at %s, after its seed, and none for the send its seed passed while paused", sends, restartedAt.Add(time.Second))
+		}
+		if record.Stop != "P4" || record.Verdict != "pass" || record.Failure != nil || record.Alert == nil || *record.Alert != "envoy_probe_stopped" ||
+			record.Line == nil || record.Line.ID != "gen1-direct-1" && record.Line.ID != "gen1-role-1" ||
+			record.TimedToLineAt == nil || !record.TimedToLineAt.Equal(killedAt) || record.ActionAt == nil || !record.ActionAt.Equal(killedAt) ||
+			record.End == nil || record.End.PacerStoppedAt.After(record.End.KilledAt) || record.ReadsWhileDown == nil || *record.ReadsWhileDown != 0 ||
+			record.Restart == nil || record.Restart.Generation != 2 || !record.Restart.SeededAt.Equal(restartedAt) ||
+			record.FirstSend == nil || record.FirstSend.SentAt == nil || !record.FirstSend.SentAt.Equal(restartedAt.Add(time.Second)) ||
+			record.EndedAt == nil || !record.EndedAt.Equal(restartedAt) {
+			t.Fatalf("P4's record is %+v, want a pass killing at its send line %s, no read while down, generation 2 seeded at %s and its first send after", record, killedAt, restartedAt)
+		}
+		pacer := paced.Record()
+		if len(pacer.Generations) != 2 || pacer.Generations[0].StoppedAt == nil || pacer.Generations[0].StoppedAt.After(killedAt) || pacer.Generations[0].Failure != nil ||
+			pacer.Generations[1].Generation != 2 || !pacer.Generations[1].SeededAt.Equal(restartedAt) {
+			t.Fatalf("the pacer's record is %+v, want generation 1 stopped by the kill and generation 2 seeded at the restart", pacer.Generations)
+		}
+		for _, generation := range pacer.Generations {
+			for _, move := range generation.Moves {
+				if move.RequestAt.After(killedAt) && move.RequestAt.Before(restartedAt) {
+					t.Fatalf("the pacer's generation %d called the control at %s, while the probe was down", generation.Generation, move.RequestAt)
+				}
+			}
+		}
+	})
+
+	// P5 on the decided shape: the first process's start is timed from its target's lastScrape so
+	// that its messages answered at 58 s fall just after a scrape and between two; after those two
+	// receipts, the next send line ends the process, and the next process's start is timed from
+	// its own target's lastScrape so that one of its messages falls just before a scrape.
+	t.Run("P5", func(t *testing.T) {
+		t.Parallel()
+		// Prometheus scrapes the first process's target at :x0.5 of each 10 s and the second's at
+		// :x4.2. A process's clock starts at the whole second it starts in, and its message k is
+		// sent 15k s later, so a process that starts at :03 answers message k at 58 s
+		// (15k + 61 s) 0.5 s or 5.5 s after a scrape at :x0.5, and one that starts at :05 answers
+		// it 3.8 s or 8.8 s after a scrape at :x4.2. Each start is the one of the next whole
+		// seconds whose offsets lie farthest inside their phases.
+		evaluated := EvaluatorRecord{Targets: []ScrapedTarget{
+			{ScrapePool: "listener-l1", Scrapes: []TargetScrape{{At: probeTestBase.Add(-3 * time.Second)}}},
+			{ScrapePool: "probe-p1", Scrapes: []TargetScrape{{At: probeTestBase.Add(-19500 * time.Millisecond)}, {At: probeTestBase.Add(-9500 * time.Millisecond)}}},
+			{ScrapePool: "probe-p2", Scrapes: []TargetScrape{{At: probeTestBase.Add(-5800 * time.Millisecond)}}},
+		}}
+		scrapes := func(generation int) []time.Time { return ProbeLastScrapes(evaluated, "p"+strconv.Itoa(generation)) }
+		if got := scrapes(1); len(got) != 2 || !got[1].Equal(probeTestBase.Add(-9500*time.Millisecond)) {
+			t.Fatalf("ProbeLastScrapes read %v, want the first probe's two scrapes", got)
+		}
+		late := 58 * time.Second
+		// sent is the send time of message n of a process whose first message is sent at first.
+		sent := func(first time.Time, n int) time.Time { return first.Add(time.Duration(n-1) * probe.DefaultInterval) }
+
+		// fakes starts each process of a paced probe on the fake wall clock clk as a fake probe
+		// whose clock starts at the whole second it starts in, as the probe's does; process waits
+		// for the generation-th of them.
+		fakes := func(t *testing.T, clk *clocktest.Fake) (ProbeStarter, func(generation int) *fakeProbe) {
+			var mu sync.Mutex
+			var started []*fakeProbe
+			start := func(_ context.Context, generation int) (*ProbeProcess, error) {
+				f := newFakeProbe(t, clk, "gen"+strconv.Itoa(generation), clk.Now().Truncate(time.Second))
+				mu.Lock()
+				defer mu.Unlock()
+				started = append(started, f)
+				return f.process(), nil
+			}
+			return start, func(generation int) *fakeProbe {
+				return testwait.Until(t, "the probe's process "+strconv.Itoa(generation), func() (*fakeProbe, bool) {
+					mu.Lock()
+					defer mu.Unlock()
+					if len(started) < generation {
+						return nil, false
+					}
+					return started[generation-1], true
+				})
+			}
+		}
+		holds := func(f *fakeProbe) []string {
+			return slices.DeleteFunc(routes(f.taken()), func(r string) bool { return !strings.HasPrefix(r, "POST /test/holds/next ") })
+		}
+		// answer plays the lines of process f, whose first direct message of the phase is sent at
+		// first, while P5 holds the receipts of the messages held, in order: each held message is
+		// sent, and its frame held, only once P5 has armed its hold.
+		answer := func(t *testing.T, f *fakeProbe, first time.Time, held ...int) {
+			t.Helper()
+			feed(t, f.lines, sendLine(f.run, probe.PathDirect, 1, first))
+			feed(t, f.lines, receiptLine(f.run, probe.PathDirect, 1, first, first.Add(50*time.Millisecond)))
+			for i, n := range held {
+				testwait.Until(t, "hold "+strconv.Itoa(i+1)+" of "+f.run, func() ([]string, bool) {
+					got := holds(f)
+					return got, len(got) > i
+				})
+				feed(t, f.lines, sendLine(f.run, probe.PathDirect, n, sent(first, n)))
+				feed(t, f.lines, heldLine(f.run, probe.PathDirect, n, sent(first, n), sent(first, n).Add(late)))
+			}
+			for _, n := range held {
+				feed(t, f.lines, receiptLine(f.run, probe.PathDirect, n, sent(first, n), sent(first, n).Add(late)))
+			}
+		}
+		hold := `POST /test/holds/next {"path":"direct","age":"58s"}`
+
+		t.Run("each grid timed from lastScrape, with one restart", func(t *testing.T) {
+			t.Parallel()
+			clk := clocktest.New(probeTestBase)
+			start, process := fakes(t, clk)
+			stops := ProbeStops{Clock: clk, Scrapes: scrapes}
+			type startedProbe struct {
+				paced   *PacedProbe
+				started ProbeStart
+				err     error
+			}
+			starting := make(chan startedProbe, 1)
+			go func() {
+				p, started, err := stops.StartProbe(testwait.Context(t), start)
+				starting <- startedProbe{p, started, err}
+			}()
+			firstStart := probeTestBase.Add(3050 * time.Millisecond)
+			clk.AwaitArmedAt(t, "the first process's timed start", firstStart)
+			clk.Advance(firstStart.Sub(probeTestBase))
+			got := testwait.Receive(t, "the first process's start", starting)
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			p := got.paced
+			t.Cleanup(p.Stop)
+			first := process(1)
+			firstSend := probeTestBase.Add(18 * time.Second)
+			if got.started.Generation != 1 || !got.started.FirstSendAt.Equal(firstSend) || !got.started.SeededTo.Equal(firstStart) {
+				t.Fatalf("the first process's start is %+v, want its clock from %s and its first send at %s", got.started, probeTestBase.Add(3*time.Second), firstSend)
+			}
+
+			from := p.Current().Lines.Mark()
+			done := stopOf(func() ProbeStopRecord { return stops.LateReceipts(testwait.Context(t), p, from) })
+			answer(t, first, firstSend, 2, 3)
+			// The send line after the held receipts ends the first process.
+			feed(t, first.lines, sendLine(first.run, probe.PathRole, 7, firstSend.Add(6*probe.DefaultInterval)))
+			testwait.Until(t, "P5 to end the first process", func() (bool, bool) { return first.killed(), first.killed() })
+			restartAt := probeTestBase.Add(5050 * time.Millisecond)
+			clk.AwaitArmedAt(t, "the restarted process's timed start", restartAt)
+			clk.Advance(restartAt.Sub(firstStart))
+			second := process(2)
+			secondSend := probeTestBase.Add(20 * time.Second)
+			answer(t, second, secondSend, 2)
+			record := testwait.Receive(t, "P5's record", done)
+
+			if got := holds(first); !slices.Equal(got, []string{hold, hold}) {
+				t.Fatalf("P5 made %q on the first process, want its two holds", got)
+			}
+			if got := holds(second); !slices.Equal(got, []string{hold}) {
+				t.Fatalf("P5 made %q on the restarted process, want its one hold", got)
+			}
+			for _, r := range first.taken() {
+				if r.dead {
+					t.Fatalf("the first process took %s %s after P5 killed it", r.method, r.route)
+				}
+			}
+			if record.Stop != "P5" || record.Verdict != "pass" || record.Failure != nil || record.Alert != nil || len(record.Receipts) != 3 {
+				t.Fatalf("P5's record is %+v, want a pass with no alert and three receipts", record)
+			}
+			for i, want := range []struct {
+				phase      string
+				generation int
+				id         string
+				scrape     time.Time
+				offset     time.Duration
+			}{
+				{ScrapePhaseJustAfter, 1, messageID("gen1", probe.PathDirect, 2), probeTestBase.Add(90500 * time.Millisecond), 500 * time.Millisecond},
+				{ScrapePhaseBetween, 1, messageID("gen1", probe.PathDirect, 3), probeTestBase.Add(100500 * time.Millisecond), 5500 * time.Millisecond},
+				{ScrapePhaseJustBefore, 2, messageID("gen2", probe.PathDirect, 2), probeTestBase.Add(84200 * time.Millisecond), 8800 * time.Millisecond},
+			} {
+				got := record.Receipts[i]
+				if got.Phase != want.phase || got.Reached != want.phase || got.Generation != want.generation || got.ID != want.id || got.Hold == nil ||
+					got.Receipt == nil || got.Receipt.Seconds == nil || *got.Receipt.Seconds != late.Seconds() || got.Failure != nil ||
+					got.ScrapeAt == nil || !got.ScrapeAt.Equal(want.scrape) || got.OffsetS == nil ||
+					time.Duration(*got.OffsetS*float64(time.Second)).Round(time.Millisecond) != want.offset {
+					t.Fatalf("P5's receipt %d is %+v, want %s of process %d answered at 58 s, %s after the scrape at %s (%s)", i, got, want.id, want.generation, want.offset, want.scrape, want.phase)
+				}
+			}
+			restart := record.RestartEvent
+			if restart == nil || restart.Line.Event != "send" || restart.Line.ID != messageID("gen1", probe.PathRole, 7) ||
+				!restart.End.KilledAt.Equal(firstStart) || restart.End.PacerStoppedAt.After(restart.End.KilledAt) || restart.ReadsWhileDown != 0 ||
+				!restart.StartAt.Equal(restartAt) || restart.Start.Generation != 2 || !restart.Start.FirstSendAt.Equal(secondSend) || !restart.Start.SeededTo.Equal(restartAt) {
+				t.Fatalf("P5's restart is %+v, want it timed to the send line after the held receipts, killing at once and starting the next process at %s", restart, restartAt)
+			}
+		})
+
+		// A process started untimed at :00 answers at 58 s 2.5 s or 7.5 s after a scrape at :x0.5:
+		// never between two, so P5 fails before it holds any receipt.
+		t.Run("a grid whose offsets miss a phase", func(t *testing.T) {
+			t.Parallel()
+			clk := clocktest.New(probeTestBase)
+			start, process := fakes(t, clk)
+			p, _, err := StartPacedProbe(testwait.Context(t), clk, start, time.Time{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(p.Stop)
+			first := process(1)
+			from := p.Current().Lines.Mark()
+			done := stopOf(func() ProbeStopRecord {
+				return ProbeStops{Clock: clk, Scrapes: scrapes}.LateReceipts(testwait.Context(t), p, from)
+			})
+			firstSend := probeTestBase.Add(probe.DefaultInterval)
+			feed(t, first.lines, sendLine(first.run, probe.PathDirect, 1, firstSend))
+			feed(t, first.lines, receiptLine(first.run, probe.PathDirect, 1, firstSend, firstSend.Add(50*time.Millisecond)))
+			record := testwait.Receive(t, "P5's record", done)
+			if got := holds(first); len(got) != 0 || first.killed() || record.RestartEvent != nil {
+				t.Fatalf("P5 held %q and restarted %+v though its first grid misses a phase", got, record.RestartEvent)
+			}
+			if record.Verdict != "fail" || record.Failure == nil || !strings.Contains(*record.Failure, ScrapePhaseBetween) || !strings.Contains(*record.Failure, "2.5s") || !strings.Contains(*record.Failure, "7.5s") {
+				t.Fatalf("P5's record is %+v, want a failure naming the phase between and the offsets 2.5s and 7.5s it reaches", record)
+			}
+		})
+	})
+}
+
+// followScript writes JSON lines of the probe's form to standard output, and lines that would
+// read as probe lines to standard error, in two batches: the second only once the file @GATE@
+// names exists.
+const followScript = `batch() {
+	i=$1
+	while [ "$i" -le "$2" ]; do
+		printf '{"event":"send","path":"direct","id":"run-direct-%d","result":"accepted"}\n' "$i"
+		printf '{"event":"receipt","path":"direct","id":"stderr-direct-%d"}\n' "$i" >&2
+		i=$((i + 1))
+	done
+}
+batch 1 12
+while [ ! -e '@GATE@' ]; do sleep 0.05; done
+batch 13 24`
+
+// TestProbeLinesFollowTheSpooledStdoutOnce reads a probe's lines as side A's process spool keeps
+// its output, in parts of 256 bytes over a store, and in memory before a part is full: the lines
+// follow standard output while the child runs, each line once and in order across the parts'
+// boundaries, and take no byte of standard error; the follow ends with the child's output.
+func TestProbeLinesFollowTheSpooledStdoutOnce(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	gate := filepath.Join(t.TempDir(), "gate")
+	store := newMemoryStore()
+	spool := startSpool(t, store, "probe-1", strings.ReplaceAll(followScript, "@GATE@", gate))
+	lines := NewProbeLines(clock.Real())
+	followed := make(chan error, 1)
+	go func() { followed <- lines.Follow(ctx, spool, store) }()
+
+	if _, err := lines.Await(ctx, 0, "the first batch's last line", func(l ProbeLine) bool { return l.ID == "run-direct-12" }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-spool.Done():
+		t.Fatal("the child's output ended before its gate opened: the lines came from no running child")
+	default:
+	}
+	if err := os.WriteFile(gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the follow to end with the child's output", followed); err != nil {
+		t.Fatalf("the follow ended with %v, want the child's whole standard output", err)
+	}
+	var ids, want []string
+	for _, l := range lines.All() {
+		ids = append(ids, l.ID)
+	}
+	for n := 1; n <= 24; n++ {
+		want = append(want, messageID("run", probe.PathDirect, n))
+	}
+	if !slices.Equal(ids, want) {
+		t.Fatalf("the lines read %q, want each standard output line once, in order, and none of standard error", ids)
+	}
+	if parts := spool.Output().Streams[0].Parts; len(parts) < 3 {
+		t.Fatalf("the child's standard output took %d parts, want it across several", len(parts))
+	}
+}
