@@ -290,9 +290,10 @@ func OutboxLanes() []OutboxLane {
 // other role the release's time counts toward the hour.
 //
 // Every other row runs: a controller notice of an alert (ClassAlert: claim-write-refused,
-// session-store-fault, worker-stalled and stall-stopped), which goes to the deployment's alert
-// route and prompts no role, so the operator sees it while the release runs; the Dispatch writes
-// and publishes (dispatch_status, dispatch_message, gated_steps_publish,
+// session-store-fault, worker-stalled and stall-stopped), which prompts no role and goes to the
+// deployment's alert route while the release runs, where a route with a topic posts it and one
+// with no topic logs it as undelivered (internal/daemon's outbox.controllerNotice); the Dispatch
+// writes and publishes (dispatch_status, dispatch_message, gated_steps_publish,
 // project_controller_publish, design_gates_publish, role_holders_publish and close_wait_publish;
 // a claim the release stops holds its role (supervise.HoldsRole), so its stop queues no
 // publication and Dispatch's set names its session through the release and the boot's start of
