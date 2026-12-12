@@ -176,7 +176,8 @@ git -C "$scratch/source" init -q
 git -C "$scratch/source" remote add origin https://github.com/cybermonklabs/legion.git
 git -C "$scratch/source" config remote.origin.promisor true
 git -C "$scratch/source" config remote.origin.partialclonefilter blob:none
-git -C "$scratch/source" sparse-checkout set tools
+# tools/go.mod replaces Envoy with ../packages/envoy, and Go reads that go.mod to load the graph.
+git -C "$scratch/source" sparse-checkout set --no-cone /tools/ /packages/envoy/go.mod
 bounded 'the head fetch' git -C "$scratch/source" fetch --depth=1 --filter=blob:none --no-tags origin "$CARRY_NATIVE_CLOCK_HEAD_SHA"
 bounded 'the head checkout' git -C "$scratch/source" checkout -q --detach FETCH_HEAD
 git -C "$scratch/source" rev-parse HEAD 'HEAD^{tree}' > "$CARRY_NATIVE_CLOCK_OUTPUTS/carry-source.txt"
