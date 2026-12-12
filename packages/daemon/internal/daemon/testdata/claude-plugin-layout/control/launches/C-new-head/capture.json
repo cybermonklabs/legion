@@ -1,0 +1,78 @@
+{
+  "name": "C-new-head",
+  "claim": "legion-cl2f5063-cl2f5063-3-implementer",
+  "generation": 2,
+  "session": "2723e856-6fef-4d63-8f9c-d5dc5d065183",
+  "configuredImage": "ghcr.io/cybermonklabs/legion-worker@sha256:2151f185fb85fe3bb477a6e644a76a5fd966275013ba1a4f34a0f6ccb29733a9",
+  "pod": {
+    "name": "legion-cl2f5063-cl2f5063-3",
+    "uid": "35052976-cb80-4dd4-8dea-9a67d86908ac",
+    "created": "2026-12-12T18:03:30Z",
+    "phase": "Running",
+    "runtimeClass": "gvisor",
+    "image": "ghcr.io/cybermonklabs/legion-worker@sha256:2151f185fb85fe3bb477a6e644a76a5fd966275013ba1a4f34a0f6ccb29733a9",
+    "imageID": "ghcr.io/cybermonklabs/legion-worker@sha256:2151f185fb85fe3bb477a6e644a76a5fd966275013ba1a4f34a0f6ccb29733a9",
+    "restarts": 0
+  },
+  "taskMarker": "claude-layout-C-new-head-9B259605DD6A",
+  "deliveredAt": "2026-12-12T18:03:58.571175626Z",
+  "markerRequests": 1,
+  "lastTurnStart": "2026-12-12T18:03:58.574334301Z",
+  "lastTurnEnd": "2026-12-12T18:04:01.072322938Z",
+  "claimState": "idle",
+  "api": [
+    {
+      "at": "2026-12-12T18:03:57.599433209Z",
+      "route": "/legion/v1/claims/register",
+      "method": "POST",
+      "status": 200,
+      "claim": "legion-cl2f5063-cl2f5063-3-implementer",
+      "session": "2723e856-6fef-4d63-8f9c-d5dc5d065183",
+      "generation": 2,
+      "generationSource": "registration-response",
+      "pluginContract": 337
+    },
+    {
+      "at": "2026-12-12T18:03:57.608985502Z",
+      "route": "/legion/v1/claims/ready",
+      "method": "POST",
+      "status": 204,
+      "claim": "legion-cl2f5063-cl2f5063-3-implementer",
+      "session": "2723e856-6fef-4d63-8f9c-d5dc5d065183",
+      "generation": 2,
+      "requestGeneration": 2,
+      "generationSource": "request"
+    },
+    {
+      "at": "2026-12-12T18:03:58.308380838Z",
+      "route": "/legion/v1/claims/activity",
+      "method": "POST",
+      "status": 204,
+      "claim": "legion-cl2f5063-cl2f5063-3-implementer",
+      "session": "2723e856-6fef-4d63-8f9c-d5dc5d065183",
+      "generation": 2,
+      "generationSource": "registration-secret"
+    },
+    {
+      "at": "2026-12-12T18:04:00.852034538Z",
+      "route": "/legion/v1/claims/activity",
+      "method": "POST",
+      "status": 204,
+      "claim": "legion-cl2f5063-cl2f5063-3-implementer",
+      "session": "2723e856-6fef-4d63-8f9c-d5dc5d065183",
+      "generation": 2,
+      "generationSource": "registration-secret"
+    }
+  ],
+  "activity": {
+    "readAt": "2026-12-12T18:04:01.522208746Z",
+    "found": true,
+    "report": {
+      "At": "2026-12-12T18:04:00.85Z",
+      "Background": false,
+      "Kinds": null
+    }
+  },
+  "capturedAt": "2026-12-12T18:04:01.522215825Z",
+  "complete": true
+}

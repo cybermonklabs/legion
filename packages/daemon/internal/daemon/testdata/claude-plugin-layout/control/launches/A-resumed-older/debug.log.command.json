@@ -1,0 +1,17 @@
+[
+  "kubectl",
+  "--kubeconfig",
+  "/tmp/legion-claude-plugin-layout.uRknWUdY/kubeconfig-internal",
+  "--context",
+  "kind-legion-claude-layout-3002",
+  "-n",
+  "legion",
+  "exec",
+  "legion-cl2f5063-cl2f5063-1",
+  "-c",
+  "roles",
+  "--",
+  "cat",
+  "--",
+  "/legion/scratch/claude-plugin-layout/implementer/g3/debug.log"
+]

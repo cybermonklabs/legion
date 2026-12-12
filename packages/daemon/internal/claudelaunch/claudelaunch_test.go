@@ -46,8 +46,6 @@ func TestArgv(t *testing.T) {
 	}
 }
 
-// An older image loads only its Envoy root and Legion plugin, for built-in and
-// deployment roles alike. All other bridge words stay the current launch's.
 func TestLegacyArgv(t *testing.T) {
 	t.Parallel()
 	const session = "11111111-2222-4333-8444-555555555555"

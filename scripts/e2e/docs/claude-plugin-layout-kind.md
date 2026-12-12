@@ -1,9 +1,9 @@
 # claude-plugin-layout-kind.sh
 
-This stage captures three real Claude Code launches on a private kind cluster.
-It does not yet judge whether a plugin loaded, a hook ran or an argv chose the right plugin directories.
-A successful capture is not a passing plugin-layout proof.
-The debug-log and pod-log readers and their fixtures must be built from actual head and control captures, not invented log samples.
+This proof runs three real Claude Code launches on a private kind cluster.
+One shared evidence reader requires the exact plugin directories, one Legion hooks load, a successful Legion phase-hook Stop call, a fresh completed marker turn, and that generation's API and stored activity.
+The driver captures all three launches before judging any of them, then prints and saves every verdict before reporting failure.
+The same script and reader run on the head and on a control that reverts only the launch selector.
 
 ```sh
 gh workflow run e2e.yaml -R cybermonklabs/legion --ref <head-branch> -f script=claude-plugin-layout-kind
@@ -107,15 +107,15 @@ A launch that refuses the flag and runs no marker turn fails capture; it is not 
 The driver also saves a full pod log after A is suspended and before it resumes, with its byte length and SHA-256 in the resumed capture record.
 The resumed capture's full pod log is cumulative; its recorded prefix boundary and turn timestamps distinguish the two generations without parsing log text during capture.
 
-## Capture files
+## Evidence files
 
 `CLAUDE_PLUGIN_LAYOUT_KIND_EVIDENCE_DIR` names the artifact directory, or defaults to a fresh directory under `TMPDIR`.
 The script prints that directory and retains it on success and failure.
-The existing workflow uploads it as `e2e-claude-plugin-layout-kind-<run id>-<attempt>` even when capture fails.
+The existing workflow uploads it as `e2e-claude-plugin-layout-kind-<run id>-<attempt>` even when capture or validation fails.
 
 | Path | Contents |
 | --- | --- |
-| `run.json`, `head.txt` | Capture mode, checkout SHA, both image references, workflow run and attempt, and timeout settings |
+| `run.json`, `head.txt` | Proof mode, checkout SHA, both image references, workflow run and attempt, and timeout settings |
 | `images/{older,head}/` | Labels, version, contract, Claude Code pin and lockfile, plugin listing, and CRI `id`/`repoDigests`; the older directory also holds its actual Legion manifest and `hooks.json` |
 | `boot-{older,head}.json` | Boot time, configured image, daemon contract and daemon stall-timer values |
 | `daemon.log`, `listener.log`, `nats.log`, `proof.log`, `transcript.log` | Daemon, service, driver and script output |
@@ -123,13 +123,14 @@ The existing workflow uploads it as `e2e-claude-plugin-layout-kind-<run id>-<att
 | `operator-status.json` | Operator action, claim, generation, response status and time, without request or response bodies |
 | `launches/<name>/capture.json` | Claim, generation, session, configured image, pod identity and imageID, marker and completed-turn facts, API observations, stored activity snapshot, log boundary, capture time and completeness |
 | `launches/<name>/metadata.json` | Wrapper generation/session, real executable path/size/mode, actual added `--debug --debug-file <generation file>` argv, exact debug path/boundary, start time and allowed effective environment |
-| `launches/<name>/argv.nul` | Raw incoming Claude argv words; no plugin-directory verdict is made |
+| `launches/<name>/argv.nul` | Raw incoming Claude argv words, checked without whitespace splitting |
 | `launches/<name>/debug.log`, `pod.log` | Raw generation-specific debug log and full bounded roles-container log |
 | `launches/<name>/pod-capture-dir.txt` | `ls -la` of the generation's wrapper directory in the pod |
 | `*.command.json` beside pod files | Equivalent kubectl command, including this run's kubeconfig, context, pod, container and file path |
 | `*.stderr.txt` beside pod files | Diagnostics from a pod read that otherwise succeeded |
 | `A-resumed-older-before-pod.log` | Full pod log after suspension and before the resumed generation starts |
-| `report.json` | Capture mode, failure flag, project, image references, all reached launch records and operator actions |
+| `launches/<name>/verdict.json`, `verdicts.json` | Per-launch pass/fail and named violated observations, all saved before a failed verdict fails the driver |
+| `report.json` | Proof mode, failure flag, project, image references, all reached launch records, operator actions and verdicts |
 
 An API observation has `at`, `route`, `method`, `status`, `claim`, `session`, `generation`, `requestGeneration`, `generationSource`, for registration `pluginContract`, and `unparsed` where the recorder could not decode a body it still forwarded.
 A call that reaches the recorder while no daemon serves is answered and recorded as 502.
@@ -149,10 +150,68 @@ A failed read of a roles container remains a capture failure.
 The script's failure dump saves metadata/status and events only, not PodSpec, Sandbox spec or `describe` output.
 It calls shared kind teardown without that helper's credential-bearing failure dump.
 
-## Head and control captures
+## Shared reader and real fixtures
 
-Make a control branch from the capture head and revert only `launch.claudeArgv` to call `claudelaunch.Argv` as main did.
-Keep this driver, wrapper, image pin, timers, deadline and capture behavior identical.
+`readLayoutEvidence` and `TestClaudePluginLayoutEvidence` live in the untagged `packages/daemon/internal/daemon/claude_plugin_layout_evidence_test.go`.
+The live driver reads its artifact directory through the same function that the unit test calls on embedded real excerpts.
+It starts no cluster or daemon and imports no Kubernetes or supervision implementation.
+Every input is read through its 32 MiB bound to EOF, including any late read or close error, before a good prefix can count.
+
+The expected plugin lists are independent literals, not calls to the argv producer:
+
+- Older image: exactly `/opt/legion/claude-envoy`, then `/opt/legion/claude-envoy/legion`.
+
+- Current implementer: exactly `/opt/legion/claude-envoy`, `/opt/legion/claude-envoy/legion/roles/implementer/legion`, `/opt/legion/claude-envoy/legion/roles/implementer/superpowers`, then `/opt/legion/claude-envoy/legion/roles/implementer/compound-engineering`.
+
+The reader preserves NUL-delimited argv words and refuses missing terminators, empty words, incomplete flag/value pairs, duplicates and reordered plugin lists.
+It checks the argv session and generation-local MCP and prompt paths against the typed capture.
+The wrapper metadata must identify the same generation and session, an executable real Claude, the explicit generation-local debug file, its actual added diagnostic argv and the effective two-hour stall settings.
+Image identities must match the captured CRI record.
+A's second launch retains A's pod UID, creation time, actual older image and session, but has a newer generation; its configured image is deliberately the head image.
+C must have a different current-image pod and session.
+
+The debug reader counts exactly one enabled Legion `Read hooks.json` line from the expected layout's path.
+Relevant debug timestamps must lie in that wrapper's generation epoch.
+A Stop requires `mcp_tool calling legion/legion_phase_hook with 4 arg(s)` followed by that call's successful Stop result inside the marker turn.
+The captured image's `hooks.json` defines Stop's four input fields; UserPromptSubmit has two.
+A UserPromptSubmit call and an unrelated Envoy shell Stop success cannot satisfy this rule.
+The pod reader requires the generation's actual bridge executable and session plus a fresh `implementer: agent_start` / `agent_end` pair after marker delivery.
+The raw and typed turn intervals must overlap, and the Stop call and result must fall in both intervals.
+There is no timing tolerance or sleep.
+For resumed cumulative pod logs, the reader verifies and excludes the exact pre-resume byte prefix and its SHA-256 before looking for that generation's bridge and turn.
+
+The typed launch must be complete, contain a positive marker request count and a fresh completed idle turn, and retain successful same-claim/session/generation registration 200 and ready 204 before delivery.
+The reader requires a marker-turn activity 204 associated through the registration secret, a known nonzero activity read time after the turn, and a stored report timestamp inside that turn.
+An unread snapshot is not an absent report.
+An absent report is recorded but fails the proof.
+
+Fixtures under `packages/daemon/internal/daemon/testdata/claude-plugin-layout/` come from head run `49001597658` at `6beed10234bba85f804eac8ddc1b9a1e57b65d69` and control run `49001957975` at `01c1b5d370383b81e23bb50512939293536fcb2c`.
+Each arm's `provenance.json` records its job, artifact, head, image digests, source paths and lines, extraction rule, byte counts and SHA-256 values.
+The actual `.command.json` records stay beside their pod files.
+`extract.py` reproduces the projections from those downloaded captures.
+No retained source byte, timestamp, identity or argv word is rewritten.
+Resumed pod fixtures keep the original prefix verbatim and project only the suffix.
+The fixtures contain only the driver's own tasks and answers, with no credentials.
+These earlier runs supply parser inputs, not final live-proof results.
+
+The test accepts all three head observations and the control's current-image observation.
+It refuses both actual older control launches and isolates the missing-hook guard with a deliberate argv-only correction to the control input.
+Other explicit mutations cover duplicate or wrong-path hook loads, extra or reordered plugins, malformed argv, a log cut before the hook, another generation's log, a UserPromptSubmit-only log with Envoy Stop success, invalid metadata/readiness/activity associations, stale turns, corrupt prefix boundaries, and immediate or late failed reads.
+Mutations are test inputs, never presented as captured runs.
+
+```sh
+go -C packages/daemon test -count=1 -timeout=60s -run '^TestClaudePluginLayoutEvidence$' internal/daemon/claude_plugin_layout_evidence_test.go
+go -C packages/daemon test -count=1 -timeout=150s -run '^TestClaudePluginLayoutEvidence$' ./internal/daemon
+```
+
+The file-targeted command is the small reader gate; package CI and the hosted proof remain required.
+The reader recognizes the debug and roles-container formats in these actual captures, not every past or future Claude Code format.
+It validates the driver's captured associations, not a signature over an externally supplied artifact or the authenticity of fabricated capture JSON.
+
+## Head proof and launch-only control
+
+Make a control branch from the final proof head and revert only `launch.claudeArgv` to call `claudelaunch.Argv` as main did.
+Keep this driver, wrapper, reader, fixtures, image pin, timers, deadline and assertions identical.
 The helper functions remain available so the control's e2e binary still builds.
 Record the full diff between that control and the head, then dispatch the same script on each branch.
 
@@ -161,9 +220,12 @@ gh workflow run e2e.yaml -R cybermonklabs/legion --ref <head-branch> -f script=c
 gh workflow run e2e.yaml -R cybermonklabs/legion --ref <control-branch> -f script=claude-plugin-layout-kind
 ```
 
-Both runs must complete all three captures before real excerpts can become fixtures.
-This stage intentionally does not fail a control merely because its older-image launches have no hook evidence or stored activity.
-Those judgments belong to the evidence reader built after both capture runs.
+The head must pass all three launch verdicts.
+The control must complete both older-image marker turns with ready 204 and successful absent-activity reads, then fail their missing Legion load, Stop and activity evidence or legacy argv assertions.
+Its independent current-image launch must pass.
+A control that never launches or runs no marker turn is not evidence of the defect.
+No control mode or expected-failure-success flag changes the verdict.
+Both runs keep every reached observation and every launch verdict on failure.
 
 ## Host and time bounds
 

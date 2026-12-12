@@ -465,8 +465,6 @@ check "  no traceback" "$(is "$(contains "$out" Traceback)" false)"
 # The real data, through the real script: every hosted row of .github/e2e-scripts.json against the
 # scripts/e2e/ of this repository.
 #
-# Each scripts/e2e/*.sh that calls kind_sandbox_worker_image outside a comment, or that execs such
-# a script (issue-pod-start-small-kind.sh execs issue-pod-start-kind.sh --small), in name order.
 readers=$(python3 - "$script_dir/../../scripts/e2e" <<'PY'
 import pathlib
 import re
@@ -488,8 +486,6 @@ while True:
 print(" ".join(sorted(readers)))
 PY
 )
-# Derive the head-image readers from the scripts, including wrappers that exec a reader.
-# The registry owns their metadata; no second copied list of proof names is kept here.
 head_image_rows=$readers
 hosted_scripts=$(python3 -c 'import json, pathlib, sys
 rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]

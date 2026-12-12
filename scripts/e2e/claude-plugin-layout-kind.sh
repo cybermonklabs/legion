@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Capture three real Claude Code launches on Agent Sandbox and gVisor: a new older-image pod,
+# Prove three real Claude Code launches on Agent Sandbox and gVisor: a new older-image pod,
 # a new generation in that same pod after a daemon restart, and a new head-image pod.
-# This stage saves observations, not a plugin-loading verdict. It runs equally on the head and
-# on a branch reverting only launch.claudeArgv. No debug-log or pod-log reader runs here.
+# The shared evidence reader judges every launch after all three captures finish. The same
+# proof runs on the head and on a branch reverting only launch.claudeArgv.
 #
 # Run on an amd64 Linux host with docker, go, git, jq, kubectl, curl, zstd, GNU tar (with --zstd),
 # sha256sum, sha512sum and timeout. No bun, Oh My Pi, jj or apt package is needed on the host.
@@ -19,10 +19,9 @@
 # The cluster, containers and private work directory are deleted on exit; evidence stays on failure.
 set -euo pipefail
 
-# Keep the entire script, including a slow setup or teardown, inside the advertised outer bound.
-if [ "${1:-}" != --bounded-capture ]; then
+if [ "${1:-}" != --bounded-proof ]; then
   [ "$#" -eq 0 ] || { echo "usage: $0" >&2; exit 2; }
-  exec timeout --foreground --kill-after=5m 135m bash "$0" --bounded-capture
+  exec timeout --foreground --kill-after=5m 135m bash "$0" --bounded-proof
 fi
 [ "$#" -eq 1 ] || exit 2
 
@@ -71,13 +70,13 @@ cleanup() {
   kind_sandbox_teardown 0 "$evidence"
   rm -rf "$work"
   run_verdict "$status" \
-    "claude plugin layout kind CAPTURE: PASS in $((SECONDS - started))s (not a plugin proof; evidence: $evidence)" \
-    "claude plugin layout kind CAPTURE: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
+    "claude plugin layout kind proof: PASS in $((SECONDS - started))s (evidence: $evidence)" \
+    "claude plugin layout kind proof: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
 }
 trap cleanup EXIT
 
 begin prerequisites
-[ "$(uname -m)" = x86_64 ] || fail "this capture needs amd64"
+[ "$(uname -m)" = x86_64 ] || fail "this proof needs amd64"
 for tool in docker go git jq kubectl curl zstd tar sha256sum sha512sum timeout; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
@@ -90,8 +89,8 @@ image=$(kind_sandbox_worker_image "$head") || fail "no worker image of $head; e2
 printf '%s\n' "$head" >"$evidence/head.txt"
 jq -n --arg head "$head" --arg older "$old_image" --arg current "$image" \
   --arg run "${GITHUB_RUN_ID:-}" --arg attempt "${GITHUB_RUN_ATTEMPT:-}" \
-  '{mode:"capture",head:$head,olderImage:$older,headImage:$current,runID:$run,runAttempt:$attempt,driverMinutes:90,scriptMinutes:140,hostedJobMinutes:150}' >"$evidence/run.json"
-note "capture only; checkout $head; older image $old_image; head image $image"
+  '{mode:"proof",head:$head,olderImage:$older,headImage:$current,runID:$run,runAttempt:$attempt,driverMinutes:90,scriptMinutes:140,hostedJobMinutes:150}' >"$evidence/run.json"
+note "proof checkout $head; older image $old_image; head image $image"
 pass
 
 begin inspect-images
@@ -165,7 +164,7 @@ pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}
 (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
 pass
 
-begin capture
+begin proof
 docker run --rm --name "$driver" --cpus 4 --memory 6g --network kind --user "$(id -u):$(id -g)" \
   -v "$work:$work" -v "$evidence:$evidence" -w "$work" -e HOME=/tmp -e TMPDIR="$work/tmp" \
   -e LEGION_E2E_CAPTURE_DIR="$evidence" \
@@ -174,7 +173,7 @@ docker run --rm --name "$driver" --cpus 4 --memory 6g --network kind --user "$(i
   -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" -e LEGION_E2E_KUBECTL_BIN="$work/bin/kubectl" \
   -e LEGION_STALL_RESUME_MS=7200000 -e LEGION_STALL_REMINDER_MS=7200000 -e LEGION_STALL_WAITING_MS=7200000 \
   "$kind_busybox" sh -c 'LEGION_E2E_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=90m -test.v -test.run "^$1\$"' \
-  "$work/claude-plugin-layout.test" "$test_name" 2>&1 | tee "$evidence/proof.log" || fail "capture driver failed; artifacts remain in $evidence"
-missing=$(go_tests_passed "$evidence/proof.log" "$test_name") || fail "no --- PASS line for $missing; no capture completed"
+  "$work/claude-plugin-layout.test" "$test_name" 2>&1 | tee "$evidence/proof.log" || fail "proof driver failed; all reached observations and verdicts remain in $evidence"
+missing=$(go_tests_passed "$evidence/proof.log" "$test_name") || fail "no --- PASS line for $missing; the plugin-layout proof did not pass"
 pass
 run_end

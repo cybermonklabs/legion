@@ -2,11 +2,6 @@
 
 package daemon
 
-// The hosted capture stage runs the real image's Claude Code, bridge, MCP server and plugins.
-// It deliberately reads no debug-log or pod-log syntax: real head/control captures must precede
-// the evidence reader. Typed API, model and claim observations coordinate all three launches,
-// including the older-image control whose plugin sends no activity.
-
 import (
 	"bytes"
 	"context"
@@ -52,14 +47,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// layoutLogLimit bounds every captured stream; crossing it fails rather than truncating.
-const layoutLogLimit = 32 << 20
-
-// layoutStallTimer is above the 90-minute driver deadline, so no stall timer fires during capture.
-const layoutStallTimer = "7200000"
-
-var layoutStallTimers = []string{"LEGION_STALL_RESUME_MS", "LEGION_STALL_REMINDER_MS", "LEGION_STALL_WAITING_MS"}
-
 type layoutCaptureRun struct {
 	t                       *testing.T
 	ctx                     context.Context
@@ -83,46 +70,7 @@ type layoutCaptureRun struct {
 	cfg                     config.Config
 	launches                []*layoutLaunchCapture
 	operator                []layoutOperatorCapture
-}
-
-// These records contain observations only. In particular Activity.Found=false is a successful
-// read of an absent report, not a failed read, and no field claims that a plugin loaded.
-type layoutLaunchCapture struct {
-	Name              string                `json:"name"`
-	Claim             claim.Token           `json:"claim"`
-	Generation        uint64                `json:"generation"`
-	Session           string                `json:"session"`
-	ConfiguredImage   string                `json:"configuredImage"`
-	Pod               layoutPodCapture      `json:"pod"`
-	TaskMarker        string                `json:"taskMarker"`
-	DeliveredAt       time.Time             `json:"deliveredAt"`
-	MarkerRequests    int                   `json:"markerRequests"`
-	LastTurnStart     *time.Time            `json:"lastTurnStart"`
-	LastTurnEnd       *time.Time            `json:"lastTurnEnd"`
-	ClaimState        string                `json:"claimState"`
-	API               []layoutAPIAnswer     `json:"api"`
-	Activity          layoutActivityCapture `json:"activity"`
-	PodLogBeforeBytes int64                 `json:"podLogBeforeBytes,omitempty"`
-	PodLogBeforeHash  string                `json:"podLogBeforeSHA256,omitempty"`
-	CapturedAt        time.Time             `json:"capturedAt"`
-	Complete          bool                  `json:"complete"`
-}
-
-type layoutPodCapture struct {
-	Name         string    `json:"name"`
-	UID          string    `json:"uid"`
-	Created      time.Time `json:"created"`
-	Phase        string    `json:"phase"`
-	RuntimeClass string    `json:"runtimeClass"`
-	Image        string    `json:"image"`
-	ImageID      string    `json:"imageID"`
-	Restarts     int32     `json:"restarts"`
-}
-
-type layoutActivityCapture struct {
-	ReadAt time.Time                `json:"readAt"`
-	Found  bool                     `json:"found"`
-	Report supervise.ActivityReport `json:"report"`
+	verdicts                []layoutEvidenceVerdict
 }
 
 type layoutOperatorCapture struct {
@@ -149,12 +97,10 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	r := newLayoutCaptureRun(t)
 	defer r.finish()
 
-	// Claims are seeded while no daemon runs: a daemon builds its machines from the store at boot.
 	a := r.seed(1)
 	r.boot("older", layoutOlderImage)
 	first := r.capture("A-new-older", a, layoutOlderImage, nil)
 
-	// The first launch's ClaimActivity is saved before a later launch can clear it.
 	r.d.stop()
 	c := r.seed(3)
 	r.boot("head", r.headImage)
@@ -187,12 +133,29 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	r.writeJSON(filepath.Join(r.dir, "launches", second.Name, "capture.json"), second)
 	r.suspend(a)
 
-	third := r.capture("C-new-head", c, r.headImage, nil)
-	if third.Pod.UID == first.Pod.UID {
-		t.Fatal("issue C did not start in a new pod")
+	r.capture("C-new-head", c, r.headImage, nil)
+	var verdictWrites []error
+	for _, launch := range r.launches {
+		var previous *layoutLaunchCapture
+		if launch.Name != first.Name {
+			previous = first
+		}
+		verdict := readLayoutEvidence(os.DirFS(r.dir), launch.Name, r.headImage, previous)
+		r.verdicts = append(r.verdicts, verdict)
+		fmt.Printf("VERDICT %s: pass=%v; claim %s generation %d session %s pod UID %s imageID %s; ready/turn/activity captured; problems=%v\n",
+			launch.Name, verdict.Pass, launch.Claim, launch.Generation, launch.Session, launch.Pod.UID, launch.Pod.ImageID, verdict.Problems)
+		verdictWrites = append(verdictWrites, layoutWriteJSON(filepath.Join(r.dir, "launches", launch.Name, "verdict.json"), verdict))
+	}
+	verdictWrites = append(verdictWrites, layoutWriteJSON(filepath.Join(r.dir, "verdicts.json"), r.verdicts))
+	if err := errors.Join(verdictWrites...); err != nil {
+		t.Errorf("save launch verdicts: %v", err)
+	}
+	for _, verdict := range r.verdicts {
+		if !verdict.Pass {
+			t.Errorf("%s evidence: %s", verdict.Name, strings.Join(verdict.Problems, "; "))
+		}
 	}
 	r.suspend(c)
-	fmt.Println("CAPTURE complete: three real launches saved; plugin, hook and argv verdicts have not run")
 }
 
 func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
@@ -241,7 +204,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		}
 		streamAnthropicBlocks(w, stepModelsClaudeModel, "end_turn", anthropicText("WAITING on the capture driver's next task."))
 	}))
-	// The listener ensures the stream the daemon's intake consumes, as in the other kind proofs.
 	r.tools.natsURL = r.tools.startNATS()
 	r.tools.startListener()
 	r.apiSocket, r.apiPort = r.holdSocket()
@@ -278,7 +240,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Claude registration waits for the launcher's first transcript save in this database.
 	secret.Data[r.cfg.Runtime.Kubernetes.SessionStore.DSNSecretKey()] = []byte(roleProfileEnv(t, "LEGION_E2E_SESSION_DSN"))
 	if _, err := r.kube.CoreV1().Secrets(roleProfileNamespace).Create(r.ctx, secret, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create this project's providers Secret: %v", err)
@@ -286,8 +247,6 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 	return r
 }
 
-// holdSocket keeps one port for both boots: the kept pod's shim redials the same stream address,
-// and the API recorder forwards to the same API address whichever boot serves it.
 func (r *layoutCaptureRun) holdSocket() (*os.File, int) {
 	listener, port := heldPort(r.t, r.tools.bind)
 	socket, err := listener.File()
@@ -298,7 +257,6 @@ func (r *layoutCaptureRun) holdSocket() (*os.File, int) {
 	return socket, port
 }
 
-// configuration writes one boot's legion.yaml. Only the worker image differs between boots.
 func (r *layoutCaptureRun) configuration(image string) config.Config {
 	podEnv := map[string]string{"ANTHROPIC_BASE_URL": r.model.url, "ANTHROPIC_MODEL": stepModelsClaudeModel}
 	for _, pair := range stepModelsClaudeQuiet {
@@ -338,8 +296,6 @@ func (r *layoutCaptureRun) boot(name, image string) {
 		workflowTokens: idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}, githubAPI: r.github,
 		runtime: func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
-			// This test seam bypasses boot validation and runtime assembly, not the launch path.
-			// The script inspects the images; the driver checks the cluster and actual pod facts.
 			rt, _, err := burstableLiveRuntime(ctx, cfg, r.rc, listener, r.leakCheck, r.log, burstableLiveRepository, func(opts *sandbox.Options) {
 				opts.Store, opts.StreamURL, opts.Agent = st, address, nil
 				opts.KeptPodStart = keptPodStart(st, opts.Project)
@@ -350,8 +306,6 @@ func (r *layoutCaptureRun) boot(name, image string) {
 	fmt.Printf("CAPTURE boot %s: image %s, daemon contract %d, held API/stream ports %d/%d\n", name, image, api.DaemonAPIVersion(), r.apiPort, r.streamPort)
 }
 
-// seed records only a suspended implementer, as the idle rig does. No controller or second
-// role takes turns while the capture drives the operator's tasks.
 func (r *layoutCaptureRun) seed(number int) claim.Token {
 	issue := fmt.Sprintf("%s-%d", r.project, number)
 	token, err := claim.NewToken(r.ptoken, issue, claim.RoleImplementer)
@@ -382,7 +336,6 @@ func (r *layoutCaptureRun) seed(number int) claim.Token {
 	return token
 }
 
-// operatorAction records the status of every operator request, without request or response bodies.
 func (r *layoutCaptureRun) operatorAction(token claim.Token, action string, body any) int {
 	held := r.d.claim(token)
 	status, _ := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/"+action, body, true)
@@ -412,9 +365,6 @@ func (r *layoutCaptureRun) requireNotFailed(held api.OperatorClaim) {
 	}
 }
 
-// capture starts one generation through the operator's resume and saves it after one completed
-// task turn. A boot may resume the seeded claim itself, so resume is sent only while it is
-// suspended, and the typed registration/ready/claim observations decide progress.
 func (r *layoutCaptureRun) capture(name string, token claim.Token, image string, previous *layoutLaunchCapture) *layoutLaunchCapture {
 	capture := &layoutLaunchCapture{Name: name, Claim: token, ConfiguredImage: r.cfg.Runtime.Kubernetes.Image}
 	r.launches = append(r.launches, capture)
@@ -491,12 +441,12 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 	if err := r.keepPodLog(r.ctx, filepath.Join(dir, "pod.log"), capture.Pod.Name); err != nil {
 		r.t.Fatal(err)
 	}
-	// No wait for activity: the launch-only control must reach every capture too.
 	activity, found, err := r.st.ClaimActivity(r.ctx, token, capture.Generation)
 	if err != nil {
 		r.t.Fatalf("%s ClaimActivity read: %v", name, err)
 	}
-	capture.Activity = layoutActivityCapture{ReadAt: time.Now().UTC(), Found: found, Report: activity}
+	capture.Activity = layoutActivityCapture{ReadAt: time.Now().UTC(), Found: found,
+		Report: layoutActivityReport{At: activity.At, Background: activity.Background, Kinds: activity.Kinds}}
 	capture.API = r.answers.of(token, capture.Generation)
 	capture.CapturedAt, capture.Complete = time.Now().UTC(), true
 	r.writeJSON(filepath.Join(dir, "capture.json"), capture)
@@ -561,8 +511,6 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 	})
 }
 
-// requirePod reads the claim's actual pod and holds its requested image, actual imageID, runtime
-// class and restart count. The imageID must be an identity the node recorded for the loaded digest.
 func (r *layoutCaptureRun) requirePod(held api.OperatorClaim, image, uid string) layoutPodCapture {
 	if held.Locator == nil || held.Locator.Sandbox == nil {
 		r.t.Fatalf("%s has no Sandbox locator", held.Token)
@@ -597,10 +545,7 @@ func (r *layoutCaptureRun) requirePod(held api.OperatorClaim, image, uid string)
 		if image == layoutOlderImage {
 			arm = "older"
 		}
-		var identity struct {
-			ID          string   `json:"id"`
-			RepoDigests []string `json:"repoDigests"`
-		}
+		var identity layoutImageIdentity
 		r.readJSON(filepath.Join(r.dir, "images", arm, "cri-identity.json"), &identity)
 		matches := false
 		for _, candidate := range append(identity.RepoDigests, identity.ID) {
@@ -615,19 +560,6 @@ func (r *layoutCaptureRun) requirePod(held api.OperatorClaim, image, uid string)
 	return layoutPodCapture{}
 }
 
-// layoutImageDigest is the digest of an image reference, repo digest or runtime image ID.
-func layoutImageDigest(image string) string {
-	if _, digest, ok := strings.Cut(image, "@"); ok {
-		return digest
-	}
-	if _, digest, ok := strings.Cut(image, "://"); ok {
-		return digest
-	}
-	return image
-}
-
-// keepPodLog streams the full roles log, with no tail and no server-side byte limit. Crossing the
-// explicit capture bound fails, preserving the partial file and its error; it is never an empty log.
 func (r *layoutCaptureRun) keepPodLog(ctx context.Context, path, pod string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
@@ -658,7 +590,6 @@ func (r *layoutCaptureRun) keepPodCommand(ctx context.Context, path, pod string,
 	cmd.Stderr = &layoutBoundedWriter{Writer: stderr, remaining: 1 << 20}
 	err = errors.Join(cmd.Run(), file.Close())
 	if stderr.Len() > 0 {
-		// A failed command fails below; a successful one's diagnostics are kept beside its output.
 		err = errors.Join(err, os.WriteFile(path+".stderr.txt", stderr.Bytes(), 0o600))
 	}
 	return layoutReadError(path, err)
@@ -690,7 +621,6 @@ func (w *layoutBoundedWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// layoutReadError fails an explicit capture read and keeps its reason beside the partial file.
 func layoutReadError(path string, err error) error {
 	if err == nil {
 		return nil
@@ -700,13 +630,20 @@ func layoutReadError(path string, err error) error {
 
 func (r *layoutCaptureRun) writeJSON(path string, value any) {
 	r.t.Helper()
-	body, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
+	if err := layoutWriteJSON(path, value); err != nil {
 		r.t.Fatal(err)
 	}
-	if err := os.WriteFile(path, append(body, '\n'), 0o600); err != nil {
-		r.t.Fatalf("write capture %s: %v", path, err)
+}
+
+func layoutWriteJSON(path string, value any) error {
+	body, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return fmt.Errorf("encode evidence %s: %w", path, err)
 	}
+	if err := os.WriteFile(path, append(body, '\n'), 0o600); err != nil {
+		return fmt.Errorf("write evidence %s: %w", path, err)
+	}
+	return nil
 }
 
 func (r *layoutCaptureRun) readJSON(path string, into any) {
@@ -746,27 +683,8 @@ func (r *layoutCaptureRun) finish() {
 			r.writeJSON(filepath.Join(r.dir, "failure-pods.json"), metadata)
 		}
 	}
-	r.writeJSON(filepath.Join(r.dir, "report.json"), map[string]any{"mode": "capture", "failed": r.t.Failed(), "project": r.project,
-		"daemonContract": api.DaemonAPIVersion(), "olderImage": layoutOlderImage, "headImage": r.headImage, "launches": r.launches, "operator": r.operator})
-}
-
-// layoutAPIAnswer is one sanitized daemon API call a pod made. Activity has no generation on its
-// wire: its registration secret is its generation fence. The recorder keeps the secret-to-
-// registration association only in memory, keyed by its SHA-256, and persists neither the
-// secret, its hash nor a raw body. Ready's own request generation is recorded too, so a late
-// request of one generation is never attributed to the next.
-type layoutAPIAnswer struct {
-	At                time.Time   `json:"at"`
-	Route             string      `json:"route"`
-	Method            string      `json:"method"`
-	Status            int         `json:"status"`
-	Claim             claim.Token `json:"claim,omitempty"`
-	Session           string      `json:"session,omitempty"`
-	Generation        uint64      `json:"generation,omitempty"`
-	RequestGeneration uint64      `json:"requestGeneration,omitempty"`
-	GenerationSource  string      `json:"generationSource,omitempty"`
-	PluginContract    int         `json:"pluginContract,omitempty"`
-	Unparsed          bool        `json:"unparsed,omitempty"`
+	r.writeJSON(filepath.Join(r.dir, "report.json"), map[string]any{"mode": "proof", "failed": r.t.Failed(), "project": r.project,
+		"daemonContract": api.DaemonAPIVersion(), "olderImage": layoutOlderImage, "headImage": r.headImage, "launches": r.launches, "operator": r.operator, "verdicts": r.verdicts})
 }
 
 type layoutRegistration struct {
@@ -816,7 +734,6 @@ func newLayoutAPIRecorder(t *testing.T, target, path string) *layoutAPIRecorder 
 		a.mu.Unlock()
 		return nil
 	}
-	// A call made while the daemon restarts is answered 502 and recorded, never dropped.
 	a.proxy.ErrorHandler = func(w http.ResponseWriter, req *http.Request, _ error) {
 		req.Context().Value(layoutAPIContextKey{}).(*layoutAPIAnswer).Status = http.StatusBadGateway
 		w.WriteHeader(http.StatusBadGateway)
@@ -859,7 +776,6 @@ func (a *layoutAPIRecorder) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	a.proxy.ServeHTTP(w, req.WithContext(context.WithValue(req.Context(), layoutAPIContextKey{}, answer)))
 }
 
-// keep persists one completed observation as it completes, so a failed run still has it.
 func (a *layoutAPIRecorder) keep(answer *layoutAPIAnswer) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -881,12 +797,19 @@ func (a *layoutAPIRecorder) of(token claim.Token, generation uint64) []layoutAPI
 	return found
 }
 
-// ready is whether generation registered (200) and said ready (204).
 func (a *layoutAPIRecorder) ready(token claim.Token, generation uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	registered, ready := false, false
-	for _, answer := range a.of(token, generation) {
+	for _, answer := range a.kept {
+		if answer.Claim != token || answer.Generation != generation {
+			continue
+		}
 		registered = registered || (answer.Route == "/legion/v1/claims/register" && answer.Status == http.StatusOK)
 		ready = ready || (answer.Route == "/legion/v1/claims/ready" && answer.Status == http.StatusNoContent)
+		if registered && ready {
+			return true
+		}
 	}
-	return registered && ready
+	return false
 }

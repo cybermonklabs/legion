@@ -434,8 +434,6 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 	}
 }
 
-// Launching a kept pod can use its older plugin, but an image probe still requires
-// every generated role plugin of the current layout.
 func TestCheckClaudePluginStillRequiresTheCurrentLayout(t *testing.T) {
 	t.Parallel()
 	root := capabilitiestest.ClaudeRoot(t, "1")

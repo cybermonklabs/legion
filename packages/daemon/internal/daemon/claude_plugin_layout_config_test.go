@@ -16,13 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The Claude plugin-layout capture boots twice on the legion.yaml written here. This writer is
-// untagged so the real loader checks both boots' files without starting a daemon or a cluster.
-
-const layoutOlderImage = "ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632"
-
-// layoutPodCaptureRoot is where the setup command's wrapper writes, on the issue's volume.
-const layoutPodCaptureRoot = "/legion/scratch/claude-plugin-layout/implementer"
+// The untagged writer lets the real configuration loader check both proof boots without a cluster.
 
 // layoutCaptureFile is one boot's configuration: the run's own services, credentials, model
 // environment and cluster, with only Image changing between boots. Every path is absolute.
