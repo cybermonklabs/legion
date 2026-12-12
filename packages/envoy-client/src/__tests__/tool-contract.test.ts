@@ -162,7 +162,7 @@ describe("envoyToolSpecs", () => {
   });
 
   // R7 of dispatch://INFRA-3589: the listener's publish route refuses by name the agent topics,
-  // Dispatch's and GitHub's lanes, the Legion wake subject and the listener's own lanes
+  // Dispatch's and GitHub's lanes, every Legion wake subject and the listener's own lanes
   // (`publishHandler`). So the publish tool names each of them, and does not list every kind the
   // stream stores as stored by a publish, as the subscribe tool does.
   test("tells an agent each topic the listener refuses a publish to, and that every other topic the stream captures is stored", () => {
@@ -171,6 +171,7 @@ describe("envoyToolSpecs", () => {
       "notifications.dispatch.",
       "notifications.github.",
       "notifications.legion.wake",
+      "notifications.legion.<project>.wake",
       "notifications.envoy.kept.",
       "notifications.envoy.resume.",
       "notifications.envoy.takeover.",

@@ -313,6 +313,7 @@ _SHARDS = 6
         directory = "packages/dispatch",
         env_inherit = _CI_IDENTITY,
         tags = [
+            "browser",
             "cpu:4",
             "no-sandbox",
         ],
@@ -346,7 +347,10 @@ _SHARDS = 6
         ],
         directory = "packages/dispatch",
         env_inherit = _CI_IDENTITY,
-        tags = ["no-sandbox"],
+        tags = [
+            "browser",
+            "no-sandbox",
+        ],
     )
     for project in [
         "chromium-alone",
@@ -383,6 +387,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -448,6 +453,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -469,6 +475,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -488,6 +495,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -507,6 +515,7 @@ step_test(
         "exclusive",
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -528,6 +537,7 @@ step_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
