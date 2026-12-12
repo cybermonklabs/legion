@@ -1515,7 +1515,7 @@ test("an open ask's thread keeps its fold and its element when the thread order 
       // newest reply.
       expect(view.getByTestId("thread-ask-1"), pick).toBe(threadElement);
       expect(
-        precedes(view.getByLabelText("Your answer"), view.getByText("Reply reply-3")),
+        precedes(view.getByLabelText("Ask a question back"), view.getByText("Reply reply-3")),
         pick
       ).toBe(pick === "Newest first");
       expect(precedes(question(), threadElement), pick).toBe(true);

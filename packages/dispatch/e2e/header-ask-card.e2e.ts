@@ -2971,10 +2971,11 @@ test("row 16: the issue's title in the card's head never wraps into a column @ph
 // 2, 10.3, gives the two cards one frame: its head holds the kind, the issue line or the
 // session, and the controls (row 1), and the thread under it holds every message (row 2).
 
-/** The kind each thread card draws, as Part 4 names it ("↩ Reply", "✦ Agent message"): the
- *  Inbox's own words for a row's type (`inbox/grouping.ts`'s `TYPE_LABELS`). */
-const THREAD_KINDS = { agent: TYPE_LABELS.agent, reply: TYPE_LABELS.reply };
+/** The kind each thread card draws ("Comment", "Agent message"): the Inbox's own words for a
+ *  row's type (`inbox/grouping.ts`'s `TYPE_LABELS`). */
+const THREAD_KINDS = { agent: TYPE_LABELS.agent, reply: TYPE_LABELS.comment };
 
+// SLOW(>=2s): two threads seeded, then each opened in the Inbox and its reading view at two widths.
 test("row 19: a thread's card and a message's card draw their kind once @phone", async ({
   page,
 }) => {

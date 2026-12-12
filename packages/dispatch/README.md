@@ -75,6 +75,10 @@ At phone widths the Review group waits for the body above it, including the lazy
 The wait keeps the existing first-screen and after-body limits.
 
 Ask cards use the same structure on each page.
+When Dispatch refuses Approve for a document's form, the card selects Request changes and fills the required reason.
+If the pressed card was removed while the write was out, its replacement gives focus to that reason field after it appears.
+Another card or document header showing the same refusal does not take that focus.
+
 An answered approval request uses its own recorded answer.
 Its head shows "Approved vN" for the reviewed version, or "Changes requested".
 A later document review does not change that result.

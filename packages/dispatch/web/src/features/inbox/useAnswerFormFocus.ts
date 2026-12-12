@@ -152,7 +152,9 @@ export function useAnswerFormFocus({
   // focus. An answer that lands leaves the focus where the hand-off put it, as every answered
   // form does.
   useEffect(() => {
-    if (pending) return;
+    // The refusal's shared pick lands in a layout effect. Keep its one focus grant until the
+    // next commit draws the required reason field, rather than spending it on the old controls.
+    if (pending || (formRefusal !== null && !reasonRequired)) return;
     const pressed = handedOffFrom.current;
     handedOffFrom.current = null;
     if (formRefusal === null || !takeFormRefusalFocus(formRef.current)) return;

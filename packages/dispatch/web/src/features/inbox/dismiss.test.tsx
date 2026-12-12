@@ -253,7 +253,7 @@ function dismissOf(id: string): HTMLElement {
 }
 
 /** The Dismissed rows `rows`, drawn beside the column. */
-function renderDismissed(rows: readonly MyReplyRow[]): QueryClient {
+function renderDismissed(rows: readonly MyReplyRow[], address = "/?show=dismissed"): QueryClient {
   const client = seeded([]);
   seedDismissed(client, rows);
   // happy-dom has no layout: give the virtualized Dismissed list's scroller a viewport before
@@ -273,7 +273,7 @@ function renderDismissed(rows: readonly MyReplyRow[]): QueryClient {
       else Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
     },
   });
-  renderInbox(client, "/?show=dismissed");
+  renderInbox(client, address);
   return client;
 }
 
@@ -924,18 +924,10 @@ test("Select all in the paged Dismissed view under Comment sends the narrowing b
   const byKind = answerInboxDismisses();
   const byType = answerInboxDismissesByType();
   byType.mockResolvedValue({ dismissed: 2 });
-  const client = seeded([]);
-  client.setQueryData(dismissedThreadsQuery().queryKey, {
-    pageParams: [undefined],
-    pages: [
-      threadsRead([
-        replyRow("c1"),
-        replyRow("q1", { ask_type: "question", kind: "ask" }),
-        replyRow("c9"),
-      ]),
-    ],
-  });
-  renderInbox(client, "/?show=dismissed&type=comment");
+  renderDismissed(
+    [replyRow("c1"), replyRow("q1", { ask_type: "question", kind: "ask" }), replyRow("c9")],
+    "/?show=dismissed&type=comment"
+  );
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);
@@ -965,12 +957,7 @@ test("an old server's 404 refuses the Move to Inbox by type and puts the rows ba
       error: "no route for POST /api/v1/me/inbox/dismiss-by-type",
     })
   );
-  const client = seeded([]);
-  client.setQueryData(dismissedThreadsQuery().queryKey, {
-    pageParams: [undefined],
-    pages: [threadsRead([replyRow("c1"), replyRow("c9")])],
-  });
-  renderInbox(client, "/?show=dismissed&type=comment");
+  renderDismissed([replyRow("c1"), replyRow("c9")], "/?show=dismissed&type=comment");
 
   await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
   await user.click(screen.getAllByLabelText("Select Root")[0] as HTMLElement);

@@ -9105,6 +9105,8 @@ test("a view of Questions waits for the thread read, since an answered question'
   const asks = Promise.withResolvers<InboxRow[]>();
   const getInbox = spyOn(api, "getInbox").mockReturnValue(asks.promise);
   const getAsk = mockAskReads(rows);
+  // The open thread's card reads the issue for the status missing from this thread row.
+  const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
   const { queryClient, unmount } = renderInbox("/?type=question");
 
@@ -9124,6 +9126,7 @@ test("a view of Questions waits for the thread read, since an answered question'
     unmount();
     threads.restore();
     getAsk.mockRestore();
+    getIssue.mockRestore();
     getInbox.mockRestore();
   }
 });
