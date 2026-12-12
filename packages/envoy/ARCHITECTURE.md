@@ -114,8 +114,6 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/mcp-bridge.md`: the generic MCP ingestion bridge.
 
-- `.dispatch/architecture/contracts.md`: the contracts, whose Go package is `internal/contracts`.
-
 - `.dispatch/architecture/dispatch-server.md`: the Dispatch server, the parent of the notes below.
 
 - `.dispatch/architecture/dispatch-api.md`: the API handlers.

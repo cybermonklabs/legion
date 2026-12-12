@@ -45,4 +45,6 @@ At run time it depends on `zod` and `uuid`, and it imports no other workspace pa
 
 ## Component notes
 
-- `.dispatch/architecture/contracts.md` at the repository root: this package and its Go package, `packages/envoy/internal/contracts`.
+- `.dispatch/architecture/contracts.md` at the repository root: this package, `contracts/` (the register and the replay recordings), `docs/contracts.md` and `scripts/contracts-replay.test.ts`.
+  `packages/envoy/internal/contracts`, one of the Go packages `scripts/gen-go.ts` writes into, is no path of that note.
+  It lies under `packages/envoy`, the path of `.dispatch/architecture/envoy.md`, and `.dispatch/architecture/dispatch-going.md` names its `dispatch_tool*.go` files.
