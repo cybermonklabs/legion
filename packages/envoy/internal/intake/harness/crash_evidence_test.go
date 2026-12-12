@@ -4,6 +4,7 @@ package harness
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // crashRecorder serializes verdict assertions and writes sanitized evidence
@@ -114,6 +116,7 @@ func (r *crashRecorder) exportSanitizedFaultLogs(t testing.TB, stack *Stack) {
 	logsDir := filepath.Join(stack.Dir, "logs")
 	entries, err := os.ReadDir(logsDir)
 	if err != nil {
+		t.Errorf("read fault log directory: %v", err)
 		return
 	}
 	dstDir := filepath.Join(r.artifactsDir, "fault-logs")
@@ -226,13 +229,70 @@ func crashHeadKey(repo string, number int, sha string) string {
 	return fmt.Sprintf("%s#%d@%s", strings.ToLower(repo), number, strings.ToLower(sha))
 }
 
+func crashCIHeadKey(head contracts.CIHead) (string, error) {
+	number, err := strconv.Atoi(head.Number)
+	if err != nil || number <= 0 || strconv.Itoa(number) != head.Number {
+		return "", fmt.Errorf("invalid CI head number %q", head.Number)
+	}
+	for _, value := range []string{head.Owner, head.Repo, head.SHA} {
+		if value == "" || strings.ContainsAny(value, "/#@*> \t\r\n") {
+			return "", fmt.Errorf("invalid CI head identity %+v", head)
+		}
+	}
+	return crashHeadKey(head.Owner+"/"+head.Repo, number, head.SHA), nil
+}
+
+// crashExpectedCIHeads keeps the canonical evidence key and the original spelling
+// required by Reader.Head's exact persisted-identity check.
+func crashExpectedCIHeads(owner, repoName string, heads []ReadersHead, entries []crashDeliveryEntry) (map[string]contracts.CIHead, error) {
+	out := make(map[string]contracts.CIHead, len(heads))
+	for _, head := range heads {
+		identity := contracts.CIHead{Owner: owner, Repo: repoName, Number: strconv.Itoa(head.Number), SHA: head.SHA}
+		key, err := crashCIHeadKey(identity)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = identity
+	}
+	for _, entry := range entries {
+		if len(entry.ExpectedCIHeads) != len(entry.ciHeads) {
+			return nil, fmt.Errorf("delivery %s has %d expected CI keys but %d identities", entry.DeliveryID, len(entry.ExpectedCIHeads), len(entry.ciHeads))
+		}
+		for i, head := range entry.ciHeads {
+			key, err := crashCIHeadKey(head)
+			if err != nil {
+				return nil, fmt.Errorf("delivery %s: %w", entry.DeliveryID, err)
+			}
+			if key != entry.ExpectedCIHeads[i] {
+				return nil, fmt.Errorf("delivery %s expected CI key %q does not match identity %+v (%s)", entry.DeliveryID, entry.ExpectedCIHeads[i], head, key)
+			}
+			if previous, ok := out[key]; ok && previous != head {
+				return nil, fmt.Errorf("expected CI key %s has conflicting exact identities %+v and %+v", key, previous, head)
+			}
+			out[key] = head
+		}
+	}
+	return out, nil
+}
+
+func crashTopicsExactlyOnce(expected []string, counts map[string]int) bool {
+	want := make(map[string]bool, len(expected))
+	for _, topic := range expected {
+		want[topic] = true
+		if counts[topic] != 1 {
+			return false
+		}
+	}
+	return len(counts) == len(want)
+}
+
 func crashListObjects(t testing.TB, js nats.JetStreamContext, bucket string) []*nats.ObjectInfo {
 	t.Helper()
 	store, err := js.ObjectStore(bucket)
 	if err != nil {
 		t.Fatalf("open object store %s: %v", bucket, err)
 	}
-	objs, err := store.List(nats.ListObjectsShowDeleted())
+	objs, err := store.List(nats.ListObjectsShowDeleted(), nats.Context(testwait.Context(t)))
 	if errors.Is(err, nats.ErrNoObjectsFound) {
 		return nil
 	}
@@ -410,12 +470,12 @@ func crashMetricSum(samples []crashMetricSample, name string, wantLabels map[str
 }
 
 // crashReadProgramJSONLogs parses JSON slog lines from all generation logs of
-// programName under Stack.Dir/logs.
-func crashReadProgramJSONLogs(stack *Stack, programName string) []map[string]any {
+// programName under Stack.Dir/logs. Partial rows never establish a complete inspection.
+func crashReadProgramJSONLogs(stack *Stack, programName string) ([]map[string]any, error) {
 	logsDir := filepath.Join(stack.Dir, "logs")
 	entries, err := os.ReadDir(logsDir)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("read log directory %s: %w", logsDir, err)
 	}
 	var names []string
 	prefix := programName + "-"
@@ -425,47 +485,55 @@ func crashReadProgramJSONLogs(stack *Stack, programName string) []map[string]any
 		}
 	}
 	sort.Strings(names)
-	var lines []map[string]any
-	for _, name := range names {
-		data, err := os.ReadFile(filepath.Join(logsDir, name))
-		if err != nil {
-			continue
-		}
-		scanner := bufio.NewScanner(strings.NewReader(string(data)))
-		scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
-		for scanner.Scan() {
-			text := strings.TrimSpace(scanner.Text())
-			if !strings.HasPrefix(text, "{") {
-				continue
-			}
-			var row map[string]any
-			if json.Unmarshal([]byte(text), &row) == nil {
-				row["_log_file"] = name
-				lines = append(lines, row)
-			}
-		}
+	if len(names) == 0 {
+		return nil, fmt.Errorf("no %s generation logs in %s", programName, logsDir)
 	}
-	return lines
+	var lines []map[string]any
+	var inspectionErr error
+	for _, name := range names {
+		rows, err := crashReadFileJSONLogs(filepath.Join(logsDir, name))
+		lines = append(lines, rows...)
+		inspectionErr = errors.Join(inspectionErr, err)
+	}
+	return lines, inspectionErr
 }
 
 // crashReadFileJSONLogs parses JSON slog lines from a single log path.
-func crashReadFileJSONLogs(path string) []map[string]any {
-	data, err := os.ReadFile(path)
+func crashReadFileJSONLogs(path string) ([]map[string]any, error) {
+	file, err := os.Open(path)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("open log %s: %w", path, err)
 	}
+	lines, scanErr := crashScanJSONLogs(file, filepath.Base(path))
+	closeErr := file.Close()
+	if closeErr != nil {
+		closeErr = fmt.Errorf("close log %s: %w", path, closeErr)
+	}
+	return lines, errors.Join(scanErr, closeErr)
+}
+
+func crashScanJSONLogs(reader io.Reader, name string) ([]map[string]any, error) {
 	var lines []map[string]any
-	scanner := bufio.NewScanner(strings.NewReader(string(data)))
+	var inspectionErr error
+	lineNumber := 0
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
 	for scanner.Scan() {
-		text := strings.TrimSpace(scanner.Text())
-		if !strings.HasPrefix(text, "{") {
+		lineNumber++
+		text := bytes.TrimSpace(scanner.Bytes())
+		if !bytes.HasPrefix(text, []byte("{")) {
 			continue
 		}
 		var row map[string]any
-		if json.Unmarshal([]byte(text), &row) == nil {
-			lines = append(lines, row)
+		if err := json.Unmarshal(text, &row); err != nil {
+			inspectionErr = errors.Join(inspectionErr, fmt.Errorf("decode JSON log %s line %d: %w", name, lineNumber, err))
+			continue
 		}
+		row["_log_file"] = name
+		lines = append(lines, row)
 	}
-	return lines
+	if err := scanner.Err(); err != nil {
+		inspectionErr = errors.Join(inspectionErr, fmt.Errorf("scan log %s: %w", name, err))
+	}
+	return lines, inspectionErr
 }

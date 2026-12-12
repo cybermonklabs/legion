@@ -16,7 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -312,6 +311,7 @@ type crashDeliveryEntry struct {
 	ExpectedEnvelopes []crashEnvelopeKey `json:"expected_envelopes,omitempty"`
 	ExpectedCIHeads   []string           `json:"expected_ci_heads,omitempty"`
 	body              []byte
+	ciHeads           []contracts.CIHead
 }
 
 // crashLedger records every 2xx delivery from background ReplayCorpus and
@@ -344,15 +344,18 @@ func (l *crashLedger) recordGitHub(t testing.TB, deliveryID, event string, body 
 	var payload map[string]any
 	var expectedEnvs []crashEnvelopeKey
 	var expectedHeads []string
+	var ciHeads []contracts.CIHead
 	if json.Unmarshal(body, &payload) == nil && payload != nil {
 		obs := contracts.GithubCIObservations(event, payload, GitHubAppID)
 		if len(obs) > 0 {
 			for _, o := range obs {
-				if o.Owner != "" && o.Repo != "" && o.Number != "" && o.SHA != "" {
-					if n, err := strconv.Atoi(o.Number); err == nil {
-						expectedHeads = append(expectedHeads, crashHeadKey(o.Owner+"/"+o.Repo, n, o.SHA))
-					}
+				head := contracts.CIHead{Owner: o.Owner, Repo: o.Repo, Number: o.Number, SHA: o.SHA}
+				key, err := crashCIHeadKey(head)
+				if err != nil {
+					t.Fatalf("accepted GitHub delivery %s has an invalid expected CI head: %v", deliveryID, err)
 				}
+				expectedHeads = append(expectedHeads, key)
+				ciHeads = append(ciHeads, head)
 			}
 		} else {
 			items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
@@ -381,6 +384,7 @@ func (l *crashLedger) recordGitHub(t testing.TB, deliveryID, event string, body 
 		Source:            source,
 		ExpectedEnvelopes: expectedEnvs,
 		ExpectedCIHeads:   expectedHeads,
+		ciHeads:           ciHeads,
 	}
 
 	l.mu.Lock()

@@ -75,17 +75,20 @@ func crashStartWireObserver(t testing.TB, targetURL string) *crashWireObserver {
 		reclaimNotify: make(chan struct{}, 1),
 	}
 	bodiesGet := "$JS.API.STREAM.MSG.GET.OBJ_" + bus.IntakeBodiesBucket
-	bodiesMetaFilter := []byte("$O." + bus.IntakeBodiesBucket + ".M.>")
+	bodiesMetaFilter := "$O." + bus.IntakeBodiesBucket + ".M.>"
 	pendingGet := "$JS.API.STREAM.MSG.GET.OBJ_" + bus.IntakeCIPendingBodiesBucket
-	pendingMetaFilter := []byte("$O." + bus.IntakeCIPendingBodiesBucket + ".M.>")
+	pendingMetaFilter := "$O." + bus.IntakeCIPendingBodiesBucket + ".M.>"
 	heldFenceSubject := "$KV." + bus.IntakeHeldBucket + "." + bus.IntakeHeldFenceKey
 
 	obs.proxy.Set(func(msg *nats.Msg) bool {
-		if msg.Subject == bodiesGet && bytes.Contains(msg.Data, bodiesMetaFilter) {
+		var request struct {
+			LastBySubject string `json:"last_by_subj"`
+		}
+		if msg.Subject == bodiesGet && json.Unmarshal(msg.Data, &request) == nil && request.LastBySubject == bodiesMetaFilter {
 			obs.mu.Lock()
 			obs.activeReclaimStart = time.Now().UTC()
 			obs.mu.Unlock()
-		} else if msg.Subject == pendingGet && bytes.Contains(msg.Data, pendingMetaFilter) {
+		} else if msg.Subject == pendingGet && json.Unmarshal(msg.Data, &request) == nil && request.LastBySubject == pendingMetaFilter {
 			now := time.Now().UTC()
 			obs.mu.Lock()
 			if !obs.activeReclaimStart.IsZero() {
@@ -1024,7 +1027,8 @@ func crashProbeAdminFault(
 		t.Fatalf("read CI state after admin fault: %v", err)
 	}
 	loggedFault := false
-	for _, line := range crashReadFileJSONLogs(oldLog) {
+	faultLogs, logErr := crashReadFileJSONLogs(oldLog)
+	for _, line := range faultLogs {
 		if msg, _ := line["msg"].(string); msg == "intake fault fired after settlement publish before mark" {
 			if r, _ := line["repository"].(string); strings.EqualFold(r, repo) {
 				if s, _ := line["sha"].(string); strings.EqualFold(s, head.SHA) {
@@ -1042,6 +1046,9 @@ func crashProbeAdminFault(
 	anomaly := ""
 	if exitCode != 3 {
 		anomaly = fmt.Sprintf("expected exit code 3, got %d", exitCode)
+	}
+	if logErr != nil {
+		anomaly = strings.TrimSpace(anomaly + " fault log inspection failed: " + stack.clean(logErr.Error()))
 	}
 	if !loggedFault {
 		anomaly = strings.TrimSpace(anomaly + " missing fault-fired log line")

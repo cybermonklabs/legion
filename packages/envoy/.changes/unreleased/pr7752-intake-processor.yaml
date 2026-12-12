@@ -78,5 +78,8 @@ body: |-
   The runner checks each health response independently and reports failed helper exits.
   Its Postgres adapter preserves connection settings across isolated child environments and
   supplies equivalent runtime settings to the broker's pgx and psql connections.
+  Crash proofs decode reclaim filters, inspect every accepted CI head, compare persisted metadata,
+  and require exactly one publication for each expected topic.
+  Incomplete log inspections fail, and real reader evidence is exported even after a fatal row.
 custom:
   Issue: pr7752

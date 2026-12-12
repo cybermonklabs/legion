@@ -378,7 +378,7 @@ func crashRunBodyTokenSupplement(
 
 	// Check processor JSON logs for exact receipt-token diagnostics on every
 	// missing-ID event_callback (inline and large) and none on control objects.
-	procLogs := crashReadProgramJSONLogs(stack, "processor")
+	procLogs, procLogsErr := crashReadProgramJSONLogs(stack, "processor")
 	diagByToken := map[string]int{}
 	for _, row := range procLogs {
 		msg, _ := row["msg"].(string)
@@ -409,7 +409,8 @@ func crashRunBodyTokenSupplement(
 			}
 		}
 	}
-	rec.assert(t, "body-token-callback-diagnostics", len(missingCallbackDiags) == 0 && len(unexpectedControlDiags) == 0, map[string]any{
+	rec.assert(t, "body-token-callback-diagnostics", procLogsErr == nil && len(missingCallbackDiags) == 0 && len(unexpectedControlDiags) == 0, map[string]any{
+		"log_inspection_error":       stack.clean(fmt.Sprint(procLogsErr)),
 		"diagnostic_counts_by_token": diagByToken,
 		"missing_callback_diags":     missingCallbackDiags,
 		"unexpected_control_diags":   unexpectedControlDiags,
@@ -502,7 +503,8 @@ func crashAssertBodyTokenOrphanReclaimed(
 	})
 
 	var invalidTokenErrors []map[string]any
-	for _, row := range crashReadProgramJSONLogs(stack, "processor") {
+	procLogs, procLogsErr := crashReadProgramJSONLogs(stack, "processor")
+	for _, row := range procLogs {
 		level, _ := row["level"].(string)
 		if level != "ERROR" {
 			continue
@@ -519,7 +521,8 @@ func crashAssertBodyTokenOrphanReclaimed(
 		"deleted":     orphanDeleted,
 		"get_error":   fmt.Sprint(infoErr),
 	})
-	rec.assert(t, "body-token-no-invalid-token-error", len(invalidTokenErrors) == 0, map[string]any{
+	rec.assert(t, "body-token-no-invalid-token-error", procLogsErr == nil && len(invalidTokenErrors) == 0, map[string]any{
+		"log_inspection_error": stack.clean(fmt.Sprint(procLogsErr)),
 		"token":                orphan.Token,
 		"invalid_token_errors": invalidTokenErrors,
 	})

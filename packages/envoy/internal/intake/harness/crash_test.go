@@ -4,12 +4,12 @@ package harness
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/processor"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -74,6 +75,12 @@ func TestIntakeCrashNative(t *testing.T) {
 	})
 
 	readers := StartReaders(t, stack, repo, heads)
+	t.Cleanup(func() {
+		// Join the reader before exporting its final log and collected observations,
+		// including when a later proof row ends the test with a fatal error.
+		readers.Stop(t)
+		readers.Export(t)
+	})
 	readers.RecordBinaries(t, verdict)
 
 	firstServerURL := strings.Split(stack.URLs(), ",")[0]
@@ -266,8 +273,12 @@ func TestIntakeCrashNative(t *testing.T) {
 		time.Sleep(min(rem, 30*time.Second))
 	}
 
+	ciHeads, err := crashExpectedCIHeads(owner, repoName, heads, ledger.snapshot())
+	if err != nil {
+		t.Fatalf("collect accepted CI heads: %v", err)
+	}
 	notifBeforeResend := crashScanNotifications(t, js)
-	ciBeforeResend := crashReadAllCIHeads(t, nc, js, owner, repoName, heads)
+	ciBeforeResend := crashReadAllCIHeads(t, nc, js, ciHeads)
 
 	resendHTTPFailures := 0
 	for _, item := range ghResends {
@@ -317,16 +328,18 @@ func TestIntakeCrashNative(t *testing.T) {
 	crashAwaitDurablesDrained(t, js, 2*time.Minute)
 
 	notifAfterResend := crashScanNotifications(t, js)
-	ciAfterResend := crashReadAllCIHeads(t, nc, js, owner, repoName, heads)
+	ciAfterResend := crashReadAllCIHeads(t, nc, js, ciHeads)
 
 	newEnvelopesAfterResend := notifAfterResend.Msgs - notifBeforeResend.Msgs
 	ciChanges := []string{}
-	for k, before := range ciBeforeResend {
-		after, ok := ciAfterResend[k]
-		if !ok || !crashCIStateEqual(before, after) {
-			ciChanges = append(ciChanges, k)
+	for key := range ciHeads {
+		before, hadBefore := ciBeforeResend[key]
+		after, hasAfter := ciAfterResend[key]
+		if !hadBefore || !hasAfter || !crashCIStateEqual(before, after) {
+			ciChanges = append(ciChanges, key)
 		}
 	}
+	sort.Strings(ciChanges)
 	rec.assert(t, "resends-no-new-envelopes", resendHTTPFailures == 0 && newEnvelopesAfterResend == 0 && notifAfterResend.LastSeq == notifBeforeResend.LastSeq, map[string]any{
 		"github_resent":           len(ghResends),
 		"slack_resent":            len(slResends),
@@ -340,6 +353,7 @@ func TestIntakeCrashNative(t *testing.T) {
 	rec.assert(t, "resends-ci-settled-unchanged", ciResendStatus == http.StatusOK && len(ciChanges) == 0, map[string]any{
 		"ci_resend_status": ciResendStatus,
 		"heads_checked":    len(ciBeforeResend),
+		"heads_expected":   len(ciHeads),
 		"changed_heads":    ciChanges,
 	})
 
@@ -391,7 +405,7 @@ func TestIntakeCrashNative(t *testing.T) {
 	})
 
 	finalNotif := crashScanNotifications(t, js)
-	finalCI := crashReadAllCIHeads(t, nc, js, owner, repoName, heads)
+	finalCI := crashReadAllCIHeads(t, nc, js, ciHeads)
 
 	// Verify every 2xx delivery processed to its end (0 lost) and no duplicates.
 	entries := ledger.snapshot()
@@ -413,11 +427,7 @@ func TestIntakeCrashNative(t *testing.T) {
 			if _, ok := finalCI[hk]; ok {
 				continue
 			}
-			// Non-tracked corpus CI heads may reside in envoy_ci_state too;
-			// check explicitly only for heads on our fixture repository.
-			if strings.HasPrefix(hk, strings.ToLower(repo)+"#") {
-				missingCIRecords = append(missingCIRecords, hk)
-			}
+			missingCIRecords = append(missingCIRecords, hk)
 		}
 	}
 	rec.assert(t, "all-2xx-processed-zero-lost", len(missingEnvelopes) == 0 && len(missingCIRecords) == 0, map[string]any{
@@ -438,8 +448,8 @@ func TestIntakeCrashNative(t *testing.T) {
 		for _, env := range got {
 			gotTopics[env.Envelope.Topic]++
 		}
-		if len(gotTopics) != len(mt.topics) {
-			partDone = append(partDone, fmt.Sprintf("%s(%s): got %d/%d topics (%v)", mt.deliveryID, mt.source, len(gotTopics), len(mt.topics), gotTopics))
+		if !crashTopicsExactlyOnce(mt.topics, gotTopics) {
+			partDone = append(partDone, fmt.Sprintf("%s(%s): expected exactly one per topic %v, got %v", mt.deliveryID, mt.source, mt.topics, gotTopics))
 		}
 	}
 	rec.assert(t, "no-part-done-deliveries", len(partDone) == 0, map[string]any{
@@ -549,7 +559,6 @@ func TestIntakeCrashNative(t *testing.T) {
 	// Phase 3: Separate post-crash paused body-token backlog row with ONE
 	// continuously-running processor (no restart, no fake clock).
 	crashRunPausedBacklogRow(t, stack, procObs, rec)
-	readers.Export(t)
 }
 
 func crashAwaitAllCIHeadsSettled(t testing.TB, nc *nats.Conn, js nats.JetStreamContext, owner, repoName string, heads []ReadersHead, timeout time.Duration) {
@@ -580,45 +589,43 @@ func crashAwaitAllCIHeadsSettled(t testing.TB, nc *nats.Conn, js nats.JetStreamC
 	}
 }
 
-func crashReadAllCIHeads(t testing.TB, nc *nats.Conn, js nats.JetStreamContext, owner, repoName string, heads []ReadersHead) map[string]cistore.State {
+func crashReadAllCIHeads(t testing.TB, nc *nats.Conn, js nats.JetStreamContext, heads map[string]contracts.CIHead) map[string]cistore.State {
 	t.Helper()
 	reader, err := cistore.OpenReader(nc, js)
 	if err != nil {
 		t.Fatalf("open CI reader: %v", err)
 	}
 	out := make(map[string]cistore.State, len(heads))
-	repo := owner + "/" + repoName
-	for _, h := range heads {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		st, present, err := reader.Head(ctx, owner, repoName, strconv.Itoa(h.Number), h.SHA)
+	inspectionCtx := testwait.Context(t)
+	keys := make([]string, 0, len(heads))
+	for key := range heads {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		head := heads[key]
+		if actualKey, err := crashCIHeadKey(head); err != nil || actualKey != key {
+			t.Fatalf("invalid expected CI identity %q (%+v): key=%q error=%v", key, head, actualKey, err)
+		}
+		ctx, cancel := context.WithTimeout(inspectionCtx, waitBound(t, 5*time.Second))
+		st, present, err := reader.Head(ctx, head.Owner, head.Repo, head.Number, head.SHA)
 		cancel()
 		if err != nil {
-			t.Fatalf("read CI head %s#%d@%s: %v", repo, h.Number, h.SHA, err)
+			t.Fatalf("read CI head %s: %v", key, err)
 		}
 		if present {
-			out[crashHeadKey(repo, h.Number, h.SHA)] = st
+			out[key] = st
 		}
 	}
 	return out
 }
 
 func crashCIStateEqual(a, b cistore.State) bool {
-	if a.Generation != b.Generation ||
-		a.EmittedCount != b.EmittedCount ||
-		a.SettledEmitted != b.SettledEmitted ||
-		a.SettledHash != b.SettledHash ||
-		a.Overflowed != b.Overflowed {
-		return false
-	}
-	rawA, errA := json.Marshal(struct {
-		Checks   map[string]cistore.Check  `json:"checks"`
-		Suites   map[string]cistore.Suite  `json:"suites"`
-		Statuses map[string]cistore.Status `json:"statuses"`
-	}{a.Checks, a.Suites, a.Statuses})
-	rawB, errB := json.Marshal(struct {
-		Checks   map[string]cistore.Check  `json:"checks"`
-		Suites   map[string]cistore.Suite  `json:"suites"`
-		Statuses map[string]cistore.Status `json:"statuses"`
-	}{b.Checks, b.Suites, b.Statuses})
-	return errA == nil && errB == nil && reflect.DeepEqual(rawA, rawB)
+	// MarkVerified can answer a previously captured request after settlement,
+	// updating only these two fields (cistore/verify.go). Claims are not exempt:
+	// schedule leaves a settled head idle, and MarkSettled clears its claim.
+	// Compare all event identity, webhook times and check metadata, not Hash,
+	// which intentionally omits metadata.
+	a.VerifiedRev, a.VerifiedStream = b.VerifiedRev, b.VerifiedStream
+	return reflect.DeepEqual(a, b)
 }
