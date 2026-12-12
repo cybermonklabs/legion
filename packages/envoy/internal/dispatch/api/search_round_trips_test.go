@@ -11,21 +11,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // searchPlainRoundTrips is what a plain search of the present sends to Postgres once the server
-// has read search_items ready (prepareSearchOfThePresent reads that once a process): the
-// viewer's projects, the query's reading with its numnode (searchEngine.nodes), the transaction's
-// begin, its settings with the bm25 read's plan settings (beginSearchRead), the bm25
+// has read search_items ready (prepareSearchOfThePresent reads that once a process), on the
+// server's two stores. On the system store, one: the viewer's projects, access.Resolve's read of
+// VisibleProjectsSQL(), which withViewer sends for every request (resolveViewer,
+// access.ResolveCaller) before the handler runs; the search takes that viewer off the request
+// (actingViewer) and reads the viewer's projects on neither store itself. On the request store,
+// ten: the query's reading with its numnode (searchEngine.nodes), the transaction's begin with the
+// viewer's settings, its settings with the bm25 read's plan settings (beginSearchRead), the bm25
 // read, the reset of the plan settings with the bound the read left (readBM25), the page
 // statement, the rollback, the marks of the page's posts, their authors and the search's record.
 const searchPlainRoundTrips = 11
 
 // A plain search of the present, by keywords on a server with no embedder as the load test's
 // Dispatch runs it and by meaning on one with an embedder, costs searchPlainRoundTrips round trips,
-// counted on the search's own request (roundTrips) after a first search has read the server's
-// one-time readiness. Each count waits for the detached record insert. It sends no savepoint and
-// no numnode statement of its own, since the query's reading answers it.
+// counted on the search's own request (roundTrips) on the request store and on the system store
+// alike, after a first search has read the server's one-time readiness. Each count waits for the
+// detached record insert. It sends no savepoint and no numnode statement of its own, since the
+// query's reading answers it.
 //
 // Control: with runSearch's numnode statement sent again for a search the route read (the
 // statement the reading replaced), each search made 12 round trips and this test failed.
@@ -44,6 +51,10 @@ func TestAPlainSearchOfThePresentCostsElevenRoundTrips(t *testing.T) {
 			t.Parallel()
 			counter := &roundTrips{}
 			options, database := tracedIssueReadOptions(t, counter)
+			// The system store, which withViewer reads the viewer's projects on, is a pool of its own
+			// on database traced by the same counter. The caller's sign-in lookup stays on database's
+			// untraced pool (tracedIssueReadOptions' identity), so it is no trip of the count.
+			options.system = &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
 			options.searchItemsWorkerRuns = true
 			if c.embedder != nil {
 				options.embedder = c.embedder
