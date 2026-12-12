@@ -3177,7 +3177,8 @@ const DeclineDispatchWords = "The person chose not to answer this question. " +
 // replies to at most one of another comment (ReplyTo) or an ask (AskID). Comment
 // threads store their root ID in ReplyTo, and ask threads store their ask ID in
 // AskID, so both thread forms remain flat.
-// Mention is one canonical session or role target resolved when its comment is created.
+// Mention is a canonical derived target and mode, with an optional creation-time session
+// resolution. A historical fixture keeps the target/mode without resolving a current holder.
 type Mention struct {
 	Target    string  `json:"target"`
 	Delivery  string  `json:"delivery"`

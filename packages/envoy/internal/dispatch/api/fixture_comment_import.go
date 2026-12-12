@@ -3,8 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,14 +10,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// fixtureCommentInput imports creation only. Replies name source identities; the anchor names
-// the copied document and selects its quote as an ordinary comment does. Resolution remains the
-// separate ordinary operation, not a historical event or notification policy of this hook.
+// fixtureCommentInput imports a historical creation. Replies name source identities; anchors use
+// ordinary selection rules. The source event and mention target/mode facts remain, but no current
+// role is resolved and no delivery is owed. Resolution remains a separate ordinary operation.
 type fixtureCommentInput struct {
 	Issue    *string                 `json:"issue"`
 	Artifact *string                 `json:"artifact"`
@@ -39,6 +37,7 @@ type fixtureCommentRecord struct {
 	AskID        *string            `json:"ask_id"`
 	Turn         *string            `json:"turn"`
 	Anchor       *model.AnchorInput `json:"anchor"`
+	HandedBack   bool               `json:"handed_back"`
 }
 
 // fixtureCommentWrite is private to the authenticated fixture boundary. Ordinary inputs cannot
@@ -49,21 +48,14 @@ type fixtureCommentWrite struct {
 	Author                     model.Actor
 	CreatedAt                  time.Time
 	ReplyTo, AskID             *string
+	HandedBack                 bool
 	Allocated                  []string
 	Unresolved                 []docs.ImportedReference
 }
 
 type fixtureCommentReceipt struct {
-	SourceID            string                   `json:"source_id"`
-	ID                  string                   `json:"id"`
-	Comment             model.Comment            `json:"comment"`
-	Allocated           []string                 `json:"allocated"`
-	Created             []string                 `json:"created"`
-	AllocatedNotCreated []string                 `json:"allocated_not_created"`
-	SourceSHA256        string                   `json:"source_sha256"`
-	StoredSHA256        string                   `json:"stored_sha256"`
-	Unresolved          []docs.ImportedReference `json:"unresolved"`
-	Protected           []docs.ImportedReference `json:"protected"`
+	fixtureItemReceipt
+	Comment model.Comment `json:"comment"`
 }
 
 func (s *server) importCommentFixture(w http.ResponseWriter, r *http.Request) {
@@ -85,58 +77,25 @@ func (s *server) importCommentFixture(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.writeComment(w, r, target, comment, fixture)
+	s.writeComment(w, r.WithContext(store.WithHistoricalEvents(r.Context())), target, comment, fixture)
 }
 
 func (input fixtureCommentInput) request(origins text.Origins) (commentInput, *fixtureCommentWrite, error) {
 	row := input.Comment
-	source, err := importedUUID("comment.source_id", row.SourceID)
+	item, err := readFixtureItem("comment", row.SourceID, row.ID, row.Author, row.CreatedAt, row.SourceBody, &row.SourceSHA256)
 	if err != nil {
 		return commentInput{}, nil, err
 	}
-	id, err := importedUUID("comment.id", row.ID)
+	source, id, digest := item.SourceID, item.ID, item.SourceSHA256
+	preassigned, err := readPreassignedMap(input.IDs)
 	if err != nil {
 		return commentInput{}, nil, err
 	}
-	if strings.TrimSpace(row.Author.ID) == "" || row.CreatedAt.IsZero() || !row.CreatedAt.Equal(row.CreatedAt.Truncate(time.Microsecond)) {
-		return commentInput{}, nil, errorf(apicode.ArtifactInput, "comment names its author and a nonzero created_at in whole microseconds")
-	}
-	switch row.Author.Kind {
-	case "user", "session", "system":
-	default:
-		return commentInput{}, nil, errorf(apicode.ArtifactInput, "comment.author.kind is user, session or system")
-	}
-	digest := strings.ToLower(row.SourceSHA256)
-	if row.SourceBody == nil || !isSHA256Hex(digest) {
-		return commentInput{}, nil, errorf(apicode.ArtifactInput, "comment names source_body and its fixed source_sha256 (64 hex digits)")
-	}
-	identities := make([]docs.ImportedIdentity, 0, len(input.IDs))
-	mapped := make(map[string]string, len(input.IDs))
-	targets := make(map[string]bool, len(input.IDs))
-	allocated := make([]string, 0, len(input.IDs))
-	for _, identity := range input.IDs {
-		from, err := importedUUID("ids.source", identity.Source)
-		if err != nil {
-			return commentInput{}, nil, err
-		}
-		to, err := importedUUID("ids.target", identity.Target)
-		if err != nil {
-			return commentInput{}, nil, err
-		}
-		key := identity.Kind + "/" + from
-		if _, duplicate := mapped[key]; duplicate || targets[to] {
-			return commentInput{}, nil, errorf(apicode.ArtifactInput, "the preassigned map repeats a source or target identity")
-		}
-		mapped[key], targets[to] = to, true
-		allocated = append(allocated, to)
-		identities = append(identities, docs.ImportedIdentity{Kind: identity.Kind, Source: from, Target: to})
-	}
+	mapped := preassigned.targets
 	if mapped["comment/"+source] != id {
 		return commentInput{}, nil, errorf(apicode.ArtifactInput, "comment.id must be the preassigned map's target for comment.source_id")
 	}
-	// This shared helper verifies the original bytes before it parses any reference or derives
-	// text. Nothing supplied by the caller is accepted as the target body.
-	body, unresolved, err := docs.DeriveFixtureItemBody(*row.SourceBody, digest, identities, origins)
+	body, unresolved, err := docs.DeriveFixtureItemBody(*row.SourceBody, digest, mapped, origins)
 	if err != nil {
 		return commentInput{}, nil, err
 	}
@@ -173,41 +132,24 @@ func (input fixtureCommentInput) request(origins text.Origins) (commentInput, *f
 	if answers != nil {
 		comment.ReplyTo, comment.AskID = answers, nil
 	}
-	slices.Sort(allocated)
+	if row.HandedBack && askID == nil {
+		return commentInput{}, nil, errorf(apicode.ArtifactInput, "comment.handed_back requires a reply in its approval ask's own thread")
+	}
 	return comment, &fixtureCommentWrite{
-		ID: id, SourceID: source, Author: row.Author.Recorded(), CreatedAt: row.CreatedAt.UTC(),
-		SourceSHA256: digest, ReplyTo: replyTo, AskID: askID, Allocated: allocated, Unresolved: unresolved,
+		ID: id, SourceID: source, Author: item.Author, CreatedAt: item.CreatedAt, HandedBack: row.HandedBack,
+		SourceSHA256: digest, ReplyTo: replyTo, AskID: askID, Allocated: preassigned.allocated, Unresolved: unresolved,
 	}, nil
 }
 
 // validate checks freshness and graph time while holding the same owner lock as the shared
 // writer. A reference to an allocated future id is not a comment node and does not consume it.
 func (fixture *fixtureCommentWrite) validate(ctx context.Context, tx pgx.Tx) error {
-	var taken bool
-	if err := tx.QueryRow(ctx, `
-		select exists(select 1 from comments where id = $1::uuid)
-		    or exists(select 1 from graph_nodes where kind = $2 and id = $1::text)
-	`, fixture.ID, graphstore.KindComment).Scan(&taken); err != nil {
-		return err
-	}
-	if taken {
-		return errorf(apicode.ArtifactInput, "the comment's mapped id or graph address already exists")
-	}
-	orders, err := graphstore.OrdersAt(ctx, tx, graphstore.KindComment, fixture.ID, fixture.CreatedAt)
-	if err != nil {
-		return err
-	}
-	if !orders {
-		return errorf(apicode.ArtifactInput, "the store cannot order the comment's source creation time at its mapped address")
-	}
-	return nil
+	return requireFreshFixtureIdentity(ctx, tx, "comments", graphstore.KindComment, fixture.ID, fixture.CreatedAt)
 }
 
 func (fixture *fixtureCommentWrite) receipt(comment model.Comment) fixtureCommentReceipt {
 	return fixtureCommentReceipt{
-		SourceID: fixture.SourceID, ID: comment.ID, Comment: comment,
-		Allocated: fixture.Allocated, Created: []string{comment.ID}, AllocatedNotCreated: allocatedNotCreated(fixture.Allocated, comment.ID),
-		SourceSHA256: fixture.SourceSHA256, StoredSHA256: itemblocks.BodySHA256(comment.Body),
-		Unresolved: fixtureList(fixture.Unresolved), Protected: []docs.ImportedReference{},
+		fixtureItemReceipt: itemFixtureReceipt(fixture.SourceID, comment.ID, fixture.SourceSHA256, comment.Body, fixture.Allocated, fixture.Unresolved),
+		Comment:            comment,
 	}
 }

@@ -952,22 +952,29 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if isSuggestion {
 		write = refusedWhenClosed
 	}
-	if len(mentionTargets) > 0 {
+	if fixture == nil && len(mentionTargets) > 0 {
 		if err := s.refuseOwnerBeforeResolving(r.Context(), owner, write); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
-	start, err := resolveThenLock(r.Context(),
-		func(ctx context.Context) (commentResolution, error) {
-			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
-		},
-		func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
-			return s.beginCommentWrite(ctx, owner, resolved, write)
-		},
-		errorf(apicode.RouteChanged,
-			"the issue's delivery route changed while this comment was being written; post it again"),
-	)
+	var start commentWrite
+	if fixture != nil {
+		// Preserve source targets and the default mode as facts, without asking today's role
+		// holders or creating a delivery obligation for a historical comment.
+		start, err = s.beginCommentWrite(r.Context(), owner, commentResolution{}, write)
+	} else {
+		start, err = resolveThenLock(r.Context(),
+			func(ctx context.Context) (commentResolution, error) {
+				return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
+			},
+			func(ctx context.Context, resolved commentResolution) (commentWrite, error) {
+				return s.beginCommentWrite(ctx, owner, resolved, write)
+			},
+			errorf(apicode.RouteChanged,
+				"the issue's delivery route changed while this comment was being written; post it again"),
+		)
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -980,6 +987,12 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		mentions = append(mentions, model.Mention{
 			Target: resolved.Target, Delivery: resolved.Delivery, SessionID: resolved.SessionID,
 		})
+	}
+	if fixture != nil {
+		mentions = make([]model.Mention, 0, len(mentionTargets))
+		for _, target := range mentionTargets {
+			mentions = append(mentions, model.Mention{Target: target, Delivery: delivery})
+		}
 	}
 	defer tx.Rollback(r.Context())
 	if fixture != nil {
@@ -1004,6 +1017,17 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if fixture != nil && (deref(threadTarget.ReplyTo) != deref(fixture.ReplyTo) || deref(threadTarget.AskID) != deref(fixture.AskID)) {
 		writeError(w, r, apicode.ArtifactInput, "the comment's source dependencies do not describe the copied thread")
 		return
+	}
+	if fixture != nil && fixture.HandedBack {
+		var approval bool
+		if err := tx.QueryRow(r.Context(), `select kind = 'approval' from asks where id = $1::uuid`, fixture.AskID).Scan(&approval); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !approval {
+			writeError(w, r, apicode.ArtifactInput, "comment.handed_back requires a reply in its approval ask's own thread")
+			return
+		}
 	}
 	if input.Turn != nil {
 		if threadTarget.AskID == nil {
@@ -1039,7 +1063,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// batch. Write advice is read here, before the first write is queued, so its queries hold no
 	// transaction id, and counts the comment.created this comment appends (writeAdvice).
 	var advice *writeAdvice
-	if owner.IssueKey != nil && status != nil {
+	if fixture == nil && owner.IssueKey != nil && status != nil {
 		advice = s.writeAdvice(
 			r.Context(), tx, routeName(r.Context()), *owner.IssueKey, actor, adviceAsks{}, *status, "comment.created", false,
 		)
@@ -1083,6 +1107,15 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	// The ask must exist before its thread reply. Record the source hand-back only after this
+	// reply's queued insert, in this same transaction, so neither side of the foreign key is
+	// fabricated or temporarily committed without the other.
+	if fixture != nil && fixture.HandedBack {
+		if err := queueExec(ledger, `update asks set handed_back_reply_id = $2::uuid where id = $1::uuid`, fixture.AskID, comment.ID); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// Ordinary comment routes recover their live comment and owed mentions. Fixture hooks keep
 	// their own receipt through the generic keyed transport, as the artifact import does.
@@ -1156,13 +1189,18 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			}
 		}
 	}
+	if fixture != nil {
+		for _, mention := range mentions {
+			if err := queueCommentMention(ledger, comment.ID, mention); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
 	attempts := make([]model.CommentDelivery, len(resolvedMentions))
 	claims := make([]time.Time, len(resolvedMentions))
 	for index, mention := range resolvedMentions {
-		if err := queueExec(ledger, `
-			insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-			values ($1, $2, $3, $4)
-		`, comment.ID, mention.Target, mention.Delivery, mention.SessionID); err != nil {
+		if err := queueCommentMention(ledger, comment.ID, mentions[index]); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -1270,6 +1308,12 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	if event.Payload.(model.CommentEventPayload).BodyTruncated {
 		s.storeBodyDisplayTrees(r.Context(), comment.ID, input.Body)
 	}
+	if fixture != nil {
+		// History, graph causality and local feed/Inbox state are committed. There was no
+		// resolution, pending attempt, fallback, recovery point or immediate sender work.
+		WriteJSON(w, http.StatusCreated, fixture.receipt(comment))
+		return
+	}
 	// On a context the client's going away does not cancel: a send this sender refuses gives its
 	// attempt's claim back, which must not be left undone because the caller hung up.
 	//
@@ -1288,10 +1332,6 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// The answer carries each attempt as it committed, pending: the mention sender settles it
 	// after this response, and its comment.delivery receipt says how it ended.
 	comment.Deliveries = attempts
-	if fixture != nil {
-		WriteJSON(w, http.StatusCreated, fixture.receipt(comment))
-		return
-	}
 	WriteJSON(w, http.StatusCreated, withAdvice(commentWriteResponse{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), AskWaitingOn: waitingOn}, advice))
 }
 
@@ -1532,6 +1572,15 @@ func (s *server) queueCommentCreated(
 		return nil, err
 	}
 	return event, nil
+}
+
+// queueCommentMention records a derived target/mode. An import leaves SessionID unpinned and
+// creates no attempt; ordinary creation records the resolution it obtained before locking.
+func queueCommentMention(ledger *docs.Ledger, commentID string, mention model.Mention) error {
+	return queueExec(ledger, `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1, $2, $3, $4)
+	`, commentID, mention.Target, mention.Delivery, mention.SessionID)
 }
 
 // commentStoreWrite is what a comment is in the node and tuple store: its node, and the facts

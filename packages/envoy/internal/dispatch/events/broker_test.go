@@ -273,6 +273,50 @@ func TestImportedEventsStartPublishedAndOrdinaryEventsStayPending(t *testing.T) 
 	}
 }
 
+// Control: ignore a historical batch's policy in QueueAppendWithLogins. Nested writers that know
+// nothing about fixtures must still start published, while a later ordinary batch stays pending.
+func TestHistoricalBatchMakesNestedEventsNonDispatchableAtInsertion(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	broker := NewBroker()
+	for _, historical := range []bool{false, true, false} {
+		ctx := t.Context()
+		if historical {
+			ctx = store.WithHistoricalEvents(ctx)
+		}
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var nested model.Event
+		err = store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			// This writer does not set SkipPublication itself.
+			return broker.QueueAppend(batch, model.Event{
+				IssueKey: new("PP-1"), Type: "result.recorded",
+				Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+			}, func(event model.Event) { nested = event })
+		})
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		var published bool
+		var destinations []string
+		if err := tx.QueryRow(ctx, `select published_at is not null, published_destinations from events where id = $1`, nested.ID).Scan(&published, &destinations); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		if published != historical || len(destinations) != 0 {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("before commit: historical=%t published=%t destinations=%v", historical, published, destinations)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

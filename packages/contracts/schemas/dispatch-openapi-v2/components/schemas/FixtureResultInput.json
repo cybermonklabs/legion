@@ -18,6 +18,12 @@
     "check_version": {
       "type": "integer"
     },
+    "commit_repo": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "commit_sha": {
       "type": "string"
     },

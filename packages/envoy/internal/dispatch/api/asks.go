@@ -308,90 +308,9 @@ func (s *server) openAsk(
 		return model.Ask{}, nil, nil, false
 	}
 
-	options, err := encodeJSON(input.Options)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	author, err := encodeJSON(actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	var anchorJSON any
-	if anchor != nil {
-		anchorJSON, err = encodeJSON(anchor)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
-		}
-	}
-	// The ask's node goes in before its row, in the project of the issue or the document it is
-	// asked on, with the documents it is anchored to and belongs to and who asked it
-	// (graphstore.AskFacts), read here in the read phase; its write is a step of the write phase,
-	// queued before the row's insert, which names the node, and what it states waits for the
-	// ask.opened event below (graphstore.QueueCaused).
-	project, parties, err := graphstore.ScopeOf(r.Context(), tx, owner.IssueKey, owner.ArtifactID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	var anchorArtifact *string
-	if anchor != nil {
-		anchorArtifact = &anchor.ArtifactID
-	}
-	places, err := graphstore.ReadAskPlaces(r.Context(), tx, anchorArtifact, owner.ArtifactID, nil)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	nodes, facts, marked := graphstore.AskFacts(rowID, project, parties, actor, ask.CreatedAt, graphstore.NoEvent, places)
-	// The ask is the node this create makes, first of the nodes AskFacts answers
-	// (graphstore.Created).
-	nodes[0] = graphstore.Created(nodes[0])
-	askNode := graphstore.PlanUncaused(nodes, facts)
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, askNode)
-		return nil
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
-	if err := queueExec(ledger, `
-		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, asked_of)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress, askedOf); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	// The asker follows the ask it opened, and a session asker is a node of the store from this
-	// write on; its node learns the ask.opened event below, right after that event's insert. The
-	// ask is new, so its follower row is too, and the follow is planned with no read
-	// (asks.PlanFollowNewAsk: the ask's node queued above is the one the row is marked with, and
-	// the row is dated by the ask's created_at); its step fills followed when the write phase runs
-	// it, before the step that causes it.
-	follow := asks.PlanFollowNewAsk(rowID, actor, ask.CreatedAt)
-	var followed graphstore.Uncaused
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		var err error
-		followed, err = follow.Queue(b, graphstore.NoEvent)
-		return err
-	}); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	ask.IssueKey = owner.IssueKey
-	ask.ArtifactID = owner.ArtifactID
-	ask.Author = actor
-	ask.Question = input.Question
-	ask.Options = input.Options
-	ask.Multiple = multiple
-	ask.Urgency = urgency
-	ask.Anchor = anchor
-	ask.State = "open"
-	ask.Kind = kind
-	ask.AskedOf = askedOf
+	ask.IssueKey, ask.ArtifactID, ask.Author = owner.IssueKey, owner.ArtifactID, actor
+	ask.Question, ask.Options, ask.Multiple = input.Question, input.Options, multiple
+	ask.Urgency, ask.Anchor, ask.State, ask.Kind, ask.AskedOf = urgency, anchor, asks.StateOpen, kind, askedOf
 	if anchor != nil {
 		ask.AnchorArtifact, err = s.loadAskAnchorArtifact(r.Context(), tx, anchor.ArtifactID)
 		if err != nil {
@@ -399,39 +318,19 @@ func (s *server) openAsk(
 			return model.Ask{}, nil, nil, false
 		}
 	}
-	// The question and the parts are read with the whole grammar (refs.Reader.Mentions), so the
-	// bare keys, `#id`s and short ids they write are stored as the ask's edges, and the index's
-	// statements follow the row's insert, queued above, which the rows of a part reference. The
-	// event below names what the question and the parts moved between them.
-	askChanges, err := s.queueNewAskReferences(r.Context(), tx, ledger, ask, nil)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
 	appended := []*model.Event{}
-	if snapshot != nil {
-		snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return model.Ask{}, nil, nil, false
+	beforeOpened := func() error {
+		if snapshot != nil {
+			snapshotEvent, err := s.commitArtifactVersionEvent(ledger, owner, actor, anchor.ArtifactID, artifactName, *snapshot, nil)
+			if err != nil {
+				return err
+			}
+			appended = append(appended, snapshotEvent)
 		}
-		appended = append(appended, snapshotEvent)
-	}
-	// The ask's thread_logins are read by its event's insert, after the ask's own insert and the
-	// user_threads trigger it fires.
-	event, err := s.queueLoggedEvent(ledger, owner.event(
-		"ask.opened", actor, model.NewAskEventPayload(ask, askChanges, refs.AskScopeOf(ask, deref(issueSpec))),
-	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, nil, nil, false
-	}
-	// The ask's node and the asker's follow learn the ask.opened event the step before appended.
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
-		graphstore.QueueCaused(b, followed, graphstore.LatestEvent)
 		return nil
-	}); err != nil {
+	}
+	event, err := s.queueNewAsk(r.Context(), tx, ledger, ask, nil, refs.AskScopeOf(ask, deref(issueSpec)), false, beforeOpened)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, nil, nil, false
 	}
@@ -466,6 +365,92 @@ func (s *server) openAsk(
 		text: ask.Question, title: ask.Question, source: source, question: true, record: true,
 	})
 	return ask, advice, suggestions, true
+}
+
+// queueNewAsk is the node-before-row, follow, references and ask.opened sequence shared by
+// ordinary question creation and fixture ask import. insertedAt dates imported reference rows;
+// nil keeps ordinary reference clocks. beforeOpened preserves an anchor snapshot's event order.
+func (s *server) queueNewAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, insertedAt *time.Time, scope string, skipPublication bool, beforeOpened func() error) (*model.Event, error) {
+	options, err := encodeJSON(ask.Options)
+	if err != nil {
+		return nil, err
+	}
+	author, err := encodeJSON(ask.Author)
+	if err != nil {
+		return nil, err
+	}
+	var anchor, approval any
+	var anchorArtifact *string
+	if ask.Anchor != nil {
+		anchorArtifact = &ask.Anchor.ArtifactID
+		if anchor, err = encodeJSON(ask.Anchor); err != nil {
+			return nil, err
+		}
+	}
+	if ask.Approval != nil {
+		if approval, err = docs.EncodeApproval(ask.Approval); err != nil {
+			return nil, err
+		}
+	}
+	project, parties, err := graphstore.ScopeOf(ctx, tx, ask.IssueKey, ask.ArtifactID)
+	if err != nil {
+		return nil, err
+	}
+	places, err := graphstore.ReadAskPlaces(ctx, tx, anchorArtifact, ask.ArtifactID, nil)
+	if err != nil {
+		return nil, err
+	}
+	nodes, facts, marked := graphstore.AskFacts(ask.ID, project, parties, ask.Author, ask.CreatedAt, graphstore.NoEvent, places)
+	nodes[0] = graphstore.Created(nodes[0])
+	node := graphstore.PlanUncaused(nodes, facts)
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueNodes(b, node)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked)
+	if err := queueExec(ledger, `
+		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency,
+			anchor, kind, approval, created_at, edited_at, node_kind, node_address,
+			asked_of, asked_of_by, asked_of_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::text::timestamptz, $14, $15, $16, $17, $18)
+	`, ask.ID, ask.IssueKey, ask.ArtifactID, author, ask.Question, options, ask.Multiple, ask.Urgency,
+		anchor, ask.Kind, approval, ask.CreatedAt, ask.EditedAt, nodeKind, nodeAddress, ask.AskedOf, ask.AskedOfBy, ask.AskedOfAt); err != nil {
+		return nil, err
+	}
+	follow := asks.PlanFollowNewAsk(ask.ID, ask.Author, ask.CreatedAt)
+	var followed graphstore.Uncaused
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		var err error
+		followed, err = follow.Queue(b, graphstore.NoEvent)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	changes, err := s.queueNewAskReferences(ctx, tx, ledger, ask, insertedAt)
+	if err != nil {
+		return nil, err
+	}
+	if beforeOpened != nil {
+		if err := beforeOpened(); err != nil {
+			return nil, err
+		}
+	}
+	event := ownerOf(ask.IssueKey, ask.ArtifactID).event("ask.opened", ask.Author, model.NewAskEventPayload(ask, changes, scope))
+	event.SkipPublication = skipPublication
+	appended, err := s.queueLoggedEvent(ledger, event, events.ThreadLoginsOf(ask.ID), "ask", ask.ID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, node, graphstore.LatestEvent)
+		graphstore.QueueCaused(b, followed, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return appended, nil
 }
 
 // editAskInput is the body of PATCH /api/v1/asks/{id}, and the reword half of PATCH

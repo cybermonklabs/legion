@@ -667,13 +667,11 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 	}
 	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, artifactID)
 	unreadable := false
-	var absent *DocumentBodyAbsentError
-	var latestAbsentBodyVersion int
+	latestAbsentBodyVersion := absentDocumentVersion(err)
 	switch {
 	case ctx.Err() != nil:
 		return false, ctx.Err()
-	case errors.As(err, &absent):
-		latestAbsentBodyVersion = absent.Version
+	case latestAbsentBodyVersion > 0:
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = true
 	case err != nil:
@@ -700,29 +698,23 @@ func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, 
 		}
 	}
 	var stored string
-	var absenceChanged bool
 	err = tx.QueryRow(ctx, `
-		select v.markdown,
-		       $2::integer > 0 and exists (
-		           select 1 from artifact_versions a where a.artifact_id = v.artifact_id
-		             and a.number >= $2 and (a.number > $2 or a.markdown is not null or a.content is not null or a.sha256 is not null))
+		select v.markdown
 		from artifact_versions v
 		where v.artifact_id = $1 and v.markdown is not null
 		order by v.number desc limit 1
-	`, artifactID, latestAbsentBodyVersion).Scan(&stored, &absenceChanged)
+	`, artifactID).Scan(&stored)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return false, nil
 	case err != nil:
 		return false, fmt.Errorf("re-read the latest version of %s for its windows: %w", artifactID, err)
 	}
-	if absenceChanged {
-		return false, nil
-	}
 	switch {
-	case absent != nil:
-		markdown, blocks, err = VersionRenderingBlocks(stored)
-		if err != nil {
+	case latestAbsentBodyVersion > 0:
+		var unchanged bool
+		markdown, blocks, unchanged, err = readAbsentStoredVersion(ctx, tx, artifactID, latestAbsentBodyVersion, stored)
+		if err != nil || !unchanged {
 			return false, err
 		}
 	case unreadable || !hasState:
@@ -1297,13 +1289,11 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	}
 	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
 	var unreadable error
-	var absent *DocumentBodyAbsentError
-	var latestAbsentBodyVersion int
+	latestAbsentBodyVersion := absentDocumentVersion(err)
 	switch {
 	case ctx.Err() != nil:
 		return false, false, ctx.Err()
-	case errors.As(err, &absent):
-		latestAbsentBodyVersion = absent.Version
+	case latestAbsentBodyVersion > 0:
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = err
 	case err != nil:
@@ -1331,15 +1321,11 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	var stamp *int
 	var versionAt time.Time
 	var owed bool
-	var absenceChanged bool
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
 		select v.number, v.markdown, v.renderer_version, v.created_at,
 		       `+owedBlockIndexCondition+`,
-		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id),
-		       $3::integer > 0 and exists (
-		           select 1 from artifact_versions a where a.artifact_id = b.artifact_id
-		             and a.number >= $3 and (a.number > $3 or a.markdown is not null or a.content is not null or a.sha256 is not null))
+		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from document_block_versions b
 		join lateral (
 			select number, markdown, renderer_version, created_at from artifact_versions
@@ -1347,20 +1333,21 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			order by number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule, latestAbsentBodyVersion).Scan(&version, &stored, &stamp, &versionAt, &owed, &markedAt, &absenceChanged)
+	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &versionAt, &owed, &markedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
 	if err != nil {
 		return false, false, fmt.Errorf("re-read the block index owed by %s: %w", document.id, err)
 	}
-	if version != document.version || !owed || absenceChanged {
+	if version != document.version || !owed {
 		return false, false, nil
 	}
 	switch {
-	case absent != nil:
-		markdown, blocks, err = VersionRenderingBlocks(stored)
-		if err != nil {
+	case latestAbsentBodyVersion > 0:
+		var unchanged bool
+		markdown, blocks, unchanged, err = readAbsentStoredVersion(queued, tx, document.id, latestAbsentBodyVersion, stored)
+		if err != nil || !unchanged {
 			return false, false, err
 		}
 	case unreadable != nil || !hasState:
@@ -1452,10 +1439,10 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	var published model.Event
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		if publishes {
-			if err := s.events.QueueAppend(b, model.Event{
+			if err := s.events.QueueAppend(b, s.importedEvent(ctx, model.Event{
 				Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"},
 				Payload: payload,
-			}, func(event model.Event) { published = event }); err != nil {
+			}), func(event model.Event) { published = event }); err != nil {
 				return err
 			}
 			queueLatePublication(b, artifactID, publicationSeq)

@@ -94,7 +94,7 @@ var itemRowWriters = map[string]map[string]string{
 			"(requireOpenOwner, store.LockOwnerAndRead)",
 	},
 	"internal/dispatch/api/asks.go": {
-		"openAsk": "the owner's lock (requireOpenOwnerStatus)",
+		"queueNewAsk": "the owner's lock, which both callers take before queuing creation (openAsk and writeFixtureAsk, requireOpenOwnerStatus)",
 		"writeAskEdit": "the ask's owner lock, which every caller takes before it reads the ask it " +
 			"hands over: the edit route, before the document's (rewordAsk, requireOpenOwner), and a " +
 			"person's Rewrite as it applies (applyAskRewrite, rewriteDecisionBlock)",
@@ -120,10 +120,6 @@ var itemRowWriters = map[string]map[string]string{
 	},
 	"internal/dispatch/api/comment_delivery.go": {
 		"answerCommentDelivery": "the comment's owner lock (lockedCommentAllowingClosed, lockOwnerOfComment)",
-	},
-	"internal/dispatch/api/fixture_ask_import.go": {
-		"writeFixtureAsk": "the ask's owner lock, taken first in the transaction it opens " +
-			"(requireOpenOwnerStatus), as the ordinary ask's create takes it",
 	},
 	"internal/dispatch/api/fixture_message_import.go": {
 		"writeFixtureMessage": "the issue's owner lock, taken first in the transaction it opens " +

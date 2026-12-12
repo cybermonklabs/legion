@@ -194,6 +194,11 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			return err
 		}
 	}
+	// A historical fixture phase includes every nested writer. Apply its policy before building
+	// the insert so no committed event is briefly eligible for the outbox.
+	if batch.HistoricalEvents() {
+		e.SkipPublication = true
+	}
 	e.Notify = b.Notify(e)
 	actor, err := json.Marshal(e.Actor)
 	if err != nil {

@@ -1,13 +1,9 @@
 package api
 
 import (
-	"bytes"
-	"encoding/json"
 	"net/http"
-	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -35,37 +31,15 @@ func (s *server) createFixtureIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input fixtureIssueInput
-	if err := decodeFixtureIssue(r, &input); err != nil {
+	if err := decodeFixtureJSON(r, &input, maxJSONRequestBytes, errJSONTooLarge); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	id, err := importedUUID("primary.id", input.Primary.ID)
+	item, err := readFixtureItem("primary", input.Primary.ID, input.Primary.ID, input.Primary.CreatedBy, input.Primary.CreatedAt, nil, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if strings.TrimSpace(input.Primary.CreatedBy.Kind) == "" || strings.TrimSpace(input.Primary.CreatedBy.ID) == "" || input.Primary.CreatedAt.IsZero() {
-		writeError(w, r, apicode.ArtifactInput, "primary names its created_by and created_at")
-		return
-	}
-	input.Primary.ID = id
+	input.Primary.ID, input.Primary.CreatedBy, input.Primary.CreatedAt = item.ID, item.Author, item.CreatedAt
 	s.createIssueFrom(w, r, createIssueInput{Project: input.Project, Title: input.Title, Actor: input.Actor}, &input.Primary)
-}
-
-// decodeFixtureIssue holds both the top-level and nested members to the hook's declaration.
-func decodeFixtureIssue(r *http.Request, input *fixtureIssueInput) error {
-	body, err := readJSONBody(r, input, maxJSONRequestBytes, errJSONTooLarge)
-	if err != nil {
-		return err
-	}
-	if err := refuseUndeclaredMembers(input, body); err != nil {
-		return err
-	}
-	strict := json.NewDecoder(bytes.NewReader(body))
-	strict.DisallowUnknownFields()
-	var nested fixtureIssueInput
-	if err := strict.Decode(&nested); err != nil {
-		return errorf(apicode.InvalidJSON, "the hook does not take: %v", err)
-	}
-	return nil
 }

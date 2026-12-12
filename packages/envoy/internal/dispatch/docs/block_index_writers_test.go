@@ -572,7 +572,7 @@ var indexPasses = map[string]string{
 	"asks/followers.go#queueFollow":    "the ask and the session its caller names",
 	"asks/followers.go#Queue":          "the ask and the author its caller's plan names",
 	"api/server.go#appendCausingEvent": "the event its caller appends and the facts its caller's write stated before it",
-	"api/asks.go#openAsk":              "the ask the create request opens and the event it appended after the follow",
+	"api/asks.go#queueNewAsk":          "the ask ordinary creation or fixture import opens and the event it appended after the follow",
 	// A renewed approval request follows its ask for the requester and moves the node that
 	// follow made onto the last event the renewal appended, or leaves it at the sentinel when
 	// the renewal appended none.
@@ -624,9 +624,8 @@ var indexPasses = map[string]string{
 	// The fixture import of a historical issue message: its node before its row, in its issue's
 	// project, made by its source's author at its source's time, and caused by no event.
 	"api/fixture_message_import.go#writeFixtureMessage": "the message the import stores, with its source's author and creation time",
-	// The fixture import of a standalone question or approval request: its node before its row,
-	// author follow and optional recorded answer state, caused by the events it appended.
-	"api/fixture_ask_import.go#writeFixtureAsk": "the ask the import stores, with its source's author, creation time and recorded state, and the events it appended",
+	// The standalone fixture decision's held state facts, caused by its historical decision event.
+	"api/fixture_ask_import.go#writeFixtureAsk": "the source decision the import stored and the event it appended for that decision",
 	// The nodes of the reasoning kinds - a lens, its findings, a risk and a
 	// constraint - written with their tuples and their author in one store write (graphstore.Write)
 	// from the request alone: they have no projection row, so there is no side of one to read. It

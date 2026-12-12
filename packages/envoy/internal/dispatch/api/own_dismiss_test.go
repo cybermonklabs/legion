@@ -218,11 +218,11 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			}},
 		{name: "reopened ask", site: "docs/ask_row.go#WriteRestoredAsks asks.Reopened", route: "issue reopen",
 			reason: "reopen clears an ask's answer; it records no answer by the caller"},
-		{name: "ask create", site: "api/asks.go#openAsk insert asks", route: "POST /api/v1/issues/{key}/asks or /api/v1/artifacts/{id}/asks",
+		{name: "ask create", site: "api/asks.go#queueNewAsk insert asks", route: "POST /api/v1/issues/{key}/asks or /api/v1/artifacts/{id}/asks",
 			drive: func(t *testing.T) ownWrite {
 				return ownWrite{person: "alice", rootID: f.createAsk(t, "alice", "v1").ID}
 			}},
-		{name: "ask create v2", site: "api/asks.go#openAsk insert asks", route: "POST /api/v2/issues/{key}/asks or /api/v2/artifacts/{id}/asks",
+		{name: "ask create v2", site: "api/asks.go#queueNewAsk insert asks", route: "POST /api/v2/issues/{key}/asks or /api/v2/artifacts/{id}/asks",
 			drive: func(t *testing.T) ownWrite {
 				return ownWrite{person: "alice", rootID: f.createAsk(t, "alice", "v2").ID}
 			}},
@@ -346,13 +346,13 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{name: "fixture message import", site: "api/fixture_message_import.go#writeFixtureMessage insert messages",
 			route:  "POST /api/v1/messages/_test/import and POST /api/v2/_test/messages/import, mounted only with the test hooks",
 			reason: "the hook stores another Dispatch's message as the record of its source author's write; it is no write of the person who calls the hook"},
-		{name: "fixture import's decided block ask", site: "docs/fixture_import.go#decideImportedAsks asks.Recorded",
+		{name: "fixture import's decided block ask", site: "docs/fixture_import.go#DecideImportedAsk asks.Recorded",
 			route:  "POST /api/v1/artifacts/_test/import and POST /api/v2/_test/artifacts/import, mounted only with the test hooks",
 			reason: "the import records the answer or resolution another Dispatch recorded for a block ask, in the name of who decided it there; it is no write of the person who calls the hook"},
-		{name: "fixture ask import creation", site: "api/fixture_ask_import.go#writeFixtureAsk insert asks",
+		{name: "fixture ask import creation", site: "api/asks.go#queueNewAsk insert asks",
 			route:  "POST /api/v1/asks/_test/import and POST /api/v2/_test/asks/import, mounted only with the test hooks",
 			reason: "the hook stores another Dispatch's ask as the record of its source author's write; it is no write of the person who calls the hook"},
-		{name: "fixture ask import state", site: "api/fixture_ask_import.go#writeFixtureAsk asks.Recorded",
+		{name: "fixture ask import state", site: "docs/fixture_import.go#DecideImportedAsk asks.Recorded",
 			route:  "POST /api/v1/asks/_test/import and POST /api/v2/_test/asks/import, mounted only with the test hooks",
 			reason: "the hook records the answer or resolution another Dispatch recorded for a standalone ask or approval request, in the name of who decided it there; it is no write of the person who calls the hook"},
 	}

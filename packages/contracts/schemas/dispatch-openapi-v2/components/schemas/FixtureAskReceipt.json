@@ -65,14 +65,14 @@
   "required": [
     "source_id",
     "id",
-    "ask",
     "allocated",
     "created",
     "allocated_not_created",
     "source_sha256",
     "stored_sha256",
     "unresolved",
-    "protected"
+    "protected",
+    "ask"
   ],
   "type": "object"
 }

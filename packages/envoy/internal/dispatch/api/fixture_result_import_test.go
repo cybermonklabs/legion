@@ -32,7 +32,7 @@ func fixtureVerification(t *testing.T, handler http.Handler, issue string) fixtu
 	input := fixtureArtifact(issue, "doc", "verification.md", "verification-md",
 		unselectedText(1, 20, importTime(2, 0), fixtureAlice),
 		selectedText(3, markdown, importTime(3, 0), fixtureBob))
-	requireImported(t, handler, input)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	return input
 }
 
@@ -54,38 +54,6 @@ func fixtureResultBody(t *testing.T, database *store.Store, issue, artifact, blo
 		Session: "historical-session", Actor: model.Actor{Kind: "session", ID: "historical-session"},
 		CreatedAt: importTime(4, 0), CheckVersion: indexed.Version, CheckSHA256: indexed.SHA256,
 		IDs: []fixtureImportIdentity{{Kind: "result", Source: source, Target: target}},
-	}
-}
-
-func requireFixtureResult(t *testing.T, handler http.Handler, path string, input fixtureResultInput) fixtureResultReceipt {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("import a result at %s: status=%d body=%s", path, response.Code, response.Body.String())
-	}
-	return decodeBody[fixtureResultReceipt](t, response)
-}
-
-func fixtureResultState(t *testing.T, database *store.Store) map[string]int64 {
-	t.Helper()
-	state := issueCreateRowCounts(t, database)
-	for _, table := range []string{"check_results", "check_result_retractions", "artifact_versions", "request_keys"} {
-		var count int64
-		if err := database.Pool.QueryRow(t.Context(), "select count(*) from "+table).Scan(&count); err != nil {
-			t.Fatalf("count %s: %v", table, err)
-		}
-		state[table] = count
-	}
-	return state
-}
-
-func requireFixtureResultRefusal(t *testing.T, handler http.Handler, database *store.Store, path string, input any, status int, code apicode.Code) {
-	t.Helper()
-	before := fixtureResultState(t, database)
-	response := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
-	requireRefused(t, response, status, code.Name())
-	if after := fixtureResultState(t, database); !reflect.DeepEqual(after, before) {
-		t.Fatalf("a refused result changed facts from %v to %v", before, after)
 	}
 }
 
@@ -132,10 +100,8 @@ func TestFixtureResultImportPreservesHistoricalRowsWithoutVersions(t *testing.T)
 				}
 				settleIssue(t, documents, issue.Key)
 				before := documentVersions(t, handler, document.Artifact.ID)
-				state := fixtureResultState(t, database)
-				published, unsubscribe := deps.Events.Subscribe()
-				defer unsubscribe()
-				receipt := requireFixtureResult(t, handler, path, input)
+				state := fixtureState(t, database)
+				receipt := requireFixtureItem[fixtureResultReceipt](t, handler, path, input)
 				got := receipt.Result
 				wantObserved := "See dispatch://result/" + copied + " and dispatch://" + issue.Key + "/comment/" + outside + ".\nTwo failures.\nRun complete."
 				if receipt.SourceID != input.SourceID || receipt.ID != input.ID || got.ID != input.ID ||
@@ -184,13 +150,14 @@ func TestFixtureResultImportPreservesHistoricalRowsWithoutVersions(t *testing.T)
 				} else if got.Retracted != nil {
 					t.Fatalf("unretracted fixture returned %+v", got.Retracted)
 				}
-				after := fixtureResultState(t, database)
+				after := fixtureState(t, database)
 				if after["check_results"] != state["check_results"]+1 || after["check_result_retractions"] != state["check_result_retractions"]+wantRetractions ||
 					after["events"] != state["events"]+wantEvents || after["graph_nodes"] != state["graph_nodes"] || after["graph_tuples"] != state["graph_tuples"] {
 					t.Fatalf("historical result moved counts from %v to %v, want only result rows and their events", state, after)
 				}
+				published := fixtureOwedEvents(t, database, input.ID)
 				if importIssueEvents(t, database, issue.Key, "result.recorded") != 1 || importIssueEvents(t, database, issue.Key, "result.retracted") != int(wantRetractions) || len(published) != 0 {
-					t.Fatalf("wrong result events or %d published events; want recorded history without publication", len(published))
+					t.Fatalf("wrong result events or %d events owed to the outbox; want recorded history excluded from the outbox", len(published))
 				}
 				var total, alreadyPublished int64
 				if err := database.Pool.QueryRow(t.Context(), `
@@ -321,10 +288,10 @@ func TestFixtureResultImportRefusesCIProvedChecksWithoutWrites(t *testing.T) {
 	before := documentVersions(t, handler, document.Artifact.ID)
 	for _, path := range fixtureResultPaths {
 		input := fixtureResultBody(t, database, issue.Key, document.Artifact.ID, "c1")
-		requireFixtureResultRefusal(t, handler, database, path, input, http.StatusConflict, apicode.CheckProvedByCI)
+		requireFixtureRefusal(t, handler, database, path, input, http.StatusConflict, apicode.CheckProvedByCI)
 		// CI refusal wins over the ordinary result fields, just as it does on the normal writer.
 		input.Verdict = "invalid"
-		requireFixtureResultRefusal(t, handler, database, path, input, http.StatusConflict, apicode.CheckProvedByCI)
+		requireFixtureRefusal(t, handler, database, path, input, http.StatusConflict, apicode.CheckProvedByCI)
 	}
 	forceFixtureSettlement(t, database, documents, issue.Key, document.Artifact.ID)
 	if after := documentVersions(t, handler, document.Artifact.ID); !reflect.DeepEqual(after, before) || importIssueEvents(t, database, issue.Key, "block.invalid") != 0 {
@@ -383,12 +350,12 @@ func TestFixtureResultImportRefusalsWriteNothing(t *testing.T) {
 			t.Run(path+"/"+row.name, func(t *testing.T) {
 				input := fixtureResultBody(t, database, issue.Key, document.Artifact.ID, "c2")
 				row.change(&input)
-				requireFixtureResultRefusal(t, handler, database, path, input, http.StatusBadRequest, row.code)
+				requireFixtureRefusal(t, handler, database, path, input, http.StatusBadRequest, row.code)
 			})
 		}
 		input := fixtureResultBody(t, database, issue.Key, document.Artifact.ID, "c2")
-		requireFixtureResult(t, handler, path, input)
-		requireFixtureResultRefusal(t, handler, database, path, input, http.StatusBadRequest, apicode.ArtifactInput)
+		requireFixtureItem[fixtureResultReceipt](t, handler, path, input)
+		requireFixtureRefusal(t, handler, database, path, input, http.StatusBadRequest, apicode.ArtifactInput)
 		encoded, err := json.Marshal(fixtureResultBody(t, database, issue.Key, document.Artifact.ID, "c2"))
 		if err != nil {
 			t.Fatal(err)
@@ -398,7 +365,7 @@ func TestFixtureResultImportRefusalsWriteNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		body["observed"] = "caller-derived target text"
-		requireFixtureResultRefusal(t, handler, database, path, body, http.StatusBadRequest, apicode.InvalidJSON)
+		requireFixtureRefusal(t, handler, database, path, body, http.StatusBadRequest, apicode.InvalidJSON)
 	}
 }
 
@@ -430,7 +397,7 @@ func TestFixtureResultImportRetractionRefusalsAreAtomic(t *testing.T) {
 			reason := "Wrong environment."
 			input.Retraction = &fixtureResultRetraction{SourceReason: &reason, SourceSHA256: fixtureDigest([]byte(reason)), Actor: fixtureBob, CreatedAt: importTime(5, 0)}
 			change.edit(input.Retraction)
-			requireFixtureResultRefusal(t, handler, database, fixtureResultPaths[0], input, http.StatusBadRequest, apicode.ArtifactInput)
+			requireFixtureRefusal(t, handler, database, fixtureResultPaths[0], input, http.StatusBadRequest, apicode.ArtifactInput)
 		})
 	}
 	input := fixtureResultBody(t, database, issue.Key, document.Artifact.ID, "c2")
@@ -442,9 +409,9 @@ func TestFixtureResultImportRetractionRefusalsAreAtomic(t *testing.T) {
 		create trigger test_fixture_retraction_failure before insert on check_result_retractions
 		for each row execute function test_fixture_retraction_failure()
 	`)
-	requireFixtureResultRefusal(t, handler, database, fixtureResultPaths[0], input, http.StatusInternalServerError, apicode.InternalError)
+	requireFixtureRefusal(t, handler, database, fixtureResultPaths[0], input, http.StatusInternalServerError, apicode.InternalError)
 	seedExec(t, database, "remove this test's retraction failure", `drop trigger test_fixture_retraction_failure on check_result_retractions`)
-	requireFixtureResult(t, handler, fixtureResultPaths[0], input)
+	requireFixtureItem[fixtureResultReceipt](t, handler, fixtureResultPaths[0], input)
 }
 
 // Control: move decoding before either hook guard or authentication in either handler.
@@ -462,7 +429,7 @@ func TestFixtureResultAndCompletionKeepGuardsBeforeDecoding(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			handler, database, _ := newTestServer(t, testServerOptions{testHooks: row.global, documentTestHooks: row.service, settle: time.Hour})
-			before := fixtureResultState(t, database)
+			before := fixtureState(t, database)
 			for _, path := range slices.Concat(fixtureResultPaths, fixtureCompletePaths) {
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{"))
 				request.Header.Set("Content-Type", "application/json")
@@ -476,7 +443,7 @@ func TestFixtureResultAndCompletionKeepGuardsBeforeDecoding(t *testing.T) {
 					t.Fatalf("guard at %s = %d %s, want %d %s", path, response.Code, response.Body.String(), row.status, row.code)
 				}
 			}
-			if after := fixtureResultState(t, database); !reflect.DeepEqual(after, before) {
+			if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 				t.Fatalf("guard refusal changed facts from %v to %v", before, after)
 			}
 		})
@@ -492,12 +459,12 @@ func TestFixtureResultImportKeepsItsReceiptOnAKeyedRepeat(t *testing.T) {
 		input := fixtureResultBody(t, database, issue.Key, document.Artifact.ID, "c2")
 		key := uuid.NewString()
 		first := pressedAs(t, handler, http.MethodPost, path, input, "alice", nil, key)
-		before := fixtureResultState(t, database)
+		before := fixtureState(t, database)
 		repeated := pressedAs(t, handler, http.MethodPost, path, input, "alice", nil, key)
 		if first.Code != http.StatusCreated || repeated.Code != http.StatusCreated || first.Body.String() != repeated.Body.String() {
 			t.Fatalf("keyed receipt at %s: first %d %s, repeat %d %s", path, first.Code, first.Body.String(), repeated.Code, repeated.Body.String())
 		}
-		if after := fixtureResultState(t, database); !reflect.DeepEqual(after, before) {
+		if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 			t.Fatalf("keyed repeat changed facts from %v to %v", before, after)
 		}
 	}
@@ -516,13 +483,13 @@ func TestFixtureCompletionRequiresEveryMappedIdentity(t *testing.T) {
 		t.Fatalf("import the mapped comment: %d %s", response.Code, response.Body.String())
 	}
 	ask := fixtureAskBody(issue.Key, "A consumed ask?")
-	requireFixtureAsk(t, handler, fixtureAskPaths[0], ask)
+	requireFixtureItem[fixtureAskReceipt](t, handler, fixtureAskPaths[0], ask)
 	message := fixtureMessageBody(issue.Key, "A consumed message.")
-	requireFixtureMessage(t, handler, fixtureMessagePaths[0], message)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[0], message)
 	result := fixtureResultBody(t, database, issue.Key, document.Artifact.ID, "c2")
-	requireFixtureResult(t, handler, fixtureResultPaths[0], result)
+	requireFixtureItem[fixtureResultReceipt](t, handler, fixtureResultPaths[0], result)
 	ids := slices.Concat(comment.IDs, ask.IDs, message.IDs, result.IDs)
-	before := fixtureResultState(t, database)
+	before := fixtureState(t, database)
 	for _, path := range fixtureCompletePaths {
 		for index := range ids {
 			missing := slices.Clone(ids)
@@ -563,7 +530,7 @@ func TestFixtureCompletionRequiresEveryMappedIdentity(t *testing.T) {
 			}
 		}
 	}
-	if after := fixtureResultState(t, database); !reflect.DeepEqual(after, before) {
+	if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 		t.Fatalf("completion wrote facts, moving %v to %v", before, after)
 	}
 }
@@ -581,10 +548,10 @@ func TestFixtureCompletionRefusesInvalidMaps(t *testing.T) {
 			fixtureCompleteInput{IDs: []fixtureImportIdentity{{Kind: "comment", Source: "bad", Target: uuid.NewString()}}},
 			fixtureCompleteInput{IDs: []fixtureImportIdentity{{Kind: "comment", Source: uuid.NewString(), Target: "bad"}}},
 		} {
-			requireFixtureResultRefusal(t, handler, database, path, input, http.StatusBadRequest, apicode.ArtifactInput)
+			requireFixtureRefusal(t, handler, database, path, input, http.StatusBadRequest, apicode.ArtifactInput)
 		}
-		requireFixtureResultRefusal(t, handler, database, path, map[string]any{"ids": []any{}, "complete": true}, http.StatusBadRequest, apicode.InvalidJSON)
-		requireFixtureResultRefusal(t, handler, database, path, map[string]any{"ids": []any{map[string]any{
+		requireFixtureRefusal(t, handler, database, path, map[string]any{"ids": []any{}, "complete": true}, http.StatusBadRequest, apicode.InvalidJSON)
+		requireFixtureRefusal(t, handler, database, path, map[string]any{"ids": []any{map[string]any{
 			"kind": "comment", "source": identity.Source, "target": identity.Target, "extra": true,
 		}}}, http.StatusBadRequest, apicode.InvalidJSON)
 	}

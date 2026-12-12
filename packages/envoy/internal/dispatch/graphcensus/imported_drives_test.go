@@ -517,8 +517,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A session's ask on the issue: the ask's node, in the issue's project, who asked it, and
 		// the asker's follow, planned in the create's read phase (asks.PlanFollowNewAsk).
-		Name: "api/asks.go#openAsk", Database: r.database,
-		Sites: []string{"api/asks.go#openAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Name: "api/asks.go#queueNewAsk", Database: r.database,
+		Sites: []string{"api/asks.go#queueNewAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
 		Drive: func(t *testing.T) {
 			r.ask = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks", map[string]any{
 				"question": "Which store do the writers take?", "actor": sessionActor("ses_asker"),
@@ -908,12 +908,13 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 // The terms that count what several drives here append: a block a version states afresh, with its
 // two base attributes, its in_document and its part_of, which the term block counts; a session's
 // node with its two base attributes, made by the first write that records the session, which the
-// term session counts; a run's interaction node, with its base attributes, its words, ends_at and
-// source values and its authored_by, which the term interaction counts, and the one frame value of
-// the run's terminal frame, which the term frame counts; a lens of alice's with its verdict and a
-// finding under it, which the terms lens and lens_finding count; who asked an ask, which the term
-// ask_opened counts beside the ask's other facts its create states; and a session's follow of an
-// ask, which the term ask_follower counts.
+// term session counts; a person's node with its two base attributes, made by the first write that
+// names the person, which the term person counts; a run's interaction node, with its base
+// attributes, its words, ends_at and source values and its authored_by, which the term interaction
+// counts, and the one frame value of the run's terminal frame, which the term frame counts; a lens
+// of alice's with its verdict and a finding under it, which the terms lens and lens_finding count;
+// who asked an ask, which the term ask_opened counts beside the ask's other facts its create
+// states; and a session's follow of an ask, which the term ask_follower counts.
 var (
 	newBlockCounted = map[graphcensus.StoredKind][]string{
 		{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
@@ -925,6 +926,10 @@ var (
 	sessionNodeCounted = map[graphcensus.StoredKind][]string{
 		{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},
 		{graphstore.KindSession, graphstore.AttributeState}:      {graphstore.KindSession},
+	}
+	personNodeCounted = map[graphcensus.StoredKind][]string{
+		{graphstore.KindPerson, graphstore.AttributeVisibility}: {graphstore.KindPerson},
+		{graphstore.KindPerson, graphstore.AttributeState}:      {graphstore.KindPerson},
 	}
 	runNodeCounted = map[graphcensus.StoredKind][]string{
 		{graphstore.KindInteraction, graphstore.AttributeVisibility}: {graphstore.KindInteraction},

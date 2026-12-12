@@ -69,6 +69,8 @@ func fixtureMessageDrives(t *testing.T) []graphcensus.StoreDrive {
 	digest := sha256.Sum256([]byte(body))
 	askDigest := sha256.Sum256([]byte(question))
 	var issue string
+	answer := "Recorded answer."
+	answerDigest := sha256.Sum256([]byte(answer))
 	return []graphcensus.StoreDrive{{
 		Name: "api/fixture_message_import.go#writeFixtureMessage", Database: database,
 		Sites: []string{"api/fixture_message_import.go#writeFixtureMessage"},
@@ -95,7 +97,7 @@ func fixtureMessageDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: objectNodeCounted(graphstore.KindMessage),
 	}, {
 		Name: "api/fixture_ask_import.go#writeFixtureAsk", Database: database,
-		Sites: []string{"api/fixture_ask_import.go#writeFixtureAsk"},
+		Sites: []string{"api/asks.go#queueNewAsk", "api/fixture_ask_import.go#writeFixtureAsk"},
 		Drive: func(t *testing.T) {
 			hooked.request(t, http.MethodPost, "/api/v1/asks/_test/import", map[string]any{
 				"issue": issue,
@@ -103,13 +105,15 @@ func fixtureMessageDrives(t *testing.T) []graphcensus.StoreDrive {
 					"source_id": askSource, "id": askCopied, "kind": "question",
 					"author":     map[string]any{"kind": "session", "id": "ses_fixture_asker"},
 					"created_at": "2026-03-04T09:31:00.123456Z", "source_question": question,
-					"source_sha256": hex.EncodeToString(askDigest[:]), "state": "open",
+					"source_sha256": hex.EncodeToString(askDigest[:]), "state": "answered",
+					"answer": map[string]any{"user": "alice", "source_text": answer,
+						"source_sha256": hex.EncodeToString(answerDigest[:]), "at": "2026-03-04T09:31:01.123456Z"},
 				},
 				"ids": []map[string]any{{"kind": "ask", "source": askSource, "target": askCopied}},
 			}, "alice", http.StatusCreated)
 		},
-		// The ask's visibility, state, project, authored_by, session node and follow, caused by
-		// ask.opened, which the same terms count as an ordinary openAsk.
-		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
+		// Creation's visibility, state, project, author and follow, plus the recorded decision and
+		// the answering person's node, whose state and visibility the person term counts.
+		Counts: merged(sessionNodeCounted, personNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted, answerCounted),
 	}}
 }

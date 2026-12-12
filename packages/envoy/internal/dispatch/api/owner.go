@@ -51,7 +51,11 @@ func ownerForArtifact(artifact model.Artifact) owner {
 }
 
 func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *http.Request) (model.Artifact, owner, error) {
-	artifact, err := s.loadArtifact(ctx, q, r.PathValue("id"))
+	return s.documentOwner(ctx, q, r.PathValue("id"), versionPrefix(requestAPIVersion(r)))
+}
+
+func (s *server) documentOwner(ctx context.Context, q queryer, id, prefix string) (model.Artifact, owner, error) {
+	artifact, err := s.loadArtifact(ctx, q, id)
 	if err != nil {
 		return model.Artifact{}, owner{}, err
 	}
@@ -60,7 +64,7 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 			apicode.ArtifactLinked,
 			"artifact belongs to issue %s; use %s/issues/%s/...",
 			*artifact.IssueKey,
-			versionPrefix(requestAPIVersion(r)),
+			prefix,
 			*artifact.IssueKey,
 		)
 	}

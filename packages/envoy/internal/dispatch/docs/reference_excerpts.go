@@ -682,8 +682,8 @@ func planAskPartsCounted(
 
 // planAskReferences is planReplaceCounted for ask askID, whose references are the ones its
 // question cites, read with the whole grammar through r (refs.Reader.Mentions).
-func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, question string) (model.ReferenceChanges, WriteStep, error) {
-	return planReplaceCounted(ctx, tx, "ask", askID, text.Refs(r.Mentions(question)), nil, nil)
+func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, question string, insertedAt *time.Time) (model.ReferenceChanges, WriteStep, error) {
+	return planReplaceCounted(ctx, tx, "ask", askID, text.Refs(r.Mentions(question)), insertedAt, nil)
 }
 
 // planEditedAskReferences is planAskReferences for an edit of the ask's question from previous:
@@ -1085,7 +1085,7 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	if latestBodyAbsent {
 		var stillAbsent bool
 		err := tx.QueryRow(ctx, `
-			select markdown is null and content is null and sha256 is null
+			select `+absentDocumentBodySQL+`
 			from artifact_versions where artifact_id = $1 and number = $2
 		`, document.FromID, document.Version).Scan(&stillAbsent)
 		if errors.Is(err, pgx.ErrNoRows) {

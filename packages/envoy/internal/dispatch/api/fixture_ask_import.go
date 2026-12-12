@@ -31,7 +31,7 @@ import (
 // lifecycle state, answer history and approval review standing in one transaction. It writes
 // through the shared node-before-row, ask-state (asks.Recorded / Ledger.PlanSettle /
 // asks.Settled.Queue) and review (queueApprovalReviews / Ledger.QueueReview) boundaries, adds no
-// document version and publishes no deliveries or notifications. It answers 404 TEST_HOOKS_OFF
+// document version and queues no outbox deliveries. It answers 404 TEST_HOOKS_OFF
 // where the document service carries no test hooks.
 
 // fixtureAskInput is the body of POST /api/v1/asks/_test/import: exactly one owner (issue or
@@ -93,14 +93,13 @@ type fixtureAskResolution struct {
 	At            time.Time   `json:"at" required:"true"`
 }
 
-// fixtureAskApproval holds an approval request's mapped documents, optional prior-approved
-// snapshot, optional source comment id for handed_back_reply_id (resolved through the preassigned
-// map), and optional explicit person reviews to record for an answered request.
+// fixtureAskApproval holds mapped documents, an optional prior-approved snapshot and explicit
+// person reviews. Import its handed-back reply afterward through comment.handed_back, in the
+// ask's own thread; the ask must exist before that reply can satisfy its foreign key.
 type fixtureAskApproval struct {
-	Documents         []model.AskApprovalDocument `json:"documents" required:"true"`
-	Approved          *model.AskApprovalApproved  `json:"approved"`
-	HandedBackReplyID *string                     `json:"handed_back_reply_id"`
-	Reviews           []fixtureAskReview          `json:"reviews"`
+	Documents []model.AskApprovalDocument `json:"documents" required:"true"`
+	Approved  *model.AskApprovalApproved  `json:"approved"`
+	Reviews   []fixtureAskReview          `json:"reviews"`
 }
 
 // fixtureAskReview is one explicit person review recorded through QueueReview for an answered
@@ -133,7 +132,6 @@ type fixtureAskWrite struct {
 	PriorAnswers               []model.AskAnswer
 	Resolution                 *model.AskResolution
 	Approval                   *model.AskApproval
-	HandedBackReplyID          *string
 	Reviews                    []fixtureAskReviewWrite
 	Allocated                  []string
 	Unresolved                 []docs.ImportedReference
@@ -150,16 +148,8 @@ type fixtureAskReviewWrite struct {
 
 // fixtureAskReceipt is what POST /api/v1/asks/_test/import and /api/v2/_test/asks/import answer.
 type fixtureAskReceipt struct {
-	SourceID            string                   `json:"source_id"`
-	ID                  string                   `json:"id"`
-	Ask                 shapedAsk                `json:"ask"`
-	Allocated           []string                 `json:"allocated"`
-	Created             []string                 `json:"created"`
-	AllocatedNotCreated []string                 `json:"allocated_not_created"`
-	SourceSHA256        string                   `json:"source_sha256"`
-	StoredSHA256        string                   `json:"stored_sha256"`
-	Unresolved          []docs.ImportedReference `json:"unresolved"`
-	Protected           []docs.ImportedReference `json:"protected"`
+	fixtureItemReceipt
+	Ask shapedAsk `json:"ask"`
 }
 
 func (s *server) importAskFixture(w http.ResponseWriter, r *http.Request) {
@@ -194,28 +184,18 @@ func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, err
 	if row.BlockID != nil {
 		return fixtureAskWrite{}, errorf(apicode.ArtifactInput, "block asks belong to artifact import; omit ask.block_id for standalone ask import")
 	}
-	source, err := importedUUID("ask.source_id", row.SourceID)
+	item, err := readFixtureItem("ask", row.SourceID, row.ID, row.Author, row.CreatedAt, row.SourceQuestion, &row.SourceSHA256)
 	if err != nil {
 		return fixtureAskWrite{}, err
 	}
-	id, err := importedUUID("ask.id", row.ID)
-	if err != nil {
-		return fixtureAskWrite{}, err
-	}
+	source, id, digest := item.SourceID, item.ID, item.SourceSHA256
 	kind := strings.TrimSpace(row.Kind)
 	switch kind {
 	case "question", "approval":
 	default:
 		return fixtureAskWrite{}, errorf(apicode.ArtifactInput, "ask.kind must be question or approval")
 	}
-	author, err := validateFixtureActor("ask.author", row.Author)
-	if err != nil {
-		return fixtureAskWrite{}, err
-	}
-	if err := validateFixtureTime("ask.created_at", row.CreatedAt); err != nil {
-		return fixtureAskWrite{}, err
-	}
-	createdAt := row.CreatedAt.UTC()
+	author, createdAt := item.Author, item.CreatedAt
 
 	var editedAt *time.Time
 	if row.EditedAt != nil {
@@ -234,10 +214,6 @@ func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, err
 		return fixtureAskWrite{}, err
 	}
 
-	digest := strings.ToLower(row.SourceSHA256)
-	if row.SourceQuestion == nil || !isSHA256Hex(digest) {
-		return fixtureAskWrite{}, errorf(apicode.ArtifactInput, "ask names source_question and its fixed source_sha256 (64 hex digits)")
-	}
 	preassigned, err := readPreassignedMap(input.IDs)
 	if err != nil {
 		return fixtureAskWrite{}, err
@@ -247,7 +223,7 @@ func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, err
 	}
 
 	// Verify raw source bytes before parsing or deriving any reference.
-	derivedQuestion, unresolved, err := docs.DeriveFixtureItemBody(*row.SourceQuestion, digest, preassigned.identities, origins)
+	derivedQuestion, unresolved, err := docs.DeriveFixtureItemBody(*row.SourceQuestion, digest, preassigned.targets, origins)
 	if err != nil {
 		return fixtureAskWrite{}, err
 	}
@@ -284,7 +260,6 @@ func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, err
 	}
 
 	var approval *model.AskApproval
-	var handedBackReplyID *string
 	var reviews []fixtureAskReviewWrite
 	if kind == "question" {
 		if row.Approval != nil {
@@ -295,7 +270,7 @@ func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, err
 			return fixtureAskWrite{}, errorf(apicode.ArtifactInput, "an approval ask requires approval metadata")
 		}
 		var reviewUnresolved []docs.ImportedReference
-		approval, handedBackReplyID, reviews, reviewUnresolved, err = validateFixtureAskApproval(
+		approval, reviews, reviewUnresolved, err = validateFixtureAskApproval(
 			*row.Approval, state, preassigned, origins, createdAt,
 		)
 		if err != nil {
@@ -305,7 +280,7 @@ func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, err
 	}
 
 	answer, priorAnswers, resolution, decisionUnresolved, err := validateFixtureAskState(
-		kind, state, options, multiple, createdAt, row.Answer, row.AnswerHistory, row.Resolution, preassigned.identities, origins,
+		kind, state, options, multiple, createdAt, row.Answer, row.AnswerHistory, row.Resolution, preassigned.targets, origins,
 	)
 	if err != nil {
 		return fixtureAskWrite{}, err
@@ -319,28 +294,9 @@ func (input fixtureAskInput) request(origins text.Origins) (fixtureAskWrite, err
 		Options: options, Multiple: multiple, Anchor: anchor,
 		AskedOf: askedOf, AskedOfBy: askedOfBy, AskedOfAt: askedOfAt,
 		State: state, Answer: answer, PriorAnswers: priorAnswers, Resolution: resolution,
-		Approval: approval, HandedBackReplyID: handedBackReplyID, Reviews: reviews,
+		Approval: approval, Reviews: reviews,
 		Allocated: preassigned.allocated, Unresolved: unresolved,
 	}, nil
-}
-
-func validateFixtureActor(field string, actor model.Actor) (model.Actor, error) {
-	if strings.TrimSpace(actor.ID) == "" {
-		return model.Actor{}, errorf(apicode.ArtifactInput, "%s names its id", field)
-	}
-	switch actor.Kind {
-	case "user", "session", "system":
-	default:
-		return model.Actor{}, errorf(apicode.ArtifactInput, "%s.kind is user, session or system", field)
-	}
-	return actor.Recorded(), nil
-}
-
-func validateFixtureTime(field string, at time.Time) error {
-	if at.IsZero() || !at.Equal(at.Truncate(time.Microsecond)) {
-		return errorf(apicode.ArtifactInput, "%s must be a nonzero timestamp in whole microseconds", field)
-	}
-	return nil
 }
 
 func validateFixtureAskedOf(askedOf, askedOfBy *string, askedOfAt *time.Time, createdAt time.Time) (*string, *string, *time.Time, error) {
@@ -435,25 +391,25 @@ func validateFixtureAskApproval(
 	preassigned preassignedMap,
 	origins text.Origins,
 	createdAt time.Time,
-) (*model.AskApproval, *string, []fixtureAskReviewWrite, []docs.ImportedReference, error) {
+) (*model.AskApproval, []fixtureAskReviewWrite, []docs.ImportedReference, error) {
 	if len(raw.Documents) == 0 {
-		return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.documents names at least one document")
+		return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.documents names at least one document")
 	}
 	documents := make([]model.AskApprovalDocument, 0, len(raw.Documents))
 	namedDocs := make(map[string]bool, len(raw.Documents))
 	for _, doc := range raw.Documents {
 		artifactID, err := importedUUID("ask.approval.documents.artifact_id", doc.ArtifactID)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, err
 		}
 		if namedDocs[artifactID] {
-			return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.documents repeats document %s", artifactID)
+			return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.documents repeats document %s", artifactID)
 		}
 		if strings.TrimSpace(doc.Name) == "" {
-			return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.documents[%s] names its document name", artifactID)
+			return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.documents[%s] names its document name", artifactID)
 		}
 		if doc.Version < 1 || doc.Version > maxApprovalVersion || doc.RequestedVersion < 1 || doc.RequestedVersion > doc.Version {
-			return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.documents[%s] requires 1 <= requested_version <= version <= %d", artifactID, maxApprovalVersion)
+			return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.documents[%s] requires 1 <= requested_version <= version <= %d", artifactID, maxApprovalVersion)
 		}
 		namedDocs[artifactID] = true
 		documents = append(documents, model.AskApprovalDocument{
@@ -467,15 +423,15 @@ func validateFixtureAskApproval(
 	var approved *model.AskApprovalApproved
 	if raw.Approved != nil {
 		if raw.Approved.Version < 1 || raw.Approved.Version > maxApprovalVersion {
-			return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.approved.version must be between 1 and %d", maxApprovalVersion)
+			return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.approved.version must be between 1 and %d", maxApprovalVersion)
 		}
 		parsedAt, err := time.Parse(time.RFC3339Nano, raw.Approved.At)
 		if err != nil || parsedAt.IsZero() {
-			return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.approved.at must be an RFC3339 timestamp")
+			return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.approved.at must be an RFC3339 timestamp")
 		}
 		by, err := validateFixtureActor("ask.approval.approved.by", raw.Approved.By)
 		if err != nil {
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, err
 		}
 		approved = &model.AskApprovalApproved{
 			Version: raw.Approved.Version,
@@ -484,58 +440,45 @@ func validateFixtureAskApproval(
 		}
 	}
 
-	var handedBackReplyID *string
-	if raw.HandedBackReplyID != nil {
-		sourceReply, err := importedUUID("ask.approval.handed_back_reply_id", *raw.HandedBackReplyID)
-		if err != nil {
-			return nil, nil, nil, nil, err
-		}
-		copiedReply, found := preassigned.targets["comment/"+sourceReply]
-		if !found {
-			return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.handed_back_reply_id must name a source comment in the preassigned map")
-		}
-		handedBackReplyID = &copiedReply
-	}
-
 	var reviews []fixtureAskReviewWrite
 	var unresolved []docs.ImportedReference
 	if len(raw.Reviews) > 0 {
 		if state != asks.StateAnswered {
-			return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews requires an answered approval ask")
+			return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews requires an answered approval ask")
 		}
 		reviews = make([]fixtureAskReviewWrite, 0, len(raw.Reviews))
 		for _, rev := range raw.Reviews {
 			artifactID, err := importedUUID("ask.approval.reviews.artifact_id", rev.ArtifactID)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, err
 			}
 			if !namedDocs[artifactID] {
-				return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews document %s is not in ask.approval.documents", artifactID)
+				return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews document %s is not in ask.approval.documents", artifactID)
 			}
 			if rev.Version < 1 || rev.Version > maxApprovalVersion {
-				return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews.version must be between 1 and %d", maxApprovalVersion)
+				return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews.version must be between 1 and %d", maxApprovalVersion)
 			}
 			if rev.State != "approved" && rev.State != "changes_requested" {
-				return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews.state must be approved or changes_requested")
+				return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews.state must be approved or changes_requested")
 			}
 			actor, err := validateFixtureActor("ask.approval.reviews.actor", rev.Actor)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, err
 			}
 			if actor.Kind != "user" {
-				return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews.actor.kind must be user")
+				return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews.actor.kind must be user")
 			}
 			if err := validateFixtureTime("ask.approval.reviews.at", rev.At); err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, err
 			}
 			if rev.At.Before(createdAt) {
-				return nil, nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews.at must not precede ask.created_at")
+				return nil, nil, nil, errorf(apicode.ArtifactInput, "ask.approval.reviews.at must not precede ask.created_at")
 			}
 			reason, revUnresolved, err := deriveFixtureOptionalText(
-				"ask.approval.reviews.source_reason", rev.SourceReason, rev.SourceSHA256, preassigned.identities, origins,
+				"ask.approval.reviews.source_reason", rev.SourceReason, rev.SourceSHA256, preassigned.targets, origins,
 			)
 			if err != nil {
-				return nil, nil, nil, nil, err
+				return nil, nil, nil, err
 			}
 			unresolved = append(unresolved, revUnresolved...)
 			if reason != nil {
@@ -547,7 +490,7 @@ func validateFixtureAskApproval(
 				}
 			}
 			if rev.State == "changes_requested" && reason == nil {
-				return nil, nil, nil, nil, errorf(apicode.ReasonRequired, "requesting changes requires a reason")
+				return nil, nil, nil, errorf(apicode.ReasonRequired, "requesting changes requires a reason")
 			}
 			reviews = append(reviews, fixtureAskReviewWrite{
 				ArtifactID: artifactID,
@@ -563,14 +506,14 @@ func validateFixtureAskApproval(
 	return &model.AskApproval{
 		Documents: documents,
 		Approved:  approved,
-	}, handedBackReplyID, reviews, unresolved, nil
+	}, reviews, unresolved, nil
 }
 
 func deriveFixtureOptionalText(
 	field string,
 	source *string,
 	sha *string,
-	identities []docs.ImportedIdentity,
+	identities map[string]string,
 	origins text.Origins,
 ) (*string, []docs.ImportedReference, error) {
 	if source == nil {
@@ -583,8 +526,8 @@ func deriveFixtureOptionalText(
 		return nil, nil, errorf(apicode.ArtifactInput, "%s requires source_sha256 (64 hex digits)", field)
 	}
 	digest := strings.ToLower(*sha)
-	if !isSHA256Hex(digest) {
-		return nil, nil, errorf(apicode.ArtifactInput, "%s requires a fixed source_sha256 (64 hex digits)", field)
+	if err := readFixtureSource(field, source, digest); err != nil {
+		return nil, nil, err
 	}
 	derived, unresolved, err := docs.DeriveFixtureItemBody(*source, digest, identities, origins)
 	if err != nil {
@@ -603,7 +546,7 @@ func validateFixtureAskAnswer(
 	multiple bool,
 	createdAt time.Time,
 	raw fixtureAskAnswer,
-	identities []docs.ImportedIdentity,
+	identities map[string]string,
 	origins text.Origins,
 ) (model.AskAnswer, []docs.ImportedReference, error) {
 	user := strings.TrimSpace(raw.User)
@@ -623,7 +566,7 @@ func validateFixtureAskAnswer(
 	if !multiple && len(selected) > 1 {
 		return model.AskAnswer{}, nil, errorf(apicode.InvalidAnswer, "%s selects multiple options on a single-choice ask", field)
 	}
-	if !selectedOptions(options, selected) {
+	if options != nil && !selectedOptions(options, selected) {
 		return model.AskAnswer{}, nil, errorf(apicode.InvalidAnswer, "%s.selected must name unique ask option labels", field)
 	}
 	textValue, unresolved, err := deriveFixtureOptionalText(
@@ -677,7 +620,7 @@ func validateFixtureAskState(
 	rawAnswer *fixtureAskAnswer,
 	rawHistory []fixtureAskAnswer,
 	rawResolution *fixtureAskResolution,
-	identities []docs.ImportedIdentity,
+	identities map[string]string,
 	origins text.Origins,
 ) (*model.AskAnswer, []model.AskAnswer, *model.AskResolution, []docs.ImportedReference, error) {
 	var unresolved []docs.ImportedReference
@@ -799,35 +742,16 @@ func validateFixtureAskState(
 	return answer, priorAnswers, resolution, unresolved, nil
 }
 
-func (fixture fixtureAskWrite) decider() model.Actor {
-	if fixture.State == asks.StateResolved && fixture.Resolution != nil {
-		return fixture.Resolution.Actor
-	}
-	if fixture.Answer != nil {
-		return model.Actor{Kind: "user", ID: fixture.Answer.User, Act: fixture.Answer.Act}
-	}
-	return fixture.Author
-}
-
-func (fixture fixtureAskWrite) decisionAt() time.Time {
-	if fixture.State == asks.StateResolved && fixture.Resolution != nil {
-		return fixture.Resolution.At
-	}
-	if fixture.Answer != nil {
-		return fixture.Answer.At
-	}
-	return fixture.CreatedAt
-}
-
 // writeFixtureAsk stores one standalone question or approval request in a single transaction under
 // its owner's advisory lock. Creation (node before row, author follow, parts/references dated at
 // source created_at, ask.opened event and node cause) is queued first; for an answered or resolved
 // ask, those writes are flushed inside the same transaction (ledger.FlushImport) before planning
 // the source lifecycle state through asks.Recorded + Ledger.PlanSettle + asks.Settled.Queue,
 // appending any earlier answer history and recording real artifact_reviews through
-// queueApprovalReviews. Nothing is published to the outbox or live subscribers, and no artifact
-// version is written.
+// queueApprovalReviews. Its historical events are never sent by the outbox. Event-log relays
+// still read them. No artifact version is written.
 func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixtureAskWrite) (model.Ask, error) {
+	ctx = store.WithHistoricalEvents(ctx)
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.Ask{}, err
@@ -842,7 +766,6 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 		return model.Ask{}, err
 	}
 
-	var anchorArtifact *string
 	if fixture.Anchor != nil {
 		anchored, err := s.loadAnchorArtifact(ctx, tx, target, fixture.Anchor.ArtifactID)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -857,7 +780,6 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 		if err := requireFixtureArtifactVersion(ctx, tx, anchored.ID, fixture.Anchor.Version, "ask.anchor.version"); err != nil {
 			return model.Ask{}, err
 		}
-		anchorArtifact = &anchored.ID
 	}
 
 	approvalArtifacts := make(map[string]model.Artifact)
@@ -895,11 +817,6 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 				return model.Ask{}, err
 			}
 		}
-		if fixture.HandedBackReplyID != nil {
-			if err := requireFixtureHandedBackReply(ctx, tx, target, *fixture.HandedBackReplyID); err != nil {
-				return model.Ask{}, err
-			}
-		}
 	}
 
 	var issueSpec *string
@@ -907,71 +824,6 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 		if err := tx.QueryRow(ctx, `select `+refs.IssueSpec(`$1::text`), target.IssueKey).Scan(&issueSpec); err != nil {
 			return model.Ask{}, err
 		}
-	}
-
-	optionsJSON, err := encodeJSON(fixture.Options)
-	if err != nil {
-		return model.Ask{}, err
-	}
-	authorJSON, err := encodeJSON(fixture.Author)
-	if err != nil {
-		return model.Ask{}, err
-	}
-	var anchorJSON any
-	if fixture.Anchor != nil {
-		anchorJSON, err = encodeJSON(fixture.Anchor)
-		if err != nil {
-			return model.Ask{}, err
-		}
-	}
-	var approvalJSON any
-	if fixture.Approval != nil {
-		approvalJSON, err = docs.EncodeApproval(fixture.Approval)
-		if err != nil {
-			return model.Ask{}, err
-		}
-	}
-
-	project, parties, err := graphstore.ScopeOf(ctx, tx, target.IssueKey, target.ArtifactID)
-	if err != nil {
-		return model.Ask{}, err
-	}
-	places, err := graphstore.ReadAskPlaces(ctx, tx, anchorArtifact, target.ArtifactID, nil)
-	if err != nil {
-		return model.Ask{}, err
-	}
-	nodes, facts, marked := graphstore.AskFacts(fixture.ID, project, parties, fixture.Author, fixture.CreatedAt, graphstore.NoEvent, places)
-	nodes[0] = graphstore.Created(nodes[0])
-	askNode := graphstore.PlanUncaused(nodes, facts)
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, askNode)
-		return nil
-	}); err != nil {
-		return model.Ask{}, err
-	}
-	nodeKind, nodeAddress := graphstore.AskRowNode(fixture.ID, marked)
-	if err := queueExec(ledger, `
-		insert into asks (
-			id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor,
-			kind, approval, created_at, edited_at, node_kind, node_address,
-			asked_of, asked_of_by, asked_of_at, handed_back_reply_id
-		)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-	`, fixture.ID, target.IssueKey, target.ArtifactID, authorJSON, fixture.Question, optionsJSON,
-		fixture.Multiple, fixture.Urgency, anchorJSON, fixture.Kind, approvalJSON,
-		fixture.CreatedAt, fixture.EditedAt, nodeKind, nodeAddress,
-		fixture.AskedOf, fixture.AskedOfBy, fixture.AskedOfAt, fixture.HandedBackReplyID); err != nil {
-		return model.Ask{}, err
-	}
-
-	follow := asks.PlanFollowNewAsk(fixture.ID, fixture.Author, fixture.CreatedAt)
-	var followed graphstore.Uncaused
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		var err error
-		followed, err = follow.Queue(b, graphstore.NoEvent)
-		return err
-	}); err != nil {
-		return model.Ask{}, err
 	}
 
 	var editedStr *string
@@ -1000,21 +852,7 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 	}
 	scope := refs.AskScopeOf(ask, deref(issueSpec))
 
-	// Index the ask's question references and parts dated explicitly at source created_at.
-	askChanges, err := s.queueNewAskReferences(ctx, tx, ledger, ask, &ask.CreatedAt)
-	if err != nil {
-		return model.Ask{}, err
-	}
-	if _, err := s.queueLoggedEvent(ledger, fixtureEvent(target.event(
-		"ask.opened", fixture.Author, model.NewAskEventPayload(ask, askChanges, scope),
-	)), events.ThreadLoginsOf(ask.ID), "ask", ask.ID); err != nil {
-		return model.Ask{}, err
-	}
-	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		graphstore.QueueCaused(b, askNode, graphstore.LatestEvent)
-		graphstore.QueueCaused(b, followed, graphstore.LatestEvent)
-		return nil
-	}); err != nil {
+	if _, err := s.queueNewAsk(ctx, tx, ledger, ask, &ask.CreatedAt, scope, true, nil); err != nil {
 		return model.Ask{}, err
 	}
 
@@ -1041,19 +879,11 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 		}
 
 		var held graphstore.Uncaused
-		change := asks.Recorded(fixture.State, fixture.Answer, fixture.Resolution)
-		change.From = asks.StateOpen
-		change.Who = fixture.decider()
-		change.At = fixture.decisionAt()
-		change.Held = &held
-		settled, err := ledger.PlanSettle(ctx, ask.ID, change)
+		decided, change, err := docs.DecideImportedAsk(documentCtx, tx, ask, fixture.State, fixture.Answer, fixture.Resolution, &held)
 		if err != nil {
 			return model.Ask{}, err
 		}
-		if err := ledger.Queue(settled.Queue); err != nil {
-			return model.Ask{}, err
-		}
-		ask.State, ask.Answer, ask.Resolution = settled.Ask.State, settled.Ask.Answer, settled.Ask.Resolution
+		ask = decided
 
 		decisionChanges, err := s.queueAskParts(ctx, ledger, ask, nil, change.At, false, model.ReferenceChanges{})
 		if err != nil {
@@ -1087,7 +917,7 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 					}
 					if _, _, err := s.queueApprovalReviews(
 						documentCtx, tx, ledger, docArtifact, nil, docEntry, rev.State, rev.Actor, rev.Reason, new(ask.ID),
-						&fixtureReviewWrite{At: rev.At},
+						&rev.At, true,
 					); err != nil {
 						return model.Ask{}, err
 					}
@@ -1100,7 +930,7 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 				lead := ask.Approval.Documents[0]
 				if _, _, err := s.queueApprovalReviews(
 					documentCtx, tx, ledger, leadApprovalArtifact, ask.Approval, lead, reviewState, change.Who, reason, new(ask.ID),
-					&fixtureReviewWrite{At: fixture.Answer.At},
+					&fixture.Answer.At, true,
 				); err != nil {
 					return model.Ask{}, err
 				}
@@ -1129,24 +959,7 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 // validate holds, under the owner lock, the copy's id to one no ask row and no retained ask graph
 // node holds, and the source's creation time to one the store can order (graphstore.OrdersAt).
 func (fixture fixtureAskWrite) validate(ctx context.Context, tx pgx.Tx) error {
-	var taken bool
-	if err := tx.QueryRow(ctx, `
-		select exists(select 1 from asks where id = $1::uuid)
-		    or exists(select 1 from graph_nodes where kind = $2 and id = $1::text)
-	`, fixture.ID, graphstore.KindAsk).Scan(&taken); err != nil {
-		return err
-	}
-	if taken {
-		return errorf(apicode.ArtifactInput, "the ask's mapped id or graph address already exists")
-	}
-	orders, err := graphstore.OrdersAt(ctx, tx, graphstore.KindAsk, fixture.ID, fixture.CreatedAt)
-	if err != nil {
-		return err
-	}
-	if !orders {
-		return errorf(apicode.ArtifactInput, "the store cannot order the ask's source creation time at its mapped address")
-	}
-	return nil
+	return requireFreshFixtureIdentity(ctx, tx, "asks", graphstore.KindAsk, fixture.ID, fixture.CreatedAt)
 }
 
 func sameOwner(left, right owner) bool {
@@ -1175,27 +988,9 @@ func requireFixtureArtifactVersion(ctx context.Context, tx pgx.Tx, artifactID st
 	return nil
 }
 
-func requireFixtureHandedBackReply(ctx context.Context, tx pgx.Tx, target owner, replyID string) error {
-	var issueKey, artifactID *string
-	if err := tx.QueryRow(ctx, `
-		select issue_key, artifact_id::text from comments where id = $1::uuid
-	`, replyID).Scan(&issueKey, &artifactID); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return errorf(apicode.ArtifactInput, "ask.approval.handed_back_reply_id %s does not exist", replyID)
-		}
-		return err
-	}
-	if !sameOwner(ownerOf(issueKey, artifactID), target) {
-		return errorf(apicode.ArtifactInput, "ask.approval.handed_back_reply_id %s does not belong to this owner", replyID)
-	}
-	return nil
-}
-
 func (fixture fixtureAskWrite) receipt(ask model.Ask) fixtureAskReceipt {
 	return fixtureAskReceipt{
-		SourceID: fixture.SourceID, ID: ask.ID, Ask: newShapedAsk(ask, false),
-		Allocated: fixture.Allocated, Created: []string{ask.ID}, AllocatedNotCreated: allocatedNotCreated(fixture.Allocated, ask.ID),
-		SourceSHA256: fixture.SourceSHA256, StoredSHA256: itemblocks.BodySHA256(ask.Question),
-		Unresolved: fixtureList(fixture.Unresolved), Protected: []docs.ImportedReference{},
+		fixtureItemReceipt: itemFixtureReceipt(fixture.SourceID, ask.ID, fixture.SourceSHA256, ask.Question, fixture.Allocated, fixture.Unresolved),
+		Ask:                newShapedAsk(ask, false),
 	}
 }

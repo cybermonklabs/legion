@@ -2,15 +2,25 @@ kind: Added
 body: |-
   Authenticated test hooks can copy artifact fixtures with mapped identities, source creators and
   creation times, version metadata and verified selected bodies. Unselected bodies remain absent.
+  Existing text/block routes and issue/ask/artifact reads that require an omitted latest document
+  body now return 409 DOCUMENT_BODY_ABSENT instead of empty text. Row-backed numbered document
+  reads and downloads return the same refusal when Markdown and bytes are absent, even when a
+  metadata hash remains. Document sockets refuse admission with HTTP 409 before upgrading.
+  Metadata and recorded-empty bodies remain readable; byte-less non-document files retain their
+  existing file-store errors. The operator README documents the distinction.
   A fixture issue-create hook creates an empty primary scaffold with its mapped UUID and source
   provenance at its first graph node insertion; the existing artifact importer then replaces only
   its pristine version history. The issue retains the caller's attribution and ordinary creation
   rules. A fixture comment-import hook creates issue- or document-owned comments under their
   preassigned UUIDs with source authors and creation times at the initial node and row write.
   It checks source body digests before deriving references from the whole map and reports source
-  and stored digests separately. It reuses ordinary comment creation, thread, anchor, event and
-  mention behavior; resolution remains a separate ordinary operation. Anchors refuse an omitted
-  current document body as absent rather than invalid Proof text. A fixture message-import hook
+  and stored digests separately. It reuses ordinary thread, anchor and local read-model writes,
+  retaining comment.created as non-dispatchable history at insertion. Derived mention targets and
+  default modes remain, without current-role resolution, pending attempts, fallbacks, recovery
+  obligations or immediate sends. Nested artifact/index/settlement events share that policy.
+  Ordinary comments and the issue-create scaffold retain ordinary delivery. Resolution remains a
+  separate ordinary operation. Anchors refuse an omitted current body as absent rather than invalid
+  Proof text. A fixture message-import hook
   stores issue messages and replies under their preassigned UUIDs with source authors and creation
   times at the initial node and row write, from source bodies checked against their digests, as
   historical records: it appends no event, opens no delivery attempt, keeps no recovery point and
@@ -25,14 +35,28 @@ body: |-
   source digests before deriving references, using historical reference timestamps, adding no
   document version and marking every imported event, including reviews, already published so the
   outbox never delivers it.
+  Artifact-import events, including block-ask settlement and historical reference publication,
+  also start published so the outbox never delivers them. Live event-log subscribers can still
+  read committed import events. Block asks preserve source creation and decision times, verify and
+  map answer/reason source text, and refuse occupied identities before any artifact write.
+  Copied ask blocks keep copied_from and the source decision without inventing a new ask.
+  New documents and primary scaffolds write that prepared live tree without parsing its
+  server-owned attributes away again, so settlement adds no version. Source version bodies,
+  digests, sizes, authors and timestamps remain unchanged.
+  Short item references map only when the source prefix uniquely identifies a same-kind entry.
+  Approval requests are imported before their replies; comment.handed_back records a real reply
+  in the request's own thread as handed_back_reply_id atomically with the reply's insertion.
   A fixture result-import hook stores chosen result UUIDs and historical result/retraction clocks
-  after checking source text digests and deriving mapped references. It refuses CI-proved checks,
+  after checking source text digests and deriving mapped references. It preserves optional commit_repo
+  and uses the ordinary result and retraction row writers. It refuses CI-proved checks,
   appends result events already marked published so the outbox never delivers them and adds no
   document version. A completion hook refuses every unconsumed mapped comment, ask, message or
   result identity. Artifact imports reject duplicate mapped targets and block-ask ids colliding
   with the artifact id or a non-ask mapped target.
   Ordinary issue, comment, message, ask and approval creation accept no fixture provenance overrides.
   All fixture hooks require both test-hook switches.
+  Every hook checks supported actor kinds and source timestamps in whole microseconds, and shares
+  one canonical ids-map parser. Sources and targets cannot repeat.
 time: 2026-12-12T04:13:43Z
 custom:
     Issue: pr9130

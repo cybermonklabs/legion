@@ -7854,6 +7854,26 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
   it completes the upgrade and closes with code `4425` (reason `DOC_NEWER_CONTENT`, `DOCUMENT_NEWER_CONTENT_CLOSE_CODE` and `DOCUMENT_NEWER_CONTENT_CLOSE_REASON` in `packages/contracts`, generated into Go) before any sync.
   The Hocuspocus provider reconnects on that code with its backoff, so a later connection can reach a build that reads the document.
 
+- `409 DOCUMENT_BODY_ABSENT`
+
+  The requested document version exists, but the fixture runtime did not copy its body.
+  This is not an empty document, a schema error or an unloadable edit history; no rebuild can
+  reconstruct bytes the runtime does not hold.
+  Current text and block reads, including issue/ask/artifact reads that request those bodies,
+  refuse an absent latest body rather than serving empty text or reporting a missing block.
+  In a server with no file store, numbered document-version reads and downloads also return this
+  refusal when both Markdown and bytes are NULL, even when source metadata retains `sha256`.
+  The document websocket returns HTTP 409 before the upgrade or any sync.
+  These rules apply to both API versions. Artifact and version metadata remain readable, as do
+  selected historical versions. A recorded empty Markdown string or empty byte array remains a
+  valid body. Non-document files whose bytes need an unconfigured object store retain
+  `503 FILE_STORE_UNAVAILABLE` on v1 and `503 FILE_STORE_UNCONFIGURED` on v2.
+
+  The test-only artifact importer deliberately leaves unselected bodies absent. Import a selected,
+  digest-checked source body when the proof needs that version; do not replace absence with empty
+  text or retry it as a file-store outage. Ordinary document writes always store Markdown, and
+  ordinary file writes retain bytes or their object hash.
+
 - `409 DOCUMENT_UNLOADABLE`
 
   A document's stored history does not decode, so nothing can read or open it.

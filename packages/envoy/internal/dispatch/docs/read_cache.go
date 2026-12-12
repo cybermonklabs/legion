@@ -76,6 +76,36 @@ func (e *DocumentBodyAbsentError) Error() string {
 
 func (e *DocumentBodyAbsentError) Is(target error) bool { return target == ErrDocumentBodyAbsent }
 
+// absentDocumentBodySQL is the row-backed absence predicate shared by readers and background
+// projections. Empty strings/bytea are bodies; a hash still identifies an object-backed version.
+const absentDocumentBodySQL = `markdown is null and content is null and sha256 is null`
+
+func absentDocumentVersion(err error) int {
+	var absent *DocumentBodyAbsentError
+	if errors.As(err, &absent) {
+		return absent.Version
+	}
+	return 0
+}
+
+// readAbsentStoredVersion runs under the owner's lock. A body or newer version committed since
+// the unlocked read leaves the projection owed; otherwise reconstruct the historical blocks.
+func readAbsentStoredVersion(ctx context.Context, tx pgx.Tx, artifactID string, absentVersion int, stored string) (string, []model.ArtifactBlock, bool, error) {
+	var changed bool
+	if err := tx.QueryRow(ctx, `
+		select exists(select 1 from artifact_versions
+			where artifact_id = $1 and number >= $2
+			  and (number > $2 or not (`+absentDocumentBodySQL+`)))
+	`, artifactID, absentVersion).Scan(&changed); err != nil {
+		return "", nil, false, err
+	}
+	if changed {
+		return "", nil, false, nil
+	}
+	markdown, blocks, err := VersionRenderingBlocks(stored)
+	return markdown, blocks, true, err
+}
+
 // requireDocumentBody distinguishes missing state from an omitted body only after a read found
 // no durable document update. No version is still no state, and a recorded empty string or bytea
 // is a body. A hash-only version is an object-backed file, not an omitted document body. Only
@@ -84,7 +114,7 @@ func (s *Service) requireDocumentBody(ctx context.Context, artifactID string) er
 	var number int
 	var absent bool
 	err := s.queryFrom(ctx).QueryRow(ctx, `
-		select number, markdown is null and content is null and sha256 is null
+		select number, `+absentDocumentBodySQL+`
 		from artifact_versions where artifact_id = $1 order by number desc limit 1
 	`, artifactID).Scan(&number, &absent)
 	switch {

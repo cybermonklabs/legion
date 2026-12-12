@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var fixtureCommentPaths = []string{"/api/v1/comments/_test/import", "/api/v2/_test/comments/import"}
@@ -33,44 +32,6 @@ func fixtureCommentBody(issue, body string) fixtureCommentInput {
 			SourceBody: &body, SourceSHA256: fixtureDigest([]byte(body)),
 		},
 		IDs: []fixtureImportIdentity{{Kind: "comment", Source: source, Target: target}},
-	}
-}
-
-func requireFixtureComment(t *testing.T, handler http.Handler, path string, input fixtureCommentInput) fixtureCommentReceipt {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("import the mapped comment: status=%d body=%s", response.Code, response.Body.String())
-	}
-	return decodeBody[fixtureCommentReceipt](t, response)
-}
-
-// All tables the shared comment writer can change, including document marks' durable updates,
-// body history, delivery attempts and reference indexes, not merely the new comment's row.
-func fixtureCommentState(t *testing.T, database *store.Store) map[string]int64 {
-	t.Helper()
-	state := issueCreateRowCounts(t, database)
-	for _, table := range []string{
-		"comments", "comment_mentions", "comment_deliveries", "comment_blocks", "comment_block_state",
-		"comment_block_refs", "comment_block_texts", "post_body_history", "artifact_versions", "doc_updates",
-		"refs",
-	} {
-		var count int64
-		if err := database.Pool.QueryRow(t.Context(), "select count(*) from "+table).Scan(&count); err != nil {
-			t.Fatalf("count %s: %v", table, err)
-		}
-		state[table] = count
-	}
-	return state
-}
-
-func requireFixtureCommentRefusal(t *testing.T, handler http.Handler, database *store.Store, input fixtureCommentInput, code apicode.Code) {
-	t.Helper()
-	before := fixtureCommentState(t, database)
-	response := dispatchRequest(t, handler, http.MethodPost, fixtureCommentPaths[0], input, "alice")
-	requireRefused(t, response, http.StatusBadRequest, code.Name())
-	if after := fixtureCommentState(t, database); !reflect.DeepEqual(after, before) {
-		t.Fatalf("refusal changed facts from %v to %v", before, after)
 	}
 }
 
@@ -132,7 +93,7 @@ func TestFixtureCommentImportUsesChosenIdentityAuthorAndTimeBeforeItsFirstWrites
 					create trigger zz_fixture_comment_row before insert or update of id, author, created_at, body on comments
 					  for each row execute function test_fixture_comment_row()
 				`)
-				receipt := requireFixtureComment(t, handler, path, input)
+				receipt := requireFixtureItem[fixtureCommentReceipt](t, handler, path, input)
 				comment := readThreadComment(t, handler, input.Comment.ID)
 				if receipt.SourceID != input.Comment.SourceID || receipt.ID != input.Comment.ID || receipt.Comment.ID != comment.ID ||
 					!slices.Equal(receipt.Created, []string{comment.ID}) || len(receipt.AllocatedNotCreated) != 0 ||
@@ -188,8 +149,8 @@ func TestFixtureCommentImportKeepsHistoricalCitationsBeforeLaterSuggestions(t *t
 			if !comment.Comment.CreatedAt.Before(suggestedAt) || !message.Message.CreatedAt.Before(suggestedAt) {
 				t.Fatal("the imported citations must genuinely predate the suggestion")
 			}
-			requireFixtureComment(t, handler, path, comment)
-			requireFixtureMessage(t, handler, fixtureMessagePaths[version], message)
+			requireFixtureItem[fixtureCommentReceipt](t, handler, path, comment)
+			requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[version], message)
 			if err := sweepSuggestionOutcomes(t, srv); err != nil {
 				t.Fatalf("judge the historical citations: %v", err)
 			}
@@ -257,9 +218,9 @@ func TestFixtureCommentImportConsumesTheWholeMapWithoutRewritingEarlierDocuments
 	markdown := storedSource(t, handler, "# Earlier document\n\nSee dispatch://"+issue.Key+"/comment/"+input.Comment.SourceID+".\n")
 	document := fixtureArtifact(issue.Key, "doc", "earlier.md", "earlier-md", selectedText(3, markdown, importTime(2, 0), fixtureAlice))
 	document.IDs = input.IDs
-	requireImported(t, handler, document)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, document)
 	before := documentVersions(t, handler, document.Artifact.ID)
-	receipt := requireFixtureComment(t, handler, fixtureCommentPaths[0], input)
+	receipt := requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], input)
 	wantBody := strings.ReplaceAll(strings.ReplaceAll(source, futureSource, futureTarget), "\r\n", "\n")
 	if receipt.Comment.Body != wantBody || receipt.SourceSHA256 != fixtureDigest([]byte(source)) ||
 		receipt.StoredSHA256 != fixtureDigest([]byte(wantBody)) || receipt.StoredSHA256 == receipt.SourceSHA256 ||
@@ -270,7 +231,7 @@ func TestFixtureCommentImportConsumesTheWholeMapWithoutRewritingEarlierDocuments
 	future := fixtureCommentBody(issue.Key, "The target is created later at its preassigned id.")
 	future.Comment.SourceID, future.Comment.ID, future.IDs = futureSource, futureTarget, input.IDs
 	future.Comment.CreatedAt = importTime(4, 1)
-	requireFixtureComment(t, handler, fixtureCommentPaths[1], future)
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[1], future)
 	if after := documentVersions(t, handler, document.Artifact.ID); !reflect.DeepEqual(after, before) {
 		t.Fatalf("creating mapped comments rewrote earlier document versions from %+v to %+v", before, after)
 	}
@@ -299,7 +260,7 @@ func TestFixtureCommentImportKeepsAnchorsNestedRepliesAndAskTurns(t *testing.T) 
 	quote := "selected words"
 	root.Comment.Anchor = &model.AnchorInput{Artifact: issue.PrimaryArtifactID, Quote: &quote}
 	before := documentVersions(t, handler, issue.PrimaryArtifactID)
-	rootReceipt := requireFixtureComment(t, handler, fixtureCommentPaths[0], root)
+	rootReceipt := requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], root)
 	anchor := readThreadComment(t, handler, root.Comment.ID).Anchor
 	if anchor == nil || anchor.MarkID != root.Comment.ID || anchor.ArtifactID != issue.PrimaryArtifactID || anchor.Quote != quote || anchor.Orphaned {
 		t.Fatalf("chosen comment anchor = %+v, want its chosen mark on the selected document", anchor)
@@ -314,12 +275,12 @@ func TestFixtureCommentImportKeepsAnchorsNestedRepliesAndAskTurns(t *testing.T) 
 	reply.Comment.ReplyTo = &root.Comment.SourceID
 	reply.IDs = append(reply.IDs, root.IDs...)
 	reply.Comment.CreatedAt = importTime(4, 1)
-	requireFixtureComment(t, handler, fixtureCommentPaths[0], reply)
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], reply)
 	nested := fixtureCommentBody(issue.Key, "Nested reply.")
 	nested.Comment.ReplyTo, nested.Comment.Answers = &root.Comment.SourceID, &reply.Comment.SourceID
 	nested.IDs = append(nested.IDs, reply.IDs...)
 	nested.Comment.CreatedAt = importTime(4, 2)
-	requireFixtureComment(t, handler, fixtureCommentPaths[1], nested)
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[1], nested)
 	read := readThreadComment(t, handler, nested.Comment.ID)
 	if deref(read.ReplyTo) != root.Comment.ID || deref(read.Answers) != reply.Comment.ID || read.AskID != nil {
 		t.Fatalf("nested consumer reply = %+v, want root %s and actual parent %s", read, root.Comment.ID, reply.Comment.ID)
@@ -330,12 +291,12 @@ func TestFixtureCommentImportKeepsAnchorsNestedRepliesAndAskTurns(t *testing.T) 
 	underAsk.Comment.Author = model.Actor{Kind: "session", ID: "fixture-source-session"}
 	underAsk.Comment.AskID, underAsk.Comment.Turn = &sourceAsk, new("agent")
 	underAsk.IDs = append(underAsk.IDs, fixtureImportIdentity{Kind: "ask", Source: sourceAsk, Target: askID})
-	requireFixtureComment(t, handler, fixtureCommentPaths[0], underAsk)
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], underAsk)
 	clarification := fixtureCommentBody(issue.Key, "Clarifying that progress note.")
 	clarification.Comment.AskID, clarification.Comment.Answers = &sourceAsk, &underAsk.Comment.SourceID
 	clarification.IDs = append(clarification.IDs, underAsk.IDs...)
 	clarification.Comment.CreatedAt = importTime(4, 3)
-	requireFixtureComment(t, handler, fixtureCommentPaths[0], clarification)
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], clarification)
 	read = readThreadComment(t, handler, clarification.Comment.ID)
 	if deref(read.AskID) != askID || read.ReplyTo != nil || deref(read.Answers) != underAsk.Comment.ID || deref(read.Turn) != "agent" {
 		t.Fatalf("ask reply consumer = %+v, want its mapped ask, actual parent and ordinary turn", read)
@@ -367,14 +328,14 @@ func TestFixtureCommentImportChecksSourceBytesBeforeParsingOrWriting(t *testing.
 		input := fixtureCommentBody(issue.Key, source)
 		input.Comment.Anchor = &model.AnchorInput{Artifact: issue.PrimaryArtifactID, Quote: new("selected quote")}
 		input.Comment.SourceSHA256 = strings.Repeat("0", 64)
-		before := fixtureCommentState(t, database)
+		before := fixtureState(t, database)
 		response := dispatchRequest(t, handler, http.MethodPost, fixtureCommentPaths[0], input, "alice")
 		expectRefusal(t, "source bytes", response, http.StatusBadRequest, apicode.ArtifactInput.Name(), "SHA-256")
-		if after := fixtureCommentState(t, database); !reflect.DeepEqual(after, before) {
+		if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 			t.Fatalf("wrong digest changed facts from %v to %v", before, after)
 		}
 	}
-	requireFixtureComment(t, handler, fixtureCommentPaths[0], fixtureCommentBody(issue.Key, "A verified ordinary body."))
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], fixtureCommentBody(issue.Key, "A verified ordinary body."))
 }
 
 // Control: remove the strict nested decoder, metadata validation or map agreement. None of these
@@ -416,10 +377,10 @@ func TestFixtureCommentImportRefusesInvalidMetadataAndUnknownMembersAtomically(t
 				t.Fatal(err)
 			}
 			row.change(body)
-			before := fixtureCommentState(t, database)
+			before := fixtureState(t, database)
 			response := dispatchRequest(t, handler, http.MethodPost, fixtureCommentPaths[0], body, "alice")
 			requireRefused(t, response, http.StatusBadRequest, row.code.Name())
-			if after := fixtureCommentState(t, database); !reflect.DeepEqual(after, before) {
+			if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 				t.Fatalf("invalid metadata changed facts from %v to %v", before, after)
 			}
 		})
@@ -435,41 +396,41 @@ func TestFixtureCommentImportRefusesCollisionsOwnersAndThreadMismatches(t *testi
 	other := decodeBody[model.Issue](t, created(t, "create the other owner", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues", map[string]any{"project": "COPY", "title": "The other comment owner"}, "alice")))
 	root := fixtureCommentBody(issue.Key, "The first mapped root.")
-	requireFixtureComment(t, handler, fixtureCommentPaths[0], root)
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], root)
 	original := readThreadComment(t, handler, root.Comment.ID)
 	collision := fixtureCommentBody(other.Key, "A different source must not overwrite the target.")
 	collision.Comment.ID, collision.IDs[0].Target = root.Comment.ID, root.Comment.ID
-	requireFixtureCommentRefusal(t, handler, database, collision, apicode.ArtifactInput)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], collision, http.StatusBadRequest, apicode.ArtifactInput)
 	if read := readThreadComment(t, handler, root.Comment.ID); !reflect.DeepEqual(read, original) {
 		t.Fatalf("collision changed the occupied comment from %+v to %+v", original, read)
 	}
 	cross := fixtureCommentBody(other.Key, "Cross-owner reply.")
 	cross.Comment.ReplyTo = &root.Comment.SourceID
 	cross.IDs = append(cross.IDs, root.IDs...)
-	requireFixtureCommentRefusal(t, handler, database, cross, apicode.InvalidComment)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], cross, http.StatusBadRequest, apicode.InvalidComment)
 	missing := fixtureCommentBody(issue.Key, "A mapped dependency not yet created.")
 	missingSource := uuid.NewString()
 	missing.Comment.ReplyTo = &missingSource
 	missing.IDs = append(missing.IDs, fixtureImportIdentity{Kind: "comment", Source: missingSource, Target: uuid.NewString()})
-	requireFixtureCommentRefusal(t, handler, database, missing, apicode.InvalidComment)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], missing, http.StatusBadRequest, apicode.InvalidComment)
 	another := fixtureCommentBody(issue.Key, "An unrelated root in the same owner.")
-	requireFixtureComment(t, handler, fixtureCommentPaths[0], another)
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], another)
 	mismatch := fixtureCommentBody(issue.Key, "Its answers field names a different thread.")
 	mismatch.Comment.ReplyTo, mismatch.Comment.Answers = &root.Comment.SourceID, &another.Comment.SourceID
 	mismatch.IDs = append(mismatch.IDs, root.IDs...)
 	mismatch.IDs = append(mismatch.IDs, another.IDs...)
-	requireFixtureCommentRefusal(t, handler, database, mismatch, apicode.ArtifactInput)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], mismatch, http.StatusBadRequest, apicode.ArtifactInput)
 	wrongOwner := fixtureCommentBody(issue.Key, "Both owner fields.")
 	wrongOwner.Artifact = &issue.PrimaryArtifactID
-	requireFixtureCommentRefusal(t, handler, database, wrongOwner, apicode.ArtifactInput)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], wrongOwner, http.StatusBadRequest, apicode.ArtifactInput)
 	wrongAnchor := fixtureCommentBody(issue.Key, "Wrong anchor owner.")
 	wrongAnchor.Comment.Anchor = &model.AnchorInput{Artifact: other.PrimaryArtifactID, Quote: new("quote")}
-	before := fixtureCommentState(t, database)
+	before := fixtureState(t, database)
 	response := dispatchRequest(t, handler, http.MethodPost, fixtureCommentPaths[0], wrongAnchor, "alice")
 	if response.Code < 400 || response.Code >= 500 {
 		t.Fatalf("cross-owner anchor = %d %s, want a client refusal", response.Code, response.Body.String())
 	}
-	if after := fixtureCommentState(t, database); !reflect.DeepEqual(after, before) {
+	if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 		t.Fatalf("cross-owner anchor changed facts from %v to %v", before, after)
 	}
 }
@@ -490,7 +451,7 @@ func TestFixtureCommentImportKeepsBothHookGuardsAndAuthenticationBeforeDecoding(
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			handler, database, _ := newTestServer(t, testServerOptions{testHooks: row.global, documentTestHooks: row.service, settle: time.Hour})
-			before := fixtureCommentState(t, database)
+			before := fixtureState(t, database)
 			for _, path := range fixtureCommentPaths {
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{"))
 				request.Header.Set("Content-Type", "application/json")
@@ -504,7 +465,7 @@ func TestFixtureCommentImportKeepsBothHookGuardsAndAuthenticationBeforeDecoding(
 					t.Fatalf("guard at %s = %d %s, want %d %s", path, response.Code, response.Body.String(), row.status, row.code)
 				}
 			}
-			if after := fixtureCommentState(t, database); !reflect.DeepEqual(after, before) {
+			if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 				t.Fatalf("guard refusal changed facts from %v to %v", before, after)
 			}
 		})
@@ -520,16 +481,16 @@ func TestFixtureCommentImportRollsBackAllFactsOnCommitFailure(t *testing.T) {
 	input := fixtureCommentBody(issue.Key, "This transaction is refused after its writes.")
 	input.Comment.Anchor = &model.AnchorInput{Artifact: issue.PrimaryArtifactID, Quote: new("selected quote")}
 	served.beforeCommentCommit = func(context.Context, []model.Event) error { return errors.New("fixture rollback control") }
-	before := fixtureCommentState(t, database)
+	before := fixtureState(t, database)
 	response := dispatchRequest(t, handler, http.MethodPost, fixtureCommentPaths[0], input, "alice")
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("injected rollback = %d %s, want 500", response.Code, response.Body.String())
 	}
-	if after := fixtureCommentState(t, database); !reflect.DeepEqual(after, before) {
+	if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 		t.Fatalf("rollback left facts: before %v after %v", before, after)
 	}
 	served.beforeCommentCommit = nil
-	requireFixtureComment(t, handler, fixtureCommentPaths[0], input)
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], input)
 }
 
 // Control: use fixture metadata on the ordinary nil branch, or add an id/creation override to
@@ -582,7 +543,7 @@ func TestFixtureCommentImportRefusesRetainedNodesAndUnorderableClocks(t *testing
 	if err != nil || !found {
 		t.Fatalf("read retained node: found=%t err=%v", found, err)
 	}
-	requireFixtureCommentRefusal(t, handler, database, nodeCollision, apicode.ArtifactInput)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], nodeCollision, http.StatusBadRequest, apicode.ArtifactInput)
 	after, found, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, "comment", nodeCollision.Comment.ID)
 	if err != nil || !found || !reflect.DeepEqual(after, original) {
 		t.Fatalf("retained node changed: before %+v after %+v (%v)", original, after, err)
@@ -592,9 +553,9 @@ func TestFixtureCommentImportRefusesRetainedNodesAndUnorderableClocks(t *testing
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('comment', $1, 'state', 'value', 'gone', $2, '{"kind":"user","id":"alice"}', 0, true)
 	`, clock.Comment.ID, importTime(5, 0))
-	requireFixtureCommentRefusal(t, handler, database, clock, apicode.ArtifactInput)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], clock, http.StatusBadRequest, apicode.ArtifactInput)
 	clock.Comment.CreatedAt = importTime(6, 0)
-	requireFixtureComment(t, handler, fixtureCommentPaths[0], clock)
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], clock)
 }
 
 // Control: parse an absent document as empty live text, or read the owner's document body for an
@@ -605,20 +566,20 @@ func TestFixtureCommentImportNeverTreatsAnUnselectedDocumentBodyAsEmpty(t *testi
 	issue := createArtifactIssue(t, handler)
 	document := fixtureArtifact(issue.Key, "doc", "omitted.md", "omitted-md", unselectedText(1, 80, importTime(2, 0), fixtureAlice))
 	document.Issue, document.Project = nil, &issue.Project
-	requireImported(t, handler, document)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, document)
 	input := fixtureCommentBody(issue.Key, "A comment can exist without reading the unselected document.")
 	input.Issue, input.Artifact = nil, &document.Artifact.ID
-	requireFixtureComment(t, handler, fixtureCommentPaths[0], input)
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], input)
 	anchored := fixtureCommentBody(issue.Key, "An anchor cannot substitute an empty document.")
 	anchored.Issue, anchored.Artifact = nil, &document.Artifact.ID
 	anchored.Comment.Anchor = &model.AnchorInput{Artifact: document.Artifact.ID, Quote: new("source words")}
-	before := fixtureCommentState(t, database)
+	before := fixtureState(t, database)
 	response := dispatchRequest(t, handler, http.MethodPost, fixtureCommentPaths[0], anchored, "alice")
 	requireRefused(t, response, http.StatusConflict, apicode.DocumentBodyAbsent.Name())
-	if after := fixtureCommentState(t, database); !reflect.DeepEqual(after, before) {
+	if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 		t.Fatalf("an absent-body anchor changed facts from %v to %v", before, after)
 	}
-	requireVersionRefused(t, handler, document.Artifact.ID, 1, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+	requireVersionRefused(t, handler, document.Artifact.ID, 1, apicode.DocumentBodyAbsent, apicode.DocumentBodyAbsent)
 }
 
 // Control: rewrite replacements a second time, restrict the map to comments, or require targets
@@ -639,7 +600,7 @@ func TestFixtureCommentImportDerivesAllReferenceKindsOnceFromTheWholeMap(t *test
 	source := fmt.Sprintf("dispatch://%s/comment/%s dispatch://%s/comment/%s dispatch://%s/ask/%s dispatch://%s/message/%s#b-b1",
 		issue.Key, first, issue.Key, second, issue.Key, ask, issue.Key, message)
 	input.Comment.SourceBody, input.Comment.SourceSHA256 = &source, fixtureDigest([]byte(source))
-	requireFixtureComment(t, handler, fixtureCommentPaths[0], input)
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], input)
 	want := fmt.Sprintf("dispatch://%s/comment/%s dispatch://%s/comment/%s dispatch://%s/ask/%s dispatch://%s/message/%s#b-b1",
 		issue.Key, second, issue.Key, secondCopy, issue.Key, askCopy, issue.Key, messageCopy)
 	if read := readThreadComment(t, handler, input.Comment.ID); read.Body != want {
@@ -647,10 +608,10 @@ func TestFixtureCommentImportDerivesAllReferenceKindsOnceFromTheWholeMap(t *test
 	}
 }
 
-// The actual copier posts comments through ordinary creation, whose body mentions open and send
-// default-steer attempt 1. This fixture boundary changes no part of that policy.
-// Control: bypass the shared mention writer/sender on the fixture branch.
-func TestFixtureCommentImportRetainsOrdinaryCreationEventsAndMentionDeliveries(t *testing.T) {
+// Historical comments keep their event, source author and derived target/default mode, but create
+// no live mention attempt. Ordinary mention delivery has an independent control below.
+// Control: let a fixture resolve or enqueue mentions, or omit its batch's historical event policy.
+func TestFixtureCommentImportRetainsHistoryWithoutMentionDelivery(t *testing.T) {
 	t.Parallel()
 	listener, sends := partyListener(t)
 	defer listener.Close()
@@ -661,28 +622,66 @@ func TestFixtureCommentImportRetainsOrdinaryCreationEventsAndMentionDeliveries(t
 	input := fixtureCommentBody(issue.Key, "[@Planner](dispatch://agent/s1) please read this copied comment.")
 	wrong := input
 	wrong.Comment.SourceSHA256 = strings.Repeat("0", 64)
-	requireFixtureCommentRefusal(t, handler, database, wrong, apicode.ArtifactInput)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], wrong, http.StatusBadRequest, apicode.ArtifactInput)
 	if len(sends()) != 0 {
 		t.Fatal("a wrong-digest comment reached the listener")
 	}
-	receipt := requireFixtureComment(t, handler, fixtureCommentPaths[0], input)
+	receipt := requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], input)
 	if len(receipt.Comment.Mentions) != 1 || receipt.Comment.Mentions[0].Target != "session:s1" ||
-		receipt.Comment.Mentions[0].Delivery != "steer" || len(receipt.Comment.Deliveries) != 1 ||
-		receipt.Comment.Deliveries[0].Attempt != 1 || receipt.Comment.Deliveries[0].State != "pending" {
-		t.Fatalf("mapped creation mention receipt = %+v, want the ordinary default-steer attempt", receipt.Comment)
+		receipt.Comment.Mentions[0].Delivery != "steer" || receipt.Comment.Mentions[0].SessionID != nil ||
+		len(receipt.Comment.Deliveries) != 0 {
+		t.Fatalf("historical mention receipt = %+v, want target/default mode without a fabricated resolution or attempt", receipt.Comment)
 	}
-	attempts := settledCommentDeliveries(t, database, input.Comment.ID)
-	if len(attempts) != 1 || attempts[0].State != "sent" || attempts[0].Target != "session:s1" || len(sends()) != 1 {
-		t.Fatalf("mapped creation deliveries = %+v, sends=%v", attempts, sends())
+	var attempts int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from comment_deliveries where comment_id = $1::uuid`, input.Comment.ID).Scan(&attempts); err != nil || attempts != 0 || len(sends()) != 0 {
+		t.Fatalf("historical mention attempts=%d (%v), sends=%v, want none", attempts, err, sends())
+	}
+	if owed := fixtureOwedEvents(t, database, input.Comment.ID); len(owed) != 0 {
+		t.Fatalf("historical comment events remain dispatchable: %v", owed)
 	}
 	if actor := latestEventActor(t, database, issue.Key, "comment.created"); !actor.SameAs(input.Comment.Author) {
 		t.Fatalf("mapped creation event actor = %+v, want source author %+v", actor, input.Comment.Author)
 	}
-	ordinary := createThreadComment(t, handler, issue.Key, map[string]any{"body": *input.Comment.SourceBody}, "alice")
+}
+
+// Control: leak the historical branch into ordinary comment creation. The normal default-steer
+// sender must still create and settle its attempt.
+func TestFixtureCommentImportLeavesOrdinaryMentionDeliveryUnchanged(t *testing.T) {
+	t.Parallel()
+	listener, sends := partyListener(t)
+	defer listener.Close()
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL})
+	issue := createInteractionIssue(t, handler, "COPY", "Ordinary mention control", "A spec.\n")
+	ordinary := createThreadComment(t, handler, issue.Key, map[string]any{"body": "[@Planner](dispatch://agent/s1) please read this ordinary comment."}, "alice")
 	ordinaryAttempts := settledCommentDeliveries(t, database, ordinary.ID)
-	if len(ordinaryAttempts) != 1 || ordinaryAttempts[0].State != "sent" || ordinaryAttempts[0].Delivery != "steer" ||
-		len(sends()) != 2 || ordinary.ID == input.Comment.ID || !ordinary.CreatedAt.After(input.Comment.CreatedAt) {
-		t.Fatalf("ordinary creation delivery/provenance changed: comment %+v attempts %+v sends %v", ordinary, ordinaryAttempts, sends())
+	if len(ordinaryAttempts) != 1 || ordinaryAttempts[0].State != "sent" || ordinaryAttempts[0].Delivery != "steer" || len(sends()) != 1 {
+		t.Fatalf("ordinary creation delivery changed: comment %+v attempts %+v sends %v", ordinary, ordinaryAttempts, sends())
+	}
+}
+
+// Control: discard the historical comment.created row or its derived comment_mentions facts.
+// An explicit delivery must be able to create the first real attempt later, on a fresh request.
+func TestFixtureCommentImportAllowsLaterExplicitDelivery(t *testing.T) {
+	t.Parallel()
+	listener, sends := partyListener(t)
+	defer listener.Close()
+	handler, database, deps := newTestServer(t, testServerOptions{
+		envoyURL: listener.URL, testHooks: true, documentTestHooks: true, settle: time.Hour,
+	})
+	issue := createInteractionIssue(t, handler, "COPY", "Explicit historical delivery", "A spec.\n")
+	input := fixtureCommentBody(issue.Key, "[@Planner](dispatch://agent/s1) please read the source record.")
+	requireFixtureItem[fixtureCommentReceipt](t, handler, fixtureCommentPaths[0], input)
+	if len(sends()) != 0 {
+		t.Fatalf("import sent a historical comment: %v", sends())
+	}
+	runOutboxBeside(t, deps, acceptingPublisher{})
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+input.Comment.ID+"/deliveries", map[string]any{"delivery": "steer"}, "alice")
+	if response.Code != http.StatusCreated {
+		t.Fatalf("explicit historical delivery: %d %s", response.Code, response.Body.String())
+	}
+	attempts := settledCommentDeliveries(t, database, input.Comment.ID)
+	if len(attempts) != 1 || attempts[0].Attempt != 1 || attempts[0].State != "sent" || len(sends()) != 1 {
+		t.Fatalf("explicit delivery = %+v, sends=%v, want one real first attempt", attempts, sends())
 	}
 }
 
@@ -721,10 +720,10 @@ func TestFixtureCommentImportRefusesAmbiguousMapsAndCrossOwnerAsks(t *testing.T)
 	issue := createInteractionIssue(t, handler, "COPY", "Map and ask boundaries", "A spec.\n")
 	repeated := fixtureCommentBody(issue.Key, "Two sources cannot own one target.")
 	repeated.IDs = append(repeated.IDs, fixtureImportIdentity{Kind: "comment", Source: uuid.NewString(), Target: repeated.Comment.ID})
-	requireFixtureCommentRefusal(t, handler, database, repeated, apicode.ArtifactInput)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], repeated, http.StatusBadRequest, apicode.ArtifactInput)
 	unknown := fixtureCommentBody(issue.Key, "A map cannot invent another item kind.")
 	unknown.IDs = append(unknown.IDs, fixtureImportIdentity{Kind: "question", Source: uuid.NewString(), Target: uuid.NewString()})
-	requireFixtureCommentRefusal(t, handler, database, unknown, apicode.ArtifactInput)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], unknown, http.StatusBadRequest, apicode.ArtifactInput)
 	other := decodeBody[model.Issue](t, created(t, "create the ask's owner", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues", map[string]any{"project": "COPY", "title": "The other ask owner"}, "alice")))
 	ask := createIssueAsk(t, handler, other.Key, "Which scope?")
@@ -732,7 +731,7 @@ func TestFixtureCommentImportRefusesAmbiguousMapsAndCrossOwnerAsks(t *testing.T)
 	cross := fixtureCommentBody(issue.Key, "An ask from another owner.")
 	cross.Comment.AskID = &sourceAsk
 	cross.IDs = append(cross.IDs, fixtureImportIdentity{Kind: "ask", Source: sourceAsk, Target: ask})
-	requireFixtureCommentRefusal(t, handler, database, cross, apicode.InvalidComment)
+	requireFixtureRefusal(t, handler, database, fixtureCommentPaths[0], cross, http.StatusBadRequest, apicode.InvalidComment)
 }
 
 // A mark-id anchor on an imported document whose current body was not selected is refused as an
@@ -759,14 +758,14 @@ func TestFixtureCommentImportRefusesAMarkIDAnchorOnAnUnselectedDocumentBody(t *t
 			slug := strings.ReplaceAll(row.name, " ", "-") + "-md"
 			document := fixtureArtifact(issue.Key, "doc", slug+".md", slug, row.versions...)
 			document.Issue, document.Project = nil, &issue.Project
-			requireImported(t, handler, document)
+			requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, document)
 			anchored := fixtureCommentBody(issue.Key, "A mark-id anchor names no text the copy holds.")
 			anchored.Issue, anchored.Artifact = nil, &document.Artifact.ID
 			anchored.Comment.Anchor = &model.AnchorInput{Artifact: document.Artifact.ID, MarkID: new("m-not-in-the-copy")}
-			before := fixtureCommentState(t, database)
+			before := fixtureState(t, database)
 			response := dispatchRequest(t, handler, http.MethodPost, fixtureCommentPaths[0], anchored, "alice")
 			requireRefused(t, response, row.status, row.code.Name())
-			if after := fixtureCommentState(t, database); !reflect.DeepEqual(after, before) {
+			if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 				t.Fatalf("the refused mark-id anchor changed facts from %v to %v", before, after)
 			}
 		})

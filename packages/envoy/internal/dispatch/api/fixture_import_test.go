@@ -122,16 +122,6 @@ func importFixture(t *testing.T, handler http.Handler, input fixtureImportInput)
 	return dispatchRequest(t, handler, http.MethodPost, fixtureImportPath, input, "alice")
 }
 
-// requireImported holds the import of input to 201 and answers its receipt.
-func requireImported(t *testing.T, handler http.Handler, input fixtureImportInput) fixtureImportReceipt {
-	t.Helper()
-	response := importFixture(t, handler, input)
-	if response.Code != http.StatusCreated {
-		t.Fatalf("import %s: status=%d body=%s, want 201 and the receipt", input.Artifact.Slug, response.Code, response.Body.String())
-	}
-	return decodeBody[fixtureImportReceipt](t, response)
-}
-
 // importedArtifactRows is how many artifacts rows hold id.
 func importedArtifactRows(t *testing.T, database *store.Store, id string) int {
 	t.Helper()
@@ -421,7 +411,7 @@ func TestFixtureImportKeepsTheSourcesIdentitiesNumbersAuthorsAndDates(t *testing
 	input := fixtureArtifact(issue.Key, "doc", "plan notes.md", "plan-notes-md", versions...)
 	input.Artifact.CreatedBy, input.Artifact.CreatedAt = fixtureBob, importTime(1, 5)
 	input.IDs = []fixtureImportIdentity{{Kind: "comment", Source: sourceComment, Target: copiedComment}}
-	receipt := requireImported(t, handler, input)
+	receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 
 	if receipt.Artifact.ID != input.Artifact.ID || receipt.Artifact.SourceID != input.Artifact.SourceID || receipt.Artifact.RefKey != issue.Key+"/plan-notes-md" {
 		t.Errorf("the receipt names the copy %+v, want id %s from %s at %s/plan-notes-md", receipt.Artifact, input.Artifact.ID, input.Artifact.SourceID, issue.Key)
@@ -481,7 +471,7 @@ func TestFixtureImportServesTheSelectedVersionAndNotTheUnselectedOne(t *testing.
 	input := fixtureArtifact(issue.Key, "doc", "notes.md", "notes-md",
 		unselectedText(1, 30, importTime(2, 0), fixtureAlice),
 		selectedText(2, latest, importTime(3, 0), fixtureAlice))
-	receipt := requireImported(t, handler, input)
+	receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	if len(receipt.Versions) != 2 || receipt.Versions[0].Body != "absent" || receipt.Versions[0].SourceSHA256 != nil ||
 		receipt.Versions[1].Body != "markdown" {
 		t.Errorf("the receipt's versions are %+v, want version 1 absent with no digest and version 2 markdown", receipt.Versions)
@@ -490,7 +480,7 @@ func TestFixtureImportServesTheSelectedVersionAndNotTheUnselectedOne(t *testing.
 		t.Errorf("the copy's text reads %q, want the selected version's %q", text, latest)
 	}
 	requireVersionMarkdown(t, handler, input.Artifact.ID, 2, latest)
-	requireVersionRefused(t, handler, input.Artifact.ID, 1, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+	requireVersionRefused(t, handler, input.Artifact.ID, 1, apicode.DocumentBodyAbsent, apicode.DocumentBodyAbsent)
 }
 
 // A copy whose latest version is unselected has no current body even beside selected historical
@@ -507,7 +497,7 @@ func TestFixtureImportAnUnselectedBodyIsAbsentAndAnEmptyOneIsNot(t *testing.T) {
 	absent := fixtureArtifact(issue.Key, "doc", "absent.md", "absent-md",
 		selectedText(1, first, importTime(2, 0), fixtureAlice),
 		unselectedText(2, 12, importTime(3, 0), fixtureAlice))
-	requireImported(t, handler, absent)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, absent)
 	for _, read := range []apiRead{
 		{api: "/api/v1", path: "/api/v1/artifacts/" + absent.Artifact.ID + "/text"},
 		{api: "/api/v2", path: "/api/v2/artifacts/" + absent.Artifact.ID + "?include=text"},
@@ -515,17 +505,17 @@ func TestFixtureImportAnUnselectedBodyIsAbsentAndAnEmptyOneIsNot(t *testing.T) {
 		requireRefusedAt(t, handler, read, apicode.DocumentBodyAbsent, "body is absent", absent.Artifact.ID, "version 2")
 	}
 	requireVersionMarkdown(t, handler, absent.Artifact.ID, 1, first)
-	requireVersionRefused(t, handler, absent.Artifact.ID, 2, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+	requireVersionRefused(t, handler, absent.Artifact.ID, 2, apicode.DocumentBodyAbsent, apicode.DocumentBodyAbsent)
 
 	empty := fixtureArtifact(issue.Key, "doc", "empty.md", "empty-md", selectedText(1, "", importTime(2, 0), fixtureAlice))
-	requireImported(t, handler, empty)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, empty)
 	text := dispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+empty.Artifact.ID+"/text", nil, "alice")
 	if text.Code != http.StatusOK || decodeBody[artifactText](t, text).Markdown != "" {
 		t.Errorf("the selected empty text: status=%d body=%s, want 200 and the empty document", text.Code, text.Body.String())
 	}
 
 	bytes := fixtureArtifact(issue.Key, "file", "empty.bin", "empty-bin", fileVersion(1, []byte{}, importTime(2, 0), true))
-	requireImported(t, handler, bytes)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, bytes)
 	file := dispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+bytes.Artifact.ID+"/versions/1", nil, "alice")
 	if file.Code != http.StatusOK || file.Body.Len() != 0 {
 		t.Errorf("the selected empty bytes: status=%d body=%q, want 200 and the empty file", file.Code, file.Body.String())
@@ -552,14 +542,14 @@ func TestFixtureImportKeepsSelectedHistoryWithoutMakingTheLatestBodyReadable(t *
 		selectedText(1, first, importTime(2, 0), fixtureAlice),
 		selectedText(5, newest, importTime(3, 0), fixtureBob),
 		unselectedText(8, 30, importTime(4, 0), fixtureAlice))
-	receipt := requireImported(t, handler, input)
+	receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	if len(receipt.Versions) != 3 || receipt.Versions[2].Body != "absent" ||
 		receipt.Versions[2].SourceSHA256 != nil || receipt.Versions[2].StoredSHA256 != nil {
 		t.Fatalf("the receipt's versions are %+v, want two selected versions and version 8 absent with no digest", receipt.Versions)
 	}
 	requireVersionMarkdown(t, handler, input.Artifact.ID, 1, first)
 	requireVersionMarkdown(t, handler, input.Artifact.ID, 5, newest)
-	requireVersionRefused(t, handler, input.Artifact.ID, 8, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+	requireVersionRefused(t, handler, input.Artifact.ID, 8, apicode.DocumentBodyAbsent, apicode.DocumentBodyAbsent)
 	for _, read := range []apiRead{
 		{api: "/api/v1", path: "/api/v1/artifacts/" + input.Artifact.ID + "/text"},
 		{api: "/api/v2", path: "/api/v2/artifacts/" + input.Artifact.ID + "?include=text"},
@@ -753,7 +743,7 @@ func TestFixtureImportKeepsSelectedHistoryWithoutMakingTheLatestBodyReadable(t *
 	requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
 	requireVersionMarkdown(t, handler, input.Artifact.ID, 5, newest)
 	requireVersionMarkdown(t, handler, input.Artifact.ID, 1, first)
-	requireVersionRefused(t, handler, input.Artifact.ID, 8, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+	requireVersionRefused(t, handler, input.Artifact.ID, 8, apicode.DocumentBodyAbsent, apicode.DocumentBodyAbsent)
 	for _, read := range []apiRead{
 		{api: "/api/v1", path: "/api/v1/artifacts/" + input.Artifact.ID + "/text"},
 		{api: "/api/v2", path: "/api/v2/artifacts/" + input.Artifact.ID + "?include=text"},
@@ -801,7 +791,7 @@ func TestFixtureImportRefusesAWrongSourceDigestBeforeWritingAnything(t *testing.
 
 	right := fixtureDigest([]byte(source))
 	input.Versions[0].SourceSHA256 = &right
-	requireImported(t, handler, input)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 }
 
 // A selection the request's versions do not hold is refused, writing nothing: a source digest on
@@ -821,11 +811,11 @@ func TestFixtureImportRefusesASelectionOutsideItsVersions(t *testing.T) {
 		http.StatusBadRequest, apicode.ArtifactInput, "no body")
 
 	noText := fixtureArtifact(issue.Key, "doc", "b.md", "b-md", unselectedText(1, 15, importTime(2, 0), fixtureAlice))
-	noText.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: uuid.NewString(), State: "open"}}
+	noText.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: uuid.NewString(), State: "open", CreatedAt: importTime(1, 0)}}
 	requireRefusedImport(t, handler, database, noText, http.StatusBadRequest, apicode.ArtifactInput, "selects no text")
 
 	elsewhere := fixtureArtifact(issue.Key, "doc", "c.md", "c-md", selectedText(1, "# Plain\n\nNo ask here.\n", importTime(2, 0), fixtureAlice))
-	elsewhere.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: uuid.NewString(), State: "open"}}
+	elsewhere.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: uuid.NewString(), State: "open", CreatedAt: importTime(1, 0)}}
 	requireRefusedImport(t, handler, database, elsewhere, http.StatusBadRequest, apicode.ArtifactInput, `block "q1"`)
 }
 
@@ -858,8 +848,13 @@ func TestFixtureImportRefusesADecidedBlockAskWithoutItsAuthor(t *testing.T) {
 				latestSourceVersion(t, handler, source.Key, "choices.md"))
 			askID := uuid.NewString()
 			input.BlockAsks = []fixtureImportBlockAsk{{
-				BlockID: "a1", ID: askID, State: state, Answer: sourceAsk.Answer, Resolution: sourceAsk.Resolution,
+				BlockID: "a1", ID: askID, State: state, CreatedAt: sourceAsk.CreatedAt, Answer: fixtureAnswerOf(sourceAsk.Answer), Resolution: fixtureResolutionOf(sourceAsk.Resolution),
 			}}
+			if resolution := input.BlockAsks[0].Resolution; resolution != nil {
+				// Resolution JSON can retain the source clock's nanoseconds; the fixture
+				// contract represents source timestamps in whole microseconds.
+				resolution.At = resolution.At.Truncate(time.Microsecond)
+			}
 			encoded, err := json.Marshal(input)
 			if err != nil {
 				t.Fatal(err)
@@ -875,7 +870,7 @@ func TestFixtureImportRefusesADecidedBlockAskWithoutItsAuthor(t *testing.T) {
 				t.Fatalf("the refused %s ask left %d ask rows (%v), want none", state, rows, err)
 			}
 			input.BlockAsks[0].Author = fixtureAlice
-			requireImported(t, handler, input)
+			requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 			if got := readBlockAsk(t, handler, askID); got.State != state || !got.Author.SameAs(fixtureAlice) {
 				t.Errorf("the valid %s ask reads %+v, want that state authored by alice", state, got)
 			}
@@ -898,7 +893,7 @@ func TestFixtureImportKeepsAnUnselectedFileAbsentBesideASelectedOneOfTheSameHash
 	input := fixtureArtifact(issue.Key, "file", "shot.bin", "shot-bin",
 		fileVersion(1, content, importTime(2, 0), true),
 		fileVersion(2, content, importTime(3, 0), false))
-	requireImported(t, handler, input)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
 	requireVersionBytes(t, handler, input.Artifact.ID, 1, "application/octet-stream", content)
 	requireVersionRefused(t, handler, input.Artifact.ID, 2, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
@@ -934,7 +929,7 @@ func TestFixtureImportALaterUploadContinuesAfterTheLastImportedVersion(t *testin
 		selectedText(5, storedSource(t, handler, "# Notes\n\nImported.\n"), importTime(5, 0), fixtureBob),
 	}
 	input := fixtureArtifact(issue.Key, "doc", "notes.md", "notes-md", versions...)
-	requireImported(t, handler, input)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	requireVersionsAsImported(t, handler, input.Artifact.ID, versions)
 	imported := documentVersions(t, handler, input.Artifact.ID)
 	started := time.Now()
@@ -986,10 +981,10 @@ func TestFixtureImportSettlementAddsNoVersion(t *testing.T) {
 	input := fixtureArtifact(issue.Key, "doc", "choices.md", "choices-md", version)
 	answered, open := uuid.NewString(), uuid.NewString()
 	input.BlockAsks = []fixtureImportBlockAsk{
-		{BlockID: "a1", ID: answered, State: "answered", Author: fixtureAlice, Answer: &answer},
-		{BlockID: "q1", ID: open, State: "open"},
+		{BlockID: "a1", ID: answered, State: "answered", Author: fixtureAlice, CreatedAt: importTime(1, 0), Answer: fixtureAnswerOf(&answer)},
+		{BlockID: "q1", ID: open, State: "open", CreatedAt: importTime(1, 0)},
 	}
-	receipt := requireImported(t, handler, input)
+	receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	opened := map[string]docs.ImportedBlockAskState{}
 	for _, ask := range receipt.OpenedBlockAsks {
 		opened[ask.BlockID] = ask
@@ -1025,8 +1020,8 @@ func TestFixtureImportSeedsAReadingInsideAPreImportedAnsweredAsk(t *testing.T) {
 	version, answer := readingSource(t, handler, documents, sourceIssue(t, handler).Key)
 	input := fixtureArtifact(issue.Key, "doc", "transport.md", "transport-md", version)
 	askID := uuid.NewString()
-	input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "a1", ID: askID, State: "answered", Author: fixtureAlice, Answer: &answer}}
-	receipt := requireImported(t, handler, input)
+	input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "a1", ID: askID, State: "answered", Author: fixtureAlice, CreatedAt: importTime(1, 0), Answer: fixtureAnswerOf(&answer)}}
+	receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	if !slices.Contains(receipt.Created, askID) {
 		t.Errorf("the receipt created %v, want the answered ask %s among them", receipt.Created, askID)
 	}
@@ -1053,7 +1048,7 @@ func TestFixtureImportStillRefusesAReadingWithoutAnAnsweredAsk(t *testing.T) {
 	issue := createArtifactIssue(t, handler)
 	version, _ := readingSource(t, handler, documents, sourceIssue(t, handler).Key)
 	input := fixtureArtifact(issue.Key, "doc", "transport.md", "transport-md", version)
-	input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "a1", ID: uuid.NewString(), State: "open"}}
+	input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "a1", ID: uuid.NewString(), State: "open", CreatedAt: importTime(1, 0)}}
 	requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.InvalidAskBlock, "has no answer yet")
 }
 
@@ -1072,7 +1067,7 @@ func TestFixtureImportKeepsAPointerOrdinarySeedTextRefuses(t *testing.T) {
 	expectRefusal(t, "an ordinary upload pointing at a block no document holds", ordinary, http.StatusBadRequest, "INVALID_MARKDOWN", `"serves"`, ref, "no document holds")
 
 	input := fixtureArtifact(issue.Key, "doc", "tasks.md", "tasks-md", selectedText(1, text, importTime(2, 0), fixtureAlice))
-	receipt := requireImported(t, handler, input)
+	receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	want := []docs.ImportedPointer{{Version: 1, Block: "t1", Attribute: "serves", Ref: ref}}
 	if !slices.Equal(receipt.UnresolvedPointers, want) {
 		t.Errorf("the receipt's unresolved pointers are %+v, want %+v", receipt.UnresolvedPointers, want)
@@ -1136,7 +1131,7 @@ func TestFixtureImportStillRefusesACICheckWithARecordedResult(t *testing.T) {
 		t.Errorf("the refused CI import moved the issue's events from %d to %d, want none appended", before, after)
 	}
 	input.Versions[0] = selectedText(3, storedSource(t, handler, pointer+ciCheckBlock("c2", ciCheckKept)), importTime(2, 0), fixtureAlice)
-	receipt := requireImported(t, handler, input)
+	receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	if len(receipt.UnresolvedPointers) != 1 {
 		t.Errorf("the valid import reports pointers %+v, want the unresolved pointer retained", receipt.UnresolvedPointers)
 	}
@@ -1157,8 +1152,8 @@ func TestFixtureImportListsAReferenceOutsideTheMapUnresolved(t *testing.T) {
 	input := fixtureArtifact(issue.Key, "doc", "refs.md", "refs-md", selectedText(1, source, importTime(2, 0), fixtureAlice))
 	input.IDs = []fixtureImportIdentity{{Kind: "comment", Source: mapped, Target: copied}}
 	askID := uuid.NewString()
-	input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: askID, State: "open"}}
-	receipt := requireImported(t, handler, input)
+	input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: askID, State: "open", CreatedAt: importTime(1, 0)}}
+	receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 
 	derived := strings.Replace(source, mapped, copied, 1)
 	requireVersionMarkdown(t, handler, input.Artifact.ID, 1, derived)
@@ -1190,7 +1185,7 @@ func TestFixtureImportCopiesAProjectsOwnDocument(t *testing.T) {
 	}
 	input := fixtureArtifact(project, "doc", "runbook.md", "runbook-md", versions...)
 	input.Issue, input.Project = nil, &project
-	receipt := requireImported(t, handler, input)
+	receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	if receipt.Artifact.ID != input.Artifact.ID || receipt.Artifact.RefKey != project+"/runbook-md" {
 		t.Errorf("the receipt names the copy %+v, want id %s at %s/runbook-md", receipt.Artifact, input.Artifact.ID, project)
 	}
@@ -1223,7 +1218,7 @@ func TestFixtureImportRefusesACreationTimeTheStoreCannotOrder(t *testing.T) {
 		"is not after every statement", issue.Key+"/notes-md")
 
 	input.Artifact.Slug, input.Artifact.Name = "other-md", "other.md"
-	requireImported(t, handler, input)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	if copied := readDocument(t, handler, input.Artifact.ID); !copied.CreatedAt.Equal(earlier.CreatedAt) {
 		t.Errorf("the copy at a fresh address is dated %s, want the named %s", copied.CreatedAt, earlier.CreatedAt)
 	}
@@ -1232,7 +1227,7 @@ func TestFixtureImportRefusesACreationTimeTheStoreCannotOrder(t *testing.T) {
 // The hook reads its body strictly at every depth: a member a version does not declare is refused
 // 400 INVALID_JSON naming it, and nothing is written. The same body without it imports (the paired
 // case).
-// Control: api/fixture_import.go decodeFixtureImport's `strict.DisallowUnknownFields()`.
+// Control: api/fixture_import.go decodeFixtureJSON's `strict.DisallowUnknownFields()`.
 func TestFixtureImportRefusesAnUndeclaredNestedMember(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := fixtureImportServer(t)
@@ -1254,7 +1249,7 @@ func TestFixtureImportRefusesAnUndeclaredNestedMember(t *testing.T) {
 	versions[0].(map[string]any)["bogus"] = true
 	requireRefusedImportBody(t, handler, database, input, body, http.StatusBadRequest, apicode.InvalidJSON, "the hook does not take", `"bogus"`)
 
-	requireImported(t, handler, input)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 }
 
 // A valid CI check survives the import's settlement and an explicitly owed later pass beside an
@@ -1286,7 +1281,7 @@ func TestFixtureImportCICheckSettlementAddsNoVersion(t *testing.T) {
 	}
 }
 
-// Control: remove importedIdentities' repeated-target check. Distinct sources must not allocate
+// Control: remove readPreassignedMap's repeated-target check. Distinct sources must not allocate
 // the same target, even across kinds or with a different UUID spelling.
 func TestFixtureImportRefusesDuplicateMappedTargets(t *testing.T) {
 	t.Parallel()
@@ -1303,7 +1298,7 @@ func TestFixtureImportRefusesDuplicateMappedTargets(t *testing.T) {
 			}
 			requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.ArtifactInput, "target", target, "twice")
 			input.IDs[1].Target = uuid.NewString()
-			requireImported(t, handler, input)
+			requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 		})
 	}
 }
@@ -1328,10 +1323,10 @@ func TestFixtureImportRefusesBlockAskIdentityCollisionsBeforeWriting(t *testing.
 				version := latestSourceVersion(t, handler, source.Key, "choices.md")
 				input := fixtureArtifact(issue.Key, "doc", "choices.md", "choices-md", version)
 				askID := uuid.NewString()
-				input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: askID, State: state}}
+				input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: askID, State: state, CreatedAt: importTime(1, 0)}}
 				if state == "answered" {
 					input.BlockAsks[0].Author = fixtureBob
-					input.BlockAsks[0].Answer = answer
+					input.BlockAsks[0].Answer = fixtureAnswerOf(answer)
 				}
 				if collision == "artifact" {
 					input.Artifact.ID = askID
@@ -1351,7 +1346,7 @@ func TestFixtureImportRefusesBlockAskIdentityCollisionsBeforeWriting(t *testing.
 				} else {
 					input.IDs[0] = fixtureImportIdentity{Kind: "ask", Source: uuid.NewString(), Target: strings.ToUpper(askID)}
 				}
-				requireImported(t, handler, input)
+				requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 				if ask := readBlockAsk(t, handler, askID); ask.State != state {
 					t.Fatalf("noncolliding ask = %+v, want %s under its chosen id", ask, state)
 				}
@@ -1369,7 +1364,7 @@ func TestFixtureImportRewritesMappedResultReferences(t *testing.T) {
 	body := storedSource(t, handler, "# Notes\n\nRecorded by dispatch://result/"+source+".\n")
 	input := fixtureArtifact(issue.Key, "doc", "results.md", "results-md", selectedText(1, body, importTime(2, 0), fixtureAlice))
 	input.IDs = []fixtureImportIdentity{{Kind: "result", Source: source, Target: target}}
-	receipt := requireImported(t, handler, input)
+	receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, input)
 	requireVersionMarkdown(t, handler, input.Artifact.ID, 1, strings.ReplaceAll(body, source, target))
 	if !slices.Equal(receipt.AllocatedNotCreated, []string{target}) || len(receipt.Unresolved) != 0 {
 		t.Fatalf("result reference receipt = %+v, want the target allocated but not consumed", receipt)

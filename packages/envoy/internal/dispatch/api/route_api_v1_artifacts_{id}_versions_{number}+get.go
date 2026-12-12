@@ -13,7 +13,9 @@ var _ = declareRoute(routeDecl{
 	Description: "One version of a document, a file or an image. A named or settled document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, -v<number> before the extension for an older version (report-v2.pdf), and Cache-Control: " + versionCacheControl + ". With ?download=true every kind answers Content-Disposition: attachment with that name and Cache-Control: private, no-cache, and a document answers its Markdown as text/markdown, its name ending in .md when the stored name has no Markdown extension. {number} is a version from 1 to 2147483647 (the largest the store holds), and any other is 400 INVALID_VERSION. A version's author carries proven: true only when the credential of every write that author made to the version proved it. With ?blocks=true a document version's JSON carries that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it." +
 		"\n\n" +
 		"For a version stored in the bucket, a failed bucket read gives 502 FILE_STORE_UNAVAILABLE. With no " +
-		"configured bucket the v1 route gives 503 FILE_STORE_UNAVAILABLE.\n\n" +
+		"configured bucket the v1 route gives 503 FILE_STORE_UNAVAILABLE for non-document files. In a row-backed " +
+		"runtime a document version with neither Markdown nor bytes gives 409 DOCUMENT_BODY_ABSENT, even when " +
+		"its metadata retains a hash. This applies to numbered reads and downloads alike.\n\n" +
 		"File and image versions use Content-Disposition: attachment with the artifact's stored name. For an " +
 		"older version, Dispatch adds -v<number> before the last extension, as in report-v2.pdf. If the name " +
 		"has no period after its first character, Dispatch adds the suffix at the end, as in Makefile-v1 or " +

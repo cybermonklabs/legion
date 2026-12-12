@@ -859,15 +859,20 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	if err != nil {
 		return "", err
 	}
-	// A fixture import's text takes on its ask blocks the state settlement would write for the
-	// asks the import stored before it (importedText.settle), so settlement finds nothing to
-	// repair; every other seed is the parse as it stands.
-	imported := s.importedTextOf(ctx)
-	if imported != nil {
-		if seeded, err = imported.settle(seeded); err != nil {
-			return "", err
-		}
+	canonical, err := s.seedText(ctx, tx, artifactID, seeded, actor)
+	if err != nil {
+		return "", err
 	}
+	// Share the read-back only for its own markdown (Ledger.ReadBackOf).
+	ledgerFrom(ctx).wroteReadBack(artifactID, read)
+	return canonical, nil
+}
+
+// seedText stores an already parsed and validated seed through SeedText's ordinary checks.
+// ImportFixture supplies this tree after deriving its server-owned ask attributes: parsing that
+// rendering as an upload again would strip them and make settlement repair and version it.
+func (s *Service) seedText(ctx context.Context, tx pgx.Tx, artifactID string, seeded renderedTree, actor model.Actor) (string, error) {
+	imported := s.importedTextOf(ctx)
 	// A new document holds no pointer, no check block and no reading before this write, so every
 	// one it seeds is checked: a pointer's target, a check's recorded result and the answer of the
 	// ask a reading stands in, which the database holds. The check blocks are found again for the
@@ -905,10 +910,6 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	// records it once the transaction commits (Ledger.creditRooms), so a seed that never commits
 	// leaves the document no state, and a seed that owes no settlement leaves it none either.
 	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes)
-	// The parse read its markdown back already, to refuse a document that reads back otherwise;
-	// the rest of the request reads the rendering through that parse rather than making a second
-	// one of it (Ledger.ReadBackOf).
-	ledgerFrom(ctx).wroteReadBack(artifactID, read)
 	return seeded.markdown, nil
 }
 
@@ -937,6 +938,13 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 // state would pass the decode cap, because of the items earlier versions deleted, is stored as a
 // fresh history of the document while no room of it is open (rebuildUpload).
 func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
+	return s.replaceText(ctx, artifactID, markdown, actor, precondition, nil)
+}
+
+// replaceText is ReplaceText's writer. ImportFixture alone supplies a prepared tree, parsed and
+// validated before its server-owned ask attributes were derived. It goes through the same live
+// write, checks and anchor handling without parsing those attributes away as caller input.
+func (s *Service) replaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition, prepared *renderedTree) (string, error) {
 	if _, joined := txFromContext(ctx); !joined {
 		return "", errUnjoined
 	}
@@ -1008,9 +1016,13 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// The parse's refusal and the render's below are refusals of the markdown alone, which
 		// the write answers in their own words (textRefusalError).
 		var target *pmdoc.Node
-		target, read, err = parseWrittenReplacing(current, markdown)
-		if err != nil {
-			return &textRefusalError{err}
+		if prepared != nil {
+			target = prepared.tree
+		} else {
+			target, read, err = parseWrittenReplacing(current, markdown)
+			if err != nil {
+				return &textRefusalError{err}
+			}
 		}
 		// A repair is a whole new document, held to every ask's content rule and to the bound
 		// an ask's wording shares, as RebuildDocument holds supplied markdown, and it keeps
@@ -1037,14 +1049,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			}
 			roomRead = current
 		}
-		// A fixture import's text takes on its ask blocks the state settlement would write for
-		// the asks the import stored before it, as its seed does (importedText.settled).
-		if imported := s.importedTextOf(ctx); imported != nil && imported.settled != nil {
-			imported.settled(target)
-		}
 		var offsets []pmdoc.BlockOffset
 		var layout *pmdoc.Layout
-		if canonical, offsets, layout, err = renderTreeWithLayout(target); err != nil {
+		if prepared != nil {
+			canonical, offsets, layout = prepared.markdown, prepared.offsets, prepared.layout
+		} else if canonical, offsets, layout, err = renderTreeWithLayout(target); err != nil {
 			return &textRefusalError{err}
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}

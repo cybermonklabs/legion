@@ -157,7 +157,7 @@ var itemRowLockTable = []itemRowLockCase{
 	{
 		name:     "the ask create route",
 		file:     "internal/dispatch/api/asks.go",
-		function: "openAsk",
+		function: "queueNewAsk",
 		ready:    readyAskCreate,
 	},
 	{
@@ -217,12 +217,6 @@ var itemRowLockTable = []itemRowLockCase{
 		ready:    readyFixtureMessage,
 	},
 	{
-		name:     "the fixture ask import",
-		file:     "internal/dispatch/api/fixture_ask_import.go",
-		function: "writeFixtureAsk",
-		ready:    readyFixtureAsk,
-	},
-	{
 		name:     "the anchor-block backfill",
 		file:     "internal/dispatch/docs/anchor_blocks.go",
 		function: "backfillAnchorBlock",
@@ -257,6 +251,13 @@ func TestEveryWriterOnTheLockTableWaitsForTheOwnerLockOfTheRowItWrites(t *testin
 	for _, writer := range itemRowLockTable {
 		t.Run(writer.name, func(t *testing.T) { holdWriterBehindOwnerLock(t, writer.writer(), writer.ready(t)) })
 	}
+}
+
+// The fixture route and ordinary route share queueNewAsk, so the census lists that writer once.
+// Keep the fixture caller's independent owner-lock control as well as the ordinary table row.
+func TestFixtureAskImportWaitsForTheOwnerLockBeforeWriting(t *testing.T) {
+	t.Parallel()
+	holdWriterBehindOwnerLock(t, "writeFixtureAsk through queueNewAsk", readyFixtureAsk(t))
 }
 
 // holdWriterBehindOwnerLock is one row of a table of writers held behind an owner lock - this

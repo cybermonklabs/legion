@@ -377,12 +377,16 @@
 //
 // A selected body is checked against its fixed digest before anything parses it, and a selected
 // Markdown text is derived on the server from that source and the map, keeping its length. An
-// unselected version keeps NULL Markdown and bytes, so its reads refuse it as absent. Selected
-// historical Markdown remains readable even where the latest body is unselected; the import
-// indexes and windows the newest stored Markdown without seeding a current body. Answered and
-// resolved asks are stored before the text in the name of the author the request gives them. An
-// open ask needs no author: its author is whom settlement credits, the writer of the seed that
-// introduced its block.
+// unselected version keeps NULL Markdown and bytes. Current text/block reads refuse an absent
+// document body with 409 DOCUMENT_BODY_ABSENT. In a row-backed runtime, numbered document reads
+// and downloads return the same code, even if source metadata retains a hash; byte-less non-doc
+// files retain their file-store refusal. Selected historical Markdown remains readable even where
+// the latest body is unselected; the import indexes and windows the newest stored Markdown without
+// seeding a current body. Each block ask names its source created_at. Its answer.source_text and
+// resolution.source_reason require fixed source_sha256 digests and are mapped just like standalone
+// decisions; their unmapped references are reported in the receipt. An open ask's optional author
+// defaults to the seed's author. A copied ask block names no new ask: it keeps its source's state
+// and copied_from, as ordinary settlement does.
 //
 // The import commits before the request settles the document with the open asks' chosen ids. A
 // settlement failure after the commit answers 500 TEST_HOOK_FAILED with the import committed, and
@@ -401,6 +405,9 @@
 // ask_id name source identities in that map; the server checks the copied thread under the ordinary
 // owner lock. Optional turn and anchor use ordinary creation rules. An anchor names the copied
 // document and selects its quote or an existing mark; a new quote mark takes the chosen comment id.
+// Optional handed_back requires ask_id and records this reply as that approval request's
+// handed_back_reply_id in the same transaction, after inserting the comment. Import the ask first,
+// then its thread replies; the ask hook cannot insert a foreign key to a reply that needs the ask.
 // A quote or mark-id anchor on an omitted current body returns 409 DOCUMENT_BODY_ABSENT rather
 // than treating the missing text as an empty or invalid Proof document.
 //
@@ -417,10 +424,13 @@
 //
 // Both test-hook switches and authentication are required before body decoding. The hook returns
 // 201 with the created comment, source/target identities, allocation/create lists, source and stored
-// body digests and unresolved references. It retains ordinary creation events and mention
-// deliveries, as the copier's ordinary comment creation does. It imports creation only: resolution
-// still uses the ordinary resolve operation and its clock. It accepts no historical resolution,
-// edit, deletion or suggestion metadata and adds no new event or delivery policy.
+// body digests and unresolved references. It retains the historical comment.created event for
+// history, graph causality and later explicitly requested delivery, with published_at set in its
+// insert. It keeps derived mention targets and their default mode, but resolves no current role,
+// creates no pending attempt, fallback or recovery obligation, and enqueues no immediate send.
+// Nested artifact/index/settlement events share that transaction's historical publication policy.
+// Local event feeds and Inbox derivation remain enabled. Resolution still uses the ordinary
+// resolve operation and clock; no historical edit, deletion or suggestion metadata is accepted.
 //
 // POST /api/v1/messages/_test/import stores one mapped issue message as a historical record of its
 // creation. Its strict body names issue, message {source_id, id, author, created_at, source_body,
@@ -462,16 +472,17 @@
 // the same transaction before settling the source lifecycle state through asks.Recorded,
 // Ledger.PlanSettle and asks.Settled.Queue, appending supplied answer history as ask.answered
 // events and recording real artifact_reviews through QueueReview for answered approval requests.
-// Every imported event, including reviews, is inserted with published_at set so the outbox never
-// delivers it. Nothing is published to live subscribers and no artifact version is added. Both
-// test-hook switches and authentication are required before body decoding.
+// These historical events, including reviews, are inserted with published_at set, so they are
+// never sent by the outbox. Event-log relays and live subscribers can still read committed events;
+// published_at is not their filter. No artifact version is added. Both test-hook switches and
+// authentication are required before body decoding.
 //
 // POST /api/v1/results/_test/import imports one historical check_results row after its document
 // settles. The strict body names issue_key, check_artifact_id, check_block_id, optional
 // check_issue_key (otherwise resolved from the document), source_id, id, source_observed and its
 // source_sha256, check_version, check_sha256, actor, created_at, and the whole ids map. It keeps
-// source surface, run, verdict, commit_sha, failed/skipped/excluded counts, role, screenshots and
-// session. Optional source_negative_control has its own source_negative_control_sha256. An optional
+// source surface, run, verdict, commit_sha, optional commit_repo, failed/skipped/excluded counts,
+// role, screenshots and session. Optional source_negative_control has its own source_negative_control_sha256. An optional
 // retraction names reason or source_reason, its source_sha256, actor, session and created_at.
 //
 // Every source text digest is verified over raw bytes before mapping references or normalizing

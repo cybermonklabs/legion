@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Test hook: create one issue- or document-owned comment under its preassigned target UUID, with source author and creation time at its initial node and row insertion. Verifies source body bytes before deriving references from the whole map; keeps ordinary creation, event and mention semantics. Resolution remains a separate ordinary operation.",
+    "description": "Test hook: import one historical issue- or document-owned comment under its preassigned target UUID, with source author and creation time at its initial node and row insertion. Verifies source bytes before deriving references from the whole map. Keeps comment.created as non-dispatchable history and retains mention target/default-mode facts, local feeds and Inbox derivation, without current-role resolution, pending delivery attempts, fallback/recovery obligations or immediate sends. Nested events start published too. handed_back records this reply on its approval ask after the reply exists. Resolution remains a separate ordinary operation.",
     "operationId": "postApiV1CommentsTestImport",
     "parameters": [
       {

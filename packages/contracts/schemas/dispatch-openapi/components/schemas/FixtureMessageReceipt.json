@@ -64,14 +64,14 @@
   "required": [
     "source_id",
     "id",
-    "message",
     "allocated",
     "created",
     "allocated_not_created",
     "source_sha256",
     "stored_sha256",
     "unresolved",
-    "protected"
+    "protected",
+    "message"
   ],
   "type": "object"
 }

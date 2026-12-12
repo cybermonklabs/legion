@@ -29,6 +29,9 @@
       "format": "date-time",
       "type": "string"
     },
+    "handed_back": {
+      "type": "boolean"
+    },
     "id": {
       "type": "string"
     },

@@ -172,7 +172,7 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 			User: "alice", Selected: []string{"Ship"}, SourceText: &answerText, SourceSHA256: &answerDigest,
 			At: importTime(5, 0),
 		}
-		answered := requireFixtureAsk(t, handler, fixtureAskPaths[0], answeredInput)
+		answered := requireFixtureItem[fixtureAskReceipt](t, handler, fixtureAskPaths[0], answeredInput)
 		requireTheAnswerOnTheNode(t, database, "fixture ask import answered", answered.ID, "ask.answered")
 
 		resolvedInput := fixtureAskBody(issue.Key, "Was this resolved historically?")
@@ -183,7 +183,7 @@ func TestEveryWriterOfAnAnswerWritesItOnTheNode(t *testing.T) {
 			Kind: "resolved", SourceReason: reasonText, SourceSHA256: &reasonDigest,
 			Actor: fixtureBob, At: importTime(5, 1),
 		}
-		resolved := requireFixtureAsk(t, handler, fixtureAskPaths[0], resolvedInput)
+		resolved := requireFixtureItem[fixtureAskReceipt](t, handler, fixtureAskPaths[0], resolvedInput)
 		requireTheAnswerOnTheNode(t, database, "fixture ask import resolved", resolved.ID, "ask.resolved")
 	})
 }

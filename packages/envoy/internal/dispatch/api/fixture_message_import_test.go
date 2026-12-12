@@ -47,46 +47,6 @@ func fixtureMessageReply(parent fixtureMessageInput, body string, at time.Time) 
 	return reply
 }
 
-func requireFixtureMessage(t *testing.T, handler http.Handler, path string, input fixtureMessageInput) fixtureMessageReceipt {
-	t.Helper()
-	response := dispatchRequest(t, handler, http.MethodPost, path, input, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("import the mapped message at %s: status=%d body=%s", path, response.Code, response.Body.String())
-	}
-	return decodeBody[fixtureMessageReceipt](t, response)
-}
-
-// fixtureMessageState counts every table a message's write, its delivery, its block index and
-// references, the Inbox rows its insert files and a keyed request's recovery can change, beside the
-// store's nodes and tuples and the event log (issueCreateRowCounts).
-func fixtureMessageState(t *testing.T, database *store.Store) map[string]int64 {
-	t.Helper()
-	state := issueCreateRowCounts(t, database)
-	for _, table := range []string{
-		"messages", "message_deliveries", "message_blocks", "message_block_state", "message_block_refs",
-		"message_send_request_keys", "refs", "user_threads", "request_keys",
-	} {
-		var count int64
-		if err := database.Pool.QueryRow(t.Context(), "select count(*) from "+table).Scan(&count); err != nil {
-			t.Fatalf("count %s: %v", table, err)
-		}
-		state[table] = count
-	}
-	return state
-}
-
-// requireFixtureMessageRefusal holds the import of input, a fixtureMessageInput or its JSON as a
-// map, to the refusal status and code with every table fixtureMessageState counts unchanged.
-func requireFixtureMessageRefusal(t *testing.T, handler http.Handler, database *store.Store, input any, status int, code apicode.Code) {
-	t.Helper()
-	before := fixtureMessageState(t, database)
-	response := dispatchRequest(t, handler, http.MethodPost, fixtureMessagePaths[0], input, "alice")
-	requireRefused(t, response, status, code.Name())
-	if after := fixtureMessageState(t, database); !reflect.DeepEqual(after, before) {
-		t.Fatalf("refusal changed facts from %v to %v", before, after)
-	}
-}
-
 // fixtureThread is one conversation as a consumer reads it.
 type fixtureThread struct {
 	Message model.Message   `json:"message"`
@@ -170,7 +130,7 @@ func TestFixtureMessageImportUsesChosenIdentityAuthorAndTimeBeforeItsFirstWrites
 				create trigger zz_fixture_message_row before insert or update of id, author, created_at, body on messages
 				  for each row execute function test_fixture_message_row()
 			`)
-			receipt := requireFixtureMessage(t, handler, path, input)
+			receipt := requireFixtureItem[fixtureMessageReceipt](t, handler, path, input)
 			if receipt.SourceID != input.Message.SourceID || receipt.ID != input.Message.ID || receipt.Message.ID != input.Message.ID ||
 				!slices.Equal(receipt.Created, []string{input.Message.ID}) || len(receipt.AllocatedNotCreated) != 0 ||
 				receipt.SourceSHA256 != input.Message.SourceSHA256 || receipt.StoredSHA256 != input.Message.SourceSHA256 {
@@ -228,14 +188,14 @@ func TestFixtureMessageImportStoresRootsAndRepliesConsumersRead(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "COPY", "Mapped conversations", "A spec.\n")
 	root := fixtureMessageBody(issue.Key, "Can you take the copied work?")
 	root.Message.Target = new("session:s1")
-	requireFixtureMessage(t, handler, fixtureMessagePaths[0], root)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[0], root)
 	person := fixtureMessageReply(root, "A person's historical follow-up.", importTime(4, 1))
 	person.Message.Author = fixtureAlice
-	requireFixtureMessage(t, handler, fixtureMessagePaths[1], person)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[1], person)
 	sessionAuthor := model.Actor{Kind: "session", ID: "fixture-source-session"}
 	session := fixtureMessageReply(person, "The session's historical answer.", importTime(4, 2))
 	session.Message.Author = sessionAuthor
-	requireFixtureMessage(t, handler, fixtureMessagePaths[0], session)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[0], session)
 
 	threads := issueMessageThreads(t, handler, issue.Key)
 	if len(threads) != 1 || len(threads[0].Replies) != 2 {
@@ -284,14 +244,14 @@ func TestFixtureMessageImportNeverDeliversAHistoricalMessage(t *testing.T) {
 	session.Message.Author = model.Actor{Kind: "session", ID: "s1"}
 	ids := []string{root.Message.ID, person.Message.ID, session.Message.ID}
 
-	before := fixtureMessageState(t, database)
+	before := fixtureState(t, database)
 	keyed := pressedAs(t, handler, http.MethodPost, fixtureMessagePaths[0], root, "alice", nil, uuid.NewString())
 	if keyed.Code != http.StatusCreated {
 		t.Fatalf("keyed import of the targeted root: status=%d body=%s", keyed.Code, keyed.Body.String())
 	}
-	requireFixtureMessage(t, handler, fixtureMessagePaths[1], person)
-	requireFixtureMessage(t, handler, fixtureMessagePaths[0], session)
-	imported := fixtureMessageState(t, database)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[1], person)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[0], session)
+	imported := fixtureState(t, database)
 	if imported["messages"] != before["messages"]+3 || imported["events"] != before["events"] ||
 		imported["message_deliveries"] != before["message_deliveries"] || imported["request_keys"] != before["request_keys"]+1 {
 		t.Fatalf("historical imports moved %v to %v, want three messages, the one key, and no event or attempt", before, imported)
@@ -311,7 +271,7 @@ func TestFixtureMessageImportNeverDeliversAHistoricalMessage(t *testing.T) {
 	ordinary := createIssueMessage(t, handler, issue.Key, map[string]any{
 		"body": "Over to you.", "target": "session:s1", "delivery": "steer",
 	}, "alice")
-	sent := fixtureMessageState(t, database)
+	sent := fixtureState(t, database)
 	if len(ordinary.Deliveries) != 1 || ordinary.Deliveries[0].Attempt != 1 || ordinary.Deliveries[0].State != model.DeliveryStateSent ||
 		len(sends()) != 1 || sent["events"] <= imported["events"] || sent["message_deliveries"] != imported["message_deliveries"]+1 {
 		t.Fatalf("the ordinary send = %+v with %d sends, moving %v to %v: the counts would not see a delivery", ordinary, len(sends()), imported, sent)
@@ -331,15 +291,15 @@ func TestFixtureMessageImportChecksSourceBytesBeforeParsingOrWriting(t *testing.
 		input := fixtureMessageBody(issue.Key, source)
 		input.IDs = append(input.IDs, fixtureImportIdentity{Kind: "message", Source: mapped, Target: uuid.NewString()})
 		input.Message.SourceSHA256 = strings.Repeat("0", 64)
-		before := fixtureMessageState(t, database)
+		before := fixtureState(t, database)
 		response := dispatchRequest(t, handler, http.MethodPost, fixtureMessagePaths[0], input, "alice")
 		expectRefusal(t, "unverified source "+strconv.Quote(source), response, http.StatusBadRequest, apicode.ArtifactInput.Name(), "SHA-256")
-		if after := fixtureMessageState(t, database); !reflect.DeepEqual(after, before) {
+		if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 			t.Fatalf("an unverified source changed facts from %v to %v", before, after)
 		}
 	}
-	requireFixtureMessageRefusal(t, handler, database, fixtureMessageBody(issue.Key, ""), http.StatusBadRequest, apicode.InvalidMessage)
-	requireFixtureMessage(t, handler, fixtureMessagePaths[0], fixtureMessageBody(issue.Key, "A verified ordinary body."))
+	requireFixtureRefusal(t, handler, database, fixtureMessagePaths[0], fixtureMessageBody(issue.Key, ""), http.StatusBadRequest, apicode.InvalidMessage)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[0], fixtureMessageBody(issue.Key, "A verified ordinary body."))
 }
 
 // The document is imported before the messages its text cites, and the first message before the
@@ -359,10 +319,10 @@ func TestFixtureMessageImportConsumesTheWholeMapWithoutRewritingEarlierDocuments
 	markdown := storedSource(t, handler, "# Earlier document\n\nSee dispatch://"+issue.Key+"/message/"+input.Message.SourceID+".\n")
 	document := fixtureArtifact(issue.Key, "doc", "earlier.md", "earlier-md", selectedText(3, markdown, importTime(2, 0), fixtureAlice))
 	document.IDs = input.IDs
-	requireImported(t, handler, document)
+	requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, document)
 	before := documentVersions(t, handler, document.Artifact.ID)
 
-	receipt := requireFixtureMessage(t, handler, fixtureMessagePaths[0], input)
+	receipt := requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[0], input)
 	wantBody := strings.ReplaceAll(strings.ReplaceAll(source, futureSource, futureTarget), "\r\n", "\n")
 	if receipt.Message.Body != wantBody || receipt.SourceSHA256 != fixtureDigest([]byte(source)) ||
 		receipt.StoredSHA256 != fixtureDigest([]byte(wantBody)) || receipt.StoredSHA256 == receipt.SourceSHA256 ||
@@ -373,7 +333,7 @@ func TestFixtureMessageImportConsumesTheWholeMapWithoutRewritingEarlierDocuments
 	future := fixtureMessageBody(issue.Key, "The cited message is created later at its preassigned id.")
 	future.Message.SourceID, future.Message.ID, future.IDs = futureSource, futureTarget, input.IDs
 	future.Message.CreatedAt = importTime(4, 1)
-	requireFixtureMessage(t, handler, fixtureMessagePaths[1], future)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[1], future)
 
 	if after := documentVersions(t, handler, document.Artifact.ID); !reflect.DeepEqual(after, before) {
 		t.Fatalf("creating mapped messages rewrote earlier document versions from %+v to %+v", before, after)
@@ -442,7 +402,7 @@ func TestFixtureMessageImportRefusesInvalidMetadataAndUnknownMembersAtomically(t
 				t.Fatal(err)
 			}
 			row.change(body)
-			requireFixtureMessageRefusal(t, handler, database, body, http.StatusBadRequest, row.code)
+			requireFixtureRefusal(t, handler, database, fixtureMessagePaths[0], body, http.StatusBadRequest, row.code)
 		})
 	}
 }
@@ -457,25 +417,25 @@ func TestFixtureMessageImportRefusesCollisionsRetainedNodesOwnersAndMissingParen
 	other := decodeBody[model.Issue](t, created(t, "create the other owner", dispatchRequest(t, handler, http.MethodPost,
 		"/api/v1/issues", map[string]any{"project": "COPY", "title": "The other message owner"}, "alice")))
 	root := fixtureMessageBody(issue.Key, "The first mapped root.")
-	requireFixtureMessage(t, handler, fixtureMessagePaths[0], root)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[0], root)
 	original := issueMessageThreads(t, handler, issue.Key)
 
 	collision := fixtureMessageBody(other.Key, "A different source must not take the copy's id.")
 	collision.Message.ID, collision.IDs[0].Target = root.Message.ID, root.Message.ID
-	requireFixtureMessageRefusal(t, handler, database, collision, http.StatusBadRequest, apicode.ArtifactInput)
+	requireFixtureRefusal(t, handler, database, fixtureMessagePaths[0], collision, http.StatusBadRequest, apicode.ArtifactInput)
 	if threads := issueMessageThreads(t, handler, issue.Key); !reflect.DeepEqual(threads, original) {
 		t.Fatalf("the collision changed the occupied message from %+v to %+v", original, threads)
 	}
 	cross := fixtureMessageReply(root, "A reply on another issue.", importTime(4, 1))
 	cross.Issue = other.Key
-	requireFixtureMessageRefusal(t, handler, database, cross, http.StatusBadRequest, apicode.MessageInput)
+	requireFixtureRefusal(t, handler, database, fixtureMessagePaths[0], cross, http.StatusBadRequest, apicode.MessageInput)
 	missing := fixtureMessageBody(issue.Key, "A reply to a message not yet created.")
 	missingSource := uuid.NewString()
 	missing.Message.InReplyTo = &missingSource
 	missing.IDs = append(missing.IDs, fixtureImportIdentity{Kind: "message", Source: missingSource, Target: uuid.NewString()})
-	requireFixtureMessageRefusal(t, handler, database, missing, http.StatusBadRequest, apicode.MessageInput)
+	requireFixtureRefusal(t, handler, database, fixtureMessagePaths[0], missing, http.StatusBadRequest, apicode.MessageInput)
 	unknown := fixtureMessageBody(issue.Key+"0", "No issue holds this message.")
-	requireFixtureMessageRefusal(t, handler, database, unknown, http.StatusNotFound, apicode.NotFound)
+	requireFixtureRefusal(t, handler, database, fixtureMessagePaths[0], unknown, http.StatusNotFound, apicode.NotFound)
 
 	retained := fixtureMessageBody(issue.Key, "The source cannot restate a retained node.")
 	seedExec(t, database, "a retained message node", `
@@ -486,7 +446,7 @@ func TestFixtureMessageImportRefusesCollisionsRetainedNodesOwnersAndMissingParen
 	if err != nil || !found {
 		t.Fatalf("read the retained node: found=%t err=%v", found, err)
 	}
-	requireFixtureMessageRefusal(t, handler, database, retained, http.StatusBadRequest, apicode.ArtifactInput)
+	requireFixtureRefusal(t, handler, database, fixtureMessagePaths[0], retained, http.StatusBadRequest, apicode.ArtifactInput)
 	after, found, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, graphstore.KindMessage, retained.Message.ID)
 	if err != nil || !found || !reflect.DeepEqual(after, node) {
 		t.Fatalf("the retained node changed: before %+v after %+v (%v)", node, after, err)
@@ -496,9 +456,9 @@ func TestFixtureMessageImportRefusesCollisionsRetainedNodesOwnersAndMissingParen
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('message', $1, 'state', 'value', 'gone', $2, '{"kind":"user","id":"alice"}', 0, true)
 	`, clock.Message.ID, importTime(5, 0))
-	requireFixtureMessageRefusal(t, handler, database, clock, http.StatusBadRequest, apicode.ArtifactInput)
+	requireFixtureRefusal(t, handler, database, fixtureMessagePaths[0], clock, http.StatusBadRequest, apicode.ArtifactInput)
 	clock.Message.CreatedAt = importTime(6, 0)
-	requireFixtureMessage(t, handler, fixtureMessagePaths[0], clock)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[0], clock)
 }
 
 // Control: remove TestHook, RequireTestHooks or the authentication check. Invalid JSON must not win
@@ -517,7 +477,7 @@ func TestFixtureMessageImportKeepsBothHookGuardsAndAuthenticationBeforeDecoding(
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			handler, database, _ := newTestServer(t, testServerOptions{testHooks: row.global, documentTestHooks: row.service, settle: time.Hour})
-			before := fixtureMessageState(t, database)
+			before := fixtureState(t, database)
 			for _, path := range fixtureMessagePaths {
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{"))
 				request.Header.Set("Content-Type", "application/json")
@@ -531,7 +491,7 @@ func TestFixtureMessageImportKeepsBothHookGuardsAndAuthenticationBeforeDecoding(
 					t.Fatalf("guard at %s = %d %s, want %d %s", path, response.Code, response.Body.String(), row.status, row.code)
 				}
 			}
-			if after := fixtureMessageState(t, database); !reflect.DeepEqual(after, before) {
+			if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 				t.Fatalf("guard refusal changed facts from %v to %v", before, after)
 			}
 		})
@@ -547,7 +507,7 @@ func TestFixtureMessageImportRollsBackEveryWriteWhenItsCommitFails(t *testing.T)
 	handler, database, _ := fixtureImportServer(t)
 	issue := createInteractionIssue(t, handler, "COPY", "Atomic historical messages", "A spec.\n")
 	root := fixtureMessageBody(issue.Key, "The root the failed reply answers.")
-	requireFixtureMessage(t, handler, fixtureMessagePaths[0], root)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[0], root)
 	input := fixtureMessageReply(root, fmt.Sprintf("See dispatch://%s/message/%s.", issue.Key, root.Message.SourceID), importTime(4, 1))
 	input.Message.Author = fixtureAlice
 	seedExec(t, database, "a commit-time refusal", `
@@ -558,16 +518,16 @@ func TestFixtureMessageImportRollsBackEveryWriteWhenItsCommitFails(t *testing.T)
 		create constraint trigger test_fixture_message_commit after insert on messages
 		  deferrable initially deferred for each row execute function test_fixture_message_commit()
 	`)
-	before := fixtureMessageState(t, database)
+	before := fixtureState(t, database)
 	response := dispatchRequest(t, handler, http.MethodPost, fixtureMessagePaths[0], input, "alice")
 	if response.Code != http.StatusInternalServerError {
 		t.Fatalf("refused commit = %d %s, want 500", response.Code, response.Body.String())
 	}
-	if after := fixtureMessageState(t, database); !reflect.DeepEqual(after, before) {
+	if after := fixtureState(t, database); !reflect.DeepEqual(after, before) {
 		t.Fatalf("the refused commit left facts: before %v after %v", before, after)
 	}
 	seedExec(t, database, "lift the commit-time refusal", `drop trigger test_fixture_message_commit on messages`)
-	requireFixtureMessage(t, handler, fixtureMessagePaths[0], input)
+	requireFixtureItem[fixtureMessageReceipt](t, handler, fixtureMessagePaths[0], input)
 }
 
 // Control: give createStoredMessage a fixture's id, author or clock, or add a source field to

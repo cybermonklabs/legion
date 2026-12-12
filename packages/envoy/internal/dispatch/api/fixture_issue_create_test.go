@@ -138,13 +138,14 @@ func TestFixtureIssueCreateSetsPrimaryProvenanceBeforeItsFirstWriteAndImports(t 
 			if after := readDocument(t, handler, scaffold.ID); !reflect.DeepEqual(after, scaffold) {
 				t.Fatalf("a refused provenance change altered the pristine scaffold: %+v", after)
 			}
-			receipt := requireImported(t, handler, imported)
+			receipt := requireFixtureItem[fixtureImportReceipt](t, handler, fixtureImportPath, imported)
 			if receipt.Artifact.ID != input.Primary.ID || receipt.Artifact.SourceID != imported.Artifact.SourceID || receipt.Artifact.RefKey != issue.Key+"/spec" {
 				t.Errorf("import receipt = %+v, want the same mapped primary", receipt.Artifact)
 			}
 			requireVersionsAsImported(t, handler, input.Primary.ID, versions)
 			requireVersionMarkdown(t, handler, input.Primary.ID, 7, text)
-			requireVersionRefused(t, handler, input.Primary.ID, 2, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+			// The unselected version keeps no body; its numbered reads name that absence.
+			requireVersionRefused(t, handler, input.Primary.ID, 2, apicode.DocumentBodyAbsent, apicode.DocumentBodyAbsent)
 			if len(receipt.Versions) != 2 || receipt.Versions[0].Body != "absent" ||
 				receipt.Versions[1].SourceSHA256 == nil || *receipt.Versions[1].SourceSHA256 != fixtureDigest([]byte(text)) ||
 				receipt.Versions[1].StoredSHA256 == nil || *receipt.Versions[1].StoredSHA256 != fixtureDigest([]byte(text)) {

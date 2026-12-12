@@ -162,10 +162,6 @@ type Ledger struct {
 	// approval of that document already: a write path that starts recording a review here would
 	// refuse the carry of any later version of the same document in the same transaction.
 	reviews map[string]model.ArtifactReview
-	// importReviewAt, set only through SetImportReviewTime under the document test hooks, dates
-	// an imported fixture approval review's first row insertion at its source timestamp; nil for
-	// every ordinary review, which takes Postgres now().
-	importReviewAt *time.Time
 	// referenced is, per source, the targets its references cite once this transaction's queued
 	// reconciliation of them is written, and blockIndexes, per document, what its block index holds
 	// once its queued indexing is written: what a later reconciliation of the same source in this
@@ -907,22 +903,6 @@ func (l *Ledger) FlushImport(ctx context.Context) error {
 		return ErrTestHooksOff
 	}
 	return l.flushImport(ctx)
-}
-
-// SetImportReviewTime sets (or clears when nil) the source creation timestamp written by
-// Ledger.QueueReview on its next review row insert. It is available only when the document
-// service carries test hooks.
-func (l *Ledger) SetImportReviewTime(at *time.Time) error {
-	if l.service == nil || l.service.hooks == nil {
-		return ErrTestHooksOff
-	}
-	if at == nil {
-		l.importReviewAt = nil
-		return nil
-	}
-	utc := at.UTC()
-	l.importReviewAt = &utc
-	return nil
 }
 
 // planSettle plans change on the ask askID in tx: through the ledger that queues tx's writes

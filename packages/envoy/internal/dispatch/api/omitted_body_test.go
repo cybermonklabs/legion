@@ -31,6 +31,9 @@ func seedBodyReadDocument(t *testing.T, database *store.Store, issue string, mar
 	return artifactID
 }
 
+// Control: change docs/read_cache.go coldRead's absent-state branch to return nil, nil, nil;
+// the text readers then serve an absent body as empty 200. Separately remove serveArtifactVersion's
+// row-backed document refusal; the numbered reads then return the wrong 503 file-store error.
 func TestOmittedBodyHTTPReadersRefuseAbsentDocument(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -81,15 +84,16 @@ func TestOmittedBodyHTTPReadersRefuseAbsentDocument(t *testing.T) {
 		}
 	}
 
-	// Numbered versions and downloads already refuse the missing bytes. Keep their existing
-	// file-read refusal rather than interpreting NULL as an empty Markdown version.
-	requireVersionRefused(t, handler, artifactID, 1, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+	// Numbered document versions and downloads name the same absence, not a missing file store.
+	requireVersionRefused(t, handler, artifactID, 1, apicode.DocumentBodyAbsent, apicode.DocumentBodyAbsent)
 	for _, api := range []string{"/api/v1", "/api/v2"} {
-		requireRefusedAt(t, handler, apiRead{api: api, path: api + "/artifacts/" + artifactID + "/versions/1?download=true"}, apicode.FileStoreUnconfigured)
+		requireRefusedAt(t, handler, apiRead{api: api, path: api + "/artifacts/" + artifactID + "/versions/1?download=true"}, apicode.DocumentBodyAbsent)
 	}
 	requireVersionRefused(t, handler, artifactID, 9, apicode.NotFound, apicode.VersionNotFound)
 }
 
+// Control: change absentDocumentBodySQL to treat a present empty markdown string as absent;
+// the recorded-empty reads below then return 409 instead of the required 200.
 func TestOmittedBodyRecordedEmptyHTTPReadsRemainValid(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
@@ -119,6 +123,8 @@ func TestOmittedBodyRecordedEmptyHTTPReadsRemainValid(t *testing.T) {
 	requireVersionMarkdown(t, handler, artifactID, 1, "")
 }
 
+// Control: move serveFileVersion's byte-less/no-store refusal after versionNotModified;
+// a matching tag or * then returns 304 for bytes the runtime cannot serve.
 func TestOmittedBodyNoStoreConditionalFileReadDoesNotReturn304(t *testing.T) {
 	t.Parallel()
 	for _, content := range [][]byte{[]byte("file bytes"), {}} {

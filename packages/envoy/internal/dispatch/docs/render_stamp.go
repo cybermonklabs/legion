@@ -87,12 +87,12 @@ func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 const storedVersionSQL = `
 		select v.markdown, v.document_token, v.head_version, v.doc_update_row, v.renderer_version,
 			s.version, s.row_xmin,
-			case when v.markdown is null and not v.is_file then v.number else 0 end
+			case when v.body_absent then v.number else 0 end
 		from (` + documentStampSQL + `
 		) s
 		left join lateral (
 			select number, markdown, document_token, head_version, doc_update_row, renderer_version,
-				content is not null or sha256 is not null as is_file
+				` + absentDocumentBodySQL + ` as body_absent
 			from artifact_versions where artifact_id = $1 order by number desc limit 1
 		) v on true`
 

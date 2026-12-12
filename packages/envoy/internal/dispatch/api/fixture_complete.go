@@ -42,12 +42,6 @@ func (s *server) completeFixtureImport(w http.ResponseWriter, r *http.Request) {
 	sources := make([]string, 0, len(preassigned.identities))
 	targets := make([]string, 0, len(preassigned.identities))
 	for _, identity := range preassigned.identities {
-		switch identity.Kind {
-		case "comment", "ask", "message", "result":
-		default:
-			writeError(w, r, apicode.ArtifactInput, "the ids map names only comment, ask, message or result identities")
-			return
-		}
 		kinds = append(kinds, identity.Kind)
 		sources = append(sources, identity.Source)
 		targets = append(targets, identity.Target)

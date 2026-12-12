@@ -913,22 +913,28 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	deadline := s.clock.Now().Add(issueSettleBudget)
 	var failures []error
 	for _, room := range rooms {
-		var err error
-		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
-			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
-				break
-			}
-			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
-				break
-			}
-			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
-		}
-		if err != nil {
+		if err := s.settleRoomWithRetries(ctx, room, deadline); err != nil {
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
 			failures = append(failures, fmt.Errorf("settle document %s: %w", room, err))
 		}
 	}
 	return errors.Join(failures...)
+}
+
+// settleRoomWithRetries gives each room its first attempt, then retries within the caller's
+// shared deadline. Both an issue close and a fixture import use this synchronous settlement.
+func (s *Service) settleRoomWithRetries(ctx context.Context, room string, deadline time.Time) error {
+	var err error
+	for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
+		if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
+			break
+		}
+		if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts {
+			break
+		}
+		_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
+	}
+	return err
 }
 
 // settleOwedNow settles room, when its document owes a settlement, on the calling goroutine, and

@@ -97,14 +97,15 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // the default logger as it is when the batch runs. A caller joined to a service's transaction
 // queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
 func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
+	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, false, written)
 }
 
 // QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
 // warning going to the logger of the service that joined it (Join), or where the default points
-// for a ledger of no service.
-func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, l.importReviewAt, written)
+// for a ledger of no service. createdAt is the source time for an imported review and nil for
+// the database clock. skipPublication is independent of that time and settles only the outbox.
+func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, createdAt *time.Time, skipPublication bool, written func(model.ArtifactReview, model.Event)) error {
+	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, createdAt, skipPublication, written)
 }
 
 // queueReview is QueueReview with its warning going to logger, which it resolves (logTo) inside
@@ -117,7 +118,7 @@ func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifac
 // (migration 20261130181700) gives such a row its carry by the rule that reads that release's
 // carries. A review of this release is a carry only where its own carry says so, whatever its
 // reason's words, so its insert never takes the default.
-func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, createdAt *time.Time, written func(model.ArtifactReview, model.Event)) error {
+func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, createdAt *time.Time, skipPublication bool, written func(model.ArtifactReview, model.Event)) error {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		return fmt.Errorf("encode review actor: %w", err)
@@ -159,9 +160,7 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 			// derives them, and the statement after this append writes them into this payload.
 		},
 	)
-	// Only fixture reviews carry an explicit creation time; their events record history,
-	// not a new approval for the outbox to deliver.
-	reviewEvent.SkipPublication = createdAt != nil
+	reviewEvent.SkipPublication = skipPublication
 	if err := broker.QueueAppend(b, reviewEvent, func(appended model.Event) { event = appended }); err != nil {
 		return fmt.Errorf("append %s: %w", eventType, err)
 	}

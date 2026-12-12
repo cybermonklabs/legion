@@ -17,7 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The fixture import hook: POST /api/v1/artifacts/_test/import (and /api/v2/_test/artifacts/import),
@@ -31,7 +34,7 @@ import (
 // fixtureImportPattern is the import hook's /api/v1 pattern and fixtureImportRoute that route: with
 // the handoff write and the two markdown round trips, a JSON route whose body limit is its own
 // rather than maxJSONRequestBytes (routeBody), so the drain, the keyed layer and
-// decodeFixtureImport answer a body too large for it alike. Its /api/v2/_test route takes the same
+// decodeFixtureJSON answer a body too large for it alike. Its /api/v2/_test route takes the same
 // limit, copied from the /api/v1 one (testHookRoutes).
 const (
 	fixtureImportPattern = "/api/v1/artifacts/_test/import"
@@ -51,7 +54,7 @@ var errFixtureImportTooLarge = errorf(apicode.RequestTooLarge, "a fixture import
 type fixtureImportHooks interface {
 	RequireTestHooks() error
 	ImportFixture(ctx context.Context, request docs.FixtureImport) (docs.FixtureImported, error)
-	SettleImported(ctx context.Context, artifactID string, blockAskIDs map[string]string) ([]docs.ImportedBlockAskState, error)
+	SettleImported(ctx context.Context, artifactID string, blockAsks []docs.ImportedBlockAsk) ([]docs.ImportedBlockAskState, error)
 }
 
 func (s *server) requireFixtureHooks(w http.ResponseWriter, r *http.Request) bool {
@@ -80,8 +83,7 @@ func (s *server) fixtureItemOwner(r *http.Request, issue, artifact *string, noun
 			return owner{}, err
 		}
 		// An issue-linked document's items belong to its issue; an agent conversation holds none.
-		r.SetPathValue("id", id)
-		_, target, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
+		_, target, err := s.documentOwner(r.Context(), s.deps.Store.Pool, id, versionPrefix(requestAPIVersion(r)))
 		return target, err
 	default:
 		return owner{}, errorf(apicode.ArtifactInput, "%s import names exactly one owner: issue or artifact", noun)
@@ -149,16 +151,17 @@ type fixtureImportIdentity struct {
 
 // fixtureImportBlockAsk is the ask an ask block of the latest selected text has: its chosen id and
 // its state as the source holds it, with the answer or resolution that decided it. An answered or
-// resolved ask names its author, in whose name it is stored before the text. An open ask's author
-// is whom settlement credits, the writer of the seed that introduced its block, so an open ask
-// needs none and one it names is not read.
+// resolved ask names its author, in whose name it is stored before the text. Every ask supplies its
+// source created_at; an open ask may supply its source author or use the writer of the seed that
+// introduced its block.
 type fixtureImportBlockAsk struct {
-	BlockID    string               `json:"block_id" required:"true"`
-	ID         string               `json:"id" required:"true"`
-	State      string               `json:"state" required:"true"`
-	Author     model.Actor          `json:"author"`
-	Answer     *model.AskAnswer     `json:"answer"`
-	Resolution *model.AskResolution `json:"resolution"`
+	BlockID    string                `json:"block_id" required:"true"`
+	ID         string                `json:"id" required:"true"`
+	State      string                `json:"state" required:"true"`
+	Author     model.Actor           `json:"author"`
+	CreatedAt  time.Time             `json:"created_at" required:"true"`
+	Answer     *fixtureAskAnswer     `json:"answer"`
+	Resolution *fixtureAskResolution `json:"resolution"`
 }
 
 // fixtureImportReceipt is what the import answers: the copy's artifact; every id the request
@@ -211,7 +214,7 @@ func (s *server) importArtifactFixture(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input fixtureImportInput
-	if err := decodeFixtureImport(r, &input); err != nil {
+	if err := decodeFixtureJSON(r, &input, fixtureImportBodyMax, errFixtureImportTooLarge); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -220,7 +223,7 @@ func (s *server) importArtifactFixture(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	ctx := r.Context()
+	ctx := store.WithHistoricalEvents(r.Context())
 	tx, err := s.begin(ctx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -234,13 +237,19 @@ func (s *server) importArtifactFixture(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	request, err := input.request(target, project)
+	request, err := input.request(target, project, s.deps.Origins)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.writeFixtureImportError(w, r, err)
 		return
 	}
 	if !request.Primary {
 		if err := refuseTakenFixtureArtifact(ctx, tx, target, request.Artifact); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
+	for _, ask := range request.BlockAsks {
+		if err := requireFreshFixtureIdentity(ctx, tx, "asks", graphstore.KindAsk, ask.ID, ask.CreatedAt); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -254,26 +263,17 @@ func (s *server) importArtifactFixture(w http.ResponseWriter, r *http.Request) {
 		s.writeFixtureImportError(w, r, err)
 		return
 	}
-	opened, err := hooks.SettleImported(ctx, imported.Artifact.ID, openBlockAsks(request.BlockAsks))
+	opened, err := hooks.SettleImported(ctx, imported.Artifact.ID, request.BlockAsks)
 	if err != nil {
 		writeDocumentTestHookError(w, r, err)
 		return
 	}
-	receipt, err := fixtureImportReceiptOf(input.Artifact.SourceID, request, imported, opened)
+	receipt, err := fixtureImportReceiptOf(request.SourceID, request, imported, opened)
 	if err != nil {
 		writeError(w, r, apicode.TestHookFailed, err.Error())
 		return
 	}
 	WriteJSON(w, http.StatusCreated, receipt)
-}
-
-// decodeFixtureImport reads the hook's body, at most fixtureImportBodyMax bytes of it, as a test
-// hook reads one (decodeJSONTestHook), refusing a top-level member it does not declare, and then
-// once more with every nested member held to its declaration too: no client of another build calls
-// the hook, so a member it does not take is a mistake of the caller, refused by name rather than
-// dropped.
-func decodeFixtureImport(r *http.Request, input *fixtureImportInput) error {
-	return decodeFixtureJSON(r, input, fixtureImportBodyMax, errFixtureImportTooLarge)
 }
 
 // decodeFixtureJSON applies the fixture-only strict member rules at the caller's body bound.
@@ -362,13 +362,10 @@ func refuseTakenFixtureArtifact(ctx context.Context, tx pgx.Tx, target artifactT
 // map of comments, asks, messages and results, and each block ask's state with what decided it. What the
 // fields hold together - the digests, the text, the asks' blocks - is the document service's to
 // hold (docs.Service.ImportFixture).
-func (input fixtureImportInput) request(target artifactTarget, project string) (docs.FixtureImport, error) {
+func (input fixtureImportInput) request(target artifactTarget, project string, origins text.Origins) (docs.FixtureImport, error) {
 	artifact := input.Artifact
-	id, err := importedUUID("artifact.id", artifact.ID)
+	item, err := readFixtureItem("artifact", artifact.SourceID, artifact.ID, artifact.CreatedBy, artifact.CreatedAt, nil, nil)
 	if err != nil {
-		return docs.FixtureImport{}, err
-	}
-	if _, err := importedUUID("artifact.source_id", artifact.SourceID); err != nil {
 		return docs.FixtureImport{}, err
 	}
 	switch artifact.Kind {
@@ -379,7 +376,7 @@ func (input fixtureImportInput) request(target artifactTarget, project string) (
 	if artifact.Slug == "" || model.ArtifactSlug(artifact.Slug) != artifact.Slug {
 		return docs.FixtureImport{}, errorf(apicode.ArtifactInput, "artifact.slug %q is no slug the server writes: [a-z0-9]+(-[a-z0-9]+)*", artifact.Slug)
 	}
-	if artifact.Name == "" || artifact.CreatedBy.Kind == "" || artifact.CreatedBy.ID == "" || artifact.CreatedAt.IsZero() {
+	if artifact.Name == "" {
 		return docs.FixtureImport{}, errorf(apicode.ArtifactInput, "artifact names its name, created_by and created_at")
 	}
 	if artifact.Primary && (target.IssueKey == nil || artifact.Kind != "doc") {
@@ -391,8 +388,8 @@ func (input fixtureImportInput) request(target artifactTarget, project string) (
 	}
 	row := docs.NewArtifact{
 		IssueKey: target.IssueKey, Project: &project, RefPrefix: target.refPrefix(), Slug: artifact.Slug,
-		Name: artifact.Name, Kind: artifact.Kind, Role: role, CreatedBy: artifact.CreatedBy,
-		ID: id, CreatedAt: artifact.CreatedAt,
+		Name: artifact.Name, Kind: artifact.Kind, Role: role, CreatedBy: item.Author,
+		ID: item.ID, CreatedAt: item.CreatedAt,
 	}
 	versions := make([]docs.ImportedVersion, 0, len(input.Versions))
 	for _, version := range input.Versions {
@@ -402,38 +399,39 @@ func (input fixtureImportInput) request(target artifactTarget, project string) (
 		}
 		versions = append(versions, imported)
 	}
-	identities := make([]docs.ImportedIdentity, 0, len(input.IDs))
-	for _, identity := range input.IDs {
-		source, err := importedUUID("ids.source", identity.Source)
-		if err != nil {
-			return docs.FixtureImport{}, err
-		}
-		copied, err := importedUUID("ids.target", identity.Target)
-		if err != nil {
-			return docs.FixtureImport{}, err
-		}
-		identities = append(identities, docs.ImportedIdentity{Kind: identity.Kind, Source: source, Target: copied})
+	preassigned, err := readPreassignedMap(input.IDs)
+	if err != nil {
+		return docs.FixtureImport{}, err
 	}
+	var unresolved []docs.ImportedReference
 	blockAsks := make([]docs.ImportedBlockAsk, 0, len(input.BlockAsks))
 	for _, ask := range input.BlockAsks {
-		imported, err := ask.imported()
+		imported, kept, err := ask.imported(preassigned.targets, origins)
 		if err != nil {
 			return docs.FixtureImport{}, err
 		}
 		blockAsks = append(blockAsks, imported)
+		unresolved = append(unresolved, kept...)
 	}
-	return docs.FixtureImport{Artifact: row, Primary: artifact.Primary, Versions: versions, IDs: identities, BlockAsks: blockAsks}, nil
+	return docs.FixtureImport{SourceID: item.SourceID, Artifact: row, Primary: artifact.Primary, Versions: versions, IDs: preassigned.targets, BlockAsks: blockAsks, Unresolved: unresolved}, nil
 }
 
 // imported is the version as the document service takes it: its authors never null, its file hash
 // and its source digest in the lower-case hex a stored hash is written in.
 func (version fixtureImportVersion) imported() (docs.ImportedVersion, error) {
-	if version.CreatedAt.IsZero() {
-		return docs.ImportedVersion{}, errorf(apicode.ArtifactInput, "version %d names no created_at", version.Number)
+	if err := validateFixtureTime("version.created_at", version.CreatedAt); err != nil {
+		return docs.ImportedVersion{}, err
 	}
 	authors := version.Authors
 	if authors == nil {
 		authors = []model.Actor{}
+	}
+	for index, author := range authors {
+		validated, err := validateFixtureActor("version.authors", author)
+		if err != nil {
+			return docs.ImportedVersion{}, err
+		}
+		authors[index] = validated
 	}
 	var source string
 	if version.SourceSHA256 != nil {
@@ -459,36 +457,43 @@ func (version fixtureImportVersion) imported() (docs.ImportedVersion, error) {
 // answered one by an answer naming who gave it and when and no resolution, a resolved one by its
 // resolution. An answered or resolved ask names its author; an open one needs none, since the
 // author of the ask settlement opens is whom settlement credits.
-func (ask fixtureImportBlockAsk) imported() (docs.ImportedBlockAsk, error) {
+func (ask fixtureImportBlockAsk) imported(identities map[string]string, origins text.Origins) (docs.ImportedBlockAsk, []docs.ImportedReference, error) {
 	id, err := importedUUID("block_asks.id", ask.ID)
 	if err != nil {
-		return docs.ImportedBlockAsk{}, err
+		return docs.ImportedBlockAsk{}, nil, err
 	}
 	if ask.BlockID == "" {
-		return docs.ImportedBlockAsk{}, errorf(apicode.ArtifactInput, "the block ask %s names its block_id", id)
+		return docs.ImportedBlockAsk{}, nil, errorf(apicode.ArtifactInput, "the block ask %s names its block_id", id)
+	}
+	if err := validateFixtureTime("block_asks.created_at", ask.CreatedAt); err != nil {
+		return docs.ImportedBlockAsk{}, nil, err
 	}
 	switch ask.State {
-	case asks.StateOpen:
-		if ask.Answer != nil || ask.Resolution != nil {
-			return docs.ImportedBlockAsk{}, errorf(apicode.ArtifactInput, "the open ask of block %q holds no answer and no resolution", ask.BlockID)
-		}
-	case asks.StateAnswered:
-		if ask.Answer == nil || ask.Answer.User == "" || ask.Answer.At.IsZero() || ask.Resolution != nil {
-			return docs.ImportedBlockAsk{}, errorf(apicode.ArtifactInput, "the answered ask of block %q holds an answer naming its user and its time, and no resolution", ask.BlockID)
-		}
-	case asks.StateResolved:
-		if ask.Resolution == nil || ask.Resolution.Actor.ID == "" || ask.Resolution.At.IsZero() {
-			return docs.ImportedBlockAsk{}, errorf(apicode.ArtifactInput, "the resolved ask of block %q holds a resolution naming its actor and its time", ask.BlockID)
-		}
+	case asks.StateOpen, asks.StateAnswered, asks.StateResolved:
 	default:
-		return docs.ImportedBlockAsk{}, errorf(apicode.ArtifactInput, "the ask of block %q is %q; an ask is open, answered or resolved", ask.BlockID, ask.State)
+		return docs.ImportedBlockAsk{}, nil, errorf(apicode.ArtifactInput, "the ask of block %q is %q; an ask is open, answered or resolved", ask.BlockID, ask.State)
 	}
-	if ask.State != asks.StateOpen && (ask.Author.Kind == "" || ask.Author.ID == "") {
-		return docs.ImportedBlockAsk{}, errorf(apicode.ArtifactInput, "the %s ask of block %q names its author, in whose name it is stored", ask.State, ask.BlockID)
+	author := ask.Author
+	if ask.State != asks.StateOpen && (author.Kind == "" || author.ID == "") {
+		return docs.ImportedBlockAsk{}, nil, errorf(apicode.ArtifactInput, "the %s ask of block %q names its author, in whose name it is stored", ask.State, ask.BlockID)
+	}
+	if author.ID != "" || author.Kind != "" {
+		author, err = validateFixtureActor("block_asks.author", author)
+		if err != nil {
+			return docs.ImportedBlockAsk{}, nil, err
+		}
+	}
+	// The document parser checks selections against the block's own options. The shared state
+	// reader verifies every answer/reason byte, actor and timestamp before deriving text.
+	answer, _, resolution, unresolved, err := validateFixtureAskState(
+		"question", ask.State, nil, true, ask.CreatedAt, ask.Answer, nil, ask.Resolution, identities, origins,
+	)
+	if err != nil {
+		return docs.ImportedBlockAsk{}, nil, err
 	}
 	return docs.ImportedBlockAsk{
-		BlockID: ask.BlockID, ID: id, State: ask.State, Author: ask.Author, Answer: ask.Answer, Resolution: ask.Resolution,
-	}, nil
+		BlockID: ask.BlockID, ID: id, State: ask.State, Author: author, CreatedAt: ask.CreatedAt.UTC(), Answer: answer, Resolution: resolution,
+	}, unresolved, nil
 }
 
 // importedUUID is value, the uuid field names, as the store writes a uuid, or the refusal of a
@@ -507,18 +512,6 @@ func isSHA256Hex(value string) bool {
 		return false
 	}
 	return strings.IndexFunc(value, func(r rune) bool { return !('0' <= r && r <= '9' || 'a' <= r && r <= 'f') }) < 0
-}
-
-// openBlockAsks is the chosen id of each open block ask, by block id: the asks the import's
-// settlement opens (docs.WithBlockAskIDs).
-func openBlockAsks(requested []docs.ImportedBlockAsk) map[string]string {
-	open := make(map[string]string, len(requested))
-	for _, ask := range requested {
-		if ask.State == asks.StateOpen {
-			open[ask.BlockID] = ask.ID
-		}
-	}
-	return open
 }
 
 // writeFixtureImportError answers a failed import: hooks off as every document hook answers it, a
@@ -556,8 +549,8 @@ func fixtureImportReceiptOf(sourceID string, request docs.FixtureImport, importe
 			len(opened), len(request.BlockAsks), strings.Join(unopened, "; "))
 	}
 	allocated := []string{imported.Artifact.ID}
-	for _, identity := range request.IDs {
-		allocated = append(allocated, identity.Target)
+	for _, target := range request.IDs {
+		allocated = append(allocated, target)
 	}
 	for _, ask := range request.BlockAsks {
 		allocated = append(allocated, ask.ID)
@@ -570,15 +563,10 @@ func fixtureImportReceiptOf(sourceID string, request docs.FixtureImport, importe
 	allocated = slices.Compact(allocated)
 	slices.Sort(created)
 	created = slices.Compact(created)
-	notCreated := []string{}
-	for _, id := range allocated {
-		if _, found := slices.BinarySearch(created, id); !found {
-			notCreated = append(notCreated, id)
-		}
-	}
+	notCreated := allocatedNotCreated(allocated, created...)
 	return fixtureImportReceipt{
 		Artifact: fixtureImportedArtifact{
-			SourceID: strings.ToLower(sourceID), ID: imported.Artifact.ID, RefKey: imported.Artifact.RefKey,
+			SourceID: sourceID, ID: imported.Artifact.ID, RefKey: imported.Artifact.RefKey,
 			Slug: imported.Artifact.Slug, Primary: imported.Artifact.Primary,
 		},
 		Allocated: allocated, Created: created, OpenedBlockAsks: fixtureList(opened), AllocatedNotCreated: notCreated,
