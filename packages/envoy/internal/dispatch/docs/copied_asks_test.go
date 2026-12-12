@@ -330,11 +330,11 @@ func TestCopiedAskSourcesAreTheDocumentOwnersOwn(t *testing.T) {
 	}
 }
 
-// The copies of an ask are found by its block's opener as the rendering writes it
-// (pmdoc.TypedBlockIDAttribute), an id written `id="…"` included: a document of the same owner
-// whose latest version holds the block is a copy, and one holding another block is not. Nor is one
-// holding a plan task under the ask's block id, whose opener, `:::plan_task{…}`, holds `ask{` and
-// the id but not askOpenerMark.
+// The copies of an ask are found by its block id, an id written `id="…"` included: a document of
+// the same owner whose latest version holds a question block under the id is a copy, and one
+// holding another block is not. Nor is one holding a plan task under the ask's block id, a typed
+// block of a type that waits on no person. These documents have no block index yet, so their
+// latest versions are read (copiesOf).
 func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 	t.Parallel()
 	service, _ := newTestService(t)
@@ -362,6 +362,81 @@ func TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten(t *testing.T) {
 				t.Fatalf("copies of the ask under %q = %v, want only %s", id, found, copied)
 			}
 		})
+	}
+}
+
+// A document's copies of an ask are read off the block index where the index stands at the
+// document's latest version, and off that version's question blocks where the index lags it, as
+// the block-index tick leaves an index owed for a while: a copy in an indexed document is found,
+// and so is one in a document whose index stands at an older version that did not hold it. A
+// document whose latest version cut the copy is no copy, whether its index is owed or still holds
+// the copy at an older version.
+func TestTheCopiesOfAnAskAreReadOffTheBlockIndexOrTheLatestVersion(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestService(t)
+	ctx := context.Background()
+	const id = "copied"
+	ask := ":::ask{#" + id + " urgency=\"med\" multiple=\"false\"}\nWhich region?\n:::\n"
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := service.store.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	addVersion := func(document string, number int, markdown string) {
+		t.Helper()
+		exec("add a version", `
+			insert into artifact_versions (artifact_id, number, markdown, authors)
+			values ($1, $2, $3, '[{"kind":"user","id":"alice"}]')
+		`, document, number, markdown)
+	}
+	// index sets document's block index at version, holding an ask block under each of blockIDs.
+	index := func(document string, version int, blockIDs ...string) {
+		t.Helper()
+		exec("set the block index version", `
+			insert into document_block_versions (artifact_id, version) values ($1, $2)
+			on conflict (artifact_id) do update set version = excluded.version
+		`, document, version)
+		for _, blockID := range blockIDs {
+			exec("index a block", `
+				insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+				values ($1, $2, $3, 'ask', '', '', $4, now())
+			`, document, blockID, document+"#"+blockID, version)
+		}
+	}
+	source := createIssueDocument(t, service.store, 1, "Context\n\n"+ask)
+	indexed := createIssueDocument(t, service.store, 1, "Indexed\n\n"+ask)
+	index(indexed, 1, id)
+	owed := createIssueDocument(t, service.store, 1, "Owed, without the block at first.\n")
+	index(owed, 1)
+	addVersion(owed, 2, "Owed\n\n"+ask)
+	index(owed, 1)
+	cut := createIssueDocument(t, service.store, 1, "Cut\n\n"+ask)
+	addVersion(cut, 2, "Cut, the block gone.\n")
+	exec("owe the cut document's index", `
+		insert into document_block_versions (artifact_id, version) values ($1, null)
+		on conflict (artifact_id) do update set version = null
+	`, cut)
+	lagging := createIssueDocument(t, service.store, 1, "Lagging\n\n"+ask)
+	index(lagging, 1, id)
+	addVersion(lagging, 2, "Lagging, the block gone.\n")
+	index(lagging, 1)
+
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	issue := "DOC-1"
+	found, err := copiesOf(ctx, tx, documentAsks{artifactID: source, owner: artifactOwner{IssueKey: &issue}, asks: []model.Ask{{BlockID: new(id)}}})
+	if err != nil {
+		t.Fatalf("copiesOf: %v", err)
+	}
+	want := []string{indexed, owed}
+	slices.Sort(found)
+	slices.Sort(want)
+	if !slices.Equal(found, want) {
+		t.Fatalf("copies = %v, want the indexed copy %s and the owed copy %s, not the cut %s or the lagging %s", found, indexed, owed, cut, lagging)
 	}
 }
 

@@ -204,8 +204,12 @@ func keptMarkdown(tree *pmdoc.Node, rendered *renderedDocument) (string, error) 
 // brace of its attributes. The colon keeps a name from matching the suffix of another name.
 func askOpenerMark(typeName string) string { return ":" + typeName + "{" }
 
-// holdsAskOpener reports whether markdown might hold a waiting type's opening line. A match
-// elsewhere, such as in a code block or a sentence, also sends the text through the parser.
+// holdsAskOpener reports whether markdown might hold a waiting type's opening line. It decides
+// nothing: a match, in a code block or a sentence too, only sends the text through the parser,
+// which decides. It is sound because every text it filters is a stored version, the writer's
+// rendering, which writes each typed block's opener with its id as `:::<type>{#id ...}`, so a
+// version holding an ask holds the mark (TestSetBlockAttributesChangesOnlyTheRequestedTypedBlock
+// in pmdoc holds the writer to `:::ask{#`).
 func holdsAskOpener(markdown string) bool {
 	return slices.ContainsFunc(pmdoc.WaitingTypes(), func(name string) bool {
 		return strings.Contains(markdown, askOpenerMark(name))

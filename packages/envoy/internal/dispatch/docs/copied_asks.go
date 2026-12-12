@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -343,33 +342,52 @@ func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
 	`, ownerKey
 }
 
-// owedCopiesQuery reads owner's other documents, the document settled being $2, whose latest
-// version holds an ask block opener of the pairs ($1 block id, $4 LIKE pattern for its opener)
-// with no ask of its own under that id, read through asks_block_id_unique as copiedAskSourcesQuery
-// reads it, and returns the value it binds as $3. The ask is looked for by a scalar subquery,
-// `(select … limit 1) is null`, not by NOT EXISTS: Postgres may run a NOT EXISTS as a hashed
-// subplan, whose hash table it builds from a full scan of asks (Postgres 18 does even with
-// sequential scans disabled), while it runs a scalar subquery once per candidate document and
-// block, each run one probe of the index.
+// owedCopiesQuery reads owner's other documents, the document settled being $2, that may hold a
+// copy of a block of the pairs it is given: $1 the block ids, $4 the types that wait on a person
+// (pmdoc.WaitingTypes). It returns the value it binds as $3. A document whose block index stands
+// at its latest version (document_block_versions) is answered, with no markdown, where that index
+// (document_blocks) holds a block of a waiting type under one of the ids with no ask of its own
+// under that id, read through asks_block_id_unique as copiedAskSourcesQuery reads it. A document
+// whose index stands at no version or an older one is answered with its latest version's
+// markdown and the ids that have no ask of their own on it, for copiesOf to read. The ask is
+// looked for by a scalar subquery, `(select … limit 1) is null`, not by NOT EXISTS: Postgres may
+// run a NOT EXISTS as a hashed subplan, whose hash table it builds from a full scan of asks
+// (Postgres 18 does even with sequential scans disabled), while it runs a scalar subquery once per
+// candidate document and block, each run one probe of the index.
 func owedCopiesQuery(owner artifactOwner) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
-	return `
-		select d.id::text
-		from artifacts d
-		join lateral (
-			select v.markdown from artifact_versions v
-			where v.artifact_id = d.id order by v.number desc limit 1
-		) latest on true
-		where ` + documents + ` and d.id <> $2 and exists (
-			select 1 from unnest($1::text[], $4::text[]) as copied(block_id, pattern)
-			where latest.markdown like copied.pattern and (
+	unowned := `(
 				select 1 from asks a
 				where a.block_artifact_id = d.id and block_id_key(a.block_id) = block_id_key(copied.block_id)
 					and a.block_id = copied.block_id
 				limit 1
-			) is null
+			) is null`
+	return `
+		select d.id::text, null::text, null::text[]
+		from artifacts d
+		join lateral (
+			select v.number from artifact_versions v
+			where v.artifact_id = d.id order by v.number desc limit 1
+		) latest on true
+		join document_block_versions indexed on indexed.artifact_id = d.id and indexed.version = latest.number
+		where ` + documents + ` and d.id <> $2 and exists (
+			select 1 from unnest($1::text[]) as copied(block_id)
+			join document_blocks b on b.artifact_id = d.id and b.block_id = copied.block_id and b.type = any($4::text[])
+			where ` + unowned + `
 		)
-		order by d.id
+		union all
+		select d.id::text, latest.markdown, array(
+			select copied.block_id from unnest($1::text[]) as copied(block_id)
+			where ` + unowned + `
+		)
+		from artifacts d
+		join lateral (
+			select v.number, v.markdown from artifact_versions v
+			where v.artifact_id = d.id order by v.number desc limit 1
+		) latest on true
+		left join document_block_versions indexed on indexed.artifact_id = d.id
+		where ` + documents + ` and d.id <> $2 and indexed.version is distinct from latest.number
+		order by 1
 	`, ownerKey
 }
 
@@ -407,9 +425,8 @@ func owedCopiesOf(ctx context.Context, tx pgx.Tx, documents ...documentAsks) ([]
 // colliding keys take the same id twice in a row, harmless because an advisory lock is re-entrant
 // within one session), and returns, sorted and once each, every other document of each document's
 // owner whose latest version holds the block of one of that document's asks with no ask of its own
-// under that block's id (copiesOf). A document's latest version is read for the block's opener as
-// copyOpenerArgs spells it, from askOpenerMark on. One that quotes the opener elsewhere, in
-// code, is settled for nothing.
+// under that block's id (copiesOf). A block quoted in code is no block, so a document that quotes
+// the block's opener in code is settled for nothing.
 // The caller has taken no pending row and appended no event. A copy's settlement waits on the row
 // this marks holding its own owner lock and room lock, which the caller never takes, and deletes
 // its own row before it appends an event, so the two can wait on each other in only one direction.
@@ -462,9 +479,14 @@ func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]s
 	return ordered, nil
 }
 
-// copiesOf reads the other documents of document's owner holding the block of one of its asks with
-// no ask of their own under that block's id (owedCopiesQuery), with the block ids and their
-// opener's patterns paired as copyOpenerArgs pairs them.
+// copiesOf reads the other documents of document's owner whose latest version holds the block of
+// one of its asks with no ask of their own under that block's id (owedCopiesQuery). The block
+// index answers for a document it indexes at its latest version. The index can lag a version:
+// the block-index tick (ReconcileBlockIndex in block_index.go) indexes owed documents in batches,
+// after the write, after migration 0121 and after rebuild-refs. So a document whose index stands
+// at an older version, or at none, is read here instead: its latest version's question blocks,
+// read by pmdoc's one question-block reader (pmdoc.QuestionBlocks). Such documents are rare: every
+// accepted write leaves its own document's index in step.
 func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, error) {
 	var blockIDs []string
 	for _, ask := range document.asks {
@@ -475,44 +497,40 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 	if len(blockIDs) == 0 {
 		return nil, nil
 	}
-	ids, patterns := copyOpenerArgs(blockIDs...)
 	query, ownerKey := owedCopiesQuery(document.owner)
-	rows, err := tx.Query(ctx, query, ids, document.artifactID, ownerKey, patterns)
+	rows, err := tx.Query(ctx, query, blockIDs, document.artifactID, ownerKey, pmdoc.WaitingTypes())
 	if err != nil {
 		return nil, fmt.Errorf("find copies of asks: %w", err)
 	}
-	copies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type candidate struct {
+		id       string
+		markdown *string
+		unowned  []string
+	}
+	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
+		var read candidate
+		err := row.Scan(&read.id, &read.markdown, &read.unowned)
+		return read, err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("read copies of asks: %w", err)
 	}
-	return copies, nil
-}
-
-// copyOpenerArgs is what owedCopiesQuery binds for the openers of the ask blocks under blockIDs,
-// as the two lists it pairs by position: the LIKE patterns of each block's opener, and the block's
-// id once for each pattern. A waiting type's opener matches one of its two patterns: the opener
-// mark, the id as pmdoc.TypedBlockIDAttribute writes it, then a space before the next attribute
-// or the closing brace. The last character keeps a longer id from matching.
-func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
-	ends := [...]string{` %`, `}%`}
-	waiting := pmdoc.WaitingTypes()
-	prefixes := make([]string, len(waiting))
-	for i, typeName := range waiting {
-		prefixes[i] = "%" + likeLiteral(askOpenerMark(typeName))
-	}
-	count := len(ends) * len(blockIDs) * len(prefixes)
-	ids = make([]string, 0, count)
-	patterns = make([]string, 0, count)
-	for _, blockID := range blockIDs {
-		id := likeLiteral(pmdoc.TypedBlockIDAttribute(blockID))
-		for _, prefix := range prefixes {
-			for _, end := range ends {
-				ids = append(ids, blockID)
-				patterns = append(patterns, prefix+id+end)
-			}
+	var copies []string
+	for _, read := range candidates {
+		if read.markdown == nil {
+			copies = append(copies, read.id)
+			continue
+		}
+		if len(read.unowned) == 0 {
+			continue
+		}
+		if slices.ContainsFunc(pmdoc.QuestionBlocks(*read.markdown), func(block pmdoc.QuestionBlock) bool {
+			return slices.Contains(read.unowned, block.ID)
+		}) {
+			copies = append(copies, read.id)
 		}
 	}
-	return ids, patterns
+	return copies, nil
 }
 
 // documentOwner reads the owner of the document artifactID without locking it: the owner this
@@ -590,11 +608,6 @@ func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks,
 		return nil, documentAsks{}, err
 	}
 	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []model.Ask{ask}}, nil
-}
-
-// likeLiteral escapes text for a LIKE pattern, under its default escape character.
-func likeLiteral(text string) string {
-	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text)
 }
 
 // asks reports whether block asks content, an ask row's wording: the same question, options,
