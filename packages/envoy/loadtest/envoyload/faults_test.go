@@ -1122,6 +1122,7 @@ type faultTestRecord struct {
 	GapObserved         bool               `json:"gap_observed"`
 	MaxAgeRestored      *MaxAgeRestoreRead `json:"max_age_restored"`
 	Evidence            []EventEvidence    `json:"evidence"`
+	Boundaries          faultBoundaries    `json:"boundaries"`
 }
 
 // faultTestSide is one of a store fault's sides as its record holds it.
@@ -1242,8 +1243,11 @@ func TestALostAnswerAndAnExpiredStreamArePlantedThroughTheStep(t *testing.T) {
 		for _, m := range act.Stored {
 			stored = append(stored, m.StreamSeq)
 		}
-		if len(stored) != faultMessages || !slices.Equal(expiry.Gone, stored) || expiry.LoweredAt.Sub(act.ActedAt) < faultExpiryWait {
-			t.Errorf("the act stored %v and read %v gone, lowered at %v after acting at %v; want each of its %d messages gone, %v later", stored, expiry.Gone, expiry.LoweredAt, act.ActedAt, faultMessages, faultExpiryWait)
+		// The schedule runs each step at its offset from the measured window's start, and the first
+		// step can start after that, behind the profile's operations at the same offset.
+		measuredFrom := record.Boundaries.MeasuredFrom
+		if len(stored) != faultMessages || !slices.Equal(expiry.Gone, stored) || measuredFrom == nil || expiry.LoweredAt.Sub(*measuredFrom) < faultExpiryWait {
+			t.Errorf("the act stored %v and read %v gone, lowered at %v after the measured window began at %v; want each of its %d messages gone, %v later", stored, expiry.Gone, expiry.LoweredAt, measuredFrom, faultMessages, faultExpiryWait)
 		}
 		if !record.RemovalObserved || !record.GapObserved {
 			t.Errorf("removal_observed %t and gap_observed %t, want both", record.RemovalObserved, record.GapObserved)

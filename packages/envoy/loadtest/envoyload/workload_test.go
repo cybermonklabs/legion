@@ -616,7 +616,7 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 					}
 					go server.Start()
 					t.Cleanup(server.Shutdown)
-					if !server.ReadyForConnections(5 * time.Second) {
+					if !workloadTestServerReady(t, server) {
 						return errors.New("in-process NATS did not become ready")
 					}
 					user, _ := auth.User(HarnessAdminUser)
@@ -1204,7 +1204,7 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 			r.server = server
 			go server.Start()
 			t.Cleanup(server.Shutdown)
-			if !server.ReadyForConnections(5 * time.Second) {
+			if !workloadTestServerReady(t, server) {
 				return errors.New("in-process NATS did not become ready")
 			}
 			user, _ := auth.User(HarnessAdminUser)
@@ -4918,4 +4918,17 @@ func TestReplayTimingSummariesUseTheWrittenDeliveryObservations(t *testing.T) {
 			}
 		})
 	}
+}
+
+// workloadTestServerReady is whether server, just started, accepts connections before the test
+// gives up (testwait.GiveUpAt): beside the rest of a CI leg's tests, a server can take longer to
+// become ready than any fixed few seconds.
+func workloadTestServerReady(t testing.TB, server *natsserver.Server) bool {
+	end, bounded := testwait.GiveUpAt(t)
+	for !server.ReadyForConnections(time.Second) {
+		if bounded && !time.Now().Before(end) {
+			return false
+		}
+	}
+	return true
 }

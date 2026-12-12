@@ -3889,8 +3889,10 @@ const (
 	// long as the setting holds, which is until the listener's keeper puts the deployment's MaxAge
 	// back, within one keeper period: so the fault removes only what has gone unread that long.
 	faultExpiryAge = 10 * time.Second
-	// faultExpiryWait is how long after its sends expired_or_restored_stream lowers MaxAge: past
-	// faultExpiryAge, so its messages, unread since, are among those the server removes.
+	// faultExpiryWait is the offset of expired_or_restored_stream's second step, which lowers MaxAge,
+	// from its first, which sends its messages, each step at its offset from the measured window's
+	// start (StoreFaultStep): past faultExpiryAge, so its messages, unread since, are among those the
+	// server removes.
 	faultExpiryWait = 20 * time.Second
 	// faultKeeperPeriod is the listener's keeper period (internal/bus keeper.go,
 	// defaultKeepInterval): at most this long after the fault lowers MaxAge, the keeper puts the
