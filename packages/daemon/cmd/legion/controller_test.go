@@ -1021,8 +1021,9 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 // a repository's, each reference file beside its SKILL.md and a script git holds executable left
 // executable, and a skill an earlier start wrote that the repository no longer holds is gone. An
 // answer that carries none, including one from before the field, adds no repository part.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	steps := config.DesignGateRootIssues.Steps()
 	composer, err := prompts.New(t.TempDir())
 	if err != nil {
