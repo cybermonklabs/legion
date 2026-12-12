@@ -10,6 +10,7 @@ import {
 } from "@legion/envoy-client/test/writing-rules"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
+import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const makeRoot = temporaryDirectories("claude-written-rules")
 const hook = resolve(import.meta.dir, "../hooks/session-hook.ts")
@@ -23,11 +24,14 @@ async function hookStart(
 ) {
   const child = Bun.spawn([process.execPath, hook, "open-asks"], {
     cwd: root,
-    env: writingRulesEnvironment(root, url, {
-      DISPATCH_HOST: "claude",
-      CLAUDE_CODE_SESSION_ID: RULES_SESSION,
-      ...extra,
-    }),
+    env: {
+      ...writingRulesEnvironment(root, url, {
+        DISPATCH_HOST: "claude",
+        CLAUDE_CODE_SESSION_ID: RULES_SESSION,
+        ...extra,
+      }),
+      ...NO_TRANSPILER_CACHE,
+    },
     stdin: new TextEncoder().encode(
       JSON.stringify({ session_id: RULES_SESSION, source, hook_event_name: event, cwd: root }),
     ),

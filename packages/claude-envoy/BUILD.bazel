@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
 
 _PACKAGE = glob(
     ["**"],
@@ -90,8 +90,8 @@ bun_script_test(
 )
 
 # Job claude-envoy (unit claude-envoy/claude-envoy): the test script (`bun run test`), after the
-# build its tests read (_BUILT), with LEGION_E2E on, which runs
-# tests/agent-stream-reply-grant.test.ts's NATS image
+# build its tests read (_BUILT) and API documents their helpers read (GEN_API), with LEGION_E2E
+# on, which runs tests/agent-stream-reply-grant.test.ts's NATS image
 # under the runner's Docker. tests/answers-claude.test.ts runs the pinned Claude Code
 # (LEGION_TEST_CLAUDE, which --config=ci passes) and tests/send-arguments.test.ts a row under
 # zsh, each refusing on GitHub Actions without it. The script runs every test file, so
@@ -103,7 +103,7 @@ bun_test(
     name = "bun_test",
     timeout = "long",
     srcs = glob(["**/*.test.ts"]),
-    before = _BUILT,
+    before = GEN_API + "\n" + _BUILT,
     data = _TEST_DATA,
     env = {"LEGION_E2E": "1"},
     store_in_copy = True,
