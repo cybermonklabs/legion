@@ -176,6 +176,7 @@ go_test(
         "retire_stopped_task_test.go",
         "retirementalreadymade_test.go",
         "review_head_test.go",
+        "role_backend_switch_test.go",
         "role_entries_test.go",
         "root_supersede_test.go",
         "root_task_hold_test.go",
