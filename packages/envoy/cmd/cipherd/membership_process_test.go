@@ -22,6 +22,23 @@ import (
 func TestCipherdMembershipMigrateProcess(t *testing.T) {
 	// Not parallel: build mode selects supplied binaries through t.Setenv, and the
 	// measured source-write bounds require an otherwise idle disposable worker.
+	membershipProcess(t, false)
+}
+
+// TestCipherdMembershipFreshBootProcess runs only the fresh serving-boot component of the
+// same retained inputs, for the head or one fresh-boot control. Its evidence is labelled
+// component-only and ends in no M4 summary row, so it closes no whole-M4, deployment,
+// scale or deadline row, and neither the wrapper nor M3 can read it as M4 evidence.
+func TestCipherdMembershipFreshBootProcess(t *testing.T) {
+	// Not parallel: the retained inputs select binaries through t.Setenv.
+	membershipProcess(t, true)
+}
+
+// membershipFreshBootScope labels component-only evidence.
+const membershipFreshBootScope = "fresh-boot-component-only"
+
+func membershipProcess(t *testing.T, component bool) {
+	t.Helper()
 	root, out := os.Getenv("MEMBERSHIP_SOURCE_ROOT"), os.Getenv("MEMBERSHIP_CAPTURE")
 	for _, path := range []string{root, out, os.Getenv("TMPDIR")} {
 		if !filepath.IsAbs(path) {
@@ -32,6 +49,9 @@ func TestCipherdMembershipMigrateProcess(t *testing.T) {
 		t.Fatal(err)
 	}
 	if os.Getenv("MEMBERSHIP_ACTION") == "build" {
+		if component {
+			t.Fatal("build retained inputs with TestCipherdMembershipMigrateProcess")
+		}
 		membershipBuildInputs(t, root, out)
 		return
 	}
@@ -42,7 +62,7 @@ func TestCipherdMembershipMigrateProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &membershipEvidence{file: f, seen: map[string]string{}, label: os.Getenv("MEMBERSHIP_LABEL"), started: time.Now()}
+	e := &membershipEvidence{file: f, seen: map[string]string{}, label: os.Getenv("MEMBERSHIP_LABEL"), started: time.Now(), component: component}
 	t.Cleanup(func() { e.finish(t) })
 	inputs := os.Getenv("MEMBERSHIP_INPUTS")
 	if !filepath.IsAbs(inputs) {
@@ -50,10 +70,21 @@ func TestCipherdMembershipMigrateProcess(t *testing.T) {
 	}
 	e.manifest = membershipLoadInputs(t, root, inputs)
 	e.required = membershipRows()
+	if component {
+		e.required = membershipFreshBootRows()
+	}
 	if e.label != "head" {
 		e.required = slices.Clone(e.manifest.MustFail)
 	}
-	e.write(t, map[string]any{"kind": "identity", "manifest": e.manifest, "command": os.Args})
+	identity := map[string]any{"kind": "identity", "manifest": e.manifest, "command": os.Args}
+	if component {
+		identity["scope"] = membershipFreshBootScope
+	}
+	e.write(t, identity)
+	freshControl := membershipFreshBootControl(e.label)
+	if component && e.label != "head" && !freshControl {
+		t.Fatal("UNKNOWN: the fresh-boot component runs only the head and the fresh-boot controls")
+	}
 	t.Setenv("AUDIT_BINARIES", filepath.Join(inputs, "bin"))
 	fixture := newApprovalFixture(t)
 	origin := newFront(t)
@@ -63,6 +94,15 @@ func TestCipherdMembershipMigrateProcess(t *testing.T) {
 	}
 	if admin == "" {
 		t.Fatal("a disposable MEMBERSHIP_POSTGRES_URL or LEGION_TEST_PG_DSN is required")
+	}
+	suite := &membershipSuite{e: e, inputs: inputs, admin: admin, fixture: fixture, origin: origin}
+	if e.label == "head" || freshControl {
+		// Its own empty database, before this run's templates, preflight or any explicit migrate.
+		t.Run("fresh_boot", func(t *testing.T) { suite.freshBoot(t) })
+	}
+	if component || freshControl {
+		e.completed = true
+		return
 	}
 	// A URL is never written to evidence; the template and all scenario clones are
 	// databases owned by this invocation, not the input URL's database.
@@ -83,7 +123,7 @@ func TestCipherdMembershipMigrateProcess(t *testing.T) {
 	if e.label == "head" {
 		templates[10] = membershipTemplate(t, e, inputs, admin, 10, fixture, origin)
 	}
-	suite := &membershipSuite{e: e, inputs: inputs, admin: admin, templates: templates, deployment: deployment, fixture: fixture, origin: origin}
+	suite.templates, suite.deployment = templates, deployment
 	suite.run(t)
 	if e.label == "head" {
 		if available {
@@ -103,7 +143,10 @@ type membershipEvidence struct {
 	failed               []string
 	manifest             membershipInputs
 	completed, designGap bool
-	started              time.Time
+	// component marks a TestCipherdMembershipFreshBootProcess run: its terminal row is not
+	// the M4 summary.
+	component bool
+	started   time.Time
 }
 
 func (e *membershipEvidence) write(t testing.TB, value any) {
@@ -165,7 +208,12 @@ func (e *membershipEvidence) finish(t testing.TB) {
 			verdict = "UNKNOWN"
 		}
 	}
-	e.write(t, map[string]any{"row": "summary", "verdict": verdict, "control": control, "failed": got, "missing": missing, "design_gap": e.designGap, "elapsed_seconds": time.Since(e.started).Seconds()})
+	summary := map[string]any{"row": "summary", "verdict": verdict, "control": control, "failed": got, "missing": missing, "design_gap": e.designGap, "elapsed_seconds": time.Since(e.started).Seconds()}
+	if e.component {
+		// The wrapper and M3 read only a "summary" row; a component run never supplies one.
+		summary["row"], summary["scope"] = "component-summary", membershipFreshBootScope
+	}
+	e.write(t, summary)
 	if verdict != "PASS" {
 		t.Errorf("membership-migrate %s control=%s; see evidence.jsonl", verdict, control)
 	}
@@ -177,6 +225,7 @@ var membershipWriterRows = []string{
 
 func membershipRows() []string {
 	rows := []string{"throughput/tenfold-projection", "deployment/actual-merged-contract", "runner/size-one-owned-connection", "checkpoint/seed", "checkpoint/backfill", "reconciliation/restarts-from-beginning", "reconciliation/refuses-corruption", "reconciliation/refuses-multiplicity", "cancellation/no-false-ready", "compatibility/insert-history", "compatibility/no-trigger-between-files-and-phase", "history/migration_0026", "anchor_rights_exact", "rights/compatibility-anchor-update-control", "serving/boot-no-backfill", "serving/unready-refused", "serving/unready-observability", "serving/no-unready-anchor-read", "serving/same-process-activation", "writers/old-during-backfill", "writers/head-during-backfill", "source_write_latency_and_lock_waits_during_backfill"}
+	rows = append(rows, membershipFreshBootRows()...)
 	for _, scale := range []string{"one_times", "tenfold"} {
 		rows = append(rows, "scale/"+scale+"/complete", "initialization_duration_and_derived_bytes_per_scale/"+scale)
 	}

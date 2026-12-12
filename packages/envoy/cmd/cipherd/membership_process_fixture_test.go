@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -714,14 +715,14 @@ type membershipListKey struct {
 	Expired   bool      `json:"expired"`
 }
 
-func membershipExpectedPages(t *testing.T, db *pgx.Conn, states []string) []membershipListKey {
+func membershipExpectedPages(t *testing.T, db *pgx.Conn, approver string, states []string) []membershipListKey {
 	t.Helper()
 	predicate, order := `coalesce(stored,false)`, `created_at desc,id desc`
 	if len(states) > 0 {
 		predicate = `state=any($2::text[])and(state<>'expired'or not dismissed)`
 		order = `state='expired',` + order
 	}
-	args := []any{ada}
+	args := []any{approver}
 	if len(states) > 0 {
 		args = append(args, states)
 	}
@@ -747,12 +748,23 @@ type membershipPageFetch func(url.Values) (int, map[string]json.RawMessage)
 
 // Compare each page in its SQL order and decode every boundary, including
 // timestamp ties and the pending/expired transition. Sorting the joined result
-// would conceal both a reversed page and an incorrectly placed cursor.
+// would conceal both a reversed page and an incorrectly placed cursor. Every one
+// of ada's four filters must hold rows: an empty comparison cannot pass. The
+// complete answer is oracle, the in-process complete reader on the same
+// database, never an unmarked HTTP call, which this build answers 409 above 100.
 func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, oracle membershipCompleteOracle, fetch membershipPageFetch) bool {
+	t.Helper()
+	return membershipCompareApproverPages(t, e, db, ada, false, oracle, fetch)
+}
+
+// membershipCompareApproverPages compares approver's four filters as membershipComparePages
+// compares ada's. allowEmpty accepts a filter with no authoritative row, and then only as an
+// empty complete answer and one empty terminal page whose next_after is the empty string.
+func membershipCompareApproverPages(t *testing.T, e *membershipEvidence, db *pgx.Conn, approver string, allowEmpty bool, oracle membershipCompleteOracle, fetch membershipPageFetch) bool {
 	t.Helper()
 	ok := true
 	for _, states := range [][]string{nil, {"pending"}, {"expired"}, {"pending", "expired"}} {
-		keys := membershipExpectedPages(t, db, states)
+		keys := membershipExpectedPages(t, db, approver, states)
 		want := make([]string, len(keys))
 		for i, key := range keys {
 			want[i] = key.ID
@@ -761,7 +773,7 @@ func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, o
 			Pending: slices.Contains(states, "pending"),
 			Expired: slices.Contains(states, "expired"),
 		}
-		complete, completeErr := oracle(t.Context(), ada, pendingStates)
+		complete, completeErr := oracle(t.Context(), approver, pendingStates)
 		completeIDs := make([]string, len(complete))
 		for i, row := range complete {
 			completeIDs[i] = row.RecordID
@@ -769,9 +781,9 @@ func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, o
 		a, b := slices.Clone(want), slices.Clone(completeIDs)
 		slices.Sort(a)
 		slices.Sort(b)
-		equal := len(want) > 0 && completeErr == nil && slices.Equal(a, b)
+		equal := (len(want) > 0 || allowEmpty) && completeErr == nil && slices.Equal(a, b)
 		var got, cursors []string
-		q := url.Values{"approver": {ada}, "state": states, "limit": {"100"}}
+		q := url.Values{"approver": {approver}, "state": states, "limit": {"100"}}
 		terminal := false
 		for offset := 0; equal && offset <= len(want); offset += 100 {
 			status, answer := fetch(q)
@@ -803,14 +815,14 @@ func membershipComparePages(t *testing.T, e *membershipEvidence, db *pgx.Conn, o
 			}
 			raw, err := base64.RawURLEncoding.DecodeString(next)
 			decodeErr := json.Unmarshal(raw, &cursor)
-			equal = equal && err == nil && decodeErr == nil && cursor.Version == 1 && cursor.Approver == ada &&
+			equal = equal && err == nil && decodeErr == nil && cursor.Version == 1 && cursor.Approver == approver &&
 				cursor.Pending == slices.Contains(states, "pending") && cursor.Expired == slices.Contains(states, "expired") &&
 				cursor.Key.ID == keys[end-1].ID && cursor.Key.CreatedAt.Equal(keys[end-1].CreatedAt) && cursor.Key.Expired == keys[end-1].Expired
 			q.Set("after", next)
 		}
 		equal = equal && terminal && slices.Equal(got, want)
 		ok = ok && equal
-		e.write(t, map[string]any{"kind": "lists", "states": states, "authoritative_ids": want, "complete_ids": completeIDs, "page_ids": got, "cursors": cursors, "equal": equal})
+		e.write(t, map[string]any{"kind": "lists", "approver": approver, "states": states, "authoritative_ids": want, "complete_ids": completeIDs, "page_ids": got, "cursors": cursors, "equal": equal})
 	}
 	return ok
 }
@@ -855,6 +867,23 @@ func membershipWantRow(t *testing.T, want map[string]any) map[string]any {
 		t.Fatal(err)
 	}
 	return membershipEvidenceRow(t, raw)
+}
+
+// membershipCheckoutModule is the packages/envoy module root of the checkout this test
+// binary was built from.
+func membershipCheckoutModule(t *testing.T) string {
+	t.Helper()
+	module := testcheckout.Dir(t)
+	for {
+		if _, err := os.Stat(filepath.Join(module, "go.mod")); err == nil {
+			return module
+		}
+		parent := filepath.Dir(module)
+		if parent == module {
+			t.Fatal("cannot locate packages/envoy module root from ", testcheckout.Dir(t))
+		}
+		module = parent
+	}
 }
 
 // TestMembershipDriverSmoke proves the driver's own refusal and comparison
@@ -1042,20 +1071,20 @@ func TestMembershipDriverSmoke(t *testing.T) {
 		})
 	}
 	t.Run("mutation_anchors", func(t *testing.T) {
-		module := testcheckout.Dir(t)
-		for {
-			if _, err := os.Stat(filepath.Join(module, "go.mod")); err == nil {
-				break
-			}
-			parent := filepath.Dir(module)
-			if parent == module {
-				t.Fatal("cannot locate packages/envoy module root from ", testcheckout.Dir(t))
-			}
-			module = parent
-		}
-		anchors := 0
+		module := membershipCheckoutModule(t)
+		anchors, created := 0, 0
 		for _, mutation := range membershipMutations() {
 			for i, edit := range mutation.edits() {
+				if edit.before == "" {
+					// A file-creating edit: the candidate must not already hold the file.
+					_, err := os.Lstat(filepath.Join(module, edit.path))
+					t.Logf("%s anchor=%d creates=%s absent=%t", mutation.label, i+1, edit.path, errors.Is(err, fs.ErrNotExist))
+					if !errors.Is(err, fs.ErrNotExist) {
+						t.Fatalf("%s anchor=%d creates %s, which the candidate already holds", mutation.label, i+1, edit.path)
+					}
+					created++
+					continue
+				}
 				raw, err := os.ReadFile(filepath.Join(module, edit.path))
 				if err != nil {
 					t.Fatal("read mutation source: ", err)
@@ -1068,7 +1097,7 @@ func TestMembershipDriverSmoke(t *testing.T) {
 				anchors++
 			}
 		}
-		t.Logf("mutation anchors checked=%d; every count==1", anchors)
+		t.Logf("mutation anchors checked=%d; every count==1; created files absent=%d", anchors, created)
 	})
 	dsn := storetest.URL(t)
 	db := membershipConnect(t, dsn)
@@ -1144,7 +1173,7 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 				if states.Expired {
 					names = append(names, "expired")
 				}
-				keys := membershipExpectedPages(t, db, names)
+				keys := membershipExpectedPages(t, db, approver, names)
 				rows := make([]requests.PendingSummary, len(keys))
 				for i, key := range keys {
 					rows[i] = requests.PendingSummary{RecordID: key.ID}
@@ -1155,7 +1184,7 @@ create temporary table membership_smoke_anchors as table pending_memberships`)
 				if q.Get("limit") == "" {
 					t.Fatal("membershipComparePages must not issue an unmarked HTTP oracle request")
 				}
-				keys := membershipExpectedPages(t, db, q["state"])
+				keys := membershipExpectedPages(t, db, q.Get("approver"), q["state"])
 				offset := 0
 				if after := q.Get("after"); after != "" {
 					var cursor struct {

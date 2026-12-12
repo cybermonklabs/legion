@@ -325,7 +325,7 @@ SYNTHETIC_MODES = {
     "held": ("HELD", "TestCipherdHeldReadProcess", ["omitted-notify", "synchronous-listener", "polling-500ms"]),
     "reread": ("REREAD", "TestCipherdRereadProcess", ["writer-lock", "obsolete-metadata"]),
     "page-accounting": ("PAGE_ACCOUNTING", "TestCipherdPageAccountingProcess", ["history_scan", "per_id_loading", "drop_loading_from_total", "multiply_denominator", "second_visible_lookahead", "second_selection_batch", "empty_cursor_on_short_page", "delete_overdue_membership_on_dismiss", "delay_interval_until_sweep", "disable_old_writer_trigger", "stale_backfill_resurrect"]),
-    "membership-migrate": ("MEMBERSHIP", "TestCipherdMembershipMigrateProcess", ["early-checkpoint", "early-ready", "stale-backfill", "missing-old-trigger", "second-pool-acquisition", "boot-backfill", "ignored-cancellation", "early-seed-trigger", "long-source-lock", "waiting-backfill", "explicit-unready-page", "silent-fallback", "false-success", "phase-local-deadline-reset", "historical-0026-omission"]),
+    "membership-migrate": ("MEMBERSHIP", "TestCipherdMembershipMigrateProcess", ["early-checkpoint", "early-ready", "stale-backfill", "missing-old-trigger", "second-pool-acquisition", "boot-backfill", "ignored-cancellation", "early-seed-trigger", "long-source-lock", "waiting-backfill", "explicit-unready-page", "silent-fallback", "false-success", "phase-local-deadline-reset", "historical-0026-omission", "fresh-boot-delayed-marker", "fresh-boot-extra-probe", "fresh-boot-cached-fallback"]),
 }
 
 

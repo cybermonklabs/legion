@@ -161,9 +161,9 @@ var pendingReaderContracts = []callerRow{
 		why: "test-only exact-candidate source/binary builder: retained private overlays mutate Client.Pending and the complete in-process reader; source strings describe causal controls rather than introducing a serving reader or writer",
 	},
 	{
-		files: []string{"packages/envoy/cmd/cipherd/membership_process_scenarios_test.go"},
-		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess")},
-		why:   "tagged actual-process membership-migrate driver: compares explicit keyset pages against the same-database complete in-process reader and authoritative SQL order across all state filters, and verifies the typed unready-generation refusal, zero unready anchor reads and same-process activation",
+		files: pendingFiles("packages/envoy/cmd/cipherd/", `membership_process_scenarios_test.go membership_process_freshboot_test.go`),
+		tests: []namedTest{goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipMigrateProcess"), goTest("packages/envoy/cmd/cipherd", "TestCipherdMembershipFreshBootProcess")},
+		why:   "tagged actual-process membership-migrate driver: compares explicit keyset pages against the same-database complete in-process reader and authoritative SQL order across all state filters; on a genuinely fresh serving boot it verifies the typed unready-generation refusal on both route paths, its guarded-selection trace with no legacy statement and zero active-entry scans, unready observability, same-PID bounded activation and the 409 above 100; the separately labelled fresh-boot entrypoint proves only that component, never whole M4",
 	},
 	{
 		files: []string{"packages/envoy/cmd/cipherd/membership_process_fixture_test.go"},

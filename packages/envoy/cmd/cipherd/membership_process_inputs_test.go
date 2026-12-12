@@ -39,6 +39,7 @@ type membershipMutation struct {
 
 func membershipMutations() []membershipMutation {
 	const runner = "internal/cipher/store/pending_membership.go"
+	const page = "internal/cipher/requests/pending_page.go"
 	return []membershipMutation{
 		{"early-checkpoint", runner, "select id,approver,created_at from credential_requests where id=any($1::text[]) order by id", "select id,approver,created_at from credential_requests where false and id=any($1::text[]) order by id", []string{"checkpoint/seed"}},
 		{"early-ready", runner, "if err = beginStage(\"reconciliation\"); err != nil {", "if _, err = conn.Exec(ctx, `update pending_membership_generations set ready=true where generation=$1`, report.Generation); err != nil { return report, err }; if err = beginStage(\"reconciliation\"); err != nil {", []string{"reconciliation/restarts-from-beginning", "reconciliation/refuses-corruption", "reconciliation/refuses-multiplicity"}},
@@ -55,11 +56,22 @@ func membershipMutations() []membershipMutation {
 		{"false-success", "cmd/cipherd/migrate.go", "fmt.Fprintf(stderr, \"%s: %v\\n\", migrateCommand, err)\n\t\treturn 1\n\t}\n\tfmt.Fprintln(stdout, \"migrate: all migrations applied\")", "fmt.Fprintf(stderr, \"%s: %v\\n\", migrateCommand, err)\n\t\treturn 0\n\t}\n\tfmt.Fprintln(stdout, \"migrate: all migrations applied\")", []string{"deadline/unfinished-seed"}},
 		{"phase-local-deadline-reset", runner, "func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn) (report PendingMembershipReport, resultErr error) {", "func initializePendingMembership(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn) (report PendingMembershipReport, resultErr error) { ctx, phaseCancel := context.WithTimeout(context.WithoutCancel(ctx), 1800000000000); defer phaseCancel()", []string{"deadline/unfinished-seed"}},
 		{"historical-0026-omission", runner, "tx.Query(ctx, `select id from credential_requests where id>$1 order by id limit $2`", "tx.Query(ctx, `select id from credential_requests cr where id>$1 and not exists (select 1 from requests r where r.record_id=cr.id and r.state='cancelled') order by id limit $2`", []string{"history/migration_0026"}},
+		{"fresh-boot-delayed-marker", membershipCreatingFile, membershipCurrentMarker, "", []string{"fresh-boot/schema-before-concurrent"}},
+		{"fresh-boot-extra-probe", page, "candidates, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)", "var probed bool; if err := tx.QueryRow(ctx, `select exists(select 1 from pending_membership_generations where generation=pending_membership_version() and ready)`).Scan(&probed); err != nil { return nil, \"\", err }; candidates, ready, err := pendingCandidates(ctx, tx, identities, states, key, limit+1)", []string{"fresh-boot/unready-trace"}},
+		{"fresh-boot-cached-fallback", page, "if !ready {", "if !ready || pendingFallbackCached.Load() { pendingFallbackCached.Store(true)", []string{"fresh-boot/same-process-activation"}},
 	}
 }
 
+// membershipCreatingFile is the first membership migration, which creates both relations
+// and the current marker before the first concurrent-index file.
+const membershipCreatingFile = "internal/cipher/store/migrations/20261210223843_pending_membership.up.sql"
+
+// membershipCurrentMarker is the creating file's insert of the incomplete current marker.
+const membershipCurrentMarker = "insert into pending_membership_generations(generation) values (2);"
+
 // Every edit, including the second half of a causal control, has its own unique
-// checked source anchor. The smoke test and builder use this same list.
+// checked source anchor. The smoke test and builder use this same list. An edit with
+// no anchor creates its file, which the candidate must not hold.
 func (m membershipMutation) edits() []membershipMutation {
 	edits := []membershipMutation{m}
 	switch m.label {
@@ -73,6 +85,15 @@ func (m membershipMutation) edits() []membershipMutation {
 		// unready explicit page from scanning pending_membership_entries. Bypass both in
 		// the disposable mutant while keeping the generation binding intact.
 		edits = append(edits, membershipMutation{label: m.label, path: m.path, before: "candidates where g.ready offset 0", after: "candidates where true offset 0"})
+	case "fresh-boot-delayed-marker":
+		// One transactional file that sorts after every concurrent-index file and before the
+		// stand-in grant file: serving boot stops before it, explicit migrate applies it before
+		// the phase. No concurrent-index file gains a statement.
+		edits = append(edits, membershipMutation{label: m.label, path: "internal/cipher/store/migrations/20991230000000_membership_process_marker.up.sql", after: "-- membership-process delayed current marker\n" + membershipCurrentMarker + "\n"})
+	case "fresh-boot-cached-fallback":
+		edits = append(edits,
+			membershipMutation{label: m.label, path: m.path, before: "\t\"strings\"\n", after: "\t\"strings\"\n\t\"sync/atomic\"\n"},
+			membershipMutation{label: m.label, path: m.path, before: "type pendingScan struct {", after: "var pendingFallbackCached atomic.Bool\n\ntype pendingScan struct {"})
 	}
 	return edits
 }
@@ -116,6 +137,18 @@ func membershipBuildInputs(t *testing.T, root, out string) {
 		if mutation.path != "" {
 			for _, edit := range mutation.edits() {
 				path := filepath.Join(module, edit.path)
+				if edit.before == "" {
+					file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+					if err != nil {
+						t.Fatalf("%s mutation must create a file the candidate does not hold", mutation.label)
+					}
+					_, writeErr := file.WriteString(edit.after)
+					closeErr := file.Close()
+					if writeErr != nil || closeErr != nil {
+						t.Fatal("write the mutation's new file")
+					}
+					continue
+				}
 				raw, err := os.ReadFile(path)
 				if err != nil || bytes.Count(raw, []byte(edit.before)) != 1 {
 					t.Fatalf("%s mutation must match its exact candidate boundary once", mutation.label)
