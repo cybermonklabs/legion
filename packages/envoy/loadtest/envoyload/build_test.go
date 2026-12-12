@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -214,4 +215,70 @@ func TestABuildIsFetchedByDigestOrBuiltFromItsCommit(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A listener built from a commit for a run that selects an observer other than core keeps each line
+// of the served-series list its worktree holds, read before the builder removes the worktree, and
+// its build record names them; a commit that holds no list, another program, a build by digest and
+// a run of core alone keep none, and their build records have no served_series.
+func TestAListenerBuildFromACommitKeepsTheServedSeriesItsWorktreeHolds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	commit := strings.Repeat("c0", 20)
+	list := "# TYPE envoy_a counter\n# TYPE envoy_b gauge\n"
+	// build builds spec's program from commit with a runner whose worktree holds list where
+	// worktreeList, and whose worktree removal removes it; observed is GitBuild.ServedSeries.
+	build := func(t *testing.T, program string, worktreeList, observed bool) BuildResult {
+		t.Helper()
+		run := func(_ context.Context, _ string, args ...string) error {
+			switch {
+			case len(args) > 4 && args[1] == "worktree" && args[2] == "add" && worktreeList:
+				writeBuildTestFile(t, filepath.Join(args[4], filepath.FromSlash(servedSeriesPath)), []byte(list))
+			case len(args) > 4 && args[1] == "worktree" && args[2] == "remove":
+				return os.RemoveAll(args[4])
+			case args[0] == "go":
+				writeBuildTestFile(t, args[slices.Index(args, "-o")+1], []byte("binary"))
+			}
+			return nil
+		}
+		builder := GitBuild{Repo: t.TempDir(), WorkDir: t.TempDir(), Run: run, ServedSeries: observed}
+		r, err := BuildProgram(ctx, BuildSpec{Program: program, Commit: commit}, filepath.Join(t.TempDir(), program), nil, builder.Build)
+		if err != nil || r.Error != nil {
+			t.Fatalf("the build answered %v, error %v", err, r.Error)
+		}
+		return r
+	}
+	// recorded reports whether r's build record, as results.json holds it, has served_series.
+	recorded := func(t *testing.T, r BuildResult) bool {
+		t.Helper()
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(workloadRaw(r), &fields); err != nil {
+			t.Fatal(err)
+		}
+		_, ok := fields["served_series"]
+		return ok
+	}
+	observed := build(t, programListener, true, true)
+	if got, want := observed.ServedSeries, []string{"# TYPE envoy_a counter", "# TYPE envoy_b gauge"}; !slices.Equal(got, want) || !recorded(t, observed) {
+		t.Errorf("the listener's served series are %q, recorded %t, want each line of its worktree's list %q, recorded", got, recorded(t, observed), want)
+	}
+	for _, row := range []struct {
+		name                   string
+		program                string
+		worktreeList, observed bool
+	}{
+		{"a commit that holds no list", programListener, false, true},
+		{"another program", programProbe, true, true},
+		{"a run of core alone", programListener, true, false},
+	} {
+		if r := build(t, row.program, row.worktreeList, row.observed); r.ServedSeries != nil || recorded(t, r) {
+			t.Errorf("%s: the build's served series are %q, recorded %t, want none and no served_series in its record", row.name, r.ServedSeries, recorded(t, r))
+		}
+	}
+	fetch := func(_ context.Context, _, _, out string) error { return os.WriteFile(out, []byte("binary"), 0o755) }
+	digest := "registry.example/envoy@sha256:" + strings.Repeat("ab", 32)
+	r, err := BuildProgram(ctx, BuildSpec{Program: programListener, Digest: digest}, filepath.Join(t.TempDir(), programListener), fetch, nil)
+	if err != nil || r.Error != nil || r.ServedSeries != nil || recorded(t, r) {
+		t.Errorf("a build by digest answered %v, error %v, served series %q, want none and no served_series in its record", err, r.Error, r.ServedSeries)
+	}
 }

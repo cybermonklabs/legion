@@ -68,6 +68,11 @@ type BuildSpec struct {
 
 // BuildResult is results-v1.schema.json's build: what was asked for, what was fetched or built,
 // and the binary's SHA-256, or the error of a build that could not be fetched or built.
+// ServedSeries is each line of the listener's served-series list (servedSeriesPath) as the worktree
+// of a listener's build from a commit holds it, which GitBuild keeps only for a run that selects an
+// observer other than core (GitBuild.ServedSeries); nil, and absent from the record, for another
+// program, a build by digest, a commit that holds no such file and a run of core alone, whose
+// build record keeps its shape.
 type BuildResult struct {
 	Program         string            `json:"program"`
 	Requested       BuildRequest      `json:"requested"`
@@ -82,6 +87,7 @@ type BuildResult struct {
 	RelayLogSetting *string           `json:"relay_log_setting"`
 	BinarySHA256    *string           `json:"binary_sha256"`
 	Error           *string           `json:"error"`
+	ServedSeries    []string          `json:"served_series,omitempty"`
 }
 
 // BuildRequest is what the run file asked for: Kind is commit, digest or baseline.
@@ -133,7 +139,8 @@ func (s BuildSpec) Validate() error {
 
 // BuildProgram fetches or builds spec's program to out and records it. It returns an error only
 // for a refused spec; a build that could not be fetched or built is a result with its Error and
-// no BinarySHA256.
+// no BinarySHA256. A listener built from a commit takes the served-series list its builder kept
+// beside out (servedSeriesFile).
 func BuildProgram(ctx context.Context, spec BuildSpec, out string, fetch DigestFetcher, build CommitBuilder) (BuildResult, error) {
 	if err := spec.Validate(); err != nil {
 		return BuildResult{}, err
@@ -163,7 +170,16 @@ func BuildProgram(ctx context.Context, spec BuildSpec, out string, fetch DigestF
 		var refs []PatchRef
 		if refs, err = patchRefs(spec.Controls); err == nil {
 			r.Controls = refs
+			// A list another build left beside out is no list of this one's commit.
+			if err = os.Remove(servedSeriesFile(out)); errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
+		}
+		if err == nil {
 			err = build(ctx, spec, out)
+		}
+		if err == nil && spec.Program == programListener {
+			r.ServedSeries, err = readServedSeries(servedSeriesFile(out))
 		}
 	}
 	if err == nil {
@@ -177,6 +193,26 @@ func BuildProgram(ctx context.Context, spec BuildSpec, out string, fetch DigestF
 		r.Error = &msg
 	}
 	return r, nil
+}
+
+// servedSeriesFile is where GitBuild keeps, beside out, the served-series list of the listener it
+// built to out.
+func servedSeriesFile(out string) string { return out + ".served-series" }
+
+// readServedSeries is each line of the served-series list file, nil where there is no such file.
+func readServedSeries(file string) ([]string, error) {
+	data, err := os.ReadFile(file)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	lines := []string{}
+	for line := range strings.Lines(string(data)) {
+		lines = append(lines, strings.TrimSuffix(line, "\n"))
+	}
+	return lines, nil
 }
 
 // ExecRunner is the Runner of real builds. A failed command's error ends with the end of its
@@ -258,11 +294,14 @@ func extractImageFile(image, name, out string) error {
 // `bun run gen:go` in packages/contracts, then `go build` of the program's main package
 // (programPackages: ./cmd/<program>, but ./cmd/envoy-probe for the probe) in packages/envoy with
 // the spec's tags and linker flags. Each flag is a `-X` at the linker path of its variable in the
-// code at the commit. Run is ExecRunner where nil.
+// code at the commit. Run is ExecRunner where nil. ServedSeries has a listener's build keep the
+// worktree's served-series list (servedSeriesPath) beside out (servedSeriesFile) before the
+// worktree is removed, for BuildResult.ServedSeries; a commit that holds none keeps nothing.
 type GitBuild struct {
-	Repo    string
-	WorkDir string
-	Run     Runner
+	Repo         string
+	WorkDir      string
+	Run          Runner
+	ServedSeries bool
 }
 
 // Build is a CommitBuilder.
@@ -317,7 +356,20 @@ func (g GitBuild) Build(ctx context.Context, spec BuildSpec, out string) error {
 	if len(ldflags) > 0 {
 		args = append(args, "-ldflags", strings.Join(ldflags, " "))
 	}
-	return run(ctx, module, append(args, "-o", out, "./"+mainPackage)...)
+	if err := run(ctx, module, append(args, "-o", out, "./"+mainPackage)...); err != nil {
+		return err
+	}
+	if !g.ServedSeries || spec.Program != programListener {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(servedSeriesPath)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(servedSeriesFile(out), data, 0o644)
 }
 
 // linkerPaths finds the package-level variable of each name in the module at moduleDir and

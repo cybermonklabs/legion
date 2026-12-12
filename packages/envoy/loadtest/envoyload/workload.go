@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/censusstate"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -180,6 +181,11 @@ type loadWorkload struct {
 	probeControl   *workloadProbe   // the run's probe and its generations, nil where it names none
 	probeTokenFile string           // the probe's bearer file, written at its first generation's start (probeEnv)
 	stepSettle     DriverSettle     // the last step's settle, kept for the run's observers (DriverView.Settle)
+	labels         *stepLabels      // the values the open step offered of the labels a phase record names, nil in a run of core alone
+	// operationUsers is each listener generation's operation user (operationUser) by instance id,
+	// in a run that declares them (LoadDriver.operationClients). prepareCluster fills it before the
+	// first moment, and nothing changes it after.
+	operationUsers map[string]AuthUserSpec
 
 	// mu guards answers. partMu orders the event parts: it guards part and is held for each
 	// WriteEventPart, an upload, so that no upload holds mu while a request waits to record its
@@ -196,9 +202,14 @@ type loadWorkload struct {
 	authReloadMu sync.Mutex
 	// recordMu guards what a driver view reads from an observer's goroutine while the run writes
 	// it (DriverView.Record): programs, phases, events, faults, drives, consumerReads,
-	// lastConsumers and sessions. Each write holds it for that write alone.
+	// lastConsumers, sessions, abandoned and roleSends. Each write holds it for that write alone.
 	recordMu      sync.Mutex
 	lastConsumers json.RawMessage // the last consumer read, as its consumers line holds it
+	// abandoned is the sessions the run abandoned at its cut, in a run whose driver is observed,
+	// whose records the record so far keeps (recordedSessions); roleSends is each role send such a
+	// run made (DriverRecord.RoleSends).
+	abandoned *workloadSessions
+	roleSends []DriverRoleSend
 	// observerMu guards observer, the run's observer connection once an observer opened it
 	// (DriverView.ObserverConn), its entry of programs, and whether the run closed it.
 	observerMu     sync.Mutex
@@ -237,6 +248,7 @@ func (t workloadTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		setWorkloadIdentity(copy.Header, req.URL.Path, t.work.apiToken)
 		req = copy
 	}
+	roleSend := t.work.offerRequest(req)
 	if skipped, _ := req.Context().Value(replayAnswerKey{}).(bool); skipped {
 		return t.base.RoundTrip(req)
 	}
@@ -269,6 +281,7 @@ func (t workloadTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		}
 		t.work.recordAnswer(answer)
 	}
+	t.work.roleSendAnswered(roleSend, response)
 	return response, err
 }
 
@@ -311,7 +324,7 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 		}
 	}
 	if opts.Build == nil {
-		opts.Build = GitBuild{Repo: opts.RepoDir, WorkDir: filepath.Join(oc.WorkDir, "builds")}.Build
+		opts.Build = GitBuild{Repo: opts.RepoDir, WorkDir: filepath.Join(oc.WorkDir, "builds"), ServedSeries: oc.Run.watched()}.Build
 	}
 	hooks, err := setupHooksOf(opts.SetupHooks)
 	if err != nil {
@@ -384,16 +397,20 @@ const defaultSampleInterval = 10 * time.Second
 // and each of its collections is empty.
 func newLoadWorkload(oc *ObserverContext, opts WorkloadRuntimeOptions) *loadWorkload {
 	noGap := 0.0
-	return &loadWorkload{
+	w := &loadWorkload{
 		oc: oc, opts: opts, tracker: NewOfferedTracker(), ledger: NewRecipientLedger(),
 		clients: map[string]*listenerclient.Client{}, children: map[string]*ProcessSpool{},
 		resources: map[string]*R3Process{}, events: map[string][]EventRecord{},
 		faults: map[string][]EventRecord{}, drives: map[string][]EventRecord{},
 		beforeCounters: map[string]bool{}, consumerReads: R3ConsumerReads{IntervalS: opts.SampleInterval.Seconds(), MaxGapS: &noGap},
 		programs: []map[string]any{}, routes: []map[string]any{}, notRun: []map[string]any{},
-		steps: []StepRecord{}, phases: []map[string]any{},
+		steps: []StepRecord{}, phases: []map[string]any{}, operationUsers: map[string]AuthUserSpec{},
 		answers: make([]workloadAnswer, 0, answerBatchSize),
 	}
+	if oc != nil && oc.Driver.observed() {
+		w.labels = newStepLabels()
+	}
+	return w
 }
 
 // loadSectionsBeforeWork are the load sections of an attempt that ended before its load workload
@@ -490,6 +507,14 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 			}
 			user.Name, user.InboxPrefix = generation.NATSUser, generation.InboxPrefix
 			w.auth.Users = append(w.auth.Users, user)
+			if program.Program == programListener && w.driver().declaresOperationUsers() {
+				operation, err := operationUser(user)
+				if err != nil {
+					return nil, err
+				}
+				w.auth.Users = append(w.auth.Users, operation)
+				w.operationUsers[generation.InstanceID] = operation
+			}
 		}
 	}
 	// The scheduler names sessions deterministically. Provision the maximum
@@ -525,12 +550,15 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 		w.auth.Users = append(w.auth.Users, user)
 	}
 	// A run that selects an observer other than core has the observer user, whose grant taps each
-	// generation's inbox; a core-only run has none.
+	// generation's inbox, its operation user's among them; a core-only run has none.
 	if w.driver().observed() {
 		var prefixes []string
 		for _, program := range w.oc.Run.Run.Programs {
 			for _, generation := range program.Generations {
 				prefixes = append(prefixes, generation.InboxPrefix)
+				if operation, ok := w.operationUsers[generation.InstanceID]; ok {
+					prefixes = append(prefixes, operation.InboxPrefix)
+				}
 			}
 		}
 		user, err := NewObserverUser(w.secret, prefixes)
@@ -675,6 +703,9 @@ func (w *loadWorkload) prepareCluster(ctx context.Context) (map[string]any, erro
 	}
 	cluster["streams"] = []any{map[string]any{"name": bus.Stream, "replicas": info.Config.Replicas,
 		"read": TimedRead{StartedAt: readStarted, CompletedAt: &readEnded, Object: &ref}}}
+	if w.labels != nil {
+		w.tracker.onEnvelope = w.offerStored
+	}
 	if err := w.tracker.ObserveStream(ctx, w.js, bus.Stream); err != nil {
 		return cluster, err
 	}
@@ -804,7 +835,16 @@ func workloadEnv(base []string, values map[string]string) []string {
 
 // startProgram starts generation of program, a listener or Dispatch, with the run's identities,
 // secrets and resources for it, then its build's settings, and records it (launch). The probe
-// starts through its control (workloadProbe.StartNext).
+// starts through its control (workloadProbe.StartNext). In a run that selects an observer other
+// than core, each generation of the listener's observation build (observationBuildTag) gets
+// listenerObservationAddrSetting at 127.0.0.1:0, as the probe's gets its control address
+// (probeEnv): it binds a free loopback port and names it in its log line `observation control
+// listening`, field addr, which an observer reads from the generation's spool
+// (DriverGeneration.Spool). Every other listener build refuses that setting at its start, so no
+// other listener gets it, the harness's own environment's left out. A listener generation whose
+// NATS path an observer interposed in starts with the interposition's answer as its NATS
+// addresses, and does not start where the interposition failed (interposeNATS); its entry of the
+// program map names the answer, and its operation user where it has one (operationUsers).
 func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, generation RunGeneration) (ReplicaProcess, error) {
 	host, port, err := net.SplitHostPort(generation.Address)
 	if err != nil {
@@ -838,6 +878,9 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 		if program.Program == programListener && !target.BeforeCounters {
 			env[cmp.Or(target.RelayLogSetting, "ENVOY_RELAY_LOG")] = "1"
 		}
+		if program.Program == programListener && w.driver().observed() && slices.Contains(target.Tags, observationBuildTag) {
+			env[listenerObservationAddrSetting] = "127.0.0.1:0"
+		}
 	}
 	if program.Edge {
 		// Edge mode refuses the webhook routes and their apps' settings.
@@ -852,14 +895,60 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 			break
 		}
 	}
+	base, fields := os.Environ(), map[string]any{"mode": program.Mode, "machine_id": user.MachineID, "edge": program.Edge}
+	if program.Program == programListener {
+		base = slices.DeleteFunc(base, func(entry string) bool { return strings.HasPrefix(entry, listenerObservationAddrSetting+"=") })
+		urls, interposed, err := w.interposeNATS(ctx, program, generation)
+		if err != nil {
+			return ReplicaProcess{}, err
+		}
+		if interposed != "" {
+			env["NATS_URLS"], env["ENVOY_NATS_URLS"], fields["interposed_nats_url"] = urls, urls, interposed
+		}
+		if operation, ok := w.operationUsers[generation.InstanceID]; ok {
+			fields["operation_client"] = map[string]any{"nats_user": operation.Name, "inbox_prefix": operation.InboxPrefix}
+		}
+	}
 	w.clients[generation.InstanceID] = &listenerclient.Client{URL: "http://" + generation.Address, Token: w.apiToken, HTTP: w.opts.HTTP}
 	if program.Program == programDispatch {
 		w.questionURL = "http://" + generation.Address
 	}
-	replica, _, err := w.launch(ctx, program, generation, os.Environ(), env, map[string]any{
-		"mode": program.Mode, "machine_id": user.MachineID, "edge": program.Edge,
-	}, nil)
+	replica, child, err := w.launch(ctx, program, generation, base, env, fields, nil)
+	if child != nil && program.Program == programListener {
+		w.labels.started(generation.InstanceID, strings.TrimSpace(env["ENVOY_MACHINE_ID"]))
+	}
 	return replica, err
+}
+
+// interposeNATS asks the observer's listener NATS interposition (LoadDriver.InterposeListenerNATS),
+// where the run has one, for the NATS address of generation of program, a listener, before its
+// start: it calls the interposition with the generation and the generation's user and password at
+// the run's observer server, which no event stops, and answers urls, the answer, one NATS URL, and
+// interposed, that URL without its user and password, which the generation's entry of the program
+// map names. Both are empty in a run with no interposition. An interposition that fails, or answers
+// no NATS URL with a host, is an error naming the generation, which is then not started; the error
+// never quotes the answer, which holds the password.
+func (w *loadWorkload) interposeNATS(ctx context.Context, program RunProgram, generation RunGeneration) (urls, interposed string, err error) {
+	observer, interpose := w.driver().interposition()
+	if interpose == nil {
+		return "", "", nil
+	}
+	server, err := w.server(w.oc.Run.Run.ObserverServer)
+	if err != nil {
+		return "", "", err
+	}
+	g := DriverGeneration{Program: program.Program, InstanceID: generation.InstanceID, MachineID: program.MachineID, Edge: program.Edge,
+		Address: generation.Address, InboxPrefix: generation.InboxPrefix, NATSUser: generation.NATSUser}
+	answer, err := interpose(ctx, g, w.natsURL(server, generation.NATSUser))
+	if err != nil {
+		return "", "", fmt.Errorf("load workload: listener generation %s is not started: observer %s's NATS interposition failed: %w", generation.InstanceID, observer, err)
+	}
+	address, err := url.Parse(answer)
+	if err != nil || address.Host == "" || strings.Contains(answer, ",") {
+		return "", "", fmt.Errorf("load workload: listener generation %s is not started: observer %s's NATS interposition answered no one NATS URL with a host", generation.InstanceID, observer)
+	}
+	address.User = nil
+	return answer, address.String(), nil
 }
 
 // home is the HOME of generation's process: a directory of its own under the work directory.
@@ -2279,11 +2368,15 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 // abandonSessions ends the run's session driver, once, and stops no session
 // (ListenerSessions.Abandon): it hands back no role and deletes no session, since the cluster ends
 // with the run's Job, so a stop would serve nothing. It is nothing where no step made the driver or
-// the driver has already ended.
+// the driver has already ended. A run whose driver is observed keeps the abandoned sessions for
+// the record so far (recordedSessions).
 func (w *loadWorkload) abandonSessions() {
 	if sessions := w.sessions; sessions != nil {
 		w.recordMu.Lock()
 		w.sessions = nil
+		if w.driver().observed() {
+			w.abandoned = sessions
+		}
 		w.recordMu.Unlock()
 		sessions.Abandon()
 	}
@@ -2295,6 +2388,18 @@ func (w *loadWorkload) currentSessions() *workloadSessions {
 	w.recordMu.Lock()
 	defer w.recordMu.Unlock()
 	return w.sessions
+}
+
+// recordedSessions is the run's sessions as the record so far reads them (DriverView.Record): the
+// running ones, and once the run abandoned them, the abandoned ones, whose frames, registrations,
+// arrivals, specs and ledger stay as they were at the cut; nil before the first step.
+func (w *loadWorkload) recordedSessions() *workloadSessions {
+	w.recordMu.Lock()
+	defer w.recordMu.Unlock()
+	if w.sessions != nil {
+		return w.sessions
+	}
+	return w.abandoned
 }
 
 // workloadSessionConcurrency bounds parallel session starts and role binds, so 2,169 sessions
@@ -3126,6 +3231,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	w.publishAcks, w.fetchTimes = w.publishAcks[:0], w.fetchTimes[:0]
 	scope := answerScope{phase: phase.Name, step: index}
 	ctx = context.WithValue(ctx, answerScopeKey{}, scope)
+	if w.labels != nil {
+		w.labels.begin(w.runningListeners())
+	}
 	replayRate := w.replayRate(phase.Name)
 	if replayRate > 0 {
 		// The corpus replays in place of the profile's webhook axis (README "replay_rate_per_s").
@@ -3146,7 +3254,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 					return nil, fmt.Errorf("load workload: no authorization for session %s", id)
 				}
 				return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
-			}, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(),
+			}, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(), observed: w.driver().observed(),
 		})
 		if err != nil {
 			return err
@@ -3438,6 +3546,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			"stream_bytes_read": bytesRead, "stream_bytes_per_delivered": StreamBytesPerDeliveredMessage(bytesRead, counts.Delivered),
 			"events": eventNames, "fault": faultName, "session_stops": stops,
 			"registration_transcripts": registrations, "recipient_transcripts": frames,
+		}
+		if w.labels != nil {
+			phaseRecord["offered_labels"] = w.labels.take()
 		}
 		w.recordMu.Lock()
 		for _, record := range records {
@@ -3778,8 +3889,10 @@ const (
 	// long as the setting holds, which is until the listener's keeper puts the deployment's MaxAge
 	// back, within one keeper period: so the fault removes only what has gone unread that long.
 	faultExpiryAge = 10 * time.Second
-	// faultExpiryWait is how long after its sends expired_or_restored_stream lowers MaxAge: past
-	// faultExpiryAge, so its messages, unread since, are among those the server removes.
+	// faultExpiryWait is the offset of expired_or_restored_stream's second step, which lowers MaxAge,
+	// from its first, which sends its messages, each step at its offset from the measured window's
+	// start (StoreFaultStep): past faultExpiryAge, so its messages, unread since, are among those the
+	// server removes.
 	faultExpiryWait = 20 * time.Second
 	// faultKeeperPeriod is the listener's keeper period (internal/bus keeper.go,
 	// defaultKeepInterval): at most this long after the fault lowers MaxAge, the keeper puts the
@@ -4403,6 +4516,9 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 		known[HarnessObserverUser] = ProgramObserver
 		known[HarnessUser] = ProgramHarness
 	}
+	// An operation user's connection carries the name its own client gives it, so the tally files
+	// its advisories by its user, under its generation's connection name.
+	users := map[string]string{}
 	for _, program := range w.oc.Run.Run.Programs {
 		kind := ProgramListener
 		switch {
@@ -4416,6 +4532,9 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 		}
 		for _, generation := range program.Generations {
 			known[programConnectionName(program, generation)] = kind
+			if operation, ok := w.operationUsers[generation.InstanceID]; ok {
+				users[operation.Name] = programConnectionName(program, generation)
+			}
 		}
 	}
 	for _, user := range w.auth.Users {
@@ -4435,7 +4554,7 @@ func (w *loadWorkload) startAudit(ctx context.Context) error {
 		pending.PendingMsgs = limit
 	}
 	engine, err := NewAuditEngine(AuditEngineConfig{
-		Servers: names, Accounts: w.auth.Accounts(), NoJetStreamAccounts: noJS, KnownClients: known,
+		Servers: names, Accounts: w.auth.Accounts(), NoJetStreamAccounts: noJS, KnownClients: known, ClientUsers: users,
 		MarkerPrefix: "envoyload-marker-", Reads: a.reads, Clock: w.opts.AuditClock,
 		StoreObject: func(ctx context.Context, name string, data []byte) (ObjectRef, error) {
 			return w.oc.Recorder.Store.InsertOnce(ctx, name, "application/json", data)
@@ -5988,15 +6107,24 @@ type DriverHook func(ctx context.Context, v *DriverView) error
 
 // LoadDriver is the handle a load run's observers take on its driver (ObserverContext.Driver). An
 // observer registers its hooks in Prepare (On); at each moment the run reaches, the driver runs them
-// with a view of the run (DriverView). Apart from the settle the run makes anyway and the driver-held
-// parts of the reader cases (DriverView.ReaderCases), nothing it gives changes the run's offered
-// load, its events or its faults. A run whose observers are core alone runs no hook.
+// with a view of the run (DriverView). Apart from the settle the run makes anyway, the driver-held
+// parts of the reader cases (DriverView.ReaderCases), a listener NATS interposition
+// (InterposeListenerNATS) and the operation clients' users (DriverView.OperationClient), nothing it
+// gives changes the run's offered load, its events or its faults. A run whose observers are core
+// alone runs no hook.
 type LoadDriver struct {
 	// watched is whether the run selects an observer other than core: only such a run makes the
 	// observer user (NewObserverUser) and keeps its settle for the observers.
 	watched bool
 	// readerCases is whether a check of the run holds a reader case (readerCaseRun).
 	readerCases bool
+	// variant is the run's variant, whose gauge_binding_expiry alone takes a listener NATS
+	// interposition (InterposeListenerNATS).
+	variant string
+	// operationClients is whether the run declares an operation user for each listener generation
+	// (operationUser): it selects an observer other than core, its checks hold
+	// operationClientCheck and its listener build is the observation build (observationBuildTag).
+	operationClients bool
 	// settled closes once settle holds the run's last settle (publishSettle); ended closes once the
 	// run's workload has ended (end).
 	settled chan struct{}
@@ -6006,12 +6134,15 @@ type LoadDriver struct {
 	// mu guards what follows. preparing is the observer whose Prepare runs, "" outside Prepare;
 	// refusals are that observer's refused registrations; late the registrations refused outside
 	// Prepare that no moment has reported; hooks every registered hook, in the run's observer order
-	// and then each observer's registration order.
-	mu        sync.Mutex
-	preparing string
-	refusals  []error
-	late      []error
-	hooks     []driverHook
+	// and then each observer's registration order; interposer the run's listener NATS interposition,
+	// nil for none, and interposedBy the observer that registered it.
+	mu           sync.Mutex
+	preparing    string
+	refusals     []error
+	late         []error
+	hooks        []driverHook
+	interposer   ListenerNATSInterposer
+	interposedBy string
 }
 
 // driverHook is one registered hook: its observer, its moment and its function.
@@ -6021,13 +6152,22 @@ type driverHook struct {
 	hook     DriverHook
 }
 
+// operationClientCheck is the check whose runs of the listener's observation build declare an
+// operation user for each listener generation (DriverView.OperationClient).
+const operationClientCheck = "h-v-traffic"
+
 // newLoadDriver is the driver of eff, a run of executor load, which no observer has prepared on.
 func newLoadDriver(eff *EffectiveRun) *LoadDriver {
+	observationListener := slices.ContainsFunc(eff.Builds, func(b BuildSpec) bool {
+		return b.Program == programListener && slices.Contains(b.Tags, observationBuildTag)
+	})
 	return &LoadDriver{
-		watched:     slices.ContainsFunc(eff.Observers, func(name string) bool { return name != ObserverCore }),
-		readerCases: readerCaseRun(eff.Run.Checks),
-		settled:     make(chan struct{}),
-		ended:       make(chan struct{}),
+		watched:          eff.watched(),
+		readerCases:      readerCaseRun(eff.Run.Checks),
+		variant:          eff.Run.Variant,
+		operationClients: eff.watched() && slices.Contains(eff.Run.Checks, operationClientCheck) && observationListener,
+		settled:          make(chan struct{}),
+		ended:            make(chan struct{}),
 	}
 }
 
@@ -6050,6 +6190,52 @@ func (d *LoadDriver) On(m DriverMoment, hook DriverHook) {
 	default:
 		d.hooks = append(d.hooks, driverHook{observer: d.preparing, moment: m, hook: hook})
 	}
+}
+
+// ListenerNATSInterposer is an observer's interposition in the NATS path of a run's listeners
+// (LoadDriver.InterposeListenerNATS). The run calls it before it starts each listener generation g,
+// whose process has not started (g.StartedAt is zero and g.Spool nil), with natsURL, one NATS URL
+// that carries g's NATS user and its password, and starts g with the answer as its NATS_URLS and
+// ENVOY_NATS_URLS: one NATS URL that carries those credentials, such as a relay's to natsURL's
+// server. An error, or an answer that is no NATS URL with a host, keeps g from starting.
+type ListenerNATSInterposer func(ctx context.Context, g DriverGeneration, natsURL string) (string, error)
+
+// InterposeListenerNATS registers f, for the observer whose Prepare runs, as the run's interposition
+// in the NATS path of each of its listener generations, the first and every later one, the edge's
+// among them: the run calls f before each start, with natsURL at the run's observer server, which no
+// event stops, and the generation's entry of the program map names the answer, its user and
+// password left out, as interposed_nats_url. A generation whose call fails is not started, and the
+// run fails, naming the generation. A run takes one interposition, and only a run of variant
+// gauge_binding_expiry takes it: a second one, a nil f, and one in a run of any other variant fail
+// the observer's Prepare, naming why; one registered outside Prepare is refused, and the run fails
+// at its next moment, or at its end, naming why. Every other run starts its listeners with the
+// run's servers as their NATS addresses.
+func (d *LoadDriver) InterposeListenerNATS(f ListenerNATSInterposer) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case d.preparing == "":
+		d.late = append(d.late, errors.New("a listener NATS interposition was registered outside an observer's Prepare, and is refused"))
+	case d.variant != VariantGaugeBindingExpiry:
+		d.refusals = append(d.refusals, fmt.Errorf("the listener NATS interposition is refused: only a run of variant %s takes one, and this run's is %q", VariantGaugeBindingExpiry, d.variant))
+	case f == nil:
+		d.refusals = append(d.refusals, errors.New("the listener NATS interposition is refused: it has no function"))
+	case d.interposer != nil:
+		d.refusals = append(d.refusals, fmt.Errorf("the listener NATS interposition is refused: observer %s registered the run's one already", d.interposedBy))
+	default:
+		d.interposer, d.interposedBy = f, d.preparing
+	}
+}
+
+// interposition is the run's listener NATS interposition and the observer that registered it, nil
+// for none and for a nil driver.
+func (d *LoadDriver) interposition() (string, ListenerNATSInterposer) {
+	if d == nil {
+		return "", nil
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.interposedBy, d.interposer
 }
 
 // prepare marks observer's Prepare as running: On registers its hooks. It is nothing on a nil
@@ -6078,6 +6264,12 @@ func (d *LoadDriver) prepared() error {
 // observed is whether d's run selects an observer other than core; false for a nil driver.
 func (d *LoadDriver) observed() bool {
 	return d != nil && d.watched
+}
+
+// declaresOperationUsers is whether d's run declares an operation user for each listener
+// generation (LoadDriver.operationClients); false for a nil driver.
+func (d *LoadDriver) declaresOperationUsers() bool {
+	return d != nil && d.operationClients
 }
 
 // end marks the run's workload as ended, so a wait for the settle answers at once, and answers each
@@ -6409,7 +6601,9 @@ func (w *loadWorkload) server(name string) (WorkloadServer, error) {
 
 // DriverGeneration is one program generation of the run whose process runs: its program, instance
 // id, machine id (empty for Dispatch and the probe), whether it is the edge listener, its address,
-// where its /metrics answers, its inbox prefix and NATS user, and when its process started.
+// where its /metrics answers, its inbox prefix and NATS user, when its process started, and its
+// process's output spool, as ProbeGeneration.Spool is the probe's: its stdout and stderr, which
+// ProcessSpool.Snapshot reads while the process runs.
 type DriverGeneration struct {
 	Program     string
 	InstanceID  string
@@ -6419,6 +6613,7 @@ type DriverGeneration struct {
 	InboxPrefix string
 	NATSUser    string
 	StartedAt   time.Time
+	Spool       *ProcessSpool
 }
 
 // Generations is each program generation whose process runs now, in the run file's order.
@@ -6440,7 +6635,7 @@ func (v *DriverView) Generations() []DriverGeneration {
 			}
 			running = append(running, DriverGeneration{Program: program.Program, InstanceID: generation.InstanceID, MachineID: program.MachineID,
 				Edge: program.Edge, Address: generation.Address, InboxPrefix: generation.InboxPrefix, NATSUser: generation.NATSUser,
-				StartedAt: child.Output().StartedAt})
+				StartedAt: child.Output().StartedAt, Spool: child})
 		}
 	}
 	return running
@@ -6450,18 +6645,7 @@ func (v *DriverView) Generations() []DriverGeneration {
 // bearer the run's programs admit. An answer other than 200, an empty body, and a body that ends
 // before its whole length are errors, never a partial read.
 func (v *DriverView) Metrics(ctx context.Context, instanceID string) ([]byte, error) {
-	_, generation, ok := v.w.generationOf(instanceID)
-	v.w.sampleMu.Lock()
-	child := v.w.children[instanceID]
-	v.w.sampleMu.Unlock()
-	running := ok && child != nil
-	if running {
-		select {
-		case <-child.Done():
-			running = false
-		default:
-		}
-	}
+	generation, running := v.w.runningGeneration(instanceID)
 	if !running {
 		return nil, fmt.Errorf("driver view: %s is no running generation of the run", instanceID)
 	}
@@ -6486,6 +6670,65 @@ func (v *DriverView) Metrics(ctx context.Context, instanceID string) ([]byte, er
 		return nil, fmt.Errorf("driver view: the /metrics of %s holds %d bytes of its %d", instanceID, len(body), response.ContentLength)
 	}
 	return body, nil
+}
+
+// runningGeneration is the run file's generation instanceID, and whether its process runs now.
+func (w *loadWorkload) runningGeneration(instanceID string) (RunGeneration, bool) {
+	_, generation, ok := w.generationOf(instanceID)
+	w.sampleMu.Lock()
+	child := w.children[instanceID]
+	w.sampleMu.Unlock()
+	if !ok || child == nil {
+		return generation, false
+	}
+	select {
+	case <-child.Done():
+		return generation, false
+	default:
+		return generation, true
+	}
+}
+
+// OperationClient is what a listener generation's observation build takes, on its control route
+// POST /test/jsapi, to open its second client (bus.NewAPIObservationClient's url, prefix and seed):
+// URL, the run's observer server, which no event stops, with the generation's operation user and
+// its password, the one URL the route dials; Seed, empty, since that user signs in with the password
+// URL carries; and InboxPrefix, the operation user's own. NATSUser is that user, by which a server's
+// /connz (authorized_user) and the generation's entry of the program map (operation_client) name
+// the client's connection.
+type OperationClient struct {
+	URL         string
+	Seed        string
+	InboxPrefix string
+	NATSUser    string
+}
+
+// OperationClient is the operation client of the running listener generation instanceID, given
+// only in a run that selects an observer other than core, whose checks hold h-v-traffic and whose
+// listener build is the observation build (envoy_observation_test). Each listener generation of
+// such a run has an operation user of its own (operationUser): the generation's own grant, under
+// the name <nats_user>-operation with the inbox prefix _OPERATION.<instance_id>, which the observer
+// user subscribes too, so the servers, the program map and the audit count the client's connection
+// and requests as that generation's. It fails in every other run, which declares no such user, for
+// a generation whose process does not run, and where ctx has ended.
+func (v *DriverView) OperationClient(ctx context.Context, instanceID string) (OperationClient, error) {
+	if err := ctx.Err(); err != nil {
+		return OperationClient{}, err
+	}
+	w := v.w
+	if !w.driver().declaresOperationUsers() {
+		return OperationClient{}, fmt.Errorf("driver view: the run declares no operation client: only a run whose checks hold %s and whose listener build has the tag %s does",
+			operationClientCheck, observationBuildTag)
+	}
+	user, ok := w.operationUsers[instanceID]
+	if _, running := w.runningGeneration(instanceID); !ok || !running {
+		return OperationClient{}, fmt.Errorf("driver view: %s is no running listener generation of the run", instanceID)
+	}
+	server, err := w.server(w.oc.Run.Run.ObserverServer)
+	if err != nil {
+		return OperationClient{}, err
+	}
+	return OperationClient{URL: w.natsURL(server, user.Name), InboxPrefix: user.InboxPrefix, NATSUser: user.Name}, nil
 }
 
 // DriverSettle is the settle side A runs after the last phase (README "Finalization", step 1): the
@@ -6535,6 +6778,19 @@ func (s DriverSettle) clone() DriverSettle {
 // ends. The settle is the run's own, which stops the producers once: reading it stops nothing.
 func (v *DriverView) Settle(ctx context.Context) (DriverSettle, error) {
 	return v.w.driver().awaitSettle(ctx)
+}
+
+// StoredThrough waits until the run's own ordered stream consumer (OfferedTracker) has recorded
+// the notification stream through seq (OfferedTracker.DrainTo), within ctx, and answers every
+// message it recorded, through seq and past it, in stream order, a copy (OfferedTracker.Stored).
+// It may be called from a hook or an observer's goroutine until the last finalizer returns; it
+// fails where ctx ends first. Once the run ended its consumer records nothing more, so a seq past
+// the last it recorded waits until ctx ends.
+func (v *DriverView) StoredThrough(ctx context.Context, seq uint64) ([]StoredMessage, error) {
+	if err := v.w.tracker.DrainTo(ctx, seq); err != nil {
+		return nil, fmt.Errorf("driver view: %w", err)
+	}
+	return v.w.tracker.Stored(), nil
 }
 
 // publishSettle keeps the last step's settle, with the census bucket's read, for the run's
@@ -6599,37 +6855,51 @@ func (w *loadWorkload) readCensus(ctx context.Context) (read CensusRead) {
 // registration_transcripts). Arrivals is each relay frame the sessions' own subscriptions received
 // since the run's first step began, before an answer policy, the admission filter or an absent
 // session's drop (ListenerSessions.Arrivals); connection probes are not frames. LiveSessions is
-// each running session's spec, its assigned listener among it. The JSON parts are as results.json
-// holds them: Programs, the program map with each generation's start and end, a kill's among them;
-// Processes; Events, Faults and Drives, the record of each event, fault and drive of the steps that
-// ended, with the moves and evidence each recorded; ConsumerReads and the last consumer read, as
-// its consumers line holds it; Phases, each step's live sessions, offered load and counts; and the
-// rule evaluator's section, its intervals among it. BaselineSeries is each series a generation of a
-// baseline build (`commit: baseline`) served at the evaluator's start, by instance id.
+// each running session's spec, its assigned listener among it. After the workload cut, until the
+// last finalizer returns, these four are what the run's sessions held when the run abandoned them.
+// The JSON parts are as results.json holds them: Programs, the program map with each generation's
+// start and end, a kill's among them; Processes; Events, Faults and Drives, the record of each
+// event, fault and drive of the steps that ended, with the moves and evidence each recorded;
+// ConsumerReads and the last consumer read, as its consumers line holds it; Phases, each step's
+// live sessions, offered load, counts and offered label values; and the rule evaluator's section,
+// its intervals among it. BaselineSeries is each series a generation of a baseline build
+// (`commit: baseline`) served at the evaluator's start, by instance id. Ledger is the session
+// driver's registrations and role claims over the whole run (DriverLedger), and RoleSends each send
+// to a role the run made, in the order sent (DriverRoleSend). ConnectionGaps is each slow-consumer
+// error, disconnect and reconnect the sessions' own connections reported since the first step began
+// (ConnectionGap), and SubscriptionDrops each open relay subscription's dropped messages, read now
+// (SubscriptionDrop); each is empty, never nil, where there is none.
 type DriverRecord struct {
-	At               time.Time
-	Frames           []FrameTranscript
-	Registrations    []RegistrationTranscript
-	Arrivals         []RelayFrameArrival
-	LiveSessions     []SessionSpec
-	Programs         json.RawMessage
-	Processes        json.RawMessage
-	Events           json.RawMessage
-	Faults           json.RawMessage
-	Drives           json.RawMessage
-	ConsumerReads    json.RawMessage
-	LastConsumerRead json.RawMessage
-	Phases           json.RawMessage
-	Evaluator        json.RawMessage
-	BaselineSeries   map[string][]string
+	At                time.Time
+	Frames            []FrameTranscript
+	Registrations     []RegistrationTranscript
+	Arrivals          []RelayFrameArrival
+	LiveSessions      []SessionSpec
+	Programs          json.RawMessage
+	Processes         json.RawMessage
+	Events            json.RawMessage
+	Faults            json.RawMessage
+	Drives            json.RawMessage
+	ConsumerReads     json.RawMessage
+	LastConsumerRead  json.RawMessage
+	Phases            json.RawMessage
+	Evaluator         json.RawMessage
+	BaselineSeries    map[string][]string
+	Ledger            DriverLedger
+	RoleSends         []DriverRoleSend
+	ConnectionGaps    []ConnectionGap    `json:"connection_gaps"`
+	SubscriptionDrops []SubscriptionDrop `json:"subscription_drops"`
 }
 
 // Record is the run's record so far (DriverRecord).
 func (v *DriverView) Record() DriverRecord {
 	w := v.w
 	rec := DriverRecord{At: time.Now().UTC(), Frames: []FrameTranscript{}, Registrations: []RegistrationTranscript{},
-		Arrivals: []RelayFrameArrival{}, LiveSessions: []SessionSpec{}, BaselineSeries: map[string][]string{}}
-	if sessions := w.currentSessions(); sessions != nil {
+		Arrivals: []RelayFrameArrival{}, LiveSessions: []SessionSpec{}, BaselineSeries: map[string][]string{},
+		Ledger: DriverLedger{Sessions: []LedgerSession{}, Roles: []LedgerRole{}}, ConnectionGaps: []ConnectionGap{}, SubscriptionDrops: []SubscriptionDrop{}}
+	if sessions := w.recordedSessions(); sessions != nil {
+		rec.Ledger = sessions.driverLedger()
+		rec.ConnectionGaps, rec.SubscriptionDrops = sessions.connectionGapRecords()
 		rec.Frames, rec.Registrations = nonNilSlice(sessions.Transcripts()), nonNilSlice(sessions.Registrations())
 		rec.Arrivals = nonNilSlice(sessions.Arrivals())
 		sessions.mu.Lock()
@@ -6651,6 +6921,7 @@ func (v *DriverView) Record() DriverRecord {
 	programs, phases, consumerReads := workloadRaw(w.programs), slices.Clone(w.phases), w.consumerReads
 	events, faults, drives := maps.Clone(w.events), maps.Clone(w.faults), maps.Clone(w.drives)
 	rec.LastConsumerRead = bytes.Clone(w.lastConsumers)
+	rec.RoleSends = append([]DriverRoleSend{}, w.roleSends...)
 	w.recordMu.Unlock()
 	rec.Programs, rec.Processes, rec.Phases, rec.ConsumerReads = programs, workloadRaw(processes), workloadRaw(phases), workloadRaw(consumerReads)
 	rec.Events, rec.Faults, rec.Drives = workloadRaw(events), workloadRaw(faults), workloadRaw(drives)
@@ -6667,6 +6938,302 @@ func (v *DriverView) Record() DriverRecord {
 		}
 	}
 	return rec
+}
+
+// DriverRoleSend is one send to a role the run made (DriverRecord.RoleSends): the role; the path
+// its request took, as the listener's envoy_role_sends_total names it, publish for a publish to the
+// role's topic (notifications.role.<role>), the one route by which the run sends to a role; its
+// caller class and caller as the listener classes the request's credential
+// (cmd/listener/census_series.go, censusSeries.roleRequest): shared_token for the run's bearer,
+// whose caller is the source session the request names, "" where it names none; the listener
+// generation it was sent to, which answered it; when the answer came, zero while none has; and the
+// answer's status, 0 for a send that got no answer.
+type DriverRoleSend struct {
+	Role        string
+	Path        string
+	CallerClass string
+	Caller      string
+	Instance    string
+	At          time.Time
+	Status      int
+}
+
+// roleSendAnswered records the answer of the run's role send at index i (offerRequest): when it
+// came, and its status, 0 where response is nil. It is nothing for -1, a request that is no role
+// send of an observed run.
+func (w *loadWorkload) roleSendAnswered(i int, response *http.Response) {
+	if i < 0 {
+		return
+	}
+	at := time.Now().UTC()
+	w.recordMu.Lock()
+	defer w.recordMu.Unlock()
+	w.roleSends[i].At = at
+	if response != nil {
+		w.roleSends[i].Status = response.StatusCode
+	}
+}
+
+// OfferedLabel is the values one step offered of one label of the listener's that a series keeps
+// whole: each value the step's own requests and messages carried, as the listener labels them
+// (stepLabels). A phase record's offered_labels holds one for each of offeredLabelNames.
+type OfferedLabel struct {
+	Metric string   `json:"metric"`
+	Label  string   `json:"label"`
+	Values []string `json:"values"`
+}
+
+// offeredLabelNames are the metric and label of each OfferedLabel of a phase record, in its order.
+var offeredLabelNames = [][2]string{
+	{"envoy_registrations_total", "plugin"}, {"envoy_registrations_total", "plugin_version"},
+	{"envoy_live_sessions", "plugin"}, {"envoy_live_sessions", "plugin_version"},
+	{"envoy_webhook_deliveries_total", "route"}, {"envoy_webhook_deliveries_total", "event"}, {"envoy_webhook_deliveries_total", "hook"},
+	{"envoy_messages_received_total", "source"}, {"envoy_messages_received_total", "topic_prefix"},
+	{"envoy_listener_requests_total", "path"},
+	{"envoy_webhook_body_refused_total", "path"},
+	{"envoy_listener_start_time_seconds", "machine"},
+}
+
+// stepLabels is the values each step offered of offeredLabelNames, which only a run whose driver is
+// observed keeps: from the step's start (begin) until its phase record takes them (take), the
+// values each request the run sent a listener generation carried (offerRequest), the source and
+// topic prefix of each message the stream stored (offerStored), and the machine of each listener
+// generation that ran in the step (started). A value offered while no step is open is no step's.
+type stepLabels struct {
+	mu     sync.Mutex
+	open   bool
+	values map[[2]string]map[string]bool
+	// machines is the ENVOY_MACHINE_ID the run gave each listener generation it started, by
+	// instance id: the machine label of the generation's envoy_listener_start_time_seconds.
+	machines map[string]string
+}
+
+func newStepLabels() *stepLabels {
+	return &stepLabels{values: map[[2]string]map[string]bool{}, machines: map[string]string{}}
+}
+
+// begin opens a step, at whose start the listener generations running run.
+func (l *stepLabels) begin(running []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.open = true
+	clear(l.values)
+	for _, instance := range running {
+		if machine, ok := l.machines[instance]; ok {
+			l.addLocked("envoy_listener_start_time_seconds", "machine", machine)
+		}
+	}
+}
+
+// started keeps the machine of the listener generation instance, which just started, and offers it
+// in the open step. It is nothing for a run of core alone, which keeps no label.
+func (l *stepLabels) started(instance, machine string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.machines[instance] = machine
+	l.addLocked("envoy_listener_start_time_seconds", "machine", machine)
+}
+
+// add offers value of metric's label in the open step. It is nothing for a run of core alone.
+func (l *stepLabels) add(metric, label, value string) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.addLocked(metric, label, value)
+}
+
+// addLocked is add with l.mu held.
+func (l *stepLabels) addLocked(metric, label, value string) {
+	if !l.open {
+		return
+	}
+	name := [2]string{metric, label}
+	if l.values[name] == nil {
+		l.values[name] = map[string]bool{}
+	}
+	l.values[name][value] = true
+}
+
+// take closes the open step and answers what it offered of each of offeredLabelNames, in order,
+// each label's values sorted.
+func (l *stepLabels) take() []OfferedLabel {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.open = false
+	offered := make([]OfferedLabel, 0, len(offeredLabelNames))
+	for _, name := range offeredLabelNames {
+		offered = append(offered, OfferedLabel{Metric: name[0], Label: name[1], Values: nonNilSlice(slices.Sorted(maps.Keys(l.values[name])))})
+	}
+	return offered
+}
+
+// runningListeners is the instance id of each listener generation whose process runs now, the
+// edge's among them.
+func (w *loadWorkload) runningListeners() []string {
+	var running []string
+	w.sampleMu.Lock()
+	defer w.sampleMu.Unlock()
+	for _, program := range w.oc.Run.Run.Programs {
+		if program.Program != programListener {
+			continue
+		}
+		for _, generation := range program.Generations {
+			child := w.children[generation.InstanceID]
+			if child == nil {
+				continue
+			}
+			select {
+			case <-child.Done():
+			default:
+				running = append(running, generation.InstanceID)
+			}
+		}
+	}
+	return running
+}
+
+// listenerGenerationAt is the instance id of the run file's listener generation whose address is
+// address, "" where none has it. No two generations of a run file share an address.
+func (w *loadWorkload) listenerGenerationAt(address string) string {
+	for _, program := range w.oc.Run.Run.Programs {
+		if program.Program != programListener {
+			continue
+		}
+		for _, generation := range program.Generations {
+			if generation.Address == address {
+				return generation.InstanceID
+			}
+		}
+	}
+	return ""
+}
+
+// listenerRoutes routes a /v1 request as the listener's own /v1 mux does, with the patterns
+// cmd/listener/api.go's registerV1Routes registers at the harness's commit: the pattern it answers
+// is the path label envoy_listener_requests_total counts the request under (startingGate.route),
+// never the request's path.
+var listenerRoutes = func() *http.ServeMux {
+	mux := http.NewServeMux()
+	for _, pattern := range []string{
+		"/v1/interests/subscribe", "/v1/interests/unsubscribe", "/v1/roles/set", "/v1/roles/set-if-holder", "/v1/roles/",
+		"/v1/registry/", "/v1/sessions/{session}/successors", "/v1/legion/agents", "/v1/legion/agents/sessions/",
+		"/v1/legion/agents/roles/", "/v1/legion/projects/", "/v1/interests/", "/v1/sessions", "/v1/sessions/",
+		"/v1/sessions/{session}/relay", "/v1/messages/send", "/v1/messages/publish", "/v1", "/v1/",
+	} {
+		mux.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) {})
+	}
+	return mux
+}()
+
+// webhookLabelNone is the hook label of a Slack delivery, as internal/webhook writes it (labelNone).
+const webhookLabelNone = "none"
+
+// offerRequest takes req, a request the run sends, in a run whose driver is observed. To a listener
+// generation, it offers the values req carries of offeredLabelNames, as the listener labels them,
+// in the open step: a webhook delivery's route, event and hook (internal/webhook's series: GitHub's
+// X-GitHub-Event and X-GitHub-Hook-ID, a Slack event's kind by contracts.SlackKind and none) and
+// its path, which the body budget's refusal counts under; a /v1 request's route (listenerRoutes);
+// and a registration's plugin and plugin version, trimmed as the listener counts them, for both
+// envoy_registrations_total and envoy_live_sessions. A publish to a role's topic is a role send,
+// which it appends to the run's role sends and answers the index of (roleSendAnswered); it answers
+// -1 for every other request.
+func (w *loadWorkload) offerRequest(req *http.Request) int {
+	if !w.driver().observed() {
+		return -1
+	}
+	instance := w.listenerGenerationAt(req.URL.Host)
+	if instance == "" {
+		return -1
+	}
+	path := req.URL.Path
+	switch {
+	case path == "/webhook/github":
+		w.offerWebhook(path, "github", req.Header.Get("X-GitHub-Event"), req.Header.Get("X-GitHub-Hook-ID"))
+		return -1
+	case path == "/webhook/slack":
+		var payload map[string]any
+		_ = json.Unmarshal(requestBody(req), &payload)
+		w.offerWebhook(path, "slack", contracts.SlackKind(payload), webhookLabelNone)
+		return -1
+	case path != "/v1" && !strings.HasPrefix(path, "/v1/"):
+		return -1
+	}
+	_, route := listenerRoutes.Handler(req)
+	w.labels.add("envoy_listener_requests_total", "path", route)
+	if req.Method != http.MethodPost || (route != "/v1/interests/subscribe" && route != "/v1/messages/publish") {
+		return -1
+	}
+	var body struct {
+		Topic         string `json:"topic"`
+		SourceSession string `json:"source_session"`
+		Plugin        string `json:"plugin"`
+		PluginVersion string `json:"plugin_version"`
+	}
+	if json.Unmarshal(requestBody(req), &body) != nil {
+		return -1
+	}
+	if route == "/v1/interests/subscribe" {
+		for _, metric := range []string{"envoy_registrations_total", "envoy_live_sessions"} {
+			w.labels.add(metric, "plugin", strings.TrimSpace(body.Plugin))
+			w.labels.add(metric, "plugin_version", strings.TrimSpace(body.PluginVersion))
+		}
+		return -1
+	}
+	role, ok := strings.CutPrefix(body.Topic, contracts.RoleTopicPrefix)
+	if !ok {
+		return -1
+	}
+	class := metrics.Other
+	if req.Header.Get("Authorization") == "Bearer "+w.apiToken {
+		class = "shared_token"
+	}
+	w.recordMu.Lock()
+	defer w.recordMu.Unlock()
+	w.roleSends = append(w.roleSends, DriverRoleSend{Role: role, Path: "publish", CallerClass: class, Caller: body.SourceSession, Instance: instance})
+	return len(w.roleSends) - 1
+}
+
+// offerWebhook offers a webhook delivery's route, event and hook, and its path, in the open step.
+func (w *loadWorkload) offerWebhook(path, route, event, hook string) {
+	w.labels.add("envoy_webhook_deliveries_total", "route", route)
+	w.labels.add("envoy_webhook_deliveries_total", "event", event)
+	w.labels.add("envoy_webhook_deliveries_total", "hook", hook)
+	w.labels.add("envoy_webhook_body_refused_total", "path", path)
+}
+
+// requestBody is a copy of req's body, nil where req has none it can read again.
+func requestBody(req *http.Request) []byte {
+	if req.GetBody == nil {
+		return nil
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return nil
+	}
+	defer body.Close()
+	data, _ := io.ReadAll(body)
+	return data
+}
+
+// offerStored offers, in the open step, the source and topic prefix (metrics.TopicPrefix) of a
+// message the stream stored on subject, data, whose envelope is env, as a listener's delivery counts
+// it in envoy_messages_received_total: only an envelope the listener decodes (contracts.ValidateWire
+// and Envelope.Validate, as decodeStoredEnvelope reads it), and no forward copy, a message on an
+// agent subject whose envelope names another topic, which the listener acknowledges uncounted.
+func (w *loadWorkload) offerStored(subject string, data []byte, env listenerwire.Envelope) {
+	if contracts.ValidateWire(data) != nil || env.Validate() != nil {
+		return
+	}
+	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) && env.Topic != subject {
+		return
+	}
+	w.labels.add("envoy_messages_received_total", "source", env.Source)
+	w.labels.add("envoy_messages_received_total", "topic_prefix", metrics.TopicPrefix(env.Topic))
 }
 
 // Probe is the run's probe and the start of each of its generations (ProbeControl.Generations),
@@ -6776,7 +7343,19 @@ type ReaderCaseDriver struct {
 	// RecreateDurable deletes the binding durable of machine machineID (bus.ListenerDurable) as
 	// harness-admin and creates it again with the configuration it had.
 	RecreateDurable func(ctx context.Context, machineID string) error
+	// HarnessConn is the run's own harness connection, as harness-admin to the run's observer
+	// server, the one SetupContext.Conn gives a setup hook, for a census case's reads and changes of
+	// the notification stream, the census bucket and its durable, the interest bucket and the case's
+	// private test stream. It is given only in a run of a census case variant (censusCaseVariants),
+	// and nil in every other run. A case uses it only from a hook at MomentProducersStopped or
+	// MomentBeforeEndStop, once the profile's producers have stopped, and never closes it: the run
+	// closes it at its end.
+	HarnessConn *nats.Conn
 }
+
+// censusCaseVariants are the variants of the census reader cases, whose runs give a case the
+// run's harness connection (ReaderCaseDriver.HarnessConn).
+var censusCaseVariants = []string{VariantCensusEligibility, VariantCensusRecordLoss, VariantCensusFullErasure, VariantCensusSameSequence}
 
 // ReaderCases is the driver-held parts of the reader cases, given only in a run whose check's
 // manifest names a reader case (readerCaseClauses), and nil in every other run.
@@ -6785,7 +7364,7 @@ func (v *DriverView) ReaderCases() *ReaderCaseDriver {
 	if d := w.driver(); d == nil || !d.readerCases {
 		return nil
 	}
-	return &ReaderCaseDriver{
+	cases := &ReaderCaseDriver{
 		Replicas:     readerCaseReplicas{work: w},
 		NextInstance: w.nextInstance,
 		Register: func(ctx context.Context, instance, sessionID string, selfSubscribed bool, topics []string) error {
@@ -6810,6 +7389,10 @@ func (v *DriverView) ReaderCases() *ReaderCaseDriver {
 		DeliverRole:     w.deliverRole,
 		RecreateDurable: w.recreateDurable,
 	}
+	if slices.Contains(censusCaseVariants, w.oc.Run.Run.Variant) {
+		cases.HarnessConn = w.conn
+	}
+	return cases
 }
 
 // readerCaseReplicas is the run's replica controller for the reader cases: workloadReplicas over

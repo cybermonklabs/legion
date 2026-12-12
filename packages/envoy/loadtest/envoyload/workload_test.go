@@ -97,6 +97,29 @@ type workloadTestRig struct {
 	// does (bus.SessionReplySubject), so its reply subject names that generation. A stub with none
 	// replies on a plain inbox.
 	replyInboxes map[string]string
+	// roleSets is each role claim the stubs took, and rolePublishes each publish to a role's topic;
+	// mu guards both.
+	roleSets      []workloadTestRoleSet
+	rolePublishes []workloadTestRolePublish
+}
+
+// workloadTestRoleSet is a role claim a stub listener took (POST /v1/roles/set): its role, its
+// session, and when.
+type workloadTestRoleSet struct {
+	role    string
+	session string
+	at      time.Time
+}
+
+// workloadTestRolePublish is a publish to a role's topic a stub listener took: the stub's address
+// (the request's Host), the role, the source session the request named, its Authorization header,
+// and when the stub took it.
+type workloadTestRolePublish struct {
+	host          string
+	role          string
+	sourceSession string
+	authorization string
+	at            time.Time
 }
 
 // workloadTestSubscribe is a registration a stub listener took: its session, the client instance
@@ -219,6 +242,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			}
 			r.mu.Lock()
 			r.roles[body.Role] = body.SessionID
+			r.roleSets = append(r.roleSets, workloadTestRoleSet{role: body.Role, session: body.SessionID, at: time.Now()})
 			if r.roleInstances == nil {
 				r.roleInstances = map[string]string{}
 			}
@@ -248,6 +272,8 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			r.mu.Lock()
 			if strings.HasPrefix(subject, "notifications.role.") {
 				role = strings.TrimPrefix(subject, "notifications.role.")
+				r.rolePublishes = append(r.rolePublishes, workloadTestRolePublish{host: req.Host, role: role, sourceSession: body.SourceSession,
+					authorization: req.Header.Get("Authorization"), at: time.Now()})
 				holder, held := r.roles[role]
 				if !held {
 					// Its claim was handed back: the listener keeps the message on the role's kept
@@ -370,6 +396,26 @@ func (r *workloadTestRig) sessionDeletes() []workloadTestDelete {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return slices.Clone(r.deletes)
+}
+
+// claimsOf is each claim of role the stubs took, in order.
+func (r *workloadTestRig) claimsOf(role string) []workloadTestRoleSet {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var claims []workloadTestRoleSet
+	for _, set := range r.roleSets {
+		if set.role == role {
+			claims = append(claims, set)
+		}
+	}
+	return claims
+}
+
+// publishedToRoles is each publish to a role's topic the stubs took, in order.
+func (r *workloadTestRig) publishedToRoles() []workloadTestRolePublish {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.rolePublishes)
 }
 
 // signedWithSecretIn reports whether req carries its route's signature under the secret in file:
@@ -570,7 +616,7 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 					}
 					go server.Start()
 					t.Cleanup(server.Shutdown)
-					if !server.ReadyForConnections(5 * time.Second) {
+					if !workloadTestServerReady(t, server) {
 						return errors.New("in-process NATS did not become ready")
 					}
 					user, _ := auth.User(HarnessAdminUser)
@@ -1158,7 +1204,7 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 			r.server = server
 			go server.Start()
 			t.Cleanup(server.Shutdown)
-			if !server.ReadyForConnections(5 * time.Second) {
+			if !workloadTestServerReady(t, server) {
 				return errors.New("in-process NATS did not become ready")
 			}
 			user, _ := auth.User(HarnessAdminUser)
@@ -4872,4 +4918,17 @@ func TestReplayTimingSummariesUseTheWrittenDeliveryObservations(t *testing.T) {
 			}
 		})
 	}
+}
+
+// workloadTestServerReady is whether server, just started, accepts connections before the test
+// gives up (testwait.GiveUpAt): beside the rest of a CI leg's tests, a server can take longer to
+// become ready than any fixed few seconds.
+func workloadTestServerReady(t testing.TB, server *natsserver.Server) bool {
+	end, bounded := testwait.GiveUpAt(t)
+	for !server.ReadyForConnections(time.Second) {
+		if bounded && !time.Now().Before(end) {
+			return false
+		}
+	}
+	return true
 }

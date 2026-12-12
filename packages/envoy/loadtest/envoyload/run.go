@@ -53,8 +53,14 @@ const (
 	questionMapAxis       = "question_map_per_s"
 	faultBuildTag         = "envoyharnessfault"
 	// observationBuildTag is the tag of a program's observation build, which only tests build: the
-	// probe's serves its control on ENVOY_PROBE_CONTROL_ADDR (cmd/envoy-probe/clock_observation.go).
+	// probe's serves its control on ENVOY_PROBE_CONTROL_ADDR (cmd/envoy-probe/clock_observation.go),
+	// the listener's on listenerObservationAddrSetting (cmd/listener/observation_hooks_control.go).
 	observationBuildTag = "envoy_observation_test"
+	// listenerObservationAddrSetting is the address the listener's observation build serves its
+	// control on, which every other listener build refuses at its start (cmd/listener's
+	// observationAddrSetting). The driver sets it (loadWorkload.startProgram), so a listener build's
+	// settings never name it (runCheck.builds).
+	listenerObservationAddrSetting = "ENVOY_OBSERVATION_ADDR"
 )
 
 // RunFile is a run file as written (README "The run file"). ParseRunFile decodes it strictly: a
@@ -357,6 +363,12 @@ func (e *EffectiveRun) Meta(file string, data []byte) (RunMeta, error) {
 		MustPass:          e.Run.MustPass,
 		Knobs:             maps.Clone(e.Run.Knobs),
 	}, nil
+}
+
+// watched is whether the run selects an observer other than core: only such a run makes the
+// observer user and keeps the records only its observers read.
+func (e *EffectiveRun) watched() bool {
+	return slices.ContainsFunc(e.Observers, func(name string) bool { return name != ObserverCore })
 }
 
 // Observer is one observer a run starts (README "observers"). Prepare runs once started.json is
@@ -663,7 +675,8 @@ func (c *runCheck) observers(file, override []string) (effective, saved []string
 
 // builds checks each build as BuildProgram will take it. A baseline build keeps every rule of a
 // build from a commit; only its commit waits for the render. A probe build's settings are its
-// timing alone (probeBuildSettings).
+// timing alone (probeBuildSettings), and a listener build's never name the observation build's
+// control address, which the driver sets (listenerObservationAddrSetting).
 func (c *runCheck) builds(builds []RunBuild) []BuildSpec {
 	specs := make([]BuildSpec, 0, len(builds))
 	for i, b := range builds {
@@ -682,6 +695,9 @@ func (c *runCheck) builds(builds []RunBuild) []BuildSpec {
 		}
 		if b.Program == programProbe {
 			c.probeBuildSettings(i, b.Settings)
+		}
+		if _, named := b.Settings[listenerObservationAddrSetting]; named && b.Program == programListener {
+			c.add("builds[%d] (listener): setting %s names a resource of the run, which the driver sets", i, listenerObservationAddrSetting)
 		}
 		for _, p := range b.Controls {
 			if !controlPath(p) {
@@ -960,6 +976,9 @@ func (c *runCheck) programs(rf *RunFile) programIndex {
 			c.ownIdentity(prefixes, "inbox_prefix", g.InboxPrefix, gw)
 			if observerInbox(g.InboxPrefix) {
 				c.add("%s: inbox_prefix %q lies inside the harness observer's own, %s", gw, g.InboxPrefix, observerInboxPrefix)
+			}
+			if operationInbox(g.InboxPrefix) {
+				c.add("%s: inbox_prefix %q lies inside the operation clients' own, %s", gw, g.InboxPrefix, operationInboxPrefix)
 			}
 			c.ownIdentity(users, "nats_user", g.NATSUser, gw)
 		}
@@ -1766,7 +1785,7 @@ func newDriverAttempt(ctx context.Context, o runOptions, eff *EffectiveRun, meta
 		controlsDir: controlsRoot(harnessDir),
 		bound:       bound,
 		fetch:       CraneExport{}.Fetch,
-		build:       GitBuild{Repo: harnessDir, WorkDir: filepath.Join(o.WorkDir, "builds")}.Build,
+		build:       GitBuild{Repo: harnessDir, WorkDir: filepath.Join(o.WorkDir, "builds"), ServedSeries: eff.watched()}.Build,
 		workload:    buildLoadWorkload,
 	}
 	a.external = func(ctx context.Context, builds []BuildResult) (ExternalTestConfig, error) {

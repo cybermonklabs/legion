@@ -1232,7 +1232,7 @@ func ReadAttemptState(ctx context.Context, store ObjectReader, runPrefix string,
 		}
 	}
 	if len(pods) == 0 {
-		return RunState{}, fmt.Errorf("no attempt under %s", runPrefix)
+		return RunState{}, fmt.Errorf("%w under %s", errNoAttempt, runPrefix)
 	}
 	attempts := make([]AttemptState, 0, len(pods))
 	for uid, p := range pods {
@@ -1380,23 +1380,34 @@ type FolderResults struct {
 	APIProof *FolderObject
 }
 
+// ErrNoResults is NewestResults' error for a run whose newest attempt holds no results.json, an
+// attempt still running, failed or killed, and for a run with no attempt. Every other error it
+// answers is a read that failed or a name it refuses.
+var ErrNoResults = errors.New("results folder: the newest attempt holds no results.json")
+
+// errNoAttempt is ReadAttemptState's error for a run prefix that holds no attempt.
+var errNoAttempt = errors.New("no attempt")
+
 // NewestResults reads run's newest attempt, the one ReadAttemptState finds, and its results.json
 // and artifacts/api-proof.tgz, each at the generation the folder lists. Its generations and its
 // results.json are those of ReadAttemptState's own listing and read; only the API proof is read
-// again. A run id that is not one run id, a run with no attempt, and a newest attempt with no
-// results.json are errors.
+// again. A run id that is not one run id is an error; a run with no attempt and a newest attempt
+// with no results.json are errors that wrap ErrNoResults.
 func (f *ResultsFolder) NewestResults(ctx context.Context, run string) (FolderResults, error) {
 	if !runIDPattern.MatchString(run) {
 		return FolderResults{}, fmt.Errorf("results folder: %q is no run id", run)
 	}
 	kept := &keptAttemptReader{folderReader: f.reader, results: map[string][]byte{}}
 	state, err := ReadAttemptState(ctx, kept, RunPrefix(f.folder, run), false)
-	if err != nil {
+	switch {
+	case errors.Is(err, errNoAttempt):
+		return FolderResults{}, fmt.Errorf("%w: %w", ErrNoResults, err)
+	case err != nil:
 		return FolderResults{}, err
 	}
 	newest := state.Newest
 	if newest.EndObject != resultsObject {
-		return FolderResults{}, fmt.Errorf("results folder: the newest attempt of run %s, pod %s, holds no %s: its state is %s", run, newest.PodUID, resultsObject, newest.State)
+		return FolderResults{}, fmt.Errorf("%w: the newest attempt of run %s, pod %s, is %s", ErrNoResults, run, newest.PodUID, newest.State)
 	}
 	attempt := AttemptPrefix(f.folder, run, newest.PodUID)
 	listed := map[string]ObjectInfo{}

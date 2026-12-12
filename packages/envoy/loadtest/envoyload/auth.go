@@ -14,7 +14,9 @@ package envoyload
 //     reads the census bucket (bus.CensusBucket) for the settle's read of census/frontier,
 //     harness-admin, which sets up and drives a run, and, in a run that selects an observer other
 //     than core, harness-observer, which observes the run for those observers and changes nothing
-//     (NewObserverUser).
+//     (NewObserverUser). In such a run whose checks hold h-v-traffic and whose listener build is
+//     the observation build, each listener generation also has an operation user, its own grant
+//     under an inbox prefix of its own (operationUser).
 //   - AUDIT: harness-audit, which subscribes every subject of the account and publishes only its
 //     marker, on the advisory subject.
 //   - SYS: harness-sys, which asks each server's VARZ and reads the answers on its inbox.
@@ -89,6 +91,10 @@ const (
 	// observerInboxPrefix is the inbox prefix of the run's observer connection: its own, apart
 	// from every generation's (runCheck.programs refuses a generation's prefix inside it).
 	observerInboxPrefix = "_OBSERVER"
+	// operationInboxPrefix holds each listener generation's operation user's inbox prefix
+	// (operationUser), apart from every generation's own (runCheck.programs refuses a generation's
+	// prefix inside it) and from the observer's.
+	operationInboxPrefix = "_OPERATION"
 )
 
 // harnessKVReads are the calls a reader of one bucket makes and nothing that writes it: the
@@ -297,6 +303,34 @@ func NewObserverUser(password string, generationPrefixes []string) (AuthUserSpec
 // observerInbox reports whether prefix is the observer's inbox prefix or lies inside it.
 func observerInbox(prefix string) bool {
 	return prefix == observerInboxPrefix || strings.HasPrefix(prefix, observerInboxPrefix+".")
+}
+
+// operationInbox reports whether prefix is the operation users' inbox prefix or lies inside it.
+func operationInbox(prefix string) bool {
+	return prefix == operationInboxPrefix || strings.HasPrefix(prefix, operationInboxPrefix+".")
+}
+
+// operationUser is the operation user of the listener generation whose user is generation, for the
+// second client its observation build's control opens (DriverView.OperationClient): generation's
+// account, grant, program, instance and machine, so the servers, the program map and the audit
+// count that client's connection and requests as the generation's, under the name
+// <generation's name>-operation with the inbox prefix _OPERATION.<instance id>, which its grant
+// subscribes beside generation's own inboxes. An instance id that leaves an empty token in that
+// prefix is refused, naming it.
+func operationUser(generation AuthUserSpec) (AuthUserSpec, error) {
+	prefix := operationInboxPrefix + "." + generation.InstanceID
+	if slices.Contains(strings.Split(prefix, "."), "") {
+		return AuthUserSpec{}, fmt.Errorf("envoyload: operation user of %s: inbox prefix %q holds an empty token", generation.InstanceID, prefix)
+	}
+	user := generation
+	user.Name, user.InboxPrefix = generation.Name+"-operation", prefix
+	user.Permissions = natsgrant.Permissions{
+		Publish:       slices.Clone(generation.Permissions.Publish),
+		Subscribe:     append(slices.Clone(generation.Permissions.Subscribe), prefix+".>"),
+		PublishDeny:   slices.Clone(generation.Permissions.PublishDeny),
+		SubscribeDeny: slices.Clone(generation.Permissions.SubscribeDeny),
+	}
+	return user, nil
 }
 
 // checkGeneration refuses an instance id that is not one word (authInstanceID) and a machine id

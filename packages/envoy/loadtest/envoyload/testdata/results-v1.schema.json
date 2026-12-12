@@ -535,7 +535,12 @@
         "before_counters": { "type": "boolean" },
         "relay_log_setting": { "type": ["string", "null"] },
         "binary_sha256": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sha256" }] },
-        "error": { "type": ["string", "null"] }
+        "error": { "type": ["string", "null"] },
+        "served_series": {
+          "$comment": "Each line of packages/envoy/cmd/listener/testdata/served-series.txt as the worktree of a listener's build from a commit held it, in a run that selects an observer other than core. Absent for another program, a build by digest, a commit that holds no such file and a run of core alone, and in a record written before the field.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
       }
     },
     "execution": {
@@ -672,7 +677,7 @@
       }
     },
     "program": {
-      "$comment": "One row of the program map: one process generation, measured or the harness's own. Every connection of a generation uses its one NATS user and inbox prefix. A probe generation (program probe) also names the sessions and the role the run made for it, and its observation build's control address, null for any other build; its address is where its /metrics answers, and it has no mode and no machine id.",
+      "$comment": "One row of the program map: one process generation, measured or the harness's own. Every connection of a generation uses its one NATS user and inbox prefix, but for a listener generation's operation client (operation_client), which only a run with an observer other than core whose checks hold h-v-traffic and whose listener build is the observation build declares: the second client the generation's observation control opens, as its own NATS user, with its own inbox prefix, both counted as the generation's. A listener generation whose NATS path an observer interposed in (a gauge_binding_expiry run) names the one NATS URL it started with, its user and password left out (interposed_nats_url). A probe generation (program probe) also names the sessions and the role the run made for it, and its observation build's control address, null for any other build; its address is where its /metrics answers, and it has no mode and no machine id.",
       "type": "object",
       "required": [
         "program",
@@ -711,7 +716,17 @@
         "session_id": { "type": "string", "minLength": 1 },
         "sender_id": { "type": "string", "minLength": 1 },
         "role": { "type": "string", "minLength": 1 },
-        "control_address": { "type": ["string", "null"], "minLength": 1 }
+        "control_address": { "type": ["string", "null"], "minLength": 1 },
+        "interposed_nats_url": { "type": "string", "minLength": 1 },
+        "operation_client": {
+          "type": "object",
+          "required": ["nats_user", "inbox_prefix"],
+          "additionalProperties": false,
+          "properties": {
+            "nats_user": { "type": "string", "minLength": 1 },
+            "inbox_prefix": { "type": "string", "minLength": 1 }
+          }
+        }
       },
       "if": { "properties": { "program": { "const": "probe" } }, "required": ["program"] },
       "then": {
@@ -854,7 +869,46 @@
           "$comment": "The whole step's recipient frames over the same record period as registration_transcripts, stored once for whole-population comparisons rather than read from an event's session-scoped copy.",
           "$ref": "#/$defs/recipient_transcripts"
         },
-        "session_stops": { "type": "array", "items": { "$ref": "#/$defs/session_stop" } }
+        "session_stops": { "type": "array", "items": { "$ref": "#/$defs/session_stop" } },
+        "offered_labels": {
+          "$comment": "Only in a run that selects an observer other than core: for each label of the listener's that a series keeps whole, the values the step's own requests and the messages the stream stored in it carried, as the listener labels them (README, \"The observer driver handle\").",
+          "type": "array",
+          "items": { "$ref": "#/$defs/offered_label" }
+        }
+      }
+    },
+    "offered_label": {
+      "type": "object",
+      "required": ["metric", "label", "values"],
+      "additionalProperties": false,
+      "properties": {
+        "metric": { "type": "string", "minLength": 1 },
+        "label": { "type": "string", "minLength": 1 },
+        "values": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "connection_gap": {
+      "$comment": "One gap of a simulated session's NATS connection as its own nats.go handlers reported it: a slow consumer with its subscription's subject, a disconnect with its error (none for a close), or a reconnect. The observer driver handle's record so far (DriverRecord.ConnectionGaps) holds each, in a run that selects an observer other than core; results.json holds none.",
+      "type": "object",
+      "required": ["session_id", "kind", "at"],
+      "additionalProperties": false,
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["slow_consumer", "disconnect", "reconnect"] },
+        "at": { "$ref": "#/$defs/time" },
+        "subject": { "type": "string" },
+        "error": { "type": "string" }
+      }
+    },
+    "subscription_drop": {
+      "$comment": "One relay subscription the session driver opened, with the messages its client dropped as a slow consumer, read when the record so far is read (DriverRecord.SubscriptionDrops); results.json holds none.",
+      "type": "object",
+      "required": ["session_id", "subject", "dropped"],
+      "additionalProperties": false,
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1 },
+        "subject": { "type": "string", "minLength": 1 },
+        "dropped": { "type": "integer", "minimum": 0 }
       }
     },
     "registration_transcripts": {

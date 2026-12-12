@@ -2,15 +2,22 @@ package envoyload
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // The observers the driver tests register, as side B registers its own: a run selects them by
@@ -1457,8 +1465,9 @@ func requireNewestResults(t *testing.T, read FolderResults, err error, newest me
 
 // The results folder lists its own runs alone, reads a run's newest attempt, the one
 // ReadAttemptState finds, with its results.json and API proof at the generations the bucket lists,
-// and refuses a newest attempt with no results.json, a run of another folder, any name outside its
-// folder, and a folder that is not one plain folder name.
+// and refuses a newest attempt with no results.json and a run of another folder with
+// ErrNoResults, and any name outside its folder and a folder that is not one plain folder name with
+// another error; a list that fails is the store's error, never ErrNoResults.
 func TestTheResultsFolderReadsItsOwnRunsNewestResultsAndNothingElse(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1477,14 +1486,20 @@ func TestTheResultsFolderReadsItsOwnRunsNewestResultsAndNothingElse(t *testing.T
 	}
 	read, err := folder.NewestResults(ctx, "run-a")
 	requireNewestResults(t, read, err, newest)
-	for _, row := range []struct{ run, want string }{
-		{"run-b", "the newest attempt of run run-b, pod pod-1, holds no results.json: its state is failed"},
-		{"run-c", "no attempt under results/driver-folder/envoy-harness/run-c/"},
-		{"../other-folder/envoy-harness/run-c", "is no run id"},
-	} {
-		if _, err := folder.NewestResults(ctx, row.run); err == nil || !strings.Contains(err.Error(), row.want) {
-			t.Errorf("the newest results of %s answered %v, want %q", row.run, err, row.want)
+	for _, run := range []string{"run-b", "run-c"} {
+		if _, err := folder.NewestResults(ctx, run); !errors.Is(err, ErrNoResults) {
+			t.Errorf("the newest results of %s, whose newest attempt failed or which has no attempt in the folder, answered %v, want an error that is ErrNoResults", run, err)
 		}
+	}
+	if _, err := folder.NewestResults(ctx, "../other-folder/envoy-harness/run-c"); err == nil || errors.Is(err, ErrNoResults) || !strings.Contains(err.Error(), "is no run id") {
+		t.Errorf("the newest results of a name that is no run id answered %v, want a refusal that is not ErrNoResults", err)
+	}
+	unread, err := NewResultsFolder(driverTestUnlisted{store}, "driver-folder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := unread.NewestResults(ctx, "run-a"); !errors.Is(err, errDriverTestUnlisted) || errors.Is(err, ErrNoResults) {
+		t.Errorf("the newest results of a folder whose store does not list answered %v, want the store's error, which is not ErrNoResults", err)
 	}
 	other := AttemptPrefix("other-folder", "run-c", "pod-1") + resultsObject
 	if _, err := folder.reader.ReadObject(ctx, other, ""); err == nil || !strings.Contains(err.Error(), "lies outside results/driver-folder/envoy-harness/") {
@@ -1502,6 +1517,16 @@ func TestTheResultsFolderReadsItsOwnRunsNewestResultsAndNothingElse(t *testing.T
 			t.Errorf("a results folder %q was made", name)
 		}
 	}
+}
+
+// errDriverTestUnlisted is driverTestUnlisted's error for every list.
+var errDriverTestUnlisted = errors.New("the store does not list")
+
+// driverTestUnlisted is a store whose every list fails, and whose reads are its reader's.
+type driverTestUnlisted struct{ ObjectReader }
+
+func (driverTestUnlisted) ListObjects(context.Context, string) ([]ObjectInfo, error) {
+	return nil, errDriverTestUnlisted
 }
 
 // A server's log reads as the server wrote it up to the read, in whole lines: a line it is still
@@ -1641,4 +1666,1081 @@ func TestAnObservedRunWritesTheConsumersLineAsARunOfCoreAloneDoes(t *testing.T) 
 	if err := json.Unmarshal(observed, &line); err != nil || !bytes.Equal(line.Value, last) {
 		t.Errorf("the run's last consumer read is %s and its line's value %s (%v), want the same bytes", last, line.Value, err)
 	}
+}
+
+// driverTestSchedule is a schedule of newWorkloadTestRun's sessions 0, 1 and 2, with role 0 bound
+// to session 0, and the operations of more.
+func driverTestSchedule(more Schedule) func(ResolvedProfile, int64, time.Duration) (Schedule, error) {
+	return func(_ ResolvedProfile, seed int64, _ time.Duration) (Schedule, error) {
+		s := more
+		s.Seed, s.Duration = seed, time.Second
+		for id := range 3 {
+			s.Sessions = append(s.Sessions, ProfileSession{ID: id, Topics: 1, AnswerPolicy: "done", RegistrationInterval: time.Hour})
+		}
+		s.Roles = []ProfileRole{{ID: 0, Session: 0}}
+		return s, nil
+	}
+}
+
+// driverTestComplete fails t unless end is complete with no failure.
+func driverTestComplete(t *testing.T, end EndRecord) {
+	t.Helper()
+	if end.Status != StatusComplete || len(end.Failures) != 0 {
+		t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
+	}
+}
+
+// The view answers the messages the run's own ordered consumer recorded, once it has recorded the
+// stream through the sequence asked for: at producers_stopped, through the stream's last sequence,
+// every message the stream holds, in stream order, as a copy a change to which no later read
+// holds; and a read whose context ends before the consumer records its sequence fails.
+func TestStoredThroughAnswersEveryMessageTheStreamHoldsInOrder(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	type storedID struct {
+		seq     uint64
+		subject string
+	}
+	var run *workloadTestRun
+	var held, read, again []storedID
+	var readErr, lateErr error
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentProducersStopped, func(ctx context.Context, v *DriverView) error {
+			info, err := run.rig.js.StreamInfo(bus.Stream)
+			if err != nil {
+				return err
+			}
+			for seq := info.State.FirstSeq; seq <= info.State.LastSeq; seq++ {
+				m, err := run.rig.js.GetMsg(bus.Stream, seq)
+				if err != nil {
+					return err
+				}
+				held = append(held, storedID{m.Sequence, m.Subject})
+			}
+			stored, err := v.StoredThrough(ctx, info.State.LastSeq)
+			readErr = err
+			for i := range stored {
+				read = append(read, storedID{stored[i].StreamSeq, stored[i].Subject})
+				stored[i].Subject = "changed by the observer"
+			}
+			stored, err = v.StoredThrough(ctx, info.State.LastSeq)
+			readErr = errors.Join(readErr, err)
+			for _, m := range stored {
+				again = append(again, storedID{m.StreamSeq, m.Subject})
+			}
+			short, stop := context.WithTimeout(ctx, 100*time.Millisecond)
+			defer stop()
+			_, lateErr = v.StoredThrough(short, info.State.LastSeq+1)
+			return nil
+		})
+		return nil
+	}}
+	run = driverTestRun(ctx, t, "driver-stored-through", []string{ObserverCore, driverTestObserver}, tc, nil)
+	driverTestComplete(t, run.run(ctx, t, "driver-stored-through"))
+	if readErr != nil || len(held) == 0 {
+		t.Fatalf("the stream held %d messages and the reads answered %v", len(held), readErr)
+	}
+	if !slices.Equal(read, held) || !slices.Equal(again, held) {
+		t.Errorf("the view answered the stored messages\n%v\nand again\n%v\nwant the stream's, in order\n%v", read, again, held)
+	}
+	if !errors.Is(lateErr, context.DeadlineExceeded) {
+		t.Errorf("a read through a sequence the stream never reached answered %v, want its context's end", lateErr)
+	}
+}
+
+// Each running generation the view gives carries its own process's output spool, which reads what
+// that process wrote while it runs: each stub listener's program writes its own instance id.
+func TestEachGenerationTheViewGivesReadsItsOwnProcessOutput(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var run *workloadTestRun
+	outputs := map[string]string{}
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentFirstGenerationsReady, func(ctx context.Context, v *DriverView) error {
+			for _, g := range v.Generations() {
+				if g.Spool == nil {
+					continue
+				}
+				// The spool reads the process's pipes on goroutines of its own, so the line can come
+				// after the generation is ready.
+				wait, stop := context.WithTimeout(ctx, 10*time.Second)
+				for {
+					data, err := g.Spool.Snapshot(wait, run.store)
+					outputs[g.InstanceID] = string(data)
+					if err != nil || strings.Contains(string(data), "instance="+g.InstanceID+"\n") || workloadSleep(wait, 20*time.Millisecond) != nil {
+						break
+					}
+				}
+				stop()
+			}
+			return nil
+		})
+		return nil
+	}}
+	run = driverTestRun(ctx, t, "driver-spool", []string{ObserverCore, driverTestObserver}, tc, nil)
+	driverTestComplete(t, run.run(ctx, t, "driver-spool"))
+	for own, other := range map[string]string{"listener-0": "listener-1", "listener-1": "listener-0"} {
+		output, ok := outputs[own]
+		if !ok || !strings.Contains(output, "instance="+own+"\n") || strings.Contains(output, "instance="+other+"\n") {
+			t.Errorf("the spool of %s read %q (given %t), want its own process's line and not %s's", own, output, ok, other)
+		}
+	}
+}
+
+// driverTestSpanEqual is whether two ledger spans name one generation and one span of time.
+func driverTestSpanEqual(a, b LedgerSpan) bool {
+	return a.Instance == b.Instance && a.From.Equal(b.From) && (a.To == nil) == (b.To == nil) && (a.To == nil || a.To.Equal(*b.To))
+}
+
+// The record's ledger spans each session's accepted registrations at its listener generation, and
+// each role claim, as the driver registered, stopped and claimed: reconnect_all moves each session
+// to the other listener, whose accepted registration ends its span at the first and opens one at
+// the second; the churn of the role's holder ends its span at its stop's accepted delete and its
+// role's at its accepted hand-back; and its start again opens a span of each. The plugin and version
+// are those the driver's registrations name: none.
+func TestTheLedgerSpansTheDriversRegistrationsStopsAndRoleClaims(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var rec DriverRecord
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentBeforeEndStop, func(_ context.Context, v *DriverView) error {
+			rec = v.Record()
+			return nil
+		})
+		return nil
+	}}
+	run := driverTestRun(ctx, t, "driver-ledger", []string{ObserverCore, driverTestObserver}, tc,
+		[]ScheduledEvent{{Name: "reconnect_all", Phase: "steady", At: 100 * time.Millisecond}})
+	run.options.Schedule = driverTestSchedule(Schedule{Churn: []ProfileChurn{{At: 500 * time.Millisecond, Session: 0}}})
+	driverTestComplete(t, run.run(ctx, t, "driver-ledger"))
+
+	holder := scheduleSessionID(0)
+	var phases []struct {
+		Stops []StopTranscript `json:"session_stops"`
+	}
+	if err := json.Unmarshal(rec.Phases, &phases); err != nil || len(phases) != 1 || len(phases[0].Stops) != 1 {
+		t.Fatalf("the record's phases are %s (%v), want one step with the churn's one stop", rec.Phases, err)
+	}
+	stop := phases[0].Stops[0]
+	if stop.SessionID != holder || stop.Delete.Status != http.StatusOK || len(stop.RoleHandBacks) != 1 || stop.RoleHandBacks[0].Status != http.StatusOK {
+		t.Fatalf("the churn's stop is %+v, want %s's, its role handed back and its session deleted", stop, holder)
+	}
+	accepted := map[string][]RegistrationTranscript{}
+	for _, r := range rec.Registrations {
+		if r.Status == http.StatusOK {
+			accepted[r.SessionID] = append(accepted[r.SessionID], r)
+		}
+	}
+	if len(rec.Ledger.Sessions) != 3 {
+		t.Fatalf("the ledger holds sessions %+v, want the run's 3", rec.Ledger.Sessions)
+	}
+	for i, sess := range rec.Ledger.Sessions {
+		id := scheduleSessionID(i)
+		registrations := accepted[id]
+		want := 2
+		if id == holder {
+			want = 3
+		}
+		if len(registrations) != want || registrations[0].ListenerInstance == registrations[1].ListenerInstance {
+			t.Fatalf("%s's accepted registrations are %+v, want its start's, its move's to the other listener and, for the role's holder, its start again", id, registrations)
+		}
+		start, move := registrations[0], registrations[1]
+		spans := []LedgerSpan{{Instance: start.ListenerInstance, From: start.At, To: &move.At}, {Instance: move.ListenerInstance, From: move.At}}
+		if id == holder {
+			again := registrations[2]
+			if !again.At.After(stop.Delete.AnsweredAt) || !move.At.Before(stop.StartedAt) {
+				t.Fatalf("%s registered %+v around its stop %+v, want its move before the stop and its start again after", id, registrations, stop)
+			}
+			spans[1].To = &stop.Delete.AnsweredAt
+			spans = append(spans, LedgerSpan{Instance: again.ListenerInstance, From: again.At})
+		}
+		if sess.SessionID != id || sess.Plugin != "" || sess.PluginVersion != "" || !slices.EqualFunc(sess.Listeners, spans, driverTestSpanEqual) {
+			t.Errorf("the ledger holds session %+v, want %s with no plugin and the spans %+v", sess, id, spans)
+		}
+	}
+	claims := run.rig.claimsOf("load-role-0")
+	roles := rec.Ledger.Roles
+	if len(claims) != 2 || len(roles) != len(claims) {
+		t.Fatalf("the stubs took the claims %+v of load-role-0 and the ledger holds the role spans %+v, want one for each of the two claims", claims, roles)
+	}
+	handedBack := stop.RoleHandBacks[0].AnsweredAt
+	if r := roles[0]; r.Role != "load-role-0" || r.SessionID != holder || r.From.Before(claims[0].at) || !r.From.Before(stop.StartedAt) || r.To == nil || !r.To.Equal(handedBack) {
+		t.Errorf("the role's first span is %+v, want %s's from its first claim, taken at %v, until its hand-back at %v", r, holder, claims[0].at, handedBack)
+	}
+	if r := roles[1]; r.Role != "load-role-0" || r.SessionID != holder || r.From.Before(claims[1].at) || !r.From.After(stop.Delete.AnsweredAt) || r.To != nil {
+		t.Errorf("the role's second span is %+v, want %s's from its claim again, taken at %v, still open", r, holder, claims[1].at)
+	}
+}
+
+// The record holds each send to a role the run made, in the order sent, matching each publish to
+// a role's topic the stub listeners took: the schedule's own, with the run's bearer and no source
+// session, and a session's, naming it; each by the path publish and the caller class shared_token,
+// with the generation the stub stands for, answered once the stub took it.
+func TestTheRecordHoldsEachRoleSendWithItsPathCallerAndGeneration(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var rec DriverRecord
+	var token string
+	tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+		oc.Driver.On(MomentBeforeEndStop, func(_ context.Context, v *DriverView) error {
+			rec, token = v.Record(), v.w.apiToken
+			return nil
+		})
+		return nil
+	}}
+	run := driverTestRun(ctx, t, "driver-role-sends", []string{ObserverCore, driverTestObserver}, tc, nil)
+	run.options.Schedule = driverTestSchedule(Schedule{
+		Messages:  []ProfileMessage{{At: 20 * time.Millisecond, Family: "dispatch", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}}},
+		RoleSends: []ProfileRoleSend{{At: 60 * time.Millisecond, Role: 0}},
+	})
+	driverTestComplete(t, run.run(ctx, t, "driver-role-sends"))
+	instances := map[string]string{}
+	for _, program := range run.effective.Run.Programs {
+		for _, generation := range program.Generations {
+			instances[generation.Address] = generation.InstanceID
+		}
+	}
+	published := run.rig.publishedToRoles()
+	if len(published) != 2 || published[0].sourceSession != "" || published[1].sourceSession != scheduleSessionID(0) {
+		t.Fatalf("the stubs took the role publishes %+v, want the schedule's and then session 0's", published)
+	}
+	if len(rec.RoleSends) != len(published) {
+		t.Fatalf("the record holds the role sends %+v, want one for each of the stubs' %d", rec.RoleSends, len(published))
+	}
+	for i, p := range published {
+		s := rec.RoleSends[i]
+		if s.Role != p.role || s.Path != "publish" || s.CallerClass != "shared_token" || p.authorization != "Bearer "+token ||
+			s.Caller != p.sourceSession || s.Instance != instances[p.host] || s.Instance == "" || s.At.Before(p.at) || s.Status != http.StatusOK {
+			t.Errorf("role send %d is %+v, want the stub's publish of role %s from %q at %v by its generation %s, with the run's bearer (%t), answered 200",
+				i, s, p.role, p.sourceSession, p.at, instances[p.host], p.authorization == "Bearer "+token)
+		}
+	}
+}
+
+// A run whose driver is observed names in its phase record the values its step offered of each
+// label of the listener's that a series keeps whole, as the listener labels them; a run of core
+// alone writes no offered labels in its phase records.
+func TestAnObservedRunsPhaseRecordNamesTheLabelValuesItsStepOffered(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	t.Cleanup(cancel)
+	phase := func(t *testing.T, runID string, observers []string, tc *driverTestCase) map[string]json.RawMessage {
+		t.Helper()
+		run := driverTestRun(ctx, t, runID, observers, tc, nil)
+		run.options.Schedule = driverTestSchedule(Schedule{
+			Messages: []ProfileMessage{
+				{At: 20 * time.Millisecond, Family: "github", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{0}}}},
+				{At: 40 * time.Millisecond, Family: "dispatch", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}},
+			},
+			Webhooks: []ProfileWebhook{{At: 60 * time.Millisecond, Route: "github", Event: "push"}, {At: 80 * time.Millisecond, Route: "slack", Event: "event_callback"}},
+		})
+		end := run.run(ctx, t, runID)
+		driverTestComplete(t, end)
+		requireStoredRecordSchema(t, run.store, resultsObject)
+		var phases []map[string]json.RawMessage
+		if err := json.Unmarshal(end.Phases, &phases); err != nil || len(phases) != 1 {
+			t.Fatalf("the record's phases are %s (%v), want one", end.Phases, err)
+		}
+		return phases[0]
+	}
+	t.Run("observed", func(t *testing.T) {
+		t.Parallel()
+		var offered []OfferedLabel
+		if err := json.Unmarshal(phase(t, "driver-offered", []string{ObserverCore, driverTestObserver}, &driverTestCase{})["offered_labels"], &offered); err != nil {
+			t.Fatal(err)
+		}
+		want := []OfferedLabel{
+			{"envoy_registrations_total", "plugin", []string{""}},
+			{"envoy_registrations_total", "plugin_version", []string{""}},
+			{"envoy_live_sessions", "plugin", []string{""}},
+			{"envoy_live_sessions", "plugin_version", []string{""}},
+			{"envoy_webhook_deliveries_total", "route", []string{"github", "slack"}},
+			{"envoy_webhook_deliveries_total", "event", []string{"message", "push"}},
+			{"envoy_webhook_deliveries_total", "hook", []string{"", "none"}},
+			{"envoy_messages_received_total", "source", []string{"agent"}},
+			// The role's message is stored as a forward copy on its holder's agent subject, which the
+			// listener acknowledges uncounted.
+			{"envoy_messages_received_total", "topic_prefix", []string{"notifications.agent", "notifications.dispatch", "notifications.github"}},
+			{"envoy_listener_requests_total", "path", []string{"/v1/interests/subscribe", "/v1/messages/publish", "/v1/messages/send", "/v1/roles/set"}},
+			{"envoy_webhook_body_refused_total", "path", []string{"/webhook/github", "/webhook/slack"}},
+			{"envoy_listener_start_time_seconds", "machine", []string{"machine-0", "machine-1"}},
+		}
+		if !slices.EqualFunc(offered, want, func(a, b OfferedLabel) bool {
+			return a.Metric == b.Metric && a.Label == b.Label && slices.Equal(a.Values, b.Values)
+		}) {
+			t.Errorf("the phase record's offered labels are\n%+v\nwant\n%+v", offered, want)
+		}
+	})
+	t.Run("core alone", func(t *testing.T) {
+		t.Parallel()
+		if offered, ok := phase(t, "driver-offered-core", []string{ObserverCore}, nil)["offered_labels"]; ok {
+			t.Errorf("a run of core alone wrote the offered labels %s", offered)
+		}
+	})
+}
+
+// A record read after the workload cut, from a finalizer with the view a hook kept, still holds the
+// frames, registrations, sessions and arrivals the run's sessions held when the run abandoned them.
+func TestARecordReadAfterTheCutKeepsTheAbandonedSessionsRecords(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var view *DriverView
+	var before, after DriverRecord
+	var cut time.Time
+	tc := &driverTestCase{
+		prepare: func(oc *ObserverContext) error {
+			oc.Driver.On(MomentBeforeEndStop, func(_ context.Context, v *DriverView) error {
+				view, before = v, v.Record()
+				return nil
+			})
+			return nil
+		},
+		finalize: func(in *FinalizationInput) (FinalizerResult, error) {
+			cut, after = in.WorkloadCutAt, view.Record()
+			return FinalizerResult{Verdict: VerdictPass}, nil
+		},
+	}
+	run := driverTestRun(ctx, t, "driver-after-cut", []string{ObserverCore, driverTestObserver}, tc, nil)
+	driverTestComplete(t, run.run(ctx, t, "driver-after-cut"))
+	if len(before.Frames) == 0 || len(before.Registrations) == 0 || len(before.Arrivals) == 0 || len(before.LiveSessions) != 3 {
+		t.Fatalf("before the end stop the record holds %d frames, %d registrations, %d arrivals and %d sessions, want some of each and the 3 sessions",
+			len(before.Frames), len(before.Registrations), len(before.Arrivals), len(before.LiveSessions))
+	}
+	if !after.At.After(cut) {
+		t.Fatalf("the finalizer read the record at %v, not after the cut at %v", after.At, cut)
+	}
+	for _, part := range []struct {
+		name          string
+		before, after any
+		n             int
+	}{
+		{"frames", before.Frames, after.Frames, len(before.Frames)},
+		{"registrations", before.Registrations, after.Registrations, len(before.Registrations)},
+		{"arrivals", before.Arrivals, after.Arrivals, len(before.Arrivals)},
+		{"sessions", before.LiveSessions, after.LiveSessions, len(before.LiveSessions)},
+	} {
+		held := reflect.ValueOf(part.after)
+		if held.Len() < part.n || !reflect.DeepEqual(held.Slice(0, part.n).Interface(), part.before) {
+			t.Errorf("after the cut the record's %s are %+v, want those it held before the end stop %+v", part.name, part.after, part.before)
+		}
+	}
+}
+
+// driverTestRow is the program map row of end's generation instance, and whether it has one.
+func driverTestRow(t *testing.T, end EndRecord, instance string) (map[string]any, bool) {
+	t.Helper()
+	var programs []map[string]any
+	if err := json.Unmarshal(end.Programs, &programs); err != nil {
+		t.Fatalf("programs %s: %v", end.Programs, err)
+	}
+	i := slices.IndexFunc(programs, func(p map[string]any) bool { return p["instance_id"] == instance })
+	if i < 0 {
+		return nil, false
+	}
+	return programs[i], true
+}
+
+// driverTestSpoolLine is the first line of spool's output that begins with prefix, read through
+// store while its process runs, waiting up to 10 seconds for it, since the spool reads the
+// process's pipes on goroutines of its own; "" where none comes.
+func driverTestSpoolLine(ctx context.Context, spool *ProcessSpool, store ObjectReader, prefix string) string {
+	wait, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	for {
+		data, err := spool.Snapshot(wait, store)
+		for line := range strings.Lines(string(data)) {
+			if strings.HasPrefix(line, prefix) {
+				return strings.TrimSuffix(line, "\n")
+			}
+		}
+		if err != nil || workloadSleep(wait, 20*time.Millisecond) != nil {
+			return ""
+		}
+	}
+}
+
+// driverTestConnection is one connection of a /connz page: its name, its user and the address,
+// ip:port, it connected from.
+type driverTestConnection struct{ name, user, address string }
+
+// driverTestConnections is each connection pages list, in their order.
+func driverTestConnections(t *testing.T, pages []json.RawMessage) []driverTestConnection {
+	t.Helper()
+	var connections []driverTestConnection
+	for _, raw := range pages {
+		var page struct {
+			Connections []struct {
+				Name string `json:"name"`
+				User string `json:"authorized_user"`
+				IP   string `json:"ip"`
+				Port int    `json:"port"`
+			} `json:"connections"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			t.Fatalf("connz page %s: %v", raw, err)
+		}
+		for _, c := range page.Connections {
+			connections = append(connections, driverTestConnection{name: c.Name, user: c.User, address: net.JoinHostPort(c.IP, strconv.Itoa(c.Port))})
+		}
+	}
+	return connections
+}
+
+// driverTestEnvs has run's program starts keep each command they make, and answers, once the run
+// has ended, each command's environment by its instance id (ENVOY_INSTANCE_ID).
+func driverTestEnvs(run *workloadTestRun) func() map[string][]string {
+	var mu sync.Mutex
+	var cmds []*exec.Cmd
+	run.options.Command = func(_ context.Context, name string, args ...string) *exec.Cmd {
+		cmd := exec.Command(name, args...)
+		mu.Lock()
+		cmds = append(cmds, cmd)
+		mu.Unlock()
+		return cmd
+	}
+	return func() map[string][]string {
+		mu.Lock()
+		defer mu.Unlock()
+		envs := map[string][]string{}
+		for _, cmd := range cmds {
+			if id := driverTestSetting(cmd.Env, "ENVOY_INSTANCE_ID"); len(id) == 1 {
+				envs[id[0]] = cmd.Env
+			}
+		}
+		return envs
+	}
+}
+
+// driverTestSetting is each value env gives key, in its order.
+func driverTestSetting(env []string, key string) []string {
+	var values []string
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, key+"="); ok {
+			values = append(values, value)
+		}
+	}
+	return values
+}
+
+// Not parallel: t.Setenv gives the harness's own environment the listener's observation address,
+// which no listener may inherit.
+//
+// In a run that selects an observer other than core, each generation of the listener's observation
+// build starts with ENVOY_OBSERVATION_ADDR=127.0.0.1:0 alone, the harness's own value left out, and
+// its process reads that value; a listener build without the tag, and a run of core alone, start no
+// listener with the setting. The rig's listener is a stub, which serves no control.
+func TestOnlyAnObservedRunGivesTheListenersObservationBuildItsControlAddress(t *testing.T) {
+	t.Setenv(listenerObservationAddrSetting, "127.0.0.1:9")
+	for i, row := range []struct {
+		name      string
+		observers []string
+		tags      []string
+		want      []string
+	}{
+		{"an observed run of the observation build", []string{ObserverCore, driverTestObserver}, []string{observationBuildTag}, []string{"127.0.0.1:0"}},
+		{"an observed run of a normal build", []string{ObserverCore, driverTestObserver}, nil, nil},
+		{"a run of core alone of the observation build", []string{ObserverCore}, []string{observationBuildTag}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			runID := fmt.Sprintf("driver-observation-address-%d", i)
+			var run *workloadTestRun
+			read := map[string]string{}
+			tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+				oc.Driver.On(MomentFirstGenerationsReady, func(ctx context.Context, v *DriverView) error {
+					for _, g := range v.Generations() {
+						read[g.InstanceID] = driverTestSpoolLine(ctx, g.Spool, run.store, "observation=")
+					}
+					return nil
+				})
+				return nil
+			}}
+			run = driverTestRun(ctx, t, runID, row.observers, tc, nil)
+			run.effective.Builds[0].Tags = row.tags
+			run.options.Build = func(_ context.Context, _ BuildSpec, out string) error {
+				return testexec.WriteFile(out, []byte("#!/bin/sh\nprintf 'observation=%s\\n' \"${ENVOY_OBSERVATION_ADDR-unset}\"\nexec sleep 60\n"), 0o755)
+			}
+			envs := driverTestEnvs(run)
+			driverTestComplete(t, run.run(ctx, t, runID))
+			observed := len(row.observers) > 1
+			for _, id := range []string{"listener-0", "listener-1"} {
+				env, started := envs()[id]
+				if got := driverTestSetting(env, listenerObservationAddrSetting); !started || !slices.Equal(got, row.want) {
+					t.Errorf("%s started with %s %v (started %t), want %v", id, listenerObservationAddrSetting, got, started, row.want)
+				}
+				if want := "observation=" + cmp.Or(strings.Join(row.want, ""), "unset"); observed && read[id] != want {
+					t.Errorf("%s's process read %q, want %q", id, read[id], want)
+				}
+			}
+		})
+	}
+}
+
+// A census case's run gives its reader cases the run's own harness connection, which reads the
+// notification stream from a hook at producers_stopped: the stream's last message, as the stream
+// holds it. A binding gauge case's run, whose reader cases are given too, gives no harness
+// connection.
+func TestOnlyACensusCaseRunGivesItsReaderCasesTheHarnessConnection(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		check, variant string
+		given          bool
+	}{
+		{"h-v-recipients", VariantCensusRecordLoss, true},
+		{"h-v-traffic", VariantGaugeTwoProcess, false},
+	} {
+		t.Run(row.variant, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			defer cancel()
+			runID := "driver-harness-conn-" + row.variant
+			var run *workloadTestRun
+			var cases *ReaderCaseDriver
+			var read *jetstream.RawStreamMsg
+			var held *nats.RawStreamMsg
+			var readErr error
+			tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+				oc.Driver.On(MomentProducersStopped, func(ctx context.Context, v *DriverView) error {
+					if cases = v.ReaderCases(); cases == nil || cases.HarnessConn == nil {
+						return nil
+					}
+					readErr = func() error {
+						js, err := jetstream.New(cases.HarnessConn)
+						if err != nil {
+							return err
+						}
+						stream, err := js.Stream(ctx, bus.Stream)
+						if err != nil {
+							return err
+						}
+						last := stream.CachedInfo().State.LastSeq
+						if read, err = stream.GetMsg(ctx, last); err != nil {
+							return err
+						}
+						held, err = run.rig.js.GetMsg(bus.Stream, last)
+						return err
+					}()
+					return nil
+				})
+				return nil
+			}}
+			run = driverTestRun(ctx, t, runID, []string{ObserverCore, driverTestObserver}, tc, nil)
+			run.effective.Run.Checks, run.effective.Run.Variant = []string{row.check}, row.variant
+			driverTestComplete(t, run.run(ctx, t, runID))
+			if cases == nil || (cases.HarnessConn != nil) != row.given {
+				t.Fatalf("a %s run of %s gave the reader cases %+v, want them, with a harness connection %t", row.variant, row.check, cases, row.given)
+			}
+			if !row.given {
+				return
+			}
+			if readErr != nil || read == nil || held == nil || read.Sequence == 0 || read.Sequence != held.Sequence || read.Subject != held.Subject || !bytes.Equal(read.Data, held.Data) {
+				t.Errorf("the harness connection read %+v (%v), want the stream's last message %+v", read, readErr, held)
+			}
+		})
+	}
+}
+
+// driverTestNATSDialer is a listener stub that dials the first of its NATS_URLS as a NATS client
+// does: it reads the server's INFO, signs in with the URL's user and password, writes
+// nats=connected once the server answers its PING, and keeps that connection while it runs.
+const driverTestNATSDialer = `#!/usr/bin/env bash
+url=${NATS_URLS%%,*}
+url=${url#*://}
+credentials=${url%@*}
+address=${url##*@}
+exec 3<>"/dev/tcp/${address%:*}/${address##*:}" || exit 1
+read -r _ <&3
+printf 'CONNECT {"verbose":false,"pedantic":false,"user":"%s","pass":"%s","name":"envoy-listener %s"}\r\nPING\r\n' "${credentials%%:*}" "${credentials#*:}" "$ENVOY_INSTANCE_ID" >&3
+while read -r line <&3; do
+	case $line in
+	PONG*) printf 'nats=connected\n'; break ;;
+	-ERR*) printf 'nats=%s\n' "$line"; exit 1 ;;
+	esac
+done
+exec sleep 60
+`
+
+// driverTestForwarder relays each TCP connection made to it to one NATS server, as a relay an
+// observer interposes in a listener's NATS path does, and keeps the local address of each
+// connection it dialed to that server.
+type driverTestForwarder struct {
+	listener net.Listener
+	mu       sync.Mutex
+	dialed   []string
+}
+
+// driverTestForward starts a forwarder to target, a host and port, which t's end stops.
+func driverTestForward(t *testing.T, target string) (*driverTestForwarder, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	f := &driverTestForwarder{listener: listener}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			server, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = client.Close()
+				continue
+			}
+			f.mu.Lock()
+			f.dialed = append(f.dialed, server.LocalAddr().String())
+			f.mu.Unlock()
+			go func() {
+				_, _ = io.Copy(server, client)
+				_ = server.Close()
+			}()
+			go func() {
+				_, _ = io.Copy(client, server)
+				_ = client.Close()
+			}()
+		}
+	}()
+	return f, nil
+}
+
+func (f *driverTestForwarder) dialedFrom() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.dialed)
+}
+
+// driverTestPrepareRefused runs run's attempt of runID, one of whose observers' Prepare the driver
+// refuses, and answers the details of its observer failures, joined, failing t unless the attempt
+// failed before any build.
+func driverTestPrepareRefused(ctx context.Context, t *testing.T, run *workloadTestRun, runID string) string {
+	t.Helper()
+	rec := testRecorder(run.store, runID, "pod-1", time.Now().UTC(), ExecutorLoad)
+	rec.Run = *run.meta
+	attempt := &runAttempt{eff: run.effective, rec: rec, workDir: t.TempDir(), controlsDir: t.TempDir(), bound: 3 * time.Second,
+		fetch: run.options.Fetch, build: run.options.Build, workload: buildLoadWorkload}
+	end, err := attempt.run(WithWorkloadRuntimeOptions(ctx, run.options))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var details []string
+	for _, f := range end.Failures {
+		if f.Kind == "observer" {
+			details = append(details, f.Detail)
+		}
+	}
+	if end.Status != StatusFailed || len(end.Builds) != 0 {
+		t.Fatalf("status %s, builds %d, failures %s; want failed before any build", end.Status, len(end.Builds), workloadRaw(end.Failures))
+	}
+	return strings.Join(details, "; ")
+}
+
+// In a gauge_binding_expiry run, the NATS interposition an observer registers in its Prepare is
+// called before each listener generation starts, with the generation, which has not started, and
+// its user and password at the observer server; the generation starts with the answer, a
+// forwarder's address, as its NATS address, and connects through it: the server's /connz holds the
+// generation's user's connection from the forwarder's own dial. The record names each generation's
+// interposed address, its password left out. A generation whose interposition fails is not started
+// and the run fails naming it. A run of another variant, a second interposition and one with no
+// function fail the observer's Prepare, and one registered outside Prepare fails the run at its
+// next moment, each naming why, and gives no listener a hop.
+func TestAListenerNATSInterpositionCarriesEachGenerationsConnection(t *testing.T) {
+	t.Parallel()
+	pass := func(_ context.Context, _ DriverGeneration, natsURL string) (string, error) { return natsURL, nil }
+	t.Run("each generation connects through it", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		type interposed struct {
+			g         DriverGeneration
+			natsURL   string
+			forwarder *driverTestForwarder
+		}
+		var mu sync.Mutex
+		calls := map[string]interposed{}
+		connected := map[string]string{}
+		var pages []json.RawMessage
+		var connzErr error
+		var run *workloadTestRun
+		tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+			oc.Driver.InterposeListenerNATS(func(_ context.Context, g DriverGeneration, natsURL string) (string, error) {
+				target, err := url.Parse(natsURL)
+				if err != nil {
+					return "", err
+				}
+				f, err := driverTestForward(t, target.Host)
+				if err != nil {
+					return "", err
+				}
+				mu.Lock()
+				calls[g.InstanceID] = interposed{g: g, natsURL: natsURL, forwarder: f}
+				mu.Unlock()
+				relay := *target
+				relay.Host = f.listener.Addr().String()
+				return relay.String(), nil
+			})
+			oc.Driver.On(MomentFirstGenerationsReady, func(ctx context.Context, v *DriverView) error {
+				for _, g := range v.Generations() {
+					connected[g.InstanceID] = driverTestSpoolLine(ctx, g.Spool, run.store, "nats=")
+				}
+				pages, connzErr = v.Connz(ctx, "nats-0")
+				return nil
+			})
+			return nil
+		}}
+		run = driverTestRun(ctx, t, "driver-interposed", []string{ObserverCore, driverTestObserver}, tc, nil)
+		run.effective.Run.Checks, run.effective.Run.Variant = []string{"h-v-traffic"}, VariantGaugeBindingExpiry
+		run.options.Build = func(_ context.Context, _ BuildSpec, out string) error {
+			return testexec.WriteFile(out, []byte(driverTestNATSDialer), 0o755)
+		}
+		end := run.run(ctx, t, "driver-interposed")
+		driverTestComplete(t, end)
+		if connzErr != nil {
+			t.Fatalf("nats-0's /connz: %v", connzErr)
+		}
+		connections := driverTestConnections(t, pages)
+		server := fmt.Sprintf("127.0.0.1:%d", run.options.Servers[0].ClientPort)
+		mu.Lock()
+		defer mu.Unlock()
+		for _, id := range []string{"listener-0", "listener-1"} {
+			call, ok := calls[id]
+			if !ok {
+				t.Errorf("the interposition was not called for %s", id)
+				continue
+			}
+			user := "listener-" + id
+			given, err := url.Parse(call.natsURL)
+			if err != nil || given.User.Username() != user || given.Host != server || call.g.InstanceID != id || call.g.NATSUser != user ||
+				call.g.InboxPrefix != "_INBOX."+id || !call.g.StartedAt.IsZero() || call.g.Spool != nil {
+				t.Errorf("the interposition of %s got %+v and a NATS URL at %s as %s (%v), want the generation before its start, as %s at %s",
+					id, call.g, given.Host, given.User.Username(), err, user, server)
+			}
+			if connected[id] != "nats=connected" {
+				t.Errorf("%s's process wrote %q, want nats=connected", id, connected[id])
+			}
+			dialed := call.forwarder.dialedFrom()
+			if !slices.ContainsFunc(connections, func(c driverTestConnection) bool { return c.user == user && slices.Contains(dialed, c.address) }) {
+				t.Errorf("nats-0 lists the connections %+v, want %s's from the forwarder's dials %v", connections, user, dialed)
+			}
+			row, ok := driverTestRow(t, end, id)
+			if want := "nats://" + call.forwarder.listener.Addr().String(); !ok || row["interposed_nats_url"] != want {
+				t.Errorf("the program map's row of %s is %v (%t), want interposed_nats_url %s", id, row, ok, want)
+			}
+		}
+		requireStoredRecordSchema(t, run.store, resultsObject)
+	})
+	t.Run("a generation whose interposition fails is not started", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+			oc.Driver.InterposeListenerNATS(func(ctx context.Context, g DriverGeneration, natsURL string) (string, error) {
+				if g.InstanceID == "listener-1" {
+					return "", errors.New("the relay did not start")
+				}
+				return pass(ctx, g, natsURL)
+			})
+			return nil
+		}}
+		run := driverTestRun(ctx, t, "driver-interposition-fails", []string{ObserverCore, driverTestObserver}, tc, nil)
+		run.effective.Run.Checks, run.effective.Run.Variant = []string{"h-v-traffic"}, VariantGaugeBindingExpiry
+		end := run.run(ctx, t, "driver-interposition-fails")
+		const refusal = "listener generation listener-1 is not started: observer test_driver's NATS interposition failed: the relay did not start"
+		named := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool { return f.Kind == "workload" && strings.Contains(f.Detail, refusal) })
+		if end.Status == StatusComplete || end.LoadOffered || !named {
+			t.Fatalf("status %s, load offered %t, failures %s; want a failed run naming %q", end.Status, end.LoadOffered, workloadRaw(end.Failures), refusal)
+		}
+		if row, ok := driverTestRow(t, end, "listener-1"); ok {
+			t.Errorf("listener-1 started, as %v", row)
+		}
+		first, ok := driverTestRow(t, end, "listener-0")
+		if want := fmt.Sprintf("nats://127.0.0.1:%d", run.options.Servers[0].ClientPort); !ok || first["interposed_nats_url"] != want {
+			t.Errorf("the program map's row of listener-0 is %v (%t), want interposed_nats_url %s", first, ok, want)
+		}
+	})
+	t.Run("a registration the run refuses", func(t *testing.T) {
+		t.Parallel()
+		for i, row := range []struct {
+			name, variant string
+			register      func(d *LoadDriver)
+			want          []string
+		}{
+			{"in a run of another variant", VariantNormal, func(d *LoadDriver) { d.InterposeListenerNATS(pass) },
+				[]string{`observer test_driver: the listener NATS interposition is refused: only a run of variant gauge_binding_expiry takes one, and this run's is "normal"`}},
+			{"a second and one with no function", VariantGaugeBindingExpiry, func(d *LoadDriver) {
+				d.InterposeListenerNATS(pass)
+				d.InterposeListenerNATS(pass)
+				d.InterposeListenerNATS(nil)
+			}, []string{
+				"the listener NATS interposition is refused: observer test_driver registered the run's one already",
+				"the listener NATS interposition is refused: it has no function",
+			}},
+		} {
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+			runID := fmt.Sprintf("driver-interposition-refused-%d", i)
+			tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+				row.register(oc.Driver)
+				return nil
+			}}
+			run := driverTestRun(ctx, t, runID, []string{ObserverCore, driverTestObserver}, tc, nil)
+			run.effective.Run.Checks, run.effective.Run.Variant = []string{"h-v-traffic"}, row.variant
+			detail := driverTestPrepareRefused(ctx, t, run, runID)
+			cancel()
+			for _, want := range row.want {
+				if !strings.Contains(detail, want) {
+					t.Errorf("%s: the observer failures are %q, want one naming %q", row.name, detail, want)
+				}
+			}
+		}
+	})
+	t.Run("a registration outside Prepare", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+			d := oc.Driver
+			d.On(MomentServersServe, func(context.Context, *DriverView) error {
+				d.InterposeListenerNATS(pass)
+				return nil
+			})
+			return nil
+		}}
+		run := driverTestRun(ctx, t, "driver-interposition-late", []string{ObserverCore, driverTestObserver}, tc, nil)
+		run.effective.Run.Checks, run.effective.Run.Variant = []string{"h-v-traffic"}, VariantGaugeBindingExpiry
+		end := run.run(ctx, t, "driver-interposition-late")
+		const refusal = "a listener NATS interposition was registered outside an observer's Prepare, and is refused"
+		refused := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool { return f.Kind == "workload" && strings.Contains(f.Detail, refusal) })
+		if end.Status == StatusComplete || end.LoadOffered || !refused {
+			t.Fatalf("status %s, load offered %t, failures %s; want a failed run naming the refusal", end.Status, end.LoadOffered, workloadRaw(end.Failures))
+		}
+		for _, id := range []string{"listener-0", "listener-1"} {
+			if row, ok := driverTestRow(t, end, id); !ok || row["interposed_nats_url"] != nil {
+				t.Errorf("the program map's row of %s is %v (%t), want the generation started with no interposition", id, row, ok)
+			}
+		}
+	})
+}
+
+// In a run that selects an observer other than core, whose checks hold h-v-traffic and whose
+// listener build is the observation build, each listener generation has an operation user: its own
+// grant and program, under <nats_user>-operation with the inbox prefix _OPERATION.<instance_id>,
+// which its grant and the observer user's subscribe. The view gives a running generation's
+// operation client, with which a client connects as the generation's control connects its second
+// client (bus.NewAPIObservationClient, whose bus.Connect takes the URL's user and password where no
+// seed is given): nats-0's /connz lists that connection as the operation user, its JetStream API
+// request carries the operation inbox, which the observer taps, the generation's row of the program
+// map names the user and its inbox, and the audit files that user's advisory under the generation's
+// connection name, with no unknown client. A run of another check, a run of a normal build and a
+// run of core alone declare no such user, and the view refuses the call; a generation's inbox
+// prefix inside _OPERATION is refused by the run check.
+func TestEachListenerGenerationOfAnObservedTrafficRunHasAnOperationClient(t *testing.T) {
+	t.Parallel()
+	t.Run("an observed h-v-traffic run of the observation build", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var reads *workloadAuditReads
+		var engine func() *AuditEngine
+		var client OperationClient
+		var clientErr, unknownErr, connectErr, requestErr, tapErr, connzErr error
+		var tapped string
+		var pages []json.RawMessage
+		tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+			oc.Driver.On(MomentPhaseStart, func(ctx context.Context, v *DriverView) error {
+				_, unknownErr = v.OperationClient(ctx, "listener-9")
+				if client, clientErr = v.OperationClient(ctx, "listener-0"); clientErr != nil {
+					return nil
+				}
+				observer, err := v.ObserverConn(ctx)
+				if err != nil {
+					return err
+				}
+				api := make(chan *nats.Msg, 256)
+				sub, err := observer.ChanSubscribe("$JS.API.>", api)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = sub.Unsubscribe() }()
+				if err := observer.Flush(); err != nil {
+					return err
+				}
+				opened, err := bus.Connect([]string{client.URL}, bus.WithInboxPrefix(client.InboxPrefix))
+				if connectErr = err; err != nil {
+					return nil
+				}
+				defer opened.Close()
+				_, requestErr = opened.FirstStoredSequence(ctx)
+				tapped, tapErr = func() (string, error) {
+					wait, stop := context.WithTimeout(ctx, 5*time.Second)
+					defer stop()
+					for {
+						select {
+						case m := <-api:
+							if strings.HasPrefix(m.Reply, client.InboxPrefix+".") {
+								return m.Subject, nil
+							}
+						case <-wait.Done():
+							return "", wait.Err()
+						}
+					}
+				}()
+				if pages, connzErr = v.Connz(ctx, "nats-0"); connzErr != nil {
+					return nil
+				}
+				var name string
+				for _, raw := range pages {
+					var page struct {
+						Connections []struct {
+							Name string `json:"name"`
+							User string `json:"authorized_user"`
+						} `json:"connections"`
+					}
+					if json.Unmarshal(raw, &page) == nil {
+						for _, c := range page.Connections {
+							if c.User == client.NATSUser {
+								name = c.Name
+							}
+						}
+					}
+				}
+				// The advisory of that request as the audit's connection to nats-0 gets it: the
+				// connection's own name, which no program of the map uses, and the operation user.
+				e := engine()
+				if e == nil {
+					return errors.New("the run made no audit engine")
+				}
+				reads.clock.Advance(time.Millisecond)
+				fake := reads.auditFakeReads
+				fake.mu.Lock()
+				fake.servers["nats-0"].total++
+				at := fake.clock.Now()
+				fake.mu.Unlock()
+				a := auditAdv{id: "driver-operation-1", server: "nats-0", account: AccountENVOY, subject: "$JS.API.STREAM.INFO." + bus.Stream, client: name, user: client.NATSUser, at: at}
+				e.Receive("nats-0", a.wireSubject(), a.payload())
+				return nil
+			})
+			return nil
+		}}
+		run := driverTestRun(ctx, t, "driver-operation-client", []string{ObserverCore, driverTestObserver}, tc, nil)
+		run.effective.Run.Checks = []string{"h-v-traffic"}
+		run.effective.Builds[0].Tags = []string{observationBuildTag}
+		reads, engine, _ = driverTestAudit(run)
+		auth := driverTestCaptureAuth(run)
+		end := run.run(ctx, t, "driver-operation-client")
+		driverTestComplete(t, end)
+		if clientErr != nil || connectErr != nil || requestErr != nil || tapErr != nil || connzErr != nil {
+			t.Fatalf("the operation client %+v (%v): connect %v, request %v, tap %v, connz %v", client, clientErr, connectErr, requestErr, tapErr, connzErr)
+		}
+		given, err := url.Parse(client.URL)
+		password, _ := given.User.Password()
+		if err != nil || client.NATSUser != "listener-listener-0-operation" || client.InboxPrefix != operationInboxPrefix+".listener-0" || client.Seed != "" ||
+			given.User.Username() != client.NATSUser || password == "" || given.Host != fmt.Sprintf("127.0.0.1:%d", run.options.Servers[0].ClientPort) {
+			t.Errorf("listener-0's operation client is %s as %s with inbox %s and seed %q (%v), want its operation user at nats-0 with its own inbox",
+				given.Host, given.User.Username(), client.InboxPrefix, client.Seed, err)
+		}
+		if unknownErr == nil || !strings.Contains(unknownErr.Error(), "listener-9 is no running listener generation of the run") {
+			t.Errorf("the operation client of a generation the run has none of answered %v", unknownErr)
+		}
+		if !strings.HasPrefix(tapped, "$JS.API.") {
+			t.Errorf("the observer tapped %q with the operation inbox, want a JetStream API request", tapped)
+		}
+		connections := driverTestConnections(t, pages)
+		if !slices.ContainsFunc(connections, func(c driverTestConnection) bool { return c.user == client.NATSUser }) {
+			t.Errorf("nats-0 lists the connections %+v, none as %s", connections, client.NATSUser)
+		}
+		observer := slices.IndexFunc(auth.users, func(u AuthUserSpec) bool { return u.Name == HarnessObserverUser })
+		for _, id := range []string{"listener-0", "listener-1"} {
+			name, inbox := "listener-"+id+"-operation", operationInboxPrefix+"."+id
+			generation, operation := slices.IndexFunc(auth.users, func(u AuthUserSpec) bool { return u.Name == "listener-"+id }),
+				slices.IndexFunc(auth.users, func(u AuthUserSpec) bool { return u.Name == name })
+			if generation < 0 || operation < 0 || !strings.Contains(string(auth.envoyUsers), `"`+name+`"`) {
+				t.Fatalf("the authorization has no operation user %s beside its generation's: %s", name, auth.envoyUsers)
+			}
+			g, u := auth.users[generation], auth.users[operation]
+			if u.Account != AccountENVOY || u.Program != ProgramListener || u.InstanceID != id || u.MachineID != g.MachineID || !u.Measured ||
+				u.InboxPrefix != inbox || !slices.Equal(u.Permissions.Publish, g.Permissions.Publish) ||
+				!slices.Equal(u.Permissions.Subscribe, append(slices.Clone(g.Permissions.Subscribe), inbox+".>")) {
+				t.Errorf("the operation user is %+v, want %s's grant, program and instance, with its own inbox %s", u, g.Name, inbox)
+			}
+			if observer < 0 || !slices.Contains(auth.users[observer].Permissions.Subscribe, inbox+".>") {
+				t.Errorf("the observer user does not subscribe %s's inbox %s", name, inbox)
+			}
+			row, ok := driverTestRow(t, end, id)
+			if want := map[string]any{"nats_user": name, "inbox_prefix": inbox}; !ok || !reflect.DeepEqual(row["operation_client"], want) {
+				t.Errorf("the program map's row of %s is %v (%t), want operation_client %v", id, row, ok, want)
+			}
+		}
+		var audit AuditRecord
+		if err := json.Unmarshal(end.Audit, &audit); err != nil || len(audit.Steps) != 1 {
+			t.Fatalf("the audit is %s (%v), want one step", end.Audit, err)
+		}
+		if tally := audit.Steps[0].Tally; tally.ByClient["envoy-listener listener-0"] != 1 || len(tally.UnknownClients) != 0 {
+			t.Errorf("the step's tally files %v by client, with unknown clients %v; want the operation user's advisory under envoy-listener listener-0 and no unknown client",
+				tally.ByClient, tally.UnknownClients)
+		}
+		requireStoredRecordSchema(t, run.store, resultsObject)
+	})
+	t.Run("a run that declares no operation user", func(t *testing.T) {
+		t.Parallel()
+		for i, row := range []struct {
+			name      string
+			observers []string
+			check     string
+			tags      []string
+		}{
+			{"an observed run of h-v-job of the observation build", []string{ObserverCore, driverTestObserver}, "h-v-job", []string{observationBuildTag}},
+			{"an observed run of h-v-traffic of a normal build", []string{ObserverCore, driverTestObserver}, "h-v-traffic", nil},
+			{"a run of core alone of h-v-traffic of the observation build", []string{ObserverCore}, "h-v-traffic", []string{observationBuildTag}},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				runID := fmt.Sprintf("driver-no-operation-client-%d", i)
+				var callErr error
+				tc := &driverTestCase{prepare: func(oc *ObserverContext) error {
+					oc.Driver.On(MomentFirstGenerationsReady, func(ctx context.Context, v *DriverView) error {
+						_, callErr = v.OperationClient(ctx, "listener-0")
+						return nil
+					})
+					return nil
+				}}
+				run := driverTestRun(ctx, t, runID, row.observers, tc, nil)
+				run.effective.Run.Checks = []string{row.check}
+				run.effective.Builds[0].Tags = row.tags
+				auth := driverTestCaptureAuth(run)
+				end := run.run(ctx, t, runID)
+				driverTestComplete(t, end)
+				if slices.ContainsFunc(auth.users, func(u AuthUserSpec) bool { return operationInbox(u.InboxPrefix) }) || strings.Contains(string(auth.envoyUsers), "-operation") {
+					t.Errorf("the run declares an operation user: %s", auth.envoyUsers)
+				}
+				for _, id := range []string{"listener-0", "listener-1"} {
+					if row, ok := driverTestRow(t, end, id); !ok || row["operation_client"] != nil {
+						t.Errorf("the program map's row of %s is %v (%t), want no operation client", id, row, ok)
+					}
+				}
+				if observed := len(row.observers) > 1; observed && (callErr == nil || !strings.Contains(callErr.Error(), "the run declares no operation client")) {
+					t.Errorf("the operation client of listener-0 answered %v, want the run's refusal", callErr)
+				}
+			})
+		}
+	})
+	t.Run("an inbox the operation users hold", func(t *testing.T) {
+		t.Parallel()
+		rf := runTestFile(t, runTestLoadRun)
+		rf.Programs[0].Generations[0].InboxPrefix = operationInboxPrefix + ".machine-0-a"
+		if _, err := ValidateRunFile(rf, nil); err == nil || !strings.Contains(err.Error(), "lies inside the operation clients' own, _OPERATION") {
+			t.Errorf("a run file whose generation takes an operation user's inbox prefix answered %v", err)
+		}
+		if _, err := operationUser(AuthUserSpec{Name: "listener-a..b", InstanceID: "a..b"}); err == nil || !strings.Contains(err.Error(), `inbox prefix "_OPERATION.a..b" holds an empty token`) {
+			t.Errorf("the operation user of an instance id that leaves an empty token answered %v", err)
+		}
+	})
 }
