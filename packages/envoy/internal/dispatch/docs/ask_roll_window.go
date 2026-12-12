@@ -53,12 +53,23 @@ import (
 // row without its node; this guard is the ask attributes' alone. A database no process registers
 // in, as a docs test's is, lists none and holds no other build either.
 //
+// Where q is the transaction a ledger queues the writes of (queueFor), the live processes are the
+// ones an answer's or a resolution's copies read read ahead of its block write where it did
+// (blockWriteReads), which this takes rather than reading them again.
+//
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 func anotherBuildServes(ctx context.Context, q store.Queryer) (bool, error) {
-	live, err := processes.Live(ctx, q)
-	if err != nil {
-		return false, err
+	var live []processes.Process
+	ahead := false
+	if tx, inTransaction := q.(pgx.Tx); inTransaction {
+		live, ahead = queueFor(ctx, tx).takeLiveAhead()
+	}
+	if !ahead {
+		var err error
+		if live, err = processes.Live(ctx, q); err != nil {
+			return false, err
+		}
 	}
 	left := answersLeftTheMarkdown()
 	for _, process := range live {
@@ -67,6 +78,109 @@ func anotherBuildServes(ctx context.Context, q store.Queryer) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// blockWriteReads are the reads the write of a block ask's state into its block makes
+// (KeepAskBlockInStep) after its retire check and before any lock of the document, which every
+// route that makes that write sends ahead of it with its copies read (SettleCopiesOf,
+// lockedCopiesOf), one round trip, and keeps on the ledger for it: the live processes
+// anotherBuildServes reads (processes.QueueLive), and, where the transaction holds no write to the
+// document yet, the room-sync members its live write's flush reads, with whether this connection
+// holds the document's lock (flushOtherRooms, queueRoomQueryMembers). The copies read comes after
+// the document owner's lock and the copy lock, and before the document's lock, where the write
+// reads them too. Each is taken by the first read it stands in for (Ledger.takeLiveAhead,
+// Ledger.takeMembersAhead), and the members are dropped once the transaction takes the
+// document's lock (lockDocumentRoom), which their read no longer answers for.
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+type blockWriteReads struct {
+	ledger  *Ledger
+	room    string
+	live    []processes.Process
+	members *roomMembersRead
+}
+
+// readAheadOfBlockWrite takes, in tx, the owner's lock of the document artifactID, whose ask block
+// KeepAskBlockInStep writes next, with the read beside it of whether the issue is open and the
+// document retired (lockArtifactOwner): the first lock and read that write makes, which the ledger
+// keeps for its retire check and its live write. It answers the reads that write makes after them
+// (blockWriteReads), for the copies read before it to send in its batch, and nil, with no lock
+// taken, where no ledger queues tx's writes. A retired document's block is written nothing, so
+// its reads answer nil too.
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+func readAheadOfBlockWrite(ctx context.Context, tx pgx.Tx, artifactID string) (*blockWriteReads, error) {
+	ledger := queueFor(ctx, tx)
+	if ledger == nil {
+		return nil, nil
+	}
+	owner, _, err := lockArtifactOwner(ctx, tx, artifactID)
+	if err != nil || owner.Retired {
+		return nil, err
+	}
+	return &blockWriteReads{ledger: ledger, room: artifactID}, nil
+}
+
+// queue queues the reads in b.
+func (r *blockWriteReads) queue(b *pgx.Batch) {
+	processes.QueueLive(b, &r.live)
+	if r.ledger.liveWriteFor(r.room) == nil {
+		r.members = &roomMembersRead{}
+		queueRoomQueryMembers(b, r.room, true, r.members)
+	}
+}
+
+// keep keeps on the ledger what the reads found, once the batch that held them has run.
+func (r *blockWriteReads) keep() {
+	r.ledger.liveAhead = &r.live
+	if r.members != nil {
+		if r.ledger.membersAhead == nil {
+			r.ledger.membersAhead = make(map[string]roomMembersRead, 1)
+		}
+		r.ledger.membersAhead[r.room] = *r.members
+	}
+}
+
+// takeLiveAhead is the live processes a copies read read ahead of a block write (blockWriteReads),
+// which it takes; false where none was read, and once the write phase has begun.
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+func (l *Ledger) takeLiveAhead() ([]processes.Process, bool) {
+	if l == nil || l.sealed || l.liveAhead == nil {
+		return nil, false
+	}
+	live := *l.liveAhead
+	l.liveAhead = nil
+	return live, true
+}
+
+// takeMembersAhead is the room-sync members of room a copies read read ahead of a block write
+// (blockWriteReads), which it takes; false where none was read, and once the write phase has
+// begun.
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+func (l *Ledger) takeMembersAhead(room string) (roomMembersRead, bool) {
+	if l == nil || l.sealed {
+		return roomMembersRead{}, false
+	}
+	read, ahead := l.membersAhead[room]
+	delete(l.membersAhead, room)
+	return read, ahead
+}
+
+// dropMembersAhead drops the room-sync members of room read ahead of a block write
+// (blockWriteReads), once the transaction has taken room's lock (lockDocumentRoom).
+//
+// kept for one release: roll-window-attributes
+// kept for one release: stored-ask-state
+func (l *Ledger) dropMembersAhead(room string) {
+	if l != nil {
+		delete(l.membersAhead, room)
+	}
 }
 
 // answersLeftTheMarkdown is the schema version from which no build reads an ask's answer from

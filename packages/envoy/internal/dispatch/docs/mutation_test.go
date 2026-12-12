@@ -379,6 +379,41 @@ func TestClosedIssueRejectsLiveEditsAndNamedVersions(t *testing.T) {
 	waitForDocumentText(t, service, artifactID, "before\n")
 }
 
+// A live write's fork read takes the issue's state from the read beside the document owner's
+// lock rather than reading it again (allowWriteInject), and still refuses what an injection into
+// the room refuses: a room whose record reads its issue closed (roomClosed). Here a browser opens
+// the document once its issue has closed, so the room's load records the issue closed, and the
+// issue reopens without this process hearing it: the owner's read finds the issue open while the
+// room's record still reads it closed, and the edit is refused for the closed issue. Once the
+// room hears the reopen, the same edit is taken.
+func TestALiveWriteIsRefusedWhileItsRoomsRecordReadsItsIssueClosedThoughTheOwnersReadFindsItOpen(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "before")
+	service, server := newTestServiceInstance(t, database)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "before")
+	waitForLandedAppends(t, service, artifactID)
+	if err := service.Evict(context.Background(), artifactID); err != nil {
+		t.Fatalf("evict the room the seed loaded: %v", err)
+	}
+	writeIssueClosed(t, database, "DOC-1", true)
+	connectWithScope(t, server.URL, artifactID, "alice", "readonly", "before\n")
+	requireRecordClosed(t, service, artifactID)
+	writeIssueClosed(t, database, "DOC-1", false)
+
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	edit := []model.EditOp{{Op: "replace", Find: "before", With: "after"}}
+	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); !errors.Is(err, ErrIssueClosed) {
+		t.Fatalf("edit of a document whose room's record reads its issue closed, the issue open again = %v, want ErrIssueClosed", err)
+	}
+	service.issueOpenChanged(store.WithTransactionTracking(context.Background()), "DOC-1")
+	if _, err := joinedApplyOps(service, artifactID, edit, actor, nil); err != nil {
+		t.Fatalf("edit once the room heard the reopen: %v", err)
+	}
+	waitForDocumentText(t, service, artifactID, "after\n")
+}
+
 // A closed issue still takes a comment, so its document still takes the comment's anchor under
 // WithCommentMarks - the comment mark, its margin record and the version the anchor is pinned
 // to - and nothing else under it: a suggestion's mark and a content edit are refused as they are
