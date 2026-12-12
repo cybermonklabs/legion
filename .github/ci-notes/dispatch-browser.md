@@ -92,7 +92,7 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
 
   job           set-up  data build  browser step, longest  x 1.15 ->  bound  job sum                 ceiling
   shard            4 s        59 s  1,068 s                21 min     34   3,369 s, 56 min 9 s         56, 9 s short
-  alone           10 s        62 s    293 s                6 min      6   1,347 s, 22 min 27 s        18, 267 s short
+  alone           26 s        62 s    293 s                6 min      6   1,363 s, 22 min 43 s        18, 283 s short
   multiprocess     2 s        43 s    431 s                9 min     10   1,945 s, 32 min 25 s        33
   embedder         3 s        47 s     94 s                2 min      3   1,086 s, 18 min 6 s         19
   visual           2 s        45 s    183 s                4 min      4     944 s, 15 min 44 s        15, 44 s short
@@ -100,9 +100,9 @@ The browser step's bound is then what the job's ceiling leaves, in whole minutes
 The set-up and data-build maxima are over that job's own legs in that run (six shard legs, four alone legs, one of each other job), read from the jobs API; the browser step's longest is the most over that run, an earlier run of the same jobs, 40 green merge-group runs of main (72 alone legs at most 64 s, 18 embedder runs at most 94 s, 18 visual runs at most 130 s) and the runs its own section reads.
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`: its 293 s in job 150594178574 of run 48960447382, after `deep-documents` joined `chromium-alone` ([the alone job's budget](#alone-budget)); the other legs' bound stays 3 minutes, from 141 s.
-Its set-up is 10 s, the most "Set up Bazel" took over the four alone legs of run 48960447382 (chromium-bus, job 150594178567), above the 5 s of the cold run the other maxima are read from; its data build keeps that cold run's 62 s, above the 44 to 53 s the legs of run 48960447382 took.
+Its set-up is 26 s, the most "Set up Bazel" took over the four alone legs of run 49032894800 (chromium-bus, job 150825430124), above the 10 s of run 48960447382 and the 5 s of the cold run the other maxima are read from; its data build keeps that cold run's 62 s, above the 31 to 42 s the legs of run 49032894800 took.
 Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 6 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
-The layout job carries a temporary 10-minute browser bound while its expanded 39-row target is measured ([its budget](#layout-budget)).
+The layout row is the layout job's: its browser step's longest completed reading is 261 s, so its bound is 6 minutes ([its budget](#layout-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
@@ -110,7 +110,7 @@ Its bound is 10 minutes, which its ceiling of 33 leaves, under the 11 those sect
 The shard, alone and visual jobs do not fit.
 The shard job's browser step has 34 minutes, the hang guard its own section derives, and not the 33 the ceiling leaves: 33 minutes, 1,980 s, are under the 2,000 s that guard reads before it rounds up to whole minutes (a p90 leg on the slowest runner seen, under a table up to a week old), so they would cut such a leg, and 21 minutes (the longest plus 15 per cent) is under both.
 Every other bound in the alone and visual jobs is a download attempt at the rule's two-minute floor (their first attempts took 7 s and 3 s at most in main's runs above, the second never ran), and the rest of each sum is the measured maxima its section counts.
-So their ceilings stay 56, 18 and 15 minutes, 9 s, 267 s and 44 s below their sums, since no change raises a ceiling.
+So their ceilings stay 56, 18 and 15 minutes, 9 s, 283 s and 44 s below their sums, since no change raises a ceiling.
 The shard legs pass `LC_ALL` and `LANG` through `--test_env`: they are the image's C.UTF-8, which Bazel's test environment drops, and Chromium on Linux turns a download's name into a file name in the locale's own encoding, so in the C locale a name outside ASCII cannot be one and the file saves as `download` (net/base/filename_util_internal.cc, FilePathToString16, through base's SysNativeMBToWide).
 The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its reports under RUNNER_TEMP, where the steps after the browser step read them, and runs the image's browsers from its PLAYWRIGHT_BROWSERS_PATH, so the legs pass those too.
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
@@ -1187,6 +1187,10 @@ the step's 360 s, so the step's bound fires first and fails the step by name. Th
 whose 300 s is above those 3 minutes. A leg that outruns its budget fails the browser step by
 name.
 
+At 42e9ba7e in run 49032894800, chromium-alone's step took 253 s (job 150825430152), and its whole job 416 s.
+The other steps took 50 s (chromium-bus), 58 s (firefox-alone) and 55 s (webkit-alone).
+Those readings retain the 293 s maximum, so both chromium-alone browser steps keep 6 minutes and the other legs keep 3 minutes.
+
 What still holds in CI: Playwright goes on to a `deep-documents` row's next step after a missed
 deadline, but the leg's 6-minute step bound bounds the whole leg. The longest completed step,
 293 s, leaves that bound 67 s, so a row that spends more than that on missed deadlines ends the
@@ -1194,9 +1198,9 @@ leg at the browser step, which fails by name.
 
 The job's sum counts the longest leg's browser step, chromium-alone's 360 s, four bounded
 artifact attempts (120 s each), the 435 s above for the steps without a budget and the two
-Bazel steps at their maxima, 10 s and 62 s ([the Bazel steps' section](#bazel-budgets)):
-1,347 s, 22 min 27 s. The job's ceiling stays 18 minutes, since no change raises a ceiling,
-so the sum is 267 s over it. Each leg's browser step still fires first.
+Bazel steps at their maxima, 26 s and 62 s ([the Bazel steps' section](#bazel-budgets)):
+1,363 s, 22 min 43 s. The job's ceiling stays 18 minutes, since no change raises a ceiling,
+so the sum is 283 s over it. Each leg's browser step still fires first.
 
 ## Bus leg
 
@@ -1395,7 +1399,7 @@ The job carries no `continue-on-error`; only each first artifact download does, 
 
 Every full-lane caller runs it: a merge group, the nightly, an ordinary `workflow_dispatch` and a direct call with no ci-ok-changes.
 On a pull request, the configured plan admits it when Bazel reaches its target, as it admits the alone job: `.github/ci/pull-request-held-back.json` holds it only once its measured pull-request 90th percentile passes 10 minutes.
-Its pull-request jobs took 326 s and 418 s, and one more was cut at 417 s by its browser step's bound.
+Its pull-request jobs took 326 s, 418 s and 369 s, and one more was cut at 417 s by its browser step's bound.
 
 ## Layout budget
 
@@ -1405,16 +1409,17 @@ Each reading is the browser step of `dispatch-browser / layout` on `ubuntu-24.04
   48986818911  150681838284  2dcdf1ac  192 s                           173.6 s, 29 passed   completed
   48997287007  150711525583  7eb8b222  cut at 238.3 s by its 4 minutes  218.2 s, 29 passed   cut: the Bazel action and the evidence after the rows did not finish
   49009358023  150747023467  8196caf2  261 s                           240.8 s, 31 passed   completed
+  49032894800  150825430054  42e9ba7e  225 s                           205.1 s, 39 passed   completed
 
-Those readings predate the six deep-heading rows, the second ask row and the margin regression, which expand the target from 31 to 39 rows.
-Until a completed runner reading exists for the 39-row target, both browser steps carry a temporary bound of 10 minutes so the run completes without being cut; the longest completed reading then sets the bound under the rule.
+The last reading runs the expanded target: the six deep-heading rows, the second ask row and the margin regression took it from 31 to 39 rows.
+The longest completed reading is still 261 s: 261 × 1.15 = 300.15 s, rounded up to 6 minutes, and both browser steps carry that bound.
 The cut reading is no bound, since its step did not finish.
 
 For the shared steps the sum retains the alone job's cold maxima, including its 355 s image pull, rather than replacing them with these warm readings ([the alone job's budget](#alone-budget)).
 Where a reading above passed one of those maxima, the sum takes the reading: checkout 25 s against 9 s, the binaries' mode 1 s against 0 s, the install 16 s against 9 s and the traces' upload 2 s against 1 s, so the unbudgeted remainder is 408 + 16 + 1 + 7 + 1 = 433 s.
-Bazel's set-up took 8 s, 9 s and 7 s against the alone job's 10 s maximum, and its data build 40 s, 46 s and 52 s against 62 s; the sum uses 10 s and 62 s.
+Bazel's set-up took 8 s, 9 s, 7 s and 22 s, and its data build 40 s, 46 s, 52 s and 29 s; the sum uses the 22 s set-up and the larger cold data-build maximum of 62 s.
 The four download attempts retain their two-minute bounds and the remote cache's drain retains its 60 s bound.
-The sum is 600 + 4 × 120 + 433 + 10 + 62 + 60 = 1,645 s, 27 min 25 s, so the job's ceiling is 28 minutes.
+The sum is 360 + 4 × 120 + 433 + 22 + 62 + 60 = 1,417 s, 23 min 37 s, so the job's ceiling is 24 minutes.
 The other jobs' ceilings and the shard browser guard do not change.
 
 ## Multiprocess rows

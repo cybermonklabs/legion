@@ -2212,7 +2212,7 @@ holds).
 Every browser row of the Dispatch suite, which .github/workflows/dispatch-browser.yaml
 holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
 builds the SPA they serve, the shard legs, the three
-`-alone` projects a machine each, the full lane's layout job, which runs the two complete
+`-alone` projects a machine each, the full lane's layout job, which runs the complete
 nesting-layout specs beside the shards, the two-process job, the fake-embedder job that runs on the
 pull-request and full lanes, the ask-card job that runs on the pull-request lane alone, the
 containerised visual review, and the merge job that joins the shard, alone and layout reports into one
