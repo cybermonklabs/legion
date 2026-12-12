@@ -32,7 +32,7 @@ import {
   putIssueState,
 } from "./api";
 import { connectedDot, documentEditor } from "./editor";
-import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { focusRow, rowWords } from "./issue-page-g";
 import { drawnLiveViews } from "./live-views";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
@@ -1313,6 +1313,116 @@ test("a sidebar shown in another tab that takes away the focused right conversat
       before,
       "another tab showed the sidebar and took the right pane away"
     );
+  } finally {
+    await other.close();
+  }
+});
+
+// @webkit: the focused-control removal clause of "The Playwright configuration": another tab's
+// sidebar takes the focused right composer away; see the module doc of `components/focus-place.ts`.
+// SLOW(>=2s): seed a populated follower, remove the other pane through a sidebar preference, then resize a multiline draft.
+test("an empty composer keeps a populated transcript still when another tab removes the focused pane @webkit", async ({
+  context,
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await seedFocusTranscript(
+    first.id,
+    Array.from({ length: 40 }, (_, index) => `Transcript turn ${index + 1}.`)
+  );
+  await seedFocusTranscript(second.id, []);
+  const other = await context.newPage();
+  try {
+    await other.goto("/agents");
+    await other.getByRole("button", { name: "Hide sidebar" }).click();
+    const showInOther = other.getByRole("button", { name: "Show sidebar" });
+    await expect(showInOther).toBeVisible();
+    await page.setViewportSize({ width: 1300, height: 900 });
+    await page.goto(liveAddress(first, second));
+    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
+    const left = pane(page, "left");
+    const right = pane(page, "right");
+    await expectPane(left, first);
+    await expectPane(right, second);
+    const thread = left.getByTestId("agent-thread");
+    await expect(thread.locator("[data-message-id]")).toHaveCount(40);
+    await expect(right.locator("[data-message-id]")).toHaveCount(0);
+    await expect
+      .poll(() =>
+        thread.evaluate(
+          (node) =>
+            node.scrollHeight > node.clientHeight &&
+            node.scrollHeight - node.scrollTop - node.clientHeight < 8
+        )
+      )
+      .toBe(true);
+    expect(await settledScrollTop(thread)).toBeGreaterThan(0);
+    const retained = await thread.evaluateHandle((node) => node);
+    const widthBefore = await left.evaluate((node) => node.clientWidth);
+    const input = composer(left);
+    await expect(input).toHaveValue("");
+    // These seeded sessions have fixed names and modes, and publish no commands.
+    const hint = await input.evaluate(
+      (node: HTMLTextAreaElement) => node.getAttribute("aria-label") ?? node.placeholder
+    );
+    if (hint === "") throw new Error("the empty composer has no hint whose wrapping the row reads");
+    const inputHeight = () => input.evaluate((node) => node.getBoundingClientRect().height);
+    // The row's scope: the whole hint is wider than the box in the split pane and fits on one
+    // line once the pane widens, so a box sized by its hint would shrink then.
+    const hintFits = () =>
+      input.evaluate((node: HTMLTextAreaElement, text) => {
+        const style = getComputedStyle(node);
+        const measure = document.createElement("canvas").getContext("2d");
+        if (measure === null) throw new Error("no 2d canvas to measure the composer hint with");
+        measure.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        const room =
+          node.clientWidth -
+          Number.parseFloat(style.paddingLeft) -
+          Number.parseFloat(style.paddingRight);
+        return measure.measureText(text).width <= room;
+      }, hint);
+    const emptyHeight = await settledValue("the empty composer's height", inputHeight);
+    expect(await hintFits(), "the whole hint must not fit in the split pane").toBe(false);
+    await expect
+      .poll(() => input.evaluate((node) => node.scrollHeight - node.clientHeight))
+      .toBeLessThanOrEqual(0);
+    const area = page.getByTestId("agent-pane-area");
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeGreaterThanOrEqual(804);
+
+    await composer(right).focus();
+    await expect(composer(right)).toBeFocused();
+    await nextFrames(page);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+
+    await showInOther.click();
+    await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    await expect.poll(async () => (await area.boundingBox())?.width).toBeLessThan(804);
+    await expect(right).toHaveCount(0);
+    await expectPane(left, first);
+    await expect.poll(() => left.evaluate((node) => node.clientWidth)).toBeGreaterThan(widthBefore);
+    await expect
+      .poll(hintFits, { message: "the whole hint must fit in the widened pane" })
+      .toBe(true);
+    expect(await thread.evaluate((node, previous) => node === previous, retained)).toBe(true);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      "another tab removed the other pane beside the populated transcript"
+    );
+    await expect.poll(inputHeight).toBe(emptyHeight);
+    await expect
+      .poll(() => input.evaluate((node) => node.scrollHeight - node.clientHeight))
+      .toBeLessThanOrEqual(0);
+    await expect(input).toHaveAttribute("title", hint);
+    await expect(input).toHaveAccessibleName(hint);
+
+    await input.fill("First line.\nSecond line.\nThird line.\nFourth line.");
+    await expect.poll(inputHeight).toBeGreaterThan(emptyHeight);
+    await input.fill("");
+    await expect.poll(inputHeight).toBe(emptyHeight);
+    await expect(input).toHaveAttribute("title", hint);
   } finally {
     await other.close();
   }

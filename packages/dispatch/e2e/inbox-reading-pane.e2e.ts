@@ -30,6 +30,7 @@ import {
   inboxList,
   inboxPane,
   inboxRow,
+  paneScroller,
   readingView,
   selectedRow,
   selectRow,
@@ -1031,6 +1032,35 @@ test("the Inbox list beside the reading column is a Tab stop with a name @firefo
     expectNoUnnamedScrollStop({ "Inbox columns at 1440": stops });
     await expect(list).toHaveRole("region");
     await expect(list).toHaveAccessibleName("Inbox list");
+  } finally {
+    await alice.close();
+  }
+});
+
+// The view's strip slides away from a scroll the reader asked for, Skip to the answer's among
+// them, so it does not cover what that scroll brought into view.
+// SLOW(>=2s): six questions seeded, then the decision block's document drawn and placed.
+test("on a phone Skip to the answer slides the strip away @phone @phone-only", async ({
+  browser,
+}) => {
+  const seed = await seedInbox();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const pane = inboxPane(page);
+    await page.goto(INBOX);
+    await selectRow(page, seed.decisionAskId);
+    const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
+    await expect(block).toContainText(DECISION_QUESTION);
+    const strip = readingView(page).locator("[data-inbox-reading-bar]");
+    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+    const scroller = paneScroller(page);
+    const start = await scroller.evaluate((element) => element.scrollTop);
+    await (await headControls(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    await expect
+      .poll(() => scroller.evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(start);
+    await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
   } finally {
     await alice.close();
   }

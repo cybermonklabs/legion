@@ -789,6 +789,10 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// The reader's words, of both versions: alice reads her own.
 		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
 		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
+		// The observation window, which both versions require: seedTwoProjects writes one TEST
+		// observation at its own clock, inside the hour on each side of the probe.
+		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,
+		"GET /api/v2/projects/{key}/legion/observations": searchedWindow,
 	}
 }
 
