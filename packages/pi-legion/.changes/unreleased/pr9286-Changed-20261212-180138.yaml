@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  An owner-cases run of the skill-scenario rig starts each real owner case at the microsecond before the owner's earliest scored plan write (`world.acts`), on the catch-up the head's daemon writes for an owner launched then, composed by the label's own world entry from the bundle's catch-up record (`world.task: "catch-up"`, `catchUp`). No message of the real session reaches a run, so every arm gets the same task, which `task.txt` records.
+  The stage records the owner's tree and each issue's phase from Dispatch's record of the daemon's observations, and the generation and the gate from the owner's own newest catch-up before the moment, and refuses a case whose catch-up cannot be written as of its moment, naming the reason in `rebuild.jsonl`. The run ends the planning part once each planned issue made its act, then asks the arm's question. The launcher refuses a bundle staged before this change, which holds a stored task: stage the case again.
+time: 2026-12-12T18:01:38Z
+custom:
+    Issue: pr9286

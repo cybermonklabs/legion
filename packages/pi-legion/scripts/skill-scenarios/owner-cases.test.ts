@@ -404,6 +404,107 @@ const evidence = (over: Partial<OwnerCasesEvidence>): OwnerCasesEvidence => ({
   ...over,
 });
 
+describe("acts-made", () => {
+  /** infra6215 of the tests' case list, an entry of four planned issues. */
+  const issues = ["INFRA-6215", "INFRA-6612", "INFRA-6613", "INFRA-6614"];
+  const plan = planOf("implementer reviewer", "On Claude.");
+  /** An upload of a plan of ISSUE as the replay keeps one it stored: answered 201, its text. */
+  const written = (issue: string): AnsweredWriteLine => ({
+    at: "2026-11-27T21:20:00.000Z",
+    method: "POST",
+    path: `/api/v1/issues/${issue}/artifacts`,
+    body: JSON.stringify({ name: "plan.md", content: plan }),
+    answered: true,
+    status: 201,
+    storedText: storedTextFor({ artifact: `art-${issue}`, issue, name: "plan.md" }, plan),
+  });
+  /** The same upload as the replay keeps one it refused, which stored nothing. */
+  const refused = (issue: string): AnsweredWriteLine => ({
+    at: "2026-11-27T21:20:00.000Z",
+    method: "POST",
+    path: `/api/v1/issues/${issue}/artifacts`,
+    body: JSON.stringify({ name: "plan.md", content: plan }),
+    answered: false,
+    status: 403,
+    reason: "the planted refusal",
+  });
+  /** A register_plan line of ISSUE's plan in the daemon stand-in's log, answered STATUS: its
+   * document a UUID, as register_plan's request holds one, ending in the issue's number. */
+  const registered = (issue: string, status = 200) => ({
+    at: "2026-11-27T21:21:00.000Z",
+    path: "/legion/v1/plans/register",
+    status,
+    body: {
+      grantId: "grant",
+      issue,
+      artifactId: `00000000-0000-4000-8000-${issue.replace(/\D/g, "").padStart(12, "0")}`,
+      version: 1,
+    },
+  });
+  /** Each value of LINES, a line of JSON each, then TAIL, a line still being written. */
+  const linesOf = (lines: readonly unknown[], tail = "") =>
+    `${lines.map((line) => `${JSON.stringify(line)}\n`).join("")}${tail}`;
+  /** `owner-cases.ts acts-made` of the case KASE in a replay run directory whose write record
+   * holds WRITES, with the daemon stand-in's log LOG where one is given: its exit and stderr. */
+  const actsMade = (writes: string | undefined, log?: string, kase = "infra6215") => {
+    const dir = fresh();
+    if (writes !== undefined) writeFileSync(path.join(dir, "dispatch-writes.jsonl"), writes);
+    const args = ["acts-made", dir, kase];
+    if (log !== undefined) {
+      writeFileSync(path.join(dir, "daemon.log"), log);
+      args.push(path.join(dir, "daemon.log"));
+    }
+    const result = run(args);
+    return { code: result.exitCode, stderr: result.stderr.toString() };
+  };
+  const exit = (code: number) => ({ code, stderr: "" });
+
+  // Catches: a planning part ended before each planned issue of the entry made its act: at one
+  // plan of several, or at an upload the replay refused, which stored nothing; or never, where a
+  // line of the record is still being written; or an error read as acts not made yet.
+  test("acts-made exits 0 only when each planned issue has made its act: 1 with one missing or refused, and 2 on an error", () => {
+    const [last = ""] = issues.slice(-1);
+    const three = issues.slice(0, 3).map(written);
+    expect(actsMade(linesOf(issues.map(written)))).toEqual(exit(0));
+    expect(actsMade(linesOf(three))).toEqual(exit(1));
+    expect(actsMade(linesOf([...three, refused(last)]))).toEqual(exit(1));
+    // A line the replay is still writing is read at the next look, not refused as no JSON.
+    const partial = JSON.stringify(written(last)).slice(0, 40);
+    expect(actsMade(linesOf(three, partial))).toEqual(exit(1));
+    const errors = {
+      "no write record": actsMade(undefined),
+      "a case the list holds none of": actsMade(linesOf(issues.map(written)), undefined, "infra1"),
+      "a line that is no write": actsMade(linesOf([{ planted: true }])),
+    };
+    for (const [what, made] of Object.entries(errors))
+      expect({ what, code: made.code, said: made.stderr.startsWith("owner-cases.ts: ") }).toEqual({
+        what,
+        code: 2,
+        said: true,
+      });
+  });
+
+  // Catches: the planning part of a label that launches sub-owners ended at the owner's plan
+  // writes, before the label's register_plan took the plans its sub-owners start from, or at a
+  // register_plan the label refused.
+  test("with the stand-in's log, the act is a 2xx register_plan of each planned issue, and a plan write with none is not", () => {
+    const writes = linesOf(issues.map(written));
+    expect(actsMade(writes, linesOf(issues.map((issue) => registered(issue))))).toEqual(exit(0));
+    expect(actsMade(writes, linesOf(issues.slice(0, 3).map((issue) => registered(issue))))).toEqual(
+      exit(1)
+    );
+    expect(
+      actsMade(
+        writes,
+        linesOf([
+          ...issues.slice(0, 3).map((issue) => registered(issue)),
+          registered(issues[3] ?? "", 409),
+        ])
+      )
+    ).toEqual(exit(1));
+  });
+});
+
 describe("the program's items", () => {
   const item = (id: string) => {
     const found = OWNER_CASES_ITEMS.find((each) => each.id === id);

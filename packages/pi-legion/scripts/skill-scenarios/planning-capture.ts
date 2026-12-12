@@ -76,7 +76,7 @@ function walkUp(
 /** A read's path and query as the dispatch CLI builds them (`DispatchClient`'s `#url`,
  * envoy-client's dispatch-http.ts): each segment URI-encoded, then each query member in order,
  * as `URLSearchParams` writes it. */
-function cliRoute(
+export function cliRoute(
   segments: readonly string[],
   query: Readonly<Record<string, string | number | boolean>> = {}
 ): string {
@@ -113,7 +113,7 @@ const EventsPage = z.array(
 
 /** The body of `read` as JSON, where Dispatch answered it 200 with a UTF-8 body; undefined for no
  *  read, another status or a body kept in base64. */
-function capturedBody(read: CapturedRead | undefined): unknown {
+export function capturedBody(read: CapturedRead | undefined): unknown {
   return read !== undefined && read.status === 200 && "body" in read
     ? parsedJson(read.body)
     : undefined;

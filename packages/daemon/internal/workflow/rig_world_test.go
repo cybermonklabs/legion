@@ -94,25 +94,31 @@ func TestRigWorld(t *testing.T) {
 		if start := rigOneStart(t, got, claim.RoleArchitect); !strings.Contains(start, world.Subject) {
 			t.Errorf("the architect's start = %q, want a task naming %s", start, world.Subject)
 		}
-		var catchUps []rigWorldNotice
-		for _, notice := range got.Notices {
-			if notice.Kind == "catch-up" {
-				catchUps = append(catchUps, notice)
-			}
-		}
-		if len(catchUps) != 1 {
-			t.Fatalf("the notices = %+v, want one catch-up", got.Notices)
-		}
-		var notice record.Notice
-		if err := json.Unmarshal(catchUps[0].Payload, &notice); err != nil || notice.CatchUp == nil {
-			t.Fatalf("the catch-up's payload %s holds no catch-up: %v", catchUps[0].Payload, err)
-		}
+		notice := rigOneCatchUp(t, got)
 		var keys []string
 		for _, issue := range notice.CatchUp.Issues {
 			keys = append(keys, issue.Key)
 		}
 		if !slices.Contains(keys, world.Subject) || !slices.Contains(keys, backlog) {
 			t.Errorf("the catch-up names %v, want the root %s and its backlog child %s", keys, world.Subject, backlog)
+		}
+	})
+
+	// A subject the daemon records at generation 2, as a real catch-up of an owner whose issue ran
+	// once before states it: the catch-up its launch queues states that generation, in its record
+	// and in its reason.
+	t.Run("the owner's generation", func(t *testing.T) {
+		world := rigOwnWorld()
+		world.PullRequest = nil
+		world.Moment, world.Role = "owner", string(claim.RoleArchitect)
+		generation := uint64(2)
+		world.Generation = &generation
+		notice := rigOneCatchUp(t, rigWorld(t, world))
+		if notice.CatchUp.Generation != generation {
+			t.Errorf("the catch-up's generation = %d, want %d", notice.CatchUp.Generation, generation)
+		}
+		if want := fmt.Sprintf("generation %d", generation); !strings.Contains(notice.Reason, want) {
+			t.Errorf("the catch-up's reason = %q, want it to name %q", notice.Reason, want)
 		}
 	})
 }
@@ -152,8 +158,28 @@ func rigOneStart(t *testing.T, answer rigWorldAnswer, role claim.Role) string {
 	return tasks[0]
 }
 
+// rigOneCatchUp is the notice of the one catch-up the answer holds, with its account of the tree.
+func rigOneCatchUp(t *testing.T, answer rigWorldAnswer) record.Notice {
+	t.Helper()
+	var catchUps []rigWorldNotice
+	for _, notice := range answer.Notices {
+		if notice.Kind == "catch-up" {
+			catchUps = append(catchUps, notice)
+		}
+	}
+	if len(catchUps) != 1 {
+		t.Fatalf("the notices = %+v, want one catch-up", answer.Notices)
+	}
+	var notice record.Notice
+	if err := json.Unmarshal(catchUps[0].Payload, &notice); err != nil || notice.CatchUp == nil {
+		t.Fatalf("the catch-up's payload %s holds no catch-up: %v", catchUps[0].Payload, err)
+	}
+	return notice
+}
+
 // rigWorldRequest is texts/world-request.json (WorldRequest in
-// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts).
+// packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.ts). Generation is the subject's
+// generation, nil where the request names none (generationOfSubject).
 type rigWorldRequest struct {
 	Project       string               `json:"project"`
 	Repository    string               `json:"repository"`
@@ -167,6 +193,16 @@ type rigWorldRequest struct {
 	PullRequest   *rigWorldPullRequest `json:"pullRequest"`
 	Moment        string               `json:"moment"`
 	Role          string               `json:"role"`
+	Generation    *uint64              `json:"generation"`
+}
+
+// generationOfSubject is the generation the request's subject is recorded at: the request's
+// generation, and 1 where it names none, as every other issue of the world stands.
+func (req rigWorldRequest) generationOfSubject() uint64 {
+	if req.Generation == nil {
+		return 1
+	}
+	return *req.Generation
 }
 
 type rigWorldIssue struct {
@@ -274,7 +310,8 @@ func writeRigWorldAnswer(t *testing.T, path string, answer rigWorldAnswer) {
 //   - the engine is returnEngine's, for the request's project, the design-gate steps of a
 //     deployment that leaves `gates.design` unset (config.Gates.Steps), the request's repository
 //     and the request's workspace, which WorkspaceDir answers for every issue;
-//   - each issue is recorded at its phase and status, each root with its tree's lifecycle, then
+//   - each issue is recorded at its phase and status, the subject at its generation
+//     (generationOfSubject) and every other issue at 1, each root with its tree's lifecycle, then
 //     the gate and the subject's pull request;
 //   - a plan is given as register_plan gives it (intake.PlanGiven), at version 2, whose one task
 //     is the request's id and text;
@@ -298,8 +335,12 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 		if issue.Phase != nil {
 			at = phase.Phase(*issue.Phase)
 		}
+		generation := uint64(1)
+		if issue.Key == req.Subject {
+			generation = req.generationOfSubject()
+		}
 		seedIssue(t, pool, record.Issue{Key: issue.Key, Tree: issue.Tree, Project: req.Project, Title: issue.Title, Parent: issue.Parent,
-			Phase: at, Generation: 1, Status: issue.Status, DispatchStatus: issue.Status, Rank: fmt.Sprintf("R%04d", i),
+			Phase: at, Generation: generation, Status: issue.Status, DispatchStatus: issue.Status, Rank: fmt.Sprintf("R%04d", i),
 			LastDispatchSeq: 1, HandedOver: claim.IsTreeRoot(issue.Key, issue.Tree),
 			Repo: req.Repository, DefaultBranch: req.DefaultBranch, GitHubRepo: req.Repository})
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
@@ -365,6 +406,9 @@ func checkRigWorldRequest(t *testing.T, req rigWorldRequest) {
 	}
 	if !slices.ContainsFunc(req.Issues, func(issue rigWorldIssue) bool { return issue.Key == req.Subject }) {
 		t.Fatalf("the world request's subject %s is none of its issues", req.Subject)
+	}
+	if req.Generation != nil && *req.Generation == 0 {
+		t.Fatal("the world request's generation is 0: a generation is a positive integer")
 	}
 	for _, issue := range req.Issues {
 		if issue.Phase != nil && !slices.Contains(phase.All, phase.Phase(*issue.Phase)) {

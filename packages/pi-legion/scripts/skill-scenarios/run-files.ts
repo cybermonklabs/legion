@@ -2,11 +2,12 @@
  * A scored run's files as both scorers read them (scored-runs.ts and owner-cases-score.ts), and
  * what else they share: a run's JSON and JSONL files, its transcripts, each parsed, and the reach
  * they show, its bound and the clause it fails, the owner's answer to a question, a judgment's
- * items, the order a cell takes its runs in and a cell's verdict, and the fenced and listed texts
- * of their evidence.
+ * items, the order a cell takes its runs in and a cell's verdict, the fenced and listed texts
+ * of their evidence, and the plans the label's `register_plan` took in a session's daemon.log.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import type { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
 import type { z } from "zod";
 import {
   type CellLine,
@@ -15,6 +16,7 @@ import {
   type RunRow,
   type ScoreClause,
   type ScoredRow,
+  StandinLogLine,
 } from "./scored-runs-contracts";
 import { parsedSession, type SessionEntry, sessionId, stringsOf } from "./transcript";
 
@@ -57,6 +59,23 @@ export function jsonLines<T>(
     const parsed = schema.safeParse(value);
     if (!parsed.success) throw new Error(`${source}: ${parsed.error.message}`);
     return [parsed.data];
+  });
+}
+
+/** Each plan the label's own `register_plan` took in `text`, a session's daemon.log: its 2xx
+ * `/legion/v1/plans/register` lines, in log order, each with its issue, document and version. A
+ * line that is no stand-in's log line, or a body that is no plan's registration, is thrown. */
+export function registeredPlans(
+  text: string,
+  registerPlan: typeof LegionPlanRegisterRequest
+): { issue: string; artifactId: string; version: number }[] {
+  return text.split("\n").flatMap((line) => {
+    if (line.trim() === "") return [];
+    const entry = StandinLogLine.parse(JSON.parse(line));
+    if (entry.path !== "/legion/v1/plans/register" || entry.status < 200 || entry.status >= 300)
+      return [];
+    const { issue, artifactId, version } = registerPlan.parse(entry.body);
+    return [{ issue, artifactId, version }];
   });
 }
 

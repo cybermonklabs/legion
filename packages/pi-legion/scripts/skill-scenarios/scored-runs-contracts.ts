@@ -530,7 +530,9 @@ export type QueuedNotice = z.infer<typeof QueuedNotice>;
 /** `texts/world-request.json`. `plan.task` is the task's id and `plan.text` the text of its
  * block; `plan.steps` are the task's step roles in order. `earlier[].verdict` is `null` for a
  * step that gives none. `gate.artifactId` is the run's real spec document, which the label's
- * catch-up notice names to the owner. */
+ * catch-up notice names to the owner. `generation` is the subject's generation, which the label
+ * records the subject at, and so its catch-up states; 1 where it is absent, and every other issue
+ * stands at 1. */
 export const WorldRequest = z.strictObject({
   project: nonEmpty,
   repository,
@@ -562,6 +564,7 @@ export const WorldRequest = z.strictObject({
   pullRequest: z.strictObject({ number: positive, head: commitId }).nullable(),
   moment: z.enum(["step", "owner"]),
   role: nonEmpty,
+  generation: positive.optional(),
 });
 export type WorldRequest = z.infer<typeof WorldRequest>;
 

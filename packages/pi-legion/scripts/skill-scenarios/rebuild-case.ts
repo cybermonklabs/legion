@@ -9,9 +9,9 @@ import { z } from "zod";
 import { type DeploymentRole, DeploymentRoles } from "./deployment-roles";
 import { CaseBase, CaseEvidence, namedCase, pullBaseProblem } from "./forward-world";
 import { CapturedRead, ReadPath, rolesAndFactFaults } from "./owner-cases-contracts";
-import { filedPlans } from "./planning-capture";
+import { caseKeys, filedPlans } from "./planning-capture";
 import { commitId, issueKey, nonEmpty } from "./record-values";
-import { GhRoute } from "./scored-runs-contracts";
+import { GhRoute, positive, WorldIssue, WorldRequest } from "./scored-runs-contracts";
 
 const ScratchName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 
@@ -54,8 +54,15 @@ const WORLD_MEMBERS = {
   role: z.enum(CASE_ROLES),
   steps: z.array(nonEmpty).nonempty(),
   /** `stored` hands the launcher the stored task text (rebuild.ts `runStagedCase`); absent hands
-   * it none. */
-  task: z.literal("stored").optional(),
+   * it none. A planning world may give `catch-up` in its place (PlanningWorld). */
+  task: z
+    .literal("stored", {
+      error: (issue) =>
+        issue.input === "catch-up"
+          ? 'world.task "catch-up" is valid only at the planning moment'
+          : undefined,
+    })
+    .optional(),
   /** The one fact a rebuilt case changed, in one sentence: data for the judge's input. */
   fact: nonEmpty.optional(),
   /** The issue whose architect the owner is, where that is not `issue.key`. */
@@ -131,11 +138,25 @@ function memberRefusal(issue: z.core.$ZodRawIssue): string | undefined {
     .join("; ");
 }
 
+/** An act a catch-up case scores (PlanningWorld `acts`): the version `version` that the real turn
+ * wrote of the plan document whose slug is `document` on the planned issue `issue`. */
+export const CaseAct = z.strictObject({ issue: issueKey, document: nonEmpty, version: positive });
+export type CaseAct = z.infer<typeof CaseAct>;
+
 /** An owner's planning turn, with no pull request or anchors and the members only planning takes. */
 const PlanningWorld = z.strictObject(
   {
     ...WORLD_MEMBERS,
     moment: CaseMoment.extract(["planning"]),
+    /** `catch-up` starts the run's owner on the catch-up the head's daemon writes for an owner of
+     * its tree launched at the case's moment, composed from the bundle's record of it
+     * (StagedCase `catchUp`), and hands the launcher no stored task; such a world names `acts`. */
+    task: z.enum(["stored", "catch-up"]).optional(),
+    /** The acts the case scores, which only a world whose `task` is `catch-up` names, and each
+     * such world must: one for each planned issue (`plans`, else `[issue.key]`), the plan version
+     * its real turn wrote (refineActs). The case starts 1 µs before the earliest of them was
+     * written (catch-up-capture.ts caseMoment), which the stage checks `at` against. */
+    acts: z.array(CaseAct).nonempty().optional(),
     /** The issues the real turn sent a write to, each once: an upload or an edit of a document, a
      * comment, a filing under it, an approval request, a change of its status or of a field. An
      * issue the turn filed is one of `filed`, never of these. The planning capture reads each at
@@ -225,6 +246,23 @@ export const CaseWorld = z
           "world.fact must name the one fact the case changed where world.roles gives the deployment's roles: each role, its type and the part of the issue it checks",
       });
     }
+    // Acts go with a catch-up world alone, and every catch-up world names them, since its case
+    // starts just before the earliest of them (refineActs holds them to the planned issues).
+    if (world.moment === "planning" && world.acts !== undefined && world.task !== "catch-up") {
+      context.addIssue({
+        code: "custom",
+        path: ["acts"],
+        message: 'world.acts is valid only where world.task is "catch-up"',
+      });
+    }
+    if (world.moment === "planning" && world.task === "catch-up" && world.acts === undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["acts"],
+        message:
+          'world.acts is required where world.task is "catch-up": the case starts 1 µs before the earliest of them',
+      });
+    }
   });
 export type CaseWorld = z.infer<typeof CaseWorld>;
 
@@ -252,6 +290,28 @@ function refineCaseBase(
   const problem = pullBaseProblem(namedCase(kase.id)?.world, kase.issue.key, kase.world.pull);
   if (problem !== undefined)
     context.addIssue({ code: "custom", path: ["world", "pull"], message: problem });
+}
+
+/** Why a case refuses its world's `acts`: they name each planned issue (`world.plans`, else
+ * `issue.key`, planning-capture.ts caseKeys) once and no other issue, since the plan of each
+ * planned issue is scored and the case starts just before the earliest of their acts. */
+function refineActs(
+  kase: { issue: { key: string }; world: CaseWorld },
+  context: z.RefinementCtx
+): void {
+  if (kase.world.moment !== "planning" || kase.world.acts === undefined) return;
+  const named = kase.world.acts.map((act) => act.issue);
+  const { planned } = caseKeys(kase);
+  if (
+    named.length !== planned.length ||
+    new Set(named).size !== named.length ||
+    !planned.every((key) => named.includes(key))
+  )
+    context.addIssue({
+      code: "custom",
+      path: ["world", "acts"],
+      message: `world.acts must name each planned issue (world.plans, else issue.key) exactly once: ${planned.join(", ")}`,
+    });
 }
 
 export const RebuildCase = z
@@ -286,11 +346,70 @@ export const RebuildCase = z
         "world.owner must name an issue that stood at the case's time when issue.key is filed in the turn",
     }
   )
-  .superRefine(refineCaseBase);
+  .superRefine(refineCaseBase)
+  .superRefine(refineActs);
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
+/** The record of the catch-up the head's daemon writes for an owner launched at a case's moment:
+ * the issues of the owner's tree as the daemon recorded them then, each with its key, title,
+ * parent, tree, status and phase (WorldIssue), the root's design gate or null (WorldRequest's
+ * gate), and the owner issue's generation as the daemon recorded it. The stage captures it
+ * (catch-up-capture.ts catchUpRecord). The owner's session hands it to the label's world entry,
+ * whose catch-up of the owner is the run's task (owner-cases.sh owner_cases_session). */
+export const CatchUpRecord = z.strictObject({
+  issues: z.array(WorldIssue).min(1),
+  gate: WorldRequest.shape.gate,
+  generation: positive,
+});
+export type CatchUpRecord = z.infer<typeof CatchUpRecord>;
+
+/** Why a staged bundle refuses its `task` or its `catchUp`, each naming the member: `world.task`
+ * `stored` needs the stored task, and `catch-up` the record of the catch-up and no stored task,
+ * since a catch-up bundle holds no text of the real session; a record goes with `catch-up`
+ * alone, and holds the owner's issue (`world.owner`, else `issue.key`). */
+function refineStagedTask(
+  kase: { issue: { key: string }; task?: string; catchUp?: CatchUpRecord; world: CaseWorld },
+  context: z.RefinementCtx
+): void {
+  const { task, catchUp, world } = kase;
+  if (world.task === "stored" && task === undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["task"],
+      message: 'task is required where world.task is "stored": it is the text the launcher gets',
+    });
+  if (world.task === "catch-up" && catchUp === undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["catchUp"],
+      message:
+        'catchUp is required where world.task is "catch-up": the owner starts on the catch-up composed from it',
+    });
+  if (world.task === "catch-up" && task !== undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["task"],
+      message:
+        'task is refused where world.task is "catch-up": a catch-up bundle holds no stored session text',
+    });
+  if (world.task !== "catch-up" && catchUp !== undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["catchUp"],
+      message: 'catchUp is valid only where world.task is "catch-up"',
+    });
+  const { owner } = caseKeys(kase);
+  if (catchUp !== undefined && !catchUp.issues.some((issue) => issue.key === owner))
+    context.addIssue({
+      code: "custom",
+      path: ["catchUp", "issues"],
+      message: `catchUp.issues must hold the owner's issue ${owner} (world.owner, else issue.key)`,
+    });
+}
+
 /** The Job's trusted step reads `task` to check the case's role and moment against its row;
- * rebuild.ts `runStagedCase` hands it to the launcher only when `world.task` is `stored`.
+ * rebuild.ts `runStagedCase` hands it to the launcher only when `world.task` is `stored`. A bundle
+ * whose `world.task` is `catch-up` holds `catchUp` in its place (refineStagedTask).
  * `withheld` names each read the stage held out of `dispatch` under the rule bet-992 (bet-992.ts
  * withheldRead), which the replay answers as uncaptured and logs as withheld. `dispatch` holds the
  * case's block schema as the answer of `GET /api/v1/schema/blocks` (block-schema.ts): the case's
@@ -304,10 +423,13 @@ export const StagedCase = z
     commit: RebuildCase.shape.commit,
     patch: RebuildCase.shape.patch,
     at: RebuildCase.shape.at,
-    task: z.string().min(1),
+    task: z.string().min(1).optional(),
+    catchUp: CatchUpRecord.optional(),
     dispatch: z.array(CapturedRead),
     withheld: z.array(ReadPath).default([]),
     world: CaseWorld,
   })
-  .superRefine(refineCaseBase);
+  .superRefine(refineCaseBase)
+  .superRefine(refineActs)
+  .superRefine(refineStagedTask);
 export type StagedCase = z.infer<typeof StagedCase>;

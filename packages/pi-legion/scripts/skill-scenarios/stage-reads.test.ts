@@ -145,6 +145,9 @@ async function stage(dispatchReads: string[] = []) {
           "utf8"
         ),
       dispatch: captureDispatch,
+      present: async () => {
+        throw new Error("unexpected read of Dispatch's present");
+      },
       async *transcript() {
         yield JSON.stringify({
           type: "message",

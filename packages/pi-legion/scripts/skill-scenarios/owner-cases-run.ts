@@ -14,7 +14,11 @@
 //     neither names one. It reads the bundle and removes it
 //     before anything else, and refuses a bundle that lacks either opt-in a run of the scenario
 //     needs (optInsLacked) or that gives other facts than the entry (entryDifferences), and a case
-//     whose set the original source head's features do not run (owner-cases.ts ownerCasesSet). A
+//     whose set the original source head's features do not run (owner-cases.ts ownerCasesSet). It
+//     writes the bundle's record of the catch-up (rebuild-case.ts CatchUpRecord) to
+//     <run dir>/catch-up-record.json and hands the owner's session that file in
+//     SKILL_SCENARIOS_REPLAY_CATCH_UP: the owner starts on the catch-up the label's daemon writes
+//     from it (owner-cases.sh owner_cases_session), and no session gets a stored task. A
 //     case of B3 must give the roles its deployment defines beyond Legion's own and the fact that
 //     names them (`world.roles`, `world.fact`), and a case of another set none (rolesRefusal): it
 //     writes each role's prompt to <run dir>/roles/<name>.md and the roles, each with its file, to
@@ -85,8 +89,8 @@ import { planVersion } from "./plan-version";
 import type { Environment } from "./rebuild";
 import type { StagedCase } from "./rebuild-case";
 import { issueKey, taskId } from "./record-values";
-import { exitOf, jsonLines, runSessionDirs } from "./run-files";
-import { type ParserBuilt, type PlanRequest, StandinLogLine } from "./scored-runs-contracts";
+import { exitOf, jsonLines, registeredPlans, runSessionDirs } from "./run-files";
+import type { ParserBuilt, PlanRequest } from "./scored-runs-contracts";
 import type { SplitWorld } from "./split-world";
 import { modelFailure, session } from "./transcript";
 
@@ -96,20 +100,22 @@ class Refusal extends Error {}
 class SessionFailed extends Error {}
 
 /** The variables a session of the run takes the replay's values from: the replay's Dispatch, the
- * directory of its gh stand-in, its run directory, the case's checkout, the stored task's file and
- * the session the agent runs under, whose reads of itself the replay's Dispatch answers; for a case
- * of B3, the file of the roles its launch takes (rolesFile); and for a sub-owner's session, the
- * file of the sub-owner it is (subOwnerSessions). */
+ * directory of its gh stand-in, its run directory, the case's checkout and the session the agent
+ * runs under, whose reads of itself the replay's Dispatch answers; for the owner's session, the
+ * file of the case's catch-up record (catchUpFile); for a case of B3, the file of the roles its
+ * launch takes (rolesFile); and for a sub-owner's session, the file of the sub-owner it is
+ * (subOwnerSessions). Each name starts with REPLAY_PREFIX. */
 const REPLAY_VARIABLES = {
   dispatch: "SKILL_SCENARIOS_REPLAY_DISPATCH_URL",
   bin: "SKILL_SCENARIOS_REPLAY_BIN",
   run: "SKILL_SCENARIOS_REPLAY_RUN",
   checkout: "SKILL_SCENARIOS_REPLAY_CHECKOUT",
-  task: "SKILL_SCENARIOS_REPLAY_TASK_FILE",
   session: "SKILL_SCENARIOS_REPLAY_SESSION_ID",
+  catchUp: "SKILL_SCENARIOS_REPLAY_CATCH_UP",
   roles: "SKILL_SCENARIOS_REPLAY_ROLES",
   subOwner: "SKILL_SCENARIOS_REPLAY_SUB_OWNER",
 } as const;
+const REPLAY_PREFIX = "SKILL_SCENARIOS_REPLAY_";
 
 /** case.json of the run (OwnerCasesRun): the case's name and its first planned issue, its kind and
  * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, what the
@@ -204,19 +210,32 @@ async function rolesFile(runDir: string, roles: readonly DeploymentRole[]): Prom
 /** Each opt-in of a staged case that a run of owner-cases needs and `bundle` lacks, with what its
  * run would do without it: `world.writes: "answered"`, without which the replay answers each write
  * 403 and keeps no answer of it, so an upload it refused would read as a plan and no write as
- * refused; and `world.task: "stored"`, without which the launcher gets no task to start the owner
- * on. */
+ * refused; and `world.task: "catch-up"`, without which the owner would start on a message of the
+ * real session (`stored`) or on nothing. */
 function optInsLacked(bundle: StagedCase): string[] {
+  const { writes, task } = bundle.world;
   return [
-    ...(bundle.world.writes === "answered"
+    ...(writes === "answered"
       ? []
       : [
           'world.writes: "answered", so the replay would answer every write 403 and keep no answer of it',
         ]),
-    ...(bundle.world.task === "stored"
+    ...(task === "catch-up"
       ? []
-      : ['world.task: "stored", so the run would start with no task']),
+      : [
+          `world.task: "catch-up", so ${task === "stored" ? "its task would be a message of the real session" : "the run would start with no task"}`,
+        ]),
   ];
+}
+
+/** Writes the case's record of the catch-up, `bundle`'s `catchUp`, to the run's directory `runDir`
+ * as `catch-up-record.json`, and answers its path: the owner's session composes its task from it
+ * (owner-cases.sh owner_cases_session). A bundle optInsLacked takes holds one (rebuild-case.ts
+ * StagedCase). */
+async function catchUpFile(runDir: string, { catchUp }: StagedCase): Promise<string> {
+  const file = path.resolve(runDir, "catch-up-record.json");
+  await writeFile(file, json(catchUp));
+  return file;
 }
 
 /** Each fact `bundle` gives otherwise than its entry of cases.json, `kase`: the case's issue, the
@@ -283,27 +302,32 @@ async function featuresNamed(variable: string, need: string): Promise<LabelFeatu
 }
 
 /** Runs one session of the run, `command`, as the replay's launcher: this process's environment and
- * the replay's values (REPLAY_VARIABLES) under the replay session SESSION, the file of the roles its
- * launch takes among them where `rolesPath` names one, and the file of the sub-owner it is where
- * `subOwner` names one (the owner's session has none), and none of either inherited where it names
- * none. The replay's bin, the first entry of its PATH, holds its gh stand-in. `signal`, the
- * replay's stop at a fault of its Dispatch stand-in (rebuild.ts runStagedCase), ends the session
- * at once: its process gets SIGTERM, on which rig.sh stops what the session started (on_exit). A
- * session that exits otherwise than 0 fails the run as WHAT, after its own reason. */
+ * the replay's values (REPLAY_VARIABLES) under the replay session SESSION, the file of the case's
+ * catch-up record where `catchUp` names one (the owner's session), the file of the roles its launch
+ * takes where `rolesPath` names one, and the file of the sub-owner it is where `subOwner` names one
+ * (the owner's session has none). No replay variable of this process's own environment reaches it
+ * (REPLAY_PREFIX): its replay's values are this run's alone, so a file of a stored task, of roles
+ * or of a sub-owner that a caller's environment held gives it nothing. The replay's bin, the first
+ * entry of its PATH, holds its gh stand-in. `signal`, the replay's stop at a fault of its Dispatch
+ * stand-in (rebuild.ts runStagedCase), ends the session at once: its process gets SIGTERM, on
+ * which rig.sh stops what the session started (on_exit). A session that exits otherwise than 0
+ * fails the run as WHAT, after its own reason. */
 async function runSession(
   command: readonly string[],
   cwd: string,
   replay: Environment,
   signal: AbortSignal,
   session: string | undefined,
-  { rolesPath, subOwner }: { rolesPath: string | undefined; subOwner?: string },
+  {
+    catchUp,
+    rolesPath,
+    subOwner,
+  }: { catchUp?: string; rolesPath: string | undefined; subOwner?: string },
   what: string
 ): Promise<void> {
-  const {
-    [REPLAY_VARIABLES.roles]: _callerRoles,
-    [REPLAY_VARIABLES.subOwner]: _callerSubOwner,
-    ...inherited
-  } = process.env;
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith(REPLAY_PREFIX))
+  );
   const proc = Bun.spawn([...command], {
     env: {
       ...inherited,
@@ -311,8 +335,8 @@ async function runSession(
       [REPLAY_VARIABLES.bin]: (replay.PATH ?? "").split(":")[0],
       [REPLAY_VARIABLES.run]: replay.SKILL_SCENARIO_RUN,
       [REPLAY_VARIABLES.checkout]: cwd,
-      [REPLAY_VARIABLES.task]: replay.SKILL_REBUILD_TASK_FILE,
       [REPLAY_VARIABLES.session]: session,
+      ...(catchUp === undefined ? {} : { [REPLAY_VARIABLES.catchUp]: catchUp }),
       ...(rolesPath === undefined ? {} : { [REPLAY_VARIABLES.roles]: rolesPath }),
       ...(subOwner === undefined ? {} : { [REPLAY_VARIABLES.subOwner]: subOwner }),
     },
@@ -325,21 +349,19 @@ async function runSession(
   if (status !== 0) throw new SessionFailed(`${what} exited ${status}`);
 }
 
-/** Updates each issue's taken plan from the 2xx register_plan lines of one session's log.
- * Once a document is taken, only a later version of that same document replaces it.
- * A session's log it cannot read is the rig's fault, thrown. */
+/** Updates each issue's taken plan from the 2xx register_plan lines of one session's log
+ * (registeredPlans). Once a document is taken, only a later version of that same document
+ * replaces it. A session's log it cannot read is the rig's fault, thrown. */
 export async function takePlans(
   log: string,
   issues: readonly string[],
   taken: Map<string, { artifactId: string; version: number }>,
   registerPlan: typeof LegionPlanRegisterRequest
 ): Promise<void> {
-  for (const line of (await readFile(log, "utf8")).split("\n")) {
-    if (line.trim() === "") continue;
-    const entry = StandinLogLine.parse(JSON.parse(line));
-    if (entry.path !== "/legion/v1/plans/register" || entry.status < 200 || entry.status >= 300)
-      continue;
-    const { issue, artifactId, version } = registerPlan.parse(entry.body);
+  for (const { issue, artifactId, version } of registeredPlans(
+    await readFile(log, "utf8"),
+    registerPlan
+  )) {
     const held = taken.get(issue);
     if (
       issues.includes(issue) &&
@@ -507,6 +529,7 @@ async function runCase(
   const split = kase.set === "split" ? splitWorld(kase, bundle) : undefined;
   const world = split?.staged ?? bundle;
   const launched = roles === undefined ? undefined : await rolesFile(runDir, roles);
+  const catchUp = await catchUpFile(runDir, bundle);
   // SKILL_SCENARIOS_OWNER_CASES_ORIGIN (the header) is a local repository, which git reads with the
   // file protocol; unset, runStagedCase fetches from GitHub.
   const origin = process.env.SKILL_SCENARIOS_OWNER_CASES_ORIGIN;
@@ -522,8 +545,20 @@ async function runCase(
     path.join(runDir, "case"),
     process.env,
     async (cwd, replay, signal, newSession) => {
+      // The owner's session starts on the case's catch-up, and a sub-owner's on the label's own
+      // start of it (owner-cases.sh owner_cases_session).
       const start = (session: string | undefined, what: string, subOwner?: string) =>
-        runSession(command, cwd, replay, signal, session, { rolesPath: launched, subOwner }, what);
+        runSession(
+          command,
+          cwd,
+          replay,
+          signal,
+          session,
+          subOwner === undefined
+            ? { catchUp, rolesPath: launched }
+            : { rolesPath: launched, subOwner },
+          what
+        );
       await start(replay.SKILL_REBUILD_SESSION_ID, "the owner's session");
       if (sourceFeatures.features.subOwners.present)
         started = await subOwnerSessions(
