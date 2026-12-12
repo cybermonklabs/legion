@@ -17,12 +17,13 @@ import {
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
 import { z } from "zod";
-import { blockSchemaRead } from "./block-schema";
+import { blockSchemaRead, caseBlockSchema } from "./block-schema";
 import { gitEnvironment } from "./case-patch";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
   ENVOY_MODULE,
+  isRefusal,
   keptDispatchBlocks,
   openDispatchBlocks,
 } from "./dispatch-blocks";
@@ -37,6 +38,8 @@ import {
   DOCUMENT_TEXT_GLUE,
   docsGlueForm,
   documentTextGlue,
+  FORK_COPY_GLUE,
+  forkCopyGlue,
   glueForm,
   INPUT_GLUE,
   inputGlue,
@@ -1963,6 +1966,127 @@ test("the block-id glue selects buildable forms and refuses another declaration"
   const mismatched = probe(blockIdModule("map"), struct.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("node.ID undefined");
+});
+
+/** The import path of the CRDT library Dispatch writes its documents with, whose types the
+ *  fork-copy glue's forms name. */
+const CRDT = "github.com/reearth/ygo/crdt";
+
+/** The pmdoc package's declarations the fork-copy glue reads, beside the Update every package
+ *  declares, as a commit declares each, each naming itself and the trees it is given in its error:
+ *  none; UpdateHolding as Dispatch declares it; and UpdateHolding of another signature, which no
+ *  form calls. */
+const FORK_COPY_DECLARATIONS = {
+  undeclared: [],
+  declared: [
+    'func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error { return errors.New("UpdateHolding " + want.Type + " " + held.Type) }',
+  ],
+  other: [
+    'func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error { return errors.New("UpdateHolding " + want.Type) }',
+  ],
+} as const;
+
+/** A planted module whose pmdoc package declares Update and the declarations `form` names
+ *  (FORK_COPY_DECLARATIONS), beside a stand-in of the CRDT library that its go.mod puts in the
+ *  library's place, so its probe builds with no download, and a Probe that copies the tree "live"
+ *  through the fork-copy glue's form. */
+function forkCopyModule(form: keyof typeof FORK_COPY_DECLARATIONS): string {
+  return plantedModule({
+    "go.mod": [
+      ...GO_MOD,
+      "",
+      "require github.com/reearth/ygo v0.0.0",
+      "",
+      "replace github.com/reearth/ygo => ./ygo",
+    ],
+    "ygo/go.mod": ["module github.com/reearth/ygo", "", GO_MOD[2]],
+    "ygo/crdt/crdt.go": [
+      "package crdt",
+      "",
+      "type Transaction struct{}",
+      "type YXmlFragment struct{}",
+    ],
+    "internal/dispatch/pmdoc/update.go": [
+      "package pmdoc",
+      "",
+      `import (\n\t"errors"\n\n\t"${CRDT}"\n)`,
+      "",
+      'func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error { return errors.New("Update " + want.Type) }',
+      ...FORK_COPY_DECLARATIONS[form],
+    ],
+    "internal/dispatch/pmdoc/probe.go": [
+      "package pmdoc",
+      "",
+      `import "${CRDT}"`,
+      "",
+      "func Probe() string {",
+      '\treturn text(SkillScenariosForkCopy(&crdt.Transaction{}, &crdt.YXmlFragment{}, &Node{Type: "live"}))',
+      "}",
+      "",
+      ...ERROR_TEXT_HELPER,
+    ],
+  });
+}
+
+// Both forms copy the held tree with the write their package declares: the declaring form with
+// UpdateHolding, judged against that tree itself, the other with Update. Another signature of
+// UpdateHolding is refused, and the declaring form cannot build without UpdateHolding.
+test("the fork-copy glue selects buildable forms and refuses another signature", () => {
+  const commit = "5".repeat(40);
+  const { declared, undeclared } = FORK_COPY_GLUE.forms;
+  expect(forkCopyGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  const holding = forkCopyModule("declared");
+  const updating = forkCopyModule("undeclared");
+  expect([holding, updating].map((module) => forkCopyGlue(module, commit))).toEqual([
+    declared.source,
+    undeclared.source,
+  ]);
+  const other = forkCopyModule("other");
+  expect(() => forkCopyGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its fork-copy glue matches what ${path.join(other, "internal", "dispatch", "pmdoc")} declares of UpdateHolding: ${FORK_COPY_DECLARATIONS.other[0]}`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[FORK_COPY_GLUE.placed, source]], "pmdoc"));
+  for (const [module, answered] of [
+    [holding, "UpdateHolding live live"],
+    [updating, "Update live"],
+  ] as const) {
+    const called = probe(module, forkCopyGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toBe(answered);
+  }
+  const mismatched = probe(forkCopyModule("undeclared"), declared.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("undefined: UpdateHolding");
+});
+
+// Catches: the anchor's fork judging its copy of the held tree against the empty fork, which
+// refuses a plan task's size the held document stores and this build cannot write, so the anchor
+// answers that refusal where Dispatch marks the quote. Negative control: the fork-copy glue's
+// declaring form (dispatch-blocks-pmdoc-with-update-holding.go) calling Update(txn, fragment, live)
+// in place of UpdateHolding(txn, fragment, live, live) fails this row at its last assertion, which
+// then reads the anchor's refusal.
+test("a quote in a plan task that holds a stored size is anchored, not refused", () => {
+  const parser = built.under(caseBlockSchema(JSON.parse(built.embeddedSchema())).staged);
+  const plan = (size: string) => `:::plan_task{#task${size}}\nRead the issue's open asks.\n:::\n`;
+  // This build reads a size and writes none, so a document holds one only as a version-16 build
+  // stored it: its count followed by `m`, which the held text keeps.
+  expect(isRefusal(parser.seed(plan("")))).toBe(false);
+  expect(isRefusal(parser.seed(plan(' size="90m"')))).toBe(true);
+  const document = parser.blocks(plan(' size="90m"'));
+  if (isRefusal(document)) throw new Error(document.body.error);
+  expect(document.markdown).toContain('{#task size="90m"}');
+  const [task, body] = document.blocks;
+  expect([task?.type, body?.type]).toEqual(["plan_task", "paragraph"]);
+  expect(task?.attributes).toContainEqual({ name: "size", value: 90, kind: "minutes" });
+  // Dispatch's anchor names the innermost block that holds the quote (readAnchored,
+  // pmdoc.BlockIDForRange): the paragraph of the task's text.
+  expect(
+    parser.anchor(document, "open asks", undefined, "cmt-size", {
+      kind: "session",
+      id: "ses-owner",
+    })
+  ).toEqual({ quote: "open asks", block_id: body?.id });
 });
 
 /** The docs package's declarations the coverage glue reads, as a commit declares each: an
