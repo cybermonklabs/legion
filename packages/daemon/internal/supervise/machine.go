@@ -1697,10 +1697,10 @@ type Deps struct {
 	// (internal/daemon's refreshStalePlugins).
 	NoPluginInstall func(c Claim) bool
 	// TaskConfirmed is told of each claim whose pending delivery a turn has just confirmed: the
-	// agent took the work the daemon gave it. The workflow decides what a root still owes its
-	// architect from that (admission's ReconcileAwaiting), so without it a root whose wait was
-	// held by an untaken task would wait for the next tick. Nil tells no one. It is called inside
-	// the machine's decision, so it returns at once.
+	// agent took the work the daemon gave it. Admission owes a pass on that, and the owed pass
+	// decides what a root still owes its architect (admission's ReconcileAwaiting) within one
+	// rest, so without it a root whose wait was held by an untaken task would wait for the next
+	// tick. Nil tells no one. It is called inside the machine's decision, so it returns at once.
 	TaskConfirmed func(c Claim)
 	// StartAtRefused is told of each task whose start of the working copy at its issue's branch the
 	// shim refused (Delivery.StartAt, runtime.ErrStartAtRefused), with the shim's words: the daemon
