@@ -629,7 +629,8 @@ export class ReplayWrites {
         this.memory.newDocument(key, project, name, slug, input.kind, input.actor),
         input,
         precondition,
-        met
+        met,
+        null
       );
     }
     const held = holder.artifact;
@@ -642,6 +643,7 @@ export class ReplayWrites {
         input,
         precondition,
         met,
+        holder.versions.at(-1)?.number ?? 0,
         holder.versions.map((version) => version.listed)
       );
     }
@@ -696,8 +698,10 @@ export class ReplayWrites {
       "bytes" in content || holder.markdown === undefined
         ? []
         : this.memory.brokenPointers(doc, content, live);
-    // The v1 answer lists the versions read before the upload, not the version it writes.
+    // The v1 answer lists the versions read before the upload, not the version it writes, and
+    // names the newest of them as the version it wrote over (artifactUploadResponse).
     const uploaded = this.memory.artifactRow(doc);
+    const previous = holder.versions.at(-1)?.number ?? 0;
     const version = this.memory.writeVersion(doc, input.actor, content, input.summary, met);
     if (role === undefined) this.memory.store(doc);
     else this.memory.hold(doc);
@@ -706,6 +710,7 @@ export class ReplayWrites {
       201,
       {
         artifact: uploaded,
+        previous_version: previous,
         version: version.listed,
         ...this.memory.advice(key, askBlocks("bytes" in content ? undefined : content)),
       },
@@ -717,12 +722,16 @@ export class ReplayWrites {
 
   /** A new artifact's upload, or a file converted to a document: neither has a live document tree,
    *  so a precondition names no token and Markdown is seeded rather than replaced. A conversion
-   *  answers with the versions it read; only a created artifact answers with its first version. */
+   *  answers with the versions it read; only a created artifact answers with its first version.
+   *  previous is the version the upload wrote over, as Dispatch's v1 upload names it
+   *  (artifactUploadResponse): null where the upload made the artifact, else the newest version
+   *  it read, 0 where it read none. */
   #seedUpload(
     doc: HeldDocument,
     input: UploadInput,
     precondition: string | undefined,
     met: MetPaths,
+    previous: number | null,
     versions?: readonly Json[]
   ): Answer {
     if (specWriterHolds(doc.artifact)) markSpecWriter(this.#parser, met);
@@ -742,6 +751,7 @@ export class ReplayWrites {
           ...this.memory.artifactRow(doc),
           ...(versions === undefined ? {} : { versions }),
         },
+        previous_version: previous,
         version: version.listed,
         ...this.memory.advice(doc.issueKey, askBlocks("bytes" in content ? undefined : content)),
       },
