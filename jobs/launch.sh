@@ -145,10 +145,18 @@ echo "JOB_INPUTS kind=$JOB_KIND head=$JOB_HEAD base=$JOB_BASE tools=$JOB_TOOLS m
 [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ] || { echo 'JOB_STAGE_FAILED tools-fetch: RUNNER_TEMP, the test user directory, is unset or no directory'; exit 90; }
 tools=$RUNNER_TEMP/tools
 repo=$(git -C /work/src remote get-url origin) || { echo 'JOB_STAGE_FAILED tools-fetch: /work/src has no origin'; exit 90; }
-{ git init -q "$tools" && git -C "$tools" remote add origin "$repo" &&
+# Only git's transport gets the origin URL. What the Job prints names the repository alone, and
+# git's own messages, which repeat the URL in their own spelling, have every URL in them replaced.
+name=${repo%/}; name=${name%.git}
+case $name in
+  *://*) name=${name#*://}; name=${name#*@}; name=${name#*/} ;;
+  *) name=${name#*@}; name=${name#*:} ;;
+esac
+fetched=$({ git init -q "$tools" && git -C "$tools" remote add origin "$repo" &&
   git -C "$tools" fetch -q --depth 1 origin "$JOB_TOOLS" &&
-  git -C "$tools" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD; } ||
-  { echo "JOB_STAGE_FAILED tools-fetch: cannot check out $JOB_TOOLS of $repo at $tools"; exit 90; }
+  git -C "$tools" -c advice.detachedHead=false checkout -q --detach FETCH_HEAD; } 2>&1) ||
+  { printf '%s\n' "$fetched" | sed -E "s#[[:alpha:]][[:alnum:]+.-]*://[^[:space:]'\"]+#$name#g; s#[^[:space:]'\"@]+@[^[:space:]'\":/]+:[^[:space:]'\"]+#$name#g"
+    echo "JOB_STAGE_FAILED tools-fetch: cannot check out $JOB_TOOLS of $name at $tools"; exit 90; }
 tools_head=$(git -C "$tools" rev-parse HEAD)
 [ "$tools_head" = "$JOB_TOOLS" ] || { echo "JOB_STAGE_FAILED tools-commit: $tools is $tools_head, not $JOB_TOOLS"; exit 91; }
 echo "Verified exact tools commit $tools_head at $tools"

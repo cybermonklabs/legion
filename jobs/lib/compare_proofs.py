@@ -4,16 +4,17 @@ usage: python3 compare_proofs.py <control> <out>
 
 <out> is the directory zz-compare/run-job.sh wrote for the control's slice; the proof reads its
 compare-go/results.jsonl, prints what it found, and exits 0 when the control failed on the cases
-it names and 1, with the reason, when it did not. negative, paths, blank and r14 are last round's
-proofs: they read each case's comparison right after the key and its typed comparisons at the
-key's caret (`typing.target` "key-caret", or no target in a record of a tool that had no other).
-kept-task reads the typed comparisons in the new item above a kept task box (`typing.target`
-"new-item"), writes each case that failed there, as the tool wrote it, to
-<out>/kept-task-offending.jsonl, and, like marker-padding, also needs compare-go/summary.txt to end
-on a failing gate, so a run that stopped before its comparison proves nothing. A control runs on
-its texts alone, so run.ts ends it on `GATE: PARTIAL (...; N unnamed differing cases among those
-compared)` with N > 0 where it fails, and on `GATE: FAIL` only where its coverage errs; both are
-failing gates. Each record is read as JSON whatever other fields it holds.
+it names and 1, with the reason, when it did not. Every proof first needs the one failing gate
+(`failing_gate`): run-job.sh's observed exit, which compare.py writes to <out>/run-job-exit, is the
+expected failure 1, and the last gate line of compare-go/summary.txt is `GATE: FAIL (N unnamed
+differing cases...)` or `GATE: PARTIAL (...; N unnamed differing cases among those compared)`
+with N greater than zero. So a run that stopped before its comparison, or failed on coverage
+alone, proves nothing. negative, paths, blank and r14 then read each case's comparison right
+after the key and its typed comparisons at the key's caret (`typing.target` "key-caret", or no
+target in a record of a tool that had no other). kept-task reads the typed comparisons in the new
+item above a kept task box (`typing.target` "new-item") and writes each case that failed there,
+as the tool wrote it, to <out>/kept-task-offending.jsonl. Each record is read as JSON whatever
+other fields it holds.
 """
 
 import json
@@ -28,7 +29,8 @@ KEPT_TASK_TEXTS = {
 }
 TYPING_PATHS = {'keys', 'insert-text', 'paste', 'drop', 'composition'}
 
-FAILING_PARTIAL = re.compile(r'^GATE: PARTIAL \(.*; ([1-9][0-9]*) unnamed differing cases? among those compared\)$')
+FAILING_GATE = re.compile(r'^GATE: (?:FAIL \(([0-9]+) unnamed differing cases?(?:; .*)?\)'
+                          r'|PARTIAL \(.*; ([0-9]+) unnamed differing cases? among those compared\))$')
 
 
 def require(holds, reason):
@@ -37,9 +39,16 @@ def require(holds, reason):
 
 
 def failing_gate(out, control):
+    """The failing gate every proof shares; returns its count of unnamed differing cases."""
+    exit_file = out / 'run-job-exit'
+    observed = exit_file.read_text().strip() if exit_file.is_file() else None
+    require(observed == '1', (control + ': run-job.sh exited ' + str(observed) + ', not the expected failure 1'))
     gates = [line for line in (out / 'compare-go/summary.txt').read_text().splitlines() if line.startswith('GATE: ')]
-    require(gates and (gates[-1].startswith('GATE: FAIL') or FAILING_PARTIAL.match(gates[-1])),
-            (control + ' reached no failing gate', gates))
+    match = FAILING_GATE.match(gates[-1]) if gates else None
+    count = int(match.group(1) or match.group(2)) if match else 0
+    require(count > 0, (control + ' reached no failing gate with unnamed differing cases', gates))
+    print('FAILING_GATE ' + json.dumps({'control': control, 'exit': 1, 'unnamed': count}))
+    return count
 
 
 def lines(out):
@@ -66,6 +75,7 @@ def failed_paths(rows, words):
 
 
 def negative(out):
+    failing_gate(out, 'negative control at 4dfd60d8')
     bad = failed_texts([json.loads(line) for line in lines(out)], enter_only=True)
     expected = {'bullet/flat', 'bullet/empty-child-middle'}
     require(expected <= bad, ('negative control did not fail both required paths', sorted(bad)))
@@ -73,18 +83,21 @@ def negative(out):
 
 
 def paths(out):
+    failing_gate(out, 'path control at 10a030c2')
     bad = failed_paths([json.loads(line) for line in lines(out)], 'Zed')
     require({'paste', 'drop', 'composition'} <= bad, ('path control at 10a030c2 did not fail paste, drop and composition', sorted(bad)))
     print('NEGATIVE_CONTROL_PATHS: at 10a030c2 Zed fails on ' + ', '.join(sorted(bad)) + ', where the paths of the textarea disagree')
 
 
 def blank(out):
+    failing_gate(out, 'blank control at 50d32843')
     bad = failed_paths([json.loads(line) for line in lines(out)], ' Zed')
     require({'paste', 'drop', 'insert-text', 'composition'} <= bad, ('blank control at 50d32843 did not fail the one-input paths', sorted(bad)))
     print('NEGATIVE_CONTROL_BLANK: at 50d32843 " Zed" fails on ' + ', '.join(sorted(bad)))
 
 
 def r14(out):
+    failing_gate(out, 'r14 control at 16fbb6d4')
     bad = failed_texts([json.loads(line) for line in lines(out)], enter_only=False)
     expected = {'bullet/two-markers-child', 'bullet/tester-two-markers-nested', 'bullet/blank-empty-child'}
     require(expected <= bad, ('control at 16fbb6d4 did not fail the texts with lines under a line of two markers', sorted(bad)))

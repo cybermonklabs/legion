@@ -9,17 +9,19 @@ At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where
    modules after each build, then build the checkout's own client and dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
-5. each group of browser-groups.json, the tester's kept-task cases, marker-padding cases,
-   new-item-marker cases and container-boundary cases against the checkout's own client: each must pass;
+5. each group of browser-groups.json and of browser-probe-groups.json (the tester's kept-task
+   cases, marker-padding cases, new-item-marker cases and container-boundary cases) against the
+   checkout's own client: each must pass;
 6. each control row of browser-controls.json against its control client: `expect` 0 must pass
    and 1 must fail.
 
 Each group and control row is one spec file run by Playwright alone (--workers=1, --retries=0), on
 a database of its own, with the line and JSON reporters. The application's own browser-rows
 verdict, row_verdict of scripts/e2e/lib/dispatch-browser-rows-job.py in the tools checkout, checks
-the exit and line report. A pass also needs every listed title in the JSON report's passed tests
-and no skipped test. A fail is exit 1 with each failed test's report naming an assertion's error
-and no test interrupted or unrun. Steps 1-4
+the exit and line report. A row that must pass also needs Playwright's JSON report to hold exactly
+the row's frozen `titles`, each once, each passed: no title missing, skipped, failed, run twice
+or not listed. A fail is exit 1 with each failed test's report naming an assertion's error and no
+test interrupted or unrun. Steps 1-4
 end the run at the first failure; steps 5 and 6 run every row and the run fails when any row did
 not hold. The run prints `BROWSER_RESULT {"failed": [...], "wrong_controls": [...]}` and writes
 each row's exit, totals, failed tests and verdict to results.json (`rows`), and Playwright's
@@ -35,6 +37,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -42,10 +45,7 @@ sys.path.insert(0, str(HERE / 'lib'))
 import job as jobs  # noqa: E402
 
 GROUPS = json.loads((HERE / 'browser-groups.json').read_text())
-KEPT_TASK = {'label': 'kept-task-cases', 'entry': 'e2e/tester-kept-task-red.e2e.ts'}
-MARKER_PADDING = {'label': 'marker-padding-cases', 'entry': 'e2e/marker-padding.e2e.ts'}
-NEW_ITEM_MARKER = {'label': 'new-item-marker-cases', 'entry': 'e2e/new-item-marker.e2e.ts'}
-CONTAINER_BOUNDARIES = {'label': 'container-boundary-cases', 'entry': 'e2e/container-boundaries.e2e.ts'}
+PROBE_GROUPS = json.loads((HERE / 'browser-probe-groups.json').read_text())
 CONTROL_ROWS = json.loads((HERE / 'browser-controls.json').read_text())
 HELPER = 'packages/dispatch/web/src/features/conversation/textarea-list-keys.ts'
 CONTROL_FILE = 'packages/dispatch/web/src/features/conversation/textarea-list-tab.ts'
@@ -120,7 +120,9 @@ def row_verdict(verdicts, row, code, log_text, report):
     """The application's row verdict, with a pass also held to Playwright's JSON report.
 
     The line reporter prints a title as its test starts and lists only failed, interrupted and
-    flaky titles, so only the JSON report's per-test outcome says which tests passed or skipped."""
+    flaky titles, so only the JSON report's per-test outcome says which tests ran and passed. The
+    row's `titles` are frozen in its manifest, never read from the tests that ran, so a deleted,
+    renamed, skipped or repeated test stays visible as a missing, unexpected or duplicate title."""
     verdict = verdicts.row_verdict(row, code, log_text)
     if row['expect'] != 'pass':
         return verdict
@@ -132,18 +134,23 @@ def row_verdict(verdicts, row, code, log_text, report):
                     yield spec['title'], test
             yield from tests_in(suite.get('suites', []))
 
-    passed, skipped = set(), []
+    expected = Counter(row.get('titles', []))
+    ran, passed, skipped = Counter(), Counter(), []
     if report is not None:
         for title, test in tests_in(report['suites']):
+            ran[title] += 1
             results = test['results']
             if test['status'] == 'skipped':
                 skipped.append(title)
             if (test['status'] == 'expected' and test['expectedStatus'] == 'passed'
                     and results and all(result['status'] == 'passed' for result in results)):
-                passed.add(title)
-    missing = [title for title in row.get('titles', []) if title not in passed]
-    return {**verdict, 'held': verdict['held'] and bool(passed) and not skipped and not missing,
-            'passed_tests': sorted(passed), 'skipped_tests': skipped, 'missing_titles': missing}
+                passed[title] += 1
+    missing = sorted((expected - passed).elements())
+    unexpected = sorted((ran - expected).elements())
+    duplicates = sorted(title for title, count in ran.items() if count > 1)
+    held = verdict['held'] and bool(expected) and passed == expected and ran == expected and not skipped
+    return {**verdict, 'held': held, 'expected_titles': sum(expected.values()), 'passed_tests': sorted(passed.elements()),
+            'skipped_tests': skipped, 'missing_titles': missing, 'unexpected_titles': unexpected, 'duplicate_titles': duplicates}
 
 
 def run_row(job, verdicts, server, dispatch, label, entry, expect, dist=None, titles=()):
@@ -185,6 +192,8 @@ def run_row(job, verdicts, server, dispatch, label, entry, expect, dist=None, ti
     print('ROW ' + label + ' exit=' + str(code) + ' expect=' + expect + ' held=' + str(verdict['held']).lower() + ' '
           + json.dumps(verdict['totals']) + ' failed: ' + json.dumps(verdict['failed_tests'])
           + ' missing: ' + json.dumps(verdict.get('missing_titles', []))
+          + ' unexpected: ' + json.dumps(verdict.get('unexpected_titles', []))
+          + ' duplicate: ' + json.dumps(verdict.get('duplicate_titles', []))
           + ' skipped: ' + json.dumps(verdict.get('skipped_tests', [])), flush=True)
     return verdict['held']
 
@@ -210,10 +219,11 @@ def body(job):
                          'start'], pg_dir)
     copy_probes(job, dispatch)
     job.state['rows'] = {}
-    failed = [group['label'] for group in GROUPS + [KEPT_TASK, MARKER_PADDING, NEW_ITEM_MARKER, CONTAINER_BOUNDARIES]
-              if not run_row(job, verdicts, server, dispatch, group['label'], group['entry'], 'pass', titles=group.get('titles', []))]
+    failed = [group['label'] for group in GROUPS + PROBE_GROUPS
+              if not run_row(job, verdicts, server, dispatch, group['label'], group['entry'], 'pass', titles=group['titles'])]
     wrong = [row['label'] for row in CONTROL_ROWS
-             if not run_row(job, verdicts, server, dispatch, row['label'], row['entry'], 'pass' if row['expect'] == 0 else 'fail', row['dist'])]
+             if not run_row(job, verdicts, server, dispatch, row['label'], row['entry'], 'pass' if row['expect'] == 0 else 'fail', row['dist'],
+                            row.get('titles', []))]
     job.state['verdicts'] = {'failed_groups': failed, 'wrong_controls': wrong}
     job.persist()
     print('BROWSER_RESULT ' + json.dumps({'failed': failed, 'wrong_controls': wrong}), flush=True)

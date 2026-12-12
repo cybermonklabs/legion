@@ -29,6 +29,7 @@ which); 2 when an input is missing or malformed; 92 when /work/src is not JOB_HE
 merge of JOB_MERGE_WITH failed.
 """
 
+import functools
 import json
 import os
 import re
@@ -56,13 +57,49 @@ class Failure(Exception):
         self.code = code
 
 
-def git(*args, cwd=SRC):
-    return subprocess.run(['git', *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+def git(*args, cwd=None):
+    return subprocess.run(['git', *args], cwd=SRC if cwd is None else cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 
+@functools.cache
 def origin():
-    """The repository the runner cloned /work/src from: every commit the run fetches comes from it."""
-    return git('remote', 'get-url', 'origin')
+    """The repository the runner cloned /work/src from: every commit the run fetches comes from it.
+    Only git's transport receives this URL (`set_origin`); what the run prints and keeps names the
+    repository alone (`redacted`), since a URL can carry a user or a password."""
+    return git('remote', 'get-url', 'origin', cwd=SRC)
+
+
+@functools.cache
+def origin_spellings():
+    """The origin URL, its repository's name (`owner/repo`), and a pattern of each spelling of the
+    URL git writes in its messages: with or without its scheme, user, password, `.git` and closing
+    slash. A local path is no URL: it raises ValueError."""
+    url = origin()
+    bare = re.sub(r'(?:\.git)?/?$', '', url)
+    scheme = re.match(r'[A-Za-z][A-Za-z0-9+.-]*://', bare)
+    rest = re.sub(r'^[^@/]*@', '', bare[scheme.end():] if scheme else bare)
+    host, name = rest.split('/', 1) if scheme else rest.split(':', 1)
+    spelling = re.compile(r'(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:[^\s@\'"/]+@)?' + re.escape(host) + '[:/]' + re.escape(name)
+                          + r'(?:\.git)?/?')
+    return url, name, spelling
+
+
+def redacted(text):
+    """`text` with each spelling of the origin URL written as the repository's name."""
+    try:
+        url, name, spelling = origin_spellings()
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        return text
+    return spelling.sub(name, text.replace(url, name))
+
+
+def set_origin(*where):
+    """Points the remote `origin` of `where` (git's `-C <dir>` or `--git-dir <dir>`) at origin(),
+    outside any step, so no command record holds the URL; a failure names the repository alone."""
+    try:
+        git(*where, 'config', 'remote.origin.url', origin(), cwd=WORK)
+    except subprocess.CalledProcessError as error:
+        raise Failure(redacted('cannot set origin at ' + where[-1] + ': ' + (error.stderr or '').strip()))
 
 
 class Job:
@@ -114,6 +151,7 @@ class Job:
             child = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                      errors='replace')
             for line in child.stdout:
+                line = redacted(line)
                 log.write(line)
                 log.flush()
                 if not quiet:
@@ -131,8 +169,10 @@ class Job:
         """Step `step`: a checkout of `commit` at `directory`, fetched by its SHA from origin(),
         which must be that exact commit."""
         directory.parent.mkdir(parents=True, exist_ok=True)
-        self.run(step, ['bash', '-c', 'git init -q "$1" && cd "$1" && git remote add origin "$2" && git fetch -q --depth 1 origin "$3" '
-                        '&& git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD', '_', directory, origin(), commit], WORK)
+        git('init', '-q', str(directory), cwd=WORK)
+        set_origin('-C', str(directory))
+        self.run(step, ['bash', '-c', 'git fetch -q --depth 1 origin "$1" && git -c advice.detachedHead=false checkout -q --detach FETCH_HEAD',
+                        '_', commit], directory)
         actual = git('rev-parse', 'HEAD', cwd=directory)
         if actual != commit:
             raise Failure('the checkout at ' + str(directory) + ' is ' + actual + ', not ' + commit)
@@ -143,7 +183,8 @@ class Job:
         store = WORK / 'cache/commits.git'
         if not store.is_dir():
             git('init', '-q', '--bare', str(store), cwd=WORK)
-        self.run(step, ['git', '--git-dir', store, 'fetch', '-q', '--depth', '1', origin(), commit], WORK)
+        set_origin('--git-dir', str(store))
+        self.run(step, ['git', '--git-dir', store, 'fetch', '-q', '--depth', '1', 'origin', commit], WORK)
         if git('--git-dir', str(store), 'rev-parse', '--verify', commit + '^{commit}', cwd=WORK) != commit:
             raise Failure('the fetched ' + commit + ' is another commit')
         return subprocess.run(['git', '--git-dir', str(store), 'show', commit + ':' + path], cwd=WORK, check=True,
@@ -218,11 +259,12 @@ def main(kind, body, collect=None):
     try:
         job = Job(kind)
     except Failure as error:
-        print('JOB_INPUT_REFUSED ' + str(error), flush=True)
-        state = {'kind': kind, 'complete': True, 'exit': error.code, 'failure': str(error), 'steps': []}
+        failure = redacted(str(error))
+        print('JOB_INPUT_REFUSED ' + failure, flush=True)
+        state = {'kind': kind, 'complete': True, 'exit': error.code, 'failure': failure, 'steps': []}
         OUT.mkdir(parents=True, exist_ok=True)
         (OUT / 'results.json').write_text(json.dumps(state, indent=2) + '\n')
-        print('RESULT ' + json.dumps({'kind': kind, 'exit': error.code, 'failure': str(error)}), flush=True)
+        print('RESULT ' + json.dumps({'kind': kind, 'exit': error.code, 'failure': failure}), flush=True)
         sys.exit(error.code)
     rc = FAILED_STEP
     try:
@@ -233,19 +275,21 @@ def main(kind, body, collect=None):
         rc = 0
     except Failure as error:
         rc = error.code
-        job.state['failure'] = str(error)
-        print('FAILED: ' + str(error), flush=True)
+        job.state['failure'] = redacted(str(error))
+        print('FAILED: ' + job.state['failure'], flush=True)
     except Exception as error:
-        job.state['failure'] = 'the script failed: ' + repr(error)
-        traceback.print_exc()
+        job.state['failure'] = 'the script failed: ' + redacted(repr(error))
+        # The whole stack stays for the reader, with the origin URL written as the repository's name.
+        sys.stderr.write(redacted(traceback.format_exc()))
+        sys.stderr.flush()
         print('FAILED: ' + job.state['failure'], flush=True)
     finally:
         if collect is not None:
             try:
                 collect(job)
             except Exception as error:
-                job.state['collect_failure'] = repr(error)
-                print('COLLECT FAILED: ' + repr(error), flush=True)
+                job.state['collect_failure'] = redacted(repr(error))
+                print('COLLECT FAILED: ' + job.state['collect_failure'], flush=True)
         job.state['exit'] = rc
         job.state['complete'] = True
         job.persist()

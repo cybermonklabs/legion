@@ -287,46 +287,120 @@
   },
   {
     "label": "task-live-flow",
-    "entry": "e2e/tester-r17-probe.e2e.ts::tester-r24: a task box that the newline key empties, box against editor"
+    "entry": "e2e/tester-r17-probe.e2e.ts::tester-r24: a task box that the newline key empties, box against editor",
+    "titles": [
+      "tester-r24: a task box that the newline key empties, box against editor"
+    ]
   },
   {
     "label": "uppercase-box",
-    "entry": "e2e/tester-r17-probe.e2e.ts::tester-r24: an uppercase box alone, box against editor"
+    "entry": "e2e/tester-r17-probe.e2e.ts::tester-r24: an uppercase box alone, box against editor",
+    "titles": [
+      "tester-r24: an uppercase box alone, box against editor"
+    ]
   },
   {
     "label": "task-lift-boundary",
-    "entry": "e2e/tester-r17-probe.e2e.ts::task boundary: a live-created empty task lifted with Shift\\+Tab keeps its later paragraph"
+    "entry": "e2e/tester-r17-probe.e2e.ts::task boundary: a live-created empty task lifted with Shift\\+Tab keeps its later paragraph",
+    "titles": [
+      "task boundary: a live-created empty task lifted with Shift+Tab keeps its later paragraph"
+    ]
   },
   {
     "label": "round28-refusal",
-    "entry": "e2e/tester-r17-probe.e2e.ts::round28: the newline key leaves an empty sub-item before the parent's later fence unchanged"
+    "entry": "e2e/tester-r17-probe.e2e.ts::round28: the newline key leaves an empty sub-item before the parent's later fence unchanged",
+    "titles": [
+      "round28: the newline key leaves an empty sub-item before the parent's later fence unchanged"
+    ]
   },
   {
     "label": "round28-html",
-    "entry": "e2e/tester-r17-probe.e2e.ts::round28: Tab on an empty item before an indented HTML block changes nothing"
+    "entry": "e2e/tester-r17-probe.e2e.ts::round28: Tab on an empty item before an indented HTML block changes nothing",
+    "titles": [
+      "round28: Tab on an empty item before an indented HTML block changes nothing"
+    ]
   },
   {
     "label": "round28-lift",
-    "entry": "e2e/tester-r17-probe.e2e.ts::round28: Shift\\+Tab puts the parent's later paragraph in the lifted item at its content column"
+    "entry": "e2e/tester-r17-probe.e2e.ts::round28: Shift\\+Tab puts the parent's later paragraph in the lifted item at its content column",
+    "titles": [
+      "round28: Shift+Tab puts the parent's later paragraph in the lifted item at its content column"
+    ]
   },
   {
     "label": "round27-box",
-    "entry": "e2e/tester-r17-probe.e2e.ts::round27: the newline key gives a bare task box its space"
+    "entry": "e2e/tester-r17-probe.e2e.ts::round27: the newline key gives a bare task box its space",
+    "titles": [
+      "round27: the newline key gives a bare task box its space before typed words"
+    ]
   },
   {
     "label": "valid-moves",
-    "entry": "e2e/tester-r17-probe.e2e.ts::valid move: "
+    "entry": "e2e/tester-r17-probe.e2e.ts::valid move: ",
+    "titles": [
+      "valid move: Tab keeps the paragraph after an item's table outside the move",
+      "valid move: Shift+Tab indents the adopted paragraph under the lifted ordered item",
+      "valid move: the newline key retains the quote when its first empty item ends",
+      "valid move: Shift+Tab removes the blank before the empty item's adopted sibling"
+    ]
   },
   {
     "label": "v78-moves",
-    "entry": "e2e/tester-r17-probe.e2e.ts::v78 move: "
+    "entry": "e2e/tester-r17-probe.e2e.ts::v78 move: ",
+    "titles": [
+      "v78 move: Shift+Tab moves an adopted paragraph by a padded empty item's content column",
+      "v78 move: Shift+Tab keeps an adopted sibling under a padded empty bullet",
+      "v78 move: Shift+Tab keeps an adopted sibling under a padded empty numbered item",
+      "v78 move: Shift+Tab keeps a pasted tab after an empty bullet, and typed words follow that tab",
+      "v78 move: Shift+Tab keeps a pasted tab after an empty numbered item, and typed words follow that tab",
+      "v78 move: Tab moves a spaces-only code line with its fenced block",
+      "v78 move: Shift+Tab moves a spaces-only code line with an adopted fenced block"
+    ]
   },
   {
     "label": "merge-agent-view",
-    "entry": "e2e/agent-view.e2e.ts"
+    "entry": "e2e/agent-view.e2e.ts",
+    "titles": [
+      "the conversation view replays what the session held, streams its next turn, and sends as Send, the terminal's Enter, through the existing delivery @pr",
+      "a turn that only writes prose is marked while it streams, and the mark goes when it ends",
+      "Send stays pressable while the session is mid-turn: a click sends as Send at once, and the turn streams on with no empty extra turn",
+      "Enter sends mid-turn in the delivery mode the person picked",
+      "mid-turn, an empty box refuses Send, says why on screen once it is pressed, and sends nothing",
+      "a session's replies to a direct message are unread until the live view shows them",
+      "the live view shows an unread reply from outside the fifty most active conversations",
+      "the composer completes the session's slash commands and sends a picked one as typed",
+      "the live view's slash list offers each delivery mode, and a pick sets Send as and writes no text",
+      "the live view's slash list offers only the modes a session that takes fewer advertises",
+      "a picture pasted into the live view and one dropped on it upload to the session and join the draft",
+      "a session that has published nothing renders as empty, not as a conversation",
+      "a session nobody answers for is told so, and recovers when a responder appears",
+      "a session that answers nothing is told what is true of the session, and the view names no client",
+      "a silent session says so in the header and in a line above its messages, in the relay's words or the registry's",
+      "a session whose capabilities hold no delivery mode is warned of in its live view, the Inbox, the Agents page and a mention, and a send to it fails",
+      "a turn whose thinking Claude Code hid reads as the turn's thinking, beside its answer",
+      "at desktop width the live view fills the main column beside the navigation and the thread is its scroller",
+      "a reader scrolled back into a live session's transcript keeps their place, and Jump to latest carries what arrived @phone",
+      "sending a message from the live view while scrolled back takes the reader to the live end, and a refused send leaves them where they are",
+      "opening a session, switching to another, and reloading each land the reader at the newest text with no count",
+      "on a phone the live view's Jump to latest covers none of the composer and changes how far the transcript scrolls not at all",
+      "a transcript shorter than the viewport shows no Jump to latest, and the control never swallows the composer's slash commands",
+      "a rebuilt transcript keeps a scrolled-back reader on the turn they were reading",
+      "a smaller replay keeps the reader's turn when the session no longer replays it",
+      "a rebuilt transcript leaves a reader who was at the live end at the live end, and still sees their next scroll back",
+      "the agent thread viewport makes no unnamed Tab stop @firefox",
+      "a tool call's arguments that stream in past their box are a Tab stop with a name @firefox"
+    ]
   },
   {
     "label": "merge-skill-completion",
-    "entry": "e2e/agent-skill-completion.e2e.ts"
+    "entry": "e2e/agent-skill-completion.e2e.ts",
+    "titles": [
+      "Tab inside a sentence completes the skill as its bare name",
+      "Tab completes a skill named after a line break",
+      "a slash inside a word opens no menu",
+      "Tab at the start of a message completes the command, and Send runs it as one",
+      "the menu offers the same list at the start of a message and inside a sentence",
+      "a description longer than its row is shown whole, on more than one line @phone"
+    ]
   }
 ]

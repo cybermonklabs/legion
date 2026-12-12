@@ -7,8 +7,9 @@ the first step that does not answer as it must ends the run:
 1. the install and Dispatch's contracts at the checkout under test;
 2. the tool's fixtures and classifier controls (zz-compare/fixtures.ts), which must exit 0;
 3. each negative control: a checkout of the control commit, its install, the tool's run on the
-   control's texts with SHARDS=1, which must exit 1, and the control's proof
-   (lib/compare_proofs.py), which must find the failures the control is for;
+   control's texts with SHARDS=1, which must exit 1 (its observed exit is kept in run-job-exit
+   beside its output), and the control's proof (lib/compare_proofs.py), which must find that
+   exit, a failing gate with unnamed differing cases, and the failures the control is for;
 4. the comparison of the checkout under test with SHARDS=JOB_SHARDS: over the whole generated set
    it must exit 0 (GATE: PASS); with JOB_TEXTS, over those texts alone, it must exit 3
    (GATE: PARTIAL with no failing case).
@@ -58,9 +59,11 @@ def body(job):
         checkout = jobs.WORK / 'tmp/checkouts' / name
         job.checkout('checkout-' + stem, commit, checkout)
         job.run('install-' + stem, ['bun', 'install', '--frozen-lockfile'], checkout)
-        job.run(stem + '-expected-failure', ['bash', '-c', run_job(checkout, results / name, 1, texts)
-                                             + '; status=$?; echo "run-job.sh exited $status"; test "$status" -eq 1'], src)
-        job.run(stem + '-proof', ['python3', PROOFS, name, results / name], src)
+        out = results / name
+        job.run(stem + '-expected-failure', ['bash', '-c', run_job(checkout, out, 1, texts)
+                                             + '; status=$?; echo "$status" > ' + shlex.quote(str(out / 'run-job-exit'))
+                                             + '; echo "run-job.sh exited $status"; test "$status" -eq 1'], src)
+        job.run(stem + '-proof', ['python3', PROOFS, name, out], src)
         controls[name] = 'failed as it must'
         job.persist()
     texts = job.inputs['texts']

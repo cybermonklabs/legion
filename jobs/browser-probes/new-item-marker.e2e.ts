@@ -15,11 +15,6 @@ function blocks(markdown: string) {
   return found;
 }
 
-// Plan item 34: the newline key at the end of an item's words writes the new
-// item's marker with one space, and the blocks the new item takes keep their
-// values under the change of content column. A task item's padding stands
-// either between its marker and its box or after its box; only the first is
-// the marker's.
 const markers = [
   ["bullet", "-", "-"],
   ["numbered", "1.", "2."],
@@ -83,8 +78,6 @@ for (const [kindLabel, marker, nextMarker] of markers) {
   }
 }
 
-// Plan item 34: the `>` of a quote that holds the whole list is followed by
-// spaces on a line the key moves, as is the `>` of a quote the key moves.
 const quoteForms = [
   ["Tab", "outer quote tab before marker", ">\t- z\n>\t- b", ">     - b", 2],
   ["Shift+Tab", "outer quote tab before nested marker", ">\t- z\n>\t  - b", ">   - b", 1],

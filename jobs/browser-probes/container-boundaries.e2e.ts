@@ -6,6 +6,7 @@ import { seedWritingBoxes } from "./writing-boxes";
 
 const cases = [
   { label: "Tab after a marker before a tab and another marker", key: "Tab", before: "- z\n-\t- b", at: 5, item: 1, delta: 1 },
+  { label: "Tab joins an empty marker with its first list item", key: "Tab", before: "- z\n-\n  1.\t-\tkid", at: 5, item: 1, delta: 1, last: "  - 1.    -   kid" },
   { label: "Shift+Tab over nested markers and tabs", key: "Shift+Tab", before: "- z\n  - a\n    -\t-\tb", words: "a", delta: -1 },
   { label: "Tab over nested list and quote markers", key: "Tab", before: "- z\n- a\n  > -\t> q", words: "a", delta: 1 },
   { label: "Tab over quote and list marker tabs", key: "Tab", before: "- z\n- a\n  - >\t-\tb", words: "a", delta: 1 },
@@ -80,3 +81,30 @@ test("newline keeps words under an empty tab-padded sublist marker", async ({ pa
   await field.press("ControlOrMeta+z");
   await expect(field).toHaveValue(before);
 });
+
+for (const [kind, before] of [
+  ["fence", "- z\n-\n  ```\n  x\n  ```"],
+  ["quote", "- z\n-\n  > q"],
+  ["indented code", "- z\n-\n      code"],
+  ["heading", "- z\n-\n  # h"],
+  ["HTML", "- z\n-\n  <div>\n  x\n  </div>"],
+  ["table", "- z\n-\n  | a |\n  | - |\n  | b |"],
+  ["thematic break", "- z\n-\n  ***"],
+  ["ordered list from 2", "- z\n-\n  2. kid"],
+] as const) {
+  // SLOW(>=2s): Drives the real textarea and its native undo history.
+  test(`container boundary moves an empty item before its first ${kind} without adding a blank`, async ({ page }) => {
+    const world = await seedWritingBoxes();
+    const { field } = await openBox(page, world, "comment");
+    await field.fill(before);
+    await caret(field, 5);
+    await field.press("Tab");
+    const block = before.slice(before.indexOf("\n", 4) + 1);
+    const after = "- z\n  - \n" + block.split("\n").map((line) => "  " + line).join("\n");
+    await expect(field).toHaveValue(after);
+    await expect(field).toBeFocused();
+    expect(await field.evaluate((element: HTMLTextAreaElement) => [element.selectionStart, element.selectionEnd])).toEqual([8, 8]);
+    await field.press("ControlOrMeta+z");
+    await expect(field).toHaveValue(before);
+  });
+}

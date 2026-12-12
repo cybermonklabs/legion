@@ -57,8 +57,8 @@ Every step prints `RUN <name>: <command>` and `EXIT <name>: <code>`, and writes 
 The last line of the command's output is `RESULT <json>`: the kind, the exit, the tested commit, the failure if any, and the check's verdicts.
 Scratch goes to `/work/tmp` (checkouts of other commits under `/work/tmp/checkouts/`), `/work/cache`, and for `browser` `$RUNNER_TEMP/pg`.
 
-Known limitation: origin URLs can appear verbatim in command records and Git diagnostics.
-Use an origin URL without embedded userinfo (a user name or password).
+The origin URL goes only to git's transport: `set_origin` in `lib/job.py` writes it into a remote's configuration outside any step, so no `RUN` line or `results.json` command holds it, and every step's output, each failure message, and `launch.sh`'s tools fetch name the repository alone (`owner/repo`), with each spelling git writes of the URL (with or without its scheme, user, password, `.git` and closing slash) replaced.
+`origin-smoke.py` checks this with a URL on 127.0.0.1 port 9, where nothing listens, so no outside service is contacted. It also runs `jobs.main` through an unexpected script exception and a collection exception that each holds the origin: the failure and collection fields and the full traceback must name `owner/repo` alone; a raw traceback is the failing control.
 
 ### web
 
@@ -90,16 +90,16 @@ Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
    Each passage must be in the file exactly once; each control commit is fetched by its SHA (`fetch-control-<name>`).
    Then `helper-restored` (`git diff --exit-code` of every helper module), `web-build` and `harness-server` (the dispatch-e2e server).
 3. `initdb`, `pg-start`: a PostgreSQL of the run's own at `127.0.0.1:5433`, its data and socket under `$RUNNER_TEMP/pg`, with `pg_textsearch` preloaded, from `/usr/lib/postgresql/18/bin`.
-4. The files of `browser-probes/` copied into `packages/dispatch/e2e/` (the run stops where one would replace a file of the checkout): `tester-r17-probe.e2e.ts`, last round's probes; `tester-kept-task-red.e2e.ts`, the tester's five kept-task cases, as they were written; `marker-padding.e2e.ts`, which drives Enter and Tab on marker lines whose padding or block indent holds tabs; `new-item-marker.e2e.ts`, which checks later blocks after padded markers and outer-quote padding; and `container-boundaries.e2e.ts`, which checks Tab and Shift+Tab across nested markers, literal quote tabs and Enter before a tab-padded empty sublist.
-5. Rows that must pass, against the tested tree's client: the 30 groups of `browser-groups.json`, `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`), `marker-padding-cases` (`e2e/marker-padding.e2e.ts`), `new-item-marker-cases` (`e2e/new-item-marker.e2e.ts`) and `container-boundary-cases` (`e2e/container-boundaries.e2e.ts`).
-6. The 22 control rows of `browser-controls.json`, each against its control client (`DISPATCH_E2E_SERVER_WEB_DIST`): `expect` 0 must pass and 1 must fail. The marker-padding client must still continue a bullet list but must fail the Enter-code, Tab-code and Enter-quote block-preservation assertions. The new-item-marker client must keep task-item code but must fail bullet-item code, numbered-item fences, outer-quote padding, Tab at a tab-padded nested marker, Tab over a lazy literal quote tab and Enter before a tab-padded empty sublist.
+4. The files of `browser-probes/` copied into `packages/dispatch/e2e/` (the run stops where one would replace a file of the checkout): `tester-r17-probe.e2e.ts`, last round's probes; `tester-kept-task-red.e2e.ts`, the tester's five kept-task cases, as they were written; `marker-padding.e2e.ts`, which drives Enter and Tab on marker lines whose padding or block indent holds tabs; `new-item-marker.e2e.ts`, which checks later blocks after padded markers and outer-quote padding; and `container-boundaries.e2e.ts`, which checks Tab and Shift+Tab across nested markers, literal quote tabs, Enter before a tab-padded empty sublist, and Tab moving an empty item whose first block is a fence, a quote, indented code, a heading, HTML, a table, a thematic break or a list from 2 as its plain move, with no blank line added (plan v125).
+5. Rows that must pass, against the tested tree's client: the 30 groups of `browser-groups.json` and the four of `browser-probe-groups.json`: `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`), `marker-padding-cases` (`e2e/marker-padding.e2e.ts`), `new-item-marker-cases` (`e2e/new-item-marker.e2e.ts`) and `container-boundary-cases` (`e2e/container-boundaries.e2e.ts`).
+6. The control rows of `browser-controls.json`, each against its control client (`DISPATCH_E2E_SERVER_WEB_DIST`): `expect` 0 must pass and 1 must fail. The marker-padding client must still continue a bullet list but must fail the Enter-code, Tab-code and Enter-quote block-preservation assertions. The new-item-marker client must keep task-item code but must fail the rows the file names for it, among them bullet-item code, numbered-item fences, outer-quote padding, Tab at a tab-padded nested marker, Tab over a lazy literal quote tab, Enter before a tab-padded empty sublist, and Tab moving an empty item before its first fence or quote without adding a blank (`control-container-boundary-fence-blank`, `control-container-boundary-quote-blank`), which the old helper fails by adding one.
 
 Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line,json` on a database of its own.
 `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout checks the exit and line report.
 `browser.py` also reads Playwright's JSON report for every row that must pass.
-A row that must pass holds on exit 0 with at least one test passed, none failed or skipped, and every title listed for its group among the tests that passed.
+A row that must pass holds on exit 0 when Playwright's JSON report holds exactly the row's `titles`, each once and each passed: no listed title missing or failed, no test skipped, run twice or not listed.
 A title in a start line, log, error or source excerpt does not count: its JSON test outcome must be `expected`, its expected status `passed`, and every recorded result `passed`.
-Rows without a `titles` list still need a nonempty passing JSON result and no skipped tests; no source-derived test count substitutes for an explicit title list.
+Every row that must pass, the control rows with `expect` 0 included, carries its `titles` in its manifest, frozen from the specs' identities; a row without them does not hold, and the verdict never reads the expected titles from the tests that ran, so a deleted or renamed test stays a missing title.
 A row that must fail holds on exit 1 with at least one test failed, each failed test's report naming an assertion's error, and no test interrupted or unrun.
 The run prints one `ROW <label> exit=… expect=… held=…` line per row and `BROWSER_RESULT {"failed": [groups], "wrong_controls": [rows]}`, and fails when either list is not empty.
 
@@ -109,7 +109,7 @@ Each step must answer as stated; the first that does not ends the run.
 
 1. `install-head`, `contracts`.
 2. `fixtures`: `bun $RUNNER_TEMP/tools/zz-compare/fixtures.ts /work/src` in `packages/proof-editor`, the tool's fixtures and classifier controls; exit 0.
-3. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find the failures the control is for).
+3. For each negative control below: `checkout-<stem>` (the control commit), `install-<stem>`, `<stem>-expected-failure` (`run-job.sh` on the control's texts with `SHARDS=1`, which must exit 1; its observed exit goes to `compare/<name>/run-job-exit`), and `<stem>-proof` (`lib/compare_proofs.py <name>`, which must find that exit, a failing gate and the failures the control is for).
 4. `compare`: `run-job.sh /work/src` with `SHARDS=<shards>`. Over the whole generated set it must exit 0 (`GATE: PASS`). With `--texts`, over those texts alone, it must exit 3 (`GATE: PARTIAL` with no failing case among them).
 
 | Name | Stem | Commit | Texts | The proof requires |
@@ -123,7 +123,7 @@ Each step must answer as stated; the first that does not ends the run.
 
 A failing case is one whose class is `differs`, `path-differs`, `taken-differs` or `render-error`.
 The first four proofs read each case's comparison right after the key and its typed comparisons at the key's caret (`typing.target` `key-caret`).
-The kept-task and marker-padding proofs need a final failing gate in `compare-go/summary.txt`: `GATE: FAIL`, or `GATE: PARTIAL (...; N unnamed differing cases among those compared)` with N greater than zero, so a run that stopped before its comparison does not count as the control's failure.
+Every proof first needs one failing gate (`failing_gate`): the observed exit 1 in `run-job-exit`, and as the last gate line of `compare-go/summary.txt` either `GATE: FAIL (N unnamed differing cases…)` or `GATE: PARTIAL (...; N unnamed differing cases among those compared)`, with N greater than zero in both. A run that stopped before its comparison, or a gate that fails on coverage alone with no unnamed differing case, does not count as the control's failure.
 It prints one `KEPT_TASK_OFFENDING {"textId", "cases": [{"id", "scope", "failing_paths", "emitted_paths"}]}` line per text, and writes each failing case, as the tool wrote it, to `compare/kept-task/kept-task-offending.jsonl`.
 
 ## Outputs
@@ -189,9 +189,17 @@ After the checkout's dependencies are installed, run the narrow verdict smoke in
 python3 -B "$RUNNER_TEMP/tools/jobs/review-smoke.py" --checkout /work/src
 ```
 
-It feeds real Playwright line and JSON reports to the verdict, checks complete, missing, renamed, skipped and log-only titles, and preserves the assertion-only negative-control checks.
-It also checks that the previous line-only predicate accepts the missing-title and skipped-test cases.
+It feeds real Playwright line and JSON reports to the verdict, checks complete, missing, renamed, skipped, log-only, duplicate and unlisted titles, and preserves the assertion-only negative-control checks.
+It also checks that the previous line-only predicate accepts the missing, renamed, skipped, duplicate and unlisted cases.
 The temporary specs start no Dispatch server and open no browser page; this smoke does not replace the browser Job above.
+
+The origin smoke needs only git, bash and Python, and contacts no outside service:
+
+```sh
+python3 -B jobs/origin-smoke.py
+```
+
+It first shows that git's own failure repeats the URL, then that `lib/job.py`'s checkout and file fetch and `launch.sh`'s tools fetch, each failing, print and keep only `owner/repo`.
 
 ## Against the previous round's scripts
 
@@ -208,8 +216,8 @@ These scripts keep its steps and controls, fetch every commit by SHA from GitHub
 | browser: the web job's client archive, `harness-server` | `web-build-<control>`, `helper-restored`, `web-build`, `harness-server` |
 | browser: `initdb`, `pg-start` | the same |
 | browser: the probe file written from the payload | `browser-probes/tester-r17-probe.e2e.ts`, byte for byte |
-| browser: the 30 groups, judged by exit 0 | the same 30 (`browser-groups.json`), judged by the line verdict plus passed-title and no-skip JSON checks; `kept-task-cases`, `marker-padding-cases`, `new-item-marker-cases` and `container-boundary-cases` added |
-| browser: the 11 control rows, judged by exit 0 or not | the same 11 (`browser-controls.json`), judged by `row_verdict`, plus four marker-padding, four new-item-marker and three container-boundary control rows |
+| browser: the 30 groups, judged by exit 0 | the same 30 (`browser-groups.json`), judged by the line verdict plus the exact frozen-title JSON check; `kept-task-cases`, `marker-padding-cases`, `new-item-marker-cases` and `container-boundary-cases` added (`browser-probe-groups.json`) |
+| browser: the 11 control rows, judged by exit 0 or not | the same 11 (`browser-controls.json`), judged by `row_verdict`, those that must pass also by their frozen titles, plus the marker-padding, new-item-marker and container-boundary control rows |
 | compare: `checkout-control*`, `install-control*`, `control*-expected-failure`, `control*-proof` for 4dfd60d8, 10a030c2, 50d32843 and 16fbb6d4 | the same steps, texts and proofs (`lib/compare_proofs.py`), the typed comparisons read at the key's caret |
 | — | compare: `fixtures`, and the kept-task control at d464bd56 |
 | compare: `compare` with `SHARDS=4` | `compare` with `SHARDS=<shards>` (default 4), over the whole set or `--texts` |

@@ -37,14 +37,21 @@ test.describe('nested reporter suite', () => {
     });
   }
   if (mode === 'extra-skip') test.skip('unlisted skipped title', () => {});
+  if (mode === 'unexpected') test('unlisted passed title', () => expect(1).toBe(1));
 });
+if (mode === 'duplicate') test.describe('second reporter suite', () => test(required, () => expect(1).toBe(1)));
 """
 ROW = {'expect': 'pass', 'grep': None, 'titles': ['first passed title', 'required title @pr']}
 # Each case: the spec's mode, whether the new verdict holds, and Playwright's exit.
 CASES = [('complete', True, 0), ('missing', False, 0), ('renamed', False, 0), ('skipped', False, 0),
-         ('log-only', False, 0), ('extra-skip', False, 0), ('assertion', False, 1), ('error', False, 1)]
+         ('log-only', False, 0), ('extra-skip', False, 0), ('duplicate', False, 0), ('unexpected', False, 0),
+         ('assertion', False, 1), ('error', False, 1)]
 # Cases the previous predicate (row_verdict of the line report alone) held, which must not hold now.
-OLD_HELD = {'missing', 'renamed', 'skipped', 'log-only', 'extra-skip'}
+OLD_HELD = {'missing', 'renamed', 'skipped', 'log-only', 'extra-skip', 'duplicate', 'unexpected'}
+# What each verdict must name beyond its hold: missing, unexpected and duplicate titles.
+NAMED = {'duplicate': ([], ['required title @pr'], ['required title @pr']),
+         'unexpected': ([], ['unlisted passed title'], []),
+         'renamed': (['required title @pr'], ['renamed title @pr'], [])}
 
 
 def require(condition, message):
@@ -85,7 +92,10 @@ def main():
             require(verdict['held'] is held, mode + ': ' + json.dumps(verdict) + '\n' + log)
             old = verdicts.row_verdict(ROW, code, log)['held']
             require(old is (mode in OLD_HELD or mode == 'complete'), mode + ': the previous predicate held=' + str(old))
-            if mode not in ('complete', 'extra-skip'):
+            if mode in NAMED:
+                named = (verdict['missing_titles'], verdict['unexpected_titles'], verdict['duplicate_titles'])
+                require(named == NAMED[mode], mode + ': named ' + json.dumps(named))
+            elif mode not in ('complete', 'extra-skip'):
                 require(verdict['missing_titles'] == ['required title @pr'], mode + ': a title that did not pass counted')
             if mode in ('skipped', 'extra-skip'):
                 require(verdict['skipped_tests'], mode + ': the skipped test was not recorded')
