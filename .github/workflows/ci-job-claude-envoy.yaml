@@ -37,7 +37,7 @@ jobs:
     name: claude-envoy-share
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-claude-envoy-jobs-12-minute-limit
-    timeout-minutes: 12 # 403 s in the run at 193bf73e, < 576 s, 80% of 720 s
+    timeout-minutes: 12 # 373 s, the slower of two runs that restored no Bazel cache, < 720 s; 394 s when the second test target ran open-asks-hook.test.ts alone (job 150517883287)
     env:
       JOB_TIMEOUT_MINUTES: 12 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       CONFIGURED_GROUP: claude-envoy/claude-envoy
@@ -45,8 +45,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # tests/agent-stream-reply-grant.test.ts, a file of test:main, runs this image under the
-      # runner's Docker (LEGION_E2E, the bun_test target's own env).
+      - uses: ./.github/actions/setup-bun
+      # tests/answers-claude.test.ts runs the pinned Claude Code against a stand-in Messages
+      # endpoint and Dispatch, and refuses on GitHub Actions without one. The pin is read from
+      # .claude-code-pin, the repository's one copy of it (.github/actions/install-claude-code).
+      - uses: ./.github/actions/install-claude-code
+      # tests/codex-real.test.ts needs the native Codex to exercise the legacy hooks and inbox.
+      # Install .codex-pin here so those rows run in this lane instead of skipping.
+      - uses: ./.github/actions/install-codex
       - name: Pre-pull the NATS image the reply-grant row runs
         uses: ./.github/actions/pull-test-images
         with:
@@ -65,13 +71,12 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The lint, the typecheck, the release's build and check (scripts/verify-build.sh: nothing
-      # commits dist/ or legion/, and release.yaml's claude_envoy_build builds them), the test files
-      # of the package's test:main (LEGION_E2E, the target's own env) and the release's two packs
-      # (tests/pack-check.sh: the Claude Code plugin with this tree's legion.daemonApiVersion, and
-      # the Codex plugin), each over the build it makes and checks in its own copy first; all on
-      # Bazel's own Bun and install. No file of test:main runs the pinned Claude Code or Codex, so
-      # this job installs neither: the tooling-checks job runs the files that do (bun_test_long,
-      # .github/workflows/ci-job-test.yaml).
+      # commits dist/ or legion/, and release.yaml's claude_envoy_build builds them), the tests
+      # (bun_test, with LEGION_E2E in its own env, and bun_test_alone, the five files that run one
+      # after another, beside no other test file) and the release's two packs (tests/pack-check.sh:
+      # the Claude Code plugin with this tree's legion.daemonApiVersion, and the Codex plugin); the
+      # two test targets and the packs each run over the build they make and check in their own
+      # copy first; all on Bazel's own Bun and install.
       - name: Run the reached Claude Envoy plugin targets with Bazel
         uses: ./.github/actions/bazel-test
         with:

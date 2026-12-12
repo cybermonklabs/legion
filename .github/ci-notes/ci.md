@@ -145,32 +145,20 @@ Standalone jobs whose membership is fixed keep their display names.
 
 ## The Claude Envoy job's 12-minute limit
 
-The job runs the configured group `claude-envoy/claude-envoy`, the configuration claude-envoy of `.github/ci/configurations.json`: the lint, the typecheck, the release's build and check, the two packs and `//packages/claude-envoy:bun_test`, the package's `test:main`, which runs every test file but the five of `packages/claude-envoy/BUILD.bazel#_LONG`.
-`//packages/claude-envoy:bun_test_long`, the package's `test:long`, runs those five in the tooling-checks job, under its 30-minute limit (#what-the-tooling-checks-job-runs).
-A file is among them when it runs the pinned Claude Code or Codex, or when it is among the slowest, so that the two halves take about the same time.
-So the claude-envoy job installs neither Claude Code nor Codex, and its configuration passes no `--test_env=LEGION_TEST_CODEX`.
+The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
+Two runs of the job that restored neither Bazel cache (the repository cache and the disk cache both missed) fetched and built all its targets need.
+They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
+The 12-minute limit, 720 s, was first set from those two runs: it held the slower of them nearly twice over.
 
-With every test file in one target, the job left its limit too little room.
-Its Bazel step took 625 s in a run at 17827e45, on main, and 630 s in a run at 2e6642c9 (run 48886526326), where Bun's run of the tests inside the target took 612.6 s (`Ran 2062 tests across 106 files. [612.60s]`), its rows 591.0 s of that.
-That is past 576 s, 80% of the limit.
-That run ended in failure, on rows of `codex-real.test.ts` and `open-asks-hook.test.ts`, so its row times may be lower than a passing run's.
-Raising the limit until 612.6 s fell under 80% of it would keep the job past ten minutes; split, each half runs in a job of its own, and the claude-envoy job takes about as long as its own half.
-
-The rows of each half, summed, in that CI run and in two Jobs of 4 CPUs and 8 GiB under gVisor; the last row is instead Bun's whole run of each half, its file loading and hooks included, each half run alone in such a Job:
-
-| Run | `test:long`'s five files | The other files | Every file |
-| --- | --- | --- | --- |
-| CI, at 2e6642c9 | 328.3 s | 262.7 s | 591.0 s |
-| Job, at 6cece6d2 | 438.2 s | 362.6 s | 800.8 s |
-| Job, at bf75a0e9 | 434.4 s | 418.1 s | 852.5 s |
-| Job, at dff91e57, Bun's run of each half (`test:long` then also held `codex-shared-real.test.ts`, whose rows all skip) | 445.5 s | 451.4 s | |
-
-The rest of a job's time is its setup steps and the Bazel step's work outside the rows.
-In a run at 193bf73e (run 48941795965), `claude-envoy-share` took 403 s, under 576 s, with `bun_test` at 302.0 s; at 012247a8 (run 48915642480), `claude-envoy-long-share`, the job that then ran `bun_test_long` alone, took 407 s.
-The tooling-checks job took 47 to 89 s in four runs on main on 2026-12-11 and 2026-12-12, before it ran `bun_test_long`.
-In a Job of 4 CPUs and 8 GiB at 5f30610a, the two halves run at the same time took 418 s (`test:main`) and 460 s (`test:long`), beside 451.4 s and 445.5 s run one after the other at dff91e57 (the table's last row).
-
-Neither job runs `bun install`: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
+At `a4abda8c`, when the test script ran every file one after another in one process, job 150464797697 took 11 min 55 s and `bun_test` took 643.3 s.
+The JUnit report records 631.7 s in tests: `answers-claude.test.ts` took 150.1 s, `open-asks-hook.test.ts` 105.8 s, `legion-phase-hook-claude.test.ts` 73.2 s and `codex-real.test.ts` 47.9 s.
+The test script ran one file at a time on the four-CPU runner, while the job's other targets took 2.8 s (`lint`), 8.9 s (`typecheck`), 2.4 s (`verify_build`) and 4.1 s (`pack`) beside `bun_test`'s 643.3 s.
+Now `bun_test` runs every file but five with `--parallel=4` (the script's `test:main`), and `bun_test_alone` runs those five one after another in one process (`test:alone`), each file once: `open-asks-hook.test.ts`, `answers-claude.test.ts`, `legion-phase-hook-claude.test.ts`, `stop-open-asks-claude.test.ts` and `codex-real.test.ts`.
+`open-asks-hook.test.ts`'s six broker-route rows and its large-summary row must finish their reads within the hook's 3 s production bound, so no other test file runs beside them: the package's `"//"` note (`packages/claude-envoy/package.json`) gives why and the readings.
+The other four drive a real Claude Code or Codex binary, and `codex-real.test.ts`'s real-references row hung beside other files in `bun_test` in job 150545040111 and passed in runs of the files one after another, so those four run beside no other test file either.
+Both commands keep `--timeout=150000` and the row-deadline preload: Bun 1.4.4 forwards the explicit timeout and preload into every parallel worker, so its native kill and shared waits keep the same guard.
+Bazel runs the two targets in either order and never at once, since both reserve all four CPUs of this runner, and each writes its own JUnit report.
+Job 150517883287, the first run with two targets, when the second was `bun_test_open_asks` with `open-asks-hook.test.ts` alone, took 6 min 34 s: `//.github/ci/jobs:claude-envoy_steps` first, in 0.6 s, then `bun_test` 177.8 s, then `bun_test_open_asks` 106.8 s, then the job's other four targets (`lint`, `verify_build`, `typecheck` and `pack`), which waited for the CPUs, in 16 s, leaving 326 s under the limit.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
@@ -1990,24 +1978,16 @@ and typechecks of `scripts/dispatch`, `scripts/github-apps` and `scripts/session
 typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and of the TypeScript drivers in
 `scripts/e2e` beside it.
 Each is a Bazel target of the `tooling-checks/tooling-checks` unit.
-The builds, lints and typechecks run on a pull request whatever their time, and they come to 1.0
-minutes at the 90th percentile
-(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue); that
-figure no longer holds for a run that changes the inputs of the two tests below.
+They are builds, lints and typechecks, which a pull request runs whatever their time, and they
+come to 1.0 minutes at the 90th percentile
+(.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 The job shares `ci-job-test.yaml` with the test job
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file) and fails open as that job does
 (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
-The job also runs two tests, each here because this job has room for it:
 
-- `//packages/claude-envoy:bun_test_long`, the package's `test:long`: the five test files of `packages/claude-envoy/BUILD.bazel#_LONG`, which run the pinned Claude Code and the pinned native Codex, and whose reference rows start the NATS image under the runner's Docker.
-  So before Bazel's setup the job sets up Bun, installs Claude Code (`.claude-code-pin`) and Codex (`.codex-pin`) and pulls that image, and its configuration passes the tests `--test_env=LEGION_TEST_CODEX`, beside the `LEGION_TEST_CLAUDE` that `--config=ci` passes.
-  `.github/actions/install-codex` installs the arm64 Codex, so the target needs an arm64 job, and the claude-envoy job, which runs `test:main`, has no room for it (#the-claude-envoy-jobs-12-minute-limit).
-
-- Oh My Pi's four attempt-order targets, `//packages/pi-envoy:bun_test_orders_pi_<index>`, on a run that changes their inputs (#the-attempt-order-targets-in-the-pi-shared-and-tooling-checks-jobs).
-  Beside the pi-envoy job's own tests they took that job to 761 s of its 15 minutes at 193bf73e, past 80% of its limit, and the pi-shared job, which runs the other order targets, keeps the rest of its room for its jj-attribution guard.
-
-Measured at 193bf73e: the job took 498 s with `bun_test_long` (400.3 s, its critical path) and the checks, and the four Oh My Pi targets took 142.7, 234.2, 233.1 and 227.9 s in the pi-envoy job, about 840 CPU-s.
-Run together on the runner's four cores they made a job of 445 s at 80f7e059 (CI run 48956197625), a quarter of its 30-minute limit: `bun_test_long` took 387.8 s, and the four Oh My Pi targets 61.8, 84.3, 79.4 and 83.6 s, 309 CPU-s.
+The job also runs Oh My Pi's four attempt-order targets, `//packages/pi-envoy:bun_test_orders_pi_<index>`, on a run that changes their inputs (#the-attempt-order-targets-in-the-pi-shared-and-tooling-checks-jobs).
+Beside the pi-envoy job's own tests they took that job to 761 s of its 15 minutes at 193bf73e, past 80% of its limit, and the pi-shared job, which runs the other order targets, keeps the rest of its room for its jj-attribution guard.
+In CI run 48956197625 at 80f7e059 the four took 61.8, 84.3, 79.4 and 83.6 s, 309 CPU-s, beside the job's builds, lints and typechecks.
 
 ## The harness pool
 
@@ -2179,7 +2159,7 @@ The targets join configurations that already exist, so Bazel runs them in a job 
 Configuration pi-shared of `.github/ci/configurations.json`, which the pi-shared job runs, holds Claude Code's six order targets (`//packages/claude-envoy:bun_test_orders_claude_<index>`), Codex's one (`//packages/claude-envoy:bun_test_orders_codex_0`) and the three model targets (`//packages/pi-shared:bun_test_models_<host>`).
 Its flags bound a `long` test at 300 s (`--test_timeout=60,300,300,3600`), about twice the slowest of these targets (155 s in CI at 193bf73e): these targets are all `long`, and the configuration's other targets take seconds. The bound is sized so that Bazel names a hung target before the job's 11 minutes end, since a late start plus the bound must fit: at 193bf73e the job's test run started 58 s into the job and its last `long` target started 204 s into the run, so 58 + 204 + 300 = 562 s, under 660 s. The scripts keep their 480 s guards for a run outside Bazel, and inside the job the 300 s bound fires first; `//packages/pi-shared:bun_test_jj_attribution`, also `long`, keeps its guard under that bound and inside the room the job leaves (the `test:jj` note of `packages/pi-shared/package.json`).
 Configuration tooling-checks, which the tooling-checks job runs (#what-the-tooling-checks-job-runs), holds Oh My Pi's four order targets (`//packages/pi-envoy:bun_test_orders_pi_<index>`) under Bazel's default bounds, so the launcher of `test:orders:pi` ends each target's run 480 s after its start.
-They took the pi-envoy job, where they first ran, to 761 s of its 15 minutes at 193bf73e, past 80% of its limit, so they run beside `bun_test_long` there instead.
+They took the pi-envoy job, where they first ran, to 761 s of its 15 minutes at 193bf73e, past 80% of its limit, so they run beside the checks there instead.
 Each order target's `env` passes its shard (`ATTEMPT_ORDERS_SHARD`), the fixed seed 2471 (`ATTEMPT_ORDERS_SEED`) and its host's digest file (`ATTEMPT_ORDERS_DIGEST_FILE`); no flag of the catalog passes any of them.
 These targets need no install of Oh My Pi, Claude Code or Codex, since the drivers stand in for each host process.
 
@@ -2237,7 +2217,7 @@ The transition covers hold 300,241 orders for Claude Code, 18,157 for Codex and 
 A run that changes every host's inputs runs an eighth of each cover, both seeds' orders and the models: about 2,930 CPU-s (the whole-cover figures less the fixed seed's orders, over 8), 556 and 517, so about 4,000 CPU-s in that Job, an estimate of 40 to 52 CPU-min in CI, where claude-envoy's test rows ran 1.3 to 1.7 times faster than in such a Job.
 By host, an eighth and both seeds' orders over the host's count come to about 290 s a target for Claude Code, 110 s for Codex and 410 s for Oh My Pi in that Job, about 170 to 220 s, 60 to 85 s and 240 to 320 s in CI: averages over each host's targets, and projections.
 In CI run 48941795965 at 193bf73e the targets took 129.8 to 151.3 s for Claude Code, 115.6 s for Codex and 142.7 to 234.2 s for Oh My Pi, and the models 155.1 s (Claude Code), 39.7 s (Oh My Pi) and 11.4 s (Codex), each under its host's three quarters of its bound.
-In CI run 48956197625 at 80f7e059 the targets took 93.2 to 114.2 s for Claude Code, 71.3 s for Codex and 61.8 to 84.3 s for Oh My Pi, and the models 149.6 s (Claude Code), 35.6 s (Oh My Pi) and 10.1 s (Codex); the pi-shared job took 330 s of its 11 minutes, and the tooling-checks job 445 s of its 30.
+In CI run 48956197625 at 80f7e059 the targets took 93.2 to 114.2 s for Claude Code, 71.3 s for Codex and 61.8 to 84.3 s for Oh My Pi, and the models 149.6 s (Claude Code), 35.6 s (Oh My Pi) and 10.1 s (Codex); the pi-shared job took 330 s of its 11 minutes, and the tooling-checks job, which then also ran the five test files the claude-envoy job's `bun_test_alone` now runs, 445 s of its 30.
 
 Each variant's count of seeded orders is fixed (each test file's `RANDOM_ORDERS`), 5,200, 510 and 1,400 for each seed for the three hosts.
 The counts were 8% of each variant's cover at cb323824, rounded down to hundreds for Claude Code and Oh My Pi and to tens for Codex, when the covers held 66,727 orders for Claude Code (13,923, 24,858, 13,973 and 13,973 for plain/bridge, plain/mod-prompt, command/bridge and command/mod-prompt), 6,535 for Codex (5,684 plain and 851 command) and 18,218 for Oh My Pi (11,965 plain and 6,253 command).

@@ -554,13 +554,13 @@ and does not register.
 ### Native Codex checks
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a stand-in model.
-CI's ARM64 `tooling-checks-share` job installs the default release in the repository root's `.codex-pin` through `.github/actions/install-codex`, which checks the downloaded tarball against the integrity committed there before it extracts or runs anything.
+CI's ARM64 `claude-envoy-share` lane installs the default release in the repository root's `.codex-pin` through `.github/actions/install-codex`, which checks the downloaded tarball against the integrity committed there before it extracts or runs anything.
 `.codex-pin` is one line ended by a newline: the version, one space, and the npm integrity (`sha512-…`) of that version's `linux-arm64` tarball, the `dist.integrity` the registry gives for `@openai/codex@<version>-linux-arm64`, so a raise of the release writes both.
-Only that job passes `LEGION_TEST_CODEX` into its Bazel tests.
+Only that lane passes `LEGION_TEST_CODEX` into its Bazel tests.
 Without it the file fails on GitHub Actions (`GITHUB_ACTIONS=true`) with an error naming `LEGION_TEST_CODEX`, and a run anywhere else skips.
 Its reference rows (`real references: …`) also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The SessionStart/inbox, side-question and Stop rows need neither.
-Run it from the repository root with the guard and preload of `test:long`, the package's script that runs it in CI, but not through that script, which would run its other four files too; `/path/to/codex` is the native Codex binary:
+Run it from the repository root with the guard and preload of the package's `test:alone` command; `/path/to/codex` is the native Codex binary:
 
 ```bash
 cd packages/claude-envoy
@@ -1363,8 +1363,8 @@ bash packages/claude-envoy/scripts/smoke-session-title.sh
 ```bash
 bun run --cwd packages/claude-envoy lint
 bun run --cwd packages/claude-envoy typecheck
-bun run --cwd packages/claude-envoy test   # test:main, then test:long
-(cd packages/claude-envoy && bun run test:main tests/mod.test.ts)   # one file of test:main
+bun run --cwd packages/claude-envoy test
+(cd packages/claude-envoy && bun test --timeout=150000 --preload @legion/test-fixtures/row-deadline tests/mod.test.ts)   # one file
 bun packages/claude-envoy/scripts/build.ts --out "$(mktemp -d)"
 ```
 
@@ -1427,6 +1427,8 @@ Claude Code's and Codex's scripts guard their one named test at 480 s (`--timeou
 
 To run the whole cover and both seeds for every host, use a machine of at least 4 CPUs, such as a build Job of the deployment, and shard counts that keep each shard under 480 s: Claude Code 44, Codex 8 and Oh My Pi 36.
 On 4 CPUs, whole-cover Claude Code shards of 1/44 took 213 to 341 s, and Oh My Pi shards of 1/9 took 1,130 to 1,269 s, which 36 shards cut to about a quarter.
+The loops below run one shard at a time, and shards run beside each other share the CPUs and need more of them.
+In a build Job of 8 CPUs that ran 6 shards at a time, each of the first six Oh My Pi shards of 1/36 reached the 480 s bound, while shards of 1/144 for Oh My Pi and 1/88 for Claude Code took at most 221 s and 213 s.
 With `second` set to the second seed a target printed, or to any unsigned 32-bit integer for orders no run has tried:
 
 ```bash

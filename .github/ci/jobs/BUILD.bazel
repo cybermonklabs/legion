@@ -332,6 +332,7 @@ filegroup(
         "//packages/envoy/scripts:legacy-subjects-purge.sh",
         "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
         "//scripts:e2e/automatic-upgrade-kind.sh",
+        "//scripts:e2e/broker-boot-recovery.sh",
         "//scripts:e2e/burstable-kind.sh",
         "//scripts:e2e/claude-backend-tmux.sh",
         "//scripts:e2e/controller-sweep-kind.sh",
@@ -514,10 +515,13 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
+        ":action_install_claude_code",
+        ":action_install_codex",
         ":action_install_zsh",
         ":action_private_names_packed_plugin",
         ":action_pull_test_images",
         ":action_setup_bazel",
+        ":action_setup_bun",
         "//:.github/workflows/ci-job-claude-envoy.yaml",
     ],
 )
@@ -1354,11 +1358,7 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_install_changie",
-        ":action_install_claude_code",
-        ":action_install_codex",
-        ":action_pull_test_images",
         ":action_setup_bazel",
-        ":action_setup_bun",
         "//:.github/workflows/ci-job-test.yaml",
     ],
 )
