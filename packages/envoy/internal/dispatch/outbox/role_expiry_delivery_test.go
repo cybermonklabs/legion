@@ -8,10 +8,12 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -441,6 +443,130 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A kept delivery's expiry states each settled attempt's failed state, error and cleared envelope
+// under that attempt's own receipt in the same commit, for comments and messages alike.
+func TestAKeptDeliverysExpiryStatesEachAttemptUnderItsReceipt(t *testing.T) {
+	t.Parallel()
+	for _, kind := range keptDeliveryKinds {
+		t.Run(kind.post, func(t *testing.T) {
+			ctx := context.Background()
+			rig := newRoleRig(t)
+			role := "kept-attempt-" + kind.post
+			rig.silent(t, contracts.RoleTopicPrefix+role)
+			seedIssue(t, rig.database, "T-1", nil)
+			post := seedRolePost(t, rig.database, kind.post, role)
+			kept := keepDelivery(t, rig, role, post)
+			envelope := envelopeOf(t, kept).EventID
+			target := "role:" + role
+			var keys []graphstore.AttemptKey
+			var nodes []graphstore.Node
+			var carried, settled []roleAttempt
+			for attempt := 1; attempt <= 2; attempt++ {
+				key := graphstore.CommentAttempt(post.ID, target, attempt)
+				if kind.post == listenerwire.DispatchPostMessage {
+					key = graphstore.MessageAttempt(post.ID, attempt)
+				}
+				keys = append(keys, key)
+				nodes = append(nodes, graphstore.AttemptNode(key, graphstore.AttemptWriter, kept.Time, graphstore.NoEvent))
+				queued := roleAttempt{
+					attempt: attempt, delivery: "aside", session: kind.unpinned, envelope: envelope,
+					state: model.DeliveryStateQueued, failure: sqlNull,
+				}
+				carried, settled = append(carried, queued), append(settled, expiredAttempt(queued))
+			}
+			// Open the nodes before the rows that name them, then state the queued facts, as the
+			// API does. These rows remain marked: no backfill or reconcile runs after the pass.
+			if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
+				if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {
+					return err
+				}
+				if kind.post == listenerwire.DispatchPostComment {
+					if _, err := tx.Exec(ctx, `
+						insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'aside')
+					`, post.ID, target); err != nil {
+						return err
+					}
+				}
+				for _, key := range keys {
+					var err error
+					if kind.post == listenerwire.DispatchPostComment {
+						_, err = tx.Exec(ctx, `
+							insert into comment_deliveries
+								(comment_id, target, attempt, delivery, envelope_id, state, created_at, node_kind, node_address)
+							values ($1, $2, $3, 'aside', $4, 'queued', $5, $6, $7)
+						`, post.ID, target, key.Attempt, envelope, kept.Time, graphstore.KindDeliveryAttempt, key.ID())
+					} else {
+						_, err = tx.Exec(ctx, `
+							insert into message_deliveries
+								(message_id, attempt, delivery, session_id, envelope_id, state, requested_by, created_at, node_kind, node_address)
+							values ($1, $2, 'aside', '', $3, 'queued', '{"kind":"user","id":"alice"}', $4, $5, $6)
+						`, post.ID, key.Attempt, envelope, kept.Time, graphstore.KindDeliveryAttempt, key.ID())
+					}
+					if err != nil {
+						return err
+					}
+				}
+				return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+					graphstore.QueueAttempted(b, graphstore.AttemptWriter, graphstore.NoEvent, keys...)
+					return nil
+				})
+			}); err != nil {
+				t.Fatalf("open the kept delivery's attempt nodes and state their queued facts: %v", err)
+			}
+			outbox := holding(t, rig.deps())
+			subscription, unsubscribe := rig.broker.Subscribe()
+			defer unsubscribe()
+			expire(t, rig.client, role, kept)
+			notice := lastNotice(t, rig, bus.KeptExpiredSubject(role))
+
+			passExpiries(t, outbox)
+
+			checkKeptDeliverySettled(t, rig, subscription, post, role, settled, carried)
+			if cursor := expiryCursor(t, rig.database); cursor != int64(notice) {
+				t.Fatalf("the expiry cursor is %d, want the notice's sequence %d", cursor, notice)
+			}
+			receipts := map[int]int64{}
+			for _, receipt := range deliveryReceipts(t, rig.database, post) {
+				receipts[receiptAttempt(receipt)] = receipt.ID
+			}
+			rows := roleAttempts(t, rig.database, post)
+			for i, key := range keys {
+				var nodeKind, nodeAddress *string
+				table, column := deliveryTable(post)
+				if err := rig.database.Pool.QueryRow(ctx, `
+					select node_kind, node_address from `+table+` where `+column+` = $1 and attempt = $2
+				`, post.ID, key.Attempt).Scan(&nodeKind, &nodeAddress); err != nil {
+					t.Fatalf("read the node named by %s: %v", key.ID(), err)
+				}
+				if nodeKind == nil || *nodeKind != graphstore.KindDeliveryAttempt || nodeAddress == nil || *nodeAddress != key.ID() {
+					t.Fatalf("%s's row names node %v/%v, want its delivery_attempt node", key.ID(), nodeKind, nodeAddress)
+				}
+				for _, fact := range []struct {
+					kind, value string
+					asserted    bool
+				}{
+					{graphstore.AttemptState, rows[i].state, true},
+					{graphstore.AttemptError, rows[i].failure, true},
+					{graphstore.AttemptEnvelopeID, envelope, false},
+				} {
+					history, err := graphstore.History(ctx, rig.database.Pool, graphstore.KindDeliveryAttempt, key.ID(), fact.kind)
+					if err != nil || len(history) == 0 {
+						t.Fatalf("read %s's %s history: %v, %v", key.ID(), fact.kind, history, err)
+					}
+					newest := history[len(history)-1]
+					if newest.ToKind != graphstore.KindValue || newest.ToID != fact.value || newest.Asserted != fact.asserted {
+						t.Errorf("%s's newest %s is %+v, want value %q asserted %v", key.ID(), fact.kind, newest, fact.value, fact.asserted)
+					}
+					if newest.SourceEvent != receipts[key.Attempt] || !reflect.DeepEqual(newest.Who, graphWriter) {
+						t.Errorf("%s's newest %s has cause %d and writer %+v, want its receipt %d and %+v",
+							key.ID(), fact.kind, newest.SourceEvent, newest.Who, receipts[key.Attempt], graphWriter)
+					}
+				}
+			}
+		})
 	}
 }
 

@@ -1060,7 +1060,7 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 // it, the receipt of its mention's attempt.
 func publishTheLog(t *testing.T, database *store.Store) {
 	t.Helper()
-	runTheOutbox(t, database, "publish every event", `select not exists (select 1 from events where published_at is null)`)
+	runTheOutbox(t, database, "publish every event", `select not exists (select 1 from events where published_at is null)`, nil)
 }
 
 // appendTheMentionReceipt appends the receipt of the comment's mention's attempt to ses_sized, as
@@ -1101,13 +1101,14 @@ func publishAFallbackCopy(t *testing.T, database *store.Store) {
 		t.Fatalf("hold the comment's copy for ses_copy: %v", err)
 	}
 	runTheOutbox(t, database, "publish the held copy",
-		`select exists (select 1 from comment_fallback_copies where published and settled_at is not null)`)
+		`select exists (select 1 from comment_fallback_copies where published and settled_at is not null)`, nil)
 }
 
 // runTheOutbox runs the real outbox over database (outbox.New, Run), every role held by
-// censusRoleHolder and every send acknowledged at once, until settled answers true, and then
-// stops it and waits for it to stop, so nothing it writes lands after this returns.
-func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
+// censusRoleHolder and every send acknowledged at once, reading notices from kept when supplied,
+// until settled answers true, and then stops it and waits for it to stop, so nothing it writes
+// lands after this returns.
+func runTheOutbox(t *testing.T, database *store.Store, what, settled string, kept outbox.KeptLaneReader) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	holders := newCensusRoles(time.Now())
@@ -1116,7 +1117,7 @@ func runTheOutbox(t *testing.T, database *store.Store, what, settled string) {
 		defer close(done)
 		outbox.New(outbox.Deps{
 			Store: database, Publisher: censusStream{}, Broker: events.NewBroker(),
-			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders,
+			Listen: database.Pool.Listener, RoleClaims: holders, Sessions: holders, KeptLanes: kept,
 		}).Run(ctx)
 	}()
 	defer func() {

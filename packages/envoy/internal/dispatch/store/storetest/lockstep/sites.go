@@ -101,6 +101,10 @@ var storeWriteCallSites = map[string]string{
 	// which states it through QueueAttempted as the attempt writes above do. No lock-step test
 	// drives it: the outbox's credit filter test runs its real code.
 	"outbox/mentions.go#settleAbandoned": "outbox#TestTheCreditsFilterKeepsACreditExactlyWhereAMentionDecidesItsCopy",
+	// The kept-delivery expiry's settle states each attempt under its own receipt through
+	// QueueAttempted. No lock-step test drives it: the expiry test runs its real pass and reads
+	// each attempt's facts at commit.
+	"outbox/role_expiry_notices.go#settleKeptDelivery": "outbox#TestAKeptDeliverysExpiryStatesEachAttemptUnderItsReceipt",
 	// The nodes and tuples of the reasoning kinds a request writes - a lens, its findings, a
 	// risk and a constraint - with the author's node where the credential proves one: the issue's
 	// owner lock, with the owner lock of each check's document where a risk names a prevented_by

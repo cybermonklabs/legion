@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -288,10 +289,10 @@ type keptDeliveryAttempts struct {
 	fail func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error)
 }
 
-// settledAttempt is one attempt keptDeliveryAttempts.fail settled: its number and the receipt
+// settledAttempt is one attempt keptDeliveryAttempts.fail settled: its graph key and the receipt
 // payload that reports it.
 type settledAttempt struct {
-	attempt int
+	key     graphstore.AttemptKey
 	payload any
 }
 
@@ -340,7 +341,7 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 					CommentID: post.ID, AskID: askID, Target: target, State: model.DeliveryStateFailed, Error: failure,
 				}
 				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
-				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
+				return settledAttempt{key: graphstore.CommentAttempt(post.ID, target, payload.Attempt), payload: payload}, err
 			})
 		},
 	}, true, nil
@@ -381,7 +382,7 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 					MessageID: post.ID, Target: target, State: model.DeliveryStateFailed, Error: failure,
 				}
 				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
-				return settledAttempt{attempt: payload.Attempt, payload: payload}, err
+				return settledAttempt{key: graphstore.MessageAttempt(post.ID, payload.Attempt), payload: payload}, err
 			})
 		},
 	}, true, nil
@@ -408,8 +409,9 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 // conversation/delivery.ts). An attempt a holder answered (sent, or queued with a session pinned),
 // one already failed, and one under another envelope are left as they are, so a repeated notice
 // settles nothing twice. Each settled attempt gets the comment.delivery or message.delivery
-// receipt the API writes for a failed attempt, appended in tx and published by the caller once it
-// has committed. Its actor is the outbox's own system actor (graphWriter), as the
+// receipt the API writes for a failed attempt, appended in tx with what its attempt now holds
+// stated right after it under that receipt (graphstore.QueueAttempted), and published by the caller
+// once it has committed. Its actor is the outbox's own system actor (graphWriter), as the
 // role.undelivered record's is (appendUndelivered): the settlement is this process's finding at
 // the copy's end, nobody's act, and a person's or a session's actor would read as their own
 // activity at that moment to every reader that dates activity by an event's actor. A receipt
@@ -439,14 +441,18 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 		return nil, false, err
 	}
 	var receipts []model.Event
-	for _, one := range settled {
-		receipt := attempts.owner
-		receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
-		appended, err := deps.Broker.Append(ctx, tx, receipt)
-		if err != nil {
-			return nil, false, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", attempts.receiptType, post.Kind, post.ID, one.attempt, err)
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, one := range settled {
+			receipt := attempts.owner
+			receipt.Type, receipt.Actor, receipt.Payload = attempts.receiptType, graphWriter, one.payload
+			if err := deps.Broker.QueueAppend(b, receipt, func(appended model.Event) { receipts = append(receipts, appended) }); err != nil {
+				return fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", attempts.receiptType, post.Kind, post.ID, one.key.Attempt, err)
+			}
+			graphstore.QueueAttempted(b, graphWriter, graphstore.LatestEvent, one.key)
 		}
-		receipts = append(receipts, appended)
+		return nil
+	}); err != nil {
+		return nil, false, err
 	}
 	slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role ended with no session taking it; its unanswered attempts are settled undelivered",
 		"kind", post.Kind, "post", post.ID, "role", notice.Role, "envelope_id", notice.EventID,

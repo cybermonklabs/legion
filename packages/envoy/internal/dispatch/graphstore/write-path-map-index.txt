@@ -185,6 +185,7 @@ call	outbox/mentions.go	recordFallbackCopies	graphstore.WriteArms#1	W44	`recordF
 call	outbox/publisher.go	recordBatch	graphstore.WriteArms#1	W44	`recordBatch` (`outbox/publisher.go:951-1080`, `graphstore.WriteArms :1007`)
 sql	outbox/role_expiry.go	expiryRecordQuery	update outbox_role_copy_expiries#1	W75	`expiryRecordQuery` (`outbox/role_expiry.go:492-512`
 sql	outbox/role_expiry_notices.go	recordExpiry	insert into outbox_role_copy_expiries#1	W75	`recordExpiry` (`outbox/role_expiry_notices.go:368-401`, `insert into outbox_role_copy_expiries`)
+call	outbox/role_expiry_notices.go	settleKeptDelivery	graphstore.QueueAttempted#1	W143	`settleKeptDelivery` (`outbox/role_expiry_notices.go`)
 sql	outbox/role_undelivered_notes.go	noteUndelivered	insert into outbox_role_undelivered_notes#1	W75	`noteUndelivered` (`outbox/role_undelivered_notes.go:58-97`, `insert into outbox_role_undelivered_notes`)
 copy	packages/envoy/cmd/dispatch-seed/write_core.go	seedRun.writeIssues	copy into issues#1	W49	`writeIssues` (`packages/envoy/cmd/dispatch-seed/write_core.go:124`)
 call	packages/envoy/cmd/dispatch-seed/write_core.go	seedRun.writeIssues	graphstore.Write#1	W49	`writeIssues` (`packages/envoy/cmd/dispatch-seed/write_core.go:124`)

@@ -968,6 +968,7 @@ var indexPasses = map[string]string{
 	"api/message_delivery.go#releaseMessageDeliveryClaim":     "the attempt whose claim the sender gives back while the role has no live holder",
 	"api/message_delivery.go#answerMessageDelivery":           "the reply callback and the attempt it settles",
 	"outbox/mentions.go#settleAbandoned":                      "the abandoned attempts the outbox settles",
+	"outbox/role_expiry_notices.go#settleKeptDelivery":        "the kept copy's expiry notice and the unanswered attempts its envelope carried, as the settle left them",
 	"graphstore/delivery_attempt.go#QueueAttempted":           "the attempt rows its caller names, as its own statement reads them, and what the store holds of each one's node",
 	// The backfill of every kind the child that moves the inbox, the messages and the read state
 	// moves but the identity mentions of a text. Each batch reads the rows of its own kind that its

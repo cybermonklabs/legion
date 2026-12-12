@@ -8,24 +8,30 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The drives of the inbox's writers that no site of a package importing this one runs: the
-// backfill's passes over the rows an older build wrote, the outbox's settle of a mention attempt
-// nobody will send, and the refs grammar's re-index of an older build's text, owed and rebuilt.
+// backfill's passes over the rows an older build wrote, the outbox's settles of an abandoned
+// mention and an expired kept delivery, and the refs grammar's re-index of older text.
 const (
-	inboxBackfillDrive    = "graphcensus/backfill_inbox.go#backfillInbox, over the rows an older build wrote"
-	settleAbandonedDrive  = "outbox/mentions.go#settleAbandoned"
-	reindexOwedDrive      = "refs/rebuild.go#queue"
-	rebuildDrive          = "refs/rebuild.go#replaceInTx"
-	abandonedMentionDelay = model.MentionSweepWindow + time.Minute
+	inboxBackfillDrive      = "graphcensus/backfill_inbox.go#backfillInbox, over the rows an older build wrote"
+	settleAbandonedDrive    = "outbox/mentions.go#settleAbandoned"
+	settleKeptDeliveryDrive = "outbox/role_expiry_notices.go#settleKeptDelivery"
+	reindexOwedDrive        = "refs/rebuild.go#queue"
+	rebuildDrive            = "refs/rebuild.go#replaceInTx"
+	abandonedMentionDelay   = model.MentionSweepWindow + time.Minute
 )
 
 // inboxDrives are those drives. The backfill's runs over a database of its own holding what an
@@ -36,6 +42,7 @@ const (
 // it reads off graph_tuples is the inbox's passes' own. The settle runs over a database of its own:
 // the outbox publishing a comment whose mention's attempt was opened past the sweep's window and
 // never claimed. The re-index drives run over that same database after it.
+// The kept-delivery expiry drive has its own database and reads the stored copy and notice.
 func inboxDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	ctx := context.Background()
@@ -44,6 +51,8 @@ func inboxDrives(t *testing.T) []StoreDrive {
 	var comment olderWrite
 	var owedComment string
 	abandoned := storetest.Open(t)
+	kept := storetest.Open(t)
+	var keptLane outbox.KeptLaneReader
 	return []StoreDrive{{
 		Name: inboxBackfillDrive, Database: database,
 		Sites: []string{
@@ -160,6 +169,22 @@ func inboxDrives(t *testing.T) []StoreDrive {
 			{graphstore.KindDeliveryAttempt, graphstore.AttemptError}: {"delivery_attempt"},
 			{graphstore.KindDeliveryAttempt, graphstore.TupleOwedTo}:  {"delivery_attempt"},
 			{graphstore.KindComment, graphstore.TupleDeliveredTo}:     {"bus_delivery"},
+		},
+	}, {
+		Name: settleKeptDeliveryDrive, Database: kept, Sites: []string{settleKeptDeliveryDrive},
+		Ready: func(t *testing.T) { keptLane = seedAKeptDelivery(t, kept) },
+		// The expiry pass settles the queued attempt under its receipt: failed state, error and
+		// the retraction of the envelope the copy carried.
+		Drive: func(t *testing.T) {
+			runTheOutbox(t, kept, "settle the kept delivery's expired attempt", `
+				select exists (select 1 from outbox_kept_expiry_cursor where sequence = 2)
+				   and exists (select 1 from comment_deliveries where state = 'failed' and envelope_id is null)
+			`, keptLane)
+		},
+		Counts: map[StoredKind][]string{
+			{graphstore.KindDeliveryAttempt, graphstore.AttemptState}:      {"delivery_attempt"},
+			{graphstore.KindDeliveryAttempt, graphstore.AttemptError}:      {"delivery_attempt"},
+			{graphstore.KindDeliveryAttempt, graphstore.AttemptEnvelopeID}: {"delivery_attempt"},
 		},
 	}, {
 		// The refs-grammar drain's re-index of a comment an older build wrote, citing ABAN-1:
@@ -304,5 +329,108 @@ func seedAnAbandonedMention(t *testing.T, database *store.Store) {
 	}
 	if _, err := Backfill(ctx, database, io.Discard); err != nil {
 		t.Fatalf("backfill what the comment's write states, before the outbox publishes it: %v", err)
+	}
+}
+
+// keptDeliveryLane serves the two frames a listener stores for a delivery kept for a role's first
+// holder: its copy and then its expiry notice, with the same envelope and stream sequence.
+// The sizing drive needs the expiry pass's reads, not a NATS server or a listener's clock.
+type keptDeliveryLane struct {
+	copy, notice bus.StoredMessage
+}
+
+func (l keptDeliveryLane) NextStoredMessage(_ context.Context, subject string, seq uint64) (bus.StoredMessage, error) {
+	for _, stored := range []bus.StoredMessage{l.copy, l.notice} {
+		matches := subject == stored.Subject || subject == ">" ||
+			subject == bus.KeptExpiredSubjectPrefix+">" && stored.Subject == l.notice.Subject
+		if matches && stored.Sequence >= seq {
+			return stored, nil
+		}
+	}
+	return bus.StoredMessage{}, natsgo.ErrMsgNotFound
+}
+
+func (keptDeliveryLane) ReadKeptRoleCursor(context.Context, string) (bus.StoredKeptRoleCursor, error) {
+	return bus.StoredKeptRoleCursor{}, nil
+}
+
+func (keptDeliveryLane) StreamID(context.Context) (string, error) {
+	return "sizing-kept-delivery", nil
+}
+
+// seedAKeptDelivery opens a queued mention attempt as this build does: its node first, its row
+// naming it, then its facts, including the envelope of the copy the listener kept for the role.
+// It answers that copy and the expiry notice the listener stores when the copy's hour ends.
+func seedAKeptDelivery(t *testing.T, database *store.Store) keptDeliveryLane {
+	t.Helper()
+	ctx := context.Background()
+	const role = "sizing-kept"
+	const target = "role:" + role
+	var comment string
+	var created time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		with project as (
+			insert into projects (key, name, default_assignee) values ('KEEP', 'Kept delivery', 'alice') returning key
+		), issue as (
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select 'KEEP-1', key, 1, 'Kept delivery', '{"kind":"user","id":"alice"}', 'U' from project returning key
+		)
+		insert into comments (issue_key, author, body)
+		select key, '{"kind":"user","id":"alice"}', 'For the next holder.' from issue
+		returning id::text, created_at
+	`).Scan(&comment, &created); err != nil {
+		t.Fatalf("write the comment whose delivery the listener kept: %v", err)
+	}
+	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the next holder."},
+		contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+comment)
+	item.SourceEventID = bus.DispatchPostEventID(listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment})
+	copyData, err := json.Marshal(item)
+	if err != nil {
+		t.Fatalf("encode the kept delivery's copy: %v", err)
+	}
+	notice := bus.KeptCopyExpiry{
+		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role,
+		Attempt: 1, DedupeKey: item.DedupeKey, Sequence: 1,
+		KeptAt: created.UnixMilli(), DroppedAt: created.Add(time.Hour).UnixMilli(),
+	}
+	noticeData, err := json.Marshal(notice)
+	if err != nil {
+		t.Fatalf("encode the kept delivery's expiry notice: %v", err)
+	}
+	key := graphstore.CommentAttempt(comment, target, 1)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{
+			graphstore.AttemptNode(key, graphstore.AttemptWriter, created, graphstore.NoEvent),
+		}, nil); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'aside')
+		`, comment, target); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into comment_deliveries
+				(comment_id, target, attempt, delivery, state, envelope_id, created_at, node_kind, node_address)
+			values ($1, $2, 1, 'aside', 'queued', $3, $4, $5, $6)
+		`, comment, target, item.EventID, created, graphstore.KindDeliveryAttempt, key.ID()); err != nil {
+			return err
+		}
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			graphstore.QueueAttempted(b, graphstore.AttemptWriter, graphstore.NoEvent, key)
+			return nil
+		})
+	}); err != nil {
+		t.Fatalf("open the kept delivery's attempt and state its queued facts: %v", err)
+	}
+	return keptDeliveryLane{
+		copy: bus.StoredMessage{
+			Sequence: 1, Subject: bus.KeptRoleSubject(role), Time: created,
+			MsgID: bus.KeptMsgID(item.DedupeKey, role), Data: copyData,
+		},
+		notice: bus.StoredMessage{
+			Sequence: 2, Subject: bus.KeptExpiredSubject(role), Time: created.Add(time.Hour),
+			MsgID: bus.KeptExpiryMsgID(role, 1), Data: noticeData,
+		},
 	}
 }
