@@ -445,12 +445,12 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 	return set, err
 }
 
-// listAnswer is how one List answered: whether the store gave it from its last result without
-// reading the store (secretstore.HeldLister).
+// listAnswer is how one List answered: whether the store gave its last result rather than what it
+// lists now (secretstore.HeldLister).
 type listAnswer struct{ held bool }
 
-// fresh reports whether the List read the store, whatever it listed: an empty answer that read
-// the store says no source is under the prefix.
+// fresh reports whether the List answered what the store lists now, whatever it listed: an empty
+// fresh answer says no source is under the prefix.
 func (a listAnswer) fresh() bool { return !a.held }
 
 // list is the load's one List of the namespace, and whether the store answered it from its last

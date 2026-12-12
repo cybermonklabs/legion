@@ -135,10 +135,10 @@ type Store interface {
 }
 
 // HeldLister is a Store that keeps a last result (1Password). ListHeld is its List, and answers
-// beside the listings whether the store gave them from that result without reading the store
-// (held), as when its request budget holds a List: an empty answer included, which no listing's
-// mark could carry. A held List is no listing of the store, so the policy's full load that meets
-// one validates nothing (policy.Current).
+// beside the listings whether they are that result rather than what the store lists now (held),
+// as when its request budget holds a List or the reads it needs: an empty answer included, which
+// no listing's mark could carry. A held List is no listing of the store as it is now, so the
+// policy's full load that meets one validates nothing (policy.Current).
 type HeldLister interface {
 	ListHeld(ctx context.Context, prefix string, opts ReadOptions) (listings []Listing, held bool, err error)
 }
@@ -199,9 +199,10 @@ type Listing struct {
 	// one title) lists such a name once, with this mark, and the policy refuses it naming each
 	// (policy.ReasonNameDuplicated). It is nil where one secret holds the ID.
 	Duplicates []string
-	// Held marks a Describe answer the store gave from its last result without reading the store:
-	// one its request budget held, or one asked with ReadOptions.FromLastList. A Describe that
-	// answers ErrNotFound from its last result answers a Listing with Held set beside that error.
+	// Held marks a Describe answer the store gave from its last result rather than from what it
+	// holds now: one its request budget held, or one asked with ReadOptions.FromLastList. A
+	// Describe that answers ErrNotFound from its last result answers a Listing with Held set
+	// beside that error.
 	// Only a store that keeps a last result marks one (on 1Password); a held answer is no evidence
 	// that the store changed, so the policy keeps the committed head's entry for its source
 	// (policy.Current). A List answer is not marked here, since an empty one has no listing to
