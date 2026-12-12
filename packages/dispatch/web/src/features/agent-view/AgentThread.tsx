@@ -14,6 +14,8 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
+import { Button, FieldControl, ListOption, Row, Tooltip } from "@legion/design";
+import { POPUP_SURFACE_CLASS } from "@legion/design/components/recipes";
 import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { ROW_MARKER } from "@legion/design/components/row-marker";
@@ -35,7 +37,6 @@ import {
   card,
   dangerText,
   disclosureButtonText,
-  inputClasses,
   linkHoverText,
   linkText,
   primaryButtonBg,
@@ -92,13 +93,13 @@ import type { EarlierTurns, GapControl } from "./useAgentStream";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
 /**
- * The session's conversation, rendered with assistant-ui's primitives (MIT) over Dispatch's own
- * theme classes rather than the library's stock styles, so it reads as part of the dashboard.
+ * The session's conversation keeps assistant-ui's runtime, composer and trigger behavior while
+ * foundation controls draw its fields, options, buttons and message rows.
  * The runtime is supplied by the page above; this file is presentation only.
  */
 
-const preClasses = `mt-2 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
-const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg border ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
+const preClasses = `mt-2 max-h-64 overflow-auto rounded-control p-2 type-meta whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
+const composerIconButton = `flex min-h-11 min-w-11 shrink-0 items-center justify-center ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
 /** What a tool call's two boxes of text are called while each runs past its 16 rem and scrolls:
  *  the arguments the session called the tool with, and what the tool answered. */
@@ -123,14 +124,14 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
   const output = typeof result === "string" ? result : result === undefined ? "" : String(result);
   return (
     <div
-      className={`my-1 rounded-lg border px-3 py-1 ${surfaceBg} ${failed ? calloutDangerBorder : borderDefault}`}
+      className={`my-1 rounded-card border px-3 py-1 ${surfaceBg} ${failed ? calloutDangerBorder : borderDefault}`}
       data-testid="agent-tool-call"
     >
       {question === undefined ? null : (
         <div className="space-y-2 pt-2 pb-1" data-testid="agent-native-question">
-          <p className="text-xs font-semibold">Question from the agent</p>
+          <p className="type-meta font-semibold">Question from the agent</p>
           <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{question}</p>
-          <p className={`text-xs ${textSecondaryOnCanvas}`}>
+          <p className={`type-meta ${textSecondaryOnCanvas}`}>
             Reply in the message box with Delivery mode set to <strong>{MODE_LABELS.steer}</strong>.
             If this question stays here after your message is sent, the form is still open, and the
             agent reads your message only once the form is answered or closed where the session
@@ -138,9 +139,10 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
           </p>
         </div>
       )}
-      <button
+      <Button
+        variant="ghost"
         aria-expanded={expanded}
-        className={`flex min-h-8 w-full items-center gap-2 text-left text-xs ${textSecondaryOnCanvas}`}
+        className={`flex min-h-8 w-full items-center justify-start gap-2 text-left type-meta ${textSecondaryOnCanvas}`}
         onClick={() => setExpanded((open) => !open)}
         type="button"
       >
@@ -154,7 +156,7 @@ const ToolCall: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
         <span className={`ml-auto ${disclosureButtonText}`}>
           <ChevronIcon expanded={expanded} />
         </span>
-      </button>
+      </Button>
       {expanded ? (
         <div className="pb-2">
           <ScrollingText className={preClasses} name={TOOL_TEXT_NAMES.arguments}>
@@ -203,7 +205,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
 const Reasoning: ReasoningMessagePartComponent = ({ text }) => {
   const markdown = useFrameCoalesced(text);
   return (
-    <div className={`my-1 text-xs italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
+    <div className={`my-1 type-meta italic ${textMutedOnCanvas}`} data-testid="agent-reasoning">
       <MarkdownBody
         elementTiming={rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined}
         markdown={markdown}
@@ -268,7 +270,7 @@ const SendAgainContext = createContext<(SendAgainControl & { held: boolean }) | 
 function WithdrawnMark({ body, turn }: { body: string; turn: string }): ReactNode {
   const sendAgain = useContext(SendAgainContext);
   return (
-    <div className={`mt-1 flex items-center gap-2 text-xs ${textSecondaryOnCanvas}`}>
+    <div className={`mt-1 flex items-center gap-2 type-meta ${textSecondaryOnCanvas}`}>
       <span>Not run</span>
       {sendAgain === null || body === "" ? null : (
         <RefusableButton
@@ -327,12 +329,12 @@ function UserMessage(): ReactNode {
       data-testid={held ? "agent-send-held" : testId}
       {...(held ? ROW_MARKER : {})}
     >
-      <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
+      <Row
+        className={`max-w-[80%] rounded-card px-3 py-2 type-body ${actor === undefined ? surfaceMutedBg : `border ${borderDefault}`} ${textPrimaryOnCanvas}${held ? " opacity-80" : ""}`}
       >
         {held ? <PendingSendLabel /> : null}
         {actor === undefined ? null : (
-          <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
+          <p className={`mb-1 type-meta font-semibold ${textSecondaryOnCanvas}`}>
             <AgentName actor={actor} inline />
             {issue === undefined ? null : ` · ${issue}`}
             <EditedMark at={edited} deleted={deleted} />
@@ -340,7 +342,7 @@ function UserMessage(): ReactNode {
         )}
         <CorrectedParts deleted={deleted} />
         {withdrawn}
-      </div>
+      </Row>
       {heldSendRowKey === undefined ? null : <LiveSendStatus rowKey={heldSendRowKey} />}
     </div>
   );
@@ -369,42 +371,47 @@ function AssistantMessage(): ReactNode {
   if (fromDispatch) {
     return (
       <div
-        className={`mt-4 rounded-xl border px-3 py-2 text-sm ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
+        className={`mt-4 rounded-card border px-3 py-2 type-body ${card} ${borderDefault} ${textPrimaryOnCanvas}`}
         data-message-id={turn}
         data-testid="agent-dispatch-reply"
       >
-        <p className={`mb-1 text-xs font-semibold ${textSecondaryOnCanvas}`}>
-          Reply via Dispatch
-          <EditedMark at={edited} deleted={deleted} />
-        </p>
-        <CorrectedParts deleted={deleted} />
+        <Row>
+          <p className={`mb-1 type-meta font-semibold ${textSecondaryOnCanvas}`}>
+            Reply via Dispatch
+            <EditedMark at={edited} deleted={deleted} />
+          </p>
+          <CorrectedParts deleted={deleted} />
+        </Row>
       </div>
     );
   }
   return (
     <div
-      className={`mt-4 text-sm ${textPrimaryOnCanvas}`}
+      className={`mt-4 type-body ${textPrimaryOnCanvas}`}
       data-agent-turn="assistant"
       data-message-id={turn}
       data-testid="agent-message-assistant"
     >
-      {model === undefined ? null : (
-        <p
-          className={`mb-1 truncate text-xs ${textMutedOnCanvas}`}
-          data-testid="agent-message-model"
-          title={model}
-        >
-          <TruncatedText>{model}</TruncatedText>
-        </p>
-      )}
-      {running ? (
-        <p className={`mb-1 text-xs ${textMutedOnCanvas}`} data-testid="agent-message-running">
-          writing…
-        </p>
-      ) : null}
-      <MessagePrimitive.Parts
-        components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
-      />
+      <Row>
+        {model === undefined ? null : (
+          <Tooltip content={model}>
+            <p
+              className={`mb-1 truncate type-meta ${textMutedOnCanvas}`}
+              data-testid="agent-message-model"
+            >
+              <TruncatedText>{model}</TruncatedText>
+            </p>
+          </Tooltip>
+        )}
+        {running ? (
+          <p className={`mb-1 type-meta ${textMutedOnCanvas}`} data-testid="agent-message-running">
+            writing…
+          </p>
+        ) : null}
+        <MessagePrimitive.Parts
+          components={{ Reasoning, Text: MarkdownText, tools: { Fallback: ToolCall } }}
+        />
+      </Row>
     </div>
   );
 }
@@ -569,7 +576,7 @@ function matchingCommands(
  *  highlighted row stays in view as the arrows move through a list taller than the popover. */
 function CommandItem({ index, item }: { index: number; item: Unstable_TriggerItem }): ReactNode {
   const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
-  const row = useRef<HTMLButtonElement>(null);
+  const row = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const highlightedRow = row.current;
     if (highlighted && highlightedRow !== null) placeInView(highlightedRow, { block: "nearest" });
@@ -581,30 +588,29 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
         ? "terminal only"
         : undefined;
   return (
-    // Below 1280 px, where a pointer of the device is coarse, the touch rule in `styles.css`
-    // makes the button `inline-flex` with centred items. The two lines stack explicitly and
-    // each stretches to the row's width.
-    <ComposerPrimitive.Unstable_TriggerPopoverItem
-      className={`flex min-h-11 w-full flex-col rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
-        highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
-      }`}
-      index={index}
-      item={item}
-      // Keeps the caret in the message, so the person types on after picking.
-      onMouseDown={(event) => event.preventDefault()}
-      ref={row}
-    >
-      <span className="flex items-baseline gap-2 self-stretch">
-        <span className={`font-medium ${textPrimaryOnSurface}`}>{item.label}</span>
-        {note === undefined ? null : (
-          <span className={`text-xs ${textOptionDescription}`}>{note}</span>
+    // The two lines stack explicitly and stretch to the option's width.
+    <ComposerPrimitive.Unstable_TriggerPopoverItem asChild index={index} item={item}>
+      <ListOption
+        aria-selected={highlighted}
+        className={`flex min-h-11 w-full flex-col rounded-control border px-3 py-2 text-left type-body ${cardHoverBorder} ${
+          highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
+        }`}
+        // Keeps the caret in the message, so the person types on after picking.
+        onMouseDown={(event) => event.preventDefault()}
+        ref={row}
+      >
+        <span className="flex items-baseline gap-2 self-stretch">
+          <span className={`font-medium ${textPrimaryOnSurface}`}>{item.label}</span>
+          {note === undefined ? null : (
+            <span className={`type-meta ${textOptionDescription}`}>{note}</span>
+          )}
+        </span>
+        {item.description === undefined ? null : (
+          // Whole, on as many lines as it takes (INFRA-812, R5): a row of this list is read to
+          // learn what the command does, and an ellipsis there hides the half that says it.
+          <span className={`self-stretch type-meta ${textOptionDescription}`}>{item.description}</span>
         )}
-      </span>
-      {item.description === undefined ? null : (
-        // Whole, on as many lines as it takes (INFRA-812, R5): a row of this list is read to
-        // learn what the command does, and an ellipsis there hides the half that says it.
-        <span className={`self-stretch text-xs ${textOptionDescription}`}>{item.description}</span>
-      )}
+      </ListOption>
     </ComposerPrimitive.Unstable_TriggerPopoverItem>
   );
 }
@@ -679,7 +685,7 @@ function SlashCommands({
       adapter={adapter}
       aria-label="Slash commands"
       char={SLASH}
-      className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
+      className={`absolute inset-x-0 top-0 z-popup -mt-2 flex max-h-72 -translate-y-full flex-col gap-1 overflow-y-auto ${POPUP_SURFACE_CLASS}`}
       matcher={matcher}
     >
       <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatter} />
@@ -703,14 +709,14 @@ function HistoryPageButton({
   load?: (() => Promise<void>) | undefined;
 }): ReactNode {
   return (
-    <button
-      className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
+    <Button
+      className={`mt-1 min-h-11 px-3 type-body ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
       disabled={disabled}
       onClick={load === undefined ? undefined : () => void load()}
       type="button"
     >
       {label}
-    </button>
+    </Button>
   );
 }
 
@@ -723,7 +729,7 @@ function EarlierTurnsControl({
 }): ReactNode {
   return (
     <div className="pb-2">
-      <p className={`text-sm ${textMutedOnCanvas}`}>
+      <p className={`type-body ${textMutedOnCanvas}`}>
         {control.kind === "waiting"
           ? "Waiting to check for earlier turns."
           : "Earlier turns are available."}
@@ -734,7 +740,7 @@ function EarlierTurnsControl({
         load={control.kind === "page" ? () => control.load(keepPlace) : undefined}
       />
       {control.kind === "page" && control.error ? (
-        <p className={`mt-1 text-sm ${dangerText}`} role="status">
+        <p className={`mt-1 type-body ${dangerText}`} role="status">
           Could not load earlier turns. Try again.
         </p>
       ) : null}
@@ -746,7 +752,7 @@ function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
   const error = control.kind === "gap" && control.error;
   return (
     <div className="pb-2" data-testid="agent-history-gap">
-      <div className={`text-sm ${error ? dangerText : textMutedOnCanvas}`} role="status">
+      <div className={`type-body ${error ? dangerText : textMutedOnCanvas}`} role="status">
         <p>{error ? "Could not load missing turns." : "Some turns may be missing."}</p>
         {control.kind === "unavailable" ? <p>This session cannot send earlier turns.</p> : null}
       </div>
@@ -984,7 +990,7 @@ export function AgentThread({
               assistant-ui applies it in a passive effect (`useExternalStoreRuntime`), and for that
               commit the line showed beside the empty slot. */}
           {notice === undefined || threadEmpty ? null : (
-            <p className={`mt-3 text-sm ${textMutedOnCanvas}`} data-testid="agent-silence-line">
+            <p className={`mt-3 type-body ${textMutedOnCanvas}`} data-testid="agent-silence-line">
               {notice}
             </p>
           )}
@@ -1041,7 +1047,7 @@ export function AgentThread({
                   keepPlace={follow.keepPlaceForPrepend}
                 />
               ) : earlierTurns?.kind === "unavailable" ? (
-                <p className={`pb-2 text-sm ${textMutedOnCanvas}`} role="status">
+                <p className={`pb-2 type-body ${textMutedOnCanvas}`} role="status">
                   This session cannot send earlier turns.
                 </p>
               ) : null}
@@ -1050,7 +1056,7 @@ export function AgentThread({
                     never fills this space, and "the next turn appears here" would be a
                     promise. */}
                 <p
-                  className={`mt-6 text-sm ${textMutedOnCanvas}`}
+                  className={`mt-6 type-body ${textMutedOnCanvas}`}
                   data-testid="agent-thread-empty"
                   {...{
                     elementtiming:
@@ -1070,15 +1076,18 @@ export function AgentThread({
             </div>
           </ThreadPrimitive.Viewport>
           {follow.atEnd ? null : (
-            <button
-              className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToEnd}
-              ref={jumpRef}
-              type="button"
-            >
-              Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
-            </button>
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 z-popup flex justify-center">
+              <Button
+                className={`pointer-events-auto min-h-11 rounded-full px-4 type-body font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
+                variant="primary"
+                data-testid="jump-to-latest"
+                onClick={follow.jumpToEnd}
+                ref={jumpRef}
+                type="button"
+              >
+                Jump to latest{follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}
+              </Button>
+            </div>
           )}
         </div>
       </ErrorBoundary>
@@ -1133,7 +1142,7 @@ export function AgentThread({
                 keyboard up, the screen is the part above the keyboard, and the box stops at
                 96 px so the thread keeps its height. */}
             <ComposerPrimitive.Input
-              className={`max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto rounded-lg px-3 py-2 text-sm ${BOX_WITH_KEYBOARD} ${inputClasses(false)}`}
+              asChild
               // The one handle a browser row reaches this box by, since its accessible name is
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
               data-agent-message=""
@@ -1153,38 +1162,45 @@ export function AgentThread({
               // Enter stays the send's key during an upload. The form refuses the send rather
               // than leaving a stray line break in the draft.
               submitMode="enter"
-            />
-            <button
-              aria-label="Attach file"
-              className={composerIconButton}
-              onClick={() => fileInputRef.current?.click()}
-              onMouseDown={phone ? (event) => event.preventDefault() : undefined}
-              title="Attach file"
-              type="button"
             >
-              <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 24 24">
-                <path
-                  d="M21.4 11.6 12.2 20.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.9-2.9l8.5-8.5"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeWidth="2"
-                />
-              </svg>
-            </button>
+              <FieldControl
+                as="textarea"
+                className={`field-sizing-content max-h-[40dvh] min-h-11 min-w-0 flex-1 overflow-y-auto px-3 py-2 ${BOX_WITH_KEYBOARD}`}
+              />
+            </ComposerPrimitive.Input>
+            <Tooltip content="Attach file">
+              <Button
+                aria-label="Attach file"
+                className={composerIconButton}
+                onClick={() => fileInputRef.current?.click()}
+                onMouseDown={phone ? (event) => event.preventDefault() : undefined}
+                type="button"
+              >
+                <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 24 24">
+                  <path
+                    d="M21.4 11.6 12.2 20.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.9-2.9l8.5-8.5"
+                    stroke="currentColor"
+                    strokeLinecap="round"
+                    strokeWidth="2"
+                  />
+                </svg>
+              </Button>
+            </Tooltip>
             {/* The phone's keyboard, put away while the box has focus and brought back while it
                 holds a draft. A focus the script gives a textarea puts its selection back. A press
                 here keeps the box's focus until the click decides. */}
             {phone && (typing || !boxEmpty) ? (
-              <button
-                aria-label={keyboardLabel}
-                className={composerIconButton}
-                onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                onMouseDown={(event) => event.preventDefault()}
-                title={keyboardLabel}
-                type="button"
-              >
-                <ChevronIcon expanded={!typing} />
-              </button>
+              <Tooltip content={keyboardLabel} keepTrigger>
+                <Button
+                  aria-label={keyboardLabel}
+                  className={composerIconButton}
+                  onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                  onMouseDown={(event) => event.preventDefault()}
+                  type="button"
+                >
+                  <ChevronIcon expanded={!typing} />
+                </Button>
+              </Tooltip>
             ) : null}
             {/* A submit button, so a click and Enter both reach the form's submit, which the
                 composer root turns into assistant-ui's own send: one way out for a message. On a
@@ -1223,18 +1239,19 @@ export function AgentThread({
           <DraftUploadStatus upload={upload} />
           {interrupted ? (
             <div className="flex flex-wrap items-center gap-x-3">
-              <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+              <p className={`type-body ${textMutedOnCanvas}`} role="status">
                 The page reloaded before it could add every file reference. Attach any missing files
                 again.
               </p>
-              <button
+              <Button
                 aria-label="Dismiss attachment notice"
-                className={`min-h-11 text-sm ${linkText} ${linkHoverText}`}
+                className={`min-h-11 type-body ${linkText} ${linkHoverText}`}
+                variant="ghost"
                 onClick={() => views.dismissInterruptedAttachment(sessionId)}
                 type="button"
               >
                 Dismiss
-              </button>
+              </Button>
             </div>
           ) : null}
           {/* The Send control's own words, and nothing else: while a switch is pending this line
@@ -1243,7 +1260,7 @@ export function AgentThread({
               rest it reads nothing - how to send is a rule of the page, which the question mark
               under the box now holds (INFRA-812, R6), not a word about this press. */}
           <p
-            className={`text-xs ${textMutedOnCanvas}`}
+            className={`type-meta ${textMutedOnCanvas}`}
             data-testid="agent-composer-hint"
             id={hintId}
           >
@@ -1251,7 +1268,7 @@ export function AgentThread({
           </p>
           {stop?.outcome === undefined ? null : (
             <p
-              className={`text-xs ${textMutedOnCanvas}`}
+              className={`type-meta ${textMutedOnCanvas}`}
               data-testid="agent-stop-outcome"
               role="status"
             >
@@ -1259,7 +1276,7 @@ export function AgentThread({
             </p>
           )}
           {stop?.unavailable === undefined ? null : (
-            <p className={`text-xs ${textMutedOnCanvas}`} data-testid="agent-stop-unavailable">
+            <p className={`type-meta ${textMutedOnCanvas}`} data-testid="agent-stop-unavailable">
               {stop.unavailable}
             </p>
           )}

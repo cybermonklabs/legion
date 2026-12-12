@@ -1,9 +1,8 @@
 import { DragOverlay, useDndContext, useDndMonitor } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { Button, Dialog, DialogPopup, LAYERS, Tooltip } from "@legion/design";
 import { DIALOG_SCOPE, type KeyBinding, useKeymap } from "@legion/design/shell/keymap";
-import { useDialog } from "@legion/design/shell/useDialog";
 import {
-  backdrop50,
   focusVisibleRing,
   linkHoverText,
   linkText,
@@ -14,7 +13,6 @@ import {
   railBadgeText,
   railBg,
   railBorder,
-  railHoverBg,
   railSecondaryText,
   railText,
 } from "@legion/design/theme/shell-classes";
@@ -55,7 +53,7 @@ import {
 } from "./workspace-width";
 
 const OPEN_AGENTS_ID = "open-agents-list";
-const BUTTON = `flex size-8 shrink-0 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 ${railHoverBg} ${focusVisibleRing}`;
+const BUTTON = "size-8 shrink-0";
 
 const sortableRowId = (sessionId: string) => `agent-row:${sessionId}`;
 
@@ -71,8 +69,8 @@ export function WorkspaceEmptyLine({
     <p
       className={
         inColumn
-          ? `rounded px-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`
-          : "text-sm"
+          ? `rounded-control px-1 type-meta focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`
+          : "type-body"
       }
       ref={ref}
       tabIndex={inColumn ? -1 : undefined}
@@ -97,10 +95,10 @@ function OpenAgentDragOverlay(): ReactNode {
   const { active } = useDndContext();
   const sessionId = active?.data.current?.sessionId;
   return createPortal(
-    <DragOverlay dropAnimation={null} zIndex={40}>
+    <DragOverlay dropAnimation={null} zIndex={LAYERS.notice}>
       {typeof sessionId === "string" ? (
         <div
-          className={`pointer-events-none max-w-60 rounded border p-2 text-sm shadow-lg ${railBorder} ${railBg} ${railText}`}
+          className={`pointer-events-none max-w-60 rounded-card border p-2 type-body shadow-lg ${railBorder} ${railBg} ${railText}`}
         >
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
         </div>
@@ -146,7 +144,7 @@ function OpenAgentRow({
   return (
     <li
       aria-current={active ? "true" : undefined}
-      className={`flex min-w-0 flex-col rounded px-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
+      className={`flex min-w-0 flex-col rounded-control px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
       {...{ [OPEN_AGENT_ATTRIBUTE]: sessionId }}
       data-pane-assignment={pane}
       data-testid="open-agent-row"
@@ -168,8 +166,9 @@ function OpenAgentRow({
       }}
     >
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-1">
-        <div className="flex min-w-0 flex-1 basis-20 items-center gap-1 text-sm">
-          <span className="min-w-0 flex-1 truncate" title={name}>
+        <div className="flex min-w-0 flex-1 basis-20 items-center gap-1 type-body">
+          <Tooltip content={name}>
+          <span className="min-w-0 flex-1 truncate">
             <AgentName
               className="min-w-0 max-w-full"
               onNavigate={onNavigate}
@@ -177,17 +176,23 @@ function OpenAgentRow({
               storedTitle={undefined}
             />
           </span>
+          </Tooltip>
           {unread > 0 ? (
+            <Tooltip content={unreadRepliesLabel(unread)}>
             <span
-              className={`shrink-0 rounded-full px-1.5 text-xs ${railBadgeBg} ${railBadgeText}`}
-              title={unreadRepliesLabel(unread)}
+              className={`shrink-0 rounded-full px-2 type-meta ${railBadgeBg} ${railBadgeText}`}
+              aria-label={unreadRepliesLabel(unread)}
+              role="img"
             >
               {unread}
             </span>
+            </Tooltip>
           ) : null}
         </div>
         <div className="ml-auto flex shrink-0 items-center">
-          <button
+          <Button
+            iconOnly
+            variant="ghost"
             aria-label={`Drag to reorder ${name}`}
             className={`${BUTTON} touch-none cursor-grab`}
             ref={setActivatorNodeRef}
@@ -195,31 +200,36 @@ function OpenAgentRow({
             {...listeners}
           >
             <span aria-hidden="true">⠿</span>
-          </button>
+          </Button>
           {compact ? null : (
-            <button
+            <Tooltip content={unavailable} keepTrigger>
+            <Button
+              iconOnly
+              variant="ghost"
               aria-description={unavailable}
               aria-label={`Open ${name} to the side`}
               className={`${BUTTON} disabled:opacity-50`}
               disabled={unavailable !== undefined}
               onClick={() => workspace.openAt(sessionId, otherPane(workspace.active), true)}
-              title={unavailable}
               type="button"
             >
               <span aria-hidden="true">⊞</span>
-            </button>
+            </Button>
+            </Tooltip>
           )}
-          <button
+          <Button
+            iconOnly
+            variant="ghost"
             aria-label={`Close ${name}`}
             className={BUTTON}
             onClick={() => onClose(sessionId)}
             type="button"
           >
             <span aria-hidden="true">×</span>
-          </button>
+          </Button>
         </div>
       </div>
-      <div className={`pb-1 pl-1 text-xs ${railSecondaryText}`}>
+      <div className={`pb-1 pl-1 type-meta ${railSecondaryText}`}>
         <span>{state}</span>
         {pane === undefined ? null : <span> · {PANE_LABELS[pane]}</span>}
       </div>
@@ -239,6 +249,7 @@ export function OpenAgentsColumn({
   onWidthChange,
   rowNodes,
   rowsShown,
+  sheetRef,
   toggle,
   width,
   workspace,
@@ -254,6 +265,7 @@ export function OpenAgentsColumn({
   onWidthChange: (width: number) => void;
   rowNodes: Map<string, HTMLLIElement>;
   rowsShown: boolean;
+  sheetRef: RefObject<HTMLDivElement | null>;
   toggle: RefObject<HTMLButtonElement | null>;
   width: number;
   workspace: AgentWorkspace;
@@ -310,13 +322,6 @@ export function OpenAgentsColumn({
       onSheetClose();
     }
   };
-  const dialog = useDialog<HTMLElement>({
-    initialFocusRef: toggle,
-    onClose: onSheetClose,
-    open: sheetShown,
-    restoreFocusTo: () =>
-      !navigatingFromSheet.current && isCompactWorkspaceViewport() ? getSheetTrigger() : null,
-  });
 
   const selectedRow = (): string | undefined => {
     if (!rowsShown) {
@@ -447,7 +452,7 @@ export function OpenAgentsColumn({
       ? rowKeys.map((key) => ({
           ...key,
           when: () =>
-            dialog.containerRef.current?.contains(document.activeElement) === true &&
+            sheetRef.current?.contains(document.activeElement) === true &&
             key.when?.() !== false,
         }))
       : []
@@ -464,10 +469,12 @@ export function OpenAgentsColumn({
     body = (
       <aside
         aria-label="Collapsed open agents"
-        className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
+        className={`fixed inset-y-0 right-0 z-popup hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
         data-testid="open-agents-rail"
       >
-        <button
+        <Button
+          iconOnly
+          variant="ghost"
           aria-description={expandBlocked ? "The column does not fit beside two views." : undefined}
           aria-label="Expand open agents"
           className={`${BUTTON} min-h-11 min-w-11`}
@@ -479,15 +486,17 @@ export function OpenAgentsColumn({
           type="button"
         >
           <span aria-hidden="true">‹</span>
-        </button>
+        </Button>
       </aside>
     );
   } else if (rowsShown) {
     const contents = (
       <>
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 px-2 pb-2">
-          <h2 className="text-sm font-semibold">Open agents</h2>
-          <button
+          <h2 className="type-body font-semibold">Open agents</h2>
+          <Button
+            iconOnly
+            variant="ghost"
             aria-label={compact ? "Close open agents" : "Collapse open agents"}
             className={BUTTON}
             onClick={compact ? onSheetClose : () => onCollapsedChange(true)}
@@ -495,7 +504,7 @@ export function OpenAgentsColumn({
             type="button"
           >
             <span aria-hidden="true">{compact ? "×" : "›"}</span>
-          </button>
+          </Button>
         </div>
         {empty ? <WorkspaceEmptyLine ref={emptyLine} variant="column" /> : null}
         <SortableContext items={opened.map(sortableRowId)} strategy={verticalListSortingStrategy}>
@@ -522,34 +531,27 @@ export function OpenAgentsColumn({
       </>
     );
     body = compact ? (
-      <>
-        <div
-          aria-hidden="true"
-          className={`fixed inset-0 z-20 xl:hidden ${backdrop50}`}
-          onClick={onSheetClose}
-        />
-        <aside
+        <DialogPopup
           aria-label="Open agents"
-          aria-modal="true"
-          className={`fixed inset-y-0 right-0 z-30 flex w-80 max-w-[calc(100vw-2rem)] flex-col border-l p-2 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
+          className={`w-80 max-w-full border-l p-2 shadow-2xl xl:hidden ${railBorder} ${railBg} ${railText}`}
           data-testid="open-agents-sheet"
-          ref={dialog.containerRef}
-          role="dialog"
+          initialFocus={toggle}
+          placement="right"
+          ref={sheetRef}
           {...{ [OPEN_AGENTS_SHEET_ATTRIBUTE]: "" }}
         >
           {contents}
-        </aside>
-      </>
+        </DialogPopup>
     ) : (
       <aside
         aria-label="Open agents"
-        className={`relative hidden min-h-0 shrink-0 flex-col rounded-lg border p-1 xl:flex ${railBorder} ${railBg} ${railText}`}
+        className={`relative hidden min-h-0 shrink-0 flex-col rounded-card border p-1 xl:flex ${railBorder} ${railBg} ${railText}`}
         data-testid="open-agents-column"
         ref={column}
         style={{ width, maxWidth: split ? splitColumnMaxWidth : undefined }}
       >
         <WorkspaceSeparator
-          className="absolute top-0 -left-1 z-10 h-full w-2"
+          className="absolute top-0 -left-1 z-popup h-full w-2"
           controls={OPEN_AGENTS_ID}
           id="open-agents-resizer"
           label="Resize open agents"
@@ -565,11 +567,21 @@ export function OpenAgentsColumn({
     );
   }
   return (
-    <>
+    <Dialog
+      onOpenChange={(next) => {
+        if (!next) onSheetClose();
+      }}
+      open={sheetShown}
+      restoreFocusTo={() =>
+        !navigatingFromSheet.current && isCompactWorkspaceViewport()
+          ? (getSheetTrigger() ?? false)
+          : false
+      }
+    >
       <span aria-live="polite" className="sr-only">
         {announcement}
       </span>
       {body}
-    </>
+    </Dialog>
   );
 }

@@ -12,7 +12,7 @@ const KEYBOARD_MIN_HEIGHT = 150;
 /** The view's own classes: the group its parts read the keyboard from, and the box it takes over
  *  the visual viewport while the keyboard is up (`data-keyboard="up"`, which the hook writes). */
 export const KEYBOARD_VIEW_CLASSES =
-  "group/live data-[keyboard=up]:fixed data-[keyboard=up]:inset-x-0 data-[keyboard=up]:z-10 data-[keyboard=up]:px-6 data-[keyboard=up]:py-2";
+  "group/live data-[keyboard=up]:fixed data-[keyboard=up]:inset-x-0 data-[keyboard=up]:z-popup data-[keyboard=up]:px-6 data-[keyboard=up]:py-2";
 
 /** A part of the view that is hidden while the keyboard is up. */
 export const HIDDEN_WITH_KEYBOARD = "group-data-[keyboard=up]/live:hidden";

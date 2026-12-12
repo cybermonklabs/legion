@@ -136,9 +136,13 @@ async function boxOf(locator: Locator): Promise<Box> {
   };
 }
 
-/** Whether the element's own text is cut to fit the width it was given. */
+/** Whether this element or an inner value cuts text to fit the width it was given. */
 function clipped(locator: Locator): Promise<boolean> {
-  return locator.evaluate((element) => element.scrollWidth > element.clientWidth + 1);
+  return locator.evaluate((element) =>
+    [element, ...element.querySelectorAll("*")].some(
+      (part) => part.scrollWidth > part.clientWidth + 1
+    )
+  );
 }
 
 // R6. The header is the way back, who this is, whether the conversation is live, and the pin -
