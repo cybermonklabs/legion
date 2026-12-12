@@ -14,6 +14,7 @@ import {
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
@@ -5170,6 +5171,75 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
     } finally {
       createComment.mockRestore();
       focus.stop();
+      undraw(view);
+      unemulate();
+    }
+  }
+});
+
+// `b` from Answer with it anyway sends the box as a question back. Inside `NoTooltips` the form
+// refuses, and the choice stays on the page, until the read of the ask after the question back is
+// drawn; the press `b` armed is held that long, so when the choice then leaves with the focused
+// button the focus goes on to a control that stays, never to the page body. The same holds for
+// `b` again after Dispatch refused a first question back, when Answer with it anyway already
+// stood refused as the key acted from it.
+test("inside NoTooltips `b` on Answer with it anyway hands the focus on once the ask is read again", async () => {
+  const user = userEvent.setup();
+  for (const attempt of ["first", "after a refused question back"] as const) {
+    const unemulate = emulateChromiumFocusFixup();
+    const ask = openAsk({ id: `ask-b-${attempt === "first" ? "first" : "retry"}`, options: [] });
+    const reads = askReads(ask);
+    const said = Promise.withResolvers<Comment>();
+    const createComment = answerIssueComments();
+    if (attempt === "first") createComment.mockImplementation(() => said.promise);
+    else {
+      createComment.mockRejectedValueOnce(
+        new ApiError(400, { error: "Dispatch refused this comment." })
+      );
+    }
+    const view = draw(
+      <KeymapProvider>
+        <main>
+          <AskRow ask={ask} getAskThread={reads.read} />
+        </main>
+      </KeymapProvider>,
+      "inside"
+    );
+    try {
+      const scope = within(view.container);
+      await settleReads();
+      const { anyway } = await offerToAskBack(scope, user);
+      await user.tab();
+      expect(document.activeElement).toBe(anyway);
+      if (attempt !== "first") {
+        await user.keyboard("b");
+        await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+        await scope.findByRole("alert");
+        await settleReads();
+        expect(anyway.getAttribute("aria-disabled")).toBe("true");
+        // The reader goes elsewhere, which ends that first press, and comes back.
+        await user.click(answerBoxOf(scope));
+        act(() => anyway.focus());
+        createComment.mockImplementation(() => said.promise);
+      }
+      const sent = createComment.mock.calls.length;
+      await user.keyboard("b");
+      await waitFor(() => expect(createComment).toHaveBeenCalledTimes(sent + 1));
+      await settleReads();
+
+      // The question back lands while the read of the ask after it is held: the choice stays.
+      const answerReread = await landHeld(reads.read, () => said.resolve({} as Comment));
+      expect(anyway.isConnected).toBe(true);
+      expect(document.activeElement).toBe(anyway);
+
+      answerReread(threadOf(ask));
+      await waitFor(() => expect(anyway.isConnected).toBe(false));
+      await settleReads();
+      await afterFrameAndTasks();
+      // The card's Answer, which stays and refuses the emptied box.
+      expect(document.activeElement).toBe(scope.getByRole("button", { name: "Answer" }));
+    } finally {
+      createComment.mockRestore();
       undraw(view);
       unemulate();
     }
