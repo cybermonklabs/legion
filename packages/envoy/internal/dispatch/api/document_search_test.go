@@ -538,8 +538,8 @@ func documentSearchRows(t *testing.T, ctx context.Context, database *store.Store
 }
 
 // runSearchStatement runs statement bound to arguments in a transaction of its own under
-// settings, as the route runs a search's statement in the scan it opens (beginSearchRead,
-// beginMeaningScan), and hands each row to read, in the order the statement answers them.
+// settings, as the route runs a search's statement in the scan it opens (beginSearchRead), and
+// hands each row to read, in the order the statement answers them.
 func runSearchStatement(t *testing.T, ctx context.Context, database *store.Store, statement string, arguments []any, settings []string, read func(pgx.CollectableRow) error) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)

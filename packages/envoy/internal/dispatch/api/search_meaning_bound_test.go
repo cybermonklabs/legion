@@ -296,7 +296,7 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 //
 // It holds for a search naming no kind, which runs searchQueryMeaning, and for one naming the
 // issue's kind, which runs the meaning statement of its own set of kinds (searchKinds.statements)
-// in a transaction beginMeaningScan opens the same way.
+// in a transaction beginSearchRead opens the same way.
 //
 // The bounded search runs while embeddings is held (holdMeaningStatements), so its meaning
 // statement cannot answer before the shortened bound ends it. A server that held no bound on the
@@ -743,8 +743,8 @@ func searchKindsAsked(set searchKinds) []string {
 //
 // And it holds that for every set of kinds. The scan tests above
 // (TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction and
-// TestMeaningScanAppliesTheServersBoundToItsTransaction) read the settings of the transaction
-// beginSearchRead and beginMeaningScan open, once each and not once per set: a scan takes no set
+// TestMeaningScanAppliesTheServersBoundToItsTransaction) read the same scan settings that
+// beginSearchRead applies, once each and not once per set: a scan takes no set
 // of kinds, so its settings are the same whichever set's statement then runs in it. Which
 // statement runs in it is what depends on the set, and the request's kind parameters alone choose
 // that (parseSearchKinds), so the proof for each set is this test's. It names each of the 122
@@ -981,8 +981,8 @@ func readBoundBetween(seen []backendStatement, readAt, at int) string {
 	return ""
 }
 
-// A search at a cut runs its statements in the transactions beginSearchRead and beginMeaningScan
-// open, as a search of the present does, under its bound and the same connection check. The
+// A search at a cut runs its statements in transactions beginSearchRead opens, under its bound and
+// the same connection check as a search of the present. The
 // keyword scan's bound is the server's 15 s, and the meaning scan's 9 s, the 15 s less the 6 s a
 // search at a cut keeps for the keyword statement its meaning timeout falls back to
 // (searchBoundsAtACut). At a cut the store refuses the list of statements beginSearchScan sends
@@ -1010,7 +1010,10 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		{"keyword", func(ctx context.Context) (pgx.Tx, error) {
 			return served.beginSearchRead(ctx, searchKeywordScan, searchStatementBound, false)
 		}, "15s", false},
-		{"meaning", served.beginMeaningScan, "9s", true},
+		{"meaning", func(ctx context.Context) (pgx.Tx, error) {
+			bound, _ := served.searchBounds(ctx)
+			return served.beginSearchRead(ctx, searchMeaningScan, bound, false)
+		}, "9s", true},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
 			tx, err := scan.begin(atCut)
@@ -1048,7 +1051,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 // (TestSearchReportsAKeywordStatementTheServerEnded, TestSearchReportsAMeaningStatementTheServerEnded):
 // 503 SEARCH_TIMEOUT, naming the bound of the statement that ran out, and no result. A search at a
 // cut runs its keyword statement (searchAsOfQuery) and its meaning statement
-// (searchAsOfMeaningQuery) in the transactions beginSearchRead and beginMeaningScan open, under
+// (searchAsOfMeaningQuery) in the transactions beginSearchRead opens, under
 // the server's bound, which a meaning statement at a cut shares with the keyword statement its
 // timeout falls back to (searchBoundsAtACut). At this test's 1 ms bound each share is 500 µs: the
 // meaning statement runs under 1 ms, the least statement_timeout store.StatementTimeout sends,

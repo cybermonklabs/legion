@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -101,65 +103,81 @@ func TestTheBM25ReadScoresItsCandidatesFromOneScanOfTheIndex(t *testing.T) {
 	}
 }
 
-// Omitting one reset must leave that setting changed; the other three must return to
-// their connection defaults. The control omits enable_sort's reset in its own transaction.
+// Check every setting in the production list against a distinct startup value. Omitting one reset
+// is the control: it must leave exactly that setting changed.
 func TestBM25PlanSettingsRestoreConnectionDefaults(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
+	defaults, applied := make([]string, len(searchBM25PlanSettings)), make([]string, len(searchBM25PlanSettings))
+	for i, setting := range searchBM25PlanSettings {
+		applied[i] = strings.Trim(setting.value, "'")
+		switch setting.value {
+		case "off":
+			defaults[i] = "on"
+		case "'pg_catalog.english'":
+			defaults[i] = "pg_catalog.simple"
+		default:
+			t.Fatalf("choose a distinct startup value for %s=%s", setting.name, setting.value)
+		}
+	}
+	if len(defaults) == 0 {
+		t.Fatal("the settings list is empty")
+	}
 	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.RuntimeParams["enable_seqscan"] = "on"
-		config.ConnConfig.RuntimeParams["enable_bitmapscan"] = "on"
-		config.ConnConfig.RuntimeParams["enable_sort"] = "on"
-		config.ConnConfig.RuntimeParams["default_text_search_config"] = "pg_catalog.simple"
+		for i, setting := range searchBM25PlanSettings {
+			config.ConnConfig.RuntimeParams[setting.name] = defaults[i]
+		}
 	})
 	ctx := context.Background()
-	read := func(tx pgx.Tx) [4]string {
+	read := func(tx pgx.Tx) []string {
 		t.Helper()
-		var values [4]string
-		err := tx.QueryRow(ctx, `select current_setting('enable_seqscan'),
-			current_setting('enable_bitmapscan'), current_setting('enable_sort'),
-			current_setting('default_text_search_config')`).Scan(&values[0], &values[1], &values[2], &values[3])
-		if err != nil {
-			t.Fatal(err)
+		values := make([]string, len(searchBM25PlanSettings))
+		for i, setting := range searchBM25PlanSettings {
+			if err := tx.QueryRow(ctx, `select current_setting($1)`, setting.name).Scan(&values[i]); err != nil {
+				t.Fatalf("read %s: %v", setting.name, err)
+			}
 		}
 		return values
 	}
-	check := func(reset string) [4]string {
+	check := func(reset string) []string {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		if got := read(tx); got != [4]string{"on", "on", "on", "pg_catalog.simple"} {
-			t.Fatalf("connection defaults = %v", got)
+		if got := read(tx); !slices.Equal(got, defaults) {
+			t.Fatalf("connection defaults = %v, want %v", got, defaults)
 		}
 		if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
 			t.Fatal(err)
 		}
-		if got := read(tx); got != [4]string{"off", "off", "off", "pg_catalog.english"} {
-			t.Fatalf("BM25 settings = %v", got)
+		if got := read(tx); !slices.Equal(got, applied) {
+			t.Fatalf("BM25 settings = %v, want %v", got, applied)
 		}
 		if _, err := tx.Exec(ctx, reset); err != nil {
 			t.Fatal(err)
 		}
 		return read(tx)
 	}
-	control := strings.Replace(searchBM25ReadPlanReset, "set local enable_sort to default; ", "", 1)
-	if control == searchBM25ReadPlanReset {
-		t.Fatal("control did not remove the sort reset")
+	last := len(searchBM25PlanSettings) - 1
+	var control []string
+	for _, setting := range searchBM25PlanSettings[:last] {
+		control = append(control, "set local "+setting.name+" to default")
 	}
-	if got := check(control); got != [4]string{"on", "on", "off", "pg_catalog.simple"} {
-		t.Fatalf("control after omitting sort reset = %v", got)
+	wantControl := slices.Clone(defaults)
+	wantControl[last] = applied[last]
+	if got := check(strings.Join(control, "; ")); !slices.Equal(got, wantControl) {
+		t.Fatalf("control after omitting %s reset = %v, want %v", searchBM25PlanSettings[last].name, got, wantControl)
 	}
-	if got := check(searchBM25ReadPlanReset); got != [4]string{"on", "on", "on", "pg_catalog.simple"} {
-		t.Fatalf("BM25 reset = %v", got)
+	if got := check(searchBM25ReadPlanReset); !slices.Equal(got, defaults) {
+		t.Fatalf("BM25 reset = %v, want %v", got, defaults)
 	}
 }
 
-// Equal texts can receive different index scores before and after a spill: the memtable uses
-// the exact document length while spilled segments and the fallback use fieldnorm's rounded
-// length. Spilling the second row is the control: it removes the score difference.
+// This pins pg_textsearch 1.5.1: the memtable uses exact document lengths, while spilled segments
+// and text rescoring use rounded fieldnorm lengths. The fresh row is a negative control for the
+// spilled-score equality; spilling both rows is the control for the index-score difference.
 func TestBM25FreshAndSpilledDocumentLengths(t *testing.T) {
 	t.Parallel()
 	_, database := newTestHandlerWithStore(t)
@@ -209,7 +227,11 @@ func TestBM25FreshAndSpilledDocumentLengths(t *testing.T) {
 		return got
 	}
 	before := read()
-	a, b := before[101], before[102]
+	a, aOK := before[101]
+	b, bOK := before[102]
+	if !aOK || !bOK {
+		t.Fatalf("expected rows 101 and 102, got %v", before)
+	}
 	diff := math.Abs((a.index - b.index) / a.index)
 	t.Logf("spilled index=%g, fresh index=%g, difference=%.3f%%; fallback=%g / %g",
 		a.index, b.index, 100*diff, a.fallback, b.fallback)
@@ -217,16 +239,22 @@ func TestBM25FreshAndSpilledDocumentLengths(t *testing.T) {
 		t.Fatal(err)
 	}
 	after := read()
-	if diff := math.Abs(after[101].index - after[102].index); diff > 1e-6 {
-		t.Fatalf("control after spilling both rows: scores %v still differ by %g", after, diff)
+	if afterDiff := math.Abs(after[101].index - after[102].index); afterDiff > 1e-6 {
+		t.Fatalf("control after spilling both rows: scores %v still differ by %g", after, afterDiff)
 	}
-	if diff < 0.005 || diff > 0.05 || a.fallback != b.fallback {
-		t.Fatalf("expected percent-level index difference but equal fallback scores: %v", before)
+	if freshDiff := math.Abs(b.index - b.fallback); freshDiff <= 1e-6 {
+		t.Fatalf("negative control: fresh index and fallback unexpectedly match: %v", b)
+	}
+	if spilledDiff := math.Abs(a.index - a.fallback); spilledDiff > 1e-6 {
+		t.Fatalf("spilled index and fallback differ by %g: %v", spilledDiff, a)
+	}
+	if diff < 0.005 || diff > 0.05 {
+		t.Fatalf("expected percent-level fresh versus spilled index difference: %v", before)
 	}
 }
 
-// The all-kinds score scan must run for the unfiltered control but not for searches narrowed by
-// kind, author or status. Each filtered fixture has a hit, and must score it from its text.
+// The all-kinds score scan must run for the unfiltered control but not for narrowed searches.
+// Each filtered fixture has a hit, and must score it from its text.
 func TestBM25FilteredSearchSkipsAllKindScoreScan(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -238,20 +266,25 @@ func TestBM25FilteredSearchSkipsAllKindScoreScan(t *testing.T) {
 	}
 	base := searchParameters{text: "orrery", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
+	since, until := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
 	for _, tc := range []struct {
 		name               string
 		kinds              searchKinds
 		author, status     string
+		since, until       *time.Time
 		wantScan, wantText bool
 	}{
 		{name: "unfiltered control", wantScan: true},
 		{name: "kind", kinds: ask, wantText: true},
 		{name: "author", author: "alice", wantText: true},
 		{name: "status", status: "triage", wantText: true},
+		{name: "since", since: &since, wantText: true},
+		{name: "until", until: &until, wantText: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			parameters := base
 			parameters.kinds, parameters.author, parameters.status = tc.kinds, tc.author, tc.status
+			parameters.since, parameters.until = tc.since, tc.until
 			plan := explainBM25Read(t, context.Background(), database, "explain (analyze, format json) ",
 				bm25ReadOf(parameters), parameters)
 			scan, text := false, false

@@ -232,10 +232,9 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // statistics, so the read scores every candidate the scans found on the indexes over every kind
 // (searchBM25Index, searchBM25NameIndex), and orders both lists on those scores.
 //
-// An unfiltered read gets each candidate's text score from an ordered scan of searchBM25Index
-// (bm25_get_current_score), and falls back to scoring its text if the scan does not reach it within
-// searchBM25ScoreDepth. A read narrowed by kind, author or status skips the scan and scores from
-// text. Scoring from text reads and parses the whole text, about 108 ns a character:
+// The read gets a candidate's text score from an ordered scan of searchBM25Index
+// (bm25_get_current_score), or scores the text when that scan is skipped or does not reach it
+// (searchBM25ReadSQL). Scoring from text reads and parses the whole text, about 108 ns a character:
 // it took 485 ms of a 500 ms read of `outbox latency` on the load test's seed.
 //
 // The index uses float4 scores. Unspilled rows also use exact document lengths, while spilled rows
@@ -286,12 +285,18 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 	anyWord := `numnode(plainto_tsquery('english', $1)) > 0 and s.search @@ ` + searchBM25AnyWord("$1")
 	nameQuery := searchBM25NameQuery(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
-	// Narrowed searches can put every candidate deep in the all-kinds index. Score their texts
-	// directly rather than paying for both a long index walk and the fallback.
+	// Skip the scan when kind, status, author, since or until narrows the candidates: they can
+	// stand deep in the all-kinds index. The CASE must fold to an integer constant: pg_textsearch
+	// 1.5.1 attaches its top-k seed hint only to an int8 Const limit. The simple protocol writes
+	// these values as literals (searchBM25ReadArguments), allowing Postgres to fold it.
 	scoreDepth := "0"
 	if kinds == 0 {
-		scoreDepth = fmt.Sprintf("case when %s <> '' or %s <> '' then 0 else %d end",
-			searchParam(p.status), searchParam(p.author), searchBM25ScoreDepth)
+		narrowed := fmt.Sprintf("%s <> '' or %s <> '' or %s::timestamptz is not null",
+			searchParam(p.status), searchParam(p.author), searchParam(p.since))
+		if p.until != 0 {
+			narrowed += " or " + searchParam(p.until) + "::timestamptz is not null"
+		}
+		scoreDepth = fmt.Sprintf("case when %s then 0 else %d end", narrowed, searchBM25ScoreDepth)
 	}
 	var scans, named []string
 	for index, kind := range searchIndexedKinds {
@@ -413,12 +418,10 @@ func searchBM25FewTitlesScan(named []string, anyWord, filters, nameQuery, few st
 }
 
 // searchBM25ScoreDepth is how many rows of searchBM25Index the read's scan visits at most.
-// Searches narrowed by kind, author or status skip the scan and score their candidates from text:
-// their candidates can be deep in the all-kinds index. A rare word's candidates lead the index,
-// and the scan stops early once it has them all; a common word's can stand far apart in it, and
-// each row the scan reads costs a heap read, so
-// reading to the deepest of them cost more than scoring every text: on the copy of production's
-// shape (701,617 items) the unbounded scan took the read of `spec` to 2.6 s, where scoring every
+// searchBM25ReadSQL decides whether it runs. A rare word's candidates lead the index, and the scan
+// stops early once it has them all; a common word's can stand far apart in it. Each scanned row
+// costs a heap read, so reaching the deepest candidate cost more than scoring every text. On a
+// copy of production's shape (701,617 items) the unbounded scan took `spec` to 2.6 s, where scoring
 // text took 547 ms (unscoped, warm). Measured there for five queries, each unscoped and in one
 // project, fastest of five warm runs, at 5,000, 10,000 and 20,000 rows: 10,000 kept every one at
 // or under the read that scores every text but `legion -spec` in one project (440 ms against
@@ -786,8 +789,8 @@ type searchEngine struct {
 	nodes               int
 }
 
-// searchQuerier is what reads a query's reading: the search's transaction (readBM25) or the pool
-// (searchAnswer's operators).
+// searchQuerier reads the query on the pool for searchAnswer or runSearch, or on a test
+// transaction when a test calls readBM25 or a runner directly.
 type searchQuerier interface {
 	QueryRow(ctx context.Context, sql string, arguments ...any) pgx.Row
 }
@@ -863,6 +866,8 @@ func searchBM25ReadArguments(parameters searchParameters, engine searchEngine) [
 // which Postgres ends as it ends any statement past its bound (searchStatementEnded).
 // The caller makes searchBM25ReadPlanSettings before this read; the reset and remaining timeout
 // go together in one message after it.
+// A nil engine occurs when a test calls a runner or readBM25 directly; production searches read
+// it in searchAnswer or runSearch before opening this transaction.
 func readBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, bound time.Duration) (searchBM25Read, error) {
 	started := time.Now()
 	statements := parameters.kinds.statements()
@@ -932,16 +937,18 @@ func scanBM25Read(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {
 // as every bm25 index and search column is built, and pg_textsearch refuses a Boolean scan of an
 // index under any other.
 //
-// The reset sets each back to its default, the value the search transaction had before the
-// settings. The settings go with the transaction's opening settings, and the reset goes with the
-// remaining statement timeout after the read.
+// The reset sets each back to its session default. This is the previous value because Dispatch
+// does not set these options at session level. The settings go with the transaction's opening
+// settings, and the reset goes with the remaining statement timeout after the read.
+var searchBM25PlanSettings = []struct{ name, value string }{
+	{"enable_seqscan", "off"},
+	{"enable_bitmapscan", "off"},
+	{"enable_sort", "off"},
+	{"default_text_search_config", "'pg_catalog.english'"},
+}
+
 var searchBM25ReadPlanSettings, searchBM25ReadPlanReset = func() (string, string) {
-	settings := []struct{ name, value string }{
-		{"enable_seqscan", "off"},
-		{"enable_bitmapscan", "off"},
-		{"enable_sort", "off"},
-		{"default_text_search_config", "'pg_catalog.english'"},
-	}
+	settings := searchBM25PlanSettings
 	set, reset := make([]string, 0, len(settings)), make([]string, 0, len(settings))
 	for _, setting := range settings {
 		set = append(set, "set local "+setting.name+" = "+setting.value)

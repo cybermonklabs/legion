@@ -75,8 +75,8 @@ type SearchIndex struct {
 // Each index covers the column concatenated with an empty string, not the column itself. The
 // per-kind candidate scans order by `s.text <@>` and name a kind's partial index. pg_textsearch
 // refuses a statement whose planner chose another bm25 index of the same column (SQLSTATE 42809).
-// The score scan orders by the indexed text expression. It falls back to scoring from text when
-// its bounded walk does not reach a candidate, or when a kind, author or status filter skips it.
+// The score scan orders by the indexed text expression. The API's searchBM25ReadSQL decides when
+// it runs and when to score a candidate from text instead.
 // The configuration of every bm25 index is 'english', the one every search column is built with; k1
 // and b are pg_textsearch's defaults, 1.2 and 0.75.
 //
