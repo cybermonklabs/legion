@@ -46,7 +46,7 @@ That run takes the start step's environment, GOCACHE included, and runs the same
 The catalog, `.github/ci/configurations.json`, names the unit's group `envoy-go-build-vet-darwin` and gives that command the startup flags `--batch` and `--output_base=/tmp/bazel-vet-darwin`, so it neither waits on the foreground server's output-base lock nor leaves a server behind.
 The output base is a fixed path because the catalog holds literal flags only.
 Its third startup flag, `--host_jvm_args=-Xmx1g`, caps its JVM heap at 1 GiB on the 16 GiB runner.
-The vet shares the pool's unchanged processor-count slot limit with the four native commands, and has no pool `--minutes` bound: its Bazel test timeout (the group's `--test_timeout=1800`) and the job's 15-minute ceiling bound it.
+The vet shares the pool's processor-count slot limit with the four native commands, and has no pool `--minutes` bound: its Bazel test timeout (the group's `--test_timeout=1800`) and the job's `timeout-minutes` bound it.
 The OpenAPI check, spec-check guard and edited-migrations check stay in the foreground Bazel chain, sharing its server.
 The setup, cache-restore and base steps stay plain steps too: each pooled command takes the PATH and caches left before it.
 After that chain, "Wait for the script harnesses and judge them" judges the four native commands and the started vet.

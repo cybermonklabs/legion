@@ -200,12 +200,10 @@
 #     queued in the real harness pool), waited for and collected (mode collect):
 #     go-test-events/bazel/ as the start and the collect left it (invocations.jsonl, and the leg's
 #     targets.txt, empty executed.jsonl and the BEP file the collect copied);
-#     bazel-bep-fixture-started-1/ the files of the leg's directory the collect step's artifact
-#     uploads that go_cpu_record.py reads: bep.json, targets.txt and test-results.jsonl, leaving
-#     out the identity and verdict files bazel-shards run and the verdict reader write (which no
-#     reader here takes), its selection.json and queued record, its execution log and its testlogs
-#     (a test.log being a file the repository's .gitignore keeps out); and pool/000.log.txt the
-#     queued run's own log, bazel-shards' line and Bazel's output, which the pool's wait prints.
+#     bazel-bep-fixture-started-1/ the one file of the leg's uploaded directory the case reads, its
+#     bep.json (bazel_tests reads it from the artifact; the leg's targets.txt is read from the
+#     go-test-events copy); and pool/000.log.txt the queued run's own log, bazel-shards' line and
+#     Bazel's output, which the pool's wait prints.
 #   cancelled/  the unit `cancelled` (targets //:pass and //:block), started and collected while
 #     its Bazel still ran //:block: go-test-events/bazel/ as that collect left it, its BEP file the
 #     part Bazel had written then.
