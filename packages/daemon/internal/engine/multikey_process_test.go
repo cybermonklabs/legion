@@ -40,7 +40,7 @@ func TestMultiKeyWorker(t *testing.T) {
 	t.Parallel()
 	dsn := os.Getenv("LEGION_ENGINE_TEST_DSN")
 	if dsn == "" {
-		t.Skip("worker is started by TestTwoProcessesKeepMultiKeyOrder")
+		t.Skip("worker is started by TestMultiKeyTasksKeepOneOrderAndNeverDeadlock")
 	}
 	id, err := strconv.Atoi(os.Getenv("LEGION_ENGINE_TEST_ID"))
 	if err != nil {
@@ -82,7 +82,7 @@ func TestMultiKeyWorker(t *testing.T) {
 
 // Two processes share a PostgreSQL database, not an in-process scheduler. The record of every
 // committed key must keep each process's submission order, and all 400 transactions must finish.
-func TestTwoProcessesKeepMultiKeyOrder(t *testing.T) {
+func TestMultiKeyTasksKeepOneOrderAndNeverDeadlock(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
