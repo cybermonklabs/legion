@@ -1425,7 +1425,8 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   - **`suspendedBy: unknown`** (suspended before this release recorded who did): let the
     workflow start it. Stop the project's daemon, mark the claim as the daemon's, and start the
     daemon again. At boot it queues the workflow's own start for the worker's phase, with the
-    right run and phase:
+    right run and phase (it starts a worker whose current session already completed that phase
+    task without sending the task again):
 
     ```sql
     update claims set suspended_by = 'daemon' where token = 'legion-widgets-widgets-12-implementer' and state = 'suspended';
@@ -1642,9 +1643,9 @@ The daemon adopts only for a task that names a phase, and only for the role that
 - the resume task of the phase owner.
   The daemon sends it in these cases:
 
-  - the owner comes back ready with no task;
+  - the owner comes back ready with no task and no matching completed assignment on its session;
 
-  - a boot resumes an owner that the daemon suspended;
+  - a boot resumes an owner that the daemon suspended and that still needs its assignment;
 
   - a tree is re-admitted in the middle of a phase;
 
