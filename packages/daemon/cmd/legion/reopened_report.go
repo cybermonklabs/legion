@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim" // main_test.go's `claim` helper holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -79,13 +80,13 @@ func runReopenedReport(ctx context.Context, configPath string, issues []string, 
 }
 
 // reopenedReportReader is the Dispatch client of the controller's file at configPath, read as
-// `legion controller start` reads it (loadControllerConfig): the strict operator-side loader, and
+// `legion controller start` reads it (clicmd.LoadControllerConfig): the strict operator-side loader, and
 // then exactly one credential, the bearer `dispatch_token_file` points at, or this machine's own
 // identity traded at the secrets broker (`dispatch_token_broker`, reopenedReportBroker). A file
 // with no `dispatch_url`, or one that names neither credential, is refused: the report reads only
 // Dispatch. Its reads go over http.DefaultTransport, which both transports take for a nil base.
 func reopenedReportReader(configPath string, getenv func(string) string) (*dispatch.HTTPClient, error) {
-	cfg, err := loadControllerConfig(configPath, "")
+	cfg, err := clicmd.LoadControllerConfig(configPath, "")
 	if err != nil {
 		return nil, err
 	}
@@ -109,16 +110,16 @@ func reopenedReportReader(configPath string, getenv func(string) string) (*dispa
 }
 
 // reopenedReportBroker is the broker client of the controller's `dispatch_token_broker` route
-// (machineBrokerTrade), under a session name of the report's own, new on every run. Its token
+// (clicmd.MachineBrokerTrade), under a session name of the report's own, new on every run. Its token
 // transport trades at the first request and signs each request's proof
 // (cipherclient.NewTokenTransport).
 func reopenedReportBroker(getenv func(string) string) (*cipherclient.Client, error) {
-	trade, err := machineBrokerTrade(getenv, "legion-reopened-report-"+uuid.NewString(),
+	trade, err := clicmd.MachineBrokerTrade(getenv, "legion-reopened-report-"+uuid.NewString(),
 		"the report trades this machine's own identity", "the report's")
 	if err != nil {
 		return nil, err
 	}
-	return trade.client, nil
+	return trade.Client, nil
 }
 
 // writeReopenedReport prints rows, one fact a line, each line its name, then the issue, then its
@@ -158,12 +159,12 @@ func writeReopenedRow(w io.Writer, row reopenreport.Row) {
 	if row.Start != nil {
 		fmt.Fprintf(w, "start %s seq=%d at=%s\n", key, row.Start.Seq, reportTime(row.Start.At))
 	} else {
-		fmt.Fprintf(w, "start %s %s\n", key, unknownCount)
+		fmt.Fprintf(w, "start %s %s\n", key, clicmd.UnknownCount)
 	}
 	if row.Change != 0 {
 		fmt.Fprintf(w, "change %s %d\n", key, row.Change)
 	} else {
-		fmt.Fprintf(w, "change %s %s\n", key, unknownCount)
+		fmt.Fprintf(w, "change %s %s\n", key, clicmd.UnknownCount)
 	}
 	switch {
 	case row.End != nil && row.End.PullRequest != 0:
@@ -173,7 +174,7 @@ func writeReopenedRow(w io.Writer, row reopenreport.Row) {
 	case row.Category == reopenreport.Pending:
 		fmt.Fprintf(w, "end %s open\n", key)
 	default:
-		fmt.Fprintf(w, "end %s %s\n", key, unknownCount)
+		fmt.Fprintf(w, "end %s %s\n", key, clicmd.UnknownCount)
 	}
 	for _, version := range row.Versions {
 		checks := make([]string, 0, len(version.Checks))
@@ -199,9 +200,9 @@ func writeReopenedRow(w io.Writer, row reopenreport.Row) {
 func writeUnknownReopenedReport(w io.Writer, code string) {
 	fmt.Fprintf(w, "unknown %s\n", code)
 	for _, category := range reopenreport.Categories {
-		fmt.Fprintf(w, "total %s %s\n", category, unknownCount)
+		fmt.Fprintf(w, "total %s %s\n", category, clicmd.UnknownCount)
 	}
-	fmt.Fprintf(w, "assessed %s\n", unknownCount)
+	fmt.Fprintf(w, "assessed %s\n", clicmd.UnknownCount)
 }
 
 // reportTime is a moment as the report prints it: UTC, RFC 3339, with the fraction of a second

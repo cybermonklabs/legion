@@ -10,7 +10,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-var forwarded = []string{"start", "config check"}
+var forwarded = []string{"start", "config check", "controller start", "probe-boot", "merge-history-report"}
 
 // forwardAtStartup names the daemon commands that can exec before installing signal handlers.
 func forwardAtStartup(args []string) string {
@@ -35,16 +35,30 @@ func addDaemonForwards(root *cobra.Command) {
 		words := strings.Fields(route)
 		parent := root
 		for _, word := range words[:len(words)-1] {
+			found := false
 			for _, child := range parent.Commands() {
 				if child.Name() == word {
 					parent = child
+					found = true
 					break
 				}
 			}
+			if !found {
+				intermediate := &cobra.Command{Use: word}
+				parent.AddCommand(intermediate)
+				parent = intermediate
+			}
 		}
 		short := "run the Legion daemon from legion.yaml in the foreground"
-		if route == "config check" {
+		switch route {
+		case "config check":
 			short = "check legion.yaml as `legion start` reads it, running none of its key commands, and exit without starting"
+		case "controller start":
+			short = "start the operator's controller from controller.yaml"
+		case "probe-boot":
+			short = "run the boot probe: build the daemon, start it and check its health"
+		case "merge-history-report":
+			short = "read the merge history of this project's repositories from GitHub and report it"
 		}
 		cmd := &cobra.Command{Use: words[len(words)-1], Short: short, DisableFlagParsing: true}
 		cmd.RunE = func(cmd *cobra.Command, _ []string) error {

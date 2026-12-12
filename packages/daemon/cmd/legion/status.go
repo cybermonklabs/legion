@@ -61,7 +61,7 @@ func runIssueStatus(ctx context.Context, c *operatorCall, issue, status string, 
 		return code
 	}
 	// The grant authenticates the status request; the bearer has done its one job.
-	return c.send(ctx, operator{base: op.base}, http.MethodPost, "/legion/v1/issues/status",
+	return c.send(ctx, operator{Base: op.Base}, http.MethodPost, "/legion/v1/issues/status",
 		api.IssueStatusRequest{GrantID: grant, Issue: issue, Status: status, ExpectedSequence: sequence}, writeLine)
 }
 
