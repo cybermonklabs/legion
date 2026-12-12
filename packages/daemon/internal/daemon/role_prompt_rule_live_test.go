@@ -209,7 +209,7 @@ func TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive(t *testing.T) {
 
 // step runs one of the proof's steps between its `== name` line and its `ok name (<s>s)` line, or,
 // where the step fails, its `FAIL name at <assertion> (<s>s)` line, naming the assertion it failed
-// at (fails), which the script's controls read back.
+// at (fails).
 func (r *rolePromptRuleLive) step(name string, body func()) {
 	started, done := time.Now(), false
 	r.failedAt = ""
