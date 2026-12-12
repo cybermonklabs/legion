@@ -1,4 +1,4 @@
-import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { type RefObject, useEffect, useMemo, useRef } from "react";
 import type { Artifact } from "../../api/types";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/viewport-queries";

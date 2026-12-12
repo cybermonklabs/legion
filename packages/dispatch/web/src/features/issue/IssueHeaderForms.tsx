@@ -1,20 +1,13 @@
-import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { Button } from "@legion/design/components/Button";
+import { FieldControl } from "@legion/design/components/Field";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { useFormFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
-import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "@legion/design/theme/classes";
 import {
-  borderTransparent,
   dangerText,
-  focusVisibleRing,
-  inputClasses,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonText,
-  textMutedHoverToSecondary,
   textMutedOnSurface,
-  textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
 import { type FormEvent, type ReactNode, type Ref, useCallback, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -29,9 +22,9 @@ export const routeHint =
   "New asks, comments, and messages on this issue wake this agent or role; replies inside a thread reach their participants directly. It is where messages go, not who is working the issue — that is the claim.";
 export const routeHintId = "issue-route-hint";
 
-const saveButton = `min-h-11 rounded px-2 py-1 text-sm font-medium disabled:cursor-not-allowed md:min-h-8 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonDisabledText}`;
-const cancelButton = `min-h-11 rounded border px-2 py-1 text-sm font-medium md:min-h-8 ${borderTransparent} ${textMutedHoverToSecondary}`;
-const fieldBox = `w-full rounded px-2 py-1 text-sm outline-none md:w-64 ${inputClasses(true)}`;
+const editorButton = "min-h-11 md:min-h-8";
+const fieldBox = "md:w-64";
+const detailButton = "min-h-11 min-w-0 max-w-full px-3 py-2 text-left xl:px-2";
 
 interface HeaderFormProps {
   drafts: IssueDrafts;
@@ -116,7 +109,7 @@ export function IssueRouteForm({
   };
   return (
     <form className="flex flex-wrap items-center gap-2" onSubmit={save} ref={ref}>
-      <input
+      <FieldControl
         aria-label="Message route"
         aria-describedby={`${routeHintId} issue-route-help`}
         className={fieldBox}
@@ -136,19 +129,19 @@ export function IssueRouteForm({
       />
       {/* Save and Cancel are one group: the form wraps it whole onto the next line. */}
       <span className="inline-flex shrink-0 items-center gap-2">
-        <button
-          className={saveButton}
+        <Button
+          className={editorButton}
           disabled={isClosed || !drafts.routeIsValid || saving}
           type="submit"
         >
           Save route
-        </button>
-        <button className={cancelButton} onClick={onCancel} type="button">
+        </Button>
+        <Button variant="ghost" className={editorButton} onClick={onCancel}>
           Cancel
-        </button>
+        </Button>
       </span>
       <span
-        className={drafts.routeIsValid ? "sr-only" : `text-sm ${dangerText}`}
+        className={drafts.routeIsValid ? "sr-only" : `type-body ${dangerText}`}
         id="issue-route-help"
       >
         A message route must be role:[a-z0-9-]+ or session:[0-9a-f-]{`{16,}`}.
@@ -180,7 +173,7 @@ export function IssueParentForm({
       <label className="sr-only" htmlFor="issue-parent">
         Parent
       </label>
-      <input
+      <FieldControl
         aria-describedby="issue-parent-help"
         className={fieldBox}
         disabled={isClosed}
@@ -196,12 +189,12 @@ export function IssueParentForm({
         value={drafts.parent}
       />
       <span className="inline-flex shrink-0 items-center gap-2">
-        <button className={saveButton} disabled={isClosed || saving} type="submit">
+        <Button className={editorButton} disabled={isClosed || saving} type="submit">
           Save parent
-        </button>
-        <button className={cancelButton} onClick={onCancel} type="button">
+        </Button>
+        <Button variant="ghost" className={editorButton} onClick={onCancel}>
           Cancel
-        </button>
+        </Button>
       </span>
       <span className="sr-only" id="issue-parent-help">
         Parent issue key, in {project} or another project; leave empty to clear the parent.
@@ -241,18 +234,20 @@ export function IssueRouteDetails({
         : agentText.sessionText(routeSession, undefined)
   }`;
   const routeButton = (name: ReactNode) => (
-    <button
-      aria-describedby={routeHintId}
-      aria-label={routeLabel}
-      className={`inline-flex min-h-11 min-w-0 max-w-full items-center truncate rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
-      disabled={isClosed}
-      onClick={() => onEditingChange(true)}
-      ref={handOff.opener}
-      title={drafts.route === "" ? undefined : drafts.route}
-      type="button"
-    >
-      <TruncatedText>{name}</TruncatedText>
-    </button>
+    <Tooltip content={drafts.route} keepTrigger>
+      <Button
+        variant="ghost"
+        aria-describedby={routeHintId}
+        aria-label={routeLabel}
+        className={`${detailButton} truncate`}
+        disabled={isClosed}
+        onClick={() => onEditingChange(true)}
+        ref={handOff.opener}
+        type="button"
+      >
+        <span className="truncate">{name}</span>
+      </Button>
+    </Tooltip>
   );
   return (
     <>
@@ -268,7 +263,7 @@ export function IssueRouteDetails({
           {routeButton(<AgentControlName />)}
         </AgentControl>
       )}
-      <p className={`mt-1 text-xs ${textMutedOnSurface}`} id={routeHintId}>
+      <p className={`mt-1 type-meta ${textMutedOnSurface}`} id={routeHintId}>
         {routeHint}
       </p>
     </>
@@ -308,19 +303,20 @@ export function IssueParentDetails({
           {parent}
         </Link>
       )}
-      <button
+      <Button
+        variant="ghost"
         // The name starts with the word on the button - "None" or "Edit" - because a name that
         // does not contain the visible text leaves the control out of reach of a voice user
         // (WCAG 2.5.3, axe's `label-content-name-mismatch`).
         aria-label={parent === null ? "None, set parent issue" : "Edit parent issue"}
-        className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 xl:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+        className={`${detailButton} shrink-0`}
         disabled={form.isClosed}
         onClick={() => onEditingChange(true)}
         ref={handOff.opener}
         type="button"
       >
         {parent === null ? "None" : "Edit"}
-      </button>
+      </Button>
     </span>
   );
 }

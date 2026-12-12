@@ -1,22 +1,15 @@
+import {
+  Button,
+  SPACE_SCALE,
+  TEXT_STYLES,
+  TreeItem,
+  TreeRoot,
+  treeNavigationAction,
+} from "@legion/design";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { whoAmIQuery } from "../../api/queries";
-import {
-  pageFailedText,
-  pageGuideBg,
-  pageHairBg,
-  pageHairBorder,
-  pageInkBg,
-  pageInkBorder,
-  pageKindTag,
-  pageMarkBg,
-  pagePaperBg,
-  pagePersonBg,
-  pageQuestionBg,
-  pageWaitingBg,
-} from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -36,7 +29,6 @@ import {
   sentenceCase,
 } from "./page-words";
 import { pathTo } from "./tree-fold";
-import { CAP } from "./verification-filter/VerificationFilterBody";
 
 /** One entry of the list: a question, or a thread the reader began, with the entries under it,
  *  and what its own branch holds that its marks count (`CONTENTS_MARK_WORDS`). */
@@ -114,34 +106,30 @@ const MARKS: readonly {
   readonly mark: ContentsMark;
   readonly tone: string;
 }[] = [
-  { glyph: GLYPH_TOKENS.types.requirement, mark: "statements", tone: pageKindTag.statement },
-  { glyph: GLYPH_TOKENS.types.decision, mark: "for_review", tone: pageKindTag.decision },
-  { glyph: GLYPH_TOKENS.types.child_issue, mark: "children", tone: pageKindTag.child },
-  { glyph: GLYPH_TOKENS.states.check.failed, mark: "failing", tone: pageFailedText },
+  { glyph: GLYPH_TOKENS.types.requirement, mark: "statements", tone: "text-text-muted" },
+  { glyph: GLYPH_TOKENS.types.decision, mark: "for_review", tone: "text-attention" },
+  { glyph: GLYPH_TOKENS.types.child_issue, mark: "children", tone: "text-text-muted" },
+  { glyph: GLYPH_TOKENS.states.check.failed, mark: "failing", tone: "text-danger" },
 ];
 
-/** The pixels a row of the list spends beside its words, from the prototype's `.mrow`: its
- *  side margins and right padding, the 6 px it starts at and 16 px a level, the twisty's 12,
- *  the bullet's 7, and the 7 px gaps between them; and after the words the waiting dot's 8 and
- *  each mark's 12 px shape, the 2 px between it and its count, and the 6 px between marks
- *  (`.cnts`). */
+/** The same sheet dimensions drive the row's layout and its measured line cut. */
 const ROW = {
-  dot: 7,
-  gap: 7,
-  indent: 16,
-  inset: 6,
-  margins: 12,
-  markGap: 6,
-  markGlyph: 12,
-  markInner: 2,
-  paddingRight: 6,
-  twisty: 12,
-  waiting: 8,
+  dot: SPACE_SCALE[2],
+  gap: SPACE_SCALE[2],
+  guide: SPACE_SCALE[1] + SPACE_SCALE[3] / 2,
+  indent: SPACE_SCALE[4],
+  inset: SPACE_SCALE[1],
+  margins: SPACE_SCALE[2],
+  markGap: SPACE_SCALE[1],
+  markGlyph: SPACE_SCALE[3],
+  markInner: SPACE_SCALE[1],
+  paddingRight: SPACE_SCALE[1],
+  twisty: SPACE_SCALE[3],
+  waiting: SPACE_SCALE[2],
 };
 
-/** The row's words are 14 px: 0.875 rem; a mark's count is 12 px. */
-const ROW_TEXT_REM = 0.875;
-const MARK_TEXT_REM = 0.75;
+const ROW_TEXT_REM = TEXT_STYLES["type-body"].fontSize / SPACE_SCALE[4];
+const MARK_TEXT_REM = TEXT_STYLES["type-meta"].fontSize / SPACE_SCALE[4];
 
 /**
  * The Contents list (R14, the prototype's `#left`): its heading with the Focus branch toggle,
@@ -224,10 +212,15 @@ export function ContentsList({
 
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const rows = useMemo(() => {
-    const found: { depth: number; entry: ContentsEntry }[] = [];
+    const found: { depth: number; entry: ContentsEntry; level: number; expanded?: boolean }[] = [];
     const walk = (list: readonly ContentsEntry[], depth: number) => {
       for (const entry of list) {
-        found.push({ depth, entry });
+        found.push({
+          depth,
+          entry,
+          level: depth + 1,
+          expanded: entry.children.length === 0 ? undefined : !folded.has(entry.node.id),
+        });
         if (!folded.has(entry.node.id)) walk(entry.children, depth + 1);
       }
     };
@@ -288,7 +281,7 @@ export function ContentsList({
                 room: box.width - ROW.margins - ROW.paddingRight - indent,
                 text: words,
                 widthOf: (text) =>
-                  box.widthOf(references.named(text), ROW_TEXT_REM, isCurrent ? 600 : undefined),
+                  box.widthOf(references.named(text), ROW_TEXT_REM, isCurrent ? 500 : undefined),
               });
         // Until the list's box is read, the entry draws its first line by R1's rule uncut by
         // width, never its whole words (`useOneLineBox`).
@@ -314,68 +307,41 @@ export function ContentsList({
     const row = rows[at];
     if (row === undefined) return;
     const id = row.entry.node.id;
-    const holds = row.entry.children.length > 0;
-    const keys: Record<string, () => void> = {
-      ArrowDown: () => moveTo(ids[at + 1]),
-      ArrowLeft: () => {
-        if (holds && !folded.has(id)) fold(id, true);
-        else
-          moveTo(
-            rows
-              .slice(0, at)
-              .filter((above) => above.depth < row.depth)
-              .at(-1)?.entry.node.id
-          );
-      },
-      ArrowRight: () => {
-        if (holds && folded.has(id)) fold(id, false);
-        else if (holds) moveTo(ids[at + 1]);
-      },
-      ArrowUp: () => moveTo(ids[at - 1]),
-      End: () => moveTo(ids.at(-1)),
-      Enter: () => onGo(id),
-      Home: () => moveTo(ids[0]),
-    };
-    const run = keys[event.key];
-    if (run === undefined) return;
+    const action = treeNavigationAction(event.key, rows, at);
+    if (
+      action === undefined &&
+      event.key !== "ArrowLeft" &&
+      event.key !== "ArrowRight" &&
+      event.key !== "Enter"
+    )
+      return;
     event.preventDefault();
     event.stopPropagation();
-    run();
+    if (event.key === "Enter") onGo(id);
+    else if (action?.kind === "focus") moveTo(ids[action.index]);
+    else if (action?.kind === "expand") fold(rows[action.index].entry.node.id, !action.expanded);
   };
 
   return (
     <>
-      <div className="flex shrink-0 items-center justify-between gap-2 pt-2.5 pr-2.5 pb-0.5 pl-3.5">
-        <h2 className={CAP} {...pageChrome}>
+      <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-3 pb-1">
+        <h2 className="type-meta text-text-muted" {...pageChrome}>
           {CONTROL_LABELS.contents}
         </h2>
-        <button
+        <Button
           aria-pressed={focusBranch}
-          className={`inline-flex items-center gap-[7px] rounded-full border py-px pr-2.5 pl-1 text-xs leading-5 font-medium whitespace-nowrap ${pagePaperBg} ${
-            focusBranch ? `${pageInkBorder} ${pageInkText}` : `${pageHairBorder} ${pageMutedText}`
-          } ${focusVisibleRing}`}
+          className="shrink-0 rounded-full type-meta aria-pressed:border-accent aria-pressed:text-accent"
           onClick={() => onFocusBranch(current)}
           type="button"
           {...pageChrome}
         >
-          <span
-            aria-hidden="true"
-            className={`relative h-4 w-[26px] shrink-0 rounded-lg ${focusBranch ? pageInkBg : pageHairBg}`}
-          >
-            <span
-              className={`absolute top-0.5 size-3 rounded-full ${pagePaperBg} ${
-                focusBranch ? "left-3" : "left-0.5"
-              }`}
-            />
-          </span>
           {CONTROL_LABELS.focus_branch}
-        </button>
+        </Button>
       </div>
-      <div
+      <TreeRoot
         aria-label={CONTROL_LABELS.contents}
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-2"
         ref={list}
-        role="tree"
       >
         {rows.map(({ depth, entry }, at) => {
           const { node } = entry;
@@ -386,16 +352,16 @@ export function ContentsList({
           // hold it (R3).
           const under = line.under || line.wraps;
           return (
-            <div
+            <TreeItem
               aria-expanded={holds ? !folded.has(node.id) : undefined}
               aria-level={depth + 1}
               aria-selected={isCurrent}
-              className={`relative mx-1.5 flex ${
-                under ? "min-h-8 flex-wrap gap-x-[7px]" : "h-8 gap-[7px]"
-              } cursor-pointer items-center rounded-md pr-1.5 text-sm leading-8 whitespace-nowrap select-none ${focusVisibleRing} ${
+              className={`relative mx-1 flex ${
+                under ? "min-h-8 flex-wrap gap-x-2" : "h-8 gap-2"
+              } cursor-pointer items-center rounded-control pr-1 type-body whitespace-nowrap text-text select-none ${focusVisibleRing} ${
                 isCurrent
-                  ? `font-semibold shadow-[inset_2px_0_0_var(--color-page-ink)] ${pageMarkBg} ${pageInkText}`
-                  : pageInkText
+                  ? "bg-surface-hover font-medium shadow-[inset_2px_0_0_var(--color-accent)]"
+                  : ""
               }`}
               data-contents-entry={node.id}
               key={node.id}
@@ -404,29 +370,29 @@ export function ContentsList({
                 onGo(node.id);
               }}
               onKeyDown={(event) => onKeyDown(event, at)}
-              role="treeitem"
               style={{ paddingLeft: `${indent}px` }}
               tabIndex={node.id === tabStop ? 0 : -1}
             >
               {Array.from({ length: depth }, (_, level) => (
                 <i
                   aria-hidden="true"
-                  className={`absolute inset-y-0 w-px ${pageGuideBg}`}
+                  className="absolute inset-y-0 w-px bg-border"
                   // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
                   key={level}
-                  style={{ left: `${ROW.inset + 2 + level * ROW.indent + 6}px` }}
+                  style={{ left: `${ROW.guide + level * ROW.indent}px` }}
                 />
               ))}
               {holds ? (
-                <button
+                <Button
                   aria-label={folded.has(node.id) ? CONTROL_LABELS.unfold : CONTROL_LABELS.fold}
-                  className={`h-8 w-3 shrink-0 text-center text-xs ${pageQuietText}`}
+                  className="h-8 min-h-0! w-3 shrink-0 border-0 p-0! text-center type-meta text-text-muted"
                   onClick={(event) => {
                     event.stopPropagation();
                     fold(node.id, !folded.has(node.id));
                   }}
                   tabIndex={-1}
                   type="button"
+                  variant="ghost"
                 >
                   {/* The view row's mark, turned a quarter to point right while the entry is
                       folded. It is a shape and not text, as `StatusGlyph`'s are, because the
@@ -441,15 +407,13 @@ export function ContentsList({
                   >
                     <MenuMark />
                   </span>
-                </button>
+                </Button>
               ) : (
                 <span aria-hidden="true" className="h-8 w-3 shrink-0" />
               )}
               <span
                 aria-hidden="true"
-                className={`inline-block size-[7px] shrink-0 rounded-full ${
-                  node.type === "ask" ? pageQuestionBg : pagePersonBg
-                }`}
+                className="inline-block size-2 shrink-0 rounded-full bg-text-muted"
               />
               <span className="sr-only" {...pageChrome}>
                 {sentenceCase(NODE_TYPE_NAMES[node.type])}
@@ -465,17 +429,17 @@ export function ContentsList({
               </span>
               {node.waiting ? (
                 <span className="inline-flex shrink-0 items-center" data-contents-waiting="">
-                  <i aria-hidden="true" className={`size-2 rounded-full ${pageWaitingBg}`} />
+                  <i aria-hidden="true" className="size-2 rounded-full bg-attention" />
                   <span className="sr-only" {...pageChrome}>
                     {PROPERTY_LABELS.waiting_on_you}
                   </span>
                 </span>
               ) : null}
               {marks.length === 0 ? null : (
-                <span className="flex shrink-0 gap-1.5">
+                <span className="flex shrink-0 gap-1">
                   {marks.map(({ glyph, mark, tone }) => (
                     <span
-                      className={`inline-flex items-center gap-0.5 text-xs leading-8 font-semibold ${tone}`}
+                      className={`inline-flex items-center gap-1 type-meta font-semibold ${tone}`}
                       data-contents-mark={mark}
                       key={mark}
                     >
@@ -490,10 +454,10 @@ export function ContentsList({
                   ))}
                 </span>
               )}
-            </div>
+            </TreeItem>
           );
         })}
-      </div>
+      </TreeRoot>
     </>
   );
 }

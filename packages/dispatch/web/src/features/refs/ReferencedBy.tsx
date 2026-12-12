@@ -1,23 +1,10 @@
-import { heldPress } from "@legion/design/components/held-press";
-import {
-  borderDefault,
-  linkHoverText,
-  linkText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design";
+import { linkHoverText, linkText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { pageRowAct } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
 import { compiledBlockSchema } from "../doc/schema";
 import { type BlockItemKind, blockFragment, isBlockItemKind } from "./block-reference";
 import { MarkdownBody } from "./MarkdownBody";
@@ -153,25 +140,12 @@ export function listedEdges<E extends GraphEdge>(
   );
 }
 
-/** The colours of the list's heading, its lines, its rows, its excerpts and its links: the
- *  application's, and with `page` the new page's own tokens (`PAGE_COLORS`), as every colour of
- *  Details is - a link in the page's ink, underlined under the pointer as the page's row controls
- *  are, and an excerpt in its muted grey. Its words are the application's on both. */
 const LIST_TOKENS = {
-  app: {
-    excerpt: textSecondaryOnSurface,
-    heading: textSecondaryOnSurface,
-    line: textMutedOnSurface,
-    link: `${linkText} ${linkHoverText}`,
-    row: borderDefault,
-  },
-  page: {
-    excerpt: pageMutedText,
-    heading: pageMutedText,
-    line: pageQuietText,
-    link: `${pageInkText} ${pageRowAct}`,
-    row: pageLineBorder,
-  },
+  excerpt: "text-text-muted",
+  heading: "text-text-muted",
+  line: "text-text-muted",
+  link: "text-accent hover:underline",
+  row: "border-border",
 } as const;
 
 /** Beyond this the row clamps the excerpt and offers to expand it. The real clamp is CSS, so
@@ -324,11 +298,16 @@ function Excerpt({
   const [expanded, setExpanded] = useState(false);
   if (whole) {
     return rendered ? (
-      <div className={`mt-1 text-sm [overflow-wrap:anywhere] ${tokens.excerpt}`} data-node-words="">
+      <div
+        className={`mt-1 type-body [overflow-wrap:anywhere] ${tokens.excerpt}`}
+        data-node-words=""
+      >
         <MarkdownBody markdown={text} source={source} surface="referenced-by-excerpt" tree={tree} />
       </div>
     ) : (
-      <p className={`mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere] ${tokens.excerpt}`}>
+      <p
+        className={`mt-1 whitespace-pre-wrap type-body [overflow-wrap:anywhere] ${tokens.excerpt}`}
+      >
         {/* A title or a name, as the line it is: the reading list's `referenced-by-title`. */}
         {text}
       </p>
@@ -345,7 +324,7 @@ function Excerpt({
         // The type is on the element around the renderer in both, as `.dispatch-markdown` takes
         // it from there (styles.css).
         clamped ? (
-          <div className={`mt-1 text-sm ${tokens.excerpt}`}>
+          <div className={`mt-1 type-body ${tokens.excerpt}`}>
             <MarkdownPreview
               lines={3}
               markdown={text}
@@ -355,7 +334,7 @@ function Excerpt({
             />
           </div>
         ) : (
-          <div className={`mt-1 text-sm ${tokens.excerpt}`}>
+          <div className={`mt-1 type-body ${tokens.excerpt}`}>
             <MarkdownBody
               markdown={text}
               source={source}
@@ -366,21 +345,21 @@ function Excerpt({
         )
       ) : (
         <p
-          className={`mt-1 whitespace-pre-wrap text-sm ${clamped ? "line-clamp-3" : ""} ${tokens.excerpt}`}
+          className={`mt-1 whitespace-pre-wrap type-body ${clamped ? "line-clamp-3" : ""} ${tokens.excerpt}`}
         >
           {/* A title or a name, as the line it is: the reading list's `referenced-by-title`. */}
           {text}
         </p>
       )}
       {clampable ? (
-        <button
+        <Button
+          variant="ghost"
           aria-expanded={expanded}
-          className={`min-h-11 text-xs font-medium ${tokens.link}`}
+          className={`type-meta ${tokens.link}`}
           onClick={() => setExpanded((open) => !open)}
-          type="button"
         >
           {expanded ? "Show less" : "Show more"}
-        </button>
+        </Button>
       ) : null}
     </>
   );
@@ -408,7 +387,7 @@ export function ReferencedByToggle({
   if (count === 0) {
     return (
       <span
-        className={`inline-flex min-h-11 shrink-0 items-center px-2 py-1 text-sm ${textMutedOnSurface}`}
+        className={`inline-flex min-h-[var(--size-control-coarse)] shrink-0 items-center px-2 py-1 type-body ${textMutedOnSurface}`}
       >
         Referenced by (0)
       </span>
@@ -416,15 +395,15 @@ export function ReferencedByToggle({
   }
 
   return (
-    <button
+    <Button
+      variant="ghost"
       aria-controls={controls}
       aria-expanded={expanded}
-      className={`flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-2 py-1 text-sm font-medium ${linkText} ${linkHoverText}`}
+      className={`shrink-0 ${linkText} ${linkHoverText}`}
       onClick={onToggle}
-      type="button"
     >
       {count === undefined ? "Referenced by" : `Referenced by (${count})`}
-    </button>
+    </Button>
   );
 }
 
@@ -434,27 +413,19 @@ export function ReferencedByToggle({
 export function ReferencedBy({
   className,
   page = false,
-  pages,
+  paging,
   reference,
   retried,
   retryRef,
   toggle,
 }: {
   className?: string;
-  /** Whether the list is drawn in the new page's Details: in the page's colours, and without the
-   *  issue's own asks, comments and messages, which that page's outline holds (`listedEdges`). */
+  /** Whether the list is drawn in Details, excluding the issue's own conversation (`listedEdges`). */
   page?: boolean;
-  /** With `page`, the pages its rows are drawn in, which Details holds (`useListPages`): how
-   *  many rows the list draws, and the control under them that draws the next ones, which says
-   *  the page's words. The control is handed how many rows the whole list holds and the element
-   *  of each row by its place, which its press moves the focus to. Without it every row is
-   *  drawn. */
-  pages?: {
+  /** The host's paging state; a press draws the next page and focuses its first new row. */
+  paging?: {
     readonly drawn: number;
-    readonly more: (
-      count: number,
-      entry: (index: number) => Element | null | undefined
-    ) => ReactNode;
+    readonly onShowMore: (entry: (index: number) => Element | null | undefined) => void;
   };
   reference: string;
   /** Notes the reader's press of Retry for the hand-off of its host (`useFocusHandOff`'s
@@ -477,15 +448,9 @@ export function ReferencedBy({
   const query = useQuery({ ...referencesQuery(reference), ...freshness });
   const edges = listedEdges(query.data?.edges, reference, page);
   const groups = groupBySource(edges ?? []);
-  const tokens = LIST_TOKENS[page ? "page" : "app"];
-  // With `page` and `pages`, the list's rows are one sequence, each source's rows in the order
-  // its card draws them, of which the list draws the first `pages.drawn`. Each source draws
-  // those of its rows that fit in what is left of that number (`rowsLeft`), in its place in the
-  // sequence, and counts every one of its rows in the list's (`rowCount`), the count the
-  // control under the list is handed. Another source of rows drawn after these takes and counts
-  // its rows the same way, and shares the list's pages, its control and its count. A card the
-  // cut falls in draws the rows before the cut, and a card after the cut is not drawn.
-  const paged = page ? pages : undefined;
+  const tokens = LIST_TOKENS;
+  // A source card may straddle the page boundary, so paging counts rows across all cards.
+  const paged = page ? paging : undefined;
   let rowCount = 0;
   if (paged !== undefined) {
     let rowsLeft = paged.drawn;
@@ -531,40 +496,39 @@ export function ReferencedBy({
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
       {toggle === undefined ? (
-        <h3 className={`text-sm font-semibold ${tokens.heading}`}>
+        <h3 className={`type-body font-semibold ${tokens.heading}`}>
           Referenced by{edges === undefined ? "" : ` (${edges.length})`}
         </h3>
       ) : null}
       {query.isPending && !failed ? (
-        <p className={`text-sm ${tokens.line}`}>Loading references…</p>
+        <p className={`type-body ${tokens.line}`}>Loading references…</p>
       ) : null}
       {failed ? (
-        <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
+        <p className={`flex flex-wrap items-center gap-2 type-body ${tokens.line}`}>
           <span>Referenced by unavailable.</span>
-          {/* Held while a read of the list is out (`heldPress`), never disabled: it keeps the
-              focus and its Tab stop, and a press of it sends nothing then. */}
-          <button
-            className={`font-medium underline ${tokens.link}`}
-            {...heldPress(query.isFetching, retry)}
+          <Button
+            variant="ghost"
+            className={`underline ${tokens.link}`}
+            held={query.isFetching}
+            onPress={retry}
             ref={retryRef}
-            type="button"
           >
             Retry
-          </button>
+          </Button>
         </p>
       ) : null}
       {edges?.length === 0 ? (
-        <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p>
+        <p className={`type-body ${tokens.line}`}>Nothing references this yet.</p>
       ) : null}
       {groups.length === 0 ? null : (
         <ul className="space-y-2">
           {groups.map((group) => (
             <li
-              className={`rounded-lg border p-3 ${tokens.row}`}
+              className={`rounded-card border p-3 ${tokens.row}`}
               data-reference-card={paged === undefined ? undefined : ""}
               key={group.key}
             >
-              <div className={`text-xs font-medium ${tokens.line}`}>
+              <div className={`type-meta font-medium ${tokens.line}`}>
                 {group.path === undefined ? (
                   <span>{group.label}</span>
                 ) : (
@@ -594,7 +558,9 @@ export function ReferencedBy({
                       data-reference-rows={paged === undefined ? undefined : rowsMark}
                       key={`${edge.node.kind}:${edge.node.id}:${edge.kind}:${edge.direction}:${edge.block?.id ?? ""}`}
                     >
-                      <div className={`flex flex-wrap items-center gap-x-1 text-xs ${tokens.line}`}>
+                      <div
+                        className={`flex flex-wrap items-center gap-x-1 type-meta ${tokens.line}`}
+                      >
                         {group.edges.length === 1 ? null : (
                           <>
                             <span>{edgeLabel(edge)}</span>
@@ -630,7 +596,7 @@ export function ReferencedBy({
                           has an empty excerpt that still names the block it links to: the row
                           then draws no excerpt rather than an empty paragraph. */}
                       {deleted !== null ? (
-                        <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
+                        <DeletedBody className="mt-1 block type-body" deleted={deleted} />
                       ) : edge.excerpt === undefined || edge.excerpt.text === "" ? null : (
                         <Excerpt
                           rendered={excerptIsBody(edge)}
@@ -649,7 +615,21 @@ export function ReferencedBy({
           ))}
         </ul>
       )}
-      {paged === undefined ? null : paged.more(rowCount, rowAt)}
+      {paged === undefined || rowCount <= paged.drawn ? null : (
+        <div className="w-full">
+          <Button
+            variant="ghost"
+            className="dispatch-inline-link underline text-text-muted"
+            data-page-chrome=""
+            onPress={() => paged.onShowMore(rowAt)}
+          >
+            <span>
+              Show more{" ("}
+              <span data-author-text="">{rowCount - paged.drawn}</span> left)
+            </span>
+          </Button>
+        </div>
+      )}
     </section>
   );
 }

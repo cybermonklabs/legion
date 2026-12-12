@@ -1008,7 +1008,9 @@ test("a newer upload that joins a run drawn keeps the run's Pin and the focus on
     );
     const pin = pinOfOlderFile();
     if (pin === null) throw new Error("the run's older file draws no Pin");
-    pin.focus();
+    act(() => {
+      pin.focus();
+    });
     expect(document.activeElement).toBe(pin);
 
     act(() => {

@@ -1,4 +1,6 @@
+import { linkText } from "@legion/design/theme/shell-classes";
 import { Fragment, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { type AgentPart, AgentParts, askResolutionParts } from "../refs/AgentName";
@@ -22,9 +24,14 @@ export interface ProsePart {
   readonly tree: DisplayTree | undefined;
 }
 
-/** One part of an event's sentence: the dashboard's own words, an agent it names, or a text of
- *  the record. */
-export type SentencePart = AgentPart | ProsePart;
+export interface LinkPart {
+  readonly label: string;
+  readonly to: string;
+  readonly className?: string;
+}
+
+/** The dashboard's words, an agent, a stored text, or a named link. */
+export type SentencePart = AgentPart | ProsePart | LinkPart;
 
 /** The text an event's payload holds at `path` (`payload.question`, `payload.resolution.reason`)
  *  as a part of the event's sentence, with the tree that rides beside the payload for it and the
@@ -99,16 +106,25 @@ function isProse(part: SentencePart): part is ProsePart {
 export function SentenceParts({
   oneLine = false,
   parts,
-  text,
 }: {
   /** The host gives the sentence one line, so a text of the record in it is cut to that line. */
   oneLine?: boolean;
   parts: readonly SentencePart[];
-  /** How the host marks up a part that is the dashboard's own words (`AgentParts`). */
-  text?: (part: string, index: number) => ReactNode;
 }): ReactNode {
   const clamped = oneLine && parts.some(isProse);
   const drawn = parts.map((part, index) => {
+    if (typeof part === "object" && "to" in part) {
+      return (
+        <Link
+          className={part.className ?? `dispatch-inline-link underline ${linkText}`}
+          // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
+          key={index}
+          to={part.to}
+        >
+          {part.label}
+        </Link>
+      );
+    }
     if (isProse(part)) {
       return (
         // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
@@ -134,12 +150,7 @@ export function SentenceParts({
         </Fragment>
       );
     }
-    const words = (
-      <AgentParts
-        parts={[part]}
-        text={text === undefined ? undefined : (written) => text(written, index)}
-      />
-    );
+    const words = <AgentParts parts={[part]} />;
     return (
       // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
       <Fragment key={index}>

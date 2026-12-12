@@ -1,10 +1,9 @@
 import { afterEach, beforeAll, expect, jest, type Mock, mock, test } from "bun:test";
 import type { AgentStreamSettingsReported } from "@legion/contracts";
-import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { onFakeClock, realClock, tick } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
-// biome-ignore lint/style/noRestrictedImports: the same-task pair a closed select's own key makes (`stepWithKey`), and the blur that leaves a picker
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -22,7 +21,11 @@ beforeAll(async () => {
  *  lines under the row show, which quote no reply here. */
 type Props = ComponentProps<typeof SessionSettings> & { status: string | undefined };
 
-afterEach(cleanup);
+afterEach(async () => {
+  await act(async () => {
+    cleanup();
+  });
+});
 
 /** The models a session lists, in its own order: two providers interleaved, and a custom
  *  provider's id holding an `@` and a trailing `:<level>`, which a pick must hand on unchanged. */
@@ -97,76 +100,146 @@ function renderSettings(props: Partial<Omit<Props, "onPick">> = {}): Header {
   };
 }
 
-function picker(name: "Model" | "Thinking level"): HTMLSelectElement {
-  return screen.getByRole("combobox", { name }) as HTMLSelectElement;
+function picker(name: "Model" | "Thinking level"): HTMLButtonElement {
+  return screen.getByRole("combobox", { name }) as HTMLButtonElement;
 }
 
-/** Whether a pending switch holds the picker: `aria-disabled`, so it keeps focus and its keys. */
-function held(select: HTMLSelectElement): boolean {
+/** A held trigger keeps its native button enabled, so focus and its keyboard candidate survive. */
+function held(select: HTMLButtonElement): boolean {
   return select.getAttribute("aria-disabled") === "true";
 }
 
-/** A step from the select's own key: browsers dispatch `change` in the task of the key that
- *  stepped the closed select, which is what tells it from a pick. */
-function stepWithKey(select: HTMLSelectElement, value: string): void {
-  // The browser dispatches `change` in the task of the key that stepped the closed select, and
-  // that one task is what tells a step from a pick: user-event's `selectOptions` is a pointer's
-  // pick, and its keyboard and its pick are separate interactions with a task between them.
-  fireEvent.keyDown(select, { key: "ArrowDown" });
-  fireEvent.change(select, { target: { value } });
+/** The library's visible, focused choice in this trigger's popup, or its reported closed face. */
+function shownChoice(select: HTMLButtonElement): string {
+  const popupId = select.getAttribute("aria-controls");
+  const popup = popupId === null ? null : document.getElementById(popupId);
+  if (popup === null) return select.textContent ?? "";
+  const option = popup.querySelector<HTMLElement>('[role="option"][data-highlighted]');
+  expect(option).not.toBeNull();
+  expect(option).toHaveFocus();
+  return option?.textContent ?? "";
 }
 
-// The header shows the model and thinking level the session reports now (INFRA-195), and offers
-// a native picker for each where the session runs `/model` and `/effort` from Dispatch.
-test("the header shows the session's reported model and thinking level, with a picker for each", () => {
-  const header = renderSettings();
-
-  const model = picker("Model");
-  expect(model.value).toBe("anthropic/model-a");
-  expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
-  // One group per provider, in the order the session first lists each, models in its order.
-  expect(
-    [...model.querySelectorAll("optgroup")].map((group) => [
-      group.label,
-      [...group.querySelectorAll("option")].map((option) => option.textContent),
-    ])
-  ).toEqual([
-    ["anthropic", ["anthropic/model-a", "anthropic/model-b"]],
-    ["openai", ["openai/model-c"]],
-    ["custom", ["custom/model@v2:high"]],
-  ]);
-  const thinking = picker("Thinking level");
-  expect(thinking.value).toBe("auto");
-  expect([...thinking.options].map((option) => option.textContent)).toEqual([
-    "auto",
-    "low",
-    "high",
-  ]);
-  expect(screen.getByTestId("agent-session-thinking").textContent).toBe("auto");
-  expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
-  expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument();
-
-  // A change made anywhere else (the terminal, a fallback) shows with no turn run: here a fallback
-  // model the session does not list, and a model whose thinking runs at its default.
-  header.update({
-    view: reportedView({
-      model: "openai/fallback",
-      thinking: { level: null, levels: ["low", "high"] },
-    }),
+/** Open at the report, then move the library's highlight with real arrows, never a pick. */
+async function stepWithKey(
+  user: UserEvent,
+  select: HTMLButtonElement,
+  value: string
+): Promise<void> {
+  if (select.getAttribute("aria-expanded") !== "true") {
+    act(() => select.focus());
+    await tick(0);
+    await user.keyboard("{ArrowDown}");
+    await tick(0);
+    await waitFor(() => expect(shownChoice(select)).toBe(select.textContent));
+  }
+  const popup = await screen.findByRole("listbox", {
+    name: select.getAttribute("aria-label") ?? "",
   });
-  expect(picker("Model").value).toBe("openai/fallback");
-  expect(screen.getByTestId("agent-session-model").textContent).toBe("openai/fallback");
-  expect(
-    [...picker("Model").querySelectorAll('optgroup[label="openai"] option')].map(
-      (option) => option.textContent
-    )
-  ).toEqual(["openai/model-c", "openai/fallback"]);
-  expect(picker("Thinking level").value).toBe("");
-  const shownLevel = screen.getByTestId("agent-session-thinking") as HTMLOptionElement;
-  expect(shownLevel.textContent).toBe("model default");
-  expect(shownLevel.disabled).toBe(true);
-  expect(header.onPick).not.toHaveBeenCalled();
-});
+  await waitFor(() => expect(select).toHaveAttribute("aria-controls", popup.id));
+  expect(popup).not.toBeNull();
+  const options = within(popup).getAllByRole("option");
+  const from = options.findIndex((option) => option.hasAttribute("data-highlighted"));
+  const to = options.findIndex((option) => option.textContent === value);
+  expect(from).toBeGreaterThanOrEqual(0);
+  expect(to).toBeGreaterThanOrEqual(0);
+  const steps = to - from;
+  if (steps !== 0) {
+    await user.keyboard((steps > 0 ? "{ArrowDown}" : "{ArrowUp}").repeat(Math.abs(steps)));
+    await tick(0);
+  }
+  expect(shownChoice(select)).toBe(value);
+}
+
+async function pickWithPointer(
+  user: UserEvent,
+  select: HTMLButtonElement,
+  value: string
+): Promise<void> {
+  await user.click(select);
+  await tick(0);
+  const popup = await screen.findByRole("listbox", {
+    name: select.getAttribute("aria-label") ?? "",
+  });
+  await waitFor(() => expect(select).toHaveAttribute("aria-controls", popup.id));
+  expect(popup).not.toBeNull();
+  await user.click(within(popup).getByRole("option", { name: value }));
+  await tick(0);
+  await waitFor(() => expect(select).toHaveAttribute("aria-expanded", "false"));
+}
+
+// The reported value stays in SelectValue while the popup offers the provider groups in order.
+test("the header shows the session's reported model and thinking level, with a picker for each", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const header = renderSettings();
+
+    const model = picker("Model");
+    expect(shownChoice(model)).toBe("anthropic/model-a");
+    expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
+    await user.click(model);
+    await tick(0);
+    expect(
+      within(await screen.findByRole("listbox", { name: "Model" }))
+        .getAllByRole("group")
+        .map((group) => [
+          document.getElementById(group.getAttribute("aria-labelledby") ?? "")?.textContent,
+          within(group)
+            .getAllByRole("option")
+            .map((option) => option.textContent),
+        ])
+    ).toEqual([
+      ["anthropic", ["anthropic/model-a", "anthropic/model-b"]],
+      ["openai", ["openai/model-c"]],
+      ["custom", ["custom/model@v2:high"]],
+    ]);
+    await user.keyboard("{Escape}");
+    await tick(0);
+    const thinking = picker("Thinking level");
+    expect(shownChoice(thinking)).toBe("auto");
+    await user.click(thinking);
+    await tick(0);
+    expect(
+      within(await screen.findByRole("listbox", { name: "Thinking level" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["auto", "low", "high"]);
+    await user.keyboard("{Escape}");
+    await tick(0);
+    expect(screen.getByTestId("agent-session-thinking").textContent).toBe("auto");
+    expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("agent-switch-status")).not.toBeInTheDocument();
+
+    // A fallback joins its provider's options; the default thinking level remains non-pickable.
+    header.update({
+      view: reportedView({
+        model: "openai/fallback",
+        thinking: { level: null, levels: ["low", "high"] },
+      }),
+    });
+    expect(shownChoice(picker("Model"))).toBe("openai/fallback");
+    expect(screen.getByTestId("agent-session-model").textContent).toBe("openai/fallback");
+    await user.click(picker("Model"));
+    await tick(0);
+    expect(
+      within(await screen.findByRole("group", { name: "openai" }))
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).toEqual(["openai/model-c", "openai/fallback"]);
+    await user.keyboard("{Escape}");
+    await tick(0);
+    expect(shownChoice(picker("Thinking level"))).toBe("model default");
+    expect(screen.getByTestId("agent-session-thinking").textContent).toBe("model default");
+    await user.click(picker("Thinking level"));
+    await tick(0);
+    expect(await screen.findByRole("option", { name: "model default" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await user.keyboard("{Escape}");
+    await tick(0);
+    expect(header.onPick).not.toHaveBeenCalled();
+  }));
 
 // A session that reports less, or cannot switch from Dispatch, says why in the header.
 test("a session that cannot switch here shows what it reports, no picker, and why", () => {
@@ -216,55 +289,96 @@ test("a header picker's arrows pick nothing, Enter picks once, and leaving drops
     const header = renderSettings();
 
     const model = picker("Model");
-    stepWithKey(model, "openai/model-c");
-    stepWithKey(model, "anthropic/model-b");
-    expect(picker("Model").value).toBe("anthropic/model-b");
+    await stepWithKey(user, model, "openai/model-c");
+    await stepWithKey(user, model, "anthropic/model-b");
+    expect(shownChoice(picker("Model"))).toBe("anthropic/model-b");
     await tick(20);
     expect(header.onPick).not.toHaveBeenCalled();
     // The shown value stays the reported one.
     expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
 
     // Leaving the picker without Enter puts it back on the reported model.
-    // user-event has no form for leaving a control: its `tab` would move focus somewhere else.
-    fireEvent.blur(picker("Model"));
-    expect(picker("Model").value).toBe("anthropic/model-a");
+    await user.tab();
+    await tick(0);
+    expect(shownChoice(picker("Model"))).toBe("anthropic/model-a");
     expect(header.onPick).not.toHaveBeenCalled();
 
     // A new reported value drops a step taken from the old one.
-    stepWithKey(picker("Thinking level"), "low");
-    expect(picker("Thinking level").value).toBe("low");
+    await stepWithKey(user, picker("Thinking level"), "low");
+    expect(shownChoice(picker("Thinking level"))).toBe("low");
     header.update({
       view: reportedView({ thinking: { level: "high", levels: ["auto", "low", "high"] } }),
     });
-    expect(picker("Thinking level").value).toBe("high");
+    await tick(0);
+    expect(shownChoice(picker("Thinking level"))).toBe("high");
     expect(header.onPick).not.toHaveBeenCalled();
 
     // Enter picks the stepped choice, once, the id exactly as the session listed it.
-    stepWithKey(picker("Model"), "custom/model@v2:high");
-    // Enter reaches the focused element, and a click on a closed select focuses it and picks
-    // nothing: the select's handlers are its change, its keys and its blur.
+    await stepWithKey(user, picker("Model"), "custom/model@v2:high");
     await user.click(picker("Model"));
+    await tick(0);
+    expect(shownChoice(picker("Model"))).toBe("custom/model@v2:high");
+    expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
+    expect(header.onPick).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
+    await tick(0);
     expect(header.onPick).toHaveBeenCalledWith({ kind: "model", value: "custom/model@v2:high" });
     expect(header.onPick).toHaveBeenCalledTimes(1);
     // The picker shows the reported model again until the session reports the switch.
-    expect(picker("Model").value).toBe("anthropic/model-a");
+    expect(shownChoice(picker("Model"))).toBe("anthropic/model-a");
   } finally {
     realClock();
   }
 });
 
-// A change no key on the select made - the pointer's, or a pick in the native popup - is a pick
-// made, and picks at once.
-test("a header picker's pointer change picks at once", async () => {
-  const user = userEvent.setup();
-  const header = renderSettings();
+// A pointer's option click commits at once.
+test("a header picker's pointer change picks at once", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const header = renderSettings();
 
-  await user.selectOptions(picker("Thinking level"), "low");
-  expect(header.onPick).toHaveBeenCalledWith({ kind: "thinking", value: "low" });
-  expect(header.onPick).toHaveBeenCalledTimes(1);
-  expect(picker("Thinking level").value).toBe("auto");
-});
+    await pickWithPointer(user, picker("Thinking level"), "low");
+    expect(header.onPick).toHaveBeenCalledWith({ kind: "thinking", value: "low" });
+    expect(header.onPick).toHaveBeenCalledTimes(1);
+    expect(shownChoice(picker("Thinking level"))).toBe("auto");
+  }));
+
+test("closed typeahead shows the library's match and waits for Enter at each picker", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    for (const { letter, name, reported, request } of [
+      {
+        letter: "o",
+        name: "Model" as const,
+        reported: "anthropic/model-a",
+        request: { kind: "model" as const, value: "openai/model-c" },
+      },
+      {
+        letter: "h",
+        name: "Thinking level" as const,
+        reported: "auto",
+        request: { kind: "thinking" as const, value: "high" },
+      },
+    ]) {
+      const header = renderSettings();
+      const trigger = picker(name);
+      act(() => trigger.focus());
+      await tick(0);
+      await user.keyboard(letter);
+      await tick(0);
+      await waitFor(() => expect(shownChoice(trigger)).toBe(request.value));
+      expect(trigger.textContent).toBe(reported);
+      expect(header.onPick).not.toHaveBeenCalled();
+      await user.keyboard("{Enter}");
+      await tick(0);
+      expect(header.onPick.mock.calls).toEqual([[request]]);
+      expect(trigger).toHaveFocus();
+      expect(shownChoice(trigger)).toBe(reported);
+      await act(async () => {
+        cleanup();
+      });
+    }
+  }));
 
 // While a switch waits a held picker keeps focus - `aria-disabled`, never `disabled` - but no
 // pick on it picks: a pointer's pick snaps back to the reported value, and Enter on a step leaves
@@ -280,23 +394,28 @@ test("a held picker keeps focus and its keys, and no pick on it picks", async ()
     expect(picker("Model").disabled).toBe(false);
     expect(picker("Thinking level").disabled).toBe(false);
 
-    await user.selectOptions(picker("Model"), "openai/model-c");
-    await user.selectOptions(picker("Thinking level"), "low");
+    await pickWithPointer(user, picker("Model"), "openai/model-c");
+    await pickWithPointer(user, picker("Thinking level"), "low");
     await tick(20);
-    expect(picker("Model").value).toBe("anthropic/model-a");
-    expect(picker("Thinking level").value).toBe("auto");
-    stepWithKey(picker("Thinking level"), "low");
+    expect(shownChoice(picker("Model"))).toBe("anthropic/model-a");
+    expect(shownChoice(picker("Thinking level"))).toBe("auto");
+    await stepWithKey(user, picker("Thinking level"), "low");
     await user.click(picker("Thinking level"));
+    await tick(0);
+    expect(shownChoice(picker("Thinking level"))).toBe("low");
+    expect(screen.getByTestId("agent-session-thinking").textContent).toBe("auto");
+    expect(header.onPick).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
     await tick(20);
-    expect(picker("Thinking level").value).toBe("low");
+    expect(shownChoice(picker("Thinking level"))).toBe("low");
+    expect(screen.getByTestId("agent-session-thinking").textContent).toBe("auto");
     expect(header.onPick).not.toHaveBeenCalled();
-    // user-event has no form for leaving a control: its `tab` would move focus somewhere else.
-    fireEvent.blur(picker("Thinking level"));
-    expect(picker("Thinking level").value).toBe("auto");
+    await user.tab();
+    await tick(0);
+    expect(shownChoice(picker("Thinking level"))).toBe("auto");
     expect(header.onPick).not.toHaveBeenCalled();
     // Nothing the session has not reported shows.
-    expect(picker("Model").value).toBe("anthropic/model-a");
+    expect(shownChoice(picker("Model"))).toBe("anthropic/model-a");
   } finally {
     realClock();
   }
@@ -310,30 +429,37 @@ test("a held picker's steps survive the switch, and Enter after it ends picks th
   try {
     const header = renderSettings();
 
-    await user.selectOptions(picker("Model"), "openai/model-c");
+    await pickWithPointer(user, picker("Model"), "openai/model-c");
     expect(header.onPick).toHaveBeenCalledTimes(1);
     header.update({ pending: true, status: "Switching model to openai/model-c…" });
     expect(held(picker("Thinking level"))).toBe(true);
 
-    stepWithKey(picker("Thinking level"), "low");
-    stepWithKey(picker("Thinking level"), "high");
-    expect(picker("Thinking level").value).toBe("high");
+    await stepWithKey(user, picker("Thinking level"), "low");
+    await stepWithKey(user, picker("Thinking level"), "high");
+    expect(shownChoice(picker("Thinking level"))).toBe("high");
     await user.click(picker("Thinking level"));
+    await tick(0);
+    expect(shownChoice(picker("Thinking level"))).toBe("high");
+    expect(screen.getByTestId("agent-session-thinking").textContent).toBe("auto");
+    expect(header.onPick).toHaveBeenCalledTimes(1);
     await user.keyboard("{Enter}");
     await tick(20);
     expect(header.onPick).toHaveBeenCalledTimes(1);
-    expect(picker("Thinking level").value).toBe("high");
+    expect(shownChoice(picker("Thinking level"))).toBe("high");
+    expect(screen.getByTestId("agent-session-thinking").textContent).toBe("auto");
     expect(screen.getByTestId("agent-switch-status").textContent).toBe(
       "Switching model to openai/model-c…"
     );
 
     header.update({ pending: false, status: "The session answered: Model set to openai/model-c." });
+    await tick(0);
     expect(held(picker("Thinking level"))).toBe(false);
-    expect(picker("Thinking level").value).toBe("high");
+    expect(shownChoice(picker("Thinking level"))).toBe("high");
     expect(header.onPick).toHaveBeenCalledTimes(1);
 
     // The picker still holds focus from the step above, so Enter reaches it.
     await user.keyboard("{Enter}");
+    await tick(0);
     expect(header.onPick).toHaveBeenLastCalledWith({ kind: "thinking", value: "high" });
     expect(header.onPick).toHaveBeenCalledTimes(2);
     expect(header.onPick.mock.calls).toEqual([
@@ -380,26 +506,47 @@ test("the line draws the session's reply through the renderer, with a working li
 
 // A step taken while held survives the switch's end only where its picker's value did not move:
 // a new value the session reported for that picker drops the step, and the other picker's stays.
-test("a held picker's step gives way to a new value the session reports for that picker", async () => {
-  const user = userEvent.setup();
-  const header = renderSettings({ pending: true });
+test("a held picker's step gives way to a new value the session reports for that picker", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const header = renderSettings({ pending: true });
 
-  stepWithKey(picker("Thinking level"), "low");
-  stepWithKey(picker("Model"), "anthropic/model-b");
-  expect(picker("Thinking level").value).toBe("low");
-  expect(picker("Model").value).toBe("anthropic/model-b");
+    await stepWithKey(user, picker("Thinking level"), "low");
+    expect(shownChoice(picker("Thinking level"))).toBe("low");
+    expect(screen.getByTestId("agent-session-thinking").textContent).toBe("auto");
+    expect(header.onPick).not.toHaveBeenCalled();
+    header.update({
+      pending: false,
+      view: reportedView({ thinking: { level: "high", levels: ["auto", "low", "high"] } }),
+    });
+    await tick(0);
+    expect(shownChoice(picker("Thinking level"))).toBe("high");
+    await waitFor(() => expect(picker("Thinking level")).toHaveFocus());
+    await user.click(picker("Thinking level"));
+    await tick(0);
+    await user.keyboard("{Enter}");
+    await tick(0);
+    expect(header.onPick).not.toHaveBeenCalled();
 
-  header.update({
-    pending: false,
-    view: reportedView({ thinking: { level: "high", levels: ["auto", "low", "high"] } }),
-  });
-  expect(picker("Thinking level").value).toBe("high");
-  expect(picker("Model").value).toBe("anthropic/model-b");
-
-  await user.click(picker("Thinking level"));
-  await user.keyboard("{Enter}");
-  expect(header.onPick).not.toHaveBeenCalled();
-  await user.click(picker("Model"));
-  await user.keyboard("{Enter}");
-  expect(header.onPick.mock.calls).toEqual([[{ kind: "model", value: "anthropic/model-b" }]]);
-});
+    // The same thinking-only report must not discard a choice in the other picker.
+    header.update({ pending: true, view: reportedView() });
+    await tick(0);
+    await waitFor(() => expect(picker("Thinking level")).toHaveFocus());
+    await stepWithKey(user, picker("Model"), "anthropic/model-b");
+    expect(shownChoice(picker("Model"))).toBe("anthropic/model-b");
+    expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
+    expect(header.onPick).not.toHaveBeenCalled();
+    header.update({
+      pending: false,
+      view: reportedView({ thinking: { level: "high", levels: ["auto", "low", "high"] } }),
+    });
+    await tick(0);
+    expect(shownChoice(picker("Thinking level"))).toBe("high");
+    expect(shownChoice(picker("Model"))).toBe("anthropic/model-b");
+    expect(header.onPick).not.toHaveBeenCalled();
+    await user.click(picker("Model"));
+    await tick(0);
+    await user.keyboard("{Enter}");
+    await tick(0);
+    expect(header.onPick.mock.calls).toEqual([[{ kind: "model", value: "anthropic/model-b" }]]);
+  }));

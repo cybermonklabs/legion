@@ -317,7 +317,7 @@ function SessionQueueBlocker({
   if (late === undefined) return null;
   return (
     <div className="flex flex-wrap items-center gap-3">
-      <p className="text-sm" role="status">
+      <p className="type-body" role="status">
         {late.kind === composerSend.name
           ? "Waiting for an earlier message to this agent."
           : "Waiting for an earlier change to this session."}

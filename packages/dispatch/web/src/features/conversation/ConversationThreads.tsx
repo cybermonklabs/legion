@@ -1,5 +1,4 @@
 import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
-import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { api } from "../../api/client";
@@ -363,7 +362,7 @@ function AgentExchangeReply({
             : (blocks) => onQuoteReply(agentReplyTo(agent, read, reply), blocks)
         }
       >
-        <div className={textPrimaryOnCanvas}>
+        <div className="text-text">
           <PostBody
             deleted={postDeletion(reply)}
             markdown={reply.body}

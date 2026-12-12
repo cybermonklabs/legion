@@ -8,9 +8,9 @@ The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-
 
 ## Which steps run in the pool, and in which group
 
-lint queues its twenty-nine independent check commands through the harness pool, longest first,
+lint queues its thirty independent check commands through the harness pool, longest first,
 each multi-line script an exported shell function as in envoy-go-build, in two groups.
-Twenty-four are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step,
+Twenty-five are queued after checkout, Setup Bun, `bun install`, the bun.lock check, the base step,
 the base-commit fetch and setup-bazel: the install gives them node_modules; the bun.lock check rewrites
 bun.lock, which check-playwright-version.sh and the tree-wide scans read; on a merge group the base
 step finds main's commit under the group and fetches it; the fetch step fetches each base commit
@@ -144,3 +144,9 @@ It does not filter packages by the changed paths and does not write into the che
 A difference or a failed Gazelle command fails lint and therefore ci-ok.
 The fix is `bazel run //:gazelle` from the repository root, followed by committing the BUILD.bazel files it writes.
 It runs in the pool, first in the command queued after the `go-notices` restore and before the inventory cases, with the caches ci-caches.yaml fills, and before the pool's wait.
+
+## Why the UI census runs in lint
+
+`packages/dispatch/web/scripts/census-ui.ts --lint` runs `@legion/design`'s AST and stylesheet census over Dispatch (`packages/dispatch/web/src`) and the document editor (`packages/proof-editor/src`) with no allowlist and no count baseline.
+It refuses hand-written controls outside `@legion/design`, raw or off-scale colour, typography, spacing, radius and z-index values, free-element props on React components, and required card/row headers that bypass `CardHeader` or `Row`.
+Running it in the `lint` job's first harness pool group enforces the same check on every pull request and merge group that `packages/dispatch`'s `bun run lint` runs locally, taking under two seconds with zero extra runner cost.

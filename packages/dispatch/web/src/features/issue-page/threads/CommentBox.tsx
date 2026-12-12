@@ -82,7 +82,6 @@ export function CommentBox({
           onLeave?.();
         }}
         owner={owner}
-        palette="page"
         replyParent={parent}
         replyTo={replyTo}
         standing={onLeave === undefined}
@@ -128,7 +127,6 @@ export function CommentEditBox({
       onClose={onLeave}
       onSent={onLeave}
       owner={owner}
-      palette="page"
       saveEdit={async (comment, save) => {
         const saved = await save();
         await readAfterOwnEdit(queryClient, ["comments", issueKey], comment);

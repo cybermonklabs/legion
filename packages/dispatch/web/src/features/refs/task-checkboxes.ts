@@ -1,3 +1,5 @@
+import { createCheckbox } from "@legion/design/dom";
+
 /**
  * Draws a checkbox for every GFM task item (`- [x] done`, `- [ ] todo`) under `root`, ticked as
  * its source is. The schema writes a task item as `<li data-item-type="task" data-checked="…">`
@@ -20,11 +22,11 @@ export function drawTaskCheckboxes(root: HTMLElement): void {
     if (paragraph === null) {
       continue;
     }
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.disabled = true;
+    const box = createCheckbox(root.ownerDocument, {
+      checked: item.getAttribute("data-checked") === "true",
+      disabled: true,
+    });
     box.setAttribute("data-markdown-task-checkbox", "");
-    box.defaultChecked = item.getAttribute("data-checked") === "true";
     paragraph.prepend(box);
   }
 }

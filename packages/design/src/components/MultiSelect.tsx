@@ -11,7 +11,6 @@ import {
   useState,
 } from "react";
 import { inputMethodKey } from "../hooks/inputMethodKey";
-import { type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
 import { Button } from "./Button";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
@@ -19,6 +18,7 @@ import { FieldControl } from "./Field";
 import { focusLost } from "./focus-place";
 import { heldPress } from "./held-press";
 import { Popover, PopoverPopup, PopoverTrigger } from "./Popover";
+import { type PanelDismissal, scrollToShow, shownSpan } from "./panel-geometry";
 import { useSurface } from "./surface";
 import { TruncatedText } from "./TruncatedText";
 

@@ -1,6 +1,7 @@
+import { Button } from "@legion/design/components/Button";
 import { EmptyState } from "@legion/design/components/EmptyState";
-import { heldPress } from "@legion/design/components/held-press";
 import { LabelPill } from "@legion/design/components/Pill";
+import { Row } from "@legion/design/components/Row";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -8,8 +9,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "@legion/design/theme/shell-classes";
@@ -113,65 +112,70 @@ function BroadcastRecipientRow({
     latest?.state === "pending" && Date.now() - Date.parse(latest.createdAt) > CLAIM_LEASE_MS;
   const capabilities = capabilitiesForTarget(recipient.message.target, liveAgents);
   return (
-    <article aria-label={label} className={`rounded-xl border p-3 ${card} ${borderDefault}`}>
-      <h3 className={`text-sm font-semibold ${textPrimaryOnCanvas}`}>
-        <AgentName
-          className="break-words"
-          sessionId={recipient.session_id}
-          storedTitle={undefined}
-        />
-      </h3>
-      {latest === undefined ? (
-        <p className={`mt-2 text-sm font-semibold ${dangerText}`}>
-          <AgentParts
-            parts={["Not sent to ", recipientAgent, ": no delivery attempt was recorded."]}
+    <article aria-label={label} className={`rounded-card border p-3 ${card} ${borderDefault}`}>
+      <Row sizing="content">
+        <h3 className={`type-body font-semibold ${textPrimaryOnCanvas}`}>
+          <AgentName
+            className="break-words"
+            sessionId={recipient.session_id}
+            storedTitle={undefined}
           />
-        </p>
-      ) : (
-        <DeliveryStatus
-          answeredBy={answeredBy}
-          deliveries={attempts}
-          retryRow={answeredBy === undefined && latest.state === "failed"}
-          targetName={recipientAgent}
-        />
-      )}
-      {answeredBy !== undefined || latest?.state === "sent" ? null : latest?.state === "failed" ? (
-        // A failure is settled news: the same-mode retry, which `DeliveryRetry` offers on the
-        // attempt's own `isSafeRetry`, and, since nothing is outstanding, the mode-change sends too.
-        <DeliveryRetry
-          canAside={capabilities?.includes("aside") !== false}
-          canBtw={capabilities?.includes("btw") !== false}
-          canSteer={capabilities?.includes("steer") !== false}
-          latest={latest}
-          onRetry={retry.mutate}
-          retrying={retry.isPending}
-          targetName={recipientAgent}
-        />
-      ) : latest === undefined || stranded ? (
-        // Outstanding, and nobody is carrying it. Only the attempt's own mode is offered: the
-        // frame may already have reached the agent, and a repeat of the same mode is recognised
-        // by its dedupe key while a different mode is a new key - that would be a second delivery.
-        // While the retry is out, Retry is held (`heldPress`), not disabled: it keeps the focus
-        // and its Tab stop, and a press of it sends nothing.
-        <div className="mt-3">
-          <button
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            {...heldPress(retry.isPending, () => retry.mutate(latest?.delivery ?? delivery))}
-            type="button"
-          >
-            Retry
-          </button>
-          <p className={`mt-1 text-xs ${textMutedOnCanvas}`}>
-            {strandedRetryGuidance(latest?.delivery ?? delivery, latest?.createdAt)}
+        </h3>
+        {latest === undefined ? (
+          <p className={`mt-2 type-body font-semibold ${dangerText}`}>
+            <AgentParts
+              parts={["Not sent to ", recipientAgent, ": no delivery attempt was recorded."]}
+            />
           </p>
-        </div>
-      ) : null}
+        ) : (
+          <DeliveryStatus
+            answeredBy={answeredBy}
+            deliveries={attempts}
+            retryRow={answeredBy === undefined && latest.state === "failed"}
+            targetName={recipientAgent}
+          />
+        )}
+        {answeredBy !== undefined || latest?.state === "sent" ? null : latest?.state ===
+          "failed" ? (
+          // A failure is settled news: the same-mode retry, which `DeliveryRetry` offers on the
+          // attempt's own `isSafeRetry`, and, since nothing is outstanding, the mode-change sends too.
+          <DeliveryRetry
+            canAside={capabilities?.includes("aside") !== false}
+            canBtw={capabilities?.includes("btw") !== false}
+            canSteer={capabilities?.includes("steer") !== false}
+            latest={latest}
+            onRetry={retry.mutate}
+            retrying={retry.isPending}
+            targetName={recipientAgent}
+          />
+        ) : latest === undefined || stranded ? (
+          // Outstanding, and nobody is carrying it. Only the attempt's own mode is offered: the
+          // frame may already have reached the agent, and a repeat of the same mode is recognised
+          // by its dedupe key while a different mode is a new key - that would be a second delivery.
+          <div className="mt-3">
+            <Button
+              held={retry.isPending}
+              onPress={() => retry.mutate(latest?.delivery ?? delivery)}
+              type="button"
+              variant="secondary"
+            >
+              Retry
+            </Button>
+            <p className={`mt-1 type-meta ${textMutedOnCanvas}`}>
+              {strandedRetryGuidance(latest?.delivery ?? delivery, latest?.createdAt)}
+            </p>
+          </div>
+        ) : null}
+      </Row>
       {replies.map((reply) => (
         <div className={`mt-2 border-t pt-2 ${borderDefault}`} key={reply.id}>
-          <p className={`flex items-baseline gap-2 text-xs ${textSecondaryOnCanvas}`}>
+          <Row
+            className={`flex items-baseline gap-2 type-meta ${textSecondaryOnCanvas}`}
+            sizing="content"
+          >
             <AgentName actor={reply.author} className="font-semibold" inline />
             <Timestamp at={reply.created_at} />
-          </p>
+          </Row>
           <div className={textPrimaryOnCanvas}>
             <MarkdownBody
               markdown={reply.body}
@@ -211,28 +215,31 @@ export function BroadcastPage(): ReactNode {
   const broadcastMode = deliveryMode(sent.delivery) ?? "steer";
   return (
     <section aria-label="Broadcast">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents/broadcasts">
+      <header className={`mb-6 border-b pb-4 ${borderDefault}`}>
+        <Link className={`type-body ${linkText} ${linkHoverText}`} to="/agents/broadcasts">
           ← All broadcasts
         </Link>
-        <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
+        <h1 className={`mt-1 type-title font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
           Broadcast to {recipients.length} {recipients.length === 1 ? "agent" : "agents"}
         </h1>
-        <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
+        <Row
+          className={`mt-1 flex flex-wrap items-center gap-2 type-body ${textMutedOnCanvas}`}
+          sizing="content"
+        >
           <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
           <AgentName actor={sent.author} inline />
           <Timestamp at={sent.created_at} />
           <span>
             {answeredCount(recipients)} of {recipients.length} answered
           </span>
-        </p>
+        </Row>
         {/* No `source`: why a broadcast's own body is no record is the reading list's
             `broadcast-sent-body` (`DISPATCH_READING_SURFACES`). */}
         <div className={`mt-2 ${textPrimaryOnCanvas}`}>
           <MarkdownBody markdown={sent.body} surface="broadcast-sent-body" tree={sent.body_tree} />
         </div>
         {excluded.length === 0 ? null : (
-          <p className={`mt-2 text-sm ${dangerText}`}>
+          <p className={`mt-2 type-body ${dangerText}`}>
             <AgentParts
               parts={excludedParts(
                 excluded.map((item) => ({

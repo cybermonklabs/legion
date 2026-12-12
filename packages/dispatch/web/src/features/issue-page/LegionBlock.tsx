@@ -6,15 +6,12 @@ import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { issueStepsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import { pageFailedText } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { standsFailed } from "../refs/reference-target";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { TimeValue } from "./history-entries";
 import { type LegionPlacePart, legionBlockOf, waitReadsDocuments } from "./legion-block";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
-import { ROW_LINK } from "./row-references";
 
 /** The block's words (`page-words.ts`). */
 const LEGION = CONTROL_LABELS.legion;
@@ -44,7 +41,7 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
             <span {...pageChrome}>{LEGION.waits_on_person}</span>
           ) : (
             <Link
-              className={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
+              className="dispatch-inline-link underline decoration-border-strong underline-offset-4 text-text"
               to={part.href}
               {...pageChrome}
             >
@@ -52,7 +49,7 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
             </Link>
           )}
           {part.members.length === 0 ? null : (
-            <span className={pageQuietText} data-legion-wait="">
+            <span className="text-text-muted" data-legion-wait="">
               {part.members.map((member, index) => (
                 // biome-ignore lint/suspicious/noArrayIndexKey: two members can hold one text, so a member's place is its identity
                 <Fragment key={index}>
@@ -126,7 +123,7 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
       data-testid="legion-block"
     >
       <h2
-        className={`text-sm font-semibold outline-none ${pageInkText}`}
+        className="type-body font-semibold outline-none text-text"
         ref={heading}
         tabIndex={-1}
         {...pageChrome}
@@ -135,23 +132,23 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
       </h2>
       {block === null ? null : (
         <>
-          <p className={`text-sm ${pageInkText}`} data-legion-line="phase">
+          <p className="type-body text-text" data-legion-line="phase">
             <span className="font-semibold" {...pageChrome}>
               {block.phase}
             </span>{" "}
-            <span className={pageMutedText} {...pageChrome}>
+            <span className="text-text-muted" {...pageChrome}>
               {block.since.before ? LEGION.since_before : LEGION.since}
             </span>{" "}
             <TimeValue at={block.since.at} />
           </p>
           {block.roles.length === 0 ? null : (
-            <ul className={`flex min-w-0 flex-col text-sm ${pageInkText}`}>
+            <ul className="flex min-w-0 flex-col type-body text-text">
               {block.roles.map((role) => (
                 // The server lists each role once, and a role the page has a word for is never
                 // its own text, so a role's name is its identity.
                 <li className="min-w-0 [overflow-wrap:anywhere]" key={role.name}>
                   <span {...(role.own ? authorText : pageChrome)}>{role.name}</span>{" "}
-                  <span className={pageMutedText} {...pageChrome}>
+                  <span className="text-text-muted" {...pageChrome}>
                     {role.state}
                   </span>
                 </li>
@@ -160,7 +157,7 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
           )}
           {block.place.length === 0 ? null : (
             <p
-              className={`min-w-0 text-sm [overflow-wrap:anywhere] ${pageInkText}`}
+              className="min-w-0 type-body [overflow-wrap:anywhere] text-text"
               data-legion-line="place"
             >
               {block.place.map((part, index) => (
@@ -173,7 +170,7 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
           )}
           {block.read === null ? null : (
             <p
-              className={`text-xs ${block.read.failed ? pageFailedText : pageQuietText}`}
+              className={`type-meta ${block.read.failed ? "text-danger" : "text-text-muted"}`}
               data-legion-line="read"
             >
               <span {...pageChrome}>

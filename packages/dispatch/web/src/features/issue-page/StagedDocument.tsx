@@ -236,7 +236,7 @@ export function EditorBox({
   return (
     <div className="min-w-0 [overflow-anchor:none]">
       <div
-        className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain [&_.ProseMirror]:[overflow-wrap:anywhere]!"
+        className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,calc(var(--space-1)*0))-var(--issue-composer-height,calc(var(--space-1)*0)))] overflow-y-auto overscroll-contain [&_.ProseMirror]:[overflow-wrap:anywhere]!"
         ref={box}
         {...(takesTyping ? KEPT_OUT : NAMED_REGION)}
         {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}

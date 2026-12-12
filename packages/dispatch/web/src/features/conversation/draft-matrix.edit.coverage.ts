@@ -151,7 +151,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[3],
   }),
   ...answers(
-    "ConversationTab | CommentTurn | conditional | <section hidden={phoneThread === undefined}>",
+    "ConversationTab | CommentTurn | conditional | <DialogPopup hidden={phoneThread === undefined}>",
     away(CONVERSATION_PHONE),
     onScreen(CONVERSATION_PHONE)
   ),

@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import { useDelayedFocus } from "@legion/design/components/reader-acts";
 import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
 import { useKeymap } from "@legion/design/shell/keymap";
@@ -29,8 +30,6 @@ import {
 import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
-import { pageRowBorder } from "../../theme/classes";
-import { pageInkText } from "../../theme/shell-classes";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
@@ -194,9 +193,9 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
         }
         ref={subscribersRow}
       >
-        <button
+        <Button
           aria-expanded={subscribersOpen}
-          className={`flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium md:min-h-8 ${pageInkText}`}
+          variant="ghost"
           onClick={() => setSubscribersOpen((open) => !open)}
           ref={subscribersControl}
           type="button"
@@ -206,7 +205,7 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
             {subscribers.counted ? `${PROPERTY_LABELS.subscribers}:` : PROPERTY_LABELS.subscribers}
           </span>
           {subscribers.counted ? <span {...authorText}>{subscribers.rows.length}</span> : null}
-        </button>
+        </Button>
         {subscribersOpen ? (
           <>
             <SubscribedAgents
@@ -255,16 +254,16 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
         )}
       </WideRow>
       <WideRow row="collaborators">
-        <button
+        <Button
           aria-expanded={collaboratorsOpen}
-          className={`flex min-h-11 items-center gap-2 rounded-lg text-sm font-medium md:min-h-8 ${pageInkText}`}
+          variant="ghost"
           onClick={() => setCollaboratorsOpen((open) => !open)}
           ref={collaboratorsControl}
           type="button"
           {...pageChrome}
         >
           <span>{PROPERTY_LABELS.collaborators}</span>
-        </button>
+        </Button>
         {collaboratorsOpen ? (
           <div className="w-full" {...authorText}>
             <IssueCollaboratorList issueKey={issue.key} owner={collaboratorsControl} />
@@ -859,14 +858,12 @@ function WideRow({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only notes which of the row's controls the focus is on, so the row needs no role of its own.
     <div
-      className={`grid min-w-0 grid-cols-1 gap-2.5 border-b py-2 text-sm leading-5 ${pageRowBorder}`}
+      className="grid min-w-0 grid-cols-1 gap-3 border-b border-border py-2 type-body"
       onFocus={onFocus}
       ref={ref}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >
-      <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
-      >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 [overflow-wrap:break-word] text-text">
         {children}
       </div>
     </div>

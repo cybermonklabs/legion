@@ -95,6 +95,11 @@
       "bun": "./src/components/Dialog.tsx",
       "default": "./src/components/Dialog.tsx"
     },
+    "./components/dialog-stack": {
+      "types": "./src/components/dialog-stack.ts",
+      "bun": "./src/components/dialog-stack.ts",
+      "default": "./src/components/dialog-stack.ts"
+    },
     "./components/Button": {
       "types": "./src/components/Button.tsx",
       "bun": "./src/components/Button.tsx",
@@ -546,6 +551,16 @@
       "types": "./src/hooks/useFocusHandOff.ts",
       "bun": "./src/hooks/useFocusHandOff.ts",
       "default": "./src/hooks/useFocusHandOff.ts"
+    },
+    "./hooks/useMediaQuery": {
+      "types": "./src/hooks/useMediaQuery.ts",
+      "bun": "./src/hooks/useMediaQuery.ts",
+      "default": "./src/hooks/useMediaQuery.ts"
+    },
+    "./hooks/useCloseOnNavigation": {
+      "types": "./src/hooks/useCloseOnNavigation.ts",
+      "bun": "./src/hooks/useCloseOnNavigation.ts",
+      "default": "./src/hooks/useCloseOnNavigation.ts"
     },
     "./lib/clipboard": {
       "types": "./src/lib/clipboard.ts",

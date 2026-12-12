@@ -1,10 +1,20 @@
+import { Button } from "@legion/design/components/Button";
+import {
+  ROW_MAX_DEPTH,
+  RowFoldControl,
+  RowGrid,
+  RowMarkPart,
+  RowMetadata,
+  RowState,
+  RowWords,
+  rowIndentPx,
+} from "@legion/design/components/Row";
+import { TreeItem } from "@legion/design/components/Tree";
 import { useQuery } from "@tanstack/react-query";
-import type { CSSProperties, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { pageGuideLineBg } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { PointMark } from "./current-point";
@@ -180,9 +190,6 @@ function drawsBody(cycle: number, level: number): boolean {
   return cycle === EVERYTHING || (cycle === 1 && level <= BODIES_TO_LEVEL);
 }
 
-/** The one row a branch below the drawn levels folds to: how many rows it holds, in words
- *  that agree with the count, and the control that opens them in place, at the level its nodes
- *  would stand at and under the guides of the levels above it. */
 function BranchMore({
   held,
   level,
@@ -194,38 +201,37 @@ function BranchMore({
 }): ReactNode {
   const depth = level - 1;
   return (
-    <div
-      aria-level={level}
-      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] ${pageQuietText}`}
-      data-branch-more=""
-      role="treeitem"
-      style={{ "--row-depth": depth } as CSSProperties}
-      tabIndex={-1}
-    >
-      {Array.from({ length: depth }, (_unused, guide) => (
-        <span
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-          key={guide}
-          style={{ "--guide": guide } as CSSProperties}
-        />
-      ))}
-      <button
-        className="dispatch-inline-link font-medium underline decoration-page-hair underline-offset-[3px]"
-        onClick={onOpen}
-        tabIndex={-1}
-        type="button"
-        {...pageChrome}
-      >
-        {/* One run of text: below 1280 px, where a pointer of the device is coarse, `styles.css`
-            makes the button a flex box. It lays the count's span and the following words side by
-            side and drops the space at the start of the words, yielding "21more rows below". */}
-        <span>
-          <span {...authorText}>{held}</span>{" "}
-          {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}
-        </span>
-      </button>
-    </div>
+    <TreeItem aria-level={level} data-branch-more="" tabIndex={-1}>
+      <RowGrid className="min-w-0 type-meta text-text-muted" depth={depth}>
+        {Array.from({ length: Math.min(depth, ROW_MAX_DEPTH) }, (_unused, guide) => (
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 start-[calc(var(--size-control-fine)+var(--space-2)+var(--size-mark)/2)] w-px bg-border pointer-coarse:start-[calc(var(--size-control-coarse)+var(--space-2)+var(--size-mark)/2)]"
+            // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
+            key={guide}
+            style={{ marginInlineStart: rowIndentPx(guide) }}
+          />
+        ))}
+        <RowFoldControl />
+        <RowMarkPart />
+        <RowWords>
+          <Button
+            className="dispatch-inline-link self-start font-medium underline decoration-border-strong underline-offset-4"
+            onClick={onOpen}
+            tabIndex={-1}
+            type="button"
+            variant="ghost"
+            {...pageChrome}
+          >
+            <span>
+              <span {...authorText}>{held}</span>{" "}
+              {held === 1 ? CONTROL_LABELS.deeper_row : CONTROL_LABELS.deeper_rows}
+            </span>
+          </Button>
+        </RowWords>
+        <RowState />
+        <RowMetadata />
+      </RowGrid>
+    </TreeItem>
   );
 }

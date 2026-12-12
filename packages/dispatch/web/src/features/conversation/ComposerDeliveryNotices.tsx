@@ -54,7 +54,7 @@ export function ComposerDeliveryNotices({
   return (
     <>
       {plainNotice.length > 0 ? (
-        <p className={`text-sm ${mutedTone}`}>
+        <p className={`type-body ${mutedTone}`}>
           {plainWords.before}
           {MODE_LABELS[plainMode]}
           {plainWords.between}
@@ -63,7 +63,7 @@ export function ComposerDeliveryNotices({
         </p>
       ) : null}
       {deaf ? (
-        <p className={`text-sm ${failedTone}`}>
+        <p className={`type-body ${failedTone}`}>
           {titlesOf(unsupportedOptions)}
           {hasOutlineAnswers ? (
             deafOutlineMessage
@@ -75,7 +75,7 @@ export function ComposerDeliveryNotices({
           )}
         </p>
       ) : unsupported ? (
-        <p className={`text-sm ${failedTone}`}>
+        <p className={`type-body ${failedTone}`}>
           {titlesOf(unsupportedOptions)}
           {unsupportedWords.before[oneOrMany(unsupportedOptions)]}
           {outboundMode === undefined ? null : MODE_LABELS[outboundMode]}

@@ -17,10 +17,12 @@ import {
 } from "@legion/design/components/recipes";
 import {
   createButton,
+  createCheckbox,
   createDialogFrame,
   createField,
   createMenuItem,
   createMenuList,
+  createModalDialog,
 } from "@legion/design/dom";
 import * as ts from "typescript";
 
@@ -424,7 +426,28 @@ test("the DOM entry's entire local import closure contains no React, Base UI or 
   };
   walk(entry);
   expect(visited.has(resolve(src, "components/recipes.ts"))).toBe(true);
-  for (const name of ["button", "menu", "field", "dialog"]) {
+  for (const name of ["button", "checkbox", "menu", "field", "dialog"]) {
     expect(visited.has(resolve(src, `dom/${name}.ts`))).toBe(true);
   }
+});
+
+describe("checkbox and native modal dialog DOM factories", () => {
+  test("createCheckbox preserves defaultChecked and disabled semantics", () => {
+    const ticked = createCheckbox(doc, { checked: true, disabled: true, ariaLabel: "Done" });
+    expect(ticked.tagName).toBe("INPUT");
+    expect(ticked.type).toBe("checkbox");
+    expect(ticked.defaultChecked).toBe(true);
+    expect(ticked.disabled).toBe(true);
+    expect(ticked.getAttribute("aria-label")).toBe("Done");
+    const plain = createCheckbox(doc);
+    expect(plain.defaultChecked).toBe(false);
+    expect(plain.disabled).toBe(false);
+  });
+
+  test("createModalDialog returns a native dialog element on the modal z-layer", () => {
+    const dialog = createModalDialog(doc, { ariaLabel: "Picture", className: "fixed inset-0" });
+    expect(dialog.tagName).toBe("DIALOG");
+    expect(dialog.getAttribute("aria-label")).toBe("Picture");
+    expect(dialog.className).toBe("z-modal fixed inset-0");
+  });
 });

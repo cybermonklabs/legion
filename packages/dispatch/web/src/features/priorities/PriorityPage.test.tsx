@@ -713,12 +713,20 @@ test("a whole read of the work that fails ends the notice of the rest, and Retry
   await description();
 });
 
-/** The status bar's segments of the work table, each named by its title: its status and count. */
-const statusCounts = (work: HTMLElement) =>
-  within(within(work).getByRole("group", { name: "Issues by status" }))
-    .getAllByRole("button")
-    .map((segment) => segment.getAttribute("title"));
-
+/** The status bar's segments of the work table, each named by its tooltip: its status and count. */
+const statusCounts = async (work: HTMLElement, user: UserEvent) => {
+  const segments = within(
+    within(work).getByRole("group", { name: "Issues by status" })
+  ).getAllByRole("button");
+  const labels: string[] = [];
+  for (const segment of segments) {
+    await user.hover(segment);
+    labels.push((await within(document.body).findByRole("tooltip")).textContent ?? "");
+    await user.unhover(segment);
+    await waitFor(() => expect(within(document.body).queryByRole("tooltip")).toBeNull());
+  }
+  return labels;
+};
 // While the whole read is out, every count of the rows would count the first page as the whole
 // work: the status bar is not drawn, the pager names its page and nothing more, and a row picked
 // offers no Select all N matching. Once the whole read is in, each counts all 450.
@@ -740,7 +748,7 @@ test("while the work's whole read is out, nothing counts its rows, and once it i
 
   await act(async () => release());
   await waitFor(() => expect(within(work).queryByText(/Loading the rest/)).toBeNull());
-  expect(statusCounts(work)).toEqual(["In progress: 450"]);
+  expect(await statusCounts(work, user)).toEqual(["In progress: 450"]);
   expect(within(pager).getByText("Page 1 of 9")).toBeDefined();
   expect(within(pager).getByText("450 of 450 issues")).toBeDefined();
   expect(screen.getByRole("button", { name: "Select all 450 matching" })).toBeDefined();

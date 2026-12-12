@@ -77,7 +77,7 @@ function ApprovalVersionLink({
 }): ReactNode {
   return (
     <Link
-      className={`dispatch-inline-link text-xs underline ${pageInkText}`}
+      className={`dispatch-inline-link type-meta underline ${pageInkText}`}
       data-approval-version={document.id}
       to={buildIssuePath({ key: issueKey, kind: "artifact", slug: document.slug, version })}
     >
@@ -198,7 +198,7 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
   return (
     <p
       // Inside `NoTooltips` the line is the new issue page's secondary words.
-      className={`min-w-0 text-xs [overflow-wrap:anywhere] ${page === null ? textSecondaryOnSurface : pageMutedText}`}
+      className={`min-w-0 type-meta [overflow-wrap:anywhere] ${page === null ? textSecondaryOnSurface : pageMutedText}`}
       data-approval-step-reason={entry.step}
       {...page?.pageChrome}
     >
@@ -312,7 +312,7 @@ export function ApprovalSteps({
             key={entry.step}
           >
             <span
-              className={`text-xs font-medium ${page === null ? textMutedOnSurface : pageMutedText}`}
+              className={`type-meta font-medium ${page === null ? textMutedOnSurface : pageMutedText}`}
             >
               {entry.label}
             </span>

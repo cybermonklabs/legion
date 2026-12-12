@@ -1,6 +1,7 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ComponentProps, ReactNode } from "react";
 
@@ -505,11 +506,11 @@ test("the hover text is the whole text as plain words, never its source, and a p
     await waitFor(() => expect(preview().querySelector("strong")?.textContent).toBe("Stop"));
     // The hover text is the shared projection, which writes an ordered list's item with its
     // number as a rendered body draws it (issue page decisions 66 and 88): `1. one` keeps `1.`.
-    await waitFor(() =>
-      expect(preview()).toHaveAttribute("title", "Stop the deploy 1. one 2. two")
-    );
+    const user = userEvent.setup();
+    await user.hover(preview());
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Stop the deploy 1. one 2. two");
     rerender({ lines: 1, markdown: body.markdown, tree: body.latest });
-    await waitFor(() => expect(preview()).not.toHaveAttribute("title"));
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
   } finally {
     view.unmount();
   }

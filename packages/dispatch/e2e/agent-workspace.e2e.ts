@@ -160,11 +160,21 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
       row.getByRole("button", { name: `Close ${agent.name}`, exact: true })
     ).toBeEnabled();
   }
-  await expect(openRow(column, first).getByTitle("New reply 1")).toHaveText("1");
+  const unread = openRow(column, first).getByRole("img", { exact: true, name: "New reply 1" });
+  await expect(unread).toHaveText("1");
+  await unread.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("New reply 1");
   const pin = railAgentRow(page, first.id);
   await expect(agentLink(pin, first)).toBeVisible();
   await expect(pin.getByRole("img", { name: "Running", exact: true })).toBeVisible();
-  await expect(pin.getByTitle("New reply 1")).toHaveText("1");
+  const pinnedUnread = pin.getByRole("img", { name: "New reply 1", exact: true });
+  await expect(pinnedUnread).toHaveText("1");
+  await pinnedUnread.hover();
+  await expect(page.getByRole("tooltip").filter({ hasText: /^New reply 1$/ })).toHaveText(
+    "New reply 1"
+  );
+  await expect(pinnedUnread).toHaveAccessibleDescription("New reply 1");
+  await page.mouse.move(0, 0);
   for (const word of ["live", "live 30s", "asleep"]) {
     await expect(pin.getByText(word, { exact: true })).toHaveCount(0);
   }
@@ -1417,14 +1427,18 @@ test("an empty composer keeps a populated transcript still when another tab remo
     await expect
       .poll(() => input.evaluate((node) => node.scrollHeight - node.clientHeight))
       .toBeLessThanOrEqual(0);
-    await expect(input).toHaveAttribute("title", hint);
+    await input.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(hint);
     await expect(input).toHaveAccessibleName(hint);
 
     await input.fill("First line.\nSecond line.\nThird line.\nFourth line.");
     await expect.poll(inputHeight).toBeGreaterThan(emptyHeight);
     await input.fill("");
     await expect.poll(inputHeight).toBe(emptyHeight);
-    await expect(input).toHaveAttribute("title", hint);
+    // The pointer leaves and comes back: it rested on the box while the draft hid the hint.
+    await page.mouse.move(0, 0);
+    await input.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(hint);
   } finally {
     await other.close();
   }

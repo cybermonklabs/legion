@@ -569,8 +569,11 @@ test("Conversation answers an ask in place, draws no event row, and keeps its ca
     await expect(
       card.getByRole("list", { name: "Options" }).locator('li[data-selected="true"]')
     ).toContainText("Ship");
-    // The record's dot is held to the words beside it by no-break spaces (`RECORD_DOT`).
-    await expect(card).toContainText(/Asked .*\s·\sAnswered by alice/);
+    // AskHeader puts the asker/Asked in `who`, the ask timestamp in `time`, and completion carries
+    // `Answered by alice` beside its own timestamp.
+    await expect(card.locator('header [data-place="who"]')).toContainText(/Asked/);
+    await expect(card.locator('header [data-place="time"] time')).toHaveCount(1);
+    await expect(card).toContainText(/Answered by alice/);
     await expect(card.locator("time")).toHaveCount(2);
     await expect(page.locator(`[data-turn="ask:${ask.id}"]`)).toHaveCount(1);
 
@@ -846,7 +849,8 @@ test("a long session title never widens the Activity list past its column @phone
     expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
 
     // Who and when are one group: the time never wraps alone onto the next row.
-    const authorBox = await activity.locator("span[title]").first().boundingBox();
+    const author = activity.locator("[data-agent-name]").first();
+    const authorBox = await author.boundingBox();
     const timeBox = await activity.locator("time").first().boundingBox();
     expect(authorBox).not.toBeNull();
     expect(timeBox).not.toBeNull();

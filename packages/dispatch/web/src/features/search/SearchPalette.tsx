@@ -11,7 +11,7 @@ import type { ViewPanelProps } from "@legion/design/components/ViewPanel";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "@legion/design/shell/keymap";
 import { placeInView } from "@legion/design/shell/readers-place";
-import { useCloseOnNavigation } from "@legion/design/shell/useDialog";
+import { useCloseOnNavigation } from "@legion/design/hooks/useCloseOnNavigation";
 import {
   badgeLow,
   selectedCardBg,

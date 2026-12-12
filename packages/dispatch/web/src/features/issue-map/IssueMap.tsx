@@ -1,5 +1,6 @@
 import type { IssueMapCard, IssueMapHead, IssueMapLane } from "@legion/contracts";
-import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { Row } from "@legion/design";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import {
   textMutedOnCanvas,
   textPrimaryOnSurface,
@@ -125,11 +126,11 @@ function measureCards(host: HTMLElement, keys: readonly string[]): Measured | un
   for (const key of keys) {
     if (!cards.has(key)) return undefined;
   }
-  // The lane's Tailwind gaps and padding are 3rem across and 1rem down. Read the root font
+  // The lane's Tailwind gaps and padding are 2rem across and 1rem down. Read the root font
   // with the boxes so the router receives those same spaces in pixels at any font size.
   const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
   if (!Number.isFinite(rem) || rem <= 0) return undefined;
-  return { cards, channel: rem, gutter: 3 * rem, height: origin.height, width: origin.width };
+  return { cards, channel: rem, gutter: 2 * rem, height: origin.height, width: origin.width };
 }
 
 function sameMeasure(before: Measured | undefined, now: Measured | undefined): boolean {
@@ -222,7 +223,7 @@ class ArrowBoundary extends Component<
 
   render(): ReactNode {
     return this.state.failed ? (
-      <p className={`px-4 pb-4 text-sm ${textSecondaryOnCanvas}`} role="alert">
+      <p className={`px-4 pb-4 type-body ${textSecondaryOnCanvas}`} role="alert">
         The map's arrows could not be drawn.
       </p>
     ) : (
@@ -315,7 +316,7 @@ function MeasuredArrows({
   );
 }
 
-const CARD_CLASS = "block w-64 rounded-lg border p-3 text-sm";
+const CARD_CLASS = "block w-64 rounded-card border p-3 type-body";
 
 /** One ground and one border colour, never two of either: two utilities of one property leave
  *  the stylesheet's own order to decide which colour a card wears. A card the reader marks keeps
@@ -363,37 +364,39 @@ function MapCard({
       style={style}
       to={buildIssuePath({ key: card.key, kind: "issue" })}
     >
-      <span className={`flex flex-wrap items-baseline gap-x-2 ${title}`}>
-        <span className={`font-medium ${struck}`}>{card.key}</span>
-        {card.resolved_priority === null ? null : (
-          <span className={facts}>P{card.resolved_priority}</span>
-        )}
-      </span>
-      <span className={`block [overflow-wrap:anywhere] ${title} ${struck}`}>{card.title}</span>
-      <span className={`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${facts}`}>
-        <span>{statusText(card.status)}</span>
-        <span>
-          {card.subtree_done} of {card.subtree_total} done
+      <Row>
+        <span className={`flex flex-wrap items-baseline gap-x-2 ${title}`}>
+          <span className={`font-medium ${struck}`}>{card.key}</span>
+          {card.resolved_priority === null ? null : (
+            <span className={facts}>P{card.resolved_priority}</span>
+          )}
         </span>
-        {card.claim == null ? null : (
-          <AgentName
-            actor={card.claim.actor}
-            className="min-w-0 [overflow-wrap:anywhere]"
-            kind="static"
-          />
-        )}
-        <Timestamp at={card.active_at} />
-        {today ? <span className="font-medium">Today</span> : null}
-      </span>
-      {words.length === 0 ? null : (
-        <span className={`mt-1 block text-xs [overflow-wrap:anywhere] ${facts}`}>
-          {words.map((line) => (
-            <span className="block" key={line}>
-              {line}
-            </span>
-          ))}
+        <span className={`block [overflow-wrap:anywhere] ${title} ${struck}`}>{card.title}</span>
+        <span className={`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 type-meta ${facts}`}>
+          <span>{statusText(card.status)}</span>
+          <span>
+            {card.subtree_done} of {card.subtree_total} done
+          </span>
+          {card.claim == null ? null : (
+            <AgentName
+              actor={card.claim.actor}
+              className="min-w-0 [overflow-wrap:anywhere]"
+              kind="static"
+            />
+          )}
+          <Timestamp at={card.active_at} />
+          {today ? <span className="font-medium">Today</span> : null}
         </span>
-      )}
+        {words.length === 0 ? null : (
+          <span className={`mt-1 block type-meta [overflow-wrap:anywhere] ${facts}`}>
+            {words.map((line) => (
+              <span className="block" key={line}>
+                {line}
+              </span>
+            ))}
+          </span>
+        )}
+      </Row>
     </Link>
   );
 }
@@ -422,7 +425,7 @@ function Lane({
   const placed = placeCards(lane.cards ?? []);
   return (
     <div
-      className={`${wide ? "flex w-max min-w-full items-start gap-x-12 px-12 py-4" : "flex flex-col gap-y-4 p-4"} ${first ? "" : `border-t ${borderDefault}`}`}
+      className={`${wide ? "flex w-max min-w-full items-start gap-x-8 px-8 py-4" : "flex flex-col gap-y-4 p-4"} ${first ? "" : `border-t ${borderDefault}`}`}
       data-map-lane=""
     >
       {lane.head === null ? (
@@ -439,7 +442,7 @@ function Lane({
           words={words.get(lane.head.key)?.lines ?? []}
         />
       )}
-      <div className={wide ? "grid items-start gap-x-12 gap-y-4" : "flex flex-col gap-y-4"}>
+      <div className={wide ? "grid items-start gap-x-8 gap-y-4" : "flex flex-col gap-y-4"}>
         {placed.map(({ card, column, row }) => (
           <MapCard
             card={card}
@@ -509,7 +512,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
     return (
       <MapRegion>
         {refreshFailure}
-        <p className={`text-sm ${textSecondaryOnCanvas}`}>{tooLargeToReadLine(refusal.limit)}</p>
+        <p className={`type-body ${textSecondaryOnCanvas}`}>{tooLargeToReadLine(refusal.limit)}</p>
       </MapRegion>
     );
   }
@@ -529,7 +532,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
     return (
       <MapRegion>
         {refreshFailure}
-        <p className={`text-sm ${textSecondaryOnCanvas}`}>
+        <p className={`type-body ${textSecondaryOnCanvas}`}>
           {tooManyToDrawLine(answer.too_many.cards)}
         </p>
       </MapRegion>
@@ -543,7 +546,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
     <MapRegion>
       {refreshFailure}
       <div
-        className={`overflow-x-auto rounded-xl border ${borderDefault}`}
+        className={`overflow-x-auto rounded-card border ${borderDefault}`}
         data-layout-scroll="map"
         // Card links remain in Tab order; Firefox must not add a stop on their scroll box.
         tabIndex={keys.length > 0 ? -1 : undefined}

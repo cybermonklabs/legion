@@ -683,15 +683,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           body={body}
           delivery={delivery}
           held={out !== null}
-          issuePicker={
-            <AgentIssuePicker
-              box={broadcastBox}
-              issueKey={issueKey}
-              onPick={pickIssue}
-              sending={out !== null}
-              sendingNow={sendingNow}
-            />
-          }
           mode={
             commentOwner === undefined || preparedComment === undefined
               ? {
@@ -714,7 +705,15 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           onDelivery={composition.setDelivery}
           onDeselect={(sessionId) => changeRecipients(recipients.filter((id) => id !== sessionId))}
           selected={selected}
-        />
+        >
+          <AgentIssuePicker
+            box={broadcastBox}
+            issueKey={issueKey}
+            onPick={pickIssue}
+            sending={out !== null}
+            sendingNow={sendingNow}
+          />
+        </BroadcastComposer>
         {outWrite?.status === "late" ? (
           <div className="flex flex-wrap items-center gap-3">
             <p className={`type-body ${textMutedOnSurface}`} role="status">

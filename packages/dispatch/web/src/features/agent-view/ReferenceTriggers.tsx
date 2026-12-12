@@ -6,6 +6,8 @@ import {
   unstable_useTriggerPopoverScopeContext,
 } from "@assistant-ui/react";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { ListOption, Tooltip } from "@legion/design";
+import { POPUP_SURFACE_CLASS } from "@legion/design/components/recipes";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { cardHoverBorder, selectedCardBg, selectedCardBorder } from "@legion/design/theme/classes";
 import { card } from "@legion/design/theme/shell-classes";
@@ -141,37 +143,35 @@ function RefRow({
     // that box, and moves no box the page's place-keeping watches.
     if (highlighted) element.current?.scrollIntoView?.({ block: "nearest" });
   }, [highlighted]);
+  // A foundation option can hold the control that lists a row's parts, without nesting one
+  // button inside another. assistant-ui still supplies the id, highlight and selection handlers.
+  // A session's full id is its tooltip and description, since short names can be identical.
   return (
-    // The item draws as a `div` rather than assistant-ui's own button, for the reason
-    // `RefPickerList`'s row is one: a row that holds parts carries the control that lists them,
-    // and a button inside a button is no button at all. The item's own props - its option role,
-    // its highlight and the click that takes it - land on the `div`. A session's row has the
-    // session's full id as its title, as `RefPickerList`'s does: its name can be the short form
-    // `session:<8>…`, which two sessions may share.
-    <ComposerPrimitive.Unstable_TriggerPopoverItem asChild index={index} item={item}>
-      <div
-        aria-selected={highlighted}
-        className={`flex min-h-11 w-full items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
-          highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
-        }`}
-        data-ref-kind={row.kind}
-        // Keeps the caret in the message, so the person types on after picking a row or opening
-        // its parts.
-        onMouseDown={(event) => event.preventDefault()}
-        ref={element}
-        role="option"
-        tabIndex={-1}
-        title={row.kind === "agent" ? row.agent?.sessionId : undefined}
-      >
-        <RefKindIcon kind={row.kind} />
-        <span className="flex min-w-0 flex-1 flex-col">
-          <RefRowLabel row={row} />
-          <RefRowDetail className="self-stretch" row={row} />
-        </span>
-        <RefPartsControl picker={picker} row={row} />
-        <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
-      </div>
-    </ComposerPrimitive.Unstable_TriggerPopoverItem>
+    <Tooltip content={row.kind === "agent" ? row.agent?.sessionId : undefined} keepTrigger>
+      <ComposerPrimitive.Unstable_TriggerPopoverItem asChild index={index} item={item}>
+        <ListOption
+          aria-description={row.kind === "agent" ? row.agent?.sessionId : undefined}
+          aria-selected={highlighted}
+          className={`flex min-h-11 w-full items-center gap-2 rounded-control border px-3 py-2 text-left type-body ${cardHoverBorder} ${
+            highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
+          }`}
+          data-ref-kind={row.kind}
+          // Keeps the caret in the message, so the person types on after picking a row or opening
+          // its parts.
+          onMouseDown={(event) => event.preventDefault()}
+          ref={element}
+          tabIndex={-1}
+        >
+          <RefKindIcon kind={row.kind} />
+          <span className="flex min-w-0 flex-1 flex-col">
+            <RefRowLabel row={row} />
+            <RefRowDetail className="self-stretch" row={row} />
+          </span>
+          <RefPartsControl picker={picker} row={row} />
+          <span className="sr-only"> {REF_PICKER_DEFAULT_WORDS.kinds[row.kind]}</span>
+        </ListOption>
+      </ComposerPrimitive.Unstable_TriggerPopoverItem>
+    </Tooltip>
   );
 }
 
@@ -399,7 +399,7 @@ export function ReferenceTriggers({ keys }: { keys: RefObject<ReferenceKeys | nu
           adapter={adapter}
           aria-label="References"
           char={chars}
-          className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
+          className={`absolute inset-x-0 top-0 z-popup -mt-2 flex max-h-72 -translate-y-full flex-col gap-1 overflow-y-auto ${POPUP_SURFACE_CLASS}`}
           isLoading={picker.state === "loading"}
           key={chars}
           matcher={matchers[door]}

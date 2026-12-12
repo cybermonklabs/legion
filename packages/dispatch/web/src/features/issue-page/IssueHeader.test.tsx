@@ -55,6 +55,7 @@ import {
   fixtureAnswer,
   fixtureRefusal,
 } from "../issue/parent-status/status-change-fixtures";
+import { type IssueStatus, statusLabel } from "../project/board-model";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { ShellNavigationContext } from "../shell/shell-navigation";
@@ -74,6 +75,18 @@ import { titleWrittenElsewhere } from "./title-elsewhere-fixture";
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+/** The pointer form of a pick of `status` on the Status control: a press of its trigger, then of
+ *  the option its list names by the status's word. The list is portalled to the body. */
+async function pickStatus(
+  user: UserEvent,
+  trigger: HTMLElement,
+  status: IssueStatus
+): Promise<void> {
+  await user.click(trigger);
+  const list = await screen.findByRole("listbox", { name: "Status" });
+  await user.click(within(list).getByRole("option", { name: statusLabel(status) }));
+}
 
 /**
  * The header's cases of `features/issue/IssuePage.test.tsx` at the new page's checkpoint, each
@@ -783,7 +796,9 @@ test("the header draws no character the page's typeface lacks", async () => {
     expect(
       within(header).getByRole("button", { name: CONTROL_LABELS.issue_actions })
     ).toBeInTheDocument();
-    expect(within(header).getByRole("combobox", { name: "Status" })).toHaveValue("in_progress");
+    expect(within(header).getByRole("combobox", { name: "Status" }).textContent).toBe(
+      statusLabel("in_progress")
+    );
     const offenders: string[] = [];
     let read = 0;
     const walker = document.createTreeWalker(header, NodeFilter.SHOW_TEXT);
@@ -1019,8 +1034,15 @@ test("the header closes an issue and reopens it into Backlog", async () => {
   const view = renderHeader();
 
   try {
-    const openStatus = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    expect([...openStatus.options].map((option) => option.value)).not.toContain("done");
+    const openStatus = await screen.findByRole("combobox", { name: "Status" });
+    await user.click(openStatus);
+    const openOptions = await screen.findByRole("listbox", { name: "Status" });
+    expect(
+      within(openOptions)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
+    ).not.toContain(statusLabel("done"));
+    await user.keyboard("{Escape}");
 
     await openIssueActions();
     await user.click(screen.getByRole("button", { name: "Close issue" }));
@@ -1039,9 +1061,9 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     });
 
     expect(await screen.findByText("This issue is closed.")).toBeTruthy();
-    const closedStatus = screen.getByLabelText("Status") as HTMLSelectElement;
-    expect(closedStatus.disabled).toBe(true);
-    expect(closedStatus.value).toBe("done");
+    const closedStatus = screen.getByRole("combobox", { name: "Status" });
+    expect(closedStatus).toBeDisabled();
+    expect(closedStatus.textContent).toBe(statusLabel("done"));
 
     await openIssueActions();
     // The control is named by the words it shows, so a voice user who says what it reads
@@ -1062,7 +1084,9 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(screen.queryByText("This issue is closed.")).not.toBeInTheDocument()
     );
-    expect(((await screen.findByLabelText("Status")) as HTMLSelectElement).value).toBe("backlog");
+    expect((await screen.findByRole("combobox", { name: "Status" })).textContent).toBe(
+      statusLabel("backlog")
+    );
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -1080,22 +1104,27 @@ test("the header lets a human move a Todo issue to In progress", async () => {
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
-    const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
-    expect(status.value).toBe("todo");
+    const status = await screen.findByRole("combobox", { name: "Status" });
+    expect(status.textContent).toBe(statusLabel("todo"));
+    await user.click(status);
+    const options = await screen.findByRole("listbox", { name: "Status" });
     expect(
-      [...status.options].map((option) => ({ text: option.text, value: option.value }))
+      within(options)
+        .getAllByRole("option")
+        .map((option) => option.textContent)
     ).toEqual([
-      { text: "Triage", value: "triage" },
-      { text: "Icebox", value: "icebox" },
-      { text: "Backlog", value: "backlog" },
-      { text: "Todo", value: "todo" },
-      { text: "In progress", value: "in_progress" },
-      { text: "Testing", value: "testing" },
-      { text: "Needs review", value: "needs_review" },
-      { text: "Retro", value: "retro" },
+      "Triage",
+      "Icebox",
+      "Backlog",
+      "Todo",
+      "In progress",
+      "Testing",
+      "Needs review",
+      "Retro",
     ]);
+    await user.keyboard("{Escape}");
 
-    await user.selectOptions(status, "in_progress");
+    await pickStatus(user, status, "in_progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -1360,18 +1389,15 @@ async function openRequestChanges(
   return { dialog, stateActions };
 }
 
-/** The chip's two actions the header draws, found as the header finds them: by the words each
- *  draws (`ACTION_WORDS`), since a name may also say the document. The dialog stands inside the
- *  same line, so its own Request changes is left out. */
+/** Inventories retained native actions by their words, since names may also include a document.
+ *  A modal's accessibility isolation must not conceal retained actions from this inventory. */
 function headerReviewActions(stateActions: HTMLElement): HTMLElement[] {
   const patterns = Object.values(ACTION_WORDS);
-  return within(stateActions)
-    .queryAllByRole("button")
-    .filter(
-      (button) =>
-        patterns.some((pattern) => pattern.test(button.textContent ?? "")) &&
-        button.closest('[role="dialog"]') === null
-    );
+  return [...stateActions.querySelectorAll<HTMLButtonElement>("button")].filter(
+    (button) =>
+      patterns.some((pattern) => pattern.test(button.textContent ?? "")) &&
+      button.closest('[role="dialog"]') === null
+  );
 }
 
 /** The document's approval chip on the header's line of state controls. */
@@ -1475,9 +1501,6 @@ test("a change request closed by Escape while its write is out leaves the focus 
   try {
     const { dialog, stateActions } = await openRequestChanges(user);
     expect(headerReviewActions(stateActions).length).toBe(2);
-    const requestChanges = headerReviewActions(stateActions).find((action) =>
-      ACTION_WORDS["request-changes"].test(action.textContent ?? "")
-    );
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
     act(() => submit.focus());
     await user.keyboard("{Enter}");
@@ -1494,8 +1517,13 @@ test("a change request closed by Escape while its write is out leaves the focus 
     // header's Request changes, refused while the write is out.
     await user.keyboard("{Escape}");
     await waitFor(() => expect(dialog).not.toBeInTheDocument());
-    await waitFor(() => expect(requestChanges).toHaveFocus());
-    expect(requestChanges).toHaveAttribute("aria-disabled", "true");
+    await waitFor(() =>
+      expect(within(stateActions).getByRole("button", { name: "Request changes" })).toHaveFocus()
+    );
+    expect(within(stateActions).getByRole("button", { name: "Request changes" })).toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
     expect(createArtifactReview).toHaveBeenCalledTimes(1);
 
     // The write lands, and the issue's read after it answers the request: the header draws
@@ -2722,7 +2750,7 @@ test("a title an edit ended with nothing typed while its write was out stays the
     await screen.findByText("Could not update this issue.");
     expect(heading).toHaveTextContent(/^Review the plan$/);
 
-    await user.selectOptions(screen.getByLabelText("Status"), "in_progress");
+    await pickStatus(user, screen.getByLabelText("Status"), "in_progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2766,7 +2794,7 @@ test("a title draft the reader never touched takes the title a status pick's wri
 
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-    await user.selectOptions(await screen.findByLabelText("Status"), "in_progress");
+    await pickStatus(user, await screen.findByLabelText("Status"), "in_progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2802,7 +2830,7 @@ test("a status pick that lands while a title saved after it waits behind it leav
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    await user.selectOptions(await screen.findByLabelText("Status"), "in_progress");
+    await pickStatus(user, await screen.findByLabelText("Status"), "in_progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -3269,18 +3297,18 @@ test("a status pick the rule would refuse asks the question, and Keep as it is p
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await user.selectOptions(status, "in_progress");
+    await pickStatus(user, status, "in_progress");
     const question = await screen.findByRole("dialog", { name: "Move CORE-1 to In progress?" });
-    expect(status).toHaveValue("in_progress");
+    expect(status.textContent).toBe(statusLabel("in_progress"));
     expect(patchIssue).not.toHaveBeenCalled();
 
     await user.click(within(question).getByRole("button", { name: "Keep as it is" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(status).toHaveValue("todo");
+    expect(status.textContent).toBe(statusLabel("todo"));
     expect(patchIssue).not.toHaveBeenCalled();
 
     // The next pick is taken: its dry run asks nothing, and its PATCH goes.
-    await user.selectOptions(status, "backlog");
+    await pickStatus(user, status, "backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
@@ -3306,11 +3334,11 @@ test("a status pick whose dry run is refused for another reason says why, and th
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await user.selectOptions(status, "in_progress");
+    await pickStatus(user, status, "in_progress");
     expect(
       await screen.findByText(`Couldn't change the status of CORE-1 — ${refusal.message}`)
     ).toHaveAttribute("role", "alert");
-    expect(status).toHaveValue("todo");
+    expect(status.textContent).toBe(statusLabel("todo"));
     expect(patchIssue).not.toHaveBeenCalled();
   } finally {
     view.unmount();
@@ -3338,10 +3366,10 @@ test("a second status pick while the first one's dry run is out shows at once, a
 
   try {
     const status = await screen.findByRole("combobox", { name: "Status" });
-    await user.selectOptions(status, "testing");
-    expect(status).toHaveValue("testing");
-    await user.selectOptions(status, "needs_review");
-    expect(status).toHaveValue("needs_review");
+    await pickStatus(user, status, "testing");
+    expect(status.textContent).toBe(statusLabel("testing"));
+    await pickStatus(user, status, "needs_review");
+    expect(status.textContent).toBe(statusLabel("needs_review"));
     expect(statusChanges).toHaveBeenCalledTimes(1);
     expect(patchIssue).not.toHaveBeenCalled();
 
@@ -3357,7 +3385,7 @@ test("a second status pick while the first one's dry run is out shows at once, a
       "testing",
       "needs_review",
     ]);
-    await waitFor(() => expect(status).toHaveValue("needs_review"));
+    await waitFor(() => expect(status.textContent).toBe(statusLabel("needs_review")));
   } finally {
     view.unmount();
     patchIssue.mockRestore();

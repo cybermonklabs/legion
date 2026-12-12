@@ -59,7 +59,7 @@ function AskEventBody({
   }));
   return (
     <>
-      <p className={`text-sm font-medium ${textPrimaryOnSurface}`}>
+      <p className={`type-body font-medium ${textPrimaryOnSurface}`}>
         {event.type === "ask.opened" ? "Ask opened:" : "Ask:"}
       </p>
       <MarkdownBody
@@ -70,12 +70,12 @@ function AskEventBody({
         tree={payloadTree(event, "payload.question")}
       />
       <AskOptionList options={optionsWithTrees} selected={answer?.selected ?? []} source={source} />
-      <p className={`mt-2 text-xs ${textMutedOnSurface}`}>
+      <p className={`mt-2 type-meta ${textMutedOnSurface}`}>
         Opened <Timestamp at={created_at} />
       </p>
       {answer === null ? null : (
         <>
-          <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+          <p className={`mt-1 type-meta ${textMutedOnSurface}`}>
             Answered by {actorActText(answer.user, answer.act)} <Timestamp at={answer.at} />
           </p>
           {answer.text === null || answer.text === "" ? null : (
@@ -90,7 +90,7 @@ function AskEventBody({
             </div>
           )}
           {previous === undefined ? null : (
-            <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+            <p className={`mt-1 type-meta ${textMutedOnSurface}`}>
               <s>
                 was:{" "}
                 {wasSelected.map((label, index) => (
@@ -128,7 +128,7 @@ function AskEventBody({
         </>
       )}
       {resolution === undefined ? null : (
-        <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+        <p className={`mt-1 type-meta ${textMutedOnSurface}`}>
           <AskResolutionLine resolution={resolution} />
           {resolutionReason === undefined ? null : (
             <>
@@ -230,7 +230,7 @@ export function EventBody({
           tree={payloadTree(event, "payload.body")}
         />
         {whole === undefined ? null : (
-          <p className="mt-1 text-xs">
+          <p className="mt-1 type-meta">
             <Link className={`dispatch-inline-link underline ${linkText}`} to={whole}>
               {message ? "Read the whole message" : "Read the whole comment"}
             </Link>

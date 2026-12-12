@@ -38,7 +38,9 @@ describe("the context ring", () => {
     try {
       const ring = screen.getByRole("button", { name: "Context window, 34 percent used" });
       expect(ring.getAttribute("aria-expanded")).toBe("false");
-      expect(ring.getAttribute("title")).toBe("68,000 of 200,000 tokens");
+      await user.hover(ring);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent("68,000 of 200,000 tokens");
+      await user.unhover(ring);
       expect(screen.getByTestId("agent-context-share").textContent).toBe("34% of the window");
       expect(screen.queryByTestId("agent-context-popover")).toBeNull();
 

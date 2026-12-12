@@ -68,6 +68,7 @@ function PinnedAgentRow({
   unread: number;
 }): ReactNode {
   const name = useAgentText().sessionText(sessionId, undefined);
+  const unreadLabel = unread === 0 ? undefined : unreadRepliesLabel(unread);
   return (
     <li
       aria-current={selected ? "page" : undefined}
@@ -80,9 +81,11 @@ function PinnedAgentRow({
         sessionId={sessionId}
         storedTitle={undefined}
       />
-      {unread === 0 ? null : (
-        <Tooltip content={unreadRepliesLabel(unread)}>
+      {unreadLabel === undefined ? null : (
+        <Tooltip content={unreadLabel}>
           <span
+            aria-label={unreadLabel}
+            role="img"
             className={`shrink-0 rounded-full px-2 py-0 type-meta ${railBadgeBg} ${railBadgeText}`}
           >
             {unread}

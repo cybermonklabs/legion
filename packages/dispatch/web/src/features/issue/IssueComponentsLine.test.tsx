@@ -277,7 +277,7 @@ test("a failed source read says Components unavailable with Retry, and a retried
   }
 });
 
-test("IssueComponentsLine lists an explicit set as chips, marks retired ids, and links the ancestor it came from", () => {
+test("IssueComponentsLine lists an explicit set as chips, marks retired ids, and links the ancestor it came from", async () => {
   const view = renderLine(
     {
       mode: "explicit",
@@ -292,8 +292,8 @@ test("IssueComponentsLine lists an explicit set as chips, marks retired ids, and
     view.q.getByText("dispatch-server");
     view.q.getByText("web");
     const retired = view.q.getByText("retired: legacy-ui");
-    expect(retired).toHaveAttribute(
-      "title",
+    await userEvent.setup().hover(retired);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
       "legacy-ui is no longer in the project's architecture model"
     );
     const ancestor = view.q.getByRole("link", { name: "CORE-1" }) as HTMLAnchorElement;

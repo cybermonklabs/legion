@@ -16,7 +16,7 @@ import {
   useKeymap,
   useKeymapScope,
 } from "../shell/keymap";
-import { isInnermostDialog, registerOpenDialog } from "../shell/useDialog";
+import { isInnermostDialog, registerOpenDialog } from "./dialog-stack";
 import {
   type OverlayFinalFocus,
   OverlayModalProvider,
@@ -59,6 +59,10 @@ export function Dialog<Payload = unknown>({
         open={open}
         modal={modal}
         onOpenChange={(next, details) => {
+          if (!next && details.reason === "escape-key" && details.event?.defaultPrevented) {
+            details.cancel();
+            return;
+          }
           onOpenChange?.(next, details);
           if (!details.isCanceled && controlledOpen === undefined) setOpen(next);
         }}
@@ -100,6 +104,7 @@ export type DialogPopupProps = Omit<BaseDialog.Popup.Props, "className" | "final
   irreversible?: boolean;
   cancelRef?: RefObject<HTMLElement | null>;
   placement?: DialogPlacement;
+  keepMounted?: boolean;
   /** False for an interactive drawer whose own page bindings must work inside the popup. */
   panelMarker?: boolean;
   backdrop?: {
@@ -118,6 +123,7 @@ export function DialogPopup({
   cancelRef,
   initialFocus,
   placement = "center",
+  keepMounted = false,
   panelMarker = true,
   backdrop,
   ref: forwardedRef,
@@ -174,8 +180,8 @@ export function DialogPopup({
       : []
   );
   return (
-    <BaseDialog.Portal>
-      {modal && (
+    <BaseDialog.Portal keepMounted={keepMounted}>
+      {modal && open && (
         <BaseDialog.Backdrop
           className={[
             backdrop?.tone === "light"

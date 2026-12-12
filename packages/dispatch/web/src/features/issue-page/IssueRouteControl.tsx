@@ -1,8 +1,7 @@
-import { focusVisibleRing } from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design/components/Button";
 import type { ReactNode, Ref } from "react";
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   RouteReachUnknownMarker,
   UnreachableRouteMarker,
@@ -13,7 +12,6 @@ import { sessionOfAddress } from "../refs/party-mention";
 import { detailsOpener } from "./details-rows";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import { ROW_LINK } from "./row-references";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 /**
@@ -63,23 +61,24 @@ export function IssueRouteControl({
   // Marked as the row's opener, which a press at the row presses (`useOpenDetailsAt`), and not
   // the agent's live link drawn beside it.
   const routeControl = (name: ReactNode) => (
-    <button
+    <Button
       aria-label={routeLabel}
-      className={`inline-flex min-h-11 max-w-full min-w-0 items-center rounded-[7px] text-left text-sm [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:cursor-not-allowed md:min-h-0 ${ROW_LINK} ${pageInkText} ${focusVisibleRing}`}
+      className="max-w-full min-w-0 text-left underline decoration-border-strong underline-offset-4 [overflow-wrap:anywhere]"
       disabled={isClosed}
       onClick={onEdit}
       ref={controlRef}
       type="button"
+      variant="ghost"
       {...authorText}
       {...detailsOpener}
     >
       {name}
-    </button>
+    </Button>
   );
   // The route's name in its control: the page's `None` where the issue has no route.
   const routeName =
     route === "" ? (
-      <span className={pageQuietText} {...pageChrome}>
+      <span className="text-text-muted" {...pageChrome}>
         {CONTROL_LABELS.none}
       </span>
     ) : (
@@ -89,7 +88,7 @@ export function IssueRouteControl({
   // and says so rather than reading as a listener that did not answer.
   const reachKnown = issue.route === null || issue.route_status !== "unknown";
   const reachUnknown = reachKnown ? null : issue.route_status_reason === "refilling" ? (
-    <span className={`shrink-0 text-xs ${pageQuietText}`} data-testid="issue-route-refilling">
+    <span className="shrink-0 type-meta text-text-muted" data-testid="issue-route-refilling">
       Route reach unknown: {AGENT_LIST_REFILLING}
     </span>
   ) : (

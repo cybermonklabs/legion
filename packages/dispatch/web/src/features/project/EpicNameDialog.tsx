@@ -1,8 +1,7 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
-import { useDialog } from "@legion/design/shell/useDialog";
+import { Button, Dialog, DialogPopup, DialogTitle, FieldControl } from "@legion/design";
 import { primaryButtonDisabled, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
-  backdrop50,
   borderDefault,
   card,
   inputClasses,
@@ -13,7 +12,7 @@ import {
   secondaryButtonText,
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
-import { type FormEvent, type ReactNode, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
 
 /**
  * Naming an epic, in the page: the same small modal create-issue uses, so naming and renaming
@@ -39,11 +38,7 @@ export function EpicNameDialog({
   onSubmit: (name: string, control: HTMLElement) => void;
 }): ReactNode {
   const nameRef = useRef<HTMLInputElement>(null);
-  const dialog = useDialog<HTMLFormElement>({
-    initialFocusRef: nameRef,
-    onClose: onCancel,
-    open: true,
-  });
+  const nameId = useId();
   const [name, setName] = useState(initial);
   const trimmed = name.trim();
   const submit = (event: FormEvent<HTMLFormElement>) => {
@@ -53,47 +48,49 @@ export function EpicNameDialog({
     if (trimmed !== "") onSubmit(trimmed, submitter ?? currentTarget);
   };
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onCancel} />
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        <form
-          aria-label={title}
-          aria-modal="true"
-          className={`pointer-events-auto max-h-[100dvh] w-full space-y-3 overflow-y-auto border p-4 shadow-2xl xl:max-h-[calc(100dvh-6rem)] xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
-          onSubmit={submit}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
-          <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
-            Name
-            <input
-              className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)}`}
-              maxLength={ISSUE_TITLE_MAX}
-              onChange={(event) => setName(event.target.value)}
-              ref={nameRef}
-              type="text"
-              value={name}
-            />
-          </label>
-          <div className="flex items-center justify-end gap-2">
-            <button
-              className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-              onClick={onCancel}
-              type="button"
-            >
-              Cancel
-            </button>
-            <button
-              className={`min-h-11 rounded-lg px-3 py-2 text-sm font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              disabled={trimmed === ""}
-              type="submit"
-            >
-              {submitLabel}
-            </button>
-          </div>
-        </form>
-      </div>
-    </>
+    <Dialog
+      open
+      onOpenChange={(next) => {
+        if (!next) onCancel();
+      }}
+    >
+      <DialogPopup
+        aria-label={title}
+        className={`max-h-dvh w-full max-w-lg overflow-y-auto ${card} ${borderDefault}`}
+        initialFocus={nameRef}
+        render={<form onSubmit={submit} />}
+      >
+        <DialogTitle className={textPrimaryOnSurface}>{title}</DialogTitle>
+        <label className={`block type-body font-medium ${textSecondaryOnSurface}`} htmlFor={nameId}>
+          Name
+          <FieldControl
+            className={`mt-1 block min-h-11 w-full rounded-control border px-3 py-2 type-body font-normal outline-none ${inputClasses(true)}`}
+            id={nameId}
+            maxLength={ISSUE_TITLE_MAX}
+            onChange={(event) => setName(event.target.value)}
+            ref={nameRef}
+            type="text"
+            value={name}
+          />
+        </label>
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            className={`min-h-11 rounded-control border px-3 py-2 type-body font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+            onClick={onCancel}
+            variant="secondary"
+          >
+            Cancel
+          </Button>
+          <Button
+            className={`min-h-11 rounded-control px-3 py-2 type-body font-semibold ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+            disabled={trimmed === ""}
+            type="submit"
+            variant="primary"
+          >
+            {submitLabel}
+          </Button>
+        </div>
+      </DialogPopup>
+    </Dialog>
   );
 }

@@ -25,9 +25,10 @@ import { LabelPill } from "@legion/design/components/Pill";
 import { Row } from "@legion/design/components/Row";
 import { Tooltip } from "@legion/design/components/Tooltip";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { AnchoringHold } from "@legion/design/shell/native-anchoring";
 import { placeInView } from "@legion/design/shell/readers-place";
 import { closestMatching, focusOnDocument } from "@legion/design/shell/roving";
-import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -1241,11 +1242,9 @@ function WindowedList({
       />
     );
   };
-  // Measuring a growing retained row moves its following headings and rows too. None can be
-  // the browser's anchor for a send that no longer owns the reader's focus or scroll.
   return (
     <ul
-      className="relative [overflow-anchor:none]"
+      className="relative"
       data-agents-list=""
       ref={list.containerRef}
       style={{ height: `${list.height}px` }}
@@ -1300,6 +1299,13 @@ function WindowedList({
  */
 export function AgentsPage(): ReactNode {
   useDocumentTitle("Agents · Dispatch");
+  // A bottom clamp leaves the browser's earlier anchor offset live. Excluding only the list
+  // lets a header or page ancestor keep it, so later conversation growth restores that offset.
+  const [windowAnchoring] = useState(() => new AnchoringHold());
+  useLayoutEffect(() => {
+    windowAnchoring.hold(document.documentElement, document.body);
+    return () => windowAnchoring.release();
+  }, [windowAnchoring]);
   const { agents, current, error, isError, isPending, refilling } = useAgents(true, true);
   // Which side of Tailwind's `md` the page is on, read once for the list rather than once per
   // row: it decides what each row's directory shows, and a list of two hundred rows is two

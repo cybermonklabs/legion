@@ -5,7 +5,6 @@ import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-q
 import {
   type Dispatch,
   type FormEvent,
-  type ReactNode,
   type SetStateAction,
   useCallback,
   useContext,
@@ -78,13 +77,14 @@ import {
 } from "./outstanding-answers";
 import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
-import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
   ask: AskWithTrees;
   getAskThread: (id: string) => Promise<AskRead>;
+  /** Reads the host's current question projection at the press; Retry keeps that captured label. */
+  questionLabel: () => string;
   /** Data the Inbox response already hydrated for this card's first render. */
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
@@ -211,9 +211,6 @@ export interface AskAnswerForm {
   /** The question's plain-text projection as a write's label names it (`useQuestionLabel`),
    *  read at the press: the ask body's Rewrite carries it, as the form's own writes do. */
   readonly questionLabel: () => string;
-  /** Reads the names of the references the question's projection holds, for the labels of this
-   *  form's writes; the card mounts it wherever it draws. */
-  readonly questionReads: ReactNode;
   /** Whether the answer box stood for a reason the option picked needs at the body's last
    *  commit, so the box takes the focus as it comes to stand for one, and not again when a body
    *  is drawn again for the form. */
@@ -269,6 +266,7 @@ export function useAskAnswerForm({
   initialThreadUpdatedAt,
   initiallyChanging = false,
   onAnswered,
+  questionLabel,
   readThread = true,
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
@@ -399,11 +397,6 @@ export function useAskAnswerForm({
     if (askId === ask.id) setAnswerText(next);
     else setAnswerDraft(askId, next);
   };
-  // The question as the labels of this form's two writes read it: its plain-text projection,
-  // the words the card draws (`useQuestionLabel`). A label is its press's ask's, so each press
-  // carries the line as it reads at the press, while the form is drawn for that ask: a Retry
-  // made once a host has drawn the form for the next one names the question it answers.
-  const question = useQuestionLabel(ask);
   // A refusal of an answer, whichever press it answers: the card's own (`onError`), or a kept
   // Retry's refusal this card is chosen to receive (`onKeptError`, `KeptRetryHold`).
   // Dispatch refuses either for the same reasons, and
@@ -858,7 +851,7 @@ export function useAskAnswerForm({
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk), formPlaceAtPress()),
         inboxSend: inInbox,
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
-        questionWords: question.line(),
+        questionWords: questionLabel(),
         timing: beginNamedPress(TIMING_MARK.askAnswer, event, displayedAsk.issue_key),
       });
     });
@@ -912,7 +905,7 @@ export function useAskAnswerForm({
     const text = answerText.trim();
     submitGuard.guard(() => {
       markAnswerQuestionBack(ask.id, answerText);
-      clarification.mutate({ ask, questionWords: question.line(), text });
+      clarification.mutate({ ask, questionWords: questionLabel(), text });
     });
   };
   const discardClarification = () => {
@@ -1090,8 +1083,7 @@ export function useAskAnswerForm({
     otherSelected,
     pickHeld,
     questionBackOut,
-    questionLabel: question.line,
-    questionReads: question.reads,
+    questionLabel,
     reasonFieldShownBefore,
     reasonRequired,
     requiresReason,

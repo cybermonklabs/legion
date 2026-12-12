@@ -67,13 +67,13 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
   return (
     <>
       {place.viewOn || place.documentOpen ? null : (
-        <div className="relative order-1 top-[calc(var(--issue-composer-height,0px)-0.75rem)]">
+        <div className="relative order-1 top-[calc(var(--issue-composer-height,var(--space-0))_-_var(--space-3))]">
           <IssueReadMark issueKey={issue.key} />
         </div>
       )}
       {threads ? null : (
         <div
-          className="sticky bottom-0 z-[15] order-1 mx-auto mt-auto w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
+          className="sticky bottom-0 z-popup order-1 mx-auto mt-auto w-full max-w-5xl min-w-0 max-[761px]:-mx-1 max-[761px]:w-auto"
           ref={wrapper}
         >
           <IssueComposer

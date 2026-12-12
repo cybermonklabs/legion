@@ -4,6 +4,7 @@ import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { type OverlayFinalFocus, useOverlayFinalFocus, usePopupLayerClass } from "./overlay-layer";
 import {
   BUTTON_BASE_CLASS,
+  FIELD_INPUT_BASE_CLASS,
   FIELD_INPUT_CLASS,
   LIST_ROW_CLASS,
   POPUP_SURFACE_CLASS,
@@ -15,7 +16,7 @@ export type SelectProps<
   Value,
   Multiple extends boolean | undefined = false,
 > = BaseSelect.Root.Props<Value, Multiple> & {
-  restoreFocusTo?: () => HTMLElement | null | undefined;
+  restoreFocusTo?: () => HTMLElement | false | null | undefined;
 };
 
 export function Select<Value, Multiple extends boolean | undefined = false>({
@@ -45,14 +46,19 @@ export function Select<Value, Multiple extends boolean | undefined = false>({
 export type SelectTriggerProps = Omit<
   ComponentPropsWithRef<typeof BaseSelect.Trigger>,
   "className" | "aria-haspopup"
-> & { className?: string };
-export function SelectTrigger({ className, ...props }: SelectTriggerProps) {
+> & { className?: string; sizing?: "fill" | "content" };
+export function SelectTrigger({ className, sizing = "fill", ...props }: SelectTriggerProps) {
   // Base UI 1.9.0 also sets this attribute; keep the wrapper's listbox contract explicit.
   return (
     <BaseSelect.Trigger
       {...props}
       aria-haspopup="listbox"
-      className={[BUTTON_BASE_CLASS, FIELD_INPUT_CLASS, "justify-between", className]
+      className={[
+        BUTTON_BASE_CLASS,
+        sizing === "content" ? FIELD_INPUT_BASE_CLASS : FIELD_INPUT_CLASS,
+        "justify-between",
+        className,
+      ]
         .filter(Boolean)
         .join(" ")}
     />

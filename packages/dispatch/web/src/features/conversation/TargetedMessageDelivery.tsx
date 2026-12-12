@@ -2,13 +2,7 @@ import {
   DELETED_POST_DELIVERY_ERROR,
   type DeliveryAttemptState,
 } from "@legion/contracts/dispatch-api-constants";
-import { heldPress } from "@legion/design/components/held-press";
-import { textPrimaryOnSurface } from "@legion/design/theme/classes";
-import {
-  secondaryButtonBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-} from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design";
 import type { ReactNode } from "react";
 import type { Actor, Agent, MessageDeliveryMode } from "../../api/types";
 import { type AgentPart, AgentParts } from "../refs/AgentName";
@@ -184,12 +178,12 @@ export function DeliveryStatus({
   const headline = deliveryHeadline(answeredBy, delivery, targetName, retryRow);
   return (
     <>
-      <p className={`mt-2 text-sm font-semibold ${textPrimaryOnSurface}`}>
+      <p className="mt-2 type-body text-text">
         <AgentParts parts={headline.parts} />
         {headline.asking ? <Timestamp at={delivery?.createdAt ?? ""} /> : null}
       </p>
       {deliveries.length > 1 ? (
-        <div className={`mt-2 flex flex-col gap-1 text-xs ${textMutedOnSurface}`}>
+        <div className="mt-2 flex flex-col gap-1 type-meta text-text-muted">
           {deliveries.slice(0, -1).map((attempt) => (
             <span key={attempt.attempt}>
               Attempt {attempt.attempt}: <AgentParts parts={attemptSummary(attempt, targetName)} />
@@ -244,16 +238,16 @@ export function DeliveryRetry({
     <div className="mt-3 flex flex-wrap gap-3">
       {!sameModeRetry ? null : (
         <div>
-          <button
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
+          <Button
             disabled={!supports[mode]}
-            {...heldPress(retrying, () => onRetry(mode))}
+            held={retrying}
+            onPress={() => onRetry(mode)}
             type="button"
           >
             Retry
-          </button>
+          </Button>
           {supports[mode] ? null : (
-            <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+            <p className="mt-1 type-meta text-text-muted">
               <AgentParts parts={[targetName, ` does not support ${MODE_LABELS[mode]}.`]} />
             </p>
           )}
@@ -261,16 +255,11 @@ export function DeliveryRetry({
       )}
       {mode === "btw" ? null : (
         <div>
-          <button
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={!canBtw}
-            {...heldPress(retrying, () => onRetry("btw"))}
-            type="button"
-          >
+          <Button disabled={!canBtw} held={retrying} onPress={() => onRetry("btw")} type="button">
             Use {MODE_LABELS.btw} instead
-          </button>
+          </Button>
           {canBtw ? null : (
-            <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+            <p className="mt-1 type-meta text-text-muted">
               <AgentParts parts={[targetName, ` does not support ${MODE_LABELS.btw}.`]} />
             </p>
           )}
@@ -278,16 +267,16 @@ export function DeliveryRetry({
       )}
       {mode === "steer" ? null : (
         <div>
-          <button
-            className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
+          <Button
             disabled={!canSteer}
-            {...heldPress(retrying, () => onRetry("steer"))}
+            held={retrying}
+            onPress={() => onRetry("steer")}
             type="button"
           >
             Use {MODE_LABELS.steer} instead
-          </button>
+          </Button>
           {canSteer ? null : (
-            <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
+            <p className="mt-1 type-meta text-text-muted">
               <AgentParts
                 parts={[
                   targetName,

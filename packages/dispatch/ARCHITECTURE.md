@@ -28,7 +28,7 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 - `@legion/design/components/focus-place` and `@legion/design/components/held-press` (`packages/design/src/components/focus-place.ts`, `packages/design/src/components/held-press.ts`): the focus hand-off of a press and the hold on a control that cannot be pressed now; `packages/design/AGENTS.md` says how they work.
   Dispatch's controls held with nothing to do include Rename with no new name (`features/delivery/SessionGroupsEditor.tsx`) and Move with no epic staged (`features/project/issues-table-page.tsx`).
 
-- A page draws its search, sort and filter controls, its chips, its menus of radio or check items and its radio groups with the shared components of `@legion/design` (`packages/design/src/components/`), never its own; `components/one-definition.test.ts` refuses a page's own, but not a `<select>`.
+- A page draws its controls, forms, card headers, item rows, overlays and tooltips through `@legion/design` (`packages/design/src/components/`), never its own; `components/one-definition.test.ts` checks copy-pasted controls and `bun run census:ui` (enforced in `bun run lint` and CI's `lint` job) refuses hand-written controls (including native `<button>`, `<input>`, `<select>` and `<textarea>`), covered raw or off-scale values, free-element props and unmigrated headers across Dispatch and `packages/proof-editor/src`.
 
 - Server timestamps are ordered only by `compareTimestamps` (`lib/timestamps.ts`), never as text or by `Date.parse`.
 

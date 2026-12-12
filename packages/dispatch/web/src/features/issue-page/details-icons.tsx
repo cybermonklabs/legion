@@ -13,13 +13,11 @@ import type { ReactNode } from "react";
  * row's name, or the file's kind in words, says what it is.
  */
 
-/** One icon: a 12 px square on a 12-unit grid, drawn in `currentColor`, its foot 1 px under the
- *  baseline so that its shapes stand as tall as the row's capitals and level with them. */
 function icon(shape: ReactNode): ReactNode {
   return (
     <svg
       aria-hidden="true"
-      className="inline-block size-3 align-[-1px]"
+      className="inline-block size-3 align-baseline"
       fill="none"
       stroke="currentColor"
       strokeLinecap="round"

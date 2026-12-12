@@ -15,12 +15,12 @@ import {
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { hearPresses } from "../shell/hear-presses";
 import { PANEL_ATTRIBUTE } from "../shell/keymap";
-import { scrollToShow, shownSpan } from "./AnchoredPanel";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn } from "./focus-place";
 import { type OverlayFinalFocus, useOverlayFinalFocus, usePopupLayerClass } from "./overlay-layer";
+import { scrollToShow, shownSpan } from "./panel-geometry";
 import {
   awaitPanelElement,
-  countOpenPanel,
+  closeUnderDialogs,
   EnclosingPanel,
   type HoldPanel,
   type OpenPanel,
@@ -28,7 +28,9 @@ import {
 import { buttonClassName, POPUP_SURFACE_CLASS } from "./recipes";
 
 const PopoverFocusContext = createContext<OverlayFinalFocus>(() => true);
-const PopoverCloseContext = createContext<(outsideEvent?: PointerEvent) => void>(() => {});
+const PopoverCloseContext = createContext<(outsideEvent?: PointerEvent | "dialog") => void>(
+  () => {}
+);
 
 /** The open state, trigger and popup of this popover, and the target-owned Escape route from
  *  a nested panel back to the enclosing popover that contains its target. */
@@ -59,7 +61,18 @@ export function Popover<Payload = unknown>({
   const ownActionsRef = useRef<BasePopover.Root.Actions | null>(null);
   const actions = actionsRef ?? ownActionsRef;
   const outsideEventRef = useRef<PointerEvent | null>(null);
-  const finalFocus = useOverlayFinalFocus(open, restoreFocusTo);
+  const closedByDialogRef = useRef(false);
+  const baseFinalFocus = useOverlayFinalFocus(open, restoreFocusTo);
+  const finalFocus = useCallback<OverlayFinalFocus>(
+    (closeType) => {
+      if (closedByDialogRef.current) {
+        closedByDialogRef.current = false;
+        return false;
+      }
+      return baseFinalFocus(closeType);
+    },
+    [baseFinalFocus]
+  );
   const trigger = useRef<HTMLButtonElement | null>(null);
   const popup = useRef<HTMLDivElement | null>(null);
   const enclosing = useContext(PopoverOwnerContext);
@@ -81,15 +94,20 @@ export function Popover<Payload = unknown>({
     }),
     [actions, enclosing, open]
   );
+  const closePopover = useCallback((outsideEvent?: PointerEvent | "dialog") => {
+    if (outsideEvent === "dialog") {
+      closedByDialogRef.current = true;
+      outsideEventRef.current = null;
+    } else {
+      closedByDialogRef.current = false;
+      outsideEventRef.current = outsideEvent ?? null;
+    }
+    actions.current?.close();
+  }, []);
   return (
     <PopoverOwnerContext.Provider value={owner}>
       <PopoverFocusContext.Provider value={finalFocus}>
-        <PopoverCloseContext.Provider
-          value={(outsideEvent) => {
-            outsideEventRef.current = outsideEvent ?? null;
-            actions.current?.close();
-          }}
-        >
+        <PopoverCloseContext.Provider value={closePopover}>
           <BasePopover.Root
             {...props}
             actionsRef={actions}
@@ -97,6 +115,7 @@ export function Popover<Payload = unknown>({
             onOpenChange={(next, details) => {
               if (details.event instanceof KeyboardEvent && inputMethodKey(details.event)) {
                 details.cancel();
+                details.allowPropagation();
                 return;
               }
               const outsideEvent = !next ? outsideEventRef.current : null;
@@ -170,6 +189,8 @@ export type PopoverPopupProps = Omit<BasePopover.Popup.Props, "className" | "fin
     /** The public portal destination; omitted keeps Base UI's ordinary portal placement. */
     container?: BasePopover.Portal.Props["container"];
     className?: string;
+    /** Semantic popup role; "tooltip" sets role="tooltip" internally for delegated hover previews. */
+    kind?: "dialog" | "tooltip";
     ref?: Ref<HTMLDivElement>;
     keepFocus?: boolean;
     closeOnTabExit?: boolean;
@@ -193,6 +214,7 @@ export type PopoverPopupProps = Omit<BasePopover.Popup.Props, "className" | "fin
 export function PopoverPopup({
   className,
   container,
+  kind = "dialog",
   keepFocus = false,
   closeOnTabExit = false,
   closeOnOutsidePointerDown = false,
@@ -208,7 +230,11 @@ export function PopoverPopup({
   children,
   ...props
 }: PopoverPopupProps) {
-  const layer = usePopupLayerClass();
+  const contextLayer = usePopupLayerClass();
+  const anchorInModal = Boolean(
+    anchorNamed(anchor)?.closest('[role="dialog"], [role="alertdialog"], dialog[open]')
+  );
+  const layer = contextLayer === "z-popup-modal" || anchorInModal ? "z-popup-modal" : "z-popup";
   const finalFocus = useContext(PopoverFocusContext);
   const close = useContext(PopoverCloseContext);
   const owner = useContext(PopoverOwnerContext);
@@ -242,13 +268,15 @@ export function PopoverPopup({
   useLayoutEffect(() => {
     if (!open) return;
     if (popupElement === null || !popupElement.isConnected) return awaitPanelElement(ownership);
-    const stopCounting = countOpenPanel(popupElement, ownership);
+    const stopCounting = closeUnderDialogs(popupElement, ownership.anchor, inner, () =>
+      close("dialog")
+    );
     const release = enclosing?.(popupElement);
     return () => {
       stopCounting();
       release?.();
     };
-  }, [enclosing, open, ownership, popupElement]);
+  }, [close, enclosing, inner, open, ownership, popupElement]);
   const cleanupRef = useRef<(() => void) | null>(null);
   const focusedPopupsRef = useRef(new WeakSet<HTMLDivElement>());
   const attachPopup = (popup: HTMLDivElement | null) => {
@@ -319,6 +347,7 @@ export function PopoverPopup({
         if (!(target instanceof Node)) return;
         if (popup.contains(target)) return;
         if (anchorNamed(anchor)?.contains(target) === true) return;
+        if (trigger?.current?.contains(target)) return;
         close(event);
       };
       document.addEventListener("pointerdown", onOutsidePointerDown, true);
@@ -351,6 +380,7 @@ export function PopoverPopup({
       >
         <BasePopover.Popup
           {...props}
+          {...(kind === "tooltip" ? { role: "tooltip" } : {})}
           {...{ [PANEL_ATTRIBUTE]: "" }}
           ref={(element) => {
             if (owner) owner.popup.current = element;

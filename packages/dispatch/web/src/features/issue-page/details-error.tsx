@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import { useFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
 import { hashKey, type QueryKey } from "@tanstack/react-query";
 import {
@@ -11,8 +12,6 @@ import {
 } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
-import { pageFailedText, pageHeaderControl } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -76,21 +75,21 @@ export function DetailsErrorLine({
     if (retried !== undefined) retried.current = false;
   }, [failure, retried]);
   return (
-    <div className="flex flex-wrap items-center gap-3 text-sm">
+    <div className="flex flex-wrap items-center gap-3 type-body">
       {isAgentListRefilling(error) ? (
-        <p className={pageQuietText} data-testid="agent-list-refilling" role="status">
+        <p className="text-text-muted" data-testid="agent-list-refilling" role="status">
           {AGENT_LIST_REFILLING}
         </p>
       ) : (
-        <p className={pageFailedText} key={failure} role="alert">
+        <p className="text-danger" key={failure} role="alert">
           {message}
         </p>
       )}
       {onRetry === undefined ? null : (
-        <button
+        <Button
           aria-busy={retrying || undefined}
-          aria-disabled={refused || undefined}
-          className={`${pageHeaderControl} aria-busy:opacity-50 refused:cursor-not-allowed refused:opacity-50`}
+          held={refused}
+          className="aria-busy:opacity-50"
           onClick={() => {
             if (retried !== undefined) retried.current = true;
             onRetry();
@@ -100,7 +99,7 @@ export function DetailsErrorLine({
           {...pageChrome}
         >
           {CONTROL_LABELS.retry}
-        </button>
+        </Button>
       )}
     </div>
   );

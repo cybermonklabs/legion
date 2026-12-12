@@ -1,15 +1,26 @@
+import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import { useLayoutEffect, useRef } from "react";
 
-/** The modal margin's cleanup-time veto, leaving the saved-opener algorithm in foundation Dialog.
- *  Explicit closes and reader navigation are the caller's facts. A viewport that actually
- *  crosses the modal breakpoint is the window's act, not a box resizing or a stored preference;
- *  see the module doc of `packages/design/src/components/focus-place.ts`. */
+/** Saves this opening's actual return target before its host can move or remove it. Base UI alone
+ *  performs the return, and may not borrow an older dialog's opener when this opening had none.
+ *  Explicit closes and reader navigation are the caller's facts. A viewport crossing the modal
+ *  breakpoint is the window's act, not a stored preference or an ordinary box resize. */
 export function useMarginDialogReturn(
   open: boolean,
   query: string,
   readerClosed: () => boolean
-): () => undefined | null {
+): () => HTMLElement | false {
   const viewport = useRef({ height: window.innerHeight, width: window.innerWidth });
+  const previousOpen = useRef(false);
+  const target = useRef<HTMLElement | null>(null);
+  const successor = useRef<HTMLElement | null>(null);
+  if (open && !previousOpen.current) {
+    const active = document.activeElement;
+    target.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    successor.current =
+      target.current?.closest<HTMLElement>(`[${DIALOG_RETURN_ATTRIBUTE}]`) ?? null;
+  }
+  previousOpen.current = open;
   useLayoutEffect(() => {
     if (open) viewport.current = { height: window.innerHeight, width: window.innerWidth };
   });
@@ -18,6 +29,8 @@ export function useMarginDialogReturn(
       !window.matchMedia(query).matches &&
       (window.innerWidth !== viewport.current.width ||
         window.innerHeight !== viewport.current.height);
-    return readerClosed() || resized ? undefined : null;
+    if (!readerClosed() && !resized) return false;
+    if (target.current?.isConnected) return target.current;
+    return successor.current?.isConnected === true ? successor.current : false;
   };
 }

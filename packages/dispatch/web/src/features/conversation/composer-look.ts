@@ -1,16 +1,6 @@
 import type { DispatchWriting } from "@legion/contracts/dispatch-writing-boxes";
-import { calloutInfoBg, calloutInfoBorder, focusBorder } from "@legion/design/theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  surfaceBg,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-} from "@legion/design/theme/shell-classes";
 import type { MutationKey } from "@tanstack/react-query";
 import type { Agent } from "../../api/types";
-import { pageComposer, pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import type { ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import {
@@ -21,16 +11,6 @@ import {
 } from "./composer-words";
 import type { HeldSend } from "./held-sends";
 import type { OfferedDraft } from "./useKeptDrafts";
-
-/** The body's field and label, and the composer's muted lines, by the host's palette. */
-export const TONES = {
-  main: { field: undefined, foot: textMutedOnSurfaceMuted, label: undefined },
-  page: {
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
-    foot: pageQuietText,
-    label: `block text-sm font-medium ${pageMutedText}`,
-  },
-} as const;
 
 export function isRefusedKind(closed: boolean, kind: ComposerKind): boolean {
   return closed && kind !== "comment";
@@ -130,13 +110,11 @@ export function composerPickerScope(owner: ComposerOwner) {
   };
 }
 
-export function composerTones(palette: keyof typeof TONES, outlined: boolean) {
-  const tones = TONES[palette];
+export function composerTones() {
   return {
-    tones,
-    mutedTone: outlined ? pageMutedText : textMutedOnSurface,
-    quietTone: outlined ? pageMutedText : tones.foot,
-    failedTone: outlined ? pageFailedText : dangerText,
+    mutedTone: "text-text-muted",
+    quietTone: "text-text-muted",
+    failedTone: "text-danger",
   };
 }
 
@@ -155,12 +133,12 @@ export function composerSendBusy(
 }
 
 /** The standard form is a compact box, docked at the screen's foot, or a callout. */
-export function composerFormClass(compact: boolean, docked: boolean, pickerOpen: boolean): string {
+export function composerFormClass(compact: boolean, docked: boolean): string {
   if (compact) return "space-y-2";
   if (docked) {
-    return `${pickerOpen ? "z-20" : "z-[8]"} fixed inset-x-0 bottom-16 space-y-2 border-t px-4 py-2 sm:sticky sm:top-0 sm:z-20 sm:-mx-2 sm:border-b sm:px-2 ${borderDefault} ${surfaceBg}`;
+    return "fixed inset-x-0 bottom-[calc(var(--space-8)*2)] z-popup space-y-2 border-t border-border bg-surface px-4 py-2 sm:sticky sm:top-0 sm:-mx-2 sm:border-b sm:px-2";
   }
-  return `space-y-3 rounded-xl border p-3 ${calloutInfoBorder} ${calloutInfoBg}`;
+  return "space-y-3 rounded-card border border-accent bg-surface-hover p-3";
 }
 
 export function composerFormPresentation(
@@ -169,7 +147,6 @@ export function composerFormPresentation(
     | undefined,
   compact: boolean,
   docked: boolean,
-  pickerOpen: boolean,
   held: HeldSend | undefined,
   onStop: () => void,
   quietTone: string
@@ -179,7 +156,9 @@ export function composerFormPresentation(
   return {
     ariaLabel: outline?.names?.form ?? "Comment composer",
     className:
-      outline === undefined ? composerFormClass(compact, docked, pickerOpen) : pageComposer.box,
+      outline === undefined
+        ? composerFormClass(compact, docked)
+        : "group flex min-w-0 flex-col gap-1 rounded-card border border-border bg-surface py-1 pr-2 pl-3 shadow-[var(--shadow-popup)] focus-within:border-accent",
     late:
       held?.status === "late"
         ? {

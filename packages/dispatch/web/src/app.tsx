@@ -10,7 +10,7 @@ import {
   useKeymap,
 } from "@legion/design/shell/keymap";
 import { focusPageMain } from "@legion/design/shell/roving";
-import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,

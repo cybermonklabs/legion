@@ -1,6 +1,7 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { referenceSpans, trimReference } from "@legion/contracts/reference-spans";
+import { Row } from "@legion/design";
 import { cardHoverBorder } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -100,30 +101,32 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
   return (
     <ReferenceHostIs host="control">
       <a
-        className={`block rounded-lg border px-3 py-2 text-sm ${surfaceMutedBg} ${borderDefault} ${cardHoverBorder}`}
+        className={`block rounded-card border px-3 py-2 type-body ${surfaceMutedBg} ${borderDefault} ${cardHoverBorder}`}
         href={href}
       >
-        {deleted === null ? (
-          <>
-            <span className={`block font-medium ${linkText}`}>
-              {/* The reading list's `reference-card-words`. */}
-              {title ?? card.text}
-              <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
-            </span>
-            {description === undefined ? null : (
-              <MarkdownPreview
-                className={CARD_BODY_CLASS}
-                lines={2}
-                markdown={description}
-                source={cardRecord(card.route)}
-                surface="dispatch-reference-card"
-                tree={descriptionTree}
-              />
-            )}
-          </>
-        ) : (
-          <DeletedBody className="block font-medium" deleted={deleted} />
-        )}
+        <Row sizing="content">
+          {deleted === null ? (
+            <>
+              <span className={`block font-medium ${linkText}`}>
+                {/* The reading list's `reference-card-words`. */}
+                {title ?? card.text}
+                <EditedMark at={edited} className={`font-normal ${textMutedOnSurfaceMuted}`} />
+              </span>
+              {description === undefined ? null : (
+                <MarkdownPreview
+                  className={CARD_BODY_CLASS}
+                  lines={2}
+                  markdown={description}
+                  source={cardRecord(card.route)}
+                  surface="dispatch-reference-card"
+                  tree={descriptionTree}
+                />
+              )}
+            </>
+          ) : (
+            <DeletedBody className="block font-medium" deleted={deleted} />
+          )}
+        </Row>
       </a>
     </ReferenceHostIs>
   );
@@ -141,24 +144,25 @@ function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode
   return (
     <ReferenceHostIs host="control">
       <a
-        className={`block rounded-lg border px-3 py-2 text-sm ${surfaceMutedBg} ${borderDefault} ${cardHoverBorder}`}
+        className={`block rounded-card border px-3 py-2 type-body ${surfaceMutedBg} ${borderDefault} ${cardHoverBorder}`}
         href={href}
         rel="noreferrer"
         target="_blank"
       >
-        <span className={`block font-medium ${linkText}`}>{issue.data?.title ?? href}</span>
-        {issue.data?.body === undefined ||
-        issue.data.body === null ||
-        issue.data.body.trim() === "" ? null : (
-          // No `source`: a GitHub issue's body is no record of Dispatch's reference graph
-          // (`DISPATCH_READING_SURFACES`, `github-reference-card`).
-          <MarkdownPreview
-            className={CARD_BODY_CLASS}
-            lines={2}
-            markdown={issue.data.body}
-            surface="github-reference-card"
-          />
-        )}
+        <Row sizing="content">
+          <span className={`block font-medium ${linkText}`}>{issue.data?.title ?? href}</span>
+          {issue.data?.body === undefined ||
+          issue.data.body === null ||
+          issue.data.body.trim() === "" ? null : (
+            // A GitHub body has no record in Dispatch's reference graph.
+            <MarkdownPreview
+              className={CARD_BODY_CLASS}
+              lines={2}
+              markdown={issue.data.body}
+              surface="github-reference-card"
+            />
+          )}
+        </Row>
       </a>
     </ReferenceHostIs>
   );

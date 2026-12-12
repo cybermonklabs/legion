@@ -15,7 +15,7 @@ import {
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { afterFootPass, footPassNow, useFootInset } from "../hooks/useFootInset";
 import { focusOnDocument } from "../shell/roving";
-import { useMediaQuery } from "../shell/useDialog";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { card, dangerText, focusVisibleRing, textPrimaryOnCanvas } from "../theme/shell-classes";
 import { DOTS_GLYPH } from "./bar-look";
 import { CONTROL, type ControlSize } from "./control-names";

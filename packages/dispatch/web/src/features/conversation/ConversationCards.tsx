@@ -1,9 +1,4 @@
-import { surfaceMutedHoverBg } from "@legion/design/theme/classes";
-import {
-  linkText,
-  surfaceMutedBg,
-  textSecondaryOnSurface,
-} from "@legion/design/theme/shell-classes";
+import { Button, CardHeader } from "@legion/design";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
@@ -18,15 +13,15 @@ import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { Thread as CommentThread } from "../margin/useMarginItems";
-import { AgentName, type AgentText, useAgentText } from "../refs/AgentName";
+import { type AgentText, useAgentPerson, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { PostBody } from "../refs/PostBody";
-import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
-import { postDeletion } from "../refs/post-marks";
+import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
+import { relativeTimeLabel } from "../refs/relative-time";
 import { type DispatchReferenceRoute, documentItemPath } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
+import { useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
@@ -57,33 +52,15 @@ import { capabilitiesForTarget } from "./TargetedMessageDelivery";
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
-/**
- * Where the mark goes on a card that draws no metadata line to carry it: over the card's
- * top-right corner, out of the flow, as an ask's own urgency notch hangs over its top-left
- * (`AskCard`). The read mark clears about a second after the card is on screen, and a mark
- * with a block of its own would drop every card under it by that block's height as it went,
- * under a finger already reaching for one. The 8 px lift leaves the mark's lower half inside
- * the card's own top padding, so it covers no text, and `z-[1]` paints it over a card that is
- * positioned itself (`AskCard` again) while staying under the docked composer's `z-[8]`, which
- * the list scrolls behind on a phone.
- */
-const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
+/** Paint the corner badge after the positioned card, but below the docked composer's layer. */
+const CORNER_MARK = "absolute -top-2 right-2";
 
-/** The mark an unread conversation carries: its newest activity, `at`, is at or after the
- *  reader's watermark (`user_issue_state.last_read_seq`, as the tab's unread boundary: `useUnread`,
- *  `tab-values.ts`). It is exactly as tall as the `text-sm` line it sits in (`h-5`, that line's
- *  20 px box) and centred in it rather than aligned on its own baseline, which in an
- *  `items-baseline` byline would push the pill down and grow the row by a pixel. So a byline
- *  holding the mark is already the height it will be once the read mark clears it a second later,
- *  and no card moves under a reader's finger. `corner` hangs it over the card's corner
- *  (`CORNER_MARK`). */
+/** A reply's activity can mark its root unread without changing the root's stored timestamp. */
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
   const unread = useUnread(at);
   if (!unread) return null;
   const mark = (
-    <span
-      className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs leading-none font-semibold ${surfaceMutedBg} ${linkText}`}
-    >
+    <span className="inline-flex h-[var(--size-slot)] shrink-0 items-center self-center rounded-full bg-surface-hover px-2 type-meta text-accent">
       New
     </span>
   );
@@ -128,7 +105,7 @@ export function AvatarTurn({
   return (
     <li
       aria-current={current ? "true" : undefined}
-      className={`group mt-2 rounded-lg px-2 py-1 ${surfaceMutedHoverBg}`}
+      className="group mt-2 rounded-card px-2 py-1 hover:bg-surface-hover"
       data-turn={id}
       ref={register}
     >
@@ -153,29 +130,37 @@ export function AvatarTurn({
   );
 }
 
-/** A message's byline, as both message cards draw it: its author, when it was sent and whether it
- *  was edited since, its copy `reference` where given, and its `New` mark. `layout` is
- *  the line's own flex layout, which each card sets. */
-function MessageByline({
+export function MessageByline({
   reference,
   item,
-  layout,
 }: {
   reference?: DispatchReferenceRoute;
   item: MessageConversation;
-  layout: string;
 }): ReactNode {
   const message = item.root;
+  const author = useAgentPerson(message.author);
+  const unread = useUnread(item.at);
+  useRelativeTimeTick();
+  const createdAt = new Date(message.created_at);
   return (
-    <p className={`${layout} text-sm ${textSecondaryOnSurface}`}>
-      <AgentName actor={message.author} className="font-semibold" inline />
-      <span>
-        <Timestamp at={message.created_at} />
-        <EditedMark at={message.edited_at} deleted={postDeletion(message)} />
-      </span>
+    <>
+      <CardHeader
+        who={{ author, avatar: false }}
+        time={{
+          relative: relativeTimeLabel(createdAt, Date.now()) ?? message.created_at,
+          full: createdAt.toLocaleString(),
+          dateTime: message.created_at,
+        }}
+        status={{
+          record: unread ? { word: "New", tone: "progress" } : undefined,
+          wording:
+            postDeletion(message) === null && message.edited_at != null
+              ? { word: `· ${POST_MARK_WORDS.edited}` }
+              : undefined,
+        }}
+      />
       {reference === undefined ? null : <CopyRefButton route={reference} />}
-      <UnreadMark at={item.at} />
-    </p>
+    </>
   );
 }
 
@@ -268,7 +253,7 @@ export function MessageTurn({
       register={register}
       under={{ currentReplyId, issueKey, onQuoteReply, onReply, replyDisabled, root: item }}
     >
-      <MessageByline item={item} layout="flex items-baseline gap-2" />
+      <MessageByline item={item} />
       <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
     </AvatarTurn>
   );
@@ -474,7 +459,6 @@ export function CommentTurn({
       data-turn={item.id}
       ref={register}
     >
-      {hideUnreadMark ? null : <UnreadMark at={item.at} corner />}
       <ThreadCard
         actionFailure={actionFailure}
         artifactSlug={artifactSlug}
@@ -508,9 +492,10 @@ export function CommentTurn({
         thread={thread}
         viewerLogin={viewerLogin}
       />
+      {hideUnreadMark ? null : <UnreadMark at={item.at} corner />}
       {item.root.anchor === null || anchorArtifact === undefined ? null : (
         <Link
-          className={`ml-3 text-sm ${linkText}`}
+          className="ml-3 type-body text-accent"
           to={documentItemPath(anchorArtifact, { id: item.root.id, kind: "comment" })}
         >
           View in document
@@ -518,15 +503,15 @@ export function CommentTurn({
       )}
       <div className="flex justify-end gap-1">
         {forceExpanded ? null : (
-          <button
+          <Button
             aria-expanded={currentExpanded}
-            className={`min-h-8 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${linkText}`}
+            variant="ghost"
             disabled={currentExpanded && replySending}
             onClick={toggleThread}
             type="button"
           >
             {currentExpanded ? "Collapse thread" : "Expand thread"}
-          </button>
+          </Button>
         )}
         <CopyRefButton route={{ id: item.root.id, key: issueKey, kind: "comment" }} />
         {postDeletion(item.root) === null ? (
@@ -608,11 +593,7 @@ export function TargetedMessageTurn({
       }}
       turnID={item.id}
     >
-      <MessageByline
-        reference={{ id: item.root.id, key: issueKey, kind: "message" }}
-        item={item}
-        layout="flex flex-wrap items-center gap-x-2"
-      />
+      <MessageByline reference={{ id: item.root.id, key: issueKey, kind: "message" }} item={item} />
       <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
     </TargetedMessageCard>
   );

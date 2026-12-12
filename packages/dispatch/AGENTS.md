@@ -19,7 +19,6 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 - Lint misses a namespace import (`import * as`) that shows an agent outside `features/refs/AgentName.tsx` (`ARCHITECTURE.md`), so review for it.
 
-- `bun run lint` checks the editor-stack imports described in `ARCHITECTURE.md`.
-  It refuses them under `web/src` except in `features/doc/editor.ts` (`biome.json` and `web/scripts/check-editor-imports.ts`).
+- `bun run lint` checks both the editor-stack imports described in `ARCHITECTURE.md` (`biome.json` and `web/scripts/check-editor-imports.ts`, refusing them under `web/src` except in `features/doc/editor.ts`) and the UI census (`web/scripts/census-ui.ts --lint`, refusing hand-written controls, covered raw/off-scale values, free-element props and unmigrated headers across Dispatch and `packages/proof-editor/src`).
 
 - Bumping a package that a file in the root `patches/` patches means redoing its patch: Bun skips a stale patch silently.

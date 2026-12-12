@@ -1,22 +1,12 @@
-import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { Button } from "@legion/design/components/Button";
+import { Row } from "@legion/design/components/Row";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, HandoffSummary } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
-import {
-  pageHairBg,
-  pageKindTag,
-  pageMarkBg,
-  pageRowAct,
-  pageStateText,
-  pageStatusProgressText,
-} from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import { pageRowAct, pageStateText, pageStatusProgressText } from "../../theme/classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { ActivityLine } from "../activity/ActivityLine";
 import { activityDescription } from "../activity/activity-model";
 import { type SentencePart, SentenceParts } from "../activity/SentenceParts";
@@ -55,19 +45,16 @@ import { useThreadsOpen } from "./threads-open";
 /** One entry, the prototype's `.hev`: 12 px on 18 px in the muted grey, 14 px from a 2 px rule
  *  at its left in the page's line, the rule 4 px from the column's edge, 4 px above and 6 px
  *  below. The prototype's rule is #EEEAE3, which no page token holds; `page-line` is #ECEAE7. */
-const ENTRY = `ml-1 border-l-2 pt-1 pb-1.5 pl-3.5 text-xs leading-[18px] ${pageLineBorder} ${pageMutedText}`;
+const ENTRY = "ml-1 border-l-2 border-border pt-1 pb-2 pl-4 type-meta text-text-muted";
 
-/** When an entry was made, which opens it (`.ht`), 6 px before what follows: the quiet grey, as
- *  the prototype's #A8A29E reads 2.52:1 on the paper, under the 4.5:1 text needs. */
-const TIME = `mr-1.5 ${pageQuietText}`;
+/** When an entry was made, which opens it (`.ht`). */
+const TIME = "mr-2 text-text-muted";
 
 /** Who made the entry (`.hev b`). */
-const AUTHOR = `font-semibold ${pageInkText}`;
+const AUTHOR = "font-semibold text-text";
 
-/** An agent's words (`.hb`): 14 px on 20 px in the issue's own colour, the prototype's
- *  #44403C, 2 px under the entry's line. */
-const WORDS = `mt-0.5 min-w-0 text-sm leading-5 [overflow-wrap:anywhere] ${pageKindTag.issue}`;
-
+/** An agent's words (`.hb`): body size, 4 px under the entry's line. */
+const WORDS = "mt-1 min-w-0 type-body [overflow-wrap:anywhere] text-text";
 /**
  * The key each run of uploads among `days` is drawn under, by the run's id. The model names a
  * run by its newest upload (`HistoryEntry`), so a newer upload that joins a run renames it;
@@ -137,19 +124,18 @@ export function Entry({
     return (
       <li
         aria-label={CONTROL_LABELS.history_unread}
-        className={`my-1 flex items-center gap-3 text-xs leading-[18px] font-semibold ${pageInkText}`}
+        className="my-1 flex items-center gap-3 type-meta font-semibold text-text"
         {...pageChrome}
       >
-        <span className={`h-px flex-1 ${pageHairBg}`} />
+        <span className="h-px flex-1 bg-border" />
         {CONTROL_LABELS.history_unread}
-        <span className={`h-px flex-1 ${pageHairBg}`} />
+        <span className="h-px flex-1 bg-border" />
       </li>
     );
   }
   // The entry a handoff's address names is marked, as the turn an address names is (`Turn`).
   const marked = addressed === entry.id;
-  const mark = marked ? ` rounded-r-md ${pageMarkBg}` : "";
-  // A run is its task and its fields, and the handoff it reports, open as every handoff is. A run
+  const mark = marked ? " rounded-control bg-surface-hover" : "";
   // that reports none holds no control, so that entry itself takes the focus Show more hands to
   // the first entry it drew (`IssueHistory.tsx`), out of the tab order, named by its task and step.
   if (entry.kind === "run") {
@@ -205,12 +191,12 @@ export function Entry({
   }
   // What a dated entry opens with (`.hev`): when, then who, then what they did.
   const head = (
-    <>
+    <Row className="inline" sizing="content">
       <Timestamp at={entry.at} className={TIME} />
       <span className={AUTHOR}>
         <AgentName actor={entry.author} inline />
       </span>{" "}
-    </>
+    </Row>
   );
   if (entry.kind === "event") {
     const isPinned = pinned(entry.event.id);
@@ -304,7 +290,7 @@ export function Entry({
     >
       <Turn issueKey={issueKey} marked={item === entry.root.id} turn={entry.root} />
       {entry.replies.length === 0 ? null : (
-        <ol className="ml-3.5 flex min-w-0 flex-col">
+        <ol className="ml-4 flex min-w-0 flex-col">
           {entry.replies.map((reply) => (
             <li key={reply.id}>
               <Turn issueKey={issueKey} marked={item === reply.id} turn={reply} />
@@ -357,13 +343,17 @@ function HandoffParts({
   const isPinned = recorded !== undefined && pinned(recorded);
   return (
     <>
-      <span className="min-w-40 flex-1 break-words" data-handoff-line={handoff.id}>
+      <Row
+        className="min-w-40 flex-1 break-words"
+        data-handoff-line={handoff.id}
+        sizing="content"
+      >
         <Timestamp at={handoff.created_at} className={TIME} />
         <span className={AUTHOR}>
           <AgentName actor={handoff.author} inline />
         </span>{" "}
         <SentenceParts parts={handoffLine(handoff)} />
-      </span>
+      </Row>
       {recorded === undefined ? null : (
         <PinButton
           label={isPinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
@@ -424,10 +414,10 @@ function RunField({
 }): ReactNode {
   return (
     <div className="grid min-w-0 grid-cols-[88px_minmax(0,1fr)] gap-2" data-step-field={field}>
-      <dt className={pageQuietText} {...pageChrome}>
+      <dt className="text-text-muted" {...pageChrome}>
         {label}
       </dt>
-      <dd className={`min-w-0 break-words ${pageInkText}`}>{children}</dd>
+      <dd className="min-w-0 break-words text-text">{children}</dd>
     </div>
   );
 }
@@ -467,7 +457,7 @@ export function TimeValue({ at }: { at: string | null }): ReactNode {
  */
 function RunFields({ row, task }: { row: StepRow; task: string }): ReactNode {
   return (
-    <dl className="flex min-w-0 flex-col gap-0.5 text-xs leading-[18px]">
+    <dl className="flex min-w-0 flex-col gap-1 type-meta">
       <RunField field="task" label={CONTROL_LABELS.steps_task}>
         <span className="font-semibold" {...authorText}>
           {task}
@@ -531,23 +521,19 @@ function DocumentLine({
   return (
     <span>
       <SentenceParts
-        parts={description}
-        text={(part, index) => {
-          if (index !== linked) return part;
+        parts={description.flatMap((part, index): SentencePart[] => {
+          if (index !== linked || typeof part !== "string") return [part];
           const at = part.lastIndexOf(name);
-          return (
-            <>
-              {part.slice(0, at)}
-              <Link
-                className={`dispatch-inline-link ${ROW_LINK} ${pageInkText}`}
-                to={buildReferencePath(documentRoute(artifact))}
-              >
-                {name}
-              </Link>
-              {part.slice(at + name.length)}
-            </>
-          );
-        }}
+          return [
+            part.slice(0, at),
+            {
+              label: name,
+              to: buildReferencePath(documentRoute(artifact)),
+              className: `dispatch-inline-link ${ROW_LINK} ${pageInkText}`,
+            },
+            part.slice(at + name.length),
+          ];
+        })}
       />
     </span>
   );
@@ -565,10 +551,9 @@ function BlockLine({
 }): ReactNode {
   return (
     <span>
-      <SentenceParts
-        parts={description}
-        text={(part, index) => (index === block.part ? <BlockName block={block.block} /> : part)}
-      />
+      <SentenceParts parts={description.slice(0, block.part)} />
+      <BlockName block={block.block} />
+      <SentenceParts parts={description.slice(block.part + 1)} />
     </span>
   );
 }
@@ -624,25 +609,27 @@ function Turn({
   return (
     <article
       aria-current={marked ? "true" : undefined}
-      className={`${ENTRY} flex min-w-0 flex-col ${marked ? `rounded-r-md ${pageMarkBg}` : ""}`}
+      className={`${ENTRY} flex min-w-0 flex-col ${marked ? "rounded-control bg-surface-hover" : ""}`}
       data-history-item={turn.id}
       data-history-kind={turn.kind}
       data-issue-comment-result={turn.kind === "comment" ? turn.id : undefined}
     >
-      <p className="min-w-0 break-words">
-        <Link
-          className={`dispatch-inline-link ${TIME} ${pageRowAct}`}
-          data-history-time=""
-          to={buildIssuePath({ id: turn.id, key: issueKey, kind: turn.kind })}
-          {...{ [KEEPS_DETAILS_ATTRIBUTE]: "" }}
-        >
-          <Timestamp at={turn.at} />
-        </Link>
-        <span className={AUTHOR}>
-          <AgentName actor={turn.author} inline />
-        </span>
-        <EditedMark at={turn.editedAt} deleted={turn.deleted} marks={pageChrome} />
-      </p>
+      <Row className="min-w-0" sizing="content">
+        <p className="min-w-0 break-words">
+          <Link
+            className={`dispatch-inline-link ${TIME} ${pageRowAct}`}
+            data-history-time=""
+            to={buildIssuePath({ id: turn.id, key: issueKey, kind: turn.kind })}
+            {...{ [KEEPS_DETAILS_ATTRIBUTE]: "" }}
+          >
+            <Timestamp at={turn.at} />
+          </Link>
+          <span className={AUTHOR}>
+            <AgentName actor={turn.author} inline />
+          </span>
+          <EditedMark at={turn.editedAt} deleted={turn.deleted} marks={pageChrome} />
+        </p>
+      </Row>
       {/* Marked as a node's words, so `styles.css` keeps a wide table or line of code scrolling
           sideways inside itself and gives the words the rhythm, links, chips and pictures of a
           node's words elsewhere on the page. */}
@@ -660,8 +647,8 @@ function Turn({
       </div>
       {writer === undefined || threads || turn.deleted !== null ? null : (
         <p>
-          <button
-            className={`dispatch-inline-link text-xs font-medium ${pageMutedText} ${pageRowAct}`}
+          <Button
+            className={`dispatch-inline-link min-h-0! px-0 py-0 type-meta font-medium ${pageMutedText} ${pageRowAct}`}
             data-history-reply={turn.id}
             onClick={() => {
               // On a phone Details covers the outline whose foot the line is at, so it closes
@@ -675,10 +662,11 @@ function Turn({
               });
             }}
             type="button"
+            variant="ghost"
             {...pageChrome}
           >
             {CONTROL_LABELS.reply}
-          </button>
+          </Button>
         </p>
       )}
     </article>

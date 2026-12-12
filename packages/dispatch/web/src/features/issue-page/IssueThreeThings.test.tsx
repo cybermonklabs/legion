@@ -16,7 +16,6 @@ import type {
   IssueDetails,
   ReferenceTarget,
 } from "../../api/types";
-import { pageStateText } from "../../theme/classes";
 import { blockWords } from "../decision-card/block-words";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -493,9 +492,6 @@ test("the checks are counted once each, by state, adding up to the number of che
         count: part.querySelector("[data-author-text]")?.textContent,
         shape: part.querySelector("svg")?.getAttribute("data-glyph"),
         state: part.getAttribute("data-brief-state"),
-        tone: [pageStateText.failed, pageStateText.passed, pageStateText.quiet].find((one) =>
-          part.querySelector("svg")?.classList.contains(one)
-        ),
         word: part.querySelector("[data-page-chrome]")?.textContent,
       }))
     ).toEqual([
@@ -503,21 +499,18 @@ test("the checks are counted once each, by state, adding up to the number of che
         count: "1",
         shape: GLYPH_TOKENS.states.check.failed,
         state: "failed",
-        tone: pageStateText.failed,
         word: NODE_STATE_WORDS.check.failed,
       },
       {
         count: "1",
         shape: GLYPH_TOKENS.states.check["no-result"],
         state: "no-result",
-        tone: pageStateText.quiet,
         word: NODE_STATE_WORDS.check["no-result"],
       },
       {
         count: "2",
         shape: GLYPH_TOKENS.states.check.passed,
         state: "passed",
-        tone: pageStateText.passed,
         word: NODE_STATE_WORDS.check.passed,
       },
     ]);

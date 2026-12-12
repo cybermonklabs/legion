@@ -25,15 +25,15 @@ export function EndedAgentsWithReplies({ live }: { live: readonly Agent[] }): Re
   if (ended.length === 0) return null;
   const title = "Replied, no longer connected";
   return (
-    <section aria-label={title} className="mt-5 space-y-3">
-      <h2 className={`text-xs font-semibold uppercase ${textMutedOnCanvas}`}>{title}</h2>
+    <section aria-label={title} className="mt-6 space-y-3">
+      <h2 className={`type-meta font-semibold uppercase ${textMutedOnCanvas}`}>{title}</h2>
       {ended.map(([sessionID, unread]) => (
         <article
-          className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border px-3 py-1.5 ${card} ${borderDefault}`}
+          className={`flex flex-wrap items-center gap-x-3 gap-y-1 rounded-card border px-3 py-1 ${card} ${borderDefault}`}
           key={sessionID}
         >
           <AgentName
-            className="min-w-0 truncate text-sm font-semibold"
+            className="min-w-0 truncate type-body font-semibold"
             sessionId={sessionID}
             storedTitle={undefined}
           />

@@ -1,10 +1,4 @@
-import { quoteAccentBorder, quoteBodyText } from "@legion/design/theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  textMutedOnSurfaceMuted,
-} from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design";
 import type { MutationKey } from "@tanstack/react-query";
 import type { ComponentProps, ReactNode } from "react";
 import type { Actor } from "../../api/types";
@@ -94,45 +88,33 @@ export function DraftOffer({
 }): ReactNode {
   return (
     <div className="space-y-2">
-      <div className={`space-y-1 text-sm ${textMutedOnSurfaceMuted}`} role="status">
+      <div className="space-y-1 type-body text-text-muted" role="status">
         <p>
           <DraftOfferLead lead={lead} />
         </p>
-        <blockquote
-          className={`border-l-2 pl-2 whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
-        >
+        <blockquote className="border-l-2 border-accent pl-2 text-text whitespace-pre-wrap">
           {/* The reader's own text as the field holds it: the reading list's `kept-draft`. */}
           {body}
         </blockquote>
         {replacement === "" ? null : (
           <>
             <p>Replace with:</p>
-            <blockquote
-              className={`border-l-2 pl-2 whitespace-pre-wrap ${quoteAccentBorder} ${quoteBodyText}`}
-            >
+            <blockquote className="border-l-2 border-accent pl-2 text-text whitespace-pre-wrap">
               {replacement}
             </blockquote>
           </>
         )}
-        {note === undefined ? null : <p className={dangerText}>{note}</p>}
+        {note === undefined ? null : <p className="text-danger">{note}</p>}
       </div>
       <div className="flex flex-wrap gap-3">
         {take === undefined ? null : (
-          <button
-            className={`text-sm font-medium ${linkText} ${linkHoverText}`}
-            onClick={take.press}
-            type="button"
-          >
+          <Button onClick={take.press} variant="ghost">
             {take.label}
-          </button>
+          </Button>
         )}
-        <button
-          className={`text-sm font-medium underline ${dangerText}`}
-          onClick={drop.press}
-          type="button"
-        >
+        <Button onClick={drop.press} variant="danger">
           {drop.label}
-        </button>
+        </Button>
       </div>
     </div>
   );

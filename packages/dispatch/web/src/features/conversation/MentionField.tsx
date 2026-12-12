@@ -1,8 +1,6 @@
 import type { DispatchWritingBoxRow } from "@legion/contracts";
-import { useTooltips } from "@legion/design/components/surface";
+import { FieldControl } from "@legion/design";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
-import { focusBorder, textPrimaryOnSurface } from "@legion/design/theme/classes";
-import { inputClasses, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import {
   type ClipboardEvent,
@@ -20,21 +18,12 @@ import {
   useRef,
   useState,
 } from "react";
-import { pageHairBorder, pagePaperBg } from "../../theme/classes";
-import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
 import { useRefPicker } from "../refs/useRefPicker";
 import type { TextEditRange } from "./block-spans";
 import { textareaListKey } from "./textarea-list-tab";
-
-/** Default colours on the issue page inside `NoTooltips`. The picker keeps its own colours. */
-const ON_PAGE = {
-  field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
-  label: pageMutedText,
-  mentions: `${pageHairBorder} ${pageInkText}`,
-} as const;
 
 /** The parties a pick can name - the sessions the registry lists and the roles they hold - are
  *  `features/refs/party-options.ts`, not this file: the picker builds its agent and role rows
@@ -143,8 +132,7 @@ export function MentionField({
   /** Takes no typing: a draft whose own send is out, which the host shows the reader rather than
    *  letting them write over what is already on the wire. The picker is shut with it. */
   readonly disabled?: boolean;
-  /** What this host's look asks of the box's colours, in place of the field's own: the new
-   *  issue page draws its boxes in its own colours inside `NoTooltips`. */
+  /** The host's field layout, after the foundation's control recipe. */
   readonly fieldClassName?: string;
   /** How the host reaches this field (`MentionFieldHandle`): a ref it holds, or, for a host
    *  with a field per row, a callback that files the handle under its row. */
@@ -220,10 +208,6 @@ export function MentionField({
    *  in it is told (`delivers`). */
   readonly writing: DispatchWritingBoxRow;
 }): ReactNode {
-  const tooltips = useTooltips();
-  const fieldLook =
-    fieldClassName ?? (tooltips ? `${inputClasses(true)} ${textPrimaryOnSurface}` : ON_PAGE.field);
-  const labelLook = tooltips ? textSecondaryOnSurface : ON_PAGE.label;
   const element = useRef<HTMLTextAreaElement | null>(null);
   /** Where the caret is, which is what the picker reads the open door from. It follows the
    *  box's own selection rather than the end of the text: a trigger typed in the middle of a
@@ -382,16 +366,19 @@ export function MentionField({
     lookLineMinimum.current = fitLookLine(node, lookLineMinimum.current);
   }, [body, look]);
 
+  const fieldId = useId();
   return (
     <>
       <label
         className={
-          labelClassName ??
-          (look === undefined ? `block text-sm font-medium ${labelLook}` : "contents")
+          labelClassName ?? (look === undefined ? "block type-meta text-text-muted" : "contents")
         }
+        htmlFor={fieldId}
       >
         {labelHidden ? null : label}
-        <textarea
+        <FieldControl
+          as="textarea"
+          id={fieldId}
           aria-activedescendant={picker.activeId}
           aria-controls={open ? listboxId : undefined}
           aria-describedby={
@@ -403,10 +390,11 @@ export function MentionField({
           aria-label={label}
           className={
             look === undefined
-              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
+              ? `mt-1 block ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldClassName ?? ""} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
           disabled={disabled}
+          held={held}
           maxLength={maxLength}
           onChange={(event) => changed(event.target.value, event.target.selectionStart)}
           onDrop={onDrop}
@@ -451,15 +439,11 @@ export function MentionField({
       {parties.length === 0 ? null : (
         <ul
           aria-label={targets?.label ?? "Mention targets"}
-          className={
-            look === undefined
-              ? `flex flex-wrap gap-2 text-xs ${tooltips ? textPrimaryOnSurface : ""}`
-              : "sr-only"
-          }
+          className={look === undefined ? "flex flex-wrap gap-2 type-meta text-text" : "sr-only"}
         >
           {parties.map((target) => (
             <li
-              className={`rounded-full border px-2 py-1 ${tooltips ? "" : `max-w-full [overflow-wrap:anywhere] ${ON_PAGE.mentions}`}`}
+              className="max-w-full rounded-full border border-border px-2 py-1 text-text [overflow-wrap:anywhere]"
               key={target}
             >
               {targets === undefined ? <code>{target}</code> : targets.nameOf(target)}

@@ -35,6 +35,7 @@ The twelve control families, each entry under `@legion/design/components/` excep
 `SplitButton` is a shared package control.
 `PeoplePicker` stays in Dispatch, under `DISPATCH_CONTROL` in `packages/dispatch/web/src/components/dispatch-controls.ts`.
 `PanelTrigger` also exports its parts, `PanelRoot`, `PanelRootTrigger` and `PanelPopup`, for a trigger that stands inside another composition: a person's name that opens a panel (`PersonValue.disclosure`) is the `PanelRootTrigger` of the `PanelRoot` around its card header.
+`SelectTrigger` fills its field by default; `sizing="content"` keeps an inline picker's width with its displayed value.
 
 `Tree` exports the data-driven `Tree`, the ordinary-children `TreeRoot` and `TreeItem`, and `TREE_ITEM`, the typed semantic props for a rich `Row` that is itself a tree item.
 Data-driven tree labels are strings; rich content uses ordinary children, never a label renderer.
@@ -43,8 +44,18 @@ It takes visible rows' levels, expansion and traversal eligibility and returns a
 Product keymap adapters keep their named extra keys, focus hand-offs and controlled single Tab stop, but delegate standard movement to this function.
 `Row` forwards native div refs, data attributes, ARIA and events to its existing frame, preserving its own class recipe and `data-selected` state.
 With no typed heading, rich children remain direct children of that frame, so a marker for their content belongs on the frame itself.
+`sizing="content"` preserves intrinsic width for content-only rows; rows with responsive `RowGrid` places keep the default inline-size container.
 `RowGrid`, `RowFoldControl`, `RowMarkPart`, `RowWords`, `RowState`, `RowMetadata` and `RowBody` expose those same places for rich outline content through ordinary children.
 The retained `selected` state paints the fill, enclosing hairline and leading rule independently of actual keyboard focus.
+
+`Kind` accepts `markOnly` for a decorative glyph inside an already named host.
+The host keeps the accessible kind label; the foundation supplies the same neutral SVG without duplicating its visible word.
+
+`DialogPopup` accepts `keepMounted` to preserve hidden dialog children (such as a phone thread composer) across close/reopen.
+`PopoverPopup` accepts `kind="tooltip"` for delegated hover previews and automatically elevates both positioner and popup to `z-popup-modal` whenever its anchor sits inside an open dialog.
+`Button` preserves a caller's explicit `aria-busy` attribute whenever `pending` is false.
+`Attribution` accepts either typed `person`/`time` values or ordinary inline `children` without forcing flex layout.
+`@legion/design/dom` also exports `createCheckbox` and `createModalDialog` for non-React DOM hosts.
 
 The other entries:
 
@@ -103,6 +114,18 @@ Legacy class exports remain available and resolve to these roles; the navigation
 Shared colour tokens use `@theme static` so scripts and aliases can read them before a class names them.
 Only the fourteen changing sheet roles declare dark overrides; legacy aliases inherit those changes through `var()`.
 Dispatch's feature, chart, presence and issue-page swatches stay in its own palette module.
+
+Standalone DOM styles read the same four typography styles through public CSS variables:
+
+| Style | Size variable | Line-height variable | Weight variable | Existing values |
+| --- | --- | --- | --- | --- |
+| `type-title` | `--type-title-size` | `--type-title-line-height` | `--type-title-weight` | 20px / 28px / 600 |
+| `type-body` | `--type-body-size` | `--type-body-line-height` | `--type-body-weight` | 14px / 20px / 400 |
+| `type-prose` | `--type-prose-size` | `--type-prose-line-height` | `--type-prose-weight` | 14px / 22px / 400 |
+| `type-meta` | `--type-meta-size` | `--type-meta-line-height` | `--type-meta-weight` | 12px / 16px / 400 |
+
+`tokens.css` defines each value once in its static theme, and each `type-*` utility reads those same variables.
+Importing the shared stylesheet makes the variables available to both factory classes and handwritten DOM styles; an app declares no second typography table.
 
 ## Source registration
 

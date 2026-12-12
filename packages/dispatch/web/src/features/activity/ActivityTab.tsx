@@ -1,14 +1,7 @@
-import { heldPress } from "@legion/design/components/held-press";
+import { Button, Row, Tooltip } from "@legion/design";
 import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
-import {
-  dangerText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "@legion/design/theme/shell-classes";
+import { dangerText, linkText } from "@legion/design/theme/shell-classes";
 import { replaceEqualDeep, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { api } from "../../api/client";
@@ -93,7 +86,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
   return (
     <ViewportAnchor
       as="section"
-      className="flex min-h-[60dvh] flex-col gap-3 pb-16"
+      className="flex min-h-[60dvh] flex-col gap-3 pb-8"
       item="data-event-seq"
       label="Activity"
     >
@@ -108,7 +101,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
               // hears, and `e2e/activity.e2e.ts` finds the dividers by it.
               <li
                 aria-label={label}
-                className={`my-2 flex items-center gap-3 text-xs font-semibold tracking-wide uppercase ${
+                className={`my-2 flex items-center gap-3 type-meta font-semibold tracking-wide uppercase ${
                   item.kind === "unread-divider" ? linkText : textMutedOnCanvas
                 }`}
                 key={item.id}
@@ -124,7 +117,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
           const pinned = isPinnedEvent(issueState.dismissed ?? [], item.event.id);
           return (
             <li
-              className={`flex flex-wrap items-baseline gap-x-2 px-2 text-xs ${textMutedOnCanvas}`}
+              className={`flex flex-wrap items-baseline gap-x-2 px-2 type-meta ${textMutedOnCanvas}`}
               data-event-seq={item.seq}
               key={item.id}
             >
@@ -133,13 +126,18 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
                   truncates inside it, with the full label on hover - a live session title can
                   be a whole sentence - and only the description wraps, with a floor so it
                   wraps as prose rather than one word per line. */}
-              <span className="flex max-w-full min-w-0 shrink-0 items-baseline gap-x-2 whitespace-nowrap">
-                <span className="min-w-0 truncate font-medium" title={author}>
-                  <AgentName actor={item.author} inline />
-                </span>
+              <Row
+                sizing="content"
+                className="flex max-w-full min-w-0 shrink-0 items-baseline gap-x-2 whitespace-nowrap"
+              >
+                <Tooltip content={author} keepTrigger>
+                  <span className="min-w-0 truncate font-medium">
+                    <AgentName actor={item.author} inline />
+                  </span>
+                </Tooltip>
                 <span aria-hidden="true">·</span>
                 <Timestamp at={item.at} />
-              </span>
+              </Row>
               <span className="min-w-48 flex-1 break-words">
                 <ActivityLine
                   description={item.description}
@@ -161,13 +159,9 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       {items.length === 0 ? <p className={textMutedOnCanvas}>No activity yet.</p> : null}
       {log.hasNextPage ? (
         <div className="flex items-center justify-center">
-          <button
-            className={`min-h-11 rounded-lg px-3 text-sm font-medium refused:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            {...heldPress(log.isFetchingNextPage, () => void log.fetchNextPage())}
-            type="button"
-          >
+          <Button pending={log.isFetchingNextPage} onPress={() => void log.fetchNextPage()}>
             {log.isFetchingNextPage ? "Loading…" : "Load older"}
-          </button>
+          </Button>
         </div>
       ) : null}
     </ViewportAnchor>

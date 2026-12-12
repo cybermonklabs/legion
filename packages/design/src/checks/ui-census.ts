@@ -852,7 +852,7 @@ function disallowedStyle(expression: ts.Expression): boolean {
   expression = unwrapped(expression);
   if (ts.isStringLiteralLike(expression)) {
     const value = expression.text.trim();
-    return !SAFE_STYLE_VALUE.test(value) && !(value.startsWith("var(--") && allowedCssValue(value));
+    return !SAFE_STYLE_VALUE.test(value) && !allowedCssValue(value);
   }
   if (ts.isNumericLiteral(expression)) return Number(expression.text) !== 0;
   if (ts.isPrefixUnaryExpression(expression) && ts.isNumericLiteral(expression.operand))
@@ -1320,11 +1320,11 @@ function featureTheme(css: string): FeatureTheme | undefined {
   return bodies.length === 0 ? undefined : { colors, bodies };
 }
 
-const CSS_KEYWORD = /^(?:0(?:px)?|auto|inherit|initial|unset|none|transparent|currentColor)$/i;
+const CSS_KEYWORD =
+  /^(?:0(?:px)?|auto|inherit|initial|unset|revert|revert-layer|none|transparent|currentColor)$/i;
 
-/** Whether a CSS value names no literal: each part, split at white space and commas outside
- *  parentheses, is a keyword, a variable whose fallback names no literal either, or a `calc` of
- *  such variables alone. */
+/** Whether a CSS value names no literal: each part is a keyword, a CSS variable or browser
+ *  environment measurement with a literal-free fallback, or a calculation of those values. */
 function allowedCssValue(value: string): boolean {
   const text = value.replace(/\s*!important\s*$/i, "").trim();
   const parts: string[] = [];
@@ -1344,15 +1344,17 @@ function allowedCssValue(value: string): boolean {
 
 function allowedCssPart(part: string): boolean {
   if (CSS_KEYWORD.test(part)) return true;
-  const variable = /^var\(\s*--[\w-]+\s*(?:,([\s\S]*))?\)$/.exec(part);
-  if (variable) return variable[1] === undefined || allowedCssValue(variable[1]);
-  const body = /^calc\(([\s\S]*)\)$/.exec(part)?.[1];
-  if (body === undefined || !body.includes("var(")) return false;
+  const reference = /^(?:var\(\s*--[\w-]+|env\(\s*[a-zA-Z][\w-]*)\s*(?:,([\s\S]*))?\)$/.exec(part);
+  if (reference) return reference[1] === undefined || allowedCssValue(reference[1]);
+  const body = /^(?:calc|min|max|clamp)\(([\s\S]*)\)$/.exec(part)?.[1];
+  if (body === undefined || !/(?:var|env)\(/.test(body)) return false;
   let rest = "";
   let from = 0;
-  for (let at = body.indexOf("var(", from); at !== -1; at = body.indexOf("var(", from)) {
+  const references = /(?:var|env)\(/g;
+  for (let match = references.exec(body); match !== null; match = references.exec(body)) {
+    const at = match.index;
     let depth = 0;
-    let end = at + 3;
+    let end = references.lastIndex - 1;
     for (; end < body.length; end++) {
       if (body[end] === "(") depth++;
       else if (body[end] === ")" && --depth === 0) break;
@@ -1360,8 +1362,11 @@ function allowedCssPart(part: string): boolean {
     if (!allowedCssPart(body.slice(at, end + 1))) return false;
     rest += `${body.slice(from, at)} `;
     from = end + 1;
+    references.lastIndex = from;
   }
-  return /^[\s()+*/-]*$/.test((rest + body.slice(from)).replaceAll("calc", ""));
+  return /^[\s(),+*/-]*$/.test(
+    (rest + body.slice(from)).replace(/\b(?:calc|min|max|clamp)\s*(?=\()/g, "")
+  );
 }
 
 /** Reports every occurrence, without an application allowlist or a saved count baseline. */

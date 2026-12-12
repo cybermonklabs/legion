@@ -1,5 +1,3 @@
-import { surfaceMutedHoverBg } from "@legion/design/theme/classes";
-import { secondaryButtonBorder } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { Actor, MessageDeliveryMode } from "../../api/types";
 import type { AgentPart } from "../refs/AgentName";
@@ -67,7 +65,6 @@ export function TargetedMessageCard({
   thread,
   turnID,
 }: TargetedMessageCardProps): ReactNode {
-  // Narrowed once, so the render below needs no second test of the same condition.
   const retry =
     answeredBy === undefined && !takenAsUserTurn(deliveries) && resendable(deleted)
       ? onRetry
@@ -75,7 +72,7 @@ export function TargetedMessageCard({
   return (
     <li
       aria-current={current ? "true" : undefined}
-      className={`my-2 rounded-lg border p-3 ${surfaceMutedHoverBg} ${secondaryButtonBorder}`}
+      className="my-2 rounded-card border border-border-strong p-3 hover:bg-surface-hover"
       data-turn={turnID}
       ref={register}
     >

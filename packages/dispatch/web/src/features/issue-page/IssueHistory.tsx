@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import { abortOnReaderAct } from "@legion/design/components/reader-acts";
 import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
 import { nearestScroll } from "@legion/design/shell/readers-place";
@@ -15,7 +16,6 @@ import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
@@ -24,7 +24,7 @@ import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { useCatchUp } from "../steps/StepsTab";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";
-import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
+import { ENTRY_CONTROLS, ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
@@ -55,9 +55,7 @@ import { scrollingAncestor } from "./scroll-box";
 /** How many events a page of the log holds, as the server answers it. */
 const PAGE = 200;
 
-/** A day's line, the prototype's `.hdl`: 12 px on 18 px at weight 600 in the muted grey, 5 px
- *  above and below, its words as written. */
-const DAY_LINE = `py-[5px] text-xs leading-[18px] font-semibold ${pageMutedText}`;
+const DAY_LINE = "py-1 type-meta font-semibold text-text-muted";
 
 /**
  * The issue's history, a list in the panel (`history-model.ts`): newest first, every day drawn
@@ -789,7 +787,7 @@ export function IssueHistory({
       tabIndex={-1}
     >
       <h2
-        className={`text-sm font-semibold outline-none ${pageInkText}`}
+        className="type-body font-semibold outline-none text-text"
         ref={heading}
         tabIndex={-1}
         {...pageChrome}
@@ -804,7 +802,7 @@ export function IssueHistory({
         runs={runs}
       />
       {!listDrawn && !logFailed ? (
-        <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
+        <p className="type-meta text-text-muted" {...pageChrome}>
           {ANSWER_LINES.loading_history}
         </p>
       ) : listDrawn ? (
@@ -850,9 +848,9 @@ export function IssueHistory({
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <button
+        <Button
           aria-busy={readsPage || undefined}
-          className={`${SHOW_MORE_CONTROL} self-start`}
+          className="self-start"
           onClick={(event) => {
             // Not disabled while its pages are read, since Chromium drops the focus of a focused
             // button that turns disabled to the page: a press then joins the read of the page
@@ -876,6 +874,7 @@ export function IssueHistory({
           }}
           ref={more}
           type="button"
+          variant="ghost"
           {...pageChrome}
         >
           {readsPage ? (
@@ -896,15 +895,9 @@ export function IssueHistory({
             // The control stands only while an entry read is left to draw or an older page is
             // unread, so it always says a count, and it goes once the log has ended with every
             // entry drawn.
-            <ShowMoreWords
-              count={
-                <span data-history-left="" {...authorText}>
-                  {log.hasNextPage ? `${drawn.left}+` : drawn.left}
-                </span>
-              }
-            />
+            <ShowMoreWords count={log.hasNextPage ? `${drawn.left}+` : drawn.left} historyLeft />
           )}
-        </button>
+        </Button>
       ) : null}
     </section>
   );

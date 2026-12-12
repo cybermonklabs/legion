@@ -1,7 +1,6 @@
+import { Button } from "@legion/design/components/Button";
 import { useCopyFeedback } from "@legion/design/hooks/useCopyFeedback";
 import { type ReactNode, useRef } from "react";
-import { pageFailedText, pageMarkBg, pageStateText } from "../../theme/classes";
-import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { DispatchPicture } from "../refs/DispatchPicture";
 import { parseNodeReference } from "../refs/routes";
 import type { NodeFact } from "./issue-tree";
@@ -43,7 +42,7 @@ export function NodeFacts({
   if (facts.length === 0) return null;
   return (
     <dl
-      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs"
+      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 type-meta"
       ref={list}
     >
       {facts.map((fact, index) => (
@@ -63,7 +62,7 @@ export function NodeFacts({
 function Fact({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): ReactNode {
   return (
     <>
-      <dt className={`min-w-0 break-words ${pageQuietText}`} {...pageChrome}>
+      <dt className="min-w-0 break-words text-text-muted" {...pageChrome}>
         {nodeFactLabel(fact.name)}
       </dt>
       <dd className="m-0 min-w-0">
@@ -80,7 +79,7 @@ function FactValue({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): R
     // A check that names no negative control says so by keeping the name with no value, which
     // is itself what a reader came to see.
     return (
-      <span className={pageQuietText} {...pageChrome}>
+      <span className="text-text-muted" {...pageChrome}>
         —
       </span>
     );
@@ -93,7 +92,7 @@ function FactValue({ fact, tabStops }: { fact: NodeFact; tabStops: boolean }): R
   }
   return (
     <span
-      className={`block min-w-0 break-words ${pageMutedText}`}
+      className="block min-w-0 break-words text-text-muted"
       {...(fact.draw === "word" ? pageChrome : authorText)}
     >
       {fact.value}
@@ -111,26 +110,27 @@ function Command({ command, tabStops }: { command: string; tabStops: boolean }):
   return (
     <span className="flex min-w-0 items-start gap-1">
       <code
-        className={`min-w-0 flex-1 rounded px-1 font-mono break-all whitespace-pre-wrap ${pageMarkBg} ${pageMutedText}`}
+        className="min-w-0 flex-1 rounded-control bg-surface-hover px-1 font-mono break-all whitespace-pre-wrap text-text-muted"
         data-node-command=""
         {...authorText}
       >
         {command}
       </code>
-      <button
+      <Button
         aria-label={CONTROL_LABELS.copy_command}
-        className={`shrink-0 underline ${pageQuietText}`}
+        className="shrink-0 underline"
         onClick={() => copy(command)}
         tabIndex={tabStops ? undefined : -1}
         type="button"
+        variant="ghost"
         {...pageChrome}
       >
         {CONTROL_LABELS.copy}
-      </button>
+      </Button>
       {status === "idle" ? null : (
         <span
           aria-live="polite"
-          className={`shrink-0 ${status === "copied" ? pageStateText.passed : pageFailedText}`}
+          className={`shrink-0 ${status === "copied" ? "text-success" : "text-danger"}`}
           {...pageChrome}
         >
           {status === "copied" ? ANSWER_LINES.copied : ANSWER_LINES.copy_failed}
@@ -145,7 +145,7 @@ function Picture({ reference }: { reference: string }): ReactNode {
   const route = parseNodeReference(reference);
   if (route === undefined) {
     return (
-      <span className={`block min-w-0 break-all ${pageMutedText}`} {...authorText}>
+      <span className="block min-w-0 break-all text-text-muted" {...authorText}>
         {reference}
       </span>
     );

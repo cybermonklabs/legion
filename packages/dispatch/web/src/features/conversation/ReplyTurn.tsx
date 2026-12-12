@@ -1,13 +1,13 @@
 import type { MessageDeliveryMode } from "@legion/contracts";
-import { secondaryButtonBorder, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
+import { CardHeader } from "@legion/design";
 import type { ReactNode } from "react";
 import type { Actor, DisplayTree, ReplyBlockWithTrees } from "../../api/types";
-import { AgentName, type AgentPart } from "../refs/AgentName";
+import { type AgentPart, useAgentPerson } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import { EditedMark } from "../refs/PostMarks";
-import type { PostDeletion } from "../refs/post-marks";
+import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
+import { relativeTimeLabel } from "../refs/relative-time";
 import type { DispatchReferenceRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
+import { useRelativeTimeTick } from "../refs/Timestamp";
 import type { TextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { Avatar } from "./Avatar";
@@ -39,7 +39,7 @@ export function ThreadReplies({ children }: { children: ReactNode }): ReactNode 
   return (
     <ol
       aria-label="Replies"
-      className={`mt-2 ml-4 flex flex-col gap-1 border-l-2 pl-3 sm:ml-8 ${secondaryButtonBorder}`}
+      className="mt-2 ml-4 flex flex-col gap-1 border-l-2 border-border-strong pl-3 sm:ml-8"
     >
       {children}
     </ol>
@@ -114,6 +114,9 @@ export function ReplyTurn({
   replyDisabled?: boolean;
   turnID: string;
 }): ReactNode {
+  const person = useAgentPerson(author);
+  useRelativeTimeTick();
+  const createdAt = new Date(at);
   // The retry row a delivered reply keeps until the session answers it or took it as its turn,
   // and while its author has not deleted it.
   const retry =
@@ -126,20 +129,26 @@ export function ReplyTurn({
   return (
     <li
       aria-current={current ? "true" : undefined}
-      className="flex gap-3 rounded-lg py-1"
+      className="flex gap-3 rounded-card py-1"
       data-reply=""
       data-turn={turnID}
       ref={markRef}
     >
       <Avatar actor={author} />
       <div className="min-w-0 flex-1">
-        <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
-          <AgentName actor={author} className="font-semibold" inline />
-          <span>
-            <Timestamp at={at} />
-            <EditedMark at={edited} deleted={deleted} />
-          </span>
-        </p>
+        <CardHeader
+          who={{ author: person, avatar: false }}
+          time={{
+            relative: relativeTimeLabel(createdAt, Date.now()) ?? at,
+            full: createdAt.toLocaleString(),
+            dateTime: at,
+          }}
+          status={
+            (deleted ?? null) === null && edited != null
+              ? { wording: { word: `· ${POST_MARK_WORDS.edited}` } }
+              : undefined
+          }
+        />
         {quote === undefined ? null : (
           <ReplyQuote
             author={quote.author}

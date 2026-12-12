@@ -2,9 +2,9 @@
  *  the server and reads back what the header's controls write: the title, the status, the priority,
  *  the pin and an approval */
 import { COPY_FALLBACK_ATTRIBUTE } from "@legion/design/lib/clipboard";
-import { statusGlyph } from "../web/src/components/status-glyph";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
+import { statusLabel } from "../web/src/features/project/board-model";
 import {
   createAsk,
   createIssue,
@@ -183,6 +183,17 @@ async function pressOutOfTheEdit(
   await page.mouse.up();
 }
 
+/** The header Status trigger's list, portalled to the body and named by the trigger's label. */
+function statusList(page: Page): Locator {
+  return page.getByRole("listbox", { exact: true, name: "Status" });
+}
+
+/** Whether the focus is inside the Status trigger's open list, where the shared Select moves it
+ *  as the list opens. */
+function statusListHoldsFocus(page: Page): Promise<boolean> {
+  return statusList(page).evaluate((list) => list.contains(document.activeElement));
+}
+
 // Row (1): the header draws every property with a value at every width, on the measured title
 // and 20 labels.
 // On the phone it reads what the 390 px viewport decides, a layout claim "Phone acceptance" in
@@ -335,14 +346,14 @@ test("the header holds its list and its limits at every width @phone", async ({ 
         await assertWhole(first);
       }
       expect(
-        await header.getByRole("combobox", { name: "Status" }).inputValue(),
+        await header.getByRole("combobox", { name: "Status" }).textContent(),
         `the status reads otherwise at ${width} px`
-      ).toBe("in_progress");
+      ).toBe(statusLabel("in_progress"));
       // The status draws its shape beside its word, as an svg that names the shape it draws.
       await expect(
-        header.locator('label:has(> select[aria-label="Status"]) svg[data-status-glyph]'),
+        header.getByRole("combobox", { name: "Status" }).locator("svg[data-status-mark]"),
         `the status draws another shape, or none, at ${width} px`
-      ).toHaveAttribute("data-status-glyph", statusGlyph("in_progress"));
+      ).toHaveAttribute("data-status-mark", "issue-in-progress");
       // Approve is filled with the page's ink, its words the paper's (row 17).
       expect(
         await header
@@ -1147,8 +1158,13 @@ test("a press on the status straight out of the title's editor lands on the stat
     await edit.click();
     await expect(editor).toBeFocused();
     await status.click();
-    await expect(status, "the status took no focus with nothing edited").toBeFocused();
+    await expect
+      .poll(() => statusListHoldsFocus(page), {
+        message: "the status's list took no focus with nothing edited",
+      })
+      .toBe(true);
     await page.keyboard.press("Escape");
+    await expect(status, "the status took no focus with nothing edited").toBeFocused();
     await page.keyboard.press("Escape");
 
     // The same press with the title edited, and no Enter: the title saves and the press lands.
@@ -1156,13 +1172,19 @@ test("a press on the status straight out of the title's editor lands on the stat
     await expect(editor).toBeFocused();
     await editor.pressSequentially("edited ");
     await status.click();
-    await expect(status, "the press out of an edited title landed on nothing").toBeFocused();
+    await expect
+      .poll(() => statusListHoldsFocus(page), {
+        message: "the press out of an edited title landed on nothing",
+      })
+      .toBe(true);
     await expect
       .poll(async () => (await getIssue(seeded.key)).title, {
         message: "the title the reader left was not saved",
       })
       .toContain("edited");
-    await status.selectOption("todo");
+    await statusList(page)
+      .getByRole("option", { exact: true, name: statusLabel("todo") })
+      .click();
     await expect
       .poll(async () => (await getIssue(seeded.key)).status, {
         message: "the status picked straight after the title was not written",
@@ -1195,9 +1217,11 @@ test("a press on the status straight out of the title's editor lands on the stat
     await editor.pressSequentially("held ");
     await status.click();
     await expect.poll(() => holding, { message: "the title's write was not sent" }).toBe(true);
-    await status.selectOption("testing");
-    await expect(status, "the status picked while the title saved was not drawn").toHaveValue(
-      "testing"
+    await statusList(page)
+      .getByRole("option", { exact: true, name: statusLabel("testing") })
+      .click();
+    await expect(status, "the status picked while the title saved was not drawn").toHaveText(
+      statusLabel("testing")
     );
     release.resolve();
     await expect
@@ -1294,11 +1318,16 @@ test("the press that ends a title edit reaches the control under it @phone", asy
         await expect(editor).toBeFocused();
         const status = issueHeader(page).getByRole("combobox", { name: "Status" });
         await pressOutOfTheEdit(page, status, "the status", tap);
+        await expect
+          .poll(() => statusListHoldsFocus(page), {
+            message: `the press out of a ${lines}-line title's edit at ${width} px did not reach the status`,
+          })
+          .toBe(true);
+        await page.keyboard.press("Escape");
         await expect(
           status,
           `the press out of a ${lines}-line title's edit at ${width} px did not reach the status`
         ).toBeFocused();
-        await page.keyboard.press("Escape");
 
         // An edit the keyboard opens and ends after the one that press ended: the press is
         // over, so nothing holds the heading at the editor's height, and at 1440 px the title
@@ -1582,7 +1611,10 @@ test("the header's keys and the palette reach their controls", async ({ browser 
       }
       await route.continue();
     });
-    await status.selectOption("todo");
+    await status.click();
+    await statusList(page)
+      .getByRole("option", { exact: true, name: statusLabel("todo") })
+      .click();
     await expect.poll(() => holding, { message: "the status's write was not sent" }).toBe(1);
     await expect(priority, "the priority refuses input while the status is saved").toBeEnabled();
     await focusThePage(page);
@@ -2201,8 +2233,8 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
     await expectOpeningLanded(page);
     await focusThePage(page);
     const status = issueHeader(page).getByRole("combobox", { name: "Status" });
-    await expect(status).toHaveValue("in_progress");
-    const statusFocused = () => status.evaluate((select) => select === document.activeElement);
+    await expect(status).toHaveText(statusLabel("in_progress"));
+    const statusFocused = () => status.evaluate((trigger) => trigger === document.activeElement);
 
     const held: (() => void)[] = [];
     const writes: unknown[] = [];
@@ -2220,18 +2252,32 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
 
     await page.keyboard.press("s");
     await expect(status, "s did not put the focus on the status").toBeFocused();
+    // The closed list's first ArrowDown opens it at the status it shows; the next steps to the
+    // status after it, and Enter picks that.
     await page.keyboard.press("ArrowDown");
-    await expect(status).toHaveValue("testing");
+    await expect(
+      statusList(page).getByRole("option", { exact: true, name: statusLabel("in_progress") }),
+      "ArrowDown did not open the status's list at its status"
+    ).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(status).toHaveText(statusLabel("testing"));
     await framesDrawn(page, 2);
     expect(
       await statusFocused(),
       "a keyboard pick of the status moved the focus off the status"
     ).toBe(true);
 
-    // A second arrow key while the first pick saves picks again, and the focus stays.
+    // A second keyboard pick while the first pick saves picks again, and the focus stays.
     await page.keyboard.press("ArrowDown");
-    await expect(status, "a second arrow key while the status saved picked nothing").toHaveValue(
-      "needs_review"
+    await expect(
+      statusList(page).getByRole("option", { exact: true, name: statusLabel("testing") }),
+      "ArrowDown did not open the status's list at its status"
+    ).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await expect(status, "a second arrow key while the status saved picked nothing").toHaveText(
+      statusLabel("needs_review")
     );
     await framesDrawn(page, 2);
     expect(

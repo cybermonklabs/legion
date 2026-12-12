@@ -1,4 +1,5 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button, Row } from "@legion/design";
 import { StatusPill } from "@legion/design/components/Pill";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
@@ -39,7 +40,7 @@ const secondaryButton = secondaryButtonCompact;
 /** The write's server-side refusal, under the row it belongs to. */
 function RowError({ error }: { error: string | null }): ReactNode {
   return error === null ? null : (
-    <p className={`text-xs ${dangerText}`} role="alert">
+    <p className={`type-meta ${dangerText}`} role="alert">
       {error}
     </p>
   );
@@ -47,7 +48,7 @@ function RowError({ error }: { error: string | null }): ReactNode {
 
 function SavingNote(): ReactNode {
   return (
-    <span className={`text-xs ${textMutedOnSurface}`} role="status">
+    <span className={`type-meta ${textMutedOnSurface}`} role="status">
       Saving…
     </span>
   );
@@ -114,37 +115,37 @@ export function AttachmentLists({
 }
 
 /** Keeps a row in its list while its write is in flight (`ListSection` owns the set). */
-interface InFlightRegistry<Row> {
+interface InFlightRegistry<Item> {
   /** Lets the row leave once its write settles, landing the focus at its index when `owed`.
    *  An accepted write with no landing keeps only scroll room the reader still needs. */
   finish: (key: string, owed: boolean, accepted: boolean) => void;
   /** Whether `node` is inside the drawn row of the issue `key`. */
   inRow: (key: string, node: Node) => boolean;
-  start: (row: Row) => void;
+  start: (row: Item) => void;
 }
 
-interface InFlightRow<Row> {
+interface InFlightRow<Item> {
   /** The row's index in the list when its write started, so it keeps its place. */
   at: number;
-  row: Row;
+  row: Item;
 }
 
-function ListSection<Row extends ArchitectureTreeIssueRef>({
+function ListSection<Item extends ArchitectureTreeIssueRef>({
   children,
   emptyMessage,
   heading,
   rows,
   testId,
 }: {
-  children: (row: Row, registry: InFlightRegistry<Row>) => ReactNode;
+  children: (row: Item, registry: InFlightRegistry<Item>) => ReactNode;
   emptyMessage: string;
   heading: string;
-  rows: readonly Row[];
+  rows: readonly Item[];
   testId: string;
 }): ReactNode {
   // A row whose write is in flight has already left `rows` (the optimistic tree write moved
   // it); it stays rendered here at its original index, marked saving, until the PATCH resolves.
-  const [inFlight, setInFlight] = useState<Record<string, InFlightRow<Row>>>({});
+  const [inFlight, setInFlight] = useState<Record<string, InFlightRow<Item>>>({});
   // The write draws the row's saving note in place of its controls, so the reader's own press
   // drops the focus to the body, or leaves it on an element that holds the list, where Safari's
   // pointer press of a control puts it (`focusIsLoose`): once the write settles, the focus lands
@@ -156,7 +157,7 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
   const pendingFocus = useRef<number | null>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const range = useAttachmentRange(testId);
-  const registry: InFlightRegistry<Row> = {
+  const registry: InFlightRegistry<Item> = {
     finish: (key, owed, accepted) => {
       // Hold the measured local box before React removes the saved row: even the first layout
       // read after removal must still have room for the reader's current offsets.
@@ -206,20 +207,20 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
     <div ref={range.ref}>
       <section
         aria-labelledby={headingId}
-        className={`rounded-xl border p-4 ${card} ${borderDefault}`}
+        className={`rounded-card border p-4 ${card} ${borderDefault}`}
         data-testid={testId}
       >
-        <h2 className={`text-lg font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+        <h2 className={`type-title font-semibold ${textPrimaryOnSurface}`} id={headingId}>
           {heading}{" "}
-          <span className={`text-sm font-normal ${textMutedOnSurface}`}>{rows.length}</span>
+          <span className={`type-body font-normal ${textMutedOnSurface}`}>{rows.length}</span>
         </h2>
         {visible.length === 0 ? (
-          <p className={`mt-2 text-sm ${textMutedOnSurface}`}>{emptyMessage}</p>
+          <p className={`mt-2 type-body ${textMutedOnSurface}`}>{emptyMessage}</p>
         ) : (
           <ul className="mt-2 space-y-2" ref={listRef}>
             {visible.map((row) => (
               <li
-                className={`rounded-lg border px-3 py-2 ${borderDefault}`}
+                className={`rounded-card border px-3 py-2 ${borderDefault}`}
                 // The row's own mark of its issue, by which its write's watch finds it.
                 data-attachment-key={row.key}
                 data-testid={`attachment-${row.key}`}
@@ -236,10 +237,10 @@ function ListSection<Row extends ArchitectureTreeIssueRef>({
 }
 
 /** Runs a components write for `issue`, keeping its row in the list while it is in flight. */
-function useListWrite<Row extends ArchitectureTreeIssueRef>(
-  issue: Row,
+function useListWrite<Item extends ArchitectureTreeIssueRef>(
+  issue: Item,
   project: string,
-  registry: InFlightRegistry<Row>
+  registry: InFlightRegistry<Item>
 ): IssueComponentsWrite {
   const write = useIssueComponents({ ...issue, project });
   // The row stays drawn under its key until `registry.finish` lets it leave, so the watch of its
@@ -261,7 +262,7 @@ function useListWrite<Row extends ArchitectureTreeIssueRef>(
  *  sharing the line on wider screens. */
 function RowHead({ issue }: { issue: ArchitectureTreeIssueRef }): ReactNode {
   return (
-    <div className="flex min-w-0 flex-1 basis-full items-center gap-x-3 sm:basis-0">
+    <Row className="flex min-w-0 flex-1 basis-full items-center gap-x-3 sm:basis-0">
       {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the link
           inline-flex. `truncate` must sit on an inner span: a flex container cannot ellipsize
           its own nowrap text. */}
@@ -275,7 +276,7 @@ function RowHead({ issue }: { issue: ArchitectureTreeIssueRef }): ReactNode {
         </TruncatedText>
       </Link>
       <StatusPill>{statusText(issue.status)}</StatusPill>
-    </div>
+    </Row>
   );
 }
 
@@ -302,7 +303,7 @@ function UnassignedRow({
     void write.submit({ mode: "none", reason: reason.trim() });
   };
   return (
-    <div className="space-y-2">
+    <Row className="space-y-2">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RowHead issue={issue} />
         {write.pending ? (
@@ -318,14 +319,14 @@ function UnassignedRow({
             >
               Attach to…
             </ComponentPicker>
-            <button
+            <Button
               aria-expanded={reasonOpen}
               className={secondaryButton}
               onClick={() => setReasonOpen((open) => !open)}
-              type="button"
+              variant="secondary"
             >
               Not architectural…
-            </button>
+            </Button>
           </>
         )}
       </div>
@@ -336,23 +337,23 @@ function UnassignedRow({
               browser, the box being the shared field now. */}
           <MentionField
             body={reason}
-            className="min-h-11! text-sm"
+            className="min-h-11! type-body"
             issueKey={issue.key}
             label={`Why ${issue.key} is not architectural`}
-            labelClassName={`grid flex-1 gap-1 text-xs font-medium ${textSecondaryOnSurface}`}
+            labelClassName={`grid flex-1 gap-1 type-meta font-medium ${textSecondaryOnSurface}`}
             onChange={(change) => setReason(change.body)}
             onKeyDown={(event) => submitOnModifiedEnter(event)}
             project={project}
             rows={2}
             writing={dispatchWritingBox("architecture-reason", "architecture-reason")}
           />
-          <button className={secondaryButton} type="submit">
+          <Button className={secondaryButton} type="submit" variant="secondary">
             Save reason
-          </button>
+          </Button>
         </form>
       ) : null}
       <RowError error={write.error} />
-    </div>
+    </Row>
   );
 }
 
@@ -367,11 +368,11 @@ function NotArchitecturalRow({
 }): ReactNode {
   const write = useListWrite(issue, project, registry);
   return (
-    <div className="space-y-1">
+    <Row className="space-y-1">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RowHead issue={issue} />
         {issue.inherited_from !== null ? (
-          <span className={`text-xs ${textMutedOnSurface}`}>
+          <span className={`type-meta ${textMutedOnSurface}`}>
             inherited from{" "}
             <Link
               className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
@@ -383,16 +384,16 @@ function NotArchitecturalRow({
         ) : write.pending ? (
           <SavingNote />
         ) : (
-          <button
+          <Button
             className={secondaryButton}
             onClick={() => void write.submit({ mode: "inherit" })}
-            type="button"
+            variant="secondary"
           >
             Reconsider
-          </button>
+          </Button>
         )}
       </div>
-      <p className={`text-sm ${textSecondaryOnSurface}`}>
+      <p className={`type-body ${textSecondaryOnSurface}`}>
         {/* No `source`: why the reason is no record is the reading list's
             `not-architectural-reason` (`DISPATCH_READING_SURFACES`). It is drawn from the tree
             the architecture read sends of it (`reason_tree`). */}
@@ -404,7 +405,7 @@ function NotArchitecturalRow({
         />
       </p>
       <RowError error={write.error} />
-    </div>
+    </Row>
   );
 }
 
@@ -432,12 +433,12 @@ function RetiredRow({
     )
     .map((component) => component.id);
   return (
-    <div className="space-y-1">
+    <Row className="space-y-1">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RowHead issue={issue} />
         {(issue.ids ?? []).map((id) => (
           <span
-            className={`rounded-full px-2 py-0.5 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
+            className={`rounded-full px-2 py-1 type-meta font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
             key={id}
           >
             retired: {id}
@@ -458,6 +459,6 @@ function RetiredRow({
         )}
       </div>
       <RowError error={write.error} />
-    </div>
+    </Row>
   );
 }

@@ -1,23 +1,18 @@
+import { Button } from "@legion/design/components/Button";
 import { focusOnDocument } from "@legion/design/shell/roving";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph, statusTone } from "../../components/status-glyph";
-import {
-  pageAvatar,
-  pageFailedText,
-  pageHeaderControl,
-  pageLabelChip,
-  pageRowHoverBg,
-} from "../../theme/classes";
+import { pageHeaderControl, pageLabelChip } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
-import { DueDateControl, type DueDateControlFailure } from "../issue/DueDateControl";
+import { DueDateControl, DueDateFailureContext } from "../issue/DueDateControl";
 import { GitHubLink } from "../issue/GitHubLink";
 import { gatedStepEntries, STEP_LABELS } from "../issue/gated-steps";
 import {
@@ -29,7 +24,7 @@ import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
 import { PrioritySource } from "../issue/PrioritySource";
 import { stateForIssue } from "../issue/pins";
-import { RepoControl, type RepoControlFailure } from "../issue/RepoControl";
+import { RepoControl, RepoFailureContext } from "../issue/RepoControl";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
@@ -40,32 +35,14 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
 import {
   DetailsErrorLine,
+  type RetryHandOff,
   retryRead,
   useRetryHandOff,
   useSaidFailure,
   useTitlesRetry,
 } from "./details-error";
-import {
-  CALENDAR_PAGE,
-  CIRCLED_DOT,
-  FLAG,
-  GRID_SQUARE,
-  HOUSE,
-  LINED_SQUARE,
-  RIGHT_OVER_LEFT_ARROWS,
-  SMILING_FACE,
-  SQUARE_IN_SQUARE,
-  TICKED_BOX,
-  UPRIGHT_BAR,
-} from "./details-icons";
-import {
-  IssueList,
-  PropertySection,
-  Row,
-  SMALL_GLYPH,
-  STATUS_ROW_SHAPE,
-  useListPages,
-} from "./details-leaves";
+import { LINED_SQUARE, SQUARE_IN_SQUARE } from "./details-icons";
+import { IssueList, PropertySection, Row, useListPages } from "./details-leaves";
 import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { detailsEditor, detailsOpener } from "./details-rows";
@@ -75,7 +52,6 @@ import { type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
 import { useMarginDrawer } from "./margin-slot";
-import { NoTooltips } from "./NoTooltips";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
@@ -133,6 +109,39 @@ function issueTitleIn(read: ReferenceTargetsAnswer | undefined, key: string): st
 function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
   return <T,>(before: T | undefined): T | undefined =>
     (queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0) > 0 ? undefined : before;
+}
+
+/** The row's fixed failure line reads data from its control, never a supplied renderer. */
+function ControlFailureLine({
+  field,
+  isClosed,
+  issueKey,
+  handOff,
+}: {
+  field: "repository" | "due date";
+  isClosed: boolean;
+  issueKey: string;
+  handOff: RetryHandOff;
+}): ReactNode {
+  const repository = useContext(RepoFailureContext);
+  const dueDate = useContext(DueDateFailureContext);
+  const failure = field === "repository" ? repository : dueDate;
+  if (failure === null) return null;
+  const message =
+    field === "due date" && dueDate?.words !== undefined
+      ? DUE_DATE_REFUSALS[dueDate.words]
+      : (closedStoppedNote(
+          { isClosed, stopped: failure.stopped },
+          `the ${field} of ${issueKey}`,
+          field
+        ) ?? failure.message);
+  return (
+    <DetailsErrorLine
+      message={message}
+      onRetry={isClosed ? undefined : failure.retry}
+      {...handOff}
+    />
+  );
 }
 
 /**
@@ -370,7 +379,7 @@ export function IssueMarginPanel({
   const waitingRetry = useTitlesRetry(waitingTitles, waitingRead.queryKey, firstWaiting);
   const priority = usePriorityHandOffs(issue, developmentHeading);
   // The Repository row's control draws its own refused write, and hands it to the row to say
-  // (`sayFailure`), as Details says its own. A failed read of the project list, which the box's
+  // as ordinary children, as Details says its own. A failed read of the project list, which the box's
   // suggestion of the project's default repository comes from, costs the suggestion and says
   // nothing (`RepoControl`). A press of the line's Retry clears the refusal as it sends the pick
   // again, taking the line with it, so that Retry never waits on the write it sent and reads no
@@ -382,7 +391,7 @@ export function IssueMarginPanel({
   // on. On a closed issue the line has no Retry: Dispatch refuses every repository of a closed
   // issue (`ISSUE_CLOSED`), so the pick sent again would be refused again, and a pick the reader
   // stopped says the issue is closed in place of the Retry its line would offer; the control
-  // says which pick the reader stopped (`RepoControlFailure`'s `stopped`).
+  // says which pick the reader stopped (the failure context's `stopped`).
   const repoValue = useRef<HTMLDivElement>(null);
   const repoControlLeft = () =>
     firstUsable(
@@ -391,19 +400,8 @@ export function IssueMarginPanel({
       developmentHeading.current
     );
   const repoWriteRetry = useRetryHandOff(repoControlLeft);
-  const repoWhat = `the repository of ${issue.key}`;
-  const sayRepoFailure = (failure: RepoControlFailure): ReactNode => (
-    <DetailsErrorLine
-      message={
-        closedStoppedNote({ isClosed, stopped: failure.stopped }, repoWhat, "repository") ??
-        failure.message
-      }
-      onRetry={isClosed ? undefined : failure.retry}
-      {...repoWriteRetry}
-    />
-  );
   // The Due date row's control hands its refused or stopped write to the row to say
-  // (`sayFailure`), as the Repository row's does, with Retry's focus handed on in the same way: to
+  // as ordinary children, as the Repository row does, with Retry's focus handed on in the same way: to
   // the row's box, drawn while a write is out, else the text the row draws in its place, else
   // Development's heading. A day Dispatch takes for no day of the calendar (`DUE_DATE_INPUT`) is
   // said in the page's own sentence (`DUE_DATE_REFUSALS`), with no Retry, which would send the
@@ -417,21 +415,6 @@ export function IssueMarginPanel({
       ...(dueDateValue.current?.querySelectorAll<HTMLElement>("button") ?? []),
       developmentHeading.current
     )
-  );
-  const sayDueDateFailure = (failure: DueDateControlFailure): ReactNode => (
-    <DetailsErrorLine
-      message={
-        failure.words === undefined
-          ? (closedStoppedNote(
-              { isClosed, stopped: failure.stopped },
-              `the due date of ${issue.key}`,
-              "due date"
-            ) ?? failure.message)
-          : DUE_DATE_REFUSALS[failure.words]
-      }
-      onRetry={isClosed ? undefined : failure.retry}
-      {...dueDateWriteRetry}
-    />
   );
   // Referenced by's line stands while its read stands failed (`standsFailed`), as each line of
   // Details' own does - `ReferencedBy` draws it so where it is handed `retried` - so its Retry
@@ -488,9 +471,9 @@ export function IssueMarginPanel({
         name="development"
         sections={sections}
       >
-        <Row glyph={<StatusGlyph glyph={STATUS_ROW_SHAPE} />} label={PROPERTY_LABELS.status}>
+        <Row glyph="status" label={PROPERTY_LABELS.status}>
           <span
-            className={`inline-flex items-center gap-1 rounded-full border border-current px-2 text-xs leading-[18px] font-semibold ${statusTone(status)}`}
+            className={`inline-flex items-center gap-1 rounded-full border border-current px-2 type-meta font-semibold ${statusTone(status)}`}
             {...pageChrome}
           >
             <StatusGlyph glyph={statusGlyph(status)} />
@@ -498,7 +481,7 @@ export function IssueMarginPanel({
           </span>
         </Row>
         {/* The priority the issue works at, and the issue it inherits it from beside it. */}
-        <Row glyph={UPRIGHT_BAR} label={PROPERTY_LABELS.priority}>
+        <Row glyph="priority" label={PROPERTY_LABELS.priority}>
           {worksAt.level === null ? (
             none
           ) : (
@@ -510,14 +493,14 @@ export function IssueMarginPanel({
             </>
           )}
         </Row>
-        <Row glyph="●" label={PROPERTY_LABELS.assignee}>
+        <Row glyph="assignee" label={PROPERTY_LABELS.assignee}>
           {issue.assignee === null ? (
             none
           ) : (
-            <span className="inline-flex min-w-0 items-center gap-1.5" {...authorText}>
+            <span className="inline-flex min-w-0 items-center gap-2" {...authorText}>
               <span
                 aria-hidden="true"
-                className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs leading-5 font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
+                className="inline-grid size-5 shrink-0 place-items-center rounded-full border border-border bg-surface type-meta font-semibold text-text before:content-[attr(data-initial)]"
                 data-initial={issue.assignee.charAt(0).toUpperCase()}
               />
               <span className="min-w-0 [overflow-wrap:anywhere]">{issue.assignee}</span>
@@ -526,10 +509,10 @@ export function IssueMarginPanel({
         </Row>
         {/* Every label, with the control that adds and removes one: the header draws those
             that fit, and its count opens this row. */}
-        <Row glyph="#" label={PROPERTY_LABELS.labels} row="labels">
+        <Row glyph="labels" label={PROPERTY_LABELS.labels} row="labels">
           {labels.length === 0 ? none : null}
           <IssueLabels
-            chipClassName={`rounded-md border px-[7px] text-xs leading-[18px] font-medium ${pageLabelChip}`}
+            chipClassName={`rounded-control border px-2 type-meta font-medium ${pageLabelChip}`}
             disabled={isClosed}
             externalLinks={issue.external_links ?? []}
             issueKey={issue.key}
@@ -546,7 +529,7 @@ export function IssueMarginPanel({
             last one lands (`usePriorityHandOffs`). */}
         {advances.length === 0 ? null : (
           <Row
-            glyph="↗"
+            glyph="advances"
             label={PROPERTY_LABELS.advances}
             testId="issue-advances"
             valueRef={priority.advancesValue}
@@ -561,18 +544,19 @@ export function IssueMarginPanel({
             `details-rows.ts`), and, while the editor stands in its place, puts the focus in the
             editor, also marked, rather than press the parent's link. The add menu's Parent opens
             the editor by its state (`onEditingField`), and presses nothing. */}
-        <Row glyph="↑" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
+        <Row glyph="parent" label={PROPERTY_LABELS.parent} row="parent" valueRef={parentValue}>
           {isClosed || editingField === "parent" ? null : (
-            <button
+            <Button
               className={pageHeaderControl}
               onClick={() => onEditingField("parent")}
               ref={parentControl}
               type="button"
+              variant="secondary"
               {...pageChrome}
               {...detailsOpener}
             >
               {issue.parent === null ? CONTROL_LABELS.set_parent : CONTROL_LABELS.edit_parent}
-            </button>
+            </Button>
           )}
           {issue.parent === null ? (
             none
@@ -599,7 +583,7 @@ export function IssueMarginPanel({
           {/* A parent save the reader stopped offers to be saved again, for which a closed
               issue's row draws no control, so there its line says the issue is closed instead. */}
           {writes.parentSaveFailed ? (
-            <p className={`w-full text-sm ${pageFailedText}`} id={PARENT_ERROR_ID} role="alert">
+            <p className="w-full type-body text-danger" id={PARENT_ERROR_ID} role="alert">
               {closedStoppedNote(
                 { isClosed, stopped: writes.updateIssue.error instanceof SendStoppedError },
                 "the new parent",
@@ -610,16 +594,17 @@ export function IssueMarginPanel({
         </Row>
         {/* The day the issue is due, beside the issues it waits on: the row draws the day, or
             None, as text whose press opens the date box, and on a closed issue the text alone. */}
-        <Row glyph={CALENDAR_PAGE} label={PROPERTY_LABELS.due_date} valueRef={dueDateValue}>
-          <DueDateControl
-            disabled={isClosed}
-            dueDate={issue.due_date}
-            inRow
-            issueKey={issue.key}
-            sayFailure={sayDueDateFailure}
-          />
+        <Row glyph="due-date" label={PROPERTY_LABELS.due_date} valueRef={dueDateValue}>
+          <DueDateControl disabled={isClosed} dueDate={issue.due_date} inRow issueKey={issue.key}>
+            <ControlFailureLine
+              field="due date"
+              isClosed={isClosed}
+              issueKey={issue.key}
+              handOff={dueDateWriteRetry}
+            />
+          </DueDateControl>
         </Row>
-        <Row glyph={SMALL_GLYPH} label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
+        <Row glyph="blocked-by" label={PROPERTY_LABELS.blocked_by} valueRef={blockedByValue}>
           <BlockedByControl
             draft={blockedByDraft}
             editing={blockedByEditing}
@@ -649,7 +634,7 @@ export function IssueMarginPanel({
             read, and the row says so, as Blocked by does. This row's None takes the focus of the
             failure's Retry when it replaces that line once the read the reader's press of Retry
             sent answers. */}
-        <Row glyph={CIRCLED_DOT} label={PROPERTY_LABELS.blocks} valueRef={blocksValue}>
+        <Row glyph="blocks" label={PROPERTY_LABELS.blocks} valueRef={blocksValue}>
           {standsFailed(blocking) ? (
             <DetailsErrorLine
               error={blocking.error}
@@ -683,7 +668,7 @@ export function IssueMarginPanel({
             </>
           )}
         </Row>
-        <Row glyph={HOUSE} label={PROPERTY_LABELS.repository} valueRef={repoValue}>
+        <Row glyph="repository" label={PROPERTY_LABELS.repository} valueRef={repoValue}>
           <RepoControl
             disabled={isClosed}
             inRow
@@ -692,14 +677,20 @@ export function IssueMarginPanel({
             projectsFreshness={EVENT_FRESH}
             repo={issue.repo}
             resolvedRepo={issue.resolved_repo}
-            sayFailure={sayRepoFailure}
-          />
+          >
+            <ControlFailureLine
+              field="repository"
+              isClosed={isClosed}
+              issueKey={issue.key}
+              handOff={repoWriteRetry}
+            />
+          </RepoControl>
         </Row>
         {/* Each link reads GitHub as it is drawn (`GitHubLink`), so the links are drawn only
             while the reader can see them: Details open, and Development with it; and 20 at a
             time, each one link, a child of the row's value. */}
         <Row
-          glyph={RIGHT_OVER_LEFT_ARROWS}
+          glyph="pull-request"
           label={PROPERTY_LABELS.pull_request}
           valueRef={pullRequestPages.list}
         >
@@ -714,7 +705,11 @@ export function IssueMarginPanel({
           ) : null}
         </Row>
         {otherLinks.length === 0 ? null : (
-          <Row glyph="↗" label={PROPERTY_LABELS.external_links} valueRef={linkPages.list}>
+          <Row
+            glyph="external-links"
+            label={PROPERTY_LABELS.external_links}
+            valueRef={linkPages.list}
+          >
             {readingDevelopment ? (
               <>
                 {otherLinks.slice(0, linkPages.drawn).map((link) => (
@@ -725,10 +720,10 @@ export function IssueMarginPanel({
             ) : null}
           </Row>
         )}
-        <Row glyph={FLAG} label={PROPERTY_LABELS.claim}>
+        <Row glyph="claim" label={PROPERTY_LABELS.claim}>
           <IssueClaimControl issue={issue} writes={writes} />
         </Row>
-        <Row glyph="→" label={PROPERTY_LABELS.route} row="route" valueRef={routeValue}>
+        <Row glyph="route" label={PROPERTY_LABELS.route} row="route" valueRef={routeValue}>
           <IssueRouteControl
             controlRef={routeControl}
             editing={editingField === "route"}
@@ -794,7 +789,7 @@ export function IssueMarginPanel({
             (`data-node-words`), by which a link in that reason takes the words' own ink rather
             than the application's link blue (`styles.css`); the mark's box draws nothing
             (`contents`), so the line is the row's own item as it was. */}
-        <Row glyph={GRID_SQUARE} label={PROPERTY_LABELS.components} valueRef={componentPages.list}>
+        <Row glyph="components" label={PROPERTY_LABELS.components} valueRef={componentPages.list}>
           <div className="contents" data-node-words="">
             <IssueComponentsLine inRow issue={issue} limit={componentPages.drawn} />
           </div>
@@ -804,7 +799,7 @@ export function IssueMarginPanel({
           )}
         </Row>
         {issue.progress?.tasks === null || issue.progress?.tasks === undefined ? null : (
-          <Row glyph={TICKED_BOX} label={PROPERTY_LABELS.tasks}>
+          <Row glyph="tasks" label={PROPERTY_LABELS.tasks}>
             <span data-testid="issue-progress-tasks" {...pageChrome}>
               <span {...authorText}>
                 {issue.progress.tasks.done}/{issue.progress.tasks.total}
@@ -834,7 +829,7 @@ export function IssueMarginPanel({
         </div>
       </PropertySection>
       <PropertySection drawerBox={drawerBox} name="people" sections={sections}>
-        <Row glyph={SMILING_FACE} label={PROPERTY_LABELS.opened_by}>
+        <Row glyph="opened-by" label={PROPERTY_LABELS.opened_by}>
           {issue.created_by == null ? (
             none
           ) : (
@@ -857,7 +852,7 @@ export function IssueMarginPanel({
             reason takes the words' own ink rather than the application's link blue
             (`styles.css`); the mark's box draws nothing (`contents`), so the steps are the row's
             own item as they were. */}
-        <Row glyph={LINED_SQUARE} label={PROPERTY_LABELS.approval}>
+        <Row glyph="approval" label={PROPERTY_LABELS.approval}>
           <div className="contents" data-node-words="">
             <ApprovalSteps
               actions={!approvalWaits}
@@ -878,21 +873,22 @@ export function IssueMarginPanel({
               the list has been read. */}
           {issue.referenced_by_count === 0 ? (
             <span
-              className={`inline-flex min-h-11 items-center text-sm md:min-h-0 ${pageQuietText}`}
+              className={`inline-flex min-h-11 items-center type-body md:min-h-0 ${pageQuietText}`}
             >
               {referencedByControlName(0)}
             </span>
           ) : (
-            <button
+            <Button
               aria-controls={referencesPanelId}
               aria-expanded={referencesOpen}
-              className={`inline-flex min-h-11 items-center text-left text-sm font-medium md:min-h-0 ${ROW_LINK} ${pageInkText}`}
+              className={`inline-flex min-h-11 items-center px-0 text-left type-body font-medium underline underline-offset-2 md:min-h-0 ${pageInkText}`}
               onClick={() => setReferencesOpen((open) => !open)}
               ref={referencesControl}
               type="button"
+              variant="ghost"
             >
               {referencedByControlName(referencesListed)}
-            </button>
+            </Button>
           )}
           {/* The list reads what references the issue, and reads it again on each event about
               those references, so it is drawn only while the reader can see it: open, in an open
@@ -902,7 +898,7 @@ export function IssueMarginPanel({
             <ReferencedBy
               className="w-full"
               page
-              pages={referencePages}
+              paging={{ drawn: referencePages.drawn, onShowMore: referencePages.showMore }}
               reference={issueReference}
               {...referencesRetry}
               toggle={{ id: referencesPanelId }}
@@ -911,15 +907,7 @@ export function IssueMarginPanel({
         </Row>
         {/* Every document and file of the issue, each opening its own address, 20 at a time;
             the count in the row's label is of them all. */}
-        <Row
-          glyph={LINED_SQUARE}
-          label={
-            <>
-              {PROPERTY_LABELS.files} · <span {...authorText}>{artifacts.length}</span>
-            </>
-          }
-          wide
-        >
+        <Row glyph="files" label={PROPERTY_LABELS.files} labelCount={artifacts.length} wide>
           {artifacts.length === 0 ? (
             none
           ) : (
@@ -931,16 +919,16 @@ export function IssueMarginPanel({
               {artifacts.slice(0, filePages.drawn).map((artifact) => (
                 <li key={artifact.id}>
                   <Link
-                    className={`grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2 rounded-md p-1 text-sm ${pageInkText} ${pageRowHoverBg}`}
+                    className="grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2 rounded-control p-1 type-body text-text hover:bg-surface-hover"
                     to={buildIssuePath({ key: issue.key, kind: "artifact", slug: artifact.slug })}
                   >
-                    <span aria-hidden="true" className={pageQuietText}>
+                    <span aria-hidden="true" className="text-text-muted">
                       {artifact.kind === "image" ? SQUARE_IN_SQUARE : LINED_SQUARE}
                     </span>
                     <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
                       {artifact.name}
                     </span>
-                    <span className={`text-xs whitespace-nowrap ${pageQuietText}`} {...pageChrome}>
+                    <span className="type-meta whitespace-nowrap text-text-muted" {...pageChrome}>
                       {artifact.kind === "doc"
                         ? FILE_WORDS.doc
                         : artifact.kind === "image"

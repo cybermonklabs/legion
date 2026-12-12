@@ -50,3 +50,19 @@ export function createDialogFrame(
   root.append(body, status, actions);
   return { root, title, body, status, actions };
 }
+
+export interface DomModalDialogOptions {
+  ariaLabel: string;
+  className?: string;
+}
+
+/** Creates a native top-layer `<dialog>` element on the modal z-layer for non-React hosts. */
+export function createModalDialog(
+  doc: Document,
+  options: DomModalDialogOptions
+): HTMLDialogElement {
+  const dialog = doc.createElement("dialog");
+  dialog.setAttribute("aria-label", options.ariaLabel);
+  dialog.className = options.className ? `z-modal ${options.className}` : "z-modal";
+  return dialog;
+}

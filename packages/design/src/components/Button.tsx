@@ -49,7 +49,7 @@ export function Button({
         {...props}
         type={type}
         className={buttonClassName({ variant, iconOnly, className })}
-        aria-busy={pending || undefined}
+        aria-busy={pending ? true : props["aria-busy"]}
         aria-disabled={press["aria-disabled"] ?? props["aria-disabled"]}
         aria-describedby={
           [describedBy, reason ? reasonId : undefined].filter(Boolean).join(" ") || undefined

@@ -1,8 +1,10 @@
+import { createModalDialog } from "@legion/design/dom";
+
 import { backdrop80 } from "../../theme/classes";
 
 /** The full-screen layer a picture opens in: the whole viewport, the picture centred on a dark
  *  backdrop and scaled down only as far as the screen needs. */
-const lightboxClassName = `fixed inset-0 z-50 m-0 h-full max-h-none w-full max-w-none cursor-zoom-out border-0 p-4 ${backdrop80}`;
+const lightboxClassName = `fixed inset-0 m-0 h-full max-h-none w-full max-w-none cursor-zoom-out border-0 p-4 ${backdrop80}`;
 const lightboxFrameClassName = "flex h-full w-full items-center justify-center";
 const lightboxPictureClassName = "max-h-full max-w-full object-contain";
 
@@ -36,9 +38,10 @@ export function openPictureLightbox(
   if (document.querySelector('dialog[data-testid="picture-lightbox"]') !== null) {
     return undefined;
   }
-  const dialog = document.createElement("dialog");
-  dialog.className = lightboxClassName;
-  dialog.setAttribute("aria-label", caption === "" ? "Picture" : caption);
+  const dialog = createModalDialog(document, {
+    ariaLabel: caption === "" ? "Picture" : caption,
+    className: lightboxClassName,
+  });
   dialog.dataset.testid = "picture-lightbox";
   const frame = document.createElement("div");
   frame.className = lightboxFrameClassName;

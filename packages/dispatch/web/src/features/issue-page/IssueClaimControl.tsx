@@ -1,11 +1,10 @@
+import { Button } from "@legion/design/components/Button";
 import { useFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { apiErrorMessage } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { pageHeaderControl } from "../../theme/classes";
-import { pageQuietText } from "../../theme/shell-classes";
 import { ClaimChip } from "../issue/ClaimChip";
 import { stoppedNote, useRefusalOfSubject } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
@@ -105,7 +104,7 @@ export function IssueClaimControl({
   };
   if (issue.claim === null) {
     return (
-      <span className={`outline-none ${pageQuietText}`} ref={none} tabIndex={-1} {...pageChrome}>
+      <span className="outline-none text-text-muted" ref={none} tabIndex={-1} {...pageChrome}>
         {CONTROL_LABELS.none}
       </span>
     );
@@ -113,17 +112,16 @@ export function IssueClaimControl({
   return (
     <div className="contents" ref={claimLeft}>
       <ClaimChip author claim={issue.claim} inRow liveness={issue} />
-      <button
-        aria-disabled={releaseClaim.isPending || undefined}
+      <Button
+        held={releaseClaim.isPending}
         aria-label={`Release the claim on ${issue.key}`}
-        className={`${pageHeaderControl} refused:cursor-not-allowed refused:opacity-50`}
         onClick={release}
         ref={releaseControl}
         type="button"
         {...pageChrome}
       >
         {releaseClaim.isPending ? ANSWER_LINES.saving_release : CONTROL_LABELS.release_claim}
-      </button>
+      </Button>
       {failure === null ? null : (
         <DetailsErrorLine
           failure={failure.count}

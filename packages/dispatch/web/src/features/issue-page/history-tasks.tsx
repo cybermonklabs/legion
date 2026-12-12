@@ -2,12 +2,6 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useMemo } from "react";
 
 import type { HandoffSummary, IssueSteps } from "../../api/types";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
 import { standsFailed } from "../refs/reference-target";
 import { noRunLine, plannedStepsName, taskNeedsLine } from "../steps/StepsTab";
 import { type PlannedStep, type StepTaskRows, stepTasks, stepVariant } from "../steps/steps-model";
@@ -79,7 +73,7 @@ export function HistoryTasks({
       ) : null}
       {handoffMissing ? (
         <p
-          className={`text-xs ${pageMutedText}`}
+          className="type-meta text-text-muted"
           data-handoff-missing=""
           role="status"
           {...pageChrome}
@@ -89,7 +83,7 @@ export function HistoryTasks({
       ) : null}
       {variant === null ? null : (
         <p
-          className={`min-w-0 text-xs leading-[18px] break-words ${pageMutedText}`}
+          className="min-w-0 type-meta break-words text-text-muted"
           data-step-variant=""
           {...authorText}
         >
@@ -118,15 +112,15 @@ function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
   return (
     <section
       aria-label={`${CONTROL_LABELS.steps_task} ${task.task}`}
-      className="flex min-w-0 flex-col gap-1.5"
+      className="flex min-w-0 flex-col gap-2"
       data-step-task={task.task}
     >
-      <h3 className={`text-xs leading-[18px] font-semibold ${pageMutedText}`} {...pageChrome}>
+      <h3 className="type-meta font-semibold text-text-muted" {...pageChrome}>
         {CONTROL_LABELS.steps_task} <span {...authorText}>{task.task}</span>
       </h3>
       {needs === null ? null : (
         <p
-          className={`min-w-0 text-xs leading-[18px] break-words ${pageMutedText}`}
+          className="min-w-0 type-meta break-words text-text-muted"
           data-step-needs=""
           {...authorText}
         >
@@ -136,7 +130,7 @@ function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
       <PlannedSteps planned={task.planned} task={task.task} />
       {task.rows.length === 0 ? (
         <p
-          className={`min-w-0 text-xs leading-[18px] break-words ${pageQuietText}`}
+          className="min-w-0 type-meta break-words text-text-muted"
           data-step-no-run=""
           {...authorText}
         >
@@ -150,7 +144,7 @@ function TaskGroup({ task }: { task: StepTaskRows }): ReactNode {
 function PlannedState({ step }: { step: PlannedStep }): ReactNode {
   if (step.state === "not started") {
     return (
-      <span className={pageQuietText} {...pageChrome}>
+      <span className="text-text-muted" {...pageChrome}>
         {CONTROL_LABELS.step_not_started}
       </span>
     );
@@ -174,18 +168,18 @@ function PlannedSteps({
   return (
     <ol
       aria-label={plannedStepsName(task)}
-      className="flex min-w-0 flex-wrap gap-1.5 text-xs leading-[18px]"
+      className="flex min-w-0 flex-wrap gap-2 type-meta"
       data-step-planned=""
     >
       {planned.map((step) => (
         <li
-          className={`min-w-0 rounded-md border px-2 py-0.5 break-words ${pageLineBorder}`}
+          className="min-w-0 rounded-control border border-border px-2 py-1 break-words"
           key={step.step}
         >
-          <span className={`tabular-nums ${pageQuietText}`} {...authorText}>
+          <span className="tabular-nums text-text-muted" {...authorText}>
             {step.step}
           </span>{" "}
-          <span className={`font-medium ${pageInkText}`} {...authorText}>
+          <span className="font-medium text-text" {...authorText}>
             {step.name}
           </span>{" "}
           <PlannedState step={step} />

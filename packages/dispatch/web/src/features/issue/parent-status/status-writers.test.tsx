@@ -34,7 +34,7 @@ import type {
   UserIssueState,
 } from "../../../api/types";
 import { HeaderSlot } from "../../issue-page/slots/header";
-import { issueStatuses } from "../../project/board-model";
+import { issueStatuses, statusLabel } from "../../project/board-model";
 import { IssueBoard } from "../../project/IssueBoard";
 import { IssuesTable } from "../../project/IssuesTable";
 import { parseIssuePath } from "../../refs/page-routes";
@@ -470,9 +470,13 @@ describe("every status writer of the page asks", () => {
     const user = userEvent.setup();
     const cleanup = renderOutlineHeader(issue);
     try {
-      await user.selectOptions(await screen.findByRole("combobox", { name: "Status" }), "backlog");
+      await user.click(await screen.findByRole("combobox", { name: "Status" }));
+      const list = await screen.findByRole("listbox", { name: "Status" });
+      await user.click(within(list).getByRole("option", { name: statusLabel("backlog") }));
       await expectDryRunFirst(writes, "CORE-1", "backlog");
-      expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("backlog");
+      expect(screen.getByRole("combobox", { name: "Status" }).textContent).toBe(
+        statusLabel("backlog")
+      );
     } finally {
       cleanup();
     }

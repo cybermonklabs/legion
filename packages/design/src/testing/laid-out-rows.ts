@@ -11,6 +11,10 @@ import { spyOn } from "bun:test";
 /** How tall each row `layRowsOut` lays down is drawn. */
 const ROW_PX = 100;
 
+/** A row's checkbox: a native one, or the root of the foundation's (`components/Checkbox.tsx`),
+ *  which is no input but carries the checkbox role and takes the focus. */
+const CHECKBOX = 'input[type="checkbox"], [role="checkbox"]';
+
 /** Lays each row `rowSelector` names, and the checkbox in it, down the window, `ROW_PX` a row,
  *  with the row at `first` in the page's order at the window's top, as a reader deep in a list
  *  sees it. A row and its checkbox are drawn where the row stands now, so the checkbox of a row
@@ -23,9 +27,7 @@ export function layRowsOut(rowSelector: string, first: number): () => void {
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    const row = this.matches(`input[type="checkbox"], ${rowSelector}`)
-      ? this.closest(rowSelector)
-      : null;
+    const row = this.matches(`${CHECKBOX}, ${rowSelector}`) ? this.closest(rowSelector) : null;
     if (row === null) return real.call(this);
     const index = [...document.querySelectorAll(rowSelector)].indexOf(row);
     return new DOMRect(0, (index - first) * ROW_PX, 200, ROW_PX);
@@ -75,7 +77,7 @@ export function drawOver(
     if (y < px) return chrome;
     if (below !== undefined && y >= below.at) return below.element;
     const row = document.querySelectorAll(rowSelector)[first + Math.floor(y / ROW_PX)];
-    return row?.querySelector('input[type="checkbox"]') ?? null;
+    return row?.querySelector(CHECKBOX) ?? null;
   });
   return () => point.mockRestore();
 }

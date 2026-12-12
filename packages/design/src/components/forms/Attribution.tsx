@@ -1,16 +1,35 @@
+import type { ComponentPropsWithoutRef, ReactNode } from "react";
 import { Person } from "./Person";
 import { Time } from "./Time";
 import type { PersonValue, TimeValue } from "./types";
 
-export interface AttributionProps {
-  person: PersonValue;
-  time: TimeValue;
-  prefix?: string;
-  className?: string;
-}
+export type AttributionProps =
+  | {
+      person: PersonValue;
+      time: TimeValue;
+      prefix?: string;
+      className?: string;
+      children?: never;
+    }
+  | ({
+      children: ReactNode;
+      className?: string;
+      person?: never;
+      time?: never;
+      prefix?: never;
+    } & Omit<ComponentPropsWithoutRef<"span">, "children" | "className">);
 
 /** Prefix, person, separator and time form one line of attribution, not a card header. */
-export function Attribution({ person, time, prefix, className }: AttributionProps) {
+export function Attribution(props: AttributionProps) {
+  if (props.person === undefined) {
+    const { children, className, person: _person, time: _time, prefix: _prefix, ...rest } = props;
+    return (
+      <span {...rest} className={className}>
+        {children}
+      </span>
+    );
+  }
+  const { person, time, prefix, className } = props;
   return (
     <span
       className={[

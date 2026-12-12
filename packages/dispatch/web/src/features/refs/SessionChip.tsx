@@ -2,7 +2,7 @@ import { badgeLow, hoverToDangerText } from "@legion/design/theme/classes";
 import { secondaryButtonText } from "@legion/design/theme/shell-classes";
 
 /** The pill a session is listed in (subscribed agents, an ask's followers). */
-export const sessionChipClassName = `flex items-center gap-2 rounded-full px-3 py-1 text-sm ${badgeLow.bg} ${badgeLow.text}`;
+export const sessionChipClassName = `flex items-center gap-2 rounded-full px-3 py-1 type-body ${badgeLow.bg} ${badgeLow.text}`;
 
 /** The chip's remove control, red on hover, and dimmed while it cannot be pressed: `disabled`, or
  *  held with `aria-disabled` (the `refused:` variant, `styles.css`). */

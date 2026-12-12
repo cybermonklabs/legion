@@ -1,5 +1,4 @@
-import { textPrimaryOnSurface } from "@legion/design/theme/classes";
-import { dismissButtonText } from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design";
 import type { ReactNode } from "react";
 
 /** Only the composer floating over a quote needs a Close button and a title above the field. */
@@ -12,10 +11,10 @@ export function ComposerHeader({
 }): ReactNode {
   return (
     <div className="flex items-center justify-between gap-3">
-      <p className={`text-sm font-semibold ${textPrimaryOnSurface}`}>{title}</p>
-      <button className={`text-sm ${dismissButtonText}`} onClick={onClose} type="button">
+      <p className="type-body text-text">{title}</p>
+      <Button onClick={onClose} variant="ghost">
         Close
-      </button>
+      </Button>
     </div>
   );
 }

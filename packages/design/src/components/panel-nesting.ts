@@ -132,11 +132,12 @@ export function countOpenPanel(panel: HTMLElement, open: OpenPanel): () => void 
  */
 export function closeUnderDialogs(
   panel: HTMLElement,
-  anchorRef: RefObject<HTMLElement | null>,
+  anchorRef: RefObject<HTMLElement | null> | (() => Element | null),
   inner: ReadonlySet<HTMLElement>,
   close: () => void
 ): () => void {
-  const stopCounting = countOpenPanel(panel, { anchor: () => anchorRef.current, inner });
+  const readAnchor = typeof anchorRef === "function" ? anchorRef : () => anchorRef.current;
+  const stopCounting = countOpenPanel(panel, { anchor: readAnchor, inner });
   const stop = () => {
     openingHeard.delete(hear);
   };
@@ -144,7 +145,10 @@ export function closeUnderDialogs(
     if (staysOpenUnder(panel, dialog)) return;
     stop();
     const active = document.activeElement;
-    if (focusInPanel(panel, inner, active)) anchorRef.current?.focus({ preventScroll: true });
+    const anchor = readAnchor();
+    if (focusInPanel(panel, inner, active) && anchor instanceof HTMLElement) {
+      anchor.focus({ preventScroll: true });
+    }
     close();
   };
   openingHeard.add(hear);

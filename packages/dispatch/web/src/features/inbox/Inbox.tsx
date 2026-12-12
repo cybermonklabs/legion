@@ -43,7 +43,7 @@ import {
   roveFocus,
   roveIndex,
 } from "@legion/design/shell/roving";
-import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {

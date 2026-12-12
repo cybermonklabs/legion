@@ -1,5 +1,6 @@
 import { EmptyState } from "@legion/design/components/EmptyState";
 import { LabelPill } from "@legion/design/components/Pill";
+import { Row } from "@legion/design/components/Row";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -42,14 +43,14 @@ export function BroadcastsPage(): ReactNode {
 
   return (
     <section aria-label="Broadcasts">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">
+      <header className={`mb-6 border-b pb-4 ${borderDefault}`}>
+        <Link className={`type-body ${linkText} ${linkHoverText}`} to="/agents">
           ← Agents
         </Link>
-        <h1 className={`mt-1 text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
+        <h1 className={`mt-1 type-title font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
           Broadcasts
         </h1>
-        <p className={`mt-1 text-sm ${textMutedOnCanvas}`}>
+        <p className={`mt-1 type-body ${textMutedOnCanvas}`}>
           One message sent to many agents, and how each of them answered.
         </p>
       </header>
@@ -61,43 +62,45 @@ export function BroadcastsPage(): ReactNode {
       ) : (
         <ul className="space-y-3">
           {broadcasts.data.map((sent) => (
-            <li className={`rounded-xl border ${card} ${borderDefault}`} key={sent.id}>
-              {/* The sender is drawn by `AgentName`, whose name links to its live conversation,
-                  so it sits above the row's link rather than inside it: one link never holds
-                  another. A long name wraps rather than widening the row. */}
-              <p className={`min-w-0 break-words px-3 pt-3 text-xs ${textMutedOnCanvas}`}>
-                <AgentName actor={sent.author} />
-              </p>
-              {/* Below 1280 px, where a pointer of the device is coarse, the unlayered touch
-                  rule in `styles.css` makes the link `inline-flex` with centred items, overriding
-                  `block` and `items-*`. The row stacks its two lines explicitly and each
-                  stretches to the row's width. */}
-              <ReferenceHostIs host="control">
-                <Link
-                  className="flex w-full flex-col px-3 pt-1 pb-3"
-                  to={`/agents/broadcasts/${sent.id}`}
-                >
-                  <p
-                    className={`flex flex-wrap items-center gap-2 self-stretch text-xs ${textMutedOnCanvas}`}
+            <li className={`rounded-card border ${card} ${borderDefault}`} key={sent.id}>
+              <Row sizing="content">
+                {/* The sender is drawn by `AgentName`, whose name links to its live conversation,
+                    so it sits above the row's link rather than inside it: one link never holds
+                    another. A long name wraps rather than widening the row. */}
+                <p className={`min-w-0 break-words px-3 pt-3 type-meta ${textMutedOnCanvas}`}>
+                  <AgentName actor={sent.author} />
+                </p>
+                {/* Below 1280 px, where a pointer of the device is coarse, the unlayered touch
+                    rule in `styles.css` makes the link `inline-flex` with centred items, overriding
+                    `block` and `items-*`. The row stacks its two lines explicitly and each
+                    stretches to the row's width. */}
+                <ReferenceHostIs host="control">
+                  <Link
+                    className="flex w-full flex-col px-3 pt-1 pb-3"
+                    to={`/agents/broadcasts/${sent.id}`}
                   >
-                    <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
-                    <Timestamp at={sent.created_at} />
-                    <span>
-                      {sent.replies} of {sent.recipients} answered
-                    </span>
-                  </p>
-                  {/* No `source`: why a broadcast is no record is the reading list's
-                      `broadcasts-list-body` (`DISPATCH_READING_SURFACES`). */}
-                  <MarkdownPreview
-                    className={`mt-1 self-stretch text-sm ${textPrimaryOnCanvas}`}
-                    fullTitle
-                    lines={1}
-                    markdown={sent.body}
-                    surface="broadcasts-list-body"
-                    tree={sent.body_tree}
-                  />
-                </Link>
-              </ReferenceHostIs>
+                    <p
+                      className={`flex flex-wrap items-center gap-2 self-stretch type-meta ${textMutedOnCanvas}`}
+                    >
+                      <LabelPill>{capabilityLabel(sent.delivery)}</LabelPill>
+                      <Timestamp at={sent.created_at} />
+                      <span>
+                        {sent.replies} of {sent.recipients} answered
+                      </span>
+                    </p>
+                    {/* No `source`: why a broadcast is no record is the reading list's
+                        `broadcasts-list-body` (`DISPATCH_READING_SURFACES`). */}
+                    <MarkdownPreview
+                      className={`mt-1 self-stretch type-body ${textPrimaryOnCanvas}`}
+                      fullTitle
+                      lines={1}
+                      markdown={sent.body}
+                      surface="broadcasts-list-body"
+                      tree={sent.body_tree}
+                    />
+                  </Link>
+                </ReferenceHostIs>
+              </Row>
             </li>
           ))}
         </ul>

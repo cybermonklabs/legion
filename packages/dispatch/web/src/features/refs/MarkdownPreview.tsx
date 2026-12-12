@@ -1,4 +1,5 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
+import { Tooltip } from "@legion/design";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
@@ -145,19 +146,20 @@ export function MarkdownPreview({
   );
 
   return (
-    <span
-      className={`${CLAMP_CLASS[lines]} ${markdownClassName} max-w-none ${className}`}
-      data-markdown-fallback={isFallback || undefined}
-      data-markdown-pending={isPending || undefined}
-      data-markdown-preview=""
-      ref={root}
-      title={title?.text}
-    >
-      {reads}
-      {/* Each reference drawn reads its role by the issue the record is on (`RecordIssue`). */}
-      <SearchHighlightClassName.Provider value={highlightClassName}>
-        <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>
-      </SearchHighlightClassName.Provider>
-    </span>
+    <Tooltip content={title?.text} keepTrigger>
+      <span
+        className={`${CLAMP_CLASS[lines]} ${markdownClassName} max-w-none ${className}`}
+        data-markdown-fallback={isFallback || undefined}
+        data-markdown-pending={isPending || undefined}
+        data-markdown-preview=""
+        ref={root}
+      >
+        {reads}
+        {/* Each reference drawn reads its role by the issue the record is on (`RecordIssue`). */}
+        <SearchHighlightClassName.Provider value={highlightClassName}>
+          <RecordIssue.Provider value={source?.issue}>{portals}</RecordIssue.Provider>
+        </SearchHighlightClassName.Provider>
+      </span>
+    </Tooltip>
   );
 }

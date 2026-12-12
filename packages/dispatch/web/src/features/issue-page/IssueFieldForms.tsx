@@ -1,6 +1,6 @@
+import { Button } from "@legion/design/components/Button";
+import { FieldControl } from "@legion/design/components/Field";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
-import { focusBorder } from "@legion/design/theme/classes";
-import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -9,35 +9,10 @@ import {
   useRef,
 } from "react";
 import type { IssueDetails } from "../../api/types";
-import { pageFailedText, pageHairBorder, pagePaperBg } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { HELP_LINES, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
-
-/**
- * The colours of each editor and its buttons, the new issue page's, which alone draws them, in a
- * row of Details: the box as the page's other boxes in Details are drawn (`RepoControl.tsx`'s box,
- * `AskBody.tsx`'s answer box) - the page's hairline rule, its paper and its ink, the placeholder in
- * the quiet grey, and `main`'s focus rule, the application's one focus indicator - and the route's
- * refusal in the failed red. Save is the page's bordered action (`ApprovalChip.tsx`'s): its rule,
- * its paper and the muted grey, which turns ink under the pointer while Save takes a press and
- * quiet while it refuses one. Cancel is the page's quiet act (`AskCard.tsx`'s): the quiet grey,
- * which turns muted under the pointer while Cancel takes a press. `classes.ts` registers each
- * pair of these in `CONTRAST_CHECKS`, which `shared-controls.tooltips.test.tsx` holds.
- */
-const ON_PAGE = {
-  box: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
-  cancel: `${pageQuietText} not-refused:hover:text-page-muted`,
-  failure: pageFailedText,
-  save: `${pageLineBorder} ${pagePaperBg} ${pageMutedText} not-refused:hover:text-page-ink refused:text-page-quiet`,
-} as const;
 
 /**
  * A property of the issue the identity block opens an editor for, one editor at a time: the
@@ -111,30 +86,12 @@ export function FormActions({
 }): ReactNode {
   return (
     <>
-      <button
-        aria-disabled={saving || undefined}
-        className={`min-h-11 rounded border px-2 py-1 text-sm font-medium outline-none refused:cursor-not-allowed focus-visible:ring-2 md:min-h-8 ${ON_PAGE.save} ${focusVisibleRing}`}
-        onClick={(event) => {
-          // A submit button: Enter in a field of the form clicks it too, and a click whose
-          // default is prevented submits nothing.
-          if (saving) event.preventDefault();
-        }}
-        type="submit"
-        {...pageChrome}
-      >
+      <Button held={saving} type="submit" {...pageChrome}>
         {saveLabel}
-      </button>
-      <button
-        aria-disabled={waiting || undefined}
-        className={`min-h-11 rounded px-2 py-1 text-sm font-medium outline-none refused:cursor-not-allowed focus-visible:ring-2 md:min-h-8 ${ON_PAGE.cancel} ${focusVisibleRing}`}
-        onClick={() => {
-          if (!waiting) cancel();
-        }}
-        type="button"
-        {...pageChrome}
-      >
+      </Button>
+      <Button held={waiting} onClick={cancel} variant="ghost" type="button" {...pageChrome}>
         {CONTROL_LABELS.cancel}
-      </button>
+      </Button>
     </>
   );
 }
@@ -223,9 +180,9 @@ function RouteForm({
       <label className="sr-only" htmlFor="issue-route" {...pageChrome}>
         {PROPERTY_LABELS.route}
       </label>
-      <input
+      <FieldControl
         aria-describedby="issue-route-help"
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
+        className="min-w-0"
         disabled={isClosed}
         id="issue-route"
         onChange={(event) => drafts.writeRoute(event.target.value)}
@@ -239,7 +196,7 @@ function RouteForm({
         saving={isClosed || !drafts.routeIsValid || saving}
       />
       <span
-        className={drafts.routeIsValid ? "sr-only" : `text-sm ${ON_PAGE.failure}`}
+        className={drafts.routeIsValid ? "sr-only" : "type-body text-danger"}
         id="issue-route-help"
         {...pageChrome}
       >
@@ -283,9 +240,9 @@ function ParentForm({
       <label className="sr-only" htmlFor="issue-parent" {...pageChrome}>
         {PROPERTY_LABELS.parent}
       </label>
-      <input
+      <FieldControl
         aria-describedby="issue-parent-help"
-        className={`w-full min-w-0 rounded-sm border px-2 py-1 text-sm outline-none focus-visible:ring-2 ${ON_PAGE.box} ${focusVisibleRing}`}
+        className="min-w-0"
         disabled={isClosed}
         id="issue-parent"
         onChange={(event) => drafts.writeParent(event.target.value)}

@@ -1,10 +1,22 @@
+import { Button } from "@legion/design/components/Button";
 import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
+import { StatusGlyph } from "../../components/StatusGlyph";
 import { statusGlyph } from "../../components/status-glyph";
-import { pageRowBorder } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
+import {
+  CALENDAR_PAGE,
+  CIRCLED_DOT,
+  FLAG,
+  GRID_SQUARE,
+  HOUSE,
+  LINED_SQUARE,
+  RIGHT_OVER_LEFT_ARROWS,
+  SMILING_FACE,
+  TICKED_BOX,
+  UPRIGHT_BAR,
+} from "./details-icons";
 import { DETAILS_ROW_ATTRIBUTE, type DetailsRow } from "./details-rows";
 import { DETAILS_ROW_REQUEST_EVENT } from "./margin-slot";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
@@ -20,7 +32,8 @@ const LIST_PAGE = 20;
 export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
 
 /** The look of Show more, under a list's entries and under the history's (`IssueHistory.tsx`). */
-export const SHOW_MORE_CONTROL = `dispatch-inline-link text-xs font-medium underline ${pageMutedText}`;
+export const SHOW_MORE_CONTROL =
+  "dispatch-inline-link min-h-0! px-0 py-0 type-meta font-medium underline text-text-muted";
 
 /** The rows of each section that a control elsewhere on the page opens Details at
  *  (`DetailsRow`), each where it is drawn: the section opens for a request of one of them.
@@ -58,6 +71,7 @@ export interface ListPages<E extends Element> {
    *  for the list to hand to that box: where a press of Show more finds the first entry it drew
    *  unless the list says otherwise (`more`'s `entry`). */
   readonly list: RefObject<E | null>;
+  readonly showMore: (entry?: (index: number) => Element | null | undefined) => void;
   /** The list's Show more, which the list draws under its entries: for a list of `count`
    *  entries, nothing once every entry is drawn. `entry` is the list's entry at a place of it,
    *  as the page draws it, which the press moves the focus to: by default the child of `list`
@@ -87,19 +101,19 @@ export interface ListPages<E extends Element> {
 export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
   const list = useRef<E>(null);
+  const showMore = (
+    entry: (index: number) => Element | null | undefined = (index) => list.current?.children[index]
+  ) => {
+    flushSync(() => setDrawn(drawn + LIST_PAGE));
+    focusEntry(entry(drawn));
+  };
   return {
     drawn,
     list,
+    showMore,
     more: (count, entry = (index) => list.current?.children[index], className = "") =>
       count <= drawn ? null : (
-        <ShowMore
-          className={className}
-          left={count - drawn}
-          onMore={() => {
-            flushSync(() => setDrawn(drawn + LIST_PAGE));
-            focusEntry(entry(drawn));
-          }}
-        />
+        <ShowMore className={className} left={count - drawn} onMore={() => showMore(entry)} />
       ),
   };
 }
@@ -151,23 +165,38 @@ function ShowMore({
 }): ReactNode {
   return (
     <div className={`w-full ${className}`}>
-      <button className={SHOW_MORE_CONTROL} onClick={onMore} type="button" {...pageChrome}>
-        <ShowMoreWords count={<span {...authorText}>{left}</span>} />
-      </button>
+      <Button
+        className={SHOW_MORE_CONTROL}
+        onClick={onMore}
+        type="button"
+        variant="ghost"
+        {...pageChrome}
+      >
+        <ShowMoreWords count={left} />
+      </Button>
     </div>
   );
 }
 
-/** The words of Show more, the list's and the history's: "Show more" and `count`, the node drawn
+/** The words of Show more, the list's and the history's: "Show more" and `count`, drawn
  *  for how many entries are left, " (25 left)". They are one child of the control, so the space
  *  before the count holds below 1280 px where a pointer of the device is coarse. There
  *  `styles.css` makes the button a flex box, which drops a space between two of its children. */
-export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
+export function ShowMoreWords({
+  count,
+  historyLeft = false,
+}: {
+  count: number | string;
+  historyLeft?: boolean;
+}): ReactNode {
   return (
     <span>
       {CONTROL_LABELS.show_more}
       {" ("}
-      {count} {CONTROL_LABELS.show_more_left})
+      <span data-history-left={historyLeft ? "" : undefined} {...authorText}>
+        {count}
+      </span>{" "}
+      {CONTROL_LABELS.show_more_left})
     </span>
   );
 }
@@ -218,17 +247,18 @@ export function PropertySection({
   return (
     <section data-margin-section={name}>
       <h2>
-        <button
+        <Button
           aria-expanded={open}
-          className={`flex min-h-11 w-full items-center justify-between gap-2 text-xs leading-4 font-semibold tracking-[0.08em] uppercase md:min-h-8 ${pageQuietText}`}
+          className="flex min-h-11 w-full items-center justify-between gap-2 px-0 type-meta font-semibold tracking-wider uppercase text-text-muted md:min-h-8"
           onClick={() => sections.toggle(name)}
           ref={headingRef}
           type="button"
+          variant="ghost"
           {...pageChrome}
         >
           <span>{MARGIN_SECTION_NAMES[name]}</span>
           <span aria-hidden="true">{open ? "−" : "+"}</span>
-        </button>
+        </Button>
       </h2>
       <div className="flex min-w-0 flex-col" hidden={!open}>
         {children}
@@ -247,27 +277,88 @@ export const SMALL_GLYPH = "⊘";
  *  page's one status icon draws (`StatusGlyph`). It is named through `statusGlyph`, since the
  *  character that names it is no character the page draws as text. */
 export const STATUS_ROW_SHAPE = statusGlyph("in_progress");
+export type DetailsGlyph =
+  | "status"
+  | "priority"
+  | "assignee"
+  | "labels"
+  | "advances"
+  | "parent"
+  | "due-date"
+  | "blocked-by"
+  | "blocks"
+  | "repository"
+  | "pull-request"
+  | "external-links"
+  | "claim"
+  | "route"
+  | "components"
+  | "tasks"
+  | "opened-by"
+  | "approval"
+  | "files";
+
+function renderDetailsGlyph(glyph: DetailsGlyph): ReactNode {
+  switch (glyph) {
+    case "status":
+      return <StatusGlyph glyph={STATUS_ROW_SHAPE} />;
+    case "priority":
+      return UPRIGHT_BAR;
+    case "assignee":
+      return "●";
+    case "labels":
+      return "#";
+    case "advances":
+    case "external-links":
+      return "↗";
+    case "parent":
+      return "↑";
+    case "due-date":
+      return CALENDAR_PAGE;
+    case "blocked-by":
+      return SMALL_GLYPH;
+    case "blocks":
+      return CIRCLED_DOT;
+    case "repository":
+      return HOUSE;
+    case "pull-request":
+      return RIGHT_OVER_LEFT_ARROWS;
+    case "claim":
+      return FLAG;
+    case "route":
+      return "→";
+    case "components":
+      return GRID_SQUARE;
+    case "tasks":
+      return TICKED_BOX;
+    case "opened-by":
+      return SMILING_FACE;
+    case "approval":
+    case "files":
+      return LINED_SQUARE;
+  }
+}
 
 /**
  * One row of Details (the prototype's `.frow`): a column of 112 px with the property's shape
  * and its name, and the value beside it; a `wide` row is one column, for a property whose own
- * control names it. The shape is an icon of `details-icons.tsx` where the page's typeface does
- * not hold the character, and otherwise that character as text, one the typeface holds and that
- * no font draws as an emoji unless asked to. `row` names the row a control elsewhere opens Details
- * at (`details-rows.ts`), and `valueRef` takes the box of the row's value.
+ * control names it. `row` names the row a control elsewhere opens Details at (`details-rows.ts`),
+ * and `valueRef` takes the box of the row's value.
  */
 export function Row({
   children,
   glyph,
   label,
+  labelCount,
   row,
   testId,
   valueRef,
   wide = false,
 }: {
   children: ReactNode;
-  glyph?: ReactNode;
-  label?: ReactNode;
+  glyph?: DetailsGlyph;
+  label?: string;
+  labelCount?: number;
   row?: DetailsRow;
   /** The row's `data-testid`, by which the page's tests and its browser tests find it. */
   testId?: string;
@@ -276,28 +367,36 @@ export function Row({
 }): ReactNode {
   return (
     <div
-      className={`grid min-w-0 gap-2.5 border-b py-2 text-sm leading-5 ${
+      className={`grid min-w-0 gap-2 border-b border-border py-2 type-body ${
         wide ? "grid-cols-1" : "grid-cols-[112px_minmax(0,1fr)]"
-      } ${pageRowBorder}`}
-      data-details-property={typeof label === "string" ? label : (row ?? testId)}
+      }`}
+      data-details-property={
+        labelCount === undefined && label !== undefined ? label : (row ?? testId)
+      }
       data-testid={testId}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >
       {label === undefined ? null : (
-        <div className={`flex min-w-0 items-start gap-[7px] ${pageQuietText}`}>
+        <div className="flex min-w-0 items-start gap-2 text-text-muted">
           <span
             aria-hidden="true"
-            className={`w-3.5 shrink-0 text-center ${glyph === SMALL_GLYPH ? "text-[9px]" : ""}`}
+            className={`w-4 shrink-0 text-center ${glyph === "blocked-by" ? "type-meta" : ""}`}
           >
-            {glyph}
+            {glyph === undefined ? null : renderDetailsGlyph(glyph)}
           </span>
           <span className="min-w-0" {...pageChrome}>
             {label}
+            {labelCount === undefined ? null : (
+              <>
+                {" · "}
+                <span {...authorText}>{labelCount}</span>
+              </>
+            )}
           </span>
         </div>
       )}
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
+        className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 [overflow-wrap:break-word] text-text"
         ref={valueRef}
       >
         {children}

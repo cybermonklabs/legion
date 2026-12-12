@@ -32,22 +32,11 @@ function LinkedName({
     <span>
       <SentenceParts
         oneLine={oneLine}
-        parts={description}
-        text={(part, index) => {
-          if (index !== linked) {
-            return part;
-          }
+        parts={description.flatMap((part, index): SentencePart[] => {
+          if (index !== linked || typeof part !== "string") return [part];
           const at = part.lastIndexOf(name);
-          return (
-            <>
-              {part.slice(0, at)}
-              <Link className={`dispatch-inline-link underline ${linkText}`} to={to}>
-                {name}
-              </Link>
-              {part.slice(at + name.length)}
-            </>
-          );
-        }}
+          return [part.slice(0, at), { label: name, to }, part.slice(at + name.length)];
+        })}
       />
     </span>
   );

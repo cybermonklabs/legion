@@ -1,8 +1,6 @@
 import type { ReferenceReading } from "@legion/contracts";
-import { badgeMed, controlHoverBorder, surfaceRecessedBg } from "@legion/design/theme/classes";
 import { type ReactNode, useMemo, useState } from "react";
 import { useSettled } from "../../hooks/useSettled";
-import { referencePillBorder } from "../../theme/classes";
 import { draftReading, useLoadedEngine } from "../refs/parsed-references";
 import { inLinkWords } from "../refs/party-references";
 import { RefLink } from "../refs/RefLink";
@@ -151,7 +149,7 @@ function DraftReferencePill({ pill }: { pill: ReferencePill }): ReactNode {
   const [anchor, setAnchor] = useState<HTMLAnchorElement | null>(null);
   return (
     <a
-      className={`rounded-full border px-2 py-1 text-xs font-medium ${referencePillBorder} ${surfaceRecessedBg} ${badgeMed.text} ${controlHoverBorder}`}
+      className="rounded-full border border-border bg-bg px-2 py-1 type-meta text-text hover:border-border-strong"
       href={pill.href}
       ref={setAnchor}
     >

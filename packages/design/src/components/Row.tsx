@@ -73,6 +73,8 @@ export interface RowProps
   readonly contextLines?: readonly RowContextLine[];
   readonly actions?: readonly CardHeaderAction[];
   readonly selected?: boolean;
+  /** Content rows keep intrinsic width instead of establishing an inline-size query container. */
+  readonly sizing?: "fill" | "content";
   readonly treeItem?: RowTreeItem;
   readonly className?: string;
   /** Rich row content, below the typed heading when one is supplied. */
@@ -265,6 +267,7 @@ export function Row({
   contextLines,
   actions,
   selected = false,
+  sizing = "fill",
   treeItem,
   className,
   children,
@@ -288,6 +291,7 @@ export function Row({
         .filter(Boolean)
         .join(" ")}
       data-selected={selected || undefined}
+      data-row-sizing={sizing === "content" ? "content" : undefined}
       {...(treeItem === undefined
         ? {}
         : {

@@ -1,13 +1,7 @@
+import { Button } from "@legion/design";
+import { POPUP_SURFACE_CLASS } from "@legion/design/components/recipes";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
-import { secondaryButtonDisabledText } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-import {
-  pageHairBorder,
-  pageHeaderControl,
-  pagePaperBg,
-  pageRowHoverBg,
-} from "../../theme/classes";
-import { pageInkText } from "../../theme/shell-classes";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 import { closeOnPressOutside } from "./press-outside";
@@ -93,49 +87,39 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
     // A flex box, so the control is the wrapper's whole height: as an inline box in a block it
     // sat on a text line 2 px taller than itself, and the header's first row with it.
     <div className="relative flex shrink-0" ref={wrapper}>
-      <button
+      <Button
         aria-controls={panelId}
         aria-expanded={open}
         aria-label={CONTROL_LABELS.issue_actions}
-        className={pageHeaderControl}
         onClick={() => setOpen((shown) => !shown)}
         ref={control}
         type="button"
+        variant="ghost"
       >
         {/* Three dots on the middle line, a shape and not the text ⋯, which the page's typeface
             lacks: as text it was drawn in a face of the reader's own machine, at that face's
             width. It hides itself from assistive technology and holds no words; its span keeps
             the control's 20 px line, so the control is as tall as its one character made it. */}
         <span>
-          <svg
-            aria-hidden="true"
-            className="inline-block size-[1em] align-middle"
-            viewBox="0 0 16 16"
-          >
+          <svg aria-hidden="true" className="inline-block size-4 align-middle" viewBox="0 0 16 16">
             <circle cx="3" cy="8" fill="currentColor" r="1.25" />
             <circle cx="8" cy="8" fill="currentColor" r="1.25" />
             <circle cx="13" cy="8" fill="currentColor" r="1.25" />
           </svg>
         </span>
-      </button>
-      {/* The panel hangs from a zero-size anchor at the wrapper's bottom left, so it opens under
-          the control: placed from the flex wrapper itself, its top was the wrapper's top and it
-          covered the control, which then could not be pressed again to close it. At 760 px and
-          below the panel is fixed at the anchor's height and spans the screen less the page's
-          14 px insets, so it never reaches past the right edge; from 761 px it is absolute
-          at the anchor, at the prototype's menu width. Each action is 44 px tall below 1280 px
-          by its own classes, with any pointer. */}
-      <div className="absolute top-full left-0">
+      </Button>
+      {/* A zero-size anchor keeps the panel below its control, not over it. */}
+      <div className="absolute bottom-0 left-0">
         <div
-          className={`fixed inset-x-3.5 z-30 mt-1 flex flex-col rounded-[10px] border p-1.5 shadow-[0_12px_30px_var(--color-menu-shadow)] min-[761px]:absolute min-[761px]:inset-x-auto min-[761px]:top-0 min-[761px]:left-0 min-[761px]:w-64 ${pageHairBorder} ${pagePaperBg}`}
+          className={`${POPUP_SURFACE_CLASS} fixed inset-x-3 z-popup mt-1 flex flex-col min-[761px]:absolute min-[761px]:inset-x-auto min-[761px]:top-0 min-[761px]:left-0 min-[761px]:w-64`}
           hidden={!open}
           id={panelId}
         >
           {actions.map((action) => (
-            <button
+            <Button
               aria-pressed={action.pressed}
               data-issue-action={action.id}
-              className={`flex min-h-11 w-full items-center rounded-[7px] px-2 py-[7px] text-left text-sm font-medium min-[1280px]:min-h-0 ${pageRowHoverBg} ${pageInkText} ${secondaryButtonDisabledText}`}
+              className="min-h-11 w-full justify-start px-2 py-2 text-left min-[1280px]:min-h-0"
               disabled={action.disabled}
               key={action.id}
               onClick={() => {
@@ -147,10 +131,11 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
                 if (fromTheMenu) control.current?.focus();
               }}
               type="button"
+              variant="ghost"
               {...pageChrome}
             >
               {action.text}
-            </button>
+            </Button>
           ))}
         </div>
       </div>

@@ -3,6 +3,7 @@ import { Person } from "@legion/design/components/forms/Person";
 import { jump, realClock, tick } from "@legion/design/testing/fake-clock";
 import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
@@ -173,12 +174,19 @@ test("a name in the short form carries the full session id as its tooltip", asyn
   );
   try {
     await screen.findByRole("link", { name: "Planner" });
-    expect(agentNode(view.container, LISTED_ID).getAttribute("title")).toBeNull();
-    expect(agentNode(view.container, "fedcba9876543210").getAttribute("title")).toBeNull();
+    const user = userEvent.setup();
+    for (const id of [LISTED_ID, "fedcba9876543210"]) {
+      await user.hover(agentNode(view.container, id));
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      await user.unhover(agentNode(view.container, id));
+    }
     // Two sessions minted in the same minute read alike; their tooltips tell them apart.
     for (const id of ["0123456789abcdef", "01234567ffffffff"]) {
       expect(agentNode(view.container, id).textContent).toBe("session:01234567…");
-      expect(agentNode(view.container, id).getAttribute("title")).toBe(id);
+      await user.hover(agentNode(view.container, id));
+      expect((await screen.findByRole("tooltip")).textContent).toBe(id);
+      await user.unhover(agentNode(view.container, id));
+      await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
     }
   } finally {
     view.unmount();
@@ -314,9 +322,9 @@ test("before any registry read lands, the state is unknown, never not running", 
     expect(agents).toHaveBeenCalledTimes(1);
     const node = agentNode(view.container, LISTED_ID);
     expect(node.getAttribute("data-agent-state")).toBe("unknown");
-    expect(
-      within(node).getByRole("img", { name: "Running state unknown" }).getAttribute("title")
-    ).toBe("Running state unknown");
+    const user = userEvent.setup();
+    await user.hover(within(node).getByRole("img", { name: "Running state unknown" }));
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Running state unknown");
     expect(node.textContent).toBe("Stamped");
   } finally {
     view.unmount();
@@ -389,7 +397,11 @@ test("a listed session is running, an unlisted one not running, and a failed ref
     );
     const running = mark(view.container, LISTED_ID);
     expect(running.getAttribute("aria-label")).toBe("Running");
-    expect(running.getAttribute("title")).toBe("Running · seen 3 minutes ago");
+    const user = userEvent.setup();
+    await user.hover(running);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Running · seen 3 minutes ago");
+    await user.unhover(running);
+    await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
     expect(running.className).toContain(liveDotBg);
     expect(running.className).not.toContain("border");
 

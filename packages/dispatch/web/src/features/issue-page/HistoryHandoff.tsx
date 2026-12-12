@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import { useFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -15,8 +16,6 @@ import {
 
 import { ScrollingText } from "../../components/ScrollingText";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { pageMarkBg, pageRowAct } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import type { HandoffBodyReads } from "./handoff-band";
@@ -25,10 +24,8 @@ import { handoffRows, jsonText } from "./handoff-rows";
 import { authorText, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, sentenceCase } from "./page-words";
 
-/** The box a list or an object at the top of a handoff's body is drawn in: at most 16 rem high,
- *  scrolling inside itself, so an entry's open height stays bounded, in the muted grey on the mark
- *  grey, as a node's body draws a check's command. */
-const handoffBox = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs ${pageMarkBg} ${pageMutedText}`;
+const handoffBox =
+  "mt-1 max-h-64 overflow-auto rounded-control bg-surface-hover p-2 type-meta text-text-muted";
 
 /**
  * How many levels of lists and objects inside a handoff's field `HandoffData` draws as lists and
@@ -154,16 +151,17 @@ export function HistoryHandoff({
   // value wraps inside it rather than widening Details.
   return (
     <span className="min-w-0 basis-full" ref={place}>
-      <button
+      <Button
         aria-controls={expanded ? fieldsId : undefined}
         aria-expanded={expanded}
-        className={`dispatch-inline-link text-xs font-medium ${pageMutedText} ${pageRowAct}`}
+        className="dispatch-inline-link type-meta font-medium"
         onClick={() => onFold(expanded)}
         type="button"
+        variant="ghost"
         {...pageChrome}
       >
         {expanded ? CONTROL_LABELS.hide_fields : CONTROL_LABELS.show_fields}
-      </button>
+      </Button>
       {expanded ? <HandoffFields handoffId={handoffId} id={fieldsId} loader={loader} /> : null}
     </span>
   );
@@ -237,7 +235,7 @@ function HandoffFields({
   if (body === undefined) {
     return (
       <span
-        className={`mt-1 block text-xs outline-none ${pageQuietText}`}
+        className="mt-1 block type-meta outline-none text-text-muted"
         id={id}
         ref={loadingLeft}
         role="status"
@@ -255,7 +253,7 @@ function HandoffFields({
   if (fields === undefined) {
     return (
       <div
-        className={`mt-1 min-w-0 text-xs outline-none [overflow-wrap:anywhere] ${pageInkText}`}
+        className="mt-1 min-w-0 type-meta outline-none [overflow-wrap:anywhere] text-text"
         data-handoff-raw
         data-node-words=""
         id={id}
@@ -272,7 +270,7 @@ function HandoffFields({
   }
   return (
     <dl
-      className={`mt-1 flex min-w-0 flex-col gap-2 text-xs outline-none ${pageInkText}`}
+      className="mt-1 flex min-w-0 flex-col gap-2 type-meta outline-none text-text"
       id={id}
       tabIndex={-1}
       {...authorText}
@@ -284,7 +282,7 @@ function HandoffFields({
         // is the page's name for the field, or the words its key spells.
         return (
           <div className="min-w-0" data-handoff-field={field} key={`${field}/${label}`}>
-            <dt className={`font-medium [overflow-wrap:anywhere] ${pageMutedText}`}>
+            <dt className="font-medium [overflow-wrap:anywhere] text-text-muted">
               {entry !== undefined ? (
                 <span {...pageChrome}>
                   {CONTROL_LABELS.handoff_fields.proof} <span {...authorText}>{entry}</span>
@@ -345,7 +343,7 @@ const TopLevelData = memo(function TopLevelData({ value }: { value: object }): R
 /** A value that holds nothing, read as every row of Details reads a property with no value. */
 export function NoValue(): ReactNode {
   return (
-    <span className={pageQuietText} {...pageChrome}>
+    <span className="text-text-muted" {...pageChrome}>
       {CONTROL_LABELS.none}
     </span>
   );
@@ -374,7 +372,7 @@ function HandoffData({ level, value }: { level: number; value: unknown }): React
   }
   if (Array.isArray(value)) {
     return (
-      <ol className="flex min-w-0 list-decimal flex-col gap-1 pl-5" data-handoff-list="">
+      <ol className="flex min-w-0 list-decimal flex-col gap-1 pl-6" data-handoff-list="">
         {value.map((item, index) => (
           // A list can hold one value twice, so an item's place is its identity and its key.
           <li className="min-w-0" key={index}>
@@ -389,7 +387,7 @@ function HandoffData({ level, value }: { level: number; value: unknown }): React
       <dl className="flex min-w-0 flex-col gap-1">
         {Object.entries(value).map(([key, member]) => (
           <div className="min-w-0" data-handoff-key={key} key={key}>
-            <dt className={`font-medium [overflow-wrap:anywhere] ${pageMutedText}`}>
+            <dt className="font-medium [overflow-wrap:anywhere] text-text-muted">
               <span {...authorText}>{keyWords(key)}</span>
             </dt>
             <dd className="min-w-0 pl-3">
@@ -403,7 +401,7 @@ function HandoffData({ level, value }: { level: number; value: unknown }): React
   // A path, a commit's id or an address with no space in it wraps at any character, so its box
   // is no wider than the entry it stands in.
   return (
-    <span className={`whitespace-pre-wrap [overflow-wrap:anywhere] ${pageInkText}`}>
+    <span className="whitespace-pre-wrap [overflow-wrap:anywhere] text-text">
       {typeof value === "string" ? value : JSON.stringify(value)}
     </span>
   );

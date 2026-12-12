@@ -1,3 +1,4 @@
+import { Button } from "@legion/design";
 import type { ComponentProps, ReactElement } from "react";
 import { ReplyQuote } from "./ReplyQuote";
 
@@ -28,7 +29,6 @@ export function ComposerReplyRow({
         edited={replyQuote.edited}
         excerpt={replyQuote.excerpt}
         excerptTree={replyQuote.excerptTree}
-        palette={replyQuote.palette}
         source={replyQuote.source}
         to={replyQuote.to}
       />
@@ -37,15 +37,18 @@ export function ComposerReplyRow({
           box's reply is the box's own address, which nothing ends, so it offers no Cancel
           reply: the control would do nothing there, and the draft stays in the field. */}
       {standing ? null : (
-        <button
+        <Button
           aria-disabled={sending || undefined}
           aria-label="Cancel reply"
-          className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-lg leading-none refused:cursor-not-allowed refused:opacity-50 md:min-h-8 md:min-w-8 ${footTone}`}
+          className={`shrink-0 ${footTone}`}
+          held={sending}
+          iconOnly
           onClick={cancelReply}
           type="button"
+          variant="ghost"
         >
           ×
-        </button>
+        </Button>
       )}
     </div>
   );

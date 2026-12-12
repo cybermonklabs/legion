@@ -1023,7 +1023,19 @@ test("the issue header's Repository badge's tooltip says what the badge means, n
       expect(named?.textContent, `${which}: the badge's name`).toBe(
         own.resolvedRepo ?? "No repository"
       );
-      expect(named?.getAttribute("title") ?? null, `${which}: the badge's name's title`).toBe(name);
+      if (named === null) throw new Error("The repository badge is missing.");
+      await userEvent.setup().hover(named);
+      if (name === null) {
+        expect(
+          screen.queryByRole("tooltip")?.textContent ?? null,
+          `${which}: the badge's name's title`
+        ).toBe(name);
+      } else {
+        expect(
+          (await screen.findByRole("tooltip")).textContent,
+          `${which}: the badge's name's title`
+        ).toBe(name);
+      }
     } finally {
       unmount();
     }

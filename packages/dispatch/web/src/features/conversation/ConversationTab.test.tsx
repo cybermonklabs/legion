@@ -2871,6 +2871,7 @@ function renderThreads(lists: Lists, unread: readonly string[], focusItemId?: st
   );
   return {
     cleanup: () => {
+      jest.useRealTimers();
       view.unmount();
       putIssueState.mockRestore();
       mark.mockRestore();

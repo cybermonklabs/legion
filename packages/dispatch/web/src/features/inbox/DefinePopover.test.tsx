@@ -485,3 +485,41 @@ test("selectedWordsOf reads retained inline offsets, block and line breaks witho
     window.getSelection()?.removeAllRanges();
   }
 });
+
+test("selectedWordsOf excludes visibility-hidden text and retains display:contents text", () => {
+  const view = render(
+    <div data-testid="words">
+      <p>
+        Before{" "}
+        <span data-testid="hidden-vis" style={{ visibility: "hidden" }}>
+          secret
+        </span>{" "}
+        <span data-testid="contents-box" style={{ display: "contents" }}>
+          kept
+        </span>{" "}
+        <span style={{ display: "none" }}>
+          <span style={{ display: "contents" }}>buried</span>
+        </span>{" "}
+        <span style={{ visibility: "hidden" }}>
+          <span style={{ visibility: "visible" }}>shown</span>
+        </span>{" "}
+        after.
+      </p>
+    </div>
+  );
+  try {
+    const root = screen.getByTestId("words");
+    const contentsEl = screen.getByTestId("contents-box");
+    // Emulate real browser CSSOM checkVisibility: display:contents has no box so checkVisibility() returns false.
+    Object.defineProperty(contentsEl, "checkVisibility", {
+      configurable: true,
+      value: () => false,
+    });
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    const selected = selectedWordsOf(range, root);
+    expect(selected?.words).toBe("Before kept shown after.");
+  } finally {
+    view.unmount();
+  }
+});

@@ -31,7 +31,7 @@ export function ComposerFoot({
     <>
       {compact ? null : (
         <>
-          <p className={`text-xs ${footTone}`}>
+          <p className={`type-meta ${footTone}`}>
             Paste or drop a picture to show it inline, or any other file to attach it.
           </p>
           <DraftPills pills={pills} />
@@ -48,7 +48,7 @@ export function ComposerFoot({
       >
         {title}
       </RefusableButton>
-      <p className={`text-xs ${footTone}`} id={footId}>
+      <p className={`type-meta ${footTone}`} id={footId}>
         {submitReason ?? "Ctrl/Cmd+Enter to send · Enter for a new line"}
       </p>
     </>

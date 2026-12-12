@@ -1,5 +1,6 @@
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
 import { useTooltips } from "@legion/design/components/surface";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { badgeLow } from "@legion/design/theme/classes";
 import { linkHoverText, linkText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
@@ -177,14 +178,15 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     return page === null ? (
       // Cut to its cell, so its title carries the whole address and why it is not a link: the
       // reader reads what was cut there, and it stays text no click opens (dispatch://INFRA-5200).
-      <span
-        className={`inline-block max-w-[min(18ch,100%)] truncate text-sm sm:max-w-[min(32ch,100%)] ${textMutedOnSurface}`}
-        title={`Unsafe external link, not opened: ${link.url}`}
-      >
-        {link.url}
-      </span>
+      <Tooltip content={`Unsafe external link, not opened: ${link.url}`}>
+        <span
+          className={`inline-block max-w-[min(18ch,100%)] truncate type-body sm:max-w-[min(32ch,100%)] ${textMutedOnSurface}`}
+        >
+          {link.url}
+        </span>
+      </Tooltip>
     ) : (
-      <span className={`inline-block text-sm ${pageQuietText}`} {...page.pageChrome}>
+      <span className={`inline-block type-body ${pageQuietText}`} {...page.pageChrome}>
         <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
           {link.url}
         </span>
@@ -194,16 +196,17 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
   }
   if (address === undefined) {
     return page === null ? (
-      <a
-        className={`inline-block max-w-[min(18ch,100%)] truncate text-sm underline sm:max-w-[min(32ch,100%)] ${linkText} ${linkHoverText}`}
-        href={href}
-        title={link.url}
-      >
-        <TruncatedText>{link.url}</TruncatedText>
-      </a>
+      <Tooltip content={link.url}>
+        <a
+          className={`inline-block max-w-[min(18ch,100%)] truncate type-body underline sm:max-w-[min(32ch,100%)] ${linkText} ${linkHoverText}`}
+          href={href}
+        >
+          <TruncatedText>{link.url}</TruncatedText>
+        </a>
+      </Tooltip>
     ) : (
       <a
-        className={`inline-block max-w-full text-sm underline [overflow-wrap:anywhere] ${pageInkText}`}
+        className={`inline-block max-w-full type-body underline [overflow-wrap:anywhere] ${pageInkText}`}
         href={href}
         {...page.authorText}
       >
@@ -230,69 +233,66 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
       ? link.url
       : `${repository}${number}: ${reference.title}`;
   return (
-    <a
-      className={`inline-flex max-w-full ${page === null ? `items-center gap-2 text-sm underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 text-sm underline ${pageInkText}`}`}
-      href={href}
-      title={tooltips ? linkTitle : undefined}
-    >
-      {page === null ? (
-        <>
-          <span className="shrink-0 font-medium">{number}</span>
-          <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">
-            {reference === undefined ? repository : reference.title}
-          </TruncatedText>
-        </>
-      ) : reference === undefined && !unavailable ? (
-        <span className="min-w-0 [overflow-wrap:anywhere]" {...page.authorText}>
-          {link.url}
-        </span>
-      ) : (
-        <>
-          <span className="min-w-0 font-medium [overflow-wrap:anywhere]" {...page.authorText}>
-            {`${repository}${number}`}
+    <Tooltip content={tooltips ? linkTitle : undefined}>
+      <a
+        className={`inline-flex max-w-full ${page === null ? `items-center gap-2 type-body underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 type-body underline ${pageInkText}`}`}
+        href={href}
+      >
+        {page === null ? (
+          <>
+            <span className="shrink-0 font-medium">{number}</span>
+            <TruncatedText className="max-w-[18ch] sm:max-w-[32ch]">
+              {reference === undefined ? repository : reference.title}
+            </TruncatedText>
+          </>
+        ) : reference === undefined && !unavailable ? (
+          <span className="min-w-0 [overflow-wrap:anywhere]" {...page.authorText}>
+            {link.url}
           </span>
-          {reference === undefined ? (
-            <span className="min-w-0 [overflow-wrap:anywhere]" {...page.pageChrome}>
-              {page.STATE_LINES.github_unreadable}
+        ) : (
+          <>
+            <span className="min-w-0 font-medium [overflow-wrap:anywhere]" {...page.authorText}>
+              {`${repository}${number}`}
             </span>
-          ) : (
-            <span className="min-w-0 [overflow-wrap:anywhere]" {...page.authorText}>
-              {reference.title}
-            </span>
-          )}
-        </>
-      )}
-      {/* Inside `NoTooltips` the state and the checks' result are values too, so neither chip
-          keeps its width: each keeps `max-w-full` and breaks anywhere, as the reference beside
-          them does. */}
-      {state === undefined ? null : (
-        <span
-          className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
-          {...page?.authorText}
-        >
-          {state}
-        </span>
-      )}
-      {/* A checks read that failed says so where its result would stand, beside the title and the
-          state it leaves in place, so a reader tells it from one that has not answered yet
-          (dispatch://INFRA-5200). */}
-      {isPullRequest && (checks.isError || checks.data !== undefined) ? (
-        <span
-          className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
-          {...page?.pageChrome}
-        >
-          {page === null ? (
-            <>checks: {checks.isError ? "unavailable" : checks.data}</>
-          ) : (
-            <>
-              {page.CONTROL_LABELS.github_checks}:{" "}
-              <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
-                {checks.isError ? "unavailable" : checks.data}
+            {reference === undefined ? (
+              <span className="min-w-0 [overflow-wrap:anywhere]" {...page.pageChrome}>
+                {page.STATE_LINES.github_unreadable}
               </span>
-            </>
-          )}
-        </span>
-      ) : null}
-    </a>
+            ) : (
+              <span className="min-w-0 [overflow-wrap:anywhere]" {...page.authorText}>
+                {reference.title}
+              </span>
+            )}
+          </>
+        )}
+        {/* Values wrap on the tooltip-free page rather than keeping a chip's width. */}
+        {state === undefined ? null : (
+          <span
+            className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-1 type-meta ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
+            {...page?.authorText}
+          >
+            {state}
+          </span>
+        )}
+        {/* A failed checks read leaves the loaded reference title and state in place. */}
+        {isPullRequest && (checks.isError || checks.data !== undefined) ? (
+          <span
+            className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-1 type-meta ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
+            {...page?.pageChrome}
+          >
+            {page === null ? (
+              <>checks: {checks.isError ? "unavailable" : checks.data}</>
+            ) : (
+              <>
+                {page.CONTROL_LABELS.github_checks}:{" "}
+                <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
+                  {checks.isError ? "unavailable" : checks.data}
+                </span>
+              </>
+            )}
+          </span>
+        ) : null}
+      </a>
+    </Tooltip>
   );
 }

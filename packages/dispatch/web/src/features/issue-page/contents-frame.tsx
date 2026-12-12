@@ -1,10 +1,7 @@
-import { useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
-import { focusVisibleRing } from "@legion/design/theme/shell-classes";
+import { Button, Dialog, DialogPopup, DialogTrigger } from "@legion/design";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { type ReactNode, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
-import { pageHairBorder, pagePaneBg, pagePaperBg } from "../../theme/classes";
-import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { ContentsChosen } from "./contents-chosen";
 import { issueAddress } from "./issue-address";
@@ -17,9 +14,7 @@ import { ContentsSlot } from "./slots/contents";
  *  it switches with Tailwind's `lg:` at any default font size. */
 export const CONTENTS_PANE_QUERY = "(min-width: 64rem)";
 
-/** The page's inset from the edges of its column, the prototype's: 28 px from the phone's width
- *  up, 14 px below it. The Contents pane takes none, and stands against the rail. */
-export const PAGE_INSET = "px-3.5 md:px-7";
+export const PAGE_INSET = "px-3 min-[761px]:px-6";
 
 /**
  * The Contents pane at the left of the issue page (R14, R8, the
@@ -43,7 +38,7 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
-      className={`sticky top-[var(--issue-identity-height,0px)] flex h-[calc(100dvh-var(--issue-identity-height,0px))] w-[240px] shrink-0 flex-col overflow-y-auto border-r min-[1241px]:w-[260px] ${pageLineBorder} ${pagePaneBg}`}
+      className="sticky top-[var(--issue-identity-height,calc(var(--space-1)*0))] flex h-[calc(100dvh-var(--issue-identity-height,calc(var(--space-1)*0)))] w-60 shrink-0 flex-col overflow-y-auto border-r border-border bg-surface min-[1241px]:w-64"
       data-testid="issue-contents"
     >
       <ContentsSlot {...props} />
@@ -52,88 +47,67 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
 }
 
 /**
- * What the page keeps behind the Outline control below 1024 px, as the 390 px picture draws it
- * (the prototype's `#viewbar .ob` and `#sheet`): the control beside the one view control, and the
- * sheet it opens over the page, from 56 px under the top to the foot. The sheet holds, from its
- * head down, `tools` - the controls the view row moves here on a phone, which a later part
- * hands it - and `slots/contents.tsx`, whose list closes the sheet once an entry is chosen
- * (`contents-chosen.ts`'s `useContentsChosen`). Escape and its Close close it.
+ * The Outline sheet shares the pane's contents below 1024 px. Its ordinary children keep the
+ * view row's tools before the contents.
  */
 export function OutlineSheet({
   slot,
-  tools,
+  children,
 }: {
   /** The page's slot props, which the sheet hands `slots/contents.tsx`. */
   slot: SlotProps;
-  tools?: ReactNode;
+  children?: ReactNode;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const closeButton = useRef<HTMLButtonElement>(null);
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: closeButton,
-    onClose: () => setOpen(false),
-    open,
-  });
+  const chosen = useRef(false);
   return (
-    <>
-      {/* The prototype's `#viewbar .ob`: 34 px, beside the view control, inside the view row,
-          which takes the header's 24 px target size rather than the 44 px floor. */}
-      <button
+    <Dialog
+      onOpenChange={(next) => {
+        if (next) chosen.current = false;
+        setOpen(next);
+      }}
+      open={open}
+      restoreFocusTo={() => (chosen.current ? false : undefined)}
+    >
+      <DialogTrigger
         aria-expanded={open}
-        aria-haspopup="dialog"
-        className={`shrink-0 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
-        onClick={(event) => {
-          // The sheet gives the focus back to what held it as it opened. Safari focuses no button
-          // a pointer presses, and a press here that closed the view chooser's menu took the
-          // focus off the menu to the body: so the control takes it first, and Escape and Close
-          // come back to it.
-          event.currentTarget.focus();
-          setOpen(true);
-        }}
-        type="button"
-        {...pageChrome}
+        render={
+          <Button
+            className="shrink-0"
+            onClick={(event) => event.currentTarget.focus()}
+            {...pageChrome}
+          />
+        }
       >
         {CONTROL_LABELS.outline}
-      </button>
-      {/* Drawn in the body, not in the view row, which is sticky on a phone and so a stacking
-          context of its own: there the sheet would stand under the shell's status corner. Out
-          of `<main>`, it carries the frame's mark itself, so its references open no card on
-          hover. */}
-      {open
-        ? createPortal(
-            <div
-              aria-label={CONTROL_LABELS.contents}
-              aria-modal="true"
-              className={`fixed inset-x-0 top-14 bottom-0 z-50 flex flex-col rounded-t-[14px] shadow-[0_-10px_30px_var(--color-contents-shadow)] ${pagePaneBg} ${pageInkText}`}
-              data-testid="issue-outline-sheet"
-              ref={dialog.containerRef}
-              role="dialog"
-              {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
-            >
-              <div className="flex shrink-0 items-start gap-2 px-3.5 pt-2.5">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{tools}</div>
-                <button
-                  className={`rounded-[7px] border px-3 py-[3px] text-sm font-medium ${pageHairBorder} ${pagePaperBg} ${pageMutedText} ${focusVisibleRing}`}
-                  onClick={() => setOpen(false)}
-                  ref={closeButton}
-                  type="button"
-                  {...pageChrome}
-                >
-                  {CONTROL_LABELS.close}
-                </button>
-              </div>
-              {/* Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
-                  Chromium and WebKit do not: -1 takes that stop away, while each entry of the
-                  list still takes the focus by Tab and is scrolled into view. */}
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" tabIndex={-1}>
-                <ContentsChosen.Provider value={() => setOpen(false)}>
-                  <ContentsSlot {...slot} />
-                </ContentsChosen.Provider>
-              </div>
-            </div>,
-            document.body
-          )
-        : null}
-    </>
+      </DialogTrigger>
+      <DialogPopup
+        aria-label={CONTROL_LABELS.contents}
+        className="top-[calc(var(--space-8)+var(--space-6))] min-h-0 w-full max-w-none gap-0! bg-surface p-0!"
+        data-testid="issue-outline-sheet"
+        initialFocus={closeButton}
+        placement="bottom"
+        {...{ [NO_HOVER_PREVIEW_ATTRIBUTE]: "" }}
+      >
+        <div className="flex shrink-0 items-start gap-2 px-3 pt-3">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">{children}</div>
+          <Button onClick={() => setOpen(false)} ref={closeButton} {...pageChrome}>
+            {CONTROL_LABELS.close}
+          </Button>
+        </div>
+        {/* Firefox otherwise adds a stop for the scroller as well as its controls. */}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto" tabIndex={-1}>
+          <ContentsChosen.Provider
+            value={() => {
+              chosen.current = true;
+              setOpen(false);
+            }}
+          >
+            <ContentsSlot {...slot} />
+          </ContentsChosen.Provider>
+        </div>
+      </DialogPopup>
+    </Dialog>
   );
 }

@@ -26,9 +26,9 @@ import {
   KeepOpen,
   MoreWords,
   NODE_EDITED_MARKS,
-  nodeMetadataOf,
   NodeOptions,
   NodeState,
+  nodeMetadataOf,
   RowActs,
   useClamp,
   useRowOnScreen,
@@ -221,7 +221,7 @@ export function DecisionsRow({
         <RowMarkPart data-node-bullet="">
           <i aria-hidden="true" className="block size-2 rounded-full bg-text-muted" />
         </RowMarkPart>
-        <RowWords data-node-content="">
+        <RowWords className="pb-1" data-node-content="">
           {/* A replaced decision's words are struck through and grey, beside the word that
               says so (the prototype's `.replaced`). */}
           <div
@@ -557,11 +557,7 @@ function Declined({
         <span {...pageChrome}>{DECISIONS_WORDS.declined}</span>
       </p>
       {note === undefined ? null : (
-        <div
-          className="type-prose text-text"
-          data-declined-note=""
-          {...authorText}
-        >
+        <div className="type-prose text-text" data-declined-note="" {...authorText}>
           <RowText
             focused={focused}
             markdown={note}
@@ -608,4 +604,3 @@ function EntryParentLine({ parent }: { parent: ParentLine }): ReactNode {
     </p>
   );
 }
-

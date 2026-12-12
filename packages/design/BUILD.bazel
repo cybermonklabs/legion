@@ -135,6 +135,18 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# The editor's patch inventory checks that its named proof files exist.
+# Keep these metadata inputs outside the public source bundle.
+filegroup(
+    name = "reads_proof_editor",
+    srcs = [
+        "tests/components/Combobox.test.tsx",
+        "tests/components/TabsSegmented.test.tsx",
+        "tests/components/composite-scroll.test.ts",
+    ],
+    visibility = ["//packages/proof-editor:__pkg__"],
+)
+
 # //:bun_install_inputs holds both workspace manifests.
 exports_files(
     [

@@ -6,7 +6,6 @@ import { api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { PinButton } from "../../components/PinButton";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { EventEditedMark } from "../activity/EventBody";
 import { SentenceParts } from "../activity/SentenceParts";
 import { eventDescription } from "../issue/event-description";
@@ -29,7 +28,6 @@ import { historyLogKey } from "./history-log";
 import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
-import { ROW_LINK } from "./row-references";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 /**
@@ -172,11 +170,12 @@ export function IssuePins({
     );
     (next ?? heading.current)?.focus();
   });
-  const link = `dispatch-inline-link ${ROW_LINK} ${pageInkText}`;
+  const link =
+    "dispatch-inline-link underline decoration-border-strong underline-offset-4 text-text";
   return (
     <section aria-label={CONTROL_LABELS.pinned} data-testid="issue-pins">
       <h2
-        className={`text-sm font-semibold outline-none ${pageInkText}`}
+        className="type-body font-semibold outline-none text-text"
         ref={heading}
         tabIndex={-1}
         {...pageChrome}
@@ -184,17 +183,17 @@ export function IssuePins({
         {CONTROL_LABELS.pinned}
       </h2>
       {dismissed === undefined ? null : pins.length + eventPins.length === 0 ? (
-        <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
+        <p className="type-meta text-text-muted" {...pageChrome}>
           {CONTROL_LABELS.none}
         </p>
       ) : (
         <>
-          <ul className="mt-1 flex min-w-0 flex-col gap-0.5" ref={pages.list}>
+          <ul className="mt-1 flex min-w-0 flex-col gap-1" ref={pages.list}>
             {drawnPins.map((pin) => {
               const id = conversationItemId(pin.kind, pin.id);
               const record = pinRecord(pin.kind, pin.id);
               return (
-                <li className="flex min-w-0 items-center gap-2 text-sm" data-pin={id} key={id}>
+                <li className="flex min-w-0 items-center gap-2 type-body" data-pin={id} key={id}>
                   <Link
                     className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${link}`}
                     to={
@@ -225,9 +224,9 @@ export function IssuePins({
               const id = eventItemId({ id: Number(eventId) });
               const event = events.find((one) => String(one.id) === eventId);
               return (
-                <li className="flex min-w-0 items-center gap-2 text-sm" data-pin={id} key={id}>
+                <li className="flex min-w-0 items-center gap-2 type-body" data-pin={id} key={id}>
                   {event === undefined ? null : (
-                    <span className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${pageMutedText}`}>
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere] text-text-muted">
                       <span data-node-words="" {...authorText}>
                         <SentenceParts
                           parts={[{ actor: event.actor }, " ", ...eventDescription(event)]}

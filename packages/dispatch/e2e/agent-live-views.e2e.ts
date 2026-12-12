@@ -269,9 +269,12 @@ test("a view that slept comes back with its conversation and says that it came b
     await openAgentFromRail(page, RIG_IDS[0]);
     await expectInFront(page, 0);
     await expect(frontThread(page)).toContainText(`Rig 1 turn ${TURNS - 1}:`);
-    await expect(
-      frontLiveView(page).getByTitle("Connection to the session's conversation: Live")
-    ).toBeVisible();
+    const presence = frontLiveView(page).getByTestId("agent-view-presence");
+    await expect(presence).toBeVisible();
+    await presence.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(
+      "Connection to the session's conversation: Live"
+    );
     await expect
       .poll(async () => (await readLiveViews(page)).views[RIG_IDS[0]]?.state)
       .toBe("live");
@@ -300,7 +303,14 @@ test("a pin keeps its name, running mark and unread count while other views are 
     const row = railAgentRow(page, RIG_IDS[0]);
     await expect(row.getByRole("link", { exact: true, name: "Rig 1" })).toBeVisible();
     await expect(row.getByRole("img", { exact: true, name: "Running" })).toBeVisible();
-    await expect(row.getByTitle("New reply 1")).toHaveText("1");
+    const unread = row.getByRole("img", { name: "New reply 1", exact: true });
+    await expect(unread).toHaveText("1");
+    await unread.hover();
+    await expect(page.getByRole("tooltip").filter({ hasText: /^New reply 1$/ })).toHaveText(
+      "New reply 1"
+    );
+    await expect(unread).toHaveAccessibleDescription("New reply 1");
+    await page.mouse.move(0, 0);
   } finally {
     await context.close();
   }
@@ -333,10 +343,20 @@ test("a reply for a lingering or sleeping agent leaves its count standing until 
     await seedUnreadReply(RIG_IDS[0], "Answering the one asleep.");
 
     await openRail(page);
-    await expect(railAgentRow(page, RIG_IDS[1]).getByTitle("New reply 1")).toHaveText("1");
-    await expect(railAgentRow(page, RIG_IDS[0]).getByTitle("New reply 1")).toHaveText("1");
+    for (const id of [RIG_IDS[1], RIG_IDS[0]]) {
+      const unread = railAgentRow(page, id).getByRole("img", { name: "New reply 1", exact: true });
+      await expect(unread).toHaveText("1");
+      await unread.hover();
+      await expect(page.getByRole("tooltip").filter({ hasText: /^New reply 1$/ })).toHaveText(
+        "New reply 1"
+      );
+      await expect(unread).toHaveAccessibleDescription("New reply 1");
+      await page.mouse.move(0, 0);
+    }
     // The agent in front has its replies marked read as it does today.
-    await expect(railAgentRow(page, RIG_IDS[2]).getByTitle(/^New repl/)).toHaveCount(0);
+    await expect(
+      railAgentRow(page, RIG_IDS[2]).getByRole("img", { name: /^New repl/ })
+    ).toHaveCount(0);
 
     // Opening the sleeping one is reading it.
     await openAgentFromRail(page, RIG_IDS[0]);

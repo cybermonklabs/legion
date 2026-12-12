@@ -1,11 +1,5 @@
+import { Button, Checkbox } from "@legion/design";
 import { Chip } from "@legion/design/components/Chip";
-import { checkboxAccent, focusRing } from "@legion/design/theme/classes";
-import {
-  borderStrong,
-  linkHoverText,
-  linkText,
-  textSecondaryOnSurface,
-} from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { AskUrgency } from "../../api/types";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../inbox/ask-urgency";
@@ -33,7 +27,7 @@ export function ComposerAskSettings({
   return (
     <fieldset className="min-w-0 space-y-3 border-0 p-0" disabled={disabled}>
       <fieldset>
-        <legend className={`text-sm font-medium ${textSecondaryOnSurface}`}>Urgency</legend>
+        <legend className="type-meta text-text-muted">Urgency</legend>
         <div className="mt-1 flex flex-wrap gap-1">
           {ASK_URGENCIES_ASCENDING.map((value) => (
             <Chip
@@ -47,28 +41,19 @@ export function ComposerAskSettings({
           ))}
         </div>
       </fieldset>
-      <label className={`flex items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}>
-        {/* `aria-disabled:` styles a send's hold. `refused:` would also dim the box while a draft
-            is offered, when the disabled fieldset already makes the browser dim it. */}
-        <input
-          aria-disabled={sending || undefined}
-          checked={multiple}
-          className={`size-4 rounded aria-disabled:opacity-50 ${borderStrong} ${checkboxAccent} ${focusRing}`}
-          onChange={(event) => onMultipleChange(event.target.checked)}
-          type="checkbox"
-        />
-        Allow multiple
-      </label>
+      <Checkbox
+        aria-disabled={sending || undefined}
+        checked={multiple}
+        disabled={disabled}
+        label="Allow multiple"
+        onCheckedChange={onMultipleChange}
+      />
       <section aria-label="Options" className="space-y-2">
         <div className="flex items-center justify-between gap-3">
-          <p className={`text-sm font-medium ${textSecondaryOnSurface}`}>Options</p>
-          <button
-            className={`text-sm font-medium ${linkText} ${linkHoverText}`}
-            onClick={onAddOption}
-            type="button"
-          >
+          <p className="type-meta text-text-muted">Options</p>
+          <Button onClick={onAddOption} variant="ghost">
             Add option
-          </button>
+          </Button>
         </div>
         {children}
       </section>

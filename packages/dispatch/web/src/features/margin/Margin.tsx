@@ -4,7 +4,8 @@ import { armOnPress } from "@legion/design/components/focus-place";
 import { OverlayModalProvider } from "@legion/design/components/overlay-layer";
 import { abortOnReaderAct } from "@legion/design/components/reader-acts";
 import { DIALOG_SCOPE, useKeymap } from "@legion/design/shell/keymap";
-import { dialogOpen, useMediaQuery } from "@legion/design/shell/useDialog";
+import { dialogOpen } from "@legion/design/components/dialog-stack";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import {
   borderDefault,
   focusVisibleRing,
@@ -417,7 +418,7 @@ function DetailsDrawer({
       onOpenChange={(next) => {
         if (!next) setOpenNow.current(false, "reader");
       }}
-      restoreFocusTo={() => (restorePhone() === null ? false : undefined)}
+      restoreFocusTo={restorePhone}
     >
       <OverlayModalProvider modal={phoneOpen}>
         {createPortal(

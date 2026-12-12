@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { AnchoredPanel } from "@legion/design/components/AnchoredPanel";
+import { Popover, PopoverPopup } from "@legion/design/components/Popover";
 import { EnclosingPanel } from "@legion/design/components/panel-nesting";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { MOD_KEY_LABEL, useKeymap } from "@legion/design/shell/keymap";
@@ -139,17 +139,16 @@ function MoreOnAPage({ changes }: { changes: boolean[] }) {
           <button onClick={() => setListing(true)} ref={snooze} type="button">
             Snooze
           </button>
-          {listing ? (
-            <AnchoredPanel
-              anchorRef={snooze}
-              className=""
-              label="Snooze until"
-              onDismiss={() => setListing(false)}
-              role="dialog"
-            >
+          <Popover
+            onOpenChange={(next) => {
+              if (!next) setListing(false);
+            }}
+            open={listing}
+          >
+            <PopoverPopup anchor={snooze} aria-label="Snooze until" className="">
               <button type="button">Tomorrow</button>
-            </AnchoredPanel>
-          ) : null}
+            </PopoverPopup>
+          </Popover>
           <button onClick={() => setAsking(true)} type="button">
             Request changes
           </button>

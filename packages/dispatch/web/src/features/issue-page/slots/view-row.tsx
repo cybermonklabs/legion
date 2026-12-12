@@ -1,11 +1,9 @@
-import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 import { useLocation } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { whoAmIQuery } from "../../../api/queries";
-import { pagePaperBg } from "../../../theme/classes";
-import { pageLineBorder } from "../../../theme/shell-classes";
 import { CONTENTS_PANE_QUERY, OutlineSheet, PAGE_INSET } from "../contents-frame";
 import { IssuePresets } from "../IssuePresets";
 import { HEADER_SCROLLS_QUERY } from "../identity-block";
@@ -66,20 +64,17 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   useIssueKeymap(issue.key);
   return (
     <div
-      className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
+      className={`border-b border-border bg-bg ${PAGE_INSET} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-popup`}
       ref={row}
     >
       <IssuePresets
         active={address.preset}
         issueKey={issue.key}
-        // The Outline control stands only beside the outline: every filter draws its own view, and
-        // Dashboard draws none.
-        outline={
-          paned || address.preset !== "conversation" ? undefined : <OutlineSheet slot={props} />
-        }
         signals={signals}
         threads={threads}
-      />
+      >
+        {paned || address.preset !== "conversation" ? undefined : <OutlineSheet slot={props} />}
+      </IssuePresets>
     </div>
   );
 }

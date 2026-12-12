@@ -1,3 +1,4 @@
+import { Button, FieldControl, Tooltip } from "@legion/design";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import {
   bgTransparent,
@@ -75,7 +76,7 @@ export function ChangedMeanwhile({
   return (
     <span
       aria-label={`${label}, changed by another person`}
-      className={`mt-1 block space-y-1 rounded-lg border p-2 text-sm font-normal ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+      className={`mt-1 block space-y-1 rounded-card border p-2 type-body font-normal ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
       id={id}
       role="alert"
     >
@@ -84,16 +85,16 @@ export function ChangedMeanwhile({
           <span className="block">Another person changed this while you wrote. Your text:</span>
           <span className="block whitespace-pre-wrap border-l-2 pl-2">{mine[0]}</span>
           <span className="flex flex-wrap gap-3">
-            <button
+            <Button
               className="font-semibold underline"
               onClick={() => onUse(mine[0])}
-              type="button"
+              variant="ghost"
             >
               Use my text
-            </button>
-            <button className="underline" onClick={onKeepTheirs} type="button">
+            </Button>
+            <Button className="underline" onClick={onKeepTheirs} variant="ghost">
               Keep their text
-            </button>
+            </Button>
           </span>
         </>
       ) : (
@@ -104,14 +105,18 @@ export function ChangedMeanwhile({
           {mine.map((text) => (
             <span className="block space-y-1" key={text}>
               <span className="block whitespace-pre-wrap border-l-2 pl-2">{text}</span>
-              <button className="font-semibold underline" onClick={() => onUse(text)} type="button">
+              <Button
+                className="font-semibold underline"
+                onClick={() => onUse(text)}
+                variant="ghost"
+              >
                 Use this text
-              </button>
+              </Button>
             </span>
           ))}
-          <button className="block underline" onClick={onKeepTheirs} type="button">
+          <Button className="block underline" onClick={onKeepTheirs} variant="ghost">
             Keep their text
-          </button>
+          </Button>
         </>
       )}
     </span>
@@ -133,18 +138,18 @@ function heldText(draft: string, base: string, required: boolean): string {
 
 /** The type an issue's title is drawn in, in its header (`IssueHeader.tsx`): a field drawn as a
  *  heading reads in it, and so does the box it opens into. */
-const TITLE_TYPE = "text-[22px] leading-7 font-semibold tracking-tight";
+const TITLE_TYPE = "type-title font-semibold tracking-tight";
 
 /** The box of a field drawn as a heading (`closed="heading"`), and of the heading a reader who
  *  may not write it reads: the width of its line, and its words set in by the padding the open
  *  box writes in, which the negative margin gives back, so the words start where the rows under
  *  the heading do and stay put as it opens. */
-export const HEADING_BOX = `-mx-2 min-w-0 break-words rounded-lg border px-2 py-1 md:py-0 ${TITLE_TYPE} ${borderTransparent} ${textPrimaryOnSurface}`;
+export const HEADING_BOX = `-mx-2 min-w-0 break-words rounded-control border px-2 py-1 md:py-0 ${TITLE_TYPE} ${borderTransparent} ${textPrimaryOnSurface}`;
 
 /** A label chip's shape and tone (`IssueLabels.tsx`), which a field drawn as a chip
  *  (`closed="chip"`) and the chip a reader who may not write it reads both take. Its words wrap
  *  inside it rather than run past the row it stands in. */
-export const FIELD_CHIP = `inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-3 py-1 text-left text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`;
+export const FIELD_CHIP = `inline-flex min-h-11 max-w-full items-center gap-1 rounded-full px-3 py-1 text-left type-meta font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`;
 
 /**
  * A one-line field edited where it is read: no edit mode, no Save button. What the reader types
@@ -353,7 +358,6 @@ export function InPlaceField({
 
   // A heading's box is as tall as the text it holds, so the title wraps in it as it does in the
   // heading, and what stands under it keeps its place as the field opens, closes or takes a line.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `draft` and `opened` are the triggers; the box is read as it stands
   useLayoutEffect(() => {
     const node = box.current;
     if (closed !== "heading" || node === null) return;
@@ -429,9 +433,10 @@ export function InPlaceField({
           // A title holds no markup, so the box takes no picker: `priority-title` in
           // `DISPATCH_WRITING_BOXES` says why.
           <h1 className={`-mx-2 min-w-0 ${TITLE_TYPE} ${textPrimaryOnSurface}`}>
-            <textarea
+            <FieldControl
               {...typing}
-              className={`block w-full resize-none overflow-hidden rounded-lg border px-2 py-1 outline-none md:py-0 ${TITLE_TYPE} ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
+              as="textarea"
+              className={`block w-full resize-none overflow-hidden rounded-control border px-2 py-1 outline-none md:py-0 ${TITLE_TYPE} ${borderTransparent} ${bgTransparent} ${textPrimaryOnSurface} ${borderStrongHover} ${focusBorder}`}
               rows={1}
             />
           </h1>
@@ -465,34 +470,35 @@ export function InPlaceField({
   const field = (
     // A value longer than the field ends in an ellipsis while the reader is not in it, rather
     // than being cut at the field's edge with no sign; in the field the whole text scrolls.
-    <input
-      {...typing}
-      className={`${closed === undefined ? "w-full py-1" : "min-h-11 w-48 max-w-full py-0.5 sm:min-h-7"} rounded-md border px-2 text-sm text-ellipsis outline-none focus-visible:ring-2 ${inputClasses(true)} ${focusVisibleRing} ${textPrimaryOnSurface}`}
-      id={fieldId}
-      list={listId}
-      title={draft === "" ? undefined : draft}
-      type="text"
-    />
+    <Tooltip content={draft === "" ? undefined : draft} keepTrigger>
+      <FieldControl
+        {...typing}
+        className={`${closed === undefined ? "w-full py-1" : "min-h-11 w-48 max-w-full py-1 sm:min-h-7"} rounded-control border px-2 type-body text-ellipsis outline-none focus-visible:ring-2 ${inputClasses(true)} ${focusVisibleRing} ${textPrimaryOnSurface}`}
+        id={fieldId}
+        list={listId}
+        type="text"
+      />
+    </Tooltip>
   );
   return (
     <>
       {closed === undefined ? (
         field
       ) : opened ? (
-        <span className="inline-flex min-h-11 max-w-full items-center gap-2 text-sm sm:min-h-7">
+        <span className="inline-flex min-h-11 max-w-full items-center gap-2 type-body sm:min-h-7">
           <label htmlFor={fieldId}>{label}</label>
           {field}
         </span>
       ) : (
-        <button
+        <Button
           aria-describedby={describedBy}
           className={`${FIELD_CHIP} ${textSecondaryHoverToPrimary} outline-none focus-visible:ring-2 ${focusVisibleRing}`}
           onClick={() => setOpened(true)}
-          type="button"
+          variant="ghost"
         >
           <span className="font-normal">{label}</span>
           <span>{draft === "" ? placeholder : draft}</span>
-        </button>
+        </Button>
       )}
       {listId === undefined || (closed !== undefined && !opened) ? null : (
         <datalist id={listId}>

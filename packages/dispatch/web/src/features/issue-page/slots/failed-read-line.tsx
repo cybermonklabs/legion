@@ -1,6 +1,6 @@
+import { Button } from "@legion/design";
 import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
 
-import { pageFailedText, pageHeaderControl } from "../../../theme/classes";
 import { pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
 
@@ -80,25 +80,19 @@ export function FailedReadLine({
     [leaves]
   );
   return (
-    <div className="flex flex-wrap items-center gap-3 text-sm" data-failed-read="" ref={line}>
-      <p
-        className={pageFailedText}
-        key={failure ?? next.failures}
-        role={speaks ? "alert" : undefined}
-      >
+    <div className="flex flex-wrap items-center gap-3 type-body" data-failed-read="" ref={line}>
+      <p className="text-danger" key={failure ?? next.failures} role={speaks ? "alert" : undefined}>
         {message}
       </p>
-      <button
-        aria-busy={retrying || undefined}
-        className={`${pageHeaderControl} aria-busy:opacity-50`}
-        onClick={() => {
-          if (!retrying) onRetry();
-        }}
-        type="button"
+      <Button
+        className="aria-busy:opacity-50"
+        onClick={onRetry}
+        pending={retrying}
+        variant="ghost"
         {...pageChrome}
       >
         {CONTROL_LABELS.retry}
-      </button>
+      </Button>
     </div>
   );
 }

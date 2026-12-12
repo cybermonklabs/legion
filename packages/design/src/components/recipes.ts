@@ -34,7 +34,8 @@ export const MENU_LIST_CLASS = `${POPUP_SURFACE_CLASS} flex flex-col gap-1 min-w
 export const MENU_ITEM_CLASS =
   "flex w-full items-center gap-2 rounded-control px-2 py-1 type-body text-text hover:bg-surface-hover data-[highlighted]:bg-surface-hover data-[selected]:font-medium cursor-pointer select-none";
 export const FIELD_LABEL_CLASS = "type-meta font-medium text-text-muted";
-export const FIELD_INPUT_CLASS = `w-full rounded-control border border-border-strong bg-bg px-2 py-1 type-body text-text placeholder:text-text-muted ${FOCUS_RING_CLASS}`;
+export const FIELD_INPUT_BASE_CLASS = `rounded-control border border-border-strong bg-bg px-2 py-1 type-body text-text placeholder:text-text-muted ${FOCUS_RING_CLASS}`;
+export const FIELD_INPUT_CLASS = `w-full ${FIELD_INPUT_BASE_CLASS}`;
 export const FIELD_ERROR_INPUT_CLASS = "border-danger";
 export const FIELD_ERROR_TEXT_CLASS = "type-meta text-danger";
 export const DIALOG_BACKDROP_CLASS = "fixed inset-0 z-modal bg-backdrop/50";

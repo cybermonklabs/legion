@@ -1,6 +1,8 @@
+import { Button } from "@legion/design/components/Button";
 import { abortOnReaderAct, focusForFollowing } from "@legion/design/components/reader-acts";
+import { TreeRoot } from "@legion/design/components/Tree";
 import { focusIsLoose, focusOnDocument } from "@legion/design/shell/roving";
-import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -1279,11 +1281,11 @@ export function IssueTree({
       )}
       {breadcrumb.length === 0 ? null : (
         <p
-          className={`flex min-w-0 flex-wrap items-baseline gap-1 text-xs ${textMutedOnCanvas}`}
+          className={`flex min-w-0 flex-wrap items-baseline gap-1 type-meta ${textMutedOnCanvas}`}
           ref={crumbLine}
         >
           {breadcrumb.map((above) => (
-            <button
+            <Button
               // A crumb is a word in a line of text, not a control box. Below 1280 px, where a
               // pointer of the device is coarse, the button takes the 44 px floor of
               // `styles.css`. That unlayered rule exempts a button in the view row, the header
@@ -1314,7 +1316,7 @@ export function IssueTree({
               // (`CrumbName`), and it wraps rather than being cut again mid-word by its box; the
               // issue is named by its key, since the header above draws its title, and a node
               // with no words by its kind's word, never its id, which is no name a reader reads.
-              className="dispatch-inline-link min-h-0! min-w-0! max-w-full py-1 text-left underline [overflow-wrap:anywhere]"
+              className="dispatch-inline-link min-h-0! min-w-0! max-w-full py-1 text-left font-normal underline [overflow-wrap:anywhere]"
               data-crumb={above.id}
               key={above.id}
               // Before it zooms out, the press unfolds the path down to the row the reader is on,
@@ -1343,22 +1345,22 @@ export function IssueTree({
               onMouseDown={(event) => event.preventDefault()}
               tabIndex={-1}
               type="button"
+              variant="ghost"
               {...authorText}
             >
               {above.id === root.id ? above.id : <CrumbName node={above} />}
-            </button>
+            </Button>
           ))}
           <span {...pageChrome}>/</span>
         </p>
       )}
-      <div
+      <TreeRoot
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"
         onBlur={releaseFocus}
         // A press in the tree, whose focus the row takes once the press is over (`press`).
         onMouseDown={press.onMouseDown}
         ref={body}
-        role="tree"
       >
         {/* A decision's Change and the words typed in it outlive its row's body, which closes
             as the focus leaves the row and opens again as it comes back: the drafts are the
@@ -1394,9 +1396,9 @@ export function IssueTree({
             zoomRoot={zoomRoot}
           />
         </ChangeDraftsProvider>
-      </div>
+      </TreeRoot>
       {root.children.length === 0 && readsHeld && emptyLine !== undefined ? (
-        <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
+        <p className={`py-1 type-body ${textMutedOnCanvas}`} {...pageChrome}>
           {emptyLine}
         </p>
       ) : null}

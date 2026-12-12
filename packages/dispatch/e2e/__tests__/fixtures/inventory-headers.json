@@ -250,7 +250,7 @@
       "file": "features/conversation/ConversationTab.tsx",
       "classification": "card",
       "replacedBy": {
-        "component": "MessageTurn",
+        "component": "MessageByline",
         "file": "features/conversation/ConversationCards.tsx"
       }
     },
@@ -264,8 +264,8 @@
       "file": "features/conversation/ConversationTab.tsx",
       "classification": "card",
       "replacedBy": {
-        "component": "CommentTurn",
-        "file": "features/conversation/ConversationCards.tsx"
+        "component": "ThreadCard",
+        "file": "features/margin/ThreadCard.tsx"
       }
     },
     {
@@ -273,14 +273,18 @@
       "file": "features/conversation/ConversationTab.tsx",
       "classification": "card",
       "replacedBy": {
-        "component": "TargetedMessageTurn",
+        "component": "MessageByline",
         "file": "features/conversation/ConversationCards.tsx"
       }
     },
     {
       "component": "TargetedMessageCard",
       "file": "features/conversation/TargetedMessageCard.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "MessageByline",
+        "file": "features/conversation/ConversationCards.tsx"
+      }
     },
     {
       "component": "EntryView",
@@ -573,8 +577,8 @@
       "file": "features/agents/AgentsPage.tsx",
       "classification": "card",
       "replacedBy": {
-        "component": "AgentExchangeReply",
-        "file": "features/conversation/ConversationThreads.tsx"
+        "component": "ReplyTurn",
+        "file": "features/conversation/ReplyTurn.tsx"
       }
     },
     {

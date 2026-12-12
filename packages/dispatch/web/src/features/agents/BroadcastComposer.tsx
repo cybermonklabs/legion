@@ -5,8 +5,9 @@ import { Chip } from "@legion/design/components/Chip";
 import { heldPress } from "@legion/design/components/held-press";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { Tooltip } from "@legion/design/components/Tooltip";
 import { useFootInset } from "@legion/design/hooks/useFootInset";
-import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import {
   borderDefault,
   card,
@@ -45,7 +46,7 @@ import type { BroadcastSend } from "./broadcast-queue";
  *  also on the excluded agent's own chip, which says its reason in words. A refusal or an
  *  exclusion reads as a warning; the Not confirmed line alone, and the mode alone, do not. */
 const composerLineLayout =
-  "mt-2 text-sm narrow-or-short:order-2 narrow-or-short:col-start-2 narrow-or-short:mt-0 narrow-or-short:max-h-12 narrow-or-short:min-w-0 narrow-or-short:overflow-y-auto narrow-or-short:text-xs narrow-or-short:[overflow-wrap:anywhere] short:order-3 short:col-span-4 short:col-start-1 short:max-h-4";
+  "mt-2 type-body narrow-or-short:order-2 narrow-or-short:col-start-2 narrow-or-short:mt-0 narrow-or-short:max-h-12 narrow-or-short:min-w-0 narrow-or-short:overflow-y-auto narrow-or-short:type-meta narrow-or-short:[overflow-wrap:anywhere] short:order-3 short:col-span-4 short:col-start-1 short:max-h-4";
 const COMPACT_RECIPIENTS_SHOWN = 1;
 
 /**
@@ -90,7 +91,7 @@ export function BroadcastComposer({
   chosenOpen: pageChosenOpen,
   delivery,
   held = false,
-  issuePicker,
+  children,
   mode,
   onBody,
   onDelivery,
@@ -109,7 +110,7 @@ export function BroadcastComposer({
    *  mode and the recipients' chips are held with it, so what is shown is what went out. */
   held?: boolean;
   /** The Inbox's optional issue picker; the Agents page does not show it. */
-  issuePicker?: ReactNode;
+  children?: ReactNode;
   mode:
     | {
         kind: "broadcast";
@@ -260,15 +261,16 @@ export function BroadcastComposer({
   return (
     <section
       aria-label={isBroadcast ? "Broadcast" : "Issue comment"}
-      className={`max-h-[50vh] overflow-y-auto rounded-xl border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-10 narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
+      className={`max-h-[50vh] overflow-y-auto rounded-card border p-3 narrow-or-short:sticky narrow-or-short:bottom-0 narrow-or-short:z-popup narrow-or-short:mt-3 narrow-or-short:grid narrow-or-short:grid-cols-[auto_minmax(0,1fr)_auto] narrow-or-short:items-center narrow-or-short:gap-2 short:grid-cols-[auto_minmax(0,1fr)_auto_auto] ${card} ${borderDefault}`}
       ref={sectionRef}
     >
-      <h2
-        className={`text-sm font-semibold narrow-or-short:col-span-full narrow-or-short:truncate short:col-span-1 ${textPrimaryOnCanvas}`}
-        title={heading}
-      >
-        {heading}
-      </h2>
+      <Tooltip content={heading}>
+        <h2
+          className={`type-body font-semibold narrow-or-short:col-span-full narrow-or-short:truncate short:col-span-1 ${textPrimaryOnCanvas}`}
+        >
+          {heading}
+        </h2>
+      </Tooltip>
       <CappedGroup
         className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full"
         label="agents"
@@ -332,18 +334,18 @@ export function BroadcastComposer({
           options={DELIVERY_CAPABILITIES}
           searchLabel="Search delivery modes"
           size="comfortable"
-          triggerClassName={`rounded-lg border text-left text-sm ${inputClasses(true)}`}
+          triggerClassName={`rounded-control border text-left type-body ${inputClasses(true)}`}
           value={delivery}
         />
       </div>
-      {issuePicker === undefined ? null : (
-        <div className="mt-2 narrow-or-short:col-span-full narrow-or-short:mt-0">{issuePicker}</div>
+      {children === undefined ? null : (
+        <div className="mt-2 narrow-or-short:col-span-full narrow-or-short:mt-0">{children}</div>
       )}
       {/* The box is one grid cell of the short-screen layout, so the label the field wraps it
           in carries that placement and the box itself only its own size. */}
       <MentionField
         body={body}
-        className="text-sm narrow-or-short:mt-0 narrow-or-short:max-h-32 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16"
+        className="type-body narrow-or-short:mt-0 narrow-or-short:max-h-32 narrow-or-short:min-h-16! narrow-or-short:field-sizing-content short:max-h-16"
         held={held}
         issueKey={isBroadcast ? undefined : mode.issueKey}
         label="Broadcast message"

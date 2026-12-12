@@ -1,9 +1,7 @@
-import { heldPress } from "@legion/design/components/held-press";
-import { dangerText, textMutedOnSurfaceMuted } from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design";
 import type { MouseEvent, ReactNode } from "react";
 import type { Actor } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { pageComposerControl, pageFailedText } from "../../theme/classes";
 import { DraftUploadStatus } from "../artifacts/ArtifactUpload";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { awayKey } from "./ComposerKeptDrafts";
@@ -90,19 +88,15 @@ function OutlineRefusal({
 }): ReactNode {
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
+      className="flex flex-wrap items-center gap-3 type-body text-danger"
       onMouseDown={keepFocusOnPress}
       role="alert"
     >
       <p>{message}</p>
       {retry === undefined ? null : (
-        <button
-          className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${pageComposerControl}`}
-          {...heldPress(retry.retrying, retry.onRetry)}
-          type="button"
-        >
+        <Button held={retry.retrying} onPress={retry.onRetry} variant="ghost">
           {retry.label}
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -155,13 +149,13 @@ export function ComposerOutlineUploadStatus({
   return (
     <>
       {pending ? (
-        <p className={`text-sm ${quietTone}`} role="status">
+        <p className={`type-body ${quietTone}`} role="status">
           {uploading}
         </p>
       ) : null}
       <ComposerRefusal keepFocusOnPress={keepFocusOnPress} outlined refusal={refusal} />
       {madeUnanswered ? (
-        <p className={`text-sm ${quietTone}`} data-testid="landed-without-answer" role="status">
+        <p className={`type-body ${quietTone}`} data-testid="landed-without-answer" role="status">
           {uploadedUnanswered}
         </p>
       ) : null}
@@ -188,16 +182,14 @@ function ComposerRefusalRow({
         refusal={sendRefusal}
       />
       {discardLabel === undefined ? null : (
-        <button
-          className={`text-sm font-medium underline ${
-            outline === undefined ? dangerText : `${pageFailedText} ${pageComposerControl}`
-          }`}
+        <Button
+          variant="danger"
           onClick={onDiscard}
           onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
           type="button"
         >
           {discardLabel}
-        </button>
+        </Button>
       )}
     </div>
   );
@@ -206,7 +198,7 @@ function ComposerRefusalRow({
 function ParkedNotice({ notice }: { readonly notice: ParkedReplyNotice | undefined }): ReactNode {
   if (notice === undefined) return null;
   return notice.kind === "kept" ? (
-    <p className={`text-sm ${textMutedOnSurfaceMuted}`} role="status">
+    <p className="type-body text-text-muted" role="status">
       <KeptReply actor={notice.actor} />
     </p>
   ) : (
@@ -261,13 +253,13 @@ export function ComposerSendState({
         refusal={pastedElsewhereRefusal}
       />
       {landedElsewhere.map(({ key, text }) => (
-        <p className={`text-sm ${quietTone}`} key={key} role="status">
+        <p className={`type-body ${quietTone}`} key={key} role="status">
           {text}
         </p>
       ))}
       <ParkedNotice notice={notice} />
       {readBack.sent ? (
-        <p className={`text-sm ${quietTone}`} role="status">
+        <p className={`type-body ${quietTone}`} role="status">
           Your message is sent.
         </p>
       ) : null}
@@ -277,7 +269,7 @@ export function ComposerSendState({
       {/* A draft kept for another target names the way back to it. The issue page supplies its
           own words for drafts kept for the issue or a statement, but not another reply. */}
       {keptWithLine.map((away) => (
-        <p className={`text-sm ${quietTone}`} key={awayKey(away)} role="status">
+        <p className={`type-body ${quietTone}`} key={awayKey(away)} role="status">
           {kept === undefined || away.replyTo !== null
             ? keptAwayLine(away, keptReplyWords)
             : away.statement === undefined
@@ -288,7 +280,7 @@ export function ComposerSendState({
       {/* The issue page has no hint under Send, so Send names this line when it refuses a
           deleted reply or a draft written for a different target. */}
       {outlineReason === undefined ? null : (
-        <p className={`text-sm ${quietTone}`} id={footId} role="status">
+        <p className={`type-body ${quietTone}`} id={footId} role="status">
           {outlineReason}
         </p>
       )}

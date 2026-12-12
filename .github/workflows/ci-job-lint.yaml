@@ -322,6 +322,10 @@ jobs:
       - name: Refuse an editor library imported in the dashboard outside its editor widget module
         run: .github/scripts/harness-pool.sh start check-editor-imports bun packages/dispatch/web/scripts/check-editor-imports.ts
 
+      # why: .github/ci-notes/ci-job-lint.md#why-the-ui-census-runs-in-lint
+      - name: Refuse a hand-written control, one-off value or free-element prop
+        run: .github/scripts/harness-pool.sh start census-ui bun packages/dispatch/web/scripts/census-ui.ts --lint
+
       # This job runs on every change, so the pin check runs on every change rather than only on
       # one that touches a package.
       - name: Check every Bun install reads .bun-version

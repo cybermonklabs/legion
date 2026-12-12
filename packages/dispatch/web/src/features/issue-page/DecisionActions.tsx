@@ -1,12 +1,6 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/components/Button";
 import { heldPress } from "@legion/design/components/held-press";
-import { useTooltips } from "@legion/design/components/surface";
-import { focusBorder, textMutedOnCanvas } from "@legion/design/theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  textSecondaryOnCanvas,
-} from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
@@ -19,8 +13,6 @@ import {
 } from "react";
 import { api } from "../../api/client";
 import type { Artifact, DecisionEntry, DisplayTree, IssueDecisions } from "../../api/types";
-import { pageFailedText, pageHairBorder, pagePaperBg, pageWordsText } from "../../theme/classes";
-import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import {
   anchorBlock,
@@ -69,38 +61,10 @@ export function rowActionSelector(action: RowAction): string {
   return `button[${ROW_ACTION_ATTRIBUTE}="${action}"]`;
 }
 
-/** Keep and Change as the approved picture draws them (the prototype's `.dbtn`): 24 px tall, in
- *  the decisions' violet, Keep filled and Change outlined; the words on them say which is which
- *  (R6). */
-const DECISION_BUTTON =
-  "rounded-[7px] border-[1.5px] border-page-decision px-3 py-0.5 text-xs leading-5 font-semibold";
+/** Keep stays filled and Change outlined, so the two actions remain distinct without colour. */
+const DECISION_BUTTON = "px-3 py-1 type-meta font-semibold";
 
-/** The colours of the lines Keep and Change draw under them, by the surface they are drawn on
- *  (`useTooltips`): inside `NoTooltips`, the new page, its own pairs (`theme/classes.ts`), and the
- *  Change's box in the shape the page gives every box it writes in (`MentionField`'s
- *  `fieldClassName`); on today's page, `main`'s, and the box in the field's own. */
-const TONES = {
-  main: {
-    failed: dangerText,
-    field: undefined,
-    muted: textMutedOnCanvas,
-    rule: borderDefault,
-    words: textSecondaryOnCanvas,
-  },
-  page: {
-    failed: pageFailedText,
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusBorder}`,
-    muted: pageMutedText,
-    rule: pageLineBorder,
-    words: pageWordsText,
-  },
-} as const;
-
-/** The class of a small control on a decision's line, in `tones`: the Retry, Send change and
- *  Discard of a kept Change, and the Change form's Send change and Cancel. */
-function lineButtonOf(tones: (typeof TONES)[keyof typeof TONES]): string {
-  return `rounded border px-1 text-xs ${tones.rule} ${tones.muted}`;
-}
+const LINE_BUTTON = "px-1 type-meta";
 
 /**
  * Moves the focus off `control` onto its decision's own row, where `control` holds it, before
@@ -204,7 +168,6 @@ function DecisionControls({
   const keepButton = useRef<HTMLButtonElement>(null);
   const queryClient = useQueryClient();
   const noteOwnAct = useNoteOwnAct();
-  const tones = TONES[useTooltips() ? "main" : "page"];
   const drafts = useContext(ChangeDrafts);
   // A Change the reader left open on this decision opens again with the body.
   const [changing, setChanging] = useState(() => drafts?.has(decision.ref) === true);
@@ -302,7 +265,6 @@ function DecisionControls({
     else drafts?.delete(decision.ref);
     if (!open && !pending) send.reset();
   };
-  const lineButton = lineButtonOf(tones);
   return (
     <>
       {reads}
@@ -312,8 +274,8 @@ function DecisionControls({
           // and found by its mark: the tree is one tab stop and the row's own key presses this
           // (R9, WCAG 2.1.1, `useTreeKeymap.ts`'s `tree-keep`). Held, not disabled, while its
           // Keep is out (`heldPress`): it keeps the focus, and a second press keeps nothing more.
-          <button
-            className={`${DECISION_BUTTON} bg-page-decision text-page-paper`}
+          <Button
+            className={DECISION_BUTTON}
             {...heldPress(keep.isPending, () => {
               if (keepButton.current !== null) keepFocusOnRow(keepButton.current);
               keep.mutate(documentId);
@@ -321,16 +283,17 @@ function DecisionControls({
             ref={keepButton}
             tabIndex={tabStops ? undefined : -1}
             type="button"
+            variant="primary"
             {...ROW_ACTION_MARKS.keep}
             {...pageChrome}
           >
             {CONTROL_LABELS.keep_decision}
-          </button>
+          </Button>
         ) : null}
         {quote === undefined ? null : (
-          <button
+          <Button
             aria-expanded={changing}
-            className={`${DECISION_BUTTON} bg-page-paper text-page-decision`}
+            className={DECISION_BUTTON}
             onClick={() => change(!changing)}
             tabIndex={tabStops ? undefined : -1}
             type="button"
@@ -338,11 +301,11 @@ function DecisionControls({
             {...pageChrome}
           >
             {CONTROL_LABELS.change_decision}
-          </button>
+          </Button>
         )}
       </p>
       {keep.error === null ? null : (
-        <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
+        <p className="type-meta text-danger" role="alert" {...pageChrome}>
           {keep.error.message}
         </p>
       )}
@@ -359,7 +322,7 @@ function DecisionControls({
           className="flex min-w-0 flex-wrap items-baseline gap-2"
           role={kept.alert ? "alert" : undefined}
         >
-          <p className={`text-xs ${tones.failed}`} {...pageChrome}>
+          <p className="type-meta text-danger" {...pageChrome}>
             {kept.refused !== undefined
               ? refusedRetryNote(kept.refused)
               : kept.refusal instanceof SendInterruptedError
@@ -367,18 +330,18 @@ function DecisionControls({
                 : ANSWER_LINES.change_not_confirmed}
           </p>
           {kept.refusal instanceof SendInterruptedError ? (
-            <button
-              className={lineButton}
+            <Button
+              className={LINE_BUTTON}
               disabled={pending}
               onClick={kept.retry}
               type="button"
               {...pageChrome}
             >
               {CONTROL_LABELS.retry}
-            </button>
+            </Button>
           ) : keptWords === undefined || sendChange === undefined ? null : (
-            <button
-              className={lineButton}
+            <Button
+              className={LINE_BUTTON}
               disabled={pending}
               onClick={() => {
                 const takeBack = changing ? writeKeptWords(field, keptWords) : undefined;
@@ -400,17 +363,17 @@ function DecisionControls({
               {...pageChrome}
             >
               {CONTROL_LABELS.send_change}
-            </button>
+            </Button>
           )}
-          <button
-            className={lineButton}
+          <Button
+            className={LINE_BUTTON}
             disabled={pending}
             onClick={kept.discard}
             type="button"
             {...pageChrome}
           >
             {DISCARD_LABEL}
-          </button>
+          </Button>
         </div>
       ) : null}
       {changing && quote !== undefined && sendChange !== undefined ? (
@@ -497,7 +460,6 @@ function ChangeComposer({
     source,
     surface: "decision-change-quote",
   });
-  const tones = TONES[useTooltips() ? "main" : "page"];
   const field = useRef<MentionFieldHandle | null>(null);
   // The one place inside a row that takes the tab order, and only while it is open: this is a
   // form a reader is typing in, so Tab walks its field, Send change and Cancel as it does in
@@ -529,7 +491,7 @@ function ChangeComposer({
       }}
     >
       <blockquote
-        className={`border-l-2 pl-2 text-xs break-words ${tones.rule} ${tones.words}`}
+        className="border-l-2 border-border pl-2 type-meta break-words text-text"
         data-testid="decision-quote"
         {...authorText}
       >
@@ -538,18 +500,17 @@ function ChangeComposer({
       </blockquote>
       <MentionField
         body={body}
-        className="text-sm"
-        fieldClassName={tones.field}
+        className="type-body"
         fieldRef={field}
         issueKey={issueKey}
         label={CONTROL_LABELS.your_change}
-        labelClassName={`block text-xs ${tones.muted}`}
+        labelClassName="block type-meta text-text-muted"
         onChange={(change) => onBody(change.body)}
         rows={3}
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
       {error === null ? null : (
-        <p className={`text-xs ${tones.failed}`} role="alert" {...pageChrome}>
+        <p className="type-meta text-danger" role="alert" {...pageChrome}>
           {/* A send the reader stopped may have been posted, and Send change is a new comment;
               one Dispatch refused was not, and its words stay in the field. The form says so in
               the page's own words, never in the server's: a refusal's text names what the reader
@@ -565,18 +526,18 @@ function ChangeComposer({
             decision is out (`pending`), never disabled: it keeps the focus the press gave it
             (`heldPress`), and the form's submit sends nothing then. Only an empty field, which
             has nothing to send, disables it. */}
-        <button
+        <Button
           aria-disabled={pending || undefined}
-          className={lineButtonOf(tones)}
+          className={LINE_BUTTON}
           disabled={body.trim() === ""}
           type="submit"
           {...pageChrome}
         >
           {CONTROL_LABELS.send_change}
-        </button>
-        <button className={lineButtonOf(tones)} onClick={onDone} type="button" {...pageChrome}>
+        </Button>
+        <Button className={LINE_BUTTON} onClick={onDone} type="button" {...pageChrome}>
           {CONTROL_LABELS.cancel}
-        </button>
+        </Button>
       </p>
     </form>
   );

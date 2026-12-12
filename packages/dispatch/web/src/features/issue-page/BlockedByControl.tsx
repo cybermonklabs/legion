@@ -1,15 +1,14 @@
+import { Button } from "@legion/design/components/Button";
+import { FieldControl } from "@legion/design/components/Field";
 import { useFormFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import type { IssueDetails } from "../../api/types";
-import { pageFailedText, pageField, pageHeaderControl } from "../../theme/classes";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
 import { FormActions, inputMethodEscape } from "./IssueFieldForms";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
-import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
 import type { BlockedByWrite } from "./useIssueBlockedBy";
 
@@ -116,28 +115,28 @@ export function BlockedByControl({
     write.save(issueKeysIn(draft));
   };
   return (
-    <div className={`flex w-full min-w-0 flex-col gap-1 text-sm ${pageInkText}`} ref={row}>
+    <div className="flex w-full min-w-0 flex-col gap-1 type-body text-text" ref={row}>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         {blockers.length === 0 ? (
-          <span className={pageQuietText} {...pageChrome}>
+          <span className="text-text-muted" {...pageChrome}>
             {CONTROL_LABELS.none}
           </span>
         ) : (
           blockers.map((key) => <IssueLine issueKey={key} key={key} title={titleOf(key)} />)
         )}
         {isClosed || editing ? null : (
-          <button
+          <Button
             // The name is `blockedByControlName`'s, which the add menu reaches this control by
             // rather than drawing a second copy of it (`IssueAddMenu.tsx`).
             aria-label={blockedByControlName(issue.key, blockers.length)}
-            className={pageHeaderControl}
+            variant="secondary"
             onClick={open}
             ref={control}
             type="button"
             {...pageChrome}
           >
             {blockers.length === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit}
-          </button>
+          </Button>
         )}
       </div>
       {editing ? (
@@ -160,10 +159,9 @@ export function BlockedByControl({
           onSubmit={save}
           ref={editorLeft}
         >
-          <input
+          <FieldControl
             aria-describedby="issue-blocked-by-help"
             aria-label={`Issues ${issue.key} waits on`}
-            className={`w-full rounded-[7px] border px-2 py-1 text-sm outline-none ${pageField}`}
             onChange={(event) => onDraft(event.target.value)}
             placeholder={`${issue.project}-12 ${issue.project}-13`}
             ref={input}
@@ -186,15 +184,15 @@ export function BlockedByControl({
               saved, and the page says so in its own words, as it says a save that ended in an
               error of its own, which holds no word of Dispatch's. */}
           {write.unansweredLine !== undefined ? (
-            <span className={`basis-full text-sm ${pageFailedText}`} role="alert" {...pageChrome}>
+            <span className="basis-full type-body text-danger" role="alert" {...pageChrome}>
               {write.unansweredLine}
             </span>
           ) : write.error === undefined ? null : typeof write.error === "string" ? (
-            <span className={`basis-full text-sm ${pageFailedText}`} role="alert" {...authorText}>
+            <span className="basis-full type-body text-danger" role="alert" {...authorText}>
               {write.error}
             </span>
           ) : (
-            <span className={`basis-full text-sm ${pageFailedText}`} role="alert" {...pageChrome}>
+            <span className="basis-full type-body text-danger" role="alert" {...pageChrome}>
               {BLOCKED_BY_REFUSALS[write.error.words].before}
               {write.error.key === undefined ? null : (
                 <span {...authorText}>{write.error.key}</span>
@@ -220,7 +218,7 @@ export function IssueLine({
   return (
     <span className="block w-full min-w-0 [overflow-wrap:anywhere]">
       <Link
-        className={`dispatch-inline-link mr-1.5 font-semibold ${ROW_LINK} ${pageInkText}`}
+        className="dispatch-inline-link mr-2 font-semibold underline decoration-border-strong underline-offset-4 text-text"
         to={buildIssuePath({ key: issueKey, kind: "issue" })}
         {...authorText}
       >

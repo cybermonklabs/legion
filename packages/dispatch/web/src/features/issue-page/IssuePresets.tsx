@@ -1,17 +1,9 @@
+import { Button } from "@legion/design";
 import { DisplayMenu } from "@legion/design/components/DisplayMenu";
-import { useMediaQuery } from "@legion/design/shell/useDialog";
-import { borderTransparent, focusVisibleRing } from "@legion/design/theme/shell-classes";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import {
-  pageDecisionText,
-  pageFailedText,
-  pageHairBorder,
-  pageHeaderControl,
-  pageInkBorder,
-  pagePaperBg,
-} from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
@@ -73,7 +65,7 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
 export function IssuePresets({
   active,
   issueKey,
-  outline,
+  children,
   signals,
   threads,
 }: {
@@ -81,7 +73,7 @@ export function IssuePresets({
   issueKey: string;
   /** The Outline control, beside the one control below 1024 px where the Contents pane is not
    *  drawn (R14), and undefined wherever no Outline control is drawn. */
-  outline?: ReactNode;
+  children?: ReactNode;
   /** What each filter control draws after its name (`presets.ts`'s `filterSignals`). Dashboard
    *  draws no signal, since what waits on the reader is counted in the header
    *  (dispatch://INFRA-5702/spec#b-r-header-count), and nor does Conversation.
@@ -161,9 +153,9 @@ export function IssuePresets({
 
   const keys =
     openKeys === undefined ? null : (
-      <button className={pageHeaderControl} onClick={showKeys} type="button" {...pageChrome}>
+      <Button onClick={showKeys} variant="ghost" {...pageChrome}>
         {CONTROL_LABELS.keys}
-      </button>
+      </Button>
     );
   // The small controls, at the row's right end from 761 px up.
   const atTheEnd = <div className="flex shrink-0 items-center gap-2">{keys}</div>;
@@ -195,7 +187,7 @@ export function IssuePresets({
             onOpenChange={setOpen}
             open={open}
             openOnArrow
-            optionClassName="min-h-11 py-[7px] md:min-h-0"
+            optionClassName="min-h-11 py-2 md:min-h-0"
             sections={[
               {
                 id: "view",
@@ -222,7 +214,7 @@ export function IssuePresets({
             ]}
             trigger={
               <>
-                <span className="flex min-w-0 items-baseline gap-1.5">
+                <span className="flex min-w-0 items-baseline gap-2">
                   <span data-preset-name="" {...pageChrome}>
                     {PRESET_NAMES[active]}
                   </span>
@@ -233,11 +225,11 @@ export function IssuePresets({
                 <MenuMark />
               </>
             }
-            triggerClassName={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+            triggerClassName={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-control border border-border-strong bg-surface px-3 py-2 type-body text-text ${focusVisibleRing}`}
           />
         </div>
         {/* After the one control, as the 390 px picture draws it. */}
-        {outline}
+        {children}
         {phone ? null : (
           <>
             <span className="flex-1" />
@@ -252,7 +244,7 @@ export function IssuePresets({
     <div className="flex min-w-0 items-end gap-x-2" {...filterRow}>
       <div
         aria-label={CONTROL_LABELS.presets}
-        className="flex min-w-0 items-end gap-0.5"
+        className="flex min-w-0 items-end gap-1"
         data-testid="issue-presets"
         role="toolbar"
       >
@@ -264,18 +256,16 @@ export function IssuePresets({
             // The prototype's `.tab`: the name and any signal on one baseline, the rule under
             // both, ink and semibold for the one on.
             <span
-              className={`-mb-px inline-flex shrink-0 items-baseline whitespace-nowrap border-b-2 text-sm leading-5 ${
-                on
-                  ? `font-semibold ${pageInkText} ${pageInkBorder}`
-                  : `${borderTransparent} font-medium ${pageMutedText}`
+              className={`-mb-px inline-flex shrink-0 items-baseline whitespace-nowrap border-b-2 type-body ${
+                on ? "border-accent font-medium text-text" : "border-transparent text-text-muted"
               }`}
               key={preset}
             >
-              <button
+              <Button
                 aria-describedby={signal === undefined ? undefined : signalId(preset)}
                 aria-labelledby={nameId(preset)}
                 aria-pressed={on}
-                className="pt-[7px] pb-1.5 pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink"
+                className="rounded-none border-0 pt-2 pb-2 pl-3"
                 id={toggleId(preset)}
                 onClick={() => press(preset)}
                 onFocus={() => setStop(preset)}
@@ -290,11 +280,12 @@ export function IssuePresets({
                 }}
                 tabIndex={preset === stop ? 0 : -1}
                 type="button"
+                variant="ghost"
               >
                 <span data-preset-name="" id={nameId(preset)} {...pageChrome}>
                   {PRESET_NAMES[preset]}
                 </span>
-              </button>
+              </Button>
               {/* Its press leaves the focus where it is too, as its button's does. A label
                   takes no focus, so its mousedown would move the focus to the body and out of
                   the outline; and its own activation focuses the button before pressing it. So
@@ -303,7 +294,7 @@ export function IssuePresets({
               {/* biome-ignore lint/a11y/useKeyWithClickEvents: the button beside it is the
                   keyboard's way in; the label takes no focus, so no key reaches it. */}
               <label
-                className="cursor-pointer pt-[7px] pr-3 pb-1.5 pl-1.5"
+                className="cursor-pointer pt-2 pr-3 pb-2 pl-2"
                 htmlFor={toggleId(preset)}
                 onClick={(event) => {
                   event.preventDefault();
@@ -320,7 +311,7 @@ export function IssuePresets({
         })}
       </div>
       <span className="flex-1" />
-      <div className="mb-[7px]">{atTheEnd}</div>
+      <div className="mb-2">{atTheEnd}</div>
     </div>
   );
 }
@@ -334,7 +325,7 @@ export function MenuMark(): ReactNode {
   return (
     <svg
       aria-hidden="true"
-      className="inline-block size-[1em] shrink-0 align-middle"
+      className="inline-block size-4 shrink-0 align-middle"
       focusable="false"
       viewBox="0 0 16 16"
     >
@@ -357,30 +348,8 @@ function step(key: string, at: number, count: number): number | undefined {
   return undefined;
 }
 
-/**
- * The room each filter's signal takes from its control's first draw, in the signal's own `ch`,
- * the advance of "0" in its 12 px medium face: the counts arrive seconds after the row on a large
- * issue (`slots/view-row.tsx`), and a control that grew then moved every control after it under a
- * press aimed at one of them. Each room holds its filter's longest signal (`PresetSignal`) with a
- * count of three digits and a flag of two. In the page's Inter, where "0" is 7.57 px at 12 px and
- * no digit is wider, "000" is 3.00 ch, "000 steps" 7.53 ch, "000 · 00 failing" 11.33 ch and
- * "000 · 00 to review" 13.73 ch; each room rounds that up, which leaves room for the medium face
- * the signal is drawn in. A longer signal still widens its control.
- *
- * With every room drawn the five controls after Dashboard are 732 px: each control its 12 px
- * before the name, the name (14 px: Conversation 88 px, Spec 34, Verification 76, Plan 28,
- * Decisions 64), the label's 6 px and 12 px and the room (Spec 23 px, Verification 91, Plan 61,
- * Decisions 110), and 2 px between controls. Dashboard, which holds no room, adds its name and
- * those 32 px. With Keys (50 px) and the row's two 8 px gaps the row needs 798 px and
- * Dashboard's, which the 1168 px the row has at 1280 px (less the 56 px rail and the 28 px
- * insets) and the 1328 px it has at 1440 px hold on one line. Below 1280 px the one control's
- * widest name and room, Decisions', take 230 px of the 362 px it has at 390 px; the menu is the
- * shared panel, 256 px wide (`PANEL_FRAME`), and its widest choice, Decisions with its room,
- * takes 222 px of the 246 px inside its padding and rule - the choice's 16 px of padding, its
- * 16 px radio and two 8 px gaps besides the name and the room - so no choice wraps when the
- * signals arrive. Threads, the last control of the row, holds no room (`Signal`), so these
- * widths leave it out.
- */
+/** Reserve the count's room before its read answers, so arriving signals move no control
+ *  under a reader's press. A longer signal may still widen its control. */
 const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
   decisions: "min-w-[14.5ch]",
   plan: "min-w-[8ch]",
@@ -420,7 +389,7 @@ function Signal({
   return (
     <span
       aria-hidden={signal === undefined ? true : undefined}
-      className={`inline-block${room} text-xs leading-4 font-medium ${pageQuietText}`}
+      className={`inline-block${room} type-meta text-text-muted`}
       data-preset-signal={preset}
       id={id}
     >
@@ -434,7 +403,7 @@ function Signal({
           )}
           {signal.flag === undefined ? null : (
             <span
-              className={signal.flag.word === "failing" ? pageFailedText : pageDecisionText}
+              className={signal.flag.word === "failing" ? "text-danger" : "text-attention"}
               data-preset-flag={signal.flag.word}
               {...pageChrome}
             >

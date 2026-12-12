@@ -10,7 +10,7 @@
   *
   * ./editor/plugins/mark-selection-bar.ts has no extension point — its button
   * set (Comment/Flag/Suggest) is built by a private `buildButtons()` method
-@@ -25,16 +25,41 @@
+@@ -25,16 +25,42 @@
   * host is expected to collect the actual comment/suggestion body through its
   * own UI, correlated by `markId`. If the hook's promise rejects, the local
   * mark is removed.
@@ -38,6 +38,7 @@
   */
  
 -import { $prose } from "@milkdown/kit/utils";
++import { createButton } from "@legion/design/dom";
  import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
  import type { EditorView } from "@milkdown/kit/prose/view";
 -
@@ -57,7 +58,7 @@
  
  const actionBarKey = new PluginKey("dispatch-action-bar");
  const MARGIN = 12;
-@@ -43,8 +68,17 @@ const TOUCH_SELECTION_SETTLE_DELAY = 400;
+@@ -43,8 +69,17 @@ const TOUCH_SELECTION_SETTLE_DELAY = 400;
  export interface ActionBarOptions {
    by: string;
    onMarkAction?: (action: MarkAction) => void | Promise<void>;
@@ -75,7 +76,7 @@
  function getSelectionRange(view: EditorView): MarkRange | null {
    const { from, to } = view.state.selection;
    if (from === to) return null;
-@@ -57,8 +91,9 @@ function isRangeValid(view: EditorView, range: MarkRange | null): range is MarkR
+@@ -57,8 +92,9 @@ function isRangeValid(view: EditorView, range: MarkRange | null): range is MarkR
  }
  
  function getAnchorBox(view: EditorView, range: MarkRange) {
@@ -87,7 +88,7 @@
    return {
      top: Math.min(from.top, to.top),
      bottom: Math.max(from.bottom, to.bottom),
-@@ -68,12 +103,14 @@ function getAnchorBox(view: EditorView, range: MarkRange) {
+@@ -68,12 +104,14 @@ function getAnchorBox(view: EditorView, range: MarkRange) {
  }
  
  /** Centers the bar horizontally on the selection's anchor box, clamped to the
@@ -108,7 +109,7 @@
  export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange): void {
    try {
      const anchorBox = getAnchorBox(view, range);
-@@ -96,10 +133,15 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
+@@ -96,10 +134,15 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
          ? belowTop
          : Math.max(minTop, Math.min(anchorBox.top, maxTop));
      const center = (anchorBox.left + anchorBox.right) / 2;
@@ -128,7 +129,7 @@
      bar.style.left = `${left}px`;
      bar.style.top = `${top}px`;
    } catch {
-@@ -107,17 +149,73 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
+@@ -107,17 +150,73 @@ export function positionBar(bar: HTMLElement, view: EditorView, range: MarkRange
    }
  }
  
@@ -202,7 +203,7 @@
  
    private readonly handleSelectionChange = () => {
      const range = getSelectionRange(this.view);
-@@ -144,6 +242,11 @@ class ActionBarController {
+@@ -144,6 +243,11 @@ class ActionBarController {
      if (this.isTouchSelection()) this.hideBar();
    };
  
@@ -214,7 +215,7 @@
    private readonly handleTouchStart = () => {
      this.lastPointerType = "touch";
      this.pointerDown = true;
-@@ -176,6 +279,7 @@ class ActionBarController {
+@@ -176,6 +280,7 @@ class ActionBarController {
    constructor(view: EditorView, options: ActionBarOptions) {
      this.view = view;
      this.options = options;
@@ -222,7 +223,7 @@
      this.bar = document.createElement("div");
      this.bar.className = "dispatch-action-bar";
      this.bar.style.display = "none";
-@@ -184,42 +288,59 @@ class ActionBarController {
+@@ -184,42 +289,59 @@ class ActionBarController {
        event.stopPropagation();
      });
  
@@ -286,7 +287,7 @@
        this.lastRange = range;
        this.hideBar();
        return;
-@@ -236,7 +357,8 @@ class ActionBarController {
+@@ -236,7 +358,8 @@ class ActionBarController {
      this.clearSelectionSettleTimer();
      delete this.bar.dataset.touch;
      this.bar.style.display = "flex";
@@ -296,7 +297,7 @@
    }
  
    private isTouchSelection(): boolean {
-@@ -249,9 +371,18 @@ class ActionBarController {
+@@ -249,9 +372,18 @@ class ActionBarController {
      }
    }
  
@@ -316,7 +317,7 @@
  
      const elapsed = this.selectionChangedAt === null ? 0 : Date.now() - this.selectionChangedAt;
      this.selectionSettleTimer = setTimeout(
-@@ -260,9 +391,11 @@ class ActionBarController {
+@@ -260,9 +392,11 @@ class ActionBarController {
          this.selectionSettleTimer = null;
          if (
            this.pointerDown ||
@@ -330,7 +331,7 @@
          ) {
            return;
          }
-@@ -270,6 +403,7 @@ class ActionBarController {
+@@ -270,6 +404,7 @@ class ActionBarController {
          this.bar.style.left = "";
          this.bar.style.top = "";
          this.bar.style.display = "flex";
@@ -338,7 +339,7 @@
        },
        Math.max(0, TOUCH_SELECTION_SETTLE_DELAY - elapsed)
      );
-@@ -282,8 +416,55 @@ class ActionBarController {
+@@ -282,8 +417,55 @@ class ActionBarController {
    }
  
    private hideBar(): void {
@@ -394,7 +395,7 @@
    }
  
    private async runAction(kind: SelectionBarActionKind, range: MarkRange): Promise<void> {
-@@ -305,11 +486,22 @@ class ActionBarController {
+@@ -305,11 +487,22 @@ class ActionBarController {
      const onMarkAction = this.options.onMarkAction;
      if (!onMarkAction) return;
  
@@ -418,16 +419,18 @@
        else deleteMark(this.view, markId);
        console.warn(
          `[@sjawhar/proof-editor] onMarkAction(${kind}) rejected; removed the local mark`,
-@@ -321,7 +513,7 @@ class ActionBarController {
+@@ -321,30 +514,53 @@ class ActionBarController {
    private buildButtons(): void {
      this.bar.innerHTML = "";
  
 -    const makeButton = (label: string, kind: SelectionBarActionKind) => {
+-      const button = document.createElement("button");
+-      button.type = "button";
+-      button.textContent = label;
 +    const makeButton = (label: string, kind: BarActionKind) => {
-       const button = document.createElement("button");
-       button.type = "button";
-       button.textContent = label;
-@@ -330,21 +522,46 @@ class ActionBarController {
++      const button = createButton(document, { label });
+       button.addEventListener("pointerdown", (event) => {
+         event.preventDefault();
          event.stopPropagation();
        });
        button.addEventListener("click", () => {

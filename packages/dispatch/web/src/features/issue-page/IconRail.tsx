@@ -1,14 +1,8 @@
+import { Button } from "@legion/design";
 import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { AuthenticatedUser } from "../../api/types";
-import {
-  iconRailAccentBg,
-  iconRailActive,
-  iconRailBg,
-  iconRailHoverBg,
-  iconRailText,
-} from "../../theme/classes";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { buildProjectPath } from "../refs/page-routes";
 
@@ -41,61 +35,70 @@ export function IconRail({
   return (
     <nav
       aria-label="App"
-      className={`fixed inset-y-0 left-0 z-10 flex w-14 flex-col overflow-y-auto py-2.5 ${iconRailBg} ${iconRailText}`}
+      className="fixed inset-y-0 left-0 z-popup flex w-14 flex-col overflow-y-auto bg-surface py-2 text-text-muted"
       data-testid="icon-rail"
     >
       <Link
         aria-label="Dispatch"
-        className={`mb-3 flex h-10 shrink-0 items-center px-[22px] ${focusVisibleRing}`}
+        className={`mb-3 flex h-10 shrink-0 items-center justify-center ${focusVisibleRing}`}
         to="/"
       >
-        <i aria-hidden="true" className={`block size-3 rounded-full ${iconRailAccentBg}`} />
+        <i aria-hidden="true" className="block size-3 rounded-full bg-accent" />
       </Link>
       <RailLink
-        icon={INBOX_ICON}
         label={inboxCount === undefined || inboxCount === 0 ? "Inbox" : `Inbox ${inboxCount}`}
         to="/"
-      />
-      <RailLink icon={AGENTS_ICON} label="Agents" to="/agents" />
-      <RailLink icon={PRIORITIES_ICON} label="Priorities" to={PRIORITIES_PATH} />
-      <RailLink icon={DELIVERY_ICON} label="Delivery" to="/delivery" />
-      <RailLink icon={PIPELINE_ICON} label="Pipeline" to="/pipeline" />
+      >
+        {INBOX_ICON}
+      </RailLink>
+      <RailLink label="Agents" to="/agents">
+        {AGENTS_ICON}
+      </RailLink>
+      <RailLink label="Priorities" to={PRIORITIES_PATH}>
+        {PRIORITIES_ICON}
+      </RailLink>
+      <RailLink label="Delivery" to="/delivery">
+        {DELIVERY_ICON}
+      </RailLink>
+      <RailLink label="Pipeline" to="/pipeline">
+        {PIPELINE_ICON}
+      </RailLink>
       {/* The issue's own project, marked as where the reader is by the accent rule at its edge
           as well as its colour. */}
       {project === undefined ? null : (
-        <RailLink
-          current
-          icon={PROJECT_ICON}
-          label={project}
-          to={buildProjectPath({ kind: "project", project })}
-        />
+        <RailLink current label={project} to={buildProjectPath({ kind: "project", project })}>
+          {PROJECT_ICON}
+        </RailLink>
       )}
       <div className="flex-1" />
       {user.kind === "user" ? (
-        <RailLink icon={SETTINGS_ICON} label="Settings" to="/settings" />
+        <RailLink label="Settings" to="/settings">
+          {SETTINGS_ICON}
+        </RailLink>
       ) : null}
-      <button
+      <Button
         aria-expanded={navigationOpen}
         aria-haspopup="dialog"
         aria-label="Open navigation"
-        className={`flex h-10 w-full shrink-0 items-center px-[18px] ${iconRailHoverBg} ${focusVisibleRing}`}
+        className="h-10 w-full shrink-0 justify-center rounded-none border-0"
         onClick={onOpenNavigation}
         type="button"
+        variant="ghost"
       >
         {EXPAND_ICON}
-      </button>
+      </Button>
     </nav>
   );
 }
 
 function RailLink({
   current = false,
-  icon,
+  children,
   label,
   to,
 }: {
   current?: boolean;
-  icon: ReactNode;
+  children: ReactNode;
   label: string;
   to: string;
 }): ReactNode {
@@ -103,12 +106,14 @@ function RailLink({
     <Link
       aria-current={current ? "true" : undefined}
       aria-label={label}
-      className={`flex h-10 w-full shrink-0 items-center px-[18px] ${
-        current ? iconRailActive : iconRailHoverBg
+      className={`flex h-10 w-full shrink-0 items-center justify-center ${
+        current
+          ? "bg-surface-hover text-accent shadow-[inset_2px_0_0_var(--color-accent)]"
+          : "hover:bg-surface-hover"
       } ${focusVisibleRing}`}
       to={to}
     >
-      {icon}
+      {children}
     </Link>
   );
 }

@@ -89,6 +89,26 @@ const TEXT_BLOCKS = "p, pre, h1, h2, h3, h4, h5, h6, li, td, th, div, section, a
  * the blocks a fold hides - among them, and runs two blocks' text together. It reads from the
  * range's start to its end alone, however large the element both stand in.
  */
+function isDrawnTextParent(element: Element | null): boolean {
+  if (element === null) return true;
+  const view = element.ownerDocument.defaultView;
+  const ownStyle = view?.getComputedStyle(element);
+  if (ownStyle !== undefined) {
+    if (ownStyle.visibility === "hidden" || ownStyle.visibility === "collapse") return false;
+  }
+  for (let at: Element | null = element; at !== null; at = at.parentElement) {
+    const style = at === element ? ownStyle : view?.getComputedStyle(at);
+    if (style !== undefined) {
+      if (style.display === "none") return false;
+      if (style.display === "contents") continue;
+    }
+    if (typeof at.checkVisibility === "function") {
+      return at.checkVisibility({ visibilityProperty: false });
+    }
+  }
+  return true;
+}
+
 function rangeText(range: Range): string {
   const {
     commonAncestorContainer: root,
@@ -112,7 +132,7 @@ function rangeText(range: Range): string {
       continue;
     }
     const drawnIn = node.parentElement;
-    if (node.nodeType !== node.TEXT_NODE || drawnIn?.checkVisibility?.() === false) continue;
+    if (node.nodeType !== node.TEXT_NODE || !isDrawnTextParent(drawnIn)) continue;
     const owner = drawnIn?.closest(TEXT_BLOCKS) ?? null;
     if (text !== "" && owner !== block) text += "\n";
     block = owner;

@@ -1,5 +1,5 @@
 import { useDelayedFocus } from "@legion/design/components/reader-acts";
-import { dialogOpenWithin } from "@legion/design/shell/useDialog";
+import { dialogOpenWithin } from "@legion/design/components/dialog-stack";
 import {
   createContext,
   createElement,

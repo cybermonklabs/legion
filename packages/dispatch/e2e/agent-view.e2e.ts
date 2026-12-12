@@ -553,7 +553,7 @@ test("the conversation view replays what the session held, streams its next turn
 
     // Talking to the agent is the delivery the Agents page already uses, not a new write path,
     // and its default is Send - Enter at the session's terminal - since the session takes a steer.
-    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer");
+    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveText("Send");
     await page.getByTestId("agent-composer").locator("textarea").fill("try the other branch");
     await expect(page.getByRole("button", { name: "Send" })).toBeEnabled();
     await page.getByRole("button", { name: "Send" }).click();
@@ -617,7 +617,7 @@ test("Send stays pressable while the session is mid-turn: a click sends as Send 
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Working", true));
     await expect(assistant.last()).toContainText("Working");
 
-    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer");
+    await expect(page.getByRole("combobox", { name: "Delivery mode" })).toHaveText("Send");
     const composer = page.getByTestId("agent-composer");
     await composer.locator("textarea").fill("stop after this file");
     const send = composer.getByRole("button", { exact: true, name: "Send" });
@@ -666,7 +666,12 @@ test("Enter sends mid-turn in the delivery mode the person picked", async ({ bro
     await publishAgentStreamFrame(planner.session_id, assistantFrame(4, "Working", true));
     await expect(assistant.last()).toContainText("Working");
 
-    await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("aside");
+    await page.getByRole("combobox", { name: "Delivery mode" }).click();
+    await page
+      .getByRole("listbox", { name: "Delivery mode" })
+      .getByRole("option", { exact: true, name: "Aside" })
+      .click();
+    expect(await getSentMessages()).toEqual([]);
     const field = page.getByTestId("agent-composer").locator("textarea");
     await field.fill("note the flaky test for later");
     await field.press("Enter");
@@ -927,7 +932,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     const composer = page.getByTestId("agent-composer");
     const input = composer.locator("textarea");
     const mode = page.getByRole("combobox", { name: "Delivery mode" });
-    await expect(mode).toHaveValue("steer");
+    await expect(mode).toHaveText("Send");
 
     await input.fill("/");
     const list = page.getByRole("listbox", { name: "Slash commands" });
@@ -944,7 +949,7 @@ test("the live view's slash list offers each delivery mode, and a pick sets Send
     await input.press("Enter");
     await expect(input).toHaveValue("");
     await expect(list).toHaveCount(0);
-    await expect(mode).toHaveValue("btw");
+    await expect(mode).toHaveText("BTW");
     await expect(input).toHaveAccessibleName(/^Delivered as BTW — Message Every mode/);
 
     // Nothing went out: the pick is a choice, not a message.
@@ -1040,9 +1045,9 @@ test("a session that has published nothing renders as empty, not as a conversati
     // What this view keeps of the conversation is no longer printed on the page: it is one of
     // the three rules the question mark under the message box holds (INFRA-812, R6).
     await frontLiveView(page).getByTestId("agent-help").click();
-    await expect(frontLiveView(page).getByTestId("agent-help-popover")).toContainText(
-      "relayed while this page is open"
-    );
+    await expect(
+      page.getByRole("dialog", { name: "What the message box does", exact: true })
+    ).toContainText("relayed while this page is open");
   } finally {
     await context.close();
   }
@@ -1178,7 +1183,7 @@ test("a session that answers nothing is told what is true of the session, and th
   }
 });
 
-/** What the header's presence says, in the title a reader points at it to read: `STATUS` in
+/** What the header's presence says, in the tooltip a reader points at it to read: `STATUS` in
  *  `web/src/features/agent-view/AgentConversationPage.tsx`. A presence of the connection is titled
  *  as one; a session the live session list no longer holds is titled by that fact instead. */
 const CONNECTION_LIVE = "Connection to the session's conversation: Live";
@@ -1189,9 +1194,24 @@ const NOT_LISTED = "The live session list no longer holds this session";
 /** The header's presence, in the view the reader is looking at: its word on the connection, or
  *  on a session the list no longer holds. A session the list holds as unresponsive has none. */
 function connection(page: Page): Locator {
-  return frontLiveView(page).getByTitle(
-    /^(Connection to the session's conversation: |The live session list no longer holds this session$)/
-  );
+  return frontLiveView(page).getByTestId("agent-view-presence");
+}
+
+/** The presence's whole words, which its foundation tooltip shows to a pointer over it. */
+async function expectConnection(
+  page: Page,
+  words: string,
+  options?: { timeout: number }
+): Promise<void> {
+  await expect
+    .poll(async () => {
+      await connection(page).hover();
+      const tooltip = page.getByRole("tooltip");
+      if ((await tooltip.count()) === 0) return null;
+      return tooltip.first().textContent();
+    }, options)
+    .toBe(words);
+  await page.mouse.move(0, 0);
 }
 
 /** The agent list's cadence on the pages of the row below (`pollAgentListEvery`): a change of
@@ -1307,7 +1327,7 @@ test("a silent session says so in the header and in a line above its messages, i
     await page.goto(`/agents/${stored.session_id}/live`);
     await expect(view.getByTestId("agent-dispatch-reply")).toContainText("Yes, at noon.");
     await expect(view.getByText(NOT_ANSWERING_ABOVE_TURNS)).toBeVisible();
-    await expect(connection(page)).toHaveAttribute("title", CONNECTION_NOT_ANSWERING);
+    await expectConnection(page, CONNECTION_NOT_ANSWERING);
 
     // The socket is lost (1012, as a restart closes it) and its reopen held: the header says the
     // view is reconnecting, and the relay's word that the session is silent stays above its
@@ -1315,12 +1335,12 @@ test("a silent session says so in the header and in a line above its messages, i
     holdReconnect = true;
     await disconnectLiveSockets();
     await expect.poll(() => reconnectHeld).toBe(true);
-    await expect(connection(page)).toHaveAttribute("title", CONNECTION_RECONNECTING);
+    await expectConnection(page, CONNECTION_RECONNECTING);
     await expect(view.getByTestId("agent-silence-line")).toHaveText(NOT_ANSWERING_ABOVE_TURNS);
     await expect(view.getByTestId("agent-dispatch-reply")).toContainText("Yes, at noon.");
     holdReconnect = false;
     reconnectReleased.resolve();
-    await expect(connection(page)).toHaveAttribute("title", CONNECTION_NOT_ANSWERING);
+    await expectConnection(page, CONNECTION_NOT_ANSWERING);
     await expect(view.getByTestId("agent-silence-line")).toHaveText(NOT_ANSWERING_ABOVE_TURNS);
 
     // The registry marks it unresponsive as well. The header keeps the relay's Not answering beside
@@ -1329,7 +1349,7 @@ test("a silent session says so in the header and in a line above its messages, i
     await setSessionState(stored.session_id, "unresponsive");
     const unresponsive = view.getByTestId("agent-unresponsive");
     await expect(unresponsive).toHaveText(/^Unresponsive/, { timeout: REGISTRY_POLL_TIMEOUT });
-    await expect(connection(page)).toHaveAttribute("title", CONNECTION_NOT_ANSWERING);
+    await expectConnection(page, CONNECTION_NOT_ANSWERING);
     await expect(view.getByTestId("agent-silence-line")).toHaveText(
       `${NOT_ANSWERING_ABOVE_TURNS} ${MISSED_HEARTBEATS}`
     );
@@ -1339,21 +1359,21 @@ test("a silent session says so in the header and in a line above its messages, i
     // reason and then what the list shows.
     await setSessionStopped(stored.session_id, true);
     await expect(unresponsive).toHaveCount(0, { timeout: REGISTRY_POLL_TIMEOUT });
-    await expect(connection(page)).toHaveAttribute("title", CONNECTION_NOT_ANSWERING);
+    await expectConnection(page, CONNECTION_NOT_ANSWERING);
     await expect(view.getByTestId("agent-silence-line")).toHaveText(
       `${NOT_ANSWERING_ABOVE_TURNS} ${LEFT_LIST}`
     );
 
     await page.goto(`/agents/${empty.session_id}/live`);
     await expect(view.getByTestId("agent-thread-empty")).toHaveText(NOT_ANSWERING);
-    await expect(connection(page)).toHaveAttribute("title", CONNECTION_NOT_ANSWERING);
+    await expectConnection(page, CONNECTION_NOT_ANSWERING);
 
     // The third answers, and the page subscribes to its conversation once.
     await page.goto(`/agents/${answering.session_id}/live`);
     await expect(view.getByTestId("agent-message-assistant")).toContainText(
       "Reading the backfill log."
     );
-    await expect(connection(page)).toHaveAttribute("title", CONNECTION_LIVE);
+    await expectConnection(page, CONNECTION_LIVE);
     await expect(view.getByText(/not answering the live view/)).toHaveCount(0);
     const subscribed = () =>
       sockets.sent.filter(
@@ -1419,9 +1439,7 @@ test("a silent session says so in the header and in a line above its messages, i
     // Its heartbeats are back, the newest one now.
     await setSessionLastSeen(answering.session_id, Date.now());
     await setSessionState(answering.session_id, "live");
-    await expect(connection(page)).toHaveAttribute("title", CONNECTION_LIVE, {
-      timeout: REGISTRY_POLL_TIMEOUT,
-    });
+    await expectConnection(page, CONNECTION_LIVE, { timeout: REGISTRY_POLL_TIMEOUT });
     await expect(view.getByTestId("agent-silence-line")).toHaveCount(0);
     await expect(unresponsive).toHaveCount(0);
     expect(subscribed()).toBe(1);
@@ -1430,9 +1448,7 @@ test("a silent session says so in the header and in a line above its messages, i
     // holds it, however long the relay keeps its replay: the header says so, and the line says
     // what the list says.
     await setSessionStopped(answering.session_id, true);
-    await expect(connection(page)).toHaveAttribute("title", NOT_LISTED, {
-      timeout: REGISTRY_POLL_TIMEOUT,
-    });
+    await expectConnection(page, NOT_LISTED, { timeout: REGISTRY_POLL_TIMEOUT });
     await expect(view.getByTestId("agent-silence-line")).toHaveText(LEFT_LIST);
     expect(subscribed()).toBe(1);
 
@@ -1442,7 +1458,7 @@ test("a silent session says so in the header and in a line above its messages, i
     await expect(view.getByTestId("agent-list-unreachable")).toBeVisible({
       timeout: REGISTRY_POLL_TIMEOUT,
     });
-    await expect(connection(page)).toHaveAttribute("title", NOT_LISTED);
+    await expectConnection(page, NOT_LISTED);
     await expect(view.getByTestId("agent-silence-line")).toHaveText(LEFT_LIST);
     expect(subscribed()).toBe(1);
     await setListsState("ok");
@@ -1700,8 +1716,12 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
     const mode = view.getByRole("combobox", { includeHidden: true, name: "Delivery mode" });
     await expect(view.getByTestId("agent-thread-empty")).toBeVisible();
     await expect(box).toHaveValue("");
-    await mode.selectOption("aside");
-    await expect(mode).toHaveValue("aside");
+    await mode.click();
+    await page
+      .getByRole("listbox", { name: "Delivery mode" })
+      .getByRole("option", { exact: true, name: "Aside" })
+      .click();
+    await expect(mode).toHaveText("Aside");
     await expect(footer).toBeVisible();
 
     const hint = box.locator("..").locator('span[aria-hidden="true"]');
@@ -2105,10 +2125,9 @@ test("a capped model name ends in an ellipsis on a phone, in the header and on t
     await expect(pill).toBeVisible();
     await expect(label).toBeVisible();
     // The pill is a flex container, so its `title` sits on the inner TruncatedText span
-    // (AGENTS.md's rule for a flex host); the turn label is a plain block, so it carries
-    // `title` itself, the same way GitHubLink.tsx's block host does.
+    // (AGENTS.md's rule for a flex host); the turn label carries its whole model in its own
+    // foundation tooltip, read last so its popup cannot widen the page measured here.
     await expect(pill.locator("span")).toHaveAttribute("title", longModel);
-    await expect(label).toHaveAttribute("title", longModel);
     const pillBox = await pill.boundingBox();
     const labelBox = await label.boundingBox();
     expect(pillBox?.width).toBeLessThanOrEqual(390);
@@ -2118,6 +2137,8 @@ test("a capped model name ends in an ellipsis on a phone, in the header and on t
       scrollWidth: document.documentElement.scrollWidth,
     }));
     expect(widths.scrollWidth).toBe(widths.clientWidth);
+    await label.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(longModel);
   } finally {
     await context.close();
   }

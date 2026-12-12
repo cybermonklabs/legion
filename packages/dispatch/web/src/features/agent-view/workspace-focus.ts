@@ -77,7 +77,8 @@ export function useWorkspaceFocusFallback(
   targetFor: (
     lastPane: AgentPane | null,
     source: WorkspaceFocusSource
-  ) => HTMLElement | null | typeof FOCUS_PENDING
+  ) => HTMLElement | null | typeof FOCUS_PENDING,
+  sheet?: RefObject<HTMLDivElement | null>
 ): void {
   const target = useRef(targetFor);
   const retry = useRef<(() => void) | null>(null);
@@ -162,9 +163,11 @@ export function useWorkspaceFocusFallback(
       if (node === null || node === document.body) return;
       clear();
       const header = sheetTrigger?.current === node;
-      if (!header && !region.contains(node)) return;
       // The workspace owns the Open agents sheet, but not another dialog inside it or a pane.
       const dialog = node.closest('[role="dialog"],dialog');
+      // A foundation dialog portals the sheet outside the workspace's DOM subtree.
+      const ownedSheet = sheet?.current?.contains(node) === true;
+      if (!header && !region.contains(node) && !ownedSheet) return;
       if (dialog !== null && !dialog.hasAttribute(OPEN_AGENTS_SHEET_ATTRIBUTE)) return;
       focused = {
         node,
@@ -228,7 +231,7 @@ export function useWorkspaceFocusFallback(
       clear();
       caused.current = NO_CAUSE;
     };
-  }, [area, root, sheetTrigger, shown]);
+  }, [area, root, sheet, sheetTrigger, shown]);
 
   // A target in the shell can attach its ref later in the same commit, and a layout effect's own
   // update commits again before the task ends. The narrowing's hand-off reads this commit, with

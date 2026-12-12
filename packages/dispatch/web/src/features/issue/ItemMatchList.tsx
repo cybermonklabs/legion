@@ -60,20 +60,20 @@ export function ItemMatchList({
 }): ReactNode {
   return (
     <section>
-      <h1 className={`mb-2 text-2xl font-semibold ${textPrimaryOnCanvas}`}>
+      <h1 className={`mb-2 type-title font-semibold ${textPrimaryOnCanvas}`}>
         Several items match that link
       </h1>
       <p className={textSecondaryOnCanvas}>
         <code>{route.id}</code> names {candidates.length} items on {route.key}. Open the one you
         meant, or write more of the id.
       </p>
-      <ul className="mt-4 space-y-3 text-sm">
+      <ul className="mt-4 space-y-3 type-body">
         {candidates.map((candidate) => (
           <ItemMatch candidate={candidate} key={`${candidate.kind}:${candidate.id}`} />
         ))}
       </ul>
       <Link
-        className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
+        className={`mt-4 inline-block type-body font-medium underline ${linkText} ${linkHoverText}`}
         to={`/issues/${route.key}`}
       >
         Back to {route.key}
@@ -97,9 +97,9 @@ function ItemMatch({ candidate }: { candidate: IDCandidate }): ReactNode {
   return (
     <li className="min-w-0">
       <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${textMutedOnCanvas}`}
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 type-meta ${textMutedOnCanvas}`}
       >
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span className={`rounded-full px-2 py-1 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
           {candidateNoun[candidate.kind]}
         </span>
         {owner === undefined ? null : (

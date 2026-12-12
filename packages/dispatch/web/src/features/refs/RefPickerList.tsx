@@ -1,10 +1,10 @@
+import { Button, Listbox, ListOption, Tooltip } from "@legion/design";
+import { POPUP_SURFACE_CLASS } from "@legion/design/components/recipes";
 import { useTooltips } from "@legion/design/components/surface";
-import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { placeInView } from "@legion/design/shell/readers-place";
 import {
   selectedCardBg,
   surfaceMutedHoverBg,
-  surfaceRecessedBg,
   textOptionDescription,
   textPrimaryOnSurface,
 } from "@legion/design/theme/classes";
@@ -29,7 +29,7 @@ import type { RefPicker } from "./useRefPicker";
 /** A line a picker row draws whole where its surface draws no tooltips (the issue page), in the
  *  stronger muted role: it breaks anywhere, since nothing on that surface could give back what an
  *  ellipsis cut. */
-const WRAPPED_LINE = `overflow-hidden text-xs [overflow-wrap:anywhere] ${textOptionDescription}`;
+const WRAPPED_LINE = `overflow-hidden type-meta [overflow-wrap:anywhere] ${textOptionDescription}`;
 
 /**
  * What the agent and role rows' own source is, where those rows would be: the refilling notice
@@ -50,7 +50,7 @@ export function RefPickerParties({
   if (picker.parties === "refilling") {
     return (
       <p
-        className={`px-3 py-2 text-sm ${textMutedOnSurface}`}
+        className={`px-3 py-2 type-body ${textMutedOnSurface}`}
         data-testid="agent-list-refilling"
         role="status"
       >
@@ -61,7 +61,7 @@ export function RefPickerParties({
   const danger = picker.parties === "unreachable";
   return (
     <p
-      className={`px-3 py-2 text-sm ${danger ? dangerText : textMutedOnSurface}`}
+      className={`px-3 py-2 type-body ${danger ? dangerText : textMutedOnSurface}`}
       data-testid={danger ? "agent-list-unreachable" : "agent-list-loading"}
     >
       {words.parties[picker.parties]}
@@ -96,30 +96,33 @@ export function RefPickerNotes({
     <>
       {picker.instruction === undefined ? null : (
         <p
-          className={`px-3 py-2 text-xs ${textMutedOnSurface}`}
+          className={`px-3 py-2 type-meta ${textMutedOnSurface}`}
           data-testid="ref-picker-instruction"
         >
           {picker.instruction}
         </p>
       )}
       {picker.partsNote === undefined ? null : (
-        <p className={`px-3 py-2 text-sm ${textMutedOnSurface}`} data-testid="ref-picker-no-parts">
+        <p
+          className={`px-3 py-2 type-body ${textMutedOnSurface}`}
+          data-testid="ref-picker-no-parts"
+        >
           {picker.partsNote}
         </p>
       )}
       <RefPickerParties picker={picker} words={words} />
       {picker.searchFailure === undefined ? null : (
-        <p className={`px-3 py-2 text-sm ${dangerText}`} role="status">
+        <p className={`px-3 py-2 type-body ${dangerText}`} role="status">
           {picker.searchFailure}
         </p>
       )}
       {state === undefined ? null : state === "unreachable" ? (
-        <p className={`px-3 py-2 text-sm ${dangerText}`} data-testid="ref-picker-unreachable">
+        <p className={`px-3 py-2 type-body ${dangerText}`} data-testid="ref-picker-unreachable">
           {words.states.unreachable}
         </p>
       ) : (
         <p
-          className={`px-3 py-2 text-sm ${textMutedOnSurface}`}
+          className={`px-3 py-2 type-body ${textMutedOnSurface}`}
           data-testid={`ref-picker-${state}`}
         >
           {words.states[state]}
@@ -146,16 +149,16 @@ export function RefPartsControl({
 }): ReactNode {
   if (row.parts === undefined) return null;
   return (
-    <button
-      className={`shrink-0 rounded px-2 py-1 text-xs font-medium ${textOptionDescription}`}
+    <Button
+      variant="ghost"
+      className={`shrink-0 ${textOptionDescription}`}
       onClick={(event) => {
         event.stopPropagation();
         picker.openParts(row.id);
       }}
-      type="button"
     >
       {words.parts[row.parts.kind].control}
-    </button>
+    </Button>
   );
 }
 
@@ -255,20 +258,8 @@ export function DetailAndSeen({
   );
 }
 
-/**
- * A row's detail line, in both the hosts that draw the picker's rows: cut to the row's width,
- * with what it reads whole on its `title` for a pointer reader to hover for what was cut. A
- * surface with no tooltips (the issue page) carries no `title` for it (`useTooltips`), so there
- * the line is drawn whole (`WRAPPED_LINE`). A role's row starts its line with the session that
- * holds the role, which it draws as an agent (`RowAgent`), its state mark in `marks`. A party's
- * row ends it with when that session was last seen (`RefPickerRow.seen`), in either form, drawn
- * as the `<Timestamp>` every other relative time on the page is: the relative words, the exact
- * time on its `title` (`DetailAndSeen`). Where the line has a `title`, it ends in the same
- * relative words, so the line follows the tick `<Timestamp>` follows (`useRelativeTimeTick`)
- * and hands its `<Timestamp>` the clock reading the line's `title` is measured from: the two say
- * the same thing, on one subscription. A row with no detail draws its time alone, and one with
- * neither draws no line.
- */
+/** A row's detail follows the timestamp's shared tick so its tooltip and visible age agree.
+ *  Tooltip-free surfaces wrap the whole detail instead of cutting words they cannot recover. */
 export function RefRowDetail({
   className,
   marks,
@@ -303,19 +294,20 @@ export function RefRowDetail({
   }
   // The stronger muted role, which clears AA over the sky fill a highlighted row wears as well as
   // over `RefPickerList`'s own recessed surface.
-  const look = `text-xs ${textOptionDescription}`;
+  const look = `type-meta ${textOptionDescription}`;
   return (
-    <TruncatedText
-      className={className === undefined ? look : `${className} ${look}`}
-      title={[
+    <Tooltip
+      content={[
         row.detail,
         row.seen === undefined ? "" : (relativeTimeLabel(new Date(row.seen), now) ?? row.seen),
       ]
         .filter((part) => part !== "")
         .join(" · ")}
     >
-      {words}
-    </TruncatedText>
+      <span className={`truncate ${className === undefined ? look : `${className} ${look}`}`}>
+        {words}
+      </span>
+    </Tooltip>
   );
 }
 
@@ -444,57 +436,47 @@ export function RefPickerList({
     );
   };
   const row = (one: RefPickerRow) => (
-    // A row is a `div`, not a `button`: a row that holds parts carries the control that lists
-    // them, and a button inside a button is no button at all. A session's row has the session's
-    // full id as its title, which is its tooltip and, beside the words that name the row, its
-    // accessible description: its name can be the short form `session:<8>…`, which two sessions
-    // may share.
-    // That holds where the surface draws tooltips. Where it draws none (the issue page), the row
-    // carries no title. It draws the full id on screen instead, as a line under its detail
-    // (`sessionLine`), and that line is its description.
-    <div
-      aria-describedby={sessionLineId(one)}
-      aria-disabled={one.held || undefined}
-      aria-selected={one.id === picker.activeId}
-      className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${surfaceMutedHoverBg} ${
-        one.id === picker.activeId ? selectedCardBg : ""
-      }`}
-      id={one.id}
-      key={one.id}
-      onClick={() => take(one.id)}
-      onKeyDown={(event) => {
-        if (event.key !== "Enter" && event.key !== " ") return;
-        event.preventDefault();
-        take(one.id);
-      }}
-      onMouseDown={(event) => event.preventDefault()}
-      onMouseEnter={() => picker.highlight(one.id)}
-      ref={one.id === picker.activeId ? activeOption : undefined}
-      data-ref-kind={one.kind}
-      role="option"
-      tabIndex={-1}
-      title={tooltips ? sessionOf(one) : undefined}
-    >
-      <RefKindIcon kind={one.kind} />
-      <span className="flex min-w-0 flex-1 flex-col">
-        <RefRowLabel marks={words.marks} row={one} />
-        <RefRowDetail marks={words.marks} row={one} />
-        {sessionLine(one)}
-      </span>
-      {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
-      <span className="sr-only"> {words.kinds[one.kind]}</span>
-    </div>
+    <Tooltip content={sessionOf(one)} keepTrigger key={one.id}>
+      <ListOption
+        aria-describedby={sessionLineId(one)}
+        aria-disabled={one.held || undefined}
+        aria-selected={one.id === picker.activeId}
+        className={`flex min-h-[var(--size-control-coarse)] w-full items-center gap-2 rounded-control px-3 py-2 text-left type-body ${surfaceMutedHoverBg} ${
+          one.id === picker.activeId ? selectedCardBg : ""
+        }`}
+        id={one.id}
+        onClick={() => take(one.id)}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          take(one.id);
+        }}
+        onMouseDown={(event) => event.preventDefault()}
+        onMouseEnter={() => picker.highlight(one.id)}
+        ref={one.id === picker.activeId ? activeOption : undefined}
+        data-ref-kind={one.kind}
+        tabIndex={-1}
+      >
+        <RefKindIcon kind={one.kind} />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <RefRowLabel marks={words.marks} row={one} />
+          <RefRowDetail marks={words.marks} row={one} />
+          {sessionLine(one)}
+        </span>
+        {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
+        <span className="sr-only"> {words.kinds[one.kind]}</span>
+      </ListOption>
+    </Tooltip>
   );
   return (
-    <div
+    <Listbox
       aria-label={words.label}
-      className={`max-h-52 overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
+      className={`max-h-52 overflow-y-auto ${POPUP_SURFACE_CLASS}`}
       data-testid="ref-picker"
       id={id}
-      role="listbox"
     >
       {picker.rows.map(row)}
       <RefPickerNotes picker={picker} words={words} />
-    </div>
+    </Listbox>
   );
 }

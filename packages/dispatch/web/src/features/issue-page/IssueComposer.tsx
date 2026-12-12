@@ -1,5 +1,5 @@
 import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
-import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { readAfterOwnEdit } from "../../api/corrected-post";

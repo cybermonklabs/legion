@@ -1,11 +1,4 @@
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "@legion/design/hooks/useFootInset";
-import { textMutedOnCanvas } from "@legion/design/theme/classes";
-import {
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -74,11 +67,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     const notFound = issue.error instanceof ApiError && issue.error.status === 404;
     return (
       <section className={`pt-2 ${PAGE_INSET}`}>
-        <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
+        <h1 className="type-title text-text">
           {notFound ? "Issue not found" : "Couldn't load this issue"}
         </h1>
         {notFound ? (
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
+          <p className="mt-2 type-body text-text-muted">
             {route.key} doesn&apos;t exist, or you don&apos;t have access to it.
           </p>
         ) : (
@@ -86,37 +79,26 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
             <QueryError message="Couldn't load this issue." onRetry={() => void issue.refetch()} />
           </div>
         )}
-        <Link
-          className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          to="/"
-        >
+        <Link className="mt-4 inline-block type-body font-medium text-accent underline" to="/">
           Back to inbox
         </Link>
       </section>
     );
   }
   if (issue.data === undefined) {
-    return <p className={`pt-2 ${PAGE_INSET} ${textMutedOnCanvas}`}>Loading issue…</p>;
+    return <p className={`pt-2 type-body text-text-muted ${PAGE_INSET}`}>Loading issue…</p>;
   }
 
-  // The slots, each given the same props: the header and the view row across the page; then the
-  // Contents pane against the rail with no view on (`contents-frame.tsx`), beside the one column
-  // that holds the stage and the foot, 10 px under the row and inset 28 px each side (14 px
-  // below 768 px), at least the screen's height so the foot stands at the screen's foot however
-  // short the stage is; then Details' slot, whose typed registration lets the shell attach its
-  // panel stage in the drawer (R14). At 1440 px, beside the rail of 56 px, the page is 1384 px wide:
-  // under a view the stage has 1328 px inside its insets, and beside the 260 px pane 1068 px.
-  // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
-  // (`FOOT_LAYERS` in `@legion/design/hooks/useFootInset` says why).
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>
       <HeaderSlot {...props} />
       <ViewRowSlot {...props} />
-      <div className="flex min-w-0 items-start">
+      {/* The foot stays over rows without sharing the header's popup stacking context. */}
+      <div className="isolate flex min-w-0 items-start">
         <IssueContentsPane {...props} />
         <div
-          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
+          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2 ${PAGE_INSET}`}
           data-testid="issue-column"
           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
         >

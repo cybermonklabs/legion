@@ -1,5 +1,3 @@
-import { surfaceMutedStrongBg } from "@legion/design/theme/classes";
-import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { Actor } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
@@ -12,9 +10,9 @@ export function Avatar({ actor }: { actor: Actor }): ReactNode {
   return (
     <span
       aria-hidden="true"
-      className={`grid h-8 w-8 shrink-0 place-items-center text-xs font-semibold ${
-        actor.kind === "session" ? "rounded-md" : "rounded-full"
-      } ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`}
+      className={`grid size-8 shrink-0 place-items-center type-meta bg-surface-hover text-text-muted ${
+        actor.kind === "session" ? "rounded-control" : "rounded-full"
+      }`}
     >
       {text.initials(actor)}
     </span>

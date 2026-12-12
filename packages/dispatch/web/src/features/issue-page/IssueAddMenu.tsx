@@ -1,6 +1,6 @@
+import { Button, Menu, MenuItem, MenuPopup, MenuTrigger } from "@legion/design";
 import { CONTROL_NAME_ATTRIBUTE } from "@legion/design/components/MultiSelect";
 import { placeInView } from "@legion/design/shell/readers-place";
-import { roveFocus } from "@legion/design/shell/roving";
 import {
   type ReactNode,
   type RefObject,
@@ -11,7 +11,6 @@ import {
   useState,
 } from "react";
 import type { IssueDetails } from "../../api/types";
-import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { componentsControlName } from "../issue/IssueComponentsLine";
@@ -23,7 +22,6 @@ import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
-import { closeOnPressOutside } from "./press-outside";
 import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
 
 /**
@@ -87,39 +85,7 @@ export function IssueAddMenu({
   // loop.
   const [reachable, setReachable] = useState<readonly string[]>([]);
   const drawer = useMarginDrawer();
-  const wrapper = useRef<HTMLDivElement>(null);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const menu = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    // The menu opens with the focus on its first entry, so a reader on the keyboard is in it.
-    menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    const closeOutside = closeOnPressOutside(wrapper, () => setOpen(false));
-    // Escape belongs to whatever the reader is in, as an anchored panel takes it
-    // (`@legion/design/components/AnchoredPanel`): the menu takes a press from inside it or from Add,
-    // closes and gives the focus back to Add. It reads the press in the capture phase and marks
-    // it taken, so neither the phone's Details sheet, which holds the menu, nor Details' own
-    // Escape at every other width closes Details on it.
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (
-        event.key !== "Escape" ||
-        !(event.target instanceof Node) ||
-        wrapper.current?.contains(event.target) !== true
-      ) {
-        return;
-      }
-      event.preventDefault();
-      event.stopPropagation();
-      trigger.current?.focus();
-      setOpen(false);
-    };
-    document.addEventListener("pointerdown", closeOutside);
-    document.addEventListener("keydown", closeOnEscape, true);
-    return () => {
-      document.removeEventListener("pointerdown", closeOutside);
-      document.removeEventListener("keydown", closeOnEscape, true);
-    };
-  }, [open]);
+  const handingOff = useRef(false);
 
   const fields = emptyFields(issue);
   // The fields of the latest commit, which `read` reads: which entries the issue lists and the
@@ -204,78 +170,44 @@ export function IssueAddMenu({
       arriving.disconnect();
     };
   }, [drawerBox, panel, read]);
-  // The entries of this render's fields the page was last read to reach. A field that got a
-  // value in this render is gone from them at once; one that lost it joins once the commit is read.
   const entries = fields.filter((field) => reachable.includes(field.label));
-
-  // Add is drawn nowhere on a closed issue or with no entry to list, and the menu shuts with it,
-  // set during the render as React has a prop's change reset state. Left open, it would come back
-  // drawn open when the issue reopens or a property loses its value again, with the focus not in
-  // it, since the effect above puts the focus on its first entry only as it opens, and its
-  // listeners on the document would stay on meanwhile. A focus on Add or in its open menu goes
-  // with it to the page's body, and stays there, whatever took Add away: another session setting
-  // the last property it lists or closing the issue, a read taking its last entry's control away,
-  // the command palette's Close issue, and a save of the reader's own that lands while they have
-  // tabbed onto Add and sets the last property it lists. None of these is a press live on Add or
-  // its menu; a press in its menu closes the menu with Add still drawn, and the control it opens
-  // takes the focus. An entry a change made elsewhere takes out of the open menu leaves the focus
-  // on the body alike.
   const drawn = !isClosed && entries.length > 0;
   if (!drawn) {
     if (open) setOpen(false);
     return null;
   }
   return (
-    <div className="relative flex shrink-0" ref={wrapper}>
-      <button
+    <Menu
+      onOpenChange={(next) => {
+        if (next) handingOff.current = false;
+        setOpen(next);
+      }}
+      open={open}
+      restoreFocusTo={() => (handingOff.current ? false : undefined)}
+    >
+      <MenuTrigger
         aria-expanded={open}
-        aria-haspopup="menu"
         aria-label={CONTROL_LABELS.add}
-        className={pageHeaderControl}
-        onClick={() => setOpen((shown) => !shown)}
-        ref={trigger}
-        type="button"
-        {...pageChrome}
+        render={<Button variant="ghost" {...pageChrome} />}
       >
         {CONTROL_LABELS.add}
-      </button>
-      {open ? (
-        <div
-          aria-label={CONTROL_LABELS.add}
-          className={`${pageMenu} left-0`}
-          // The arrow keys walk the entries, as they walk the page's other lists
-          // (`packages/design/src/shell/roving.ts`); the press is the menu's, and no key of the
-          // page's sees it.
-          onKeyDown={(event) => {
-            if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-            event.preventDefault();
-            roveFocus(
-              [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')],
-              event.target instanceof HTMLElement ? event.target : null,
-              event.key === "ArrowDown" ? 1 : -1
-            );
-          }}
-          ref={menu}
-          role="menu"
-        >
-          {entries.map((field) => (
-            <button
-              className={pageMenuItem}
-              key={field.label}
-              onClick={() => {
-                setOpen(false);
-                field.open();
-              }}
-              role="menuitem"
-              type="button"
-              {...pageChrome}
-            >
-              {field.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
-    </div>
+      </MenuTrigger>
+      <MenuPopup align="start" aria-label={CONTROL_LABELS.add} className="min-w-64">
+        {entries.map((field) => (
+          <MenuItem
+            key={field.label}
+            onClick={() => {
+              handingOff.current = true;
+              setOpen(false);
+              field.open();
+            }}
+            {...pageChrome}
+          >
+            {field.label}
+          </MenuItem>
+        ))}
+      </MenuPopup>
+    </Menu>
   );
 
   /** Every property of `issue` with no value, each with the control that sets it. */

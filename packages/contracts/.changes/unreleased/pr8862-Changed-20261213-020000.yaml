@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Updated `DISPATCH_READING_SURFACES` file owners for `ConversationThreads.tsx` and the
+  `document-open-decision` tooltip wording after migrating Dispatch onto `@legion/design`.
+time: 2026-12-13T02:00:00Z
+custom:
+  Issue: pr8862

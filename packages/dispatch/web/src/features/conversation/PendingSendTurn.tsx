@@ -1,12 +1,5 @@
 import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { ROW_MARKER } from "@legion/design/components/row-marker";
-import { textMutedOnCanvas } from "@legion/design/theme/classes";
-import {
-  dangerText,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textPrimaryOnCanvas,
-} from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { apiErrorMessage } from "../../api/client";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -35,9 +28,7 @@ export function PendingSendTurn({
       data-testid="agent-send-held"
       {...ROW_MARKER}
     >
-      <div
-        className={`max-w-[80%] rounded-xl px-3 py-2 text-sm opacity-80 ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
-      >
+      <div className="max-w-[80%] rounded-card bg-surface-hover px-3 py-2 type-body text-text opacity-80">
         <PendingSendLabel />
         <MarkdownBody markdown={held.draft.draft.body} surface="agent-held-send" />
       </div>
@@ -48,7 +39,7 @@ export function PendingSendTurn({
 
 /** The heading above the held Send's text, shared by the Agents row and the live transcript. */
 export function PendingSendLabel(): ReactNode {
-  return <p className={`text-xs font-medium ${textMutedOnSurfaceMuted}`}>Your message</p>;
+  return <p className="type-meta text-text-muted">Your message</p>;
 }
 
 export function PendingSendStatus({
@@ -62,7 +53,7 @@ export function PendingSendStatus({
     <div className="flex max-w-[80%] flex-wrap items-center justify-end gap-x-3 gap-y-1">
       {held.status === "refused" ? (
         <>
-          <p className={`text-sm ${dangerText}`} data-testid="agent-send-error">
+          <p className="type-body text-danger" data-testid="agent-send-error">
             {held.refusal instanceof SendStoppedError
               ? held.refusal.message
               : `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`}
@@ -84,7 +75,7 @@ export function PendingSendStatus({
         </>
       ) : held.signingOutElsewhere ? (
         <>
-          <p className={`text-xs ${textMutedOnCanvas}`} role="status">
+          <p className="type-meta text-text-muted" role="status">
             Waiting for a sign-out in another tab
           </p>
           {held.status === "waiting" ? (
@@ -99,7 +90,7 @@ export function PendingSendStatus({
         </>
       ) : held.status === "waiting" ? (
         <>
-          <p className={`text-xs ${textMutedOnCanvas}`} role="status">
+          <p className="type-meta text-text-muted" role="status">
             Waiting to send
           </p>
           <RefusableButton
@@ -112,7 +103,7 @@ export function PendingSendStatus({
         </>
       ) : (
         <>
-          <p className={`text-xs ${textMutedOnCanvas}`} role="status">
+          <p className="type-meta text-text-muted" role="status">
             {held.status === "late" ? KEYED_SEND_LATE_TEXT : "Sending…"}
           </p>
           {held.status === "late" ? (

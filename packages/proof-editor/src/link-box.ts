@@ -1,3 +1,4 @@
+import { createButton, createDialogFrame, createField } from "@legion/design/dom";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import {
   type EditorState,
@@ -95,40 +96,41 @@ export function openLinkBox(view: EditorView, range: LinkRange): boolean {
 }
 
 function linkBox(view: EditorView) {
+  const frame = createDialogFrame(document, {
+    className: "proof-link-box",
+    ariaLabel: "Link address",
+  });
+  const box = frame.root;
   const form = document.createElement("form");
-  form.className = "proof-link-box";
-  form.setAttribute("role", "dialog");
-  form.setAttribute("aria-label", "Link address");
-  form.setAttribute("aria-modal", "true");
-  const label = document.createElement("label");
-  label.textContent = "Address";
-  const input = document.createElement("input");
-  input.type = "text";
+  form.className = "proof-link-box-form";
+  const field = createField(document, { label: "Address" });
+  const { input } = field;
   input.inputMode = "url";
   input.setAttribute("autocomplete", "url");
   input.required = true;
-  label.append(input);
-  const save = document.createElement("button");
+  const save = createButton(document, { label: "Apply", variant: "secondary" });
   save.type = "submit";
-  save.textContent = "Apply";
-  const cancel = document.createElement("button");
-  cancel.type = "button";
-  cancel.textContent = "Cancel";
-  form.append(label, save, cancel);
+  const cancel = createButton(document, { label: "Cancel", variant: "secondary" });
+  frame.status.remove();
+  frame.actions.classList.add("proof-link-box-actions");
+  frame.actions.append(save, cancel);
+  form.append(field.root, frame.actions);
+  frame.body.append(form);
   let open = false;
   function close(restore = true): void {
     if (!open) return;
     open = false;
-    form.remove();
+    box.remove();
     if (!view.isDestroyed && linkBoxKey.getState(view.state)) {
       view.dispatch(view.state.tr.setMeta(linkBoxKey, null).setMeta("addToHistory", false));
     }
     if (restore && !view.isDestroyed) view.focus();
   }
-  form.addEventListener("submit", (event) => {
+  box.addEventListener("submit", (event) => {
     event.preventDefault();
     const address = linkAddress(input.value);
     input.setCustomValidity(address ? "" : "Enter a valid link address.");
+    input.setAttribute("aria-invalid", String(!address));
     if (!address) {
       input.reportValidity();
       return;
@@ -137,9 +139,12 @@ function linkBox(view: EditorView) {
     if (range && view.editable && mayLink(view.state)) writeLink(view, range, address);
     close();
   });
-  input.addEventListener("input", () => input.setCustomValidity(""));
+  input.addEventListener("input", () => {
+    input.setCustomValidity("");
+    input.setAttribute("aria-invalid", "false");
+  });
   cancel.addEventListener("click", () => close());
-  form.addEventListener("keydown", (event) => {
+  box.addEventListener("keydown", (event) => {
     if (event.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -157,7 +162,7 @@ function linkBox(view: EditorView) {
     event.stopPropagation();
   });
   const outside = (event: PointerEvent) => {
-    if (open && event.target instanceof globalThis.Node && !form.contains(event.target))
+    if (open && event.target instanceof globalThis.Node && !box.contains(event.target))
       close(false);
   };
   document.addEventListener("pointerdown", outside, true);
@@ -184,12 +189,13 @@ function linkBox(view: EditorView) {
       });
       input.value = address ?? "";
       input.setCustomValidity("");
-      document.body.append(form);
+      input.setAttribute("aria-invalid", "false");
+      document.body.append(box);
       input.focus();
     },
     destroy() {
       open = false;
-      form.remove();
+      box.remove();
       document.removeEventListener("pointerdown", outside, true);
     },
   };

@@ -1,5 +1,5 @@
 import { createContext, type ReactNode, useCallback, useContext, useRef } from "react";
-import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
+import { DIALOG_RETURN_ATTRIBUTE } from "./dialog-stack";
 
 const OverlayModalContext = createContext(false);
 

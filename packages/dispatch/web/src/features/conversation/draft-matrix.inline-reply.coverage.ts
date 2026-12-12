@@ -173,7 +173,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[9] }
   ),
   ...answers(
-    "ConversationTab | CommentTurn | conditional | <section hidden={phoneThread === undefined}>",
+    "ConversationTab | CommentTurn | conditional | <DialogPopup hidden={phoneThread === undefined}>",
     cells(`${HOST} · Back, then back (phone thread view)`)
   ),
   ...answers(

@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import type { Ask } from "../../api/types";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { answeredAsk } from "../inbox/ask-card-fixture";
+import { useQuestionLabel } from "../inbox/question-label";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";
 import { AskBody } from "./AskBody";
 import type { TextReading } from "./ask-text";
@@ -37,9 +38,11 @@ export function Body({
   textReading?: TextReading;
   rewrite?: Parameters<typeof AskBody>[0]["rewrite"];
 }): ReactNode {
+  const question = useQuestionLabel(ask);
   const form = useAskAnswerForm({
     ask,
     getAskThread: refuse,
+    questionLabel: question.line,
     readThread: false,
   });
   return (

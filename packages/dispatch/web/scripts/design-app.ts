@@ -134,11 +134,11 @@ export const designApp: DesignApp = {
       "HandoffTurn",
       "features/conversation/HandoffTurn.tsx",
       "card",
-      ["kind", "who", "time", "status", "actions"],
+      ["issue", "kind", "who", "time", "status", "actions"],
       writeStates
     ),
     header(
-      "MessageTurn",
+      "MessageByline",
       "features/conversation/ConversationCards.tsx",
       "card",
       ["who", "time", "status", "actions"],
@@ -147,27 +147,6 @@ export const designApp: DesignApp = {
     header(
       "ReplyTurn",
       "features/conversation/ReplyTurn.tsx",
-      "card",
-      ["who", "time", "status", "actions"],
-      writeStates
-    ),
-    header(
-      "CommentTurn",
-      "features/conversation/ConversationCards.tsx",
-      "card",
-      ["who", "time", "status", "actions"],
-      writeStates
-    ),
-    header(
-      "TargetedMessageTurn",
-      "features/conversation/ConversationCards.tsx",
-      "card",
-      ["who", "time", "status", "actions"],
-      writeStates
-    ),
-    header(
-      "TargetedMessageCard",
-      "features/conversation/TargetedMessageCard.tsx",
       "card",
       ["who", "time", "status", "actions"],
       writeStates
@@ -385,13 +364,6 @@ export const designApp: DesignApp = {
     header(
       "AgentTargetedMessage",
       "features/agents/AgentsPage.tsx",
-      "card",
-      ["who", "time", "status", "actions"],
-      writeStates
-    ),
-    header(
-      "AgentExchangeReply",
-      "features/conversation/ConversationThreads.tsx",
       "card",
       ["who", "time", "status", "actions"],
       writeStates

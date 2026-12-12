@@ -1138,9 +1138,9 @@ test("the Time fact follows the focused node and clears for an undated node", as
   const view = render(draw(first));
   const facts = () => screen.getByTestId("focused-node-facts");
   const timeValue = () =>
-    [...facts().querySelectorAll("dl > div")].find(
-      (fact) => fact.querySelector("dt")?.textContent === `${PROPERTY_LABELS.time}:`
-    )?.querySelector("dd");
+    [...facts().querySelectorAll("dl > div")]
+      .find((fact) => fact.querySelector("dt")?.textContent === `${PROPERTY_LABELS.time}:`)
+      ?.querySelector("dd");
   try {
     await waitFor(() =>
       expect(timeValue()).toHaveTextContent(new Date(first.at ?? "").toLocaleString())

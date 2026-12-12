@@ -2,7 +2,6 @@ import { type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree } from "../../api/types";
-import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import { useLoadedEngine } from "../refs/parsed-references";
@@ -109,15 +108,14 @@ export function NodeParentLine({
   tabStops,
 }: {
   line: ParentLine;
-  /** Whether the line stands 2 px under the words above it, as the Verification view's rows draw
-   *  it. */
+  /** Whether the line stands one spacing step under the words above it. */
   spaced?: boolean;
   /** Whether the parent's link is a tab stop (`ParentLink`). */
   tabStops: boolean;
 }): ReactNode {
   return (
     <p
-      className={`${spaced ? "mt-0.5 " : ""}flex min-w-0 items-baseline gap-1 text-xs leading-5 ${pageQuietText}`}
+      className={`${spaced ? "mt-1 " : ""}flex min-w-0 items-baseline gap-1 type-meta text-text-muted`}
       data-node-parent-line=""
       data-parent-id={line.id}
       data-parent-type={line.type}
@@ -161,7 +159,7 @@ function ParentLink({ line, tabStops }: { line: ParentLine; tabStops: boolean })
     </span>
   ) : (
     <Link
-      className={`dispatch-inline-link min-w-0 break-words underline decoration-page-bullet underline-offset-[3px] ${pageQuietText}`}
+      className="dispatch-inline-link min-w-0 break-words underline decoration-border-strong underline-offset-4 text-text-muted"
       tabIndex={tabStops ? undefined : -1}
       to={href}
       {...authorText}

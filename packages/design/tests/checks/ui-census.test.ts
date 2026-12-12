@@ -1160,6 +1160,51 @@ test("CSS var fallbacks must themselves name no literal", () => {
   ]);
 });
 
+test("browser environment measurements keep literal fallbacks and offsets counted", () => {
+  const result = census({
+    "good.css": [
+      ".box {",
+      "  padding: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));",
+      "  bottom: calc(env(safe-area-inset-bottom) - var(--space-1));",
+      "  margin: var(--space-2) env(safe-area-inset-right);",
+      "}",
+    ].join("\n"),
+    "good.tsx":
+      'export const Box = () => <div style={{ padding: "calc(env(safe-area-inset-bottom) + var(--space-1))", margin: "env(safe-area-inset-left, 0)" }} />;',
+    "bad-fallback.css": ".box { padding: env(safe-area-inset-bottom, 7px); }",
+    "bad-nested.css": ".box { margin: env(safe-area-inset-bottom, var(--gap, 7px)); }",
+    "bad-offset.css": ".box { bottom: calc(env(safe-area-inset-bottom) + 7px); }",
+    "bad-style.tsx":
+      'export const Box = () => <div style={{ bottom: "env(safe-area-inset-bottom, 7px)" }} />;',
+  });
+  expect(result.items.map(({ file }) => file)).toEqual([
+    "bad-fallback.css",
+    "bad-nested.css",
+    "bad-offset.css",
+    "bad-style.tsx",
+  ]);
+});
+
+test("CSS token bounds keep literal arguments counted", () => {
+  const result = census({
+    "good.css": [
+      ".box {",
+      "  font-size: max(var(--size-input-font-min), var(--design-type-size));",
+      "  padding: min(var(--space-2), var(--space-4));",
+      "  gap: clamp(var(--space-1), env(safe-area-inset-bottom), var(--space-4));",
+      "}",
+    ].join("\n"),
+    "bad-max.css": ".box { font-size: max(var(--size-input-font-min), 17px); }",
+    "bad-min.css": ".box { padding: min(var(--space-2), 7px); }",
+    "bad-clamp.css": ".box { gap: clamp(var(--space-1), 7px, var(--space-4)); }",
+  });
+  expect(result.items.map(({ file }) => file)).toEqual([
+    "bad-clamp.css",
+    "bad-max.css",
+    "bad-min.css",
+  ]);
+});
+
 test("hidden inputs and content lists do not create controls", () => {
   const result = census({
     "content.tsx":
@@ -1394,5 +1439,16 @@ describe("control marks moved from one-definition", () => {
     });
     expect(result.counts.control).toBe(2);
     expect(result.items.every(({ line }) => line === 2)).toBe(true);
+  });
+});
+
+describe("CSS cascade keywords", () => {
+  test("revert and revert-layer are treated as standard CSS keywords, not literals", () => {
+    const result = census({
+      "reset.css": [
+        ".box { background: revert-layer; color: revert; font-size: revert-layer; padding: revert-layer; }",
+      ].join("\n"),
+    });
+    expect(result.items).toEqual([]);
   });
 });

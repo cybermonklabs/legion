@@ -1,13 +1,6 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { realClock } from "@legion/design/testing/fake-clock";
 import { userOnFakeClock } from "@legion/design/testing/user";
-import { textMutedOnCanvas } from "@legion/design/theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  inputClasses,
-  textSecondaryOnCanvas,
-} from "@legion/design/theme/shell-classes";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -27,8 +20,6 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../api/types";
-import { pageFailedText, pageHairBorder, pagePaperBg, pageWordsText } from "../../theme/classes";
-import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { DecisionCard } from "../margin/DecisionCard";
 import type { DecisionMarginItem } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -480,76 +471,32 @@ test("a refused send shows the plain words and keeps the draft", async () => {
   }
 });
 
-/** The colours of the Change form's lines on each surface: `main`'s on today's page, and the new
- *  page's own pairs inside `NoTooltips`. */
-const TONES = {
-  main: {
-    failed: dangerText,
-    muted: textMutedOnCanvas,
-    rule: borderDefault,
-    words: textSecondaryOnCanvas,
-  },
-  page: {
-    failed: pageFailedText,
-    muted: pageMutedText,
-    rule: pageLineBorder,
-    words: pageWordsText,
-  },
-} as const;
-
-/** Which of `TONES` each line of the Change form draws. */
-const LINE_TONES = {
-  cancel: ["rule", "muted"],
-  name: ["muted"],
-  quote: ["rule", "words"],
-  refusal: ["failed"],
-  send: ["rule", "muted"],
-} as const;
-
-/** Whether `element` carries every class each of `classes` names. */
-function wears(element: Element, ...classes: readonly string[]): boolean {
-  return classes.every((one) =>
-    one.split(/\s+/u).every((token) => element.classList.contains(token))
-  );
-}
-
-// Inside `NoTooltips`, the new page, the Change form's lines draw the page's own colour pairs,
-// the ones `theme/classes.ts` names; on today's page they keep `main`'s: the quote's rule and
-// words, the field's name, a refusal, and Send and Cancel.
-test("the Change form draws the page's colours inside NoTooltips and main's outside it", async () => {
+// Inside and outside `NoTooltips`, the Change form draws all five lines and keeps the quote and
+// typed draft when a 409 QUOTE_NOT_FOUND refusal lands; painted roles are proved in a browser.
+test("the Change form keeps its lines, quote, draft and 409 refusal inside and outside NoTooltips", async () => {
   const createComment = answerIssueComments().mockRejectedValue(
     new ApiError(409, { code: "QUOTE_NOT_FOUND", error: "the quote is not in the document" })
   );
   try {
     for (const surface of ["page", "main"] as const) {
-      const own = TONES[surface];
-      const other = TONES[surface === "page" ? "main" : "page"];
       const user = userEvent.setup();
       const { unmount } = renderActions(read, DOCUMENT_TEXT, { page: surface === "page" });
       try {
         await user.click(
           await screen.findByRole("button", { name: CONTROL_LABELS.change_decision })
         );
-        await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Keep one preset.");
+        const field = screen.getByLabelText(CONTROL_LABELS.your_change);
+        await user.type(field, "Keep one preset.");
         await user.click(screen.getByRole("button", { name: CONTROL_LABELS.send_change }));
-        const lines = {
-          cancel: screen.getByRole("button", { name: CONTROL_LABELS.cancel }),
-          name: screen.getByText(CONTROL_LABELS.your_change),
-          quote: screen.getByTestId("decision-quote"),
-          refusal: await screen.findByRole("alert"),
-          send: screen.getByRole("button", { name: CONTROL_LABELS.send_change }),
-        };
-        for (const [line, element] of Object.entries(lines)) {
-          const tones = LINE_TONES[line as keyof typeof LINE_TONES];
-          expect(
-            wears(element, ...tones.map((tone) => own[tone])),
-            `on the ${surface} surface the form's ${line} lacks its colours`
-          ).toBe(true);
-          expect(
-            tones.some((tone) => wears(element, other[tone])),
-            `on the ${surface} surface the form's ${line} draws the other surface's colours`
-          ).toBe(false);
-        }
+        const refusal = await screen.findByRole("alert");
+        expect(refusal.textContent).toContain("Could not send the change.");
+        expect(screen.getByRole("button", { name: CONTROL_LABELS.cancel })).toBeTruthy();
+        expect(screen.getByText(CONTROL_LABELS.your_change)).toBeTruthy();
+        expect(screen.getByTestId("decision-quote").textContent).toContain(
+          "The presets are queries over the one tree."
+        );
+        expect(screen.getByRole("button", { name: CONTROL_LABELS.send_change })).toBeTruthy();
+        expect((field as HTMLTextAreaElement).value).toBe("Keep one preset.");
       } finally {
         unmount();
       }
@@ -559,25 +506,18 @@ test("the Change form draws the page's colours inside NoTooltips and main's outs
   }
 });
 
-// The Change's box is the field every box a person writes a comment in mounts, with the
-// reference picker in it (the writing list's `decisions-change`). Inside `NoTooltips` it takes
-// the page's shape - its box and its name in the page's own colours, no `title` anywhere, and no
-// face of its own, so it is drawn in the page's typeface - and outside it the field keeps its own
-// box.
-test("the Change's box is the shared field, in the page's shape inside NoTooltips", async () => {
+// The Change's box is the labelled shared field in both contexts, with no native `title` and no
+// local typeface override inside `NoTooltips`; painted border/fill/ink/focus are proved in a browser.
+test("the Change's box is the labelled shared field inside and outside NoTooltips", async () => {
   for (const surface of ["page", "main"] as const) {
     const user = userEvent.setup();
     const { unmount } = renderActions(read, DOCUMENT_TEXT, { page: surface === "page" });
     try {
       await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
       const box = screen.getByLabelText(CONTROL_LABELS.your_change);
-      const name = box.closest("label");
+      const name = box.closest("label") ?? document.querySelector(`label[for="${box.id}"]`);
+      expect(name, `on the ${surface} surface the box has a visible label`).not.toBeNull();
       if (surface === "page") {
-        expect(wears(box, pageHairBorder, pagePaperBg, pageInkText), "the box's colours").toBe(
-          true
-        );
-        expect(wears(box, inputClasses(true)), "the box draws main's colours").toBe(false);
-        expect(name !== null && wears(name, pageMutedText), "the name's colour").toBe(true);
         const form = box.closest("form");
         expect(
           form?.querySelectorAll("[title]").length,
@@ -587,8 +527,6 @@ test("the Change's box is the shared field, in the page's shape inside NoTooltip
           [...(element?.classList ?? [])].some((one) => /^font-(?:sans|serif|mono)$/u.test(one))
         );
         expect(faces.length, "an element of the form draws in a face of its own").toBe(0);
-      } else {
-        expect(wears(box, inputClasses(true)), "the box keeps the field's own").toBe(true);
       }
     } finally {
       unmount();

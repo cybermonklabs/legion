@@ -11,6 +11,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { Row, Tooltip } from "@legion/design";
 import { AttentionBadge } from "@legion/design/components/Badge";
 import { useOpenedGroups } from "@legion/design/components/CappedGroup";
 import { Chip } from "@legion/design/components/Chip";
@@ -159,7 +160,7 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
   return (
     <article
       aria-label={`${issue.key} ${issue.title}`}
-      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${boardFocusRing} ${
+      className={`relative cursor-grab rounded-card border p-3 ${card} ${cardHoverBorder} ${boardFocusRing} ${
         isDragging ? "opacity-50" : ""
       }`}
       data-board-card={issue.key}
@@ -168,47 +169,51 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
       {...attributes}
       {...listeners}
     >
-      {/* Below 1280 px, where a pointer of the device is coarse, the 44 px touch rule in
-          `styles.css` makes the link `inline-flex` with centred items. The key and title are
-          stacked and start-aligned explicitly and bounded to the card, so even an unbroken
-          title wraps inside the card rather than past it. */}
-      <Link
-        className={`flex max-w-full flex-col text-sm ${linkText} ${linkHoverText}`}
-        data-issue-link
-        to={buildIssuePath({ key: issue.key, kind: "issue" })}
-        {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
-      >
-        <span className="max-w-full self-start font-semibold [overflow-wrap:anywhere]">
-          {issue.key}
-        </span>
-        <span
-          className={`mt-1 max-w-full self-start [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}
+      <Row className="flex flex-col">
+        {/* Below 1280 px, where a pointer of the device is coarse, the 44 px touch rule in
+            `styles.css` makes the link `inline-flex` with centred items. The key and title are
+            stacked and start-aligned explicitly and bounded to the card, so even an unbroken
+            title wraps inside the card rather than past it. */}
+        <Link
+          className={`flex max-w-full flex-col type-body ${linkText} ${linkHoverText}`}
+          data-issue-link
+          to={buildIssuePath({ key: issue.key, kind: "issue" })}
+          {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
         >
-          {issue.title}
-        </span>
-      </Link>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {unread ? <UnreadDot /> : null}
-        <PriorityControl
-          disabled={issue.status === "done"}
-          issueKey={issue.key}
-          priority={issuePriority(issue)}
-        />
-        <ClaimChip claim={issue.claim} />
-        <span className="flex flex-wrap items-center gap-2 empty:hidden">
-          <ProgressChips progress={issue.progress} />
-        </span>
-        <UnreachableRouteMarker issue={issue} />
-        <LabelsGroup
-          className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
-          issue={issue}
-        />
-        {issue.open_asks === 0 ? null : (
-          <span title={`${issue.open_asks} open asks`}>
-            <AttentionBadge count={issue.open_asks} />
+          <span className="max-w-full self-start font-semibold [overflow-wrap:anywhere]">
+            {issue.key}
           </span>
-        )}
-      </div>
+          <span
+            className={`mt-1 max-w-full self-start [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}
+          >
+            {issue.title}
+          </span>
+        </Link>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {unread ? <UnreadDot /> : null}
+          <PriorityControl
+            disabled={issue.status === "done"}
+            issueKey={issue.key}
+            priority={issuePriority(issue)}
+          />
+          <ClaimChip claim={issue.claim} />
+          <span className="flex flex-wrap items-center gap-2 empty:hidden">
+            <ProgressChips progress={issue.progress} />
+          </span>
+          <UnreachableRouteMarker issue={issue} />
+          <LabelsGroup
+            className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+            issue={issue}
+          />
+          {issue.open_asks === 0 ? null : (
+            <Tooltip content={`${issue.open_asks} open asks`}>
+              <span>
+                <AttentionBadge count={issue.open_asks} />
+              </span>
+            </Tooltip>
+          )}
+        </div>
+      </Row>
     </article>
   );
 }
@@ -243,11 +248,11 @@ const BoardColumnView = memo(function BoardColumnView({
       tabIndex={-1}
     >
       <header
-        className={`min-h-[52px] rounded-xl border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
+        className={`min-h-13 rounded-card border px-3 py-2 ${isOver ? selectedCardBorder : borderDefault} ${surfaceMutedBg}`}
         data-testid="board-column-header"
       >
         <div
-          className={`flex items-center justify-between gap-2 text-base font-semibold ${textPrimaryOnSurface}`}
+          className={`flex items-center justify-between gap-2 type-body font-semibold ${textPrimaryOnSurface}`}
         >
           <StatusPill>{statusLabel(column.status)}</StatusPill>
           <Pill>{column.issues.length}</Pill>
@@ -258,7 +263,7 @@ const BoardColumnView = memo(function BoardColumnView({
         // status had no work, and the droppable - which is the whole section - was 52 px tall.
         // A dashed body keeps the column's width and its drop area visible.
         <div
-          className={`mt-3 min-h-40 rounded-xl border border-dashed px-3 py-6 text-center text-xs ${textMutedOnCanvas} ${
+          className={`mt-3 min-h-40 rounded-card border border-dashed px-3 py-6 text-center type-meta ${textMutedOnCanvas} ${
             isOver ? selectedCardBorder : borderStrong
           }`}
         >
@@ -308,7 +313,7 @@ const BoardLaneRow = memo(function BoardLaneRow({
   return (
     <section aria-label={`${laneLabel(boardLane.lane)} lane`}>
       <h2
-        className={`mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide ${textSecondaryOnSurface}`}
+        className={`mb-2 flex items-center gap-2 type-meta font-semibold uppercase tracking-wide ${textSecondaryOnSurface}`}
       >
         {laneLabel(boardLane.lane)}
         <Pill>{count}</Pill>
@@ -945,7 +950,7 @@ export function IssueBoard({
       {error === undefined ? null : (
         <div
           aria-live="assertive"
-          className={`mb-4 rounded-xl border px-4 py-3 text-sm ${card} ${textPrimaryOnSurface}`}
+          className={`mb-4 rounded-card border px-4 py-3 type-body ${card} ${textPrimaryOnSurface}`}
           role="alert"
         >
           {error}

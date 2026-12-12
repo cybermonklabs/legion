@@ -2,8 +2,6 @@ import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueChild } from "../../api/types";
-import { pageKindTag } from "../../theme/classes";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
@@ -17,16 +15,11 @@ import { issueStatusWord } from "./page-words";
  * in the margin's small grey, how it stands, what blocks it and who holds it
  * (`ChildIssueFacts`); and its key is the row's tag, a link to its own page (`ChildIssueTag`).
  * The header keeps the children's bar and both counts (R13).
- *
- * Every colour is the page's own palette: the key in the child kind's colour, the keys that
- * block it in the ink with the bullets' grey under them, as a link in a node's words is drawn,
- * and its holder in the row's grey, as words with no link (R5). Each link is out of the tab
- * order, as every control inside a row of the outline is, unless `tabStops` holds: a view that
- * no tree's keys reach keeps them in it (R9).
+ * Each link is out of the tab order, as every control inside a row of the outline is, unless
+ * `tabStops` holds: a view that no tree's keys reach keeps them in it (R9).
  */
 
-/** The key of a child issue as its row's tag: the child's own page, in the child kind's colour
- *  (the prototype's `tagH`). */
+/** The key of a child issue as its row's tag, linking to the child's own page. */
 export function ChildIssueTag({
   child,
   tabStops = false,
@@ -36,7 +29,7 @@ export function ChildIssueTag({
 }): ReactNode {
   return (
     <Link
-      className={`dispatch-inline-link font-semibold whitespace-nowrap ${pageKindTag.child}`}
+      className="dispatch-inline-link font-semibold whitespace-nowrap text-text-muted"
       data-child-key=""
       tabIndex={tabStops ? undefined : -1}
       to={buildIssuePath({ key: child.key, kind: "issue" })}
@@ -67,7 +60,7 @@ export function ChildIssueFacts({
   const blockers = child.needs ?? [];
   return (
     <span
-      className={`ml-1.5 text-xs leading-6 [overflow-wrap:anywhere] ${pageQuietText}`}
+      className="ml-2 type-meta [overflow-wrap:anywhere] text-text-muted"
       data-child-facts=""
       data-child-status={child.status}
     >
@@ -82,7 +75,7 @@ export function ChildIssueFacts({
             <Fragment key={key}>
               {index === 0 ? null : ", "}
               <Link
-                className={`dispatch-inline-link underline decoration-page-bullet underline-offset-[3px] ${pageInkText}`}
+                className="dispatch-inline-link underline decoration-border-strong underline-offset-4 text-text"
                 tabIndex={tabStops ? undefined : -1}
                 to={buildIssuePath({ key, kind: "issue" })}
                 {...authorText}

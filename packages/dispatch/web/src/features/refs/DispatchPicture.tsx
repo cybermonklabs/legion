@@ -21,7 +21,7 @@ export interface PictureAnchor {
  *  `not-prose` keeps Markdown's figure margins off it, so it sits in its line as a pasted picture
  *  is written. The document editor's picture node view (`features/doc/picture-view.ts`) draws
  *  with the same string, so a picture in a spec and one in a comment are one shape. */
-export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full cursor-zoom-in rounded border object-contain align-bottom ${borderDefault}`;
+export const pictureClassName = `not-prose inline-block h-auto w-auto max-w-full cursor-zoom-in rounded-card border object-contain align-bottom ${borderDefault}`;
 
 /** Every picture placeholder the engine's serializer wrote into root (`markdown-engine.ts`), with
  *  the caption and the reference its `DispatchPicture` renders. The placeholder's reference is the

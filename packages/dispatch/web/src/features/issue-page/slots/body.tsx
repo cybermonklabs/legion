@@ -1,11 +1,5 @@
 import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
 import { focusIsLoose } from "@legion/design/shell/roving";
-import {
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "@legion/design/theme/shell-classes";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
 import { primarySpec } from "../../../api/issue-cache";
@@ -141,13 +135,8 @@ export function BodySlot({ issue, route }: SlotProps): ReactNode {
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>
-      {/* The outline's measure, the prototype's `#pane`: at most 1000 px, in the middle of the
-          column. On a phone 4 px from the left edge and 10 px from the right, as the
-          prototype's `#reading` is there, so the bullets keep the picture's place. Its
-          `data-issue-body` is the body's own mark, which tells it from a view drawn in its place
-          (`StageSlot`): a view draws a tree named as the outline is. */}
       <div
-        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
+        className="mx-auto flex w-full max-w-5xl min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto"
         data-issue-body=""
         ref={box}
       >
@@ -327,12 +316,12 @@ function NotFoundLine({
   const title = useFocusOnDraw<HTMLHeadingElement>(takesFocus);
   return (
     <section>
-      <h2 className="mb-2 text-2xl font-semibold" ref={title} tabIndex={-1}>
+      <h2 className="mb-2 type-title text-text" ref={title} tabIndex={-1}>
         {heading}
       </h2>
-      <p className={textSecondaryOnCanvas}>{`${line.before}${issueKey}${line.after}`}</p>
+      <p className="type-body text-text-muted">{`${line.before}${issueKey}${line.after}`}</p>
       <Link
-        className={`mt-4 inline-block rounded-lg px-3 py-2 text-sm font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
+        className="mt-4 inline-block rounded-control bg-primary px-3 py-2 type-body font-medium text-on-primary"
         to={presetPath(issueKey, "conversation")}
       >
         {`${ADDRESS_FALLBACK_WORDS.back.before}${issueKey}${ADDRESS_FALLBACK_WORDS.back.after}`}
@@ -367,7 +356,7 @@ function ItemReadFailed({
   const title = useFocusOnDraw<HTMLHeadingElement>(takesFocus);
   return (
     <section>
-      <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} ref={title} tabIndex={-1}>
+      <h2 className="type-title text-text" ref={title} tabIndex={-1}>
         {heading}
       </h2>
       <div className="mt-2">

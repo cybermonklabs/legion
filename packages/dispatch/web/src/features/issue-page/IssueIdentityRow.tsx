@@ -1,8 +1,6 @@
-import { linkHoverText } from "@legion/design/theme/shell-classes";
+import { Button } from "@legion/design";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { pageHeaderControl } from "../../theme/classes";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath } from "../refs/page-routes";
 import { ShellNavigationButton } from "../shell/shell-navigation";
@@ -37,11 +35,9 @@ export function IssueIdentityRow({
   return (
     // The row wraps rather than cutting a key: at 320 px the Details control takes a second
     // line, and nothing on the row is ever drawn short.
-    <div className="flex min-h-[22px] min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-      <ShellNavigationButton className={pageHeaderControl} />
-      <div
-        className={`flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-[18px] font-medium ${pageQuietText}`}
-      >
+    <div className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <ShellNavigationButton className="shrink-0" />
+      <div className="flex min-w-0 flex-wrap items-center gap-2 type-meta text-text-muted">
         <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
           {project}
         </span>
@@ -50,13 +46,8 @@ export function IssueIdentityRow({
         </span>
         {parent === null ? null : (
           <>
-            {/* No `dispatch-inline-link`: that class is for a link inside a sentence's line box,
-                and this link is a flex item of row one, where the class's 6 px of padding below
-                1280 px makes the row 30 px tall and the band 69 px, not the 63 px the band is
-                held to. Where a pointer of the device is coarse, the header's rule in
-                `styles.css` takes the 44 px floor off the link. */}
             <Link
-              className={`min-w-0 underline underline-offset-2 [overflow-wrap:anywhere] ${linkHoverText}`}
+              className="min-w-0 underline underline-offset-2 hover:text-accent [overflow-wrap:anywhere]"
               to={buildIssuePath({ key: parent, kind: "issue" })}
               {...authorText}
             >
@@ -67,7 +58,7 @@ export function IssueIdentityRow({
             </span>
           </>
         )}
-        <span className={`shrink-0 font-semibold ${pageInkText}`} {...authorText}>
+        <span className="shrink-0 font-semibold text-text" {...authorText}>
           {issueKey}
         </span>
         {/* 24 by 24 px at every width, the least a target may be (WCAG 2.5.8) and the height of
@@ -87,9 +78,9 @@ export function IssueIdentityRow({
         // from a click in every browser, the outline reads the focus moving to nothing as the
         // reader leaving it (`IssueTree.tsx`), and opening asks the drawer to leave the focus
         // where it is rather than put it on its Close (`MarginDrawerPage.leaveFocusOnNextOpen`).
-        <button
+        <Button
           aria-expanded={details.open}
-          className={pageHeaderControl}
+          className="shrink-0"
           data-dd-action-name="Issue details"
           data-testid="issue-details-control"
           {...{ [DETAILS_ATTRIBUTE]: "" }}
@@ -100,10 +91,11 @@ export function IssueIdentityRow({
           }}
           onMouseDown={(event) => event.preventDefault()}
           type="button"
+          variant="ghost"
           {...pageChrome}
         >
           {CONTROL_LABELS.details}
-        </button>
+        </Button>
       )}
     </div>
   );

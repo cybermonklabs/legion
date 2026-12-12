@@ -77,7 +77,7 @@ export interface ReferenceAnchor {
 
 /** The 40 px square a picture shows as beside its title, wherever a line holds it: the Artifacts
  *  tab's thumbnail. `not-prose` keeps Markdown's figure margins off it. */
-export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded border object-cover align-middle ${borderDefault}`;
+export const pictureThumbnailClassName = `not-prose inline-block h-10 w-10 shrink-0 rounded-control border object-cover align-middle ${borderDefault}`;
 
 /** What a rendered body's text may be linked to: what is already known about the body
  * (`TextReferenceFacts`, the issue keys that exist, its document's question map and the items

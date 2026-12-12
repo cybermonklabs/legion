@@ -4,7 +4,7 @@ import { Tab, TabList, TabPanel, Tabs } from "@legion/design/components/Foundati
 import { OverlayModalProvider } from "@legion/design/components/overlay-layer";
 import { SurfaceProvider } from "@legion/design/components/surface";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "@legion/design/hooks/useFootInset";
-import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { dragHandleBg, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
@@ -263,7 +263,7 @@ export function MarginSheet({
     () => sheet.closedByReader("review") || model.readerNavigated()
   );
   const panelRef = useRef<HTMLElement | null>(null);
-
+  const reviewToggle = useRef<HTMLButtonElement>(null);
   const reviewToggleLabel = `${sheet.expanded ? "Close" : "Open"} review panel (${openAskCount} open ${
     openAskCount === 1 ? "ask" : "asks"
   })`;
@@ -331,12 +331,13 @@ export function MarginSheet({
       }
       drawer={drawer}
       expanded={sheet.expanded}
+      initialFocus={reviewToggle}
       label={compactSheet ? "Review panel" : "Review margin"}
       marginRef={marginRef}
       onClose={() => sheet.toggle(false)}
       open={reviewOpen}
       panelRef={panelRef}
-      restoreFocusTo={() => (restoreReview() === null ? false : undefined)}
+      restoreFocusTo={restoreReview}
       thread={drawer ? undefined : model}
     >
       <Tabs
@@ -375,6 +376,7 @@ export function MarginSheet({
                 sheetDragMoved.current = true;
                 sheet.toggle(event.clientY < origin);
               }}
+              ref={reviewToggle}
               type="button"
               variant="ghost"
             >
@@ -601,7 +603,7 @@ export function MarginPhoneThread({
         if (sheet.replySending) details.cancel();
         else sheet.closeThread();
       }}
-      restoreFocusTo={() => (restoreThread() === null ? false : undefined)}
+      restoreFocusTo={restoreThread}
     >
       <DialogPopup
         aria-label="Thread"
@@ -712,13 +714,12 @@ export function SheetBody({
 
 /** One retained body: ordinary document flow beside the page, and the foundation's modal
  *  host while the compact panel is expanded. Moving its container never remounts its children. */
-const NO_INITIAL_FOCUS = () => false;
-
 function ReviewPanel({
   children,
   className,
   drawer,
   expanded,
+  initialFocus,
   label,
   marginRef,
   onClose,
@@ -731,12 +732,13 @@ function ReviewPanel({
   className: string;
   drawer: boolean;
   expanded: boolean;
+  initialFocus: RefObject<HTMLButtonElement | null>;
   label: string;
   marginRef: RefObject<HTMLElement | null>;
   onClose: () => void;
   open: boolean;
   panelRef: RefObject<HTMLElement | null>;
-  restoreFocusTo: () => false | undefined;
+  restoreFocusTo: () => HTMLElement | false;
   thread?: MarginSheetModel;
 }): ReactNode {
   const content = useMarginContent(open);
@@ -802,7 +804,7 @@ function ReviewPanel({
           {body}
           <aside
             aria-label={label}
-            className="fixed inset-x-0 bottom-0 z-popup xl:sticky xl:top-0 xl:block xl:w-full"
+            className="fixed inset-x-0 bottom-0 z-popup xl:sticky xl:top-0 xl:z-auto xl:block xl:w-full"
             hidden={content.inDialog}
             ref={content.ordinaryRef}
           />
@@ -811,7 +813,12 @@ function ReviewPanel({
               aria-label={label}
               backdrop={{ testId: "review-panel-backdrop" }}
               className="gap-0! border-0! p-0!"
-              initialFocus={NO_INITIAL_FOCUS}
+              initialFocus={
+                thread?.sheet.thread !== undefined &&
+                window.matchMedia(PHONE_VIEWPORT_QUERY).matches
+                  ? false
+                  : initialFocus
+              }
               placement="bottom"
               ref={content.popupRef}
             >

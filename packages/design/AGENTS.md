@@ -39,10 +39,19 @@ An app's own guide holds its product rules: Dispatch's are `packages/dispatch/AG
   A control held with nothing to do, before its press or once what answers its press has ended, keeps no press live (`components/focus-place.ts`).
 
 - One primary per screen, with the chrome after it.
-  Type is 22px, 15px, `text-sm` or `text-xs`.
-  This rule is the package's type scale: the package declares no `--text-*` token, and an app keeps Tailwind's own text scale.
-  Spacing is in 4px steps.
-  Colour means state.
+  Type uses four sheet styles: `type-title` (20/28 px, weight 600), `type-body` (14/20 px, weight 400), `type-prose` (14/22 px, weight 400) and `type-meta` (12/16 px, weight 400).
+  The shared `--type-*-*` tokens supply the same styles to React controls and DOM controls.
+  Spacing uses the sheet's six steps above zero: 0, 4, 8, 12, 16, 24 and 32 px (`0, 1, 2, 3, 4, 6, 8`).
+  Corners use three named radii: `rounded-control` (6 px), `rounded-card` (8 px) and `rounded-full`.
+  Layers use four named z-index tokens: `z-popup` (400), `z-modal` (500), `z-popup-modal` (600) and `z-notice` (700).
+  Colour means state, through sixteen sheet roles, each with one job: `bg` (page canvas), `surface` (card and panel ground), `surface-hover` (hover and active row ground), `border` (hairline divider), `border-strong` (interactive control boundary), `text` (primary ink), `text-muted` (secondary and meta ink), `accent` (links, selection and focus ring), `primary` (primary action fill), `on-primary` (ink on primary fill), `attention` (waiting or urgent ink), `attention-tint` (waiting or urgent ground), `danger` (failed or destructive state), `success` (passed or done state), `progress` (in-progress or warning state) and `merged` (merged or settled-violet state).
+
+- Every surface renders shared values through the seven forms (`Button`, `Field`, `Status`, `Priority`, `Person`, `Kind`, `Link`), plus `Time` and `Attribution`.
+  Card headers use `CardHeader` with its seven named places in fixed order (`issue`, `urgency`, `kind`, `who`, `time`, `status`, `actions`), reserving the `status` place so state transitions do not shift sibling controls.
+  Item rows use `Row` (and `RowGrid` for outline rows) rather than hand-written header or byline layouts.
+  `census:ui` (`bun web/scripts/census-ui.ts --lint`, enforced in `bun run lint` and CI's `lint` job) enforces the rule table in `src/checks/ui-rules.ts` and `src/checks/ui-census.ts` across Dispatch and `packages/proof-editor/src`, refusing hand-written controls, covered raw/off-scale values, free-element props and unmigrated card headers with no allowlist and no count baseline.
+
+- To add a shared component: build it in `packages/design/src/components/` (or `src/dom/` with zero React imports for editor/DOM hosts) on Base UI and sheet tokens, export it from `packages/design/package.json` and `src/index.ts`, add unit tests under `packages/design/tests/`, exercise it in `packages/design/consumer/`, update `src/checks/ui-rules.ts` if it replaces a control or form, and verify with `bun run census:ui` and `bun run copy-search`.
 
 - A control carries no help text: no sentence under a box, in a placeholder or in a tooltip that explains how the app works.
   A control has no visible text at all where its icon or its place says what it does.

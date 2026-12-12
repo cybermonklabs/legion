@@ -1,4 +1,5 @@
 import type { BarActionProps } from "@legion/design/components/BarAction";
+import { PLUS_GLYPH } from "@legion/design/components/bar-look";
 import { ControlRow } from "@legion/design/components/ControlRow";
 import { columnFilterChips } from "@legion/design/components/filter-chips";
 import type { Table } from "@tanstack/react-table";
@@ -20,6 +21,13 @@ import { type ReactNode, useState } from "react";
  * reader shows (`PRIORITY_PHONE_HIDDEN`), so a choice of columns there would change nothing the
  * reader sees.
  */
+/** A typed toolbar action descriptor constructed into a `BarActionProps` inside `TableToolbar`. */
+export interface TableToolbarAction {
+  readonly icon?: "plus";
+  readonly label: string;
+  readonly onPress: () => void;
+}
+
 export function TableToolbar<Row>({
   actions,
   compact,
@@ -27,7 +35,7 @@ export function TableToolbar<Row>({
   table,
 }: {
   /** The page's own actions, such as the priorities table's **New priority**. */
-  actions?: readonly BarActionProps[];
+  actions?: readonly TableToolbarAction[];
   /** A phone's box (`useTableLayout`'s `compact`), which draws no column control. */
   compact: boolean;
   searchLabel: string;
@@ -35,9 +43,14 @@ export function TableToolbar<Row>({
 }): ReactNode {
   const [viewOpen, setViewOpen] = useState(false);
   const { globalFilter: search, grouping } = table.getState();
+  const barActions: readonly BarActionProps[] | undefined = actions?.map((action) => ({
+    icon: action.icon === "plus" ? PLUS_GLYPH : undefined,
+    label: action.label,
+    onPress: action.onPress,
+  }));
   return (
     <ControlRow
-      actions={actions}
+      actions={barActions}
       chips={columnFilterChips(table.getAllLeafColumns())}
       columns={compact ? undefined : { columns: table.getAllLeafColumns() }}
       display={{

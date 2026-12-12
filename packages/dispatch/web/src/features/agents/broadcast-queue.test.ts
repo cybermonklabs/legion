@@ -3,6 +3,7 @@ import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants
 import { onFakeClock, settle } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
@@ -470,10 +471,15 @@ test("a made broadcast's row draws its answer's tree, and a refused one draws it
     parses = countEngineParses();
     const madeView = strip(made);
     try {
+      const user = userEvent.setup();
       const preview = madeView.container.querySelector("[data-markdown-preview]");
       await waitFor(() => expect(preview?.textContent).toBe("Made one, as stored."));
       expect(preview?.querySelector("strong")?.textContent).toBe("one");
-      await waitFor(() => expect(preview?.getAttribute("title")).toBe("Made one, as stored."));
+      if (!(preview instanceof HTMLElement)) throw new Error("markdown preview missing");
+      await user.hover(preview);
+      await waitFor(() =>
+        expect(screen.getByRole("tooltip").textContent).toBe("Made one, as stored.")
+      );
       expect(parses.count()).toBe(0);
     } finally {
       madeView.unmount();

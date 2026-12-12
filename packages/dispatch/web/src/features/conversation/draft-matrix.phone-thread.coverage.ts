@@ -66,7 +66,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[8] }
   ),
   ...answers(
-    "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | conditional | <section hidden={phoneThread === undefined}>",
+    "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | conditional | <DialogPopup hidden={phoneThread === undefined}>",
     cells(`${HOST} · Back, then back`)
   ),
   ...answers(
@@ -82,11 +82,11 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[6] }
   ),
   ...answers(
-    "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | form | <section ref>",
+    "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | form | <Dialog open>",
     cells(`${HOST} · Back, then back`)
   ),
   ...answers(
-    "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | form | <section hidden={phoneThread === undefined}>",
+    "ConversationTab | ConversationTab <MentionComposer mutationKey={phone.composerKey}> | form | <DialogPopup hidden={phoneThread === undefined}>",
     cells(`${HOST} · Back, then back`)
   ),
   ...answers(
@@ -94,11 +94,11 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[9] }
   ),
   ...answers(
-    "ConversationTab | CommentTurn | form | <section ref>",
+    "ConversationTab | CommentTurn | form | <Dialog open>",
     cells(`${HOST} · Back, then back`)
   ),
   ...answers(
-    "ConversationTab | CommentTurn | form | <section hidden={phoneThread === undefined}>",
+    "ConversationTab | CommentTurn | form | <DialogPopup hidden={phoneThread === undefined}>",
     cells(`${HOST} · Back, then back`)
   ),
   ...answers(

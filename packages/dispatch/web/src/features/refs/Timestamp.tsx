@@ -1,3 +1,4 @@
+import { Tooltip } from "@legion/design";
 import { useTooltips } from "@legion/design/components/surface";
 import { type ReactNode, useEffect, useState } from "react";
 import { usePageWords } from "../../components/tooltips";
@@ -45,7 +46,7 @@ export function resetTimestampTick(): void {
 
 /**
  * Re-renders the caller on the one tick every `<Timestamp>` follows, so a surface that draws a
- * relative time as text of its own - the `title` over a reference picker row's detail line, which
+ * relative time as text of its own - the tooltip over a reference picker row's detail line, which
  * a `<Timestamp>` is part of (`RefPickerList.tsx`'s `RefRowDetail`) - says what the line says for
  * as long as it is on the screen. Such a surface hands the `<Timestamp>` the clock reading its own
  * text is measured from (`TimestampProps.now`), so the two read one clock on one subscription.
@@ -101,10 +102,8 @@ export interface TimestampProps {
   shortUnder?: keyof typeof SHORT_FORM_UNDER;
 }
 
-/** Renders a relative time ("4 minutes ago") that keeps itself current - or, handed `now`, that
- * the host handing it keeps current - with the absolute value available on hover (`title`) and to
- * assistive tech (`datetime`). Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page)
- * it carries no `title`, and with `exact` it says the instant in words instead. */
+/** Relative time follows the shared clock; a tooltip carries the full instant.
+ *  On tooltip-free surfaces, `exact` also draws that instant in words. */
 export function Timestamp({
   at,
   className,
@@ -134,25 +133,22 @@ export function Timestamp({
   const long = relativeTimeLabel(date, reading);
   const short = shortUnder === undefined ? long : relativeTimeLabel(date, reading, "short");
   return (
-    <time
-      className={shownClassName}
-      dateTime={at}
-      title={tooltips ? date.toLocaleString() : undefined}
-      {...page?.authorText}
-    >
-      {shortUnder === undefined || short === long ? (
-        long
-      ) : (
-        <>
-          <span className={SHORT_FORM_UNDER[shortUnder].long} data-time-form="long">
-            {long}
-          </span>
-          <span className={SHORT_FORM_UNDER[shortUnder].short} data-time-form="short">
-            {short}
-          </span>
-        </>
-      )}
-      {exact && !tooltips ? ` (${exactTimeLabel(date)})` : null}
-    </time>
+    <Tooltip content={date.toLocaleString()} keepTrigger>
+      <time className={shownClassName} dateTime={at} {...page?.authorText}>
+        {shortUnder === undefined || short === long ? (
+          long
+        ) : (
+          <>
+            <span className={SHORT_FORM_UNDER[shortUnder].long} data-time-form="long">
+              {long}
+            </span>
+            <span className={SHORT_FORM_UNDER[shortUnder].short} data-time-form="short">
+              {short}
+            </span>
+          </>
+        )}
+        {exact && !tooltips ? ` (${exactTimeLabel(date)})` : null}
+      </time>
+    </Tooltip>
   );
 }

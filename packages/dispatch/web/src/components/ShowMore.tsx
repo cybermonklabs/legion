@@ -1,4 +1,4 @@
-import { heldPress } from "@legion/design/components/held-press";
+import { Button } from "@legion/design";
 import { borderDefault, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 
@@ -18,12 +18,12 @@ export function ShowMore({
     return null;
   }
   return (
-    <button
-      className={`mt-4 min-h-11 rounded-lg border px-3 py-2 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
-      {...heldPress(fetching, onFetch)}
-      type="button"
+    <Button
+      className={`mt-4 min-h-[var(--size-touch-target)] rounded-control border px-3 py-2 type-body font-medium refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${linkText} ${linkHoverText}`}
+      held={fetching}
+      onPress={onFetch}
     >
       {fetching ? "Loading…" : "Show more"}
-    </button>
+    </Button>
   );
 }

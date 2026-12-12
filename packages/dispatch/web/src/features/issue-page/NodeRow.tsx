@@ -20,7 +20,7 @@ import {
 } from "@legion/design/components/Row";
 import { useCopyFeedback } from "@legion/design/hooks/useCopyFeedback";
 import { moveTheScroll } from "@legion/design/shell/readers-place";
-import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/shell/useDialog";
+import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -291,7 +291,7 @@ export function NodeRow({
     <Row
       // The conversation's current point (R12), named by the screen reader's own words for the
       // current location. It is no control: it takes no focus and answers no press.
-      className="relative min-w-0 outline-none"
+      className="relative min-w-0"
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}
@@ -351,9 +351,7 @@ export function NodeRow({
           data-node-own={own ? "" : undefined}
         >
           {oneLine ? (
-            <p
-              className={`break-words type-prose ${context ? "text-text-muted" : "text-text"}`}
-            >
+            <p className={`break-words type-prose ${context ? "text-text-muted" : "text-text"}`}>
               {deleted === null ? (
                 <FirstLine node={node} />
               ) : (
@@ -481,11 +479,7 @@ export function NodeRow({
                 {metadata.time === undefined ? null : (
                   <>
                     {metadata.author === undefined ? null : <span {...pageChrome}> · </span>}
-                    <Time
-                      className="whitespace-nowrap"
-                      tabIndex={-1}
-                      value={metadata.time}
-                    />
+                    <Time className="whitespace-nowrap" tabIndex={-1} value={metadata.time} />
                   </>
                 )}
                 <EditedMark
@@ -1031,11 +1025,7 @@ export function AskAnswer({
         <AnswerChoices answer={answer} source={node.source} tabStops={tabStops} />
       )}
       {answer.text === "" ? null : (
-        <div
-          className="type-prose text-text"
-          data-answer-text=""
-          {...authorText}
-        >
+        <div className="type-prose text-text" data-answer-text="" {...authorText}>
           <RowText
             focused={focused}
             markdown={answer.text}

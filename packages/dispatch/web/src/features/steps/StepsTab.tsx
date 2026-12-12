@@ -1,3 +1,4 @@
+import { Row, Tooltip } from "@legion/design";
 import { EmptyState } from "@legion/design/components/EmptyState";
 import {
   TableBody,
@@ -59,7 +60,7 @@ const NONE = "—";
  *  itself (`Nov 16 8:00 AM`) rather than a distance from now, which would make a forty-minute run
  *  and the one after it read alike. The date and the time each stay whole, so a narrow column
  *  puts the time under the date and never splits either; the year shows when it is not this one,
- *  and the whole date and time is the title. */
+ *  and the whole date and time is available on hover. */
 const day = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" });
 const dayOfAnotherYear = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
@@ -74,10 +75,12 @@ export function Time({ at }: { at: string | null }): ReactNode {
   if (Number.isNaN(date.getTime())) return <time>{at}</time>;
   const dayFormat = date.getFullYear() === new Date().getFullYear() ? day : dayOfAnotherYear;
   return (
-    <time dateTime={at} title={date.toLocaleString()}>
-      <span className="whitespace-nowrap">{dayFormat.format(date)}</span>{" "}
-      <span className="whitespace-nowrap">{timeOfDay.format(date)}</span>
-    </time>
+    <Tooltip content={date.toLocaleString()}>
+      <time dateTime={at}>
+        <span className="whitespace-nowrap">{dayFormat.format(date)}</span>{" "}
+        <span className="whitespace-nowrap">{timeOfDay.format(date)}</span>
+      </time>
+    </Tooltip>
   );
 }
 
@@ -154,7 +157,7 @@ function StateLabel({ shown }: { shown: ShownState }): ReactNode {
     case "running":
       return (
         <span
-          className={`rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
+          className={`rounded-control px-2 py-1 type-meta font-medium ${badgeMed.bg} ${badgeMed.text}`}
         >
           running
         </span>
@@ -242,14 +245,16 @@ function TaskSection({ task: { needs, planned, rows, task } }: { task: StepTaskR
   const needsLine = taskNeedsLine({ needs, planned });
   return (
     <section aria-label={`Task ${task}`} className="min-w-0 space-y-2">
-      <h2 className={`text-sm font-semibold ${textSecondaryOnCanvas}`}>Task {task}</h2>
-      {needsLine === null ? null : (
-        <p className={`text-xs ${textSecondaryOnCanvas}`}>{needsLine}</p>
-      )}
+      <Row>
+        <h2 className={`type-body font-semibold ${textSecondaryOnCanvas}`}>Task {task}</h2>
+        {needsLine === null ? null : (
+          <p className={`type-meta ${textSecondaryOnCanvas}`}>{needsLine}</p>
+        )}
+      </Row>
       {planned.length === 0 ? null : (
-        <ol aria-label={plannedStepsName(task)} className="flex flex-wrap gap-2 text-xs">
+        <ol aria-label={plannedStepsName(task)} className="flex flex-wrap gap-2 type-meta">
           {planned.map((step) => (
-            <li className={`rounded-md border px-2 py-1 ${card}`} key={step.step}>
+            <li className={`rounded-control border px-2 py-1 ${card}`} key={step.step}>
               <span className={`tabular-nums ${textMutedOnSurface}`}>{step.step}</span>{" "}
               <span className={`font-medium ${textPrimaryOnSurface}`}>{step.name}</span>{" "}
               <PlannedState step={step} />
@@ -258,7 +263,7 @@ function TaskSection({ task: { needs, planned, rows, task } }: { task: StepTaskR
         </ol>
       )}
       {rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
+        <p className={`type-meta ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
       ) : (
         <RunsTable rows={rows} task={task} />
       )}
@@ -267,21 +272,23 @@ function TaskSection({ task: { needs, planned, rows, task } }: { task: StepTaskR
 }
 
 /** The commits the run's task's head was at when the run started and when it ended, each cut to
- *  ten characters and both whole in the title, or the dash for a record that holds none. A line
- *  may break after the `..`, as an agent's id breaks at its hyphens, so the column is no wider
- *  than one commit; each commit stays whole. */
+ *  ten characters and both whole on hover, or the dash for a record that holds none. A line may
+ *  break after the `..`, as an agent's id breaks at its hyphens, so the column is no wider than
+ *  one commit; each commit stays whole. */
 function Commits({ commits }: { commits: StepCommits | null }): ReactNode {
   if (commits === null) return NONE;
   return (
-    <span title={`${commits.start ?? NONE}..${commits.end ?? NONE}`}>
-      <span className="whitespace-nowrap">
-        {commits.start === null ? NONE : shortCommit(commits.start)}..
+    <Tooltip content={`${commits.start ?? NONE}..${commits.end ?? NONE}`}>
+      <span>
+        <span className="whitespace-nowrap">
+          {commits.start === null ? NONE : shortCommit(commits.start)}..
+        </span>
+        <wbr />
+        <span className="whitespace-nowrap">
+          {commits.end === null ? NONE : shortCommit(commits.end)}
+        </span>
       </span>
-      <wbr />
-      <span className="whitespace-nowrap">
-        {commits.end === null ? NONE : shortCommit(commits.end)}
-      </span>
-    </span>
+    </Tooltip>
   );
 }
 
@@ -293,7 +300,7 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
     // it wears a trailing fade, so the cut column reads as more to scroll rather than as clipped
     // text. The scroll box sits inside the card so the fade masks the table and not the card's
     // border; `overflow-hidden` keeps the scrolled rows inside the card's rounded corners.
-    <div className={`overflow-hidden rounded-xl border ${card}`}>
+    <div className={`overflow-hidden rounded-card border ${card}`}>
       <TableShell fadeTrailing label={`Steps of task ${task}`} size="dense">
         <TableHead>
           {COLUMNS.map((column) => (
@@ -307,7 +314,7 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
                 {row.label}
                 {row.fixOf === null ? null : (
                   <span
-                    className={`mt-0.5 block w-fit rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
+                    className={`mt-1 block w-fit rounded-control px-2 py-1 type-meta font-medium ${badgeMed.bg} ${badgeMed.text}`}
                   >
                     Fix of {row.fixOf}
                   </span>
@@ -435,7 +442,7 @@ export function StepsTab({ active, issueKey }: { active: boolean; issueKey: stri
   return (
     <div className="min-w-0 space-y-6">
       {failure}
-      {variant === null ? null : <p className={`text-sm ${textSecondaryOnCanvas}`}>{variant}</p>}
+      {variant === null ? null : <p className={`type-body ${textSecondaryOnCanvas}`}>{variant}</p>}
       {tasks.length === 0 ? (
         <EmptyState label="Steps empty state" message="No step of this issue has run in Legion." />
       ) : (

@@ -1,17 +1,16 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
+import { Popover, PopoverPopup, Row } from "@legion/design";
 import { AttentionBadge } from "@legion/design/components/Badge";
 import { LabelPill, StatusPill } from "@legion/design/components/Pill";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
-  card,
   linkText,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
+import { type ReactNode, useEffect, useSyncExternalStore } from "react";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
@@ -428,7 +427,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
     specText !== undefined && "markdown_tree" in specText ? specText.markdown_tree : undefined;
   const priority = issuePriority(issue);
   return (
-    <>
+    <Row sizing="content">
       <Heading>
         {issue.key}
         <span className={`ml-2 font-normal ${textPrimaryOnSurface}`}>{issue.title}</span>
@@ -441,12 +440,12 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           // inherited priority comes from is its key's text, not the link other surfaces draw.
           <span className="inline-flex flex-wrap items-baseline">
             <span
-              className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
+              className={`inline-flex shrink-0 items-center rounded-control px-2 py-1 type-meta font-semibold ${priorityBadge[priority.level].bg} ${priorityBadge[priority.level].text}`}
             >
               P{priority.level}
             </span>
             {priority.from === null ? null : (
-              <span className={`ml-1 text-xs ${textMutedOnSurface}`}>
+              <span className={`ml-1 type-meta ${textMutedOnSurface}`}>
                 {` · from ${priority.from}`}
               </span>
             )}
@@ -456,7 +455,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           <LabelPill key={label}>{label}</LabelPill>
         ))}
         {(issue.open_asks ?? []).length === 0 ? null : (
-          <span className={`inline-flex items-center gap-1 text-xs ${textMutedOnSurface}`}>
+          <span className={`inline-flex items-center gap-1 type-meta ${textMutedOnSurface}`}>
             <AttentionBadge count={(issue.open_asks ?? []).length} />
             open {(issue.open_asks ?? []).length === 1 ? "ask" : "asks"}
           </span>
@@ -469,7 +468,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           tree={specTree}
         />
       )}
-    </>
+    </Row>
   );
 }
 
@@ -506,7 +505,7 @@ function DocumentPreview({ route }: { route: DispatchReferenceRoute }): ReactNod
         {artifact.name}
       </Heading>
       {latest === null ? null : (
-        <span className={`mt-1 block text-xs ${textMutedOnSurface}`}>v{latest}</span>
+        <span className={`mt-1 block type-meta ${textMutedOnSurface}`}>v{latest}</span>
       )}
       {markdown === undefined || markdown.trim() === "" ? null : (
         <Body
@@ -582,7 +581,7 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <HeadingEdited at={node.edited_at} deleted={blockDeletion} />
       </Heading>
       {pin === undefined ? null : (
-        <span className={`mt-1 block text-xs ${textMutedOnSurface}`}>
+        <span className={`mt-1 block type-meta ${textMutedOnSurface}`}>
           <span className="block">
             {item === undefined ? "Version" : "Revision"} {pin.version}
           </span>
@@ -615,7 +614,7 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   }
   const options = (ask.ask.options ?? []).length;
   return (
-    <>
+    <Row sizing="content">
       <Heading>
         <MarkdownPreview
           lines={2}
@@ -625,11 +624,11 @@ function AskPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           tree={ask.ask.question_tree}
         />
       </Heading>
-      <span className={`mt-1 block text-xs ${textMutedOnSurface}`}>
+      <span className={`mt-1 block type-meta ${textMutedOnSurface}`}>
         {ask.ask.state}
         {options === 0 ? null : ` · ${options} ${options === 1 ? "option" : "options"}`}
       </span>
-    </>
+    </Row>
   );
 }
 
@@ -639,7 +638,7 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
     return <Heading>{shortForm(route)}</Heading>;
   }
   return (
-    <>
+    <Row sizing="content">
       <Heading>
         <AgentName actor={comment.comment.author} kind="static" />
         <HeadingEdited at={comment.comment.edited_at} deleted={postDeletion(comment.comment)} />
@@ -650,7 +649,7 @@ function CommentPreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         source={textSourceOf("comment", comment.comment.id, comment.comment.issue_key)}
         tree={comment.comment.body_tree}
       />
-    </>
+    </Row>
   );
 }
 
@@ -660,7 +659,7 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
     return <Heading>{shortForm(route)}</Heading>;
   }
   return (
-    <>
+    <Row sizing="content">
       <Heading>
         <AgentName actor={message.message.author} kind="static" />
         <HeadingEdited at={message.message.edited_at} deleted={postDeletion(message.message)} />
@@ -671,7 +670,7 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
         source={textSourceOf("message", message.message.id, message.message.issue_key)}
         tree={message.message.body_tree}
       />
-    </>
+    </Row>
   );
 }
 
@@ -692,59 +691,40 @@ function PreviewContent({ route }: { route: DispatchReferenceRoute }): ReactNode
   }
 }
 
-const VIEWPORT_MARGIN_PX = 8;
-const ANCHOR_GAP_PX = 6;
-
 function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
-  const element = useRef<HTMLDivElement>(null);
   const href = useReferenceHref(target.route);
-  // Re-measured on every render: the card grows when its data arrives, and its size decides
-  // whether it fits below the anchor. Fixed positioning against the anchor's viewport rect is
-  // the boring choice that works in Chromium and iPhone Safari alike — the native Popover API
-  // would still need this same arithmetic (CSS anchor positioning is not yet in every engine
-  // the e2e projects cover), and the card has no need for the top layer.
-  useLayoutEffect(() => {
-    const node = element.current;
-    if (node === null) {
-      return;
-    }
-    const rect = target.anchor.getBoundingClientRect();
-    const height = node.offsetHeight;
-    const width = node.offsetWidth;
-    const below = rect.bottom + ANCHOR_GAP_PX;
-    const above = rect.top - ANCHOR_GAP_PX - height;
-    const top =
-      below + height <= window.innerHeight - VIEWPORT_MARGIN_PX || above < VIEWPORT_MARGIN_PX
-        ? below
-        : above;
-    const left = Math.max(
-      VIEWPORT_MARGIN_PX,
-      Math.min(rect.left, window.innerWidth - width - VIEWPORT_MARGIN_PX)
-    );
-    node.style.top = `${top}px`;
-    node.style.left = `${left}px`;
-  });
   return (
-    <div
-      className={`fixed top-0 left-0 z-[60] w-80 max-w-[calc(100vw-1rem)] rounded-xl border p-3 text-sm shadow-lg ${card}`}
-      id={REF_PREVIEW_CARD_ID}
-      ref={element}
-      role="tooltip"
+    <Popover
+      open
+      modal={false}
+      restoreFocusTo={() => false}
+      onOpenChange={(open, details) => {
+        // Delegated focus and hover intent must retain the bridge delay when Base UI sees a leave.
+        if (!open) details.cancel();
+      }}
     >
-      {/* The card is one link to the target it previews, so nothing drawn inside it is a link
-          of its own: that would be a second tab stop inside a tooltip, and a click that
-          followed two links at once. A target with no page of this dashboard - a person, whom
-          nothing shows (R5) - is previewed with no link at all. */}
-      <ReferenceHostIs host="control">
-        {href === undefined ? (
-          <PreviewContent route={target.route} />
-        ) : (
-          <WorkspaceLink className="block" tabIndex={-1} to={href}>
+      <PopoverPopup
+        anchor={target.anchor}
+        kind="tooltip"
+        keepFocus
+        side="bottom"
+        align="start"
+        sideOffset={8}
+        className="w-80 max-w-full p-3 type-body"
+        id={REF_PREVIEW_CARD_ID}
+      >
+        {/* The card is one link, so its contents cannot hold another link or Tab stop. */}
+        <ReferenceHostIs host="control">
+          {href === undefined ? (
             <PreviewContent route={target.route} />
-          </WorkspaceLink>
-        )}
-      </ReferenceHostIs>
-    </div>
+          ) : (
+            <WorkspaceLink className="block" tabIndex={-1} to={href}>
+              <PreviewContent route={target.route} />
+            </WorkspaceLink>
+          )}
+        </ReferenceHostIs>
+      </PopoverPopup>
+    </Popover>
   );
 }
 
@@ -851,5 +831,5 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
   if (current?.phase !== "open") {
     return null;
   }
-  return createPortal(<PreviewCard target={current.target} />, document.body);
+  return <PreviewCard target={current.target} />;
 }

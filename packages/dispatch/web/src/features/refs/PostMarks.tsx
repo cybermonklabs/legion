@@ -1,3 +1,4 @@
+import { Attribution } from "@legion/design";
 import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useEffect } from "react";
 import { AgentName } from "./AgentName";
@@ -46,27 +47,35 @@ export function DeletedBody({
   onRendered?: () => void;
 }): ReactNode {
   useEffect(() => onRendered?.(), [onRendered]);
-  const actor =
-    deleted.by === null
-      ? undefined
-      : (actorName ?? <AgentName actor={deleted.by} inline kind="static" />);
-  const time = <Timestamp at={deleted.at} />;
   return (
-    <span
+    <Attribution
       className={`italic ${textMutedOnSurface} ${className}`}
       data-post-deleted=""
       {...marks?.own}
     >
-      {actor === undefined ? (
+      {deleted.by === null ? (
         POST_MARK_WORDS.deleted
       ) : (
         <>
           {POST_MARK_WORDS.deleted_by}{" "}
-          {marks === undefined ? actor : <span {...marks.theirs}>{actor}</span>}
+          {marks === undefined ? (
+            (actorName ?? <AgentName actor={deleted.by} inline kind="static" />)
+          ) : (
+            <span {...marks.theirs}>
+              {actorName ?? <AgentName actor={deleted.by} inline kind="static" />}
+            </span>
+          )}
         </>
       )}{" "}
-      · {marks === undefined ? time : <span {...marks.theirs}>{time}</span>}
-    </span>
+      ·{" "}
+      {marks === undefined ? (
+        <Timestamp at={deleted.at} />
+      ) : (
+        <span {...marks.theirs}>
+          <Timestamp at={deleted.at} />
+        </span>
+      )}
+    </Attribution>
   );
 }
 

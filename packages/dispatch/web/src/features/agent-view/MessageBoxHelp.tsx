@@ -1,14 +1,14 @@
+import { Button, Popover, PopoverPopup, PopoverTrigger, Tooltip } from "@legion/design";
+import { closeUnderDialogs } from "@legion/design/components/panel-nesting";
 import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
-  card,
   linkText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
-import { type ReactNode, useRef } from "react";
-import { usePanelDismiss } from "../../components/usePanelDismiss";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 /** A prefix a person types at the start of a message, as the panel shows it. */
 function Prefix({ children }: { children: string }): ReactNode {
@@ -36,36 +36,43 @@ export function MessageBoxHelp({
   supportsShellInput,
 }: MessageBoxHelpProps): ReactNode {
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-
-  usePanelDismiss({ onOpenChange, open, panelRef, triggerRef });
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+  const close = useRef(onOpenChange);
+  close.current = onOpenChange;
+  // Help holds no nested controls. An outside dialog closes it before saving its return focus,
+  // so the dialog's Escape cannot leave help standing behind it.
+  useLayoutEffect(() => {
+    if (!open || panel === null) return;
+    return closeUnderDialogs(panel, triggerRef, new Set<HTMLElement>(), () => close.current(false));
+  }, [open, panel]);
 
   return (
     <span className="relative shrink-0">
-      <button
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        aria-label="What the message box does"
-        className={`flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded-lg border text-xs font-semibold ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-        data-dd-action-name="Agent live help"
-        data-testid="agent-help"
-        onClick={() => onOpenChange(!open)}
-        ref={triggerRef}
-        title="What the message box does"
-        type="button"
-      >
-        ?
-      </button>
-      {open ? (
-        <div
+      <Popover onOpenChange={onOpenChange} open={open}>
+        <Tooltip content="What the message box does" disabled={open} keepTrigger>
+          <PopoverTrigger
+            aria-label="What the message box does"
+            className={`min-h-8 min-w-8 shrink-0 type-meta font-semibold ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+            data-dd-action-name="Agent live help"
+            data-testid="agent-help"
+            render={<Button />}
+            ref={triggerRef}
+          >
+            ?
+          </PopoverTrigger>
+        </Tooltip>
+        <PopoverPopup
+          align="end"
           aria-label="What the message box does"
-          className={`absolute right-0 bottom-full z-10 mb-2 w-80 max-w-[calc(100vw-1rem)] rounded-lg border p-3 shadow-lg ${card}`}
+          className="w-80 max-w-[var(--available-width)] p-3"
+          closeOnOutsidePointerDown
           data-testid="agent-help-popover"
-          ref={panelRef}
-          role="dialog"
+          keepFocus
+          ref={setPanel}
+          side="top"
         >
-          <p className={`text-sm font-semibold ${textPrimaryOnSurface}`}>The message box</p>
-          <ul className={`mt-1 space-y-1 text-xs ${textSecondaryOnSurface}`}>
+          <p className={`type-body font-semibold ${textPrimaryOnSurface}`}>The message box</p>
+          <ul className={`mt-1 space-y-1 type-meta ${textSecondaryOnSurface}`}>
             {supportsShellInput ? (
               <li>
                 Start a Send or Aside with <Prefix>!</Prefix> to run a shell command. The command
@@ -96,8 +103,8 @@ export function MessageBoxHelp({
               message in the mode selected under the message box.
             </li>
           </ul>
-        </div>
-      ) : null}
+        </PopoverPopup>
+      </Popover>
     </span>
   );
 }

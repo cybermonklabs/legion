@@ -1,6 +1,6 @@
 import { closeUnderDialogs, type HoldPanel } from "@legion/design/components/panel-nesting";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
-import { dialogOpenWithin } from "@legion/design/shell/useDialog";
+import { dialogOpenWithin } from "@legion/design/components/dialog-stack";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 export interface PanelDismissOptions {

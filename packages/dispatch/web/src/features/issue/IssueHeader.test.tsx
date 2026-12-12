@@ -840,9 +840,13 @@ test.each([
       await waitFor(() => expect(patches).toHaveBeenCalledTimes(1));
       expect(screen.queryByRole("textbox", { name: editor.box })).toBeNull();
       expect(focusedControl()).toBe(`button ${editor.openerAgain}`);
+      let returnedSessionOpener: HTMLElement | undefined;
       if (field === "session route") {
         const opener = screen.getByRole("button", { name: editor.openerAgain });
-        expect(opener).toHaveAccessibleDescription(routeHint);
+        returnedSessionOpener = opener;
+        const tooltip = await screen.findByRole("tooltip", { name: editor.draft });
+        expect(tooltip.textContent).toBe(editor.draft);
+        expect(opener).toHaveAccessibleDescription(`${routeHint} ${editor.draft}`);
         const agent = opener.closest("[data-agent-name]");
         expect(agent).toHaveAttribute("data-agent-name", routeTo.session_id);
         if (!(agent instanceof HTMLElement)) throw new Error("the route draws no agent's name");
@@ -858,6 +862,14 @@ test.each([
       await act(async () => save.resolve(editor.answer));
       await afterFrameAndTasks();
       expect(focusedControl()).toBe(`button ${editor.openerAgain}`);
+      if (field === "session route") {
+        if (returnedSessionOpener === undefined) {
+          throw new Error("the saved session route's returned opener was not captured");
+        }
+        const opener = screen.getByRole("button", { name: editor.openerAgain });
+        expect(opener).toBe(returnedSessionOpener);
+        expect(opener).toHaveFocus();
+      }
     } finally {
       unmount();
       agents.mockRestore();

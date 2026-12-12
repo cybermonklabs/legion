@@ -1,14 +1,13 @@
 import { actorActText, shortSessionId } from "@legion/contracts/actor-label";
 import { firstGrapheme } from "@legion/contracts/text-cut";
+import { Tooltip } from "@legion/design";
 import type { PersonValue } from "@legion/design/components/forms/types";
 import { useTooltips } from "@legion/design/components/surface";
-import { inlineWarningText } from "@legion/design/theme/classes";
 import { Fragment, type ReactNode, useContext, useMemo } from "react";
 import { UNSAFE_LocationContext, UNSAFE_NavigationContext } from "react-router-dom";
 import type { Actor, AskResolution } from "../../api/types";
 import { agentLiveStatusValue, personValue } from "../../components/form-adapters";
 import { type PageWords, usePageWords } from "../../components/tooltips";
-import { pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
 import { type AgentRegistry, type AgentState, useAgentRegistry } from "./agent-registry";
 import { isPlainClick, opensInThisTab } from "./picture-lightbox";
@@ -110,26 +109,22 @@ export function AgentUnresponsiveNote({
   }
   const seen = lastSeen === undefined ? undefined : new Date(lastSeen).toISOString();
   return (
-    <span
-      // Inside `NoTooltips` the words are the new issue page's warning, its waiting orange,
-      // and the note narrows to its line rather than keep its width, since it holds the
-      // heartbeat's instant, a value that wraps there.
-      className={`${className === undefined ? "" : `${className} `}${tooltips ? "shrink-0" : "min-w-0 max-w-full"} text-xs ${tooltips ? inlineWarningText : pageStateText.waiting}`}
-      data-testid="agent-unresponsive"
-      title={
-        tooltips
-          ? `This session has missed its heartbeats${seen === undefined ? "" : ` since ${new Date(seen).toLocaleString()}`}. It has not ended: it keeps its roles and claims, and ${UNRESPONSIVE_KEEPS_MESSAGES}.`
-          : undefined
-      }
+    <Tooltip
+      content={`This session has missed its heartbeats${seen === undefined ? "" : ` since ${new Date(seen).toLocaleString()}`}. It has not ended: it keeps its roles and claims, and ${UNRESPONSIVE_KEEPS_MESSAGES}.`}
     >
-      Unresponsive
-      {seen === undefined ? null : (
-        <>
-          {" "}
-          · seen <Timestamp at={seen} />
-        </>
-      )}
-    </span>
+      <span
+        className={`${className === undefined ? "" : `${className} `}${tooltips ? "shrink-0" : "min-w-0 max-w-full"} type-meta text-attention`}
+        data-testid="agent-unresponsive"
+      >
+        Unresponsive
+        {seen === undefined ? null : (
+          <>
+            {" "}
+            · seen <Timestamp at={seen} />
+          </>
+        )}
+      </span>
+    </Tooltip>
   );
 }
 
@@ -524,26 +519,11 @@ export function AskResolutionLine({
  */
 export type AgentPart = string | AgentRef;
 
-/** Draws `AgentPart`s in a line of text: each text part as is (or through `text`, which the
- *  host uses to mark up its own text), each agent part as an inline `AgentName`. */
-export function AgentParts({
-  parts,
-  text,
-}: {
-  parts: readonly AgentPart[];
-  text?: (part: string, index: number) => ReactNode;
-}): ReactNode {
+/** Draws text as written and agents as inline names. */
+export function AgentParts({ parts }: { parts: readonly AgentPart[] }): ReactNode {
   return parts.map((part, index) => (
     <Fragment key={index}>
-      {typeof part === "string" ? (
-        text === undefined ? (
-          part
-        ) : (
-          text(part, index)
-        )
-      ) : (
-        <AgentName {...part} inline />
-      )}
+      {typeof part === "string" ? part : <AgentName {...part} inline />}
     </Fragment>
   ));
 }

@@ -141,7 +141,9 @@ test("ActivityTab names a session author by its registered title", async () => {
     const list = await screen.findByRole("list", { name: "Issue activity" });
     const name = await within(list).findByRole("link", { name: "Reviewing PR #1478" });
     expect(name).toHaveAttribute("href", "/agents/e2e-long-title-session/live");
-    expect(name.closest("[title]")?.getAttribute("title")).toBe("Reviewing PR #1478");
+    const user = userEvent.setup();
+    await user.hover(name);
+    expect((await screen.findByRole("tooltip")).textContent).toBe("Reviewing PR #1478");
     expect(within(list).queryByText(/^session:/)).not.toBeInTheDocument();
   } finally {
     view.unmount();

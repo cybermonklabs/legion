@@ -1,13 +1,6 @@
-import {
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-} from "@legion/design/theme/shell-classes";
 import { type ReactNode, useRef, useState } from "react";
 import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
-import { pageFailedText, pagePaperBg } from "../../theme/classes";
-import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -166,11 +159,11 @@ export function IssueHeader({
           from the first pixel the page scrolls, and its soft shadow under it past 40 px; at the
           page's top, and where it scrolls away, neither (`useIdentityBlock`). */}
       <div
-        className={`z-20 flex min-w-0 flex-col px-3.5 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-7 min-[761px]:pt-[7px] min-[761px]:pb-px ${pagePaperBg} ${pageInkText} ${
+        className={`z-popup flex min-w-0 flex-col bg-bg px-3 pt-2 pb-1 text-text min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-6 min-[761px]:pb-px ${
           condensed
-            ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
+            ? "shadow-[0_1px_0_var(--color-border),var(--shadow-popup)]"
             : scrolled
-              ? "shadow-[0_1px_0_var(--color-page-line)]"
+              ? "shadow-[0_1px_0_var(--color-border)]"
               : ""
         }`}
         data-identity-block=""
@@ -178,7 +171,7 @@ export function IssueHeader({
       >
         {isClosed ? (
           <p
-            className={`mb-1 rounded-lg border px-3 py-1 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+            className="mb-1 rounded-card border border-attention bg-attention-tint px-3 py-1 type-body text-attention"
             {...pageChrome}
           >
             {STATE_LINES.closed}
@@ -192,7 +185,7 @@ export function IssueHeader({
         />
         <IssueTitleRow drafts={drafts} isClosed={isClosed} />
         {drafts.titleError === null ? null : (
-          <p className={`text-sm ${pageFailedText}`} id="issue-title-help">
+          <p className="type-body text-danger" id="issue-title-help">
             {drafts.titleError}
           </p>
         )}
@@ -207,9 +200,9 @@ export function IssueHeader({
       />
       {/* What the page says in answer to a write of the reader's, under the line it came from:
           drawn only while there is one, so the header is its three lines otherwise. */}
-      <div className="flex min-w-0 flex-col gap-1 px-3.5 empty:hidden min-[761px]:px-7">
+      <div className="flex min-w-0 flex-col gap-1 px-3 empty:hidden min-[761px]:px-6">
         {writes.statusSaving ? (
-          <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>
+          <span className="block type-meta text-text-muted" role="status" {...pageChrome}>
             {pendingStatus === "done"
               ? ANSWER_LINES.saving_close
               : pendingStatus === "backlog" && isClosed
@@ -230,7 +223,7 @@ export function IssueHeader({
           pending={writes.pin.isPending}
         />
         {writes.titleRefusal !== null ? (
-          <p className={`text-sm ${pageFailedText}`} id="issue-title-error" role="alert">
+          <p className="type-body text-danger" id="issue-title-error" role="alert">
             {writes.titleRefusal}
           </p>
         ) : null}
@@ -248,7 +241,7 @@ export function IssueHeader({
         />
         <IssueStatusNotes
           issueKey={issue.key}
-          noteClassName={`text-sm ${pageFailedText}`}
+          noteClassName="type-body text-danger"
           statusMove={writes.statusMove}
         />
       </div>

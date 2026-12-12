@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import { CopyButton } from "@legion/design/components/CopyButton";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,13 +13,6 @@ import { flushSync } from "react-dom";
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
-import { pageHeaderControl, pageRowAct } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
 import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
@@ -114,15 +108,15 @@ export function FocusedNodeFacts({
   const handlesOpen = handlesOn === node.id;
   return (
     <section
-      className={`border-b pb-2 ${pageLineBorder}`}
+      className="border-b border-border pb-2"
       data-focused-node={node.id}
       data-testid="focused-node-facts"
       ref={section}
     >
-      <h2 className={`text-sm font-semibold ${pageInkText}`} {...pageChrome}>
+      <h2 className="type-body font-semibold text-text" {...pageChrome}>
         {PROPERTY_LABELS.focused_node}
       </h2>
-      <dl className="mt-1 flex min-w-0 flex-col gap-1 text-sm">
+      <dl className="mt-1 flex min-w-0 flex-col gap-1 type-body">
         {node.type === "issue" ? (
           <Fact label={sentenceCase(NODE_TYPE_NAMES.issue)} value={issueTitle} />
         ) : (
@@ -140,15 +134,16 @@ export function FocusedNodeFacts({
         ) : (
           <FactRow label={CONTROL_LABELS.written_by}>
             <dd className="flex min-w-0 flex-col items-start gap-1">
-              <button
+              <Button
                 aria-expanded={handlesOpen}
-                className={`dispatch-inline-link min-w-0 break-words text-left ${pageInkText} ${pageRowAct}`}
+                className="dispatch-inline-link min-w-0 break-words text-left"
                 onClick={() => setHandlesOn(handlesOpen ? undefined : node.id)}
                 type="button"
+                variant="ghost"
                 {...authorText}
               >
                 {agentText.author(asker)}
-              </button>
+              </Button>
               {handlesOpen ? <AskerHandles asker={asker} /> : null}
             </dd>
           </FactRow>
@@ -190,7 +185,7 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
   const title = asker.origin?.session_title?.trim();
   const tmux = asker.origin?.tmux;
   return (
-    <span className="flex min-w-0 flex-wrap items-center gap-x-1.5">
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2">
       <CopyButton value={asker.id} what="session ID">
         <span {...pageChrome}>{CONTROL_LABELS.session_id}</span>
       </CopyButton>
@@ -420,7 +415,7 @@ function ItemControls({
   // back. A repeat press while the write is out does nothing: the queue ignores a repeat of the
   // action it is sending (`useCommentActionQueue`), and a delivery's Retry returns while its
   // write, or the reads that write set off, are out.
-  const control = `${pageHeaderControl} aria-busy:opacity-50`;
+  const control = "aria-busy:opacity-50";
   const deliveries: Delivery[] = [
     ...(comment?.deliveries ?? []).map((row) => {
       const mode = deliveryMode(row.delivery) ?? "steer";
@@ -495,7 +490,7 @@ function ItemControls({
       onKeyDown={hear}
     >
       <p className="flex flex-wrap items-center gap-2" data-focused-controls="">
-        <button
+        <Button
           aria-pressed={pinned}
           className={control}
           onClick={() =>
@@ -509,9 +504,9 @@ function ItemControls({
           {...pageChrome}
         >
           {pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
-        </button>
+        </Button>
         {!isClosed && head && comment !== undefined ? (
-          <button
+          <Button
             aria-busy={pending || undefined}
             className={control}
             onClick={() =>
@@ -522,12 +517,12 @@ function ItemControls({
             {...pageChrome}
           >
             {comment.resolved ? CONTROL_LABELS.reopen_thread : CONTROL_LABELS.resolve}
-          </button>
+          </Button>
         ) : null}
         {!isClosed && head && undecided && !orphaned ? (
           <>
             {anchored ? (
-              <button
+              <Button
                 aria-busy={pending || undefined}
                 className={control}
                 onClick={() => actions.mutateItem({ id: item.id, kind: "accept" })}
@@ -535,9 +530,9 @@ function ItemControls({
                 {...pageChrome}
               >
                 {CONTROL_LABELS.accept}
-              </button>
+              </Button>
             ) : null}
-            <button
+            <Button
               aria-busy={pending || undefined}
               className={control}
               onClick={() => actions.mutateItem({ id: item.id, kind: "reject" })}
@@ -545,7 +540,7 @@ function ItemControls({
               {...pageChrome}
             >
               {CONTROL_LABELS.reject}
-            </button>
+            </Button>
           </>
         ) : null}
         {!isClosed &&
@@ -554,14 +549,14 @@ function ItemControls({
         comment !== undefined &&
         writer !== undefined &&
         !threads ? (
-          <button
+          <Button
             className={control}
             onClick={() => writer.edit(comment.id, comment.body)}
             type="button"
             {...pageChrome}
           >
             {CONTROL_LABELS.edit}
-          </button>
+          </Button>
         ) : null}
       </p>
       {/* The ask card's own control, as the old conversation drew it on this page, in the card's
@@ -573,7 +568,7 @@ function ItemControls({
         </div>
       )}
       {deliveries.length === 0 ? null : (
-        <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
+        <ul className="flex flex-col gap-1 type-meta text-text-muted" data-deliveries="">
           {deliveries.map((delivery) => {
             const guidance = failureGuidance(delivery, delivery.surface);
             return (
@@ -604,7 +599,7 @@ function ItemControls({
                     : ` · ${guidance === undefined ? delivery.error : withGuidance(delivery.error, guidance)}`}
                 </span>
                 {isSafeRetry(delivery) ? (
-                  <button
+                  <Button
                     aria-busy={retry.isPending || undefined}
                     className={control}
                     onClick={() => {
@@ -614,7 +609,7 @@ function ItemControls({
                     {...pageChrome}
                   >
                     {CONTROL_LABELS.retry}
-                  </button>
+                  </Button>
                 ) : null}
               </li>
             );
@@ -664,7 +659,7 @@ function FactRow({ children, label }: { children: ReactNode; label: string }): R
     <>
       {" "}
       <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-        <dt className={`font-medium ${pageQuietText}`} {...pageChrome}>
+        <dt className="font-medium text-text-muted" {...pageChrome}>
           {label}:
         </dt>{" "}
         {children}

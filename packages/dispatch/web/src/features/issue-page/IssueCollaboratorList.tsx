@@ -1,17 +1,15 @@
 import type { LegionRole } from "@legion/contracts";
 import { isLegionRole } from "@legion/contracts/legion-roles";
+import { ItemRow } from "@legion/design/components/Row";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
-import type { IssueCollaboratorPerson } from "../../api/types";
-import { pagePaperBg } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-} from "../../theme/shell-classes";
+import type {
+  IssueCollaboratorAgent,
+  IssueCollaboratorLegionAgent,
+  IssueCollaboratorPerson,
+} from "../../api/types";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
@@ -30,27 +28,60 @@ const REASON_WORDS: Readonly<
 
 function SectionHeading({ children }: { children: ReactNode }): ReactNode {
   return (
-    <h2 className={`text-sm font-semibold ${pageMutedText}`} {...pageChrome}>
+    <h2 className="type-body font-semibold text-text-muted" {...pageChrome}>
       {children}
     </h2>
   );
 }
 
-/** One collaborator's row: who, then the line that says how they worked the issue, on the
- *  page's paper inside its line. `data-collaborator` marks the row's own name, which a test
- *  selects instead of the row's shape, since the detail line can name another session (the one
- *  that replaced this row's). */
-function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNode {
+type CollaboratorRowValue =
+  | {
+      readonly kind: "legion";
+      readonly agent: IssueCollaboratorLegionAgent;
+      readonly replacementTitle: string | undefined;
+    }
+  | { readonly kind: "agent"; readonly agent: IssueCollaboratorAgent }
+  | { readonly kind: "person"; readonly person: IssueCollaboratorPerson };
+
+function Row({ value }: { value: CollaboratorRowValue }): ReactNode {
   return (
-    <li className={`min-w-0 rounded-lg border p-3 break-words ${pageLineBorder} ${pagePaperBg}`}>
-      <div className={`min-w-0 font-medium ${pageInkText}`} data-collaborator="">
-        {name}
-      </div>
-      <div
-        className={`mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm ${pageMutedText}`}
-      >
-        {detail}
-      </div>
+    <li className="min-w-0">
+      <ItemRow className="border border-border bg-surface p-3 break-words">
+        <div className="min-w-0 font-medium text-text" data-collaborator="">
+          {value.kind === "person" ? (
+            value.person.login
+          ) : (
+            <AgentName
+              sessionId={value.agent.session_id}
+              storedTitle={value.agent.title ?? undefined}
+            />
+          )}
+        </div>
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 type-body text-text-muted">
+          {value.kind === "legion" ? (
+            <>
+              <span>
+                <span {...pageChrome}>{CONTROL_LABELS.collaborator_started}</span>{" "}
+                <Timestamp at={value.agent.legion.started_at} />
+              </span>
+              {value.agent.legion.replaced_by === null ? null : (
+                <span data-replaced-by={value.agent.legion.replaced_by}>
+                  <span {...pageChrome}>{CONTROL_LABELS.collaborator_replaced_by}</span>{" "}
+                  <AgentName
+                    inline
+                    sessionId={value.agent.legion.replaced_by}
+                    storedTitle={value.replacementTitle}
+                  />
+                </span>
+              )}
+            </>
+          ) : value.kind === "agent" ? (
+            <Worked lastAt={value.agent.last_at} reasons={value.agent.reasons} />
+          ) : (
+            <Worked lastAt={value.person.last_at} reasons={value.person.reasons} />
+          )}
+        </div>
+      </ItemRow>
     </li>
   );
 }
@@ -123,7 +154,7 @@ export function IssueCollaboratorList({
   if (query.data === undefined) {
     return (
       failure ?? (
-        <p className={`text-sm ${pageQuietText}`} {...pageChrome}>
+        <p className="type-body text-text-muted" {...pageChrome}>
           {ANSWER_LINES.loading_collaborators}
         </p>
       )
@@ -140,12 +171,12 @@ export function IssueCollaboratorList({
   return (
     <section aria-label={PROPERTY_LABELS.collaborators} className="min-w-0 space-y-6">
       {unavailable ? (
-        <p className={`text-sm ${pageMutedText}`} role="status" {...pageChrome}>
+        <p className="type-body text-text-muted" role="status" {...pageChrome}>
           {STATE_LINES.legion_record_unreadable}
         </p>
       ) : null}
       {empty && !unavailable ? (
-        <p className={`text-sm ${pageQuietText}`} {...pageChrome}>
+        <p className="type-body text-text-muted" {...pageChrome}>
           {EMPTY_STATE_LINES.no_collaborators}
         </p>
       ) : null}
@@ -163,42 +194,21 @@ export function IssueCollaboratorList({
               const word = isLegionRole(role) ? ROLE_WORDS[role] : role;
               return (
                 <section aria-label={word} className="space-y-2" key={role}>
-                  <h3
-                    className={`text-xs font-semibold uppercase ${pageQuietText}`}
-                    {...pageChrome}
-                  >
+                  <h3 className="type-meta font-semibold uppercase text-text-muted" {...pageChrome}>
                     {word}
                   </h3>
                   <ul className="space-y-2">
                     {entries.map((agent) => (
                       <Row
-                        detail={
-                          <>
-                            <span>
-                              <span {...pageChrome}>{CONTROL_LABELS.collaborator_started}</span>{" "}
-                              <Timestamp at={agent.legion.started_at} />
-                            </span>
-                            {agent.legion.replaced_by === null ? null : (
-                              <span data-replaced-by={agent.legion.replaced_by}>
-                                <span {...pageChrome}>
-                                  {CONTROL_LABELS.collaborator_replaced_by}
-                                </span>{" "}
-                                <AgentName
-                                  inline
-                                  sessionId={agent.legion.replaced_by}
-                                  storedTitle={titles.get(agent.legion.replaced_by)}
-                                />
-                              </span>
-                            )}
-                          </>
-                        }
                         key={agent.session_id}
-                        name={
-                          <AgentName
-                            sessionId={agent.session_id}
-                            storedTitle={agent.title ?? undefined}
-                          />
-                        }
+                        value={{
+                          kind: "legion",
+                          agent,
+                          replacementTitle:
+                            agent.legion.replaced_by === null
+                              ? undefined
+                              : titles.get(agent.legion.replaced_by),
+                        }}
                       />
                     ))}
                   </ul>
@@ -217,13 +227,7 @@ export function IssueCollaboratorList({
           <SectionHeading>{CONTROL_LABELS.collaborators_others}</SectionHeading>
           <ul className="space-y-2" ref={otherPages.list}>
             {sections.others.slice(0, otherPages.drawn).map((agent) => (
-              <Row
-                detail={<Worked lastAt={agent.last_at} reasons={agent.reasons} />}
-                key={agent.session_id}
-                name={
-                  <AgentName sessionId={agent.session_id} storedTitle={agent.title ?? undefined} />
-                }
-              />
+              <Row key={agent.session_id} value={{ kind: "agent", agent }} />
             ))}
           </ul>
           {otherPages.more(sections.others.length)}
@@ -234,11 +238,7 @@ export function IssueCollaboratorList({
           <SectionHeading>{CONTROL_LABELS.collaborators_people}</SectionHeading>
           <ul className="space-y-2" ref={peoplePages.list}>
             {sections.people.slice(0, peoplePages.drawn).map((person) => (
-              <Row
-                detail={<Worked lastAt={person.last_at} reasons={person.reasons} />}
-                key={person.login}
-                name={person.login}
-              />
+              <Row key={person.login} value={{ kind: "person", person }} />
             ))}
           </ul>
           {peoplePages.more(sections.people.length)}

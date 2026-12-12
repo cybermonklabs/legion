@@ -4,14 +4,21 @@ import {
   SHELL_INPUT_CAPABILITY,
 } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  Tooltip,
+} from "@legion/design";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { useFootInset } from "@legion/design/hooks/useFootInset";
-import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/shell/useDialog";
+import { DIALOG_RETURN_ATTRIBUTE } from "@legion/design/components/dialog-stack";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   canvasText,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
@@ -257,12 +264,12 @@ function slashHint(hasCommands: boolean): string {
  */
 export function AgentConversationPage({
   front,
-  paneControls,
+  children,
   sessionId,
 }: {
   /** A visible pane marks replies read. A mounted view behind it does not. */
   front: boolean;
-  paneControls?: ReactNode;
+  children?: ReactNode;
   /** The session this view shows. It comes from the shell, not from the route: the view outlives
    *  the address that opened it. */
   sessionId: string;
@@ -550,36 +557,38 @@ export function AgentConversationPage({
         className="flex flex-wrap items-center gap-x-3 gap-y-1"
         data-testid="agent-view-header"
       >
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/agents">
+        <Link className={`type-body ${linkText} ${linkHoverText}`} to="/agents">
           ← Agents
         </Link>
         {/* This is that agent's own live conversation, so its name links nowhere: `AgentName`
             draws it, with its running state, without a link. */}
-        <h1 className={`min-w-0 truncate text-lg font-semibold ${textPrimaryOnCanvas}`}>
+        <h1 className={`min-w-0 truncate type-title font-semibold ${textPrimaryOnCanvas}`}>
           <AgentName kind="static" sessionId={sessionId} storedTitle={undefined} />
         </h1>
         {presence === undefined ? null : (
-          <span className="flex items-center gap-1.5" title={presence.title}>
-            <span
-              aria-hidden="true"
-              className={`inline-block h-2 w-2 rounded-full ${presence.dot}`}
-            />
-            <span className={`text-xs ${textMutedOnCanvas}`}>
-              {presence.kind === "connection" ? (
-                <span className="sr-only">Connection: </span>
-              ) : null}
-              {presence.label}
+          <Tooltip content={presence.title} keepTrigger>
+            <span className="flex items-center gap-2" data-testid="agent-view-presence">
+              <span
+                aria-hidden="true"
+                className={`inline-block h-2 w-2 rounded-full ${presence.dot}`}
+              />
+              <span className={`type-meta ${textMutedOnCanvas}`}>
+                {presence.kind === "connection" ? (
+                  <span className="sr-only">Connection: </span>
+                ) : null}
+                {presence.label}
+              </span>
             </span>
-          </span>
+          </Tooltip>
         )}
         {current ? null : refilling ? (
-          <AgentListRefilling className={`text-xs ${textMutedOnCanvas}`} />
+          <AgentListRefilling className={`type-meta ${textMutedOnCanvas}`} />
         ) : isPending ? (
-          <span className={`text-xs ${textMutedOnCanvas}`} data-testid="agent-list-loading">
+          <span className={`type-meta ${textMutedOnCanvas}`} data-testid="agent-list-loading">
             Loading the live session list…
           </span>
         ) : (
-          <span className={`text-xs ${dangerText}`} data-testid="agent-list-unreachable">
+          <span className={`type-meta ${dangerText}`} data-testid="agent-list-unreachable">
             Could not check the live session list — Envoy listener unreachable.
           </span>
         )}
@@ -595,26 +604,26 @@ export function AgentConversationPage({
           pinned={pinned}
           title={pinned ? "Unpin agent" : "Pin agent"}
         />
-        {paneControls}
+        {children}
       </header>
       {stored.isError ? (
-        <p className={`mt-2 text-sm ${dangerText}`}>
+        <p className={`mt-2 type-body ${dangerText}`}>
           Could not load your messages with this session.
         </p>
       ) : null}
       {status === "unavailable" ? (
-        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-stream-unavailable">
+        <p className={`mt-2 type-body ${dangerText}`} data-testid="agent-stream-unavailable">
           This Dispatch cannot reach the session's conversation.
         </p>
       ) : null}
       {/* A line of the page, not of a send, so it stays after a send to the session fails. */}
       {current && agent !== undefined && noDelivery !== undefined ? (
-        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-takes-no-messages">
+        <p className={`mt-2 type-body ${dangerText}`} data-testid="agent-takes-no-messages">
           {noDelivery}
         </p>
       ) : null}
       {switchRefusal === null ? null : (
-        <p className={`mt-2 text-sm ${dangerText}`} data-testid="agent-send-error">
+        <p className={`mt-2 type-body ${dangerText}`} data-testid="agent-send-error">
           {/* A switch the reader stopped, or whose key ran out, may have reached the session.
               The header offers no Retry of it: picking again is a switch of its own, under a
               key of its own, so the error's words - a composer's Retry - are not said here. */}
@@ -675,24 +684,28 @@ export function AgentConversationPage({
         />
       </ErrorBoundary>
       <div className={`shrink-0 ${HIDDEN_WITH_KEYBOARD}`} ref={footerRef}>
-        <div className="mt-2 flex items-center gap-2 text-xs" data-testid="agent-composer-footer">
+        <div className="mt-2 flex items-center gap-2 type-meta" data-testid="agent-composer-footer">
           <div
             className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1"
             data-testid="agent-composer-facts"
           >
-            <select
-              aria-label="Delivery mode"
-              className={`min-h-8 shrink-0 rounded-lg px-2 py-1 text-xs ${inputClasses(false)}`}
-              data-testid="agent-delivery-picker"
-              onChange={(event) => setPicked(event.target.value as MessageDeliveryMode)}
-              value={mode}
-            >
-              {modes.map((candidate) => (
-                <option key={candidate} value={candidate}>
-                  {MODE_LABELS[candidate]}
-                </option>
-              ))}
-            </select>
+            <Select<MessageDeliveryMode> items={MODE_LABELS} onValueChange={setPicked} value={mode}>
+              <SelectTrigger
+                sizing="content"
+                aria-label="Delivery mode"
+                className="min-h-8 w-auto shrink-0 px-2 py-1 type-meta"
+                data-testid="agent-delivery-picker"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup aria-label="Delivery mode" side="top">
+                {modes.map((candidate) => (
+                  <SelectItem key={candidate} value={candidate}>
+                    {MODE_LABELS[candidate]}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
             {/* A claim that the session is gone starts only from a current list. The header's
                 presence and the transcript's line keep that fact through a failed read, from the
                 kept rows of the last read that returned a list; this line waits for a current one,
@@ -704,13 +717,14 @@ export function AgentConversationPage({
             ) : null}
             {agent === undefined ? null : (
               <span className="flex min-w-0 flex-1 basis-48 items-center gap-x-3">
-                <span
-                  className={`min-w-0 truncate ${textMutedOnCanvas}`}
-                  data-testid="agent-footer-machine"
-                  title={`The machine this session runs on: ${agent.host}`}
-                >
-                  {agent.host}
-                </span>
+                <Tooltip content={`The machine this session runs on: ${agent.host}`}>
+                  <span
+                    className={`min-w-0 truncate ${textMutedOnCanvas}`}
+                    data-testid="agent-footer-machine"
+                  >
+                    {agent.host}
+                  </span>
+                </Tooltip>
                 {/* The flex item the ellipsis applies to is the span inside, not this one
                     (`packages/dispatch/AGENTS.md`): a flex container never draws one on its own
                     text. `min-w-24` keeps a shortened directory readable: the machine gives way
@@ -741,12 +755,16 @@ export function AgentConversationPage({
             {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
           >
             <ContextRing
-              onOpenChange={(next) => setPanel(next ? "context" : null)}
+              onOpenChange={(next) =>
+                setPanel((current) => (next ? "context" : current === "context" ? null : current))
+              }
               open={panel === "context"}
               usage={conversation.context}
             />
             <MessageBoxHelp
-              onOpenChange={(next) => setPanel(next ? "help" : null)}
+              onOpenChange={(next) =>
+                setPanel((current) => (next ? "help" : current === "help" ? null : current))
+              }
               open={panel === "help"}
               supportsShellInput={supportsShellInput}
             />

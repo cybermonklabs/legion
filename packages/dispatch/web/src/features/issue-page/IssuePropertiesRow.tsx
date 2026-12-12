@@ -1,25 +1,18 @@
-import { bgTransparent } from "@legion/design/theme/classes";
-import { focusVisibleRing } from "@legion/design/theme/shell-classes";
+import {
+  Button,
+  FoundationChip,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+  Status,
+} from "@legion/design";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { approvalPillClassName } from "../../components/approval-pill";
-import { StatusGlyph } from "../../components/StatusGlyph";
-import { statusGlyph, statusTone } from "../../components/status-glyph";
-import {
-  pageLabelChip,
-  pageSegmentBg,
-  pageSegmentProgressBg,
-  pageWaitingBg,
-  pageWaitingChip,
-} from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageQuietText,
-  pageSegmentDoneBg,
-} from "../../theme/shell-classes";
+import { issueStatusValue } from "../../components/form-adapters";
 import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { waitingOnHuman } from "../inbox/BlockedOnYou";
@@ -104,36 +97,31 @@ export function IssuePropertiesRow({
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 min-[761px]:pt-0.5 min-[761px]:pb-[7px] ${pageLineBorder} ${pageMutedText}`}
+      className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-3 pt-1 pb-2 type-body text-text-muted min-[761px]:px-6"
       data-testid="issue-state-actions"
     >
-      {/* The prototype's `.pill`: the status's shape and word inside a rule of its colour. The
-          rule is drawn inside the pill's box, so the select can fill that box: 24 px tall at
-          every width, the least a target may be (WCAG 2.5.8). The shape is an svg and not text,
-          since the page's typeface lacks ◐; it hides itself from assistive technology and holds
-          no words, so its span only centres it on the pill while the select stretches. */}
-      <label
-        className={`inline-flex min-h-6 shrink-0 items-stretch gap-1 rounded-full px-2 text-xs leading-[18px] font-semibold shadow-[inset_0_0_0_1px_currentColor] ${statusTone(status)}`}
+      <Select<string>
+        disabled={isClosed}
+        onValueChange={(next) => {
+          // The list reports a pick of the status it already shows as well, and that pick is no
+          // change to write.
+          if (next !== null && next !== status) writes.pickStatus(next);
+        }}
+        value={status}
       >
-        <span className="self-center">
-          <StatusGlyph glyph={statusGlyph(status)} />
-        </span>
-        {/* Sized to the status it shows, as the prototype's pill is; a browser with no
-            `field-sizing` draws the select at its longest option, which is its own width. */}
-        <select
-          aria-label={PROPERTY_LABELS.status}
-          className={`min-w-0 cursor-pointer appearance-none font-inherit outline-none [field-sizing:content] disabled:cursor-not-allowed disabled:opacity-50 ${bgTransparent} ${focusVisibleRing}`}
-          disabled={isClosed}
-          onChange={(event) => writes.pickStatus(event.target.value)}
-          value={status}
-        >
+        <SelectTrigger aria-label={PROPERTY_LABELS.status} className="shrink-0" sizing="content">
+          <SelectValue>
+            <Status value={issueStatusValue(status)} />
+          </SelectValue>
+        </SelectTrigger>
+        <SelectPopup aria-label={PROPERTY_LABELS.status}>
           {selectableStatuses.map((choice) => (
-            <option key={choice} value={choice}>
+            <SelectItem key={choice} value={choice}>
               {statusLabel(choice)}
-            </option>
+            </SelectItem>
           ))}
-        </select>
-      </label>
+        </SelectPopup>
+      </Select>
       {/* The priority and the assignee stay enabled while another write is in flight and queue a
           pick behind it, as the status does and as their own controls say: a press straight out
           of the title's editor lands on them. */}
@@ -153,24 +141,26 @@ export function IssuePropertiesRow({
       <ChildrenProgress childIssues={issue.children ?? []} />
       {waiting.length > 0 ? (
         // The prototype's `.waitchip`: a control, because the reader acts on what it counts.
-        <button
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-xs leading-[22px] font-semibold ${pageWaitingChip} ${focusVisibleRing}`}
+        <Button
+          className="shrink-0"
           data-testid="issue-whose-turn"
           onClick={pressCount}
-          type="button"
+          variant="ghost"
           {...pageChrome}
         >
-          <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${pageWaitingBg}`} />
-          {/* The words are one item, so the flex gap is the dot's alone: as items of their own,
-              the brackets and the number each took the gap and the count drew "Waiting on
-              you ( 2 )". */}
-          <span>
-            {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{waiting.length}</span>)
+          <span className="inline-flex items-center gap-1 rounded-full border border-attention bg-attention-tint px-2 type-meta text-attention">
+            <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-attention" />
+            {/* The words are one item, so the flex gap is the dot's alone: as items of their own,
+                the brackets and the number each took the gap and the count drew "Waiting on
+                you ( 2 )". */}
+            <span>
+              {PROPERTY_LABELS.waiting_on_you} (<span {...authorText}>{waiting.length}</span>)
+            </span>
           </span>
-        </button>
+        </Button>
       ) : agentsTurn > 0 && knowsWhoseTurn ? (
         <span
-          className={`inline-flex shrink-0 items-center text-xs leading-[22px] font-semibold ${pageQuietText}`}
+          className="inline-flex shrink-0 items-center type-meta text-text-muted"
           data-testid="issue-whose-turn"
           {...pageChrome}
         >
@@ -226,9 +216,10 @@ export function IssuePropertiesRow({
   );
 }
 
-/** How many segments the bar draws one child each before it is one bar instead: past this the
- *  segments, sharing the bar's 48 px at 760 px and below with a 2 px gap between each two, are
- *  each under 2 px wide, too narrow to tell one child from the next. */
+/** How many segments the bar draws one child each before it is one bar instead. A segment is
+ *  never narrower than the 4 px gap beside it, so segments widen the bar past its least width:
+ *  at this many, 12 segments and their 11 gaps take 92 px. Past this the bar is one bar at its
+ *  least width, filled to the share done. */
 const MOST_SEGMENTS = 12;
 
 /**
@@ -239,10 +230,11 @@ const MOST_SEGMENTS = 12;
  *
  * Each count draws "Children 3 of 24" and "All issues under it 3 of 24", with no "done" at any
  * width, and carries its whole sentence as its name, "3 of 24 children done", for a reader who
- * hears it; the bar is 48 px wide at 760 px and below and 64 px above, whatever the number of
- * children: up to `MOST_SEGMENTS` children share it as one segment each, and past that it is one
- * bar filled to the share done. That keeps the line of a large root - 24 children, a gated step
- * waiting on the reader, 20 labels - inside the header's height limits.
+ * hears it; the bar is at least 48 px wide at 760 px and below and 64 px above: up to
+ * `MOST_SEGMENTS` children share it as one segment each, none narrower than the gap between two,
+ * and past that it is one bar at that least width, filled to the share done. That keeps the line
+ * of a large root - 24 children, a gated step waiting on the reader, 20 labels - inside the
+ * header's height limits.
  */
 function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] }): ReactNode {
   if (childIssues.length === 0) return null;
@@ -281,12 +273,12 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
     // Two items from 761 px up; at 760 px and below one item, the direct count, the bar, then
     // the whole tree's count, so the line wraps around it rather than between the two, and the
     // item wraps inside itself only where a line is narrower than it, as at 320 px.
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 min-[761px]:contents">
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-2 min-[761px]:contents">
       {/* `role="img"`: a span's own name is not read, and an image's is, in place of what it
           draws, so the count is heard once, whole. */}
       <span
         aria-label={childrenName}
-        className={`inline-flex shrink-0 items-center gap-2 font-medium ${pageInkText}`}
+        className="inline-flex shrink-0 items-center gap-2 font-medium text-text"
         data-testid="issue-progress-children"
         role="img"
         {...pageChrome}
@@ -295,25 +287,22 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
           {CONTROL_LABELS.children} <span {...authorText}>{done}</span> {CONTROL_LABELS.count_of}{" "}
           <span {...authorText}>{childIssues.length}</span>
         </span>
-        <span aria-hidden="true" className="inline-flex w-12 shrink-0 gap-0.5 min-[761px]:w-16">
+        <span
+          aria-hidden="true"
+          className="inline-flex min-w-12 shrink-0 gap-1 min-[761px]:min-w-16"
+        >
           {childIssues.length > MOST_SEGMENTS ? (
-            <span
-              className={`relative block h-2 flex-1 overflow-hidden rounded-sm ${pageSegmentBg}`}
-            >
+            <span className="relative block h-2 flex-1 overflow-hidden rounded-control bg-border">
               <span
-                className={`absolute inset-y-0 left-0 block ${pageSegmentDoneBg}`}
+                className="absolute inset-y-0 left-0 block bg-success"
                 style={{ width: `${(100 * done) / childIssues.length}%` }}
               />
             </span>
           ) : (
             childIssues.map((child, index) => (
               <span
-                className={`block h-2 flex-1 rounded-sm ${
-                  index < done
-                    ? pageSegmentDoneBg
-                    : index < done + moving
-                      ? pageSegmentProgressBg
-                      : pageSegmentBg
+                className={`block h-2 min-w-1 flex-1 rounded-control ${
+                  index < done ? "bg-success" : index < done + moving ? "bg-progress" : "bg-border"
                 }`}
                 key={child.key}
               />
@@ -323,7 +312,7 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
       </span>
       <span
         aria-label={subtreeName}
-        className={`shrink-0 text-xs leading-5 ${pageMutedText}`}
+        className="shrink-0 type-meta text-text-muted"
         data-testid="issue-progress-subtree"
         role="img"
         {...pageChrome}
@@ -503,48 +492,48 @@ function HeaderLabels({
   const left = labels.length - (drawn?.shown ?? 0);
   return (
     <>
-      {/* One chip high - 20 px, the chip's 18 px line and its two borders, at any root size -
-          wrapping and clipped: a chip that does not fit goes onto a line that is not drawn. A
-          line always holds its first item, so that item is an empty one the height of a chip,
-          which takes no width and, by its margin, no gap: the first chip wraps too when it does
-          not fit. */}
+      {/* One chip high - the 20 px slot, which each chip takes too, at any root size - wrapping
+          and clipped: a chip that does not fit goes onto a line that is not drawn. A line always
+          holds its first item, so that item is an empty one the height of a chip, which takes no
+          width and, by its margin, no gap: the first chip wraps too when it does not fit. */}
       <div
-        className={`flex h-[20px] min-w-0 flex-[1_1_0] flex-wrap gap-1.5 overflow-hidden ${measuring ? "invisible" : ""}`}
+        className={`flex h-[var(--size-slot)] min-w-0 flex-[1_1_0] flex-wrap gap-1 overflow-hidden ${measuring ? "invisible" : ""}`}
         data-testid="issue-header-labels"
         ref={box}
         style={drawn?.boxMinWidth === undefined ? undefined : { minWidth: drawn.boxMinWidth }}
       >
-        <span aria-hidden="true" className="-mr-1.5 h-[20px] w-0 shrink-0" />
+        <span aria-hidden="true" className="-mr-1 h-[var(--size-slot)] w-0 shrink-0" />
         {labels.slice(0, drawn?.shown ?? labels.length).map((label) => (
+          // The chip takes no attribute of the page's, so the reading's mark and the author's
+          // stand on a box around it, as wide and as high as the chip.
           <span
-            className={`inline-flex shrink-0 items-center rounded-md border px-[7px] text-xs leading-[18px] font-medium whitespace-nowrap ${pageLabelChip}`}
+            className="flex shrink-0 whitespace-nowrap"
             data-header-label=""
             key={label}
             {...authorText}
           >
-            {label}
+            <FoundationChip className="h-[var(--size-slot)]">{label}</FoundationChip>
           </span>
         ))}
       </div>
       {left === 0 ? null : (
-        // 24 px tall at every width (WCAG 2.5.8). Tabular digits, so a count is as wide as any
-        // other of as many digits.
-        <button
-          className={`inline-flex min-h-6 shrink-0 items-center text-xs leading-5 font-semibold tabular-nums underline underline-offset-[3px] ${pageInkText} ${focusVisibleRing} ${measuring ? "invisible" : ""}`}
+        // Tabular digits, so a count is as wide as any other of as many digits.
+        <Button
+          className={`shrink-0 tabular-nums underline ${measuring ? "invisible" : ""}`}
           data-testid="issue-labels-left"
           onClick={onOpenAll}
           ref={count}
           style={drawn?.countWidth === undefined ? undefined : { minWidth: drawn.countWidth }}
-          type="button"
+          variant="ghost"
           {...pageChrome}
         >
           {/* One inline item for the words: a flex box drops the text that is only a space, and
               the count drew "+1label". */}
-          <span>
+          <span className="type-meta">
             +<span {...authorText}>{left}</span>{" "}
             {left === 1 ? CONTROL_LABELS.labels_left_one : CONTROL_LABELS.labels_left_many}
           </span>
-        </button>
+        </Button>
       )}
     </>
   );

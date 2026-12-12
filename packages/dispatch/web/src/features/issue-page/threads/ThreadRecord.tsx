@@ -1,3 +1,4 @@
+import { Button, Row } from "@legion/design";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { takesText } from "@legion/design/shell/keymap";
 import { placeInView } from "@legion/design/shell/readers-place";
@@ -22,7 +23,7 @@ import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
-import { depthStyle, ENTRY_CONTROL, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
+import { depthStyle, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
 import { nodeLink, type ThreadRecord } from "./thread-records";
@@ -238,7 +239,7 @@ export function OpenedRecord({
         depth={depth}
         {...(editing
           ? {
-              edit: (
+              children: (
                 <div {...authorText}>
                   <CommentEditBox
                     body={post.body}
@@ -301,12 +302,14 @@ export function OpenedRecord({
       }}
       ref={article}
     >
-      <h2 className={`text-[15px] font-semibold ${pageInkText}`} {...pageChrome}>
-        <KindWords text={threadRow(record, names)} />
-      </h2>
+      <Row>
+        <h2 className={`type-body font-semibold ${pageInkText}`} {...pageChrome}>
+          <KindWords text={threadRow(record, names)} />
+        </h2>
+      </Row>
       {record.onText && record.quote !== undefined ? (
         <blockquote
-          className={`border-l-2 pl-2 text-sm ${pageQuietText}`}
+          className={`border-l-2 pl-2 type-body ${pageQuietText}`}
           data-thread-quote=""
           {...authorText}
         >
@@ -318,7 +321,7 @@ export function OpenedRecord({
       {link === undefined ? null : (
         <p>
           <Link
-            className={`text-sm ${ROW_LINK} ${pageMutedText}`}
+            className={`type-body ${ROW_LINK} ${pageMutedText}`}
             data-thread-node-link=""
             to={link}
             {...pageChrome}
@@ -336,15 +339,15 @@ export function OpenedRecord({
               quote={{ answer: answerQuoteKey, record: recordQuoteRef }}
             />
             {askOpen ? null : (
-              <p className="flex gap-2 text-xs">
-                <button
-                  className={ENTRY_CONTROL}
+              <p className="flex gap-2 type-meta">
+                <Button
+                  variant="ghost"
+                  className="underline"
                   onClick={() => setOpen({ id: record.root.id, kind: "reply" })}
-                  type="button"
                   {...pageChrome}
                 >
                   {CONTROL_LABELS.reply}
-                </button>
+                </Button>
               </p>
             )}
             {newest.id === record.root.id ? <ReadMarkFoot markRef={markRef} /> : null}

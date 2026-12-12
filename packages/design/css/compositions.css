@@ -140,7 +140,7 @@
 /* The item row: the fold, a 16 px mark, 8 px, then the words, with the status place, the
    attribution and the actions at the first line's right end. Below a 900 px frame (D11) the
    status and the attribution stand on reserved lines of their own under the words. */
-.design-row-frame {
+.design-row-frame:not([data-row-sizing="content"]) {
   container-type: inline-size;
   container-name: item-row;
 }

@@ -1,10 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { render } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 import { relativeTimeLabel } from "./relative-time";
 import { Timestamp } from "./Timestamp";
 
-test("Timestamp renders the current relative label for a frozen clock", () => {
+test("Timestamp renders the current relative label for a frozen clock", async () => {
   const now = Date.parse("2026-09-10T12:00:00.000Z");
   const at = new Date(now - 5 * 60_000).toISOString();
   const nowSpy = spyOn(Date, "now").mockReturnValue(now);
@@ -14,7 +15,9 @@ test("Timestamp renders the current relative label for a frozen clock", () => {
     const time = view.getByText("5 minutes ago");
     expect(time.tagName).toBe("TIME");
     expect(time.getAttribute("dateTime")).toBe(at);
-    expect(time.getAttribute("title")).toBe(new Date(at).toLocaleString());
+    const user = userEvent.setup();
+    await user.hover(time);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(new Date(at).toLocaleString());
   } finally {
     view.unmount();
     nowSpy.mockRestore();
@@ -107,7 +110,7 @@ test("relativeTimeLabel leaves an unreadable timestamp without a label", () => {
   expect(relativeTimeLabel(at, NOW, "short")).toBeUndefined();
 });
 
-test("Timestamp with shortUnder draws both forms in one time, each keyed to the container, and keeps its instant", () => {
+test("Timestamp with shortUnder draws both forms in one time, each keyed to the container, and keeps its instant", async () => {
   const at = new Date(NOW - 45 * MINUTE).toISOString();
   const nowSpy = spyOn(Date, "now").mockReturnValue(NOW);
   const view = render(<Timestamp at={at} shortUnder="ask-body" />);
@@ -117,7 +120,9 @@ test("Timestamp with shortUnder draws both forms in one time, each keyed to the 
     expect(times).toHaveLength(1);
     const time = times[0];
     expect(time?.getAttribute("dateTime")).toBe(at);
-    expect(time?.getAttribute("title")).toBe(new Date(at).toLocaleString());
+    const user = userEvent.setup();
+    await user.hover(view.getByText("45 minutes ago"));
+    expect((await screen.findByRole("tooltip")).textContent).toBe(new Date(at).toLocaleString());
     const long = time?.querySelector('[data-time-form="long"]');
     const short = time?.querySelector('[data-time-form="short"]');
     expect(long?.textContent).toBe("45 minutes ago");

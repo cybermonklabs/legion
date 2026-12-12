@@ -4,6 +4,7 @@ import {
   sessionLabel,
   shortSessionId,
 } from "@legion/contracts/actor-label";
+import { Tooltip } from "@legion/design";
 import { useTooltips } from "@legion/design/components/surface";
 import { focusVisibleRing, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import { createContext, type MouseEventHandler, type ReactNode, useContext } from "react";
@@ -12,8 +13,6 @@ import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
   liveDotBg,
   offlineDotBorder,
-  pageInkText,
-  pageSegmentDoneBg,
   stalledDotBorder,
   unknownDotBorder,
 } from "../../theme/shell-classes";
@@ -123,12 +122,8 @@ export type AgentVariant = {
   replace?: boolean;
 };
 
-const LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
-
-/** `LINK_CLASS` inside `NoTooltips`: the new issue page's link, in the ink with its underline,
- *  since ink beside ink says link by the underline alone; the focus ring stays `main`'s, the
- *  application's one focus indicator. */
-const PAGE_LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${pageInkText} underline`;
+const LINK_CLASS = `rounded-control outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const UNDERLINED_LINK_CLASS = `rounded-control outline-none focus-visible:ring-2 ${focusVisibleRing} text-text underline`;
 
 const MARK_CLASS = "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle";
 
@@ -140,16 +135,6 @@ const STATE_MARK_CLASS: Record<AgentState, string> = {
   running: `${MARK_CLASS} ${liveDotBg}`,
   unknown: `${MARK_CLASS} border border-dashed ${unknownDotBorder}`,
   unresponsive: `${MARK_CLASS} border-2 border-solid ${stalledDotBorder}`,
-};
-
-/** `STATE_MARK_CLASS` inside `NoTooltips`, in the new issue page's colours:
- *  running is the passed green, unresponsive the waiting orange, and not running or unknown the
- *  not-run grey, in the same shapes, which say the state without colour. */
-const PAGE_STATE_MARK_CLASS: Record<AgentState, string> = {
-  "not-running": `${MARK_CLASS} border-2 border-solid border-page-not-run`,
-  running: `${MARK_CLASS} ${pageSegmentDoneBg}`,
-  unknown: `${MARK_CLASS} border border-dashed border-page-not-run`,
-  unresponsive: `${MARK_CLASS} border-2 border-solid border-page-waiting`,
 };
 
 const STATE_LABEL: Record<AgentState, string> = {
@@ -208,12 +193,13 @@ function AgentStateMark({
   // the mark's accessible name instead, so nothing is kept for a pointer alone; the shape says
   // the state to everyone either way.
   return (
-    <span
-      aria-label={tooltips ? words.labels[state] : reading}
-      className={(tooltips ? STATE_MARK_CLASS : PAGE_STATE_MARK_CLASS)[state]}
-      role="img"
-      title={tooltips ? reading : undefined}
-    />
+    <Tooltip content={reading} keepTrigger>
+      <span
+        aria-label={tooltips ? words.labels[state] : reading}
+        className={STATE_MARK_CLASS[state]}
+        role="img"
+      />
+    </Tooltip>
   );
 }
 
@@ -234,7 +220,6 @@ interface DrawnSession {
   readonly page: PageWords | null;
   readonly sessionId: string;
   readonly state: AgentState;
-  readonly tooltips: boolean;
 }
 
 function useDrawnSession(subject: SessionRef): DrawnSession {
@@ -250,12 +235,11 @@ function useDrawnSession(subject: SessionRef): DrawnSession {
     attribution,
     fallbackMark: unnamed ? page?.pageChrome : undefined,
     lastSeen: registry.lastSeen(sessionId),
-    linkClass: tooltips ? LINK_CLASS : PAGE_LINK_CLASS,
+    linkClass: tooltips ? LINK_CLASS : UNDERLINED_LINK_CLASS,
     name,
     page,
     sessionId,
     state: registry.state(sessionId),
-    tooltips,
   };
 }
 
@@ -282,7 +266,7 @@ function SessionSpan({
   session: DrawnSession;
   stateWords: AgentStateWords | undefined;
 }): ReactNode {
-  const { fallbackMark, lastSeen, name, page, sessionId, state, tooltips } = session;
+  const { fallbackMark, lastSeen, name, page, sessionId, state } = session;
   // The name never widens its host: a flex item may shrink below its text (`min-w-0`), and a
   // long title with no space breaks mid-word; a host's `truncate` (nowrap) still ellipsizes.
   // The short form `session:<8>…` does not tell sessions apart (ids minted in the same minute
@@ -291,16 +275,17 @@ function SessionSpan({
   // issue page declares, so the span carries that mark; where the page's word stands for an
   // agent nothing names, only what follows it carries the mark.
   return (
-    <span
-      className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
-      data-agent-name={sessionId}
-      data-agent-state={state}
-      title={tooltips && name === shortSessionId(sessionId) ? sessionId : undefined}
-      {...(fallbackMark === undefined ? page?.authorText : undefined)}
-    >
-      <AgentStateMark lastSeen={lastSeen} state={state} words={stateWords} />
-      {children}
-    </span>
+    <Tooltip content={name === shortSessionId(sessionId) ? sessionId : undefined} keepTrigger>
+      <span
+        className={className === undefined ? AGENT_SPAN_CLASS : `${AGENT_SPAN_CLASS} ${className}`}
+        data-agent-name={sessionId}
+        data-agent-state={state}
+        {...(fallbackMark === undefined ? page?.authorText : undefined)}
+      >
+        <AgentStateMark lastSeen={lastSeen} state={state} words={stateWords} />
+        {children}
+      </span>
+    </Tooltip>
   );
 }
 
@@ -404,7 +389,7 @@ export function SessionAgentControl({
   subject: SessionRef;
 }): ReactNode {
   const session = useDrawnSession(subject);
-  const { attribution, fallbackMark, linkClass, name, page, sessionId, tooltips } = session;
+  const { attribution, fallbackMark, linkClass, name, page, sessionId } = session;
   const openLabel = `Open live conversation with ${name}${attribution}`;
   return (
     <SessionSpan className={className} session={session} stateWords={stateWords}>
@@ -419,14 +404,15 @@ export function SessionAgentControl({
           {attribution}
         </span>
       )}
-      <WorkspaceLink
-        aria-label={openLabel}
-        className={`ml-1 px-1 ${linkClass}`}
-        title={tooltips ? openLabel : undefined}
-        to={agentLiveHref(sessionId)}
-      >
-        <span aria-hidden="true">↗</span>
-      </WorkspaceLink>
+      <Tooltip content={openLabel} keepTrigger>
+        <WorkspaceLink
+          aria-label={openLabel}
+          className={`ml-1 px-1 ${linkClass}`}
+          to={agentLiveHref(sessionId)}
+        >
+          <span aria-hidden="true">↗</span>
+        </WorkspaceLink>
+      </Tooltip>
     </SessionSpan>
   );
 }

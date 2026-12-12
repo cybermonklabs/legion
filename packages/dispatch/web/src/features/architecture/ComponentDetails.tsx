@@ -1,8 +1,9 @@
+import { Button, CardHeader, Row, Tooltip } from "@legion/design";
 import { ChevronIcon, DisclosureToggle } from "@legion/design/components/DisclosureToggle";
 import { StatusPill } from "@legion/design/components/Pill";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { placeInView } from "@legion/design/shell/readers-place";
-import { badgeLow, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
@@ -108,35 +109,34 @@ export function ComponentDetails({
   return (
     <section
       aria-labelledby={headingId}
-      className={`rounded-xl border p-4 ${card} ${borderDefault}`}
+      className={`rounded-card border p-4 ${card} ${borderDefault}`}
       data-testid="component-details"
       ref={section}
     >
-      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className={`text-lg font-semibold ${textPrimaryOnSurface}`} id={headingId}>
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className={`type-title font-semibold ${textPrimaryOnSurface}`} id={headingId}>
           {component.title}
         </h2>
-        <code className={`text-xs ${textMutedOnSurface}`}>{component.id}</code>
-        {component.external ? (
-          <span
-            className={`rounded-full px-2 py-0.5 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
-          >
-            external
-          </span>
-        ) : null}
-        {component.external ? null : (
-          <span className={`text-sm ${textSecondaryOnSurface}`}>
-            {component.done}/{component.total} issues done
-            {component.total !== component.own_total
-              ? ` · ${component.own_done}/${component.own_total} on this component itself`
-              : null}
-          </span>
-        )}
-      </header>
+        <code className={`type-meta ${textMutedOnSurface}`}>{component.id}</code>
+      </div>
+      <CardHeader
+        status={{
+          record: component.external
+            ? { word: "external", tone: "muted" }
+            : {
+                word: `${component.done}/${component.total} issues done${
+                  component.total !== component.own_total
+                    ? ` · ${component.own_done}/${component.own_total} on this component itself`
+                    : ""
+                }`,
+                tone: "muted",
+              },
+        }}
+      />
 
-      <h3 className={`mt-4 text-sm font-semibold ${textSecondaryOnSurface}`}>Work</h3>
+      <h3 className={`mt-4 type-body font-semibold ${textSecondaryOnSurface}`}>Work</h3>
       {issues.length === 0 ? (
-        <p className={`mt-1 text-sm ${textMutedOnSurface}`}>
+        <p className={`mt-1 type-body ${textMutedOnSurface}`}>
           {component.external
             ? "External components carry no work."
             : "No issues name this component or anything inside it."}
@@ -144,7 +144,7 @@ export function ComponentDetails({
       ) : (
         <>
           {open.length === 0 ? (
-            <p className={`mt-1 text-sm ${textMutedOnSurface}`}>Every issue here is done.</p>
+            <p className={`mt-1 type-body ${textMutedOnSurface}`}>Every issue here is done.</p>
           ) : (
             <ul aria-label={`Open work on ${component.title}`} className="mt-1 space-y-1">
               {workRows(open)}
@@ -168,13 +168,13 @@ export function ComponentDetails({
         </>
       )}
 
-      <h3 className={`mt-4 text-sm font-semibold ${textSecondaryOnSurface}`}>
+      <h3 className={`mt-4 type-body font-semibold ${textSecondaryOnSurface}`}>
         Code &amp; definition
       </h3>
       {component.prose.trim() === "" ? (
-        <p className={`mt-1 text-sm ${textMutedOnSurface}`}>No description in the model.</p>
+        <p className={`mt-1 type-body ${textMutedOnSurface}`}>No description in the model.</p>
       ) : (
-        <div className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
+        <div className={`mt-1 type-body ${textSecondaryOnSurface}`}>
           {/* No `source`: why a component's prose is no record is the reading list's
               `component-prose` (`DISPATCH_READING_SURFACES`). */}
           <MarkdownBody
@@ -185,11 +185,11 @@ export function ComponentDetails({
         </div>
       )}
       <dl
-        className={`mt-2 grid gap-x-4 gap-y-1 text-sm sm:grid-cols-[auto_1fr] ${textSecondaryOnSurface}`}
+        className={`mt-2 grid gap-x-4 gap-y-1 type-body sm:grid-cols-[auto_1fr] ${textSecondaryOnSurface}`}
       >
         <dt className="font-medium">Repository</dt>
         <dd>
-          <code className="text-xs">{component.source}</code>
+          <code className="type-meta">{component.source}</code>
         </dd>
         <dt className="font-medium">Paths</dt>
         <dd>
@@ -199,7 +199,7 @@ export function ComponentDetails({
             <ul className="flex flex-wrap gap-x-3 gap-y-1">
               {(component.paths ?? []).map((path) => (
                 <li key={path}>
-                  <code className="text-xs">{path}</code>
+                  <code className="type-meta">{path}</code>
                 </li>
               ))}
             </ul>
@@ -214,9 +214,9 @@ export function ComponentDetails({
               {dependencies.map((dependency) => (
                 <li key={dependency.id}>
                   {dependency.title === undefined ? (
-                    <code className="text-xs" title="Not in the current model">
-                      {dependency.id}
-                    </code>
+                    <Tooltip content="Not in the current model">
+                      <code className="type-meta">{dependency.id}</code>
+                    </Tooltip>
                   ) : (
                     <Link
                       className={`${linkText} ${linkHoverText}`}
@@ -237,10 +237,10 @@ export function ComponentDetails({
 
 function AttachedMarker({ issue }: { issue: ArchitectureTreeIssue }): ReactNode {
   if (issue.attached === "inherited") {
-    return <span className={`text-xs ${textMutedOnSurface}`}>inherited</span>;
+    return <span className={`type-meta ${textMutedOnSurface}`}>inherited</span>;
   }
   if (issue.attached === "contained" && issue.via !== undefined) {
-    return <span className={`text-xs ${textMutedOnSurface}`}>in {issue.via}</span>;
+    return <span className={`type-meta ${textMutedOnSurface}`}>in {issue.via}</span>;
   }
   return null;
 }
@@ -263,23 +263,24 @@ function WorkRow({
   tree: ArchitectureTree;
 }): ReactNode {
   return (
-    <li className={`rounded-lg border ${borderDefault}`} data-testid={`work-${issue.key}`}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1">
-        <button
-          aria-expanded={expanded}
-          aria-label={
-            expanded ? `Collapse children of ${issue.key}` : `Expand children of ${issue.key}`
-          }
-          className={`grid size-11 shrink-0 place-items-center rounded md:size-8 ${disclosureButtonText}`}
-          onClick={onToggle}
-          type="button"
-        >
-          <ChevronIcon expanded={expanded} />
-        </button>
-        {/* Below `sm` the title takes the rest of its own line (basis-full, minus the
-            chevron) so the pill and timestamp wrap under it instead of squeezing a
-            90 px title into "CORE-1 · We"; from `sm` everything shares one row. */}
-        <div className="flex min-w-0 flex-1 basis-[calc(100%-3.5rem)] items-center sm:basis-0">
+    <li className={`rounded-card border ${borderDefault}`} data-testid={`work-${issue.key}`}>
+      <Row className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1">
+        {/* Below `sm` the chevron and title take a full line (basis-full) so the pill and
+            timestamp wrap under them instead of squeezing a 90 px title into "CORE-1 · We";
+            from `sm` everything shares one row. */}
+        <div className="flex min-w-0 flex-1 basis-full items-center gap-2 sm:basis-0">
+          <Button
+            aria-expanded={expanded}
+            aria-label={
+              expanded ? `Collapse children of ${issue.key}` : `Expand children of ${issue.key}`
+            }
+            className={`size-11 shrink-0 md:size-8 ${disclosureButtonText}`}
+            iconOnly
+            onClick={onToggle}
+            variant="ghost"
+          >
+            <ChevronIcon expanded={expanded} />
+          </Button>
           <Link
             className={`flex min-w-0 flex-1 font-medium ${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key: issue.key, kind: "issue" })}
@@ -291,14 +292,14 @@ function WorkRow({
           </Link>
         </div>
         <StatusPill>{statusText(issue.status)}</StatusPill>
-        <Timestamp at={issue.updated_at} className={`text-xs ${textMutedOnSurface}`} />
+        <Timestamp at={issue.updated_at} className={`type-meta ${textMutedOnSurface}`} />
         {(issue.external_links ?? []).map((link) => (
           <span className="flex items-center" key={link.url}>
             <GitHubLink link={link} />
           </span>
         ))}
         <AttachedMarker issue={issue} />
-      </div>
+      </Row>
       {expanded ? (
         <IssueChildren
           component={component}
@@ -328,23 +329,23 @@ function IssueChildren({
 }): ReactNode {
   const detail = useQuery(issueQuery(parent));
   if (detail.isPending) {
-    return <p className={`px-3 pb-2 text-xs ${textMutedOnSurface}`}>Loading children…</p>;
+    return <p className={`px-3 pb-2 type-meta ${textMutedOnSurface}`}>Loading children…</p>;
   }
   if (detail.isError) {
-    return <p className={`px-3 pb-2 text-xs ${dangerText}`}>Could not load the children.</p>;
+    return <p className={`px-3 pb-2 type-meta ${dangerText}`}>Could not load the children.</p>;
   }
   const children = detail.data.children ?? [];
   if (children.length === 0) {
-    return <p className={`px-3 pb-2 text-xs ${textMutedOnSurface}`}>No child issues.</p>;
+    return <p className={`px-3 pb-2 type-meta ${textMutedOnSurface}`}>No child issues.</p>;
   }
   return (
-    <ul aria-label={`Children of ${parent}`} className="space-y-1 px-3 pb-2 pl-12">
+    <ul aria-label={`Children of ${parent}`} className="space-y-1 px-3 pb-2 pl-8">
       {children.map((child) => {
         const placement = placeChild(tree, component, child.key);
         const dimmed = placement.kind !== "here";
         return (
           <li
-            className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-sm ${dimmed ? "opacity-60" : ""}`}
+            className={`flex flex-wrap items-center gap-x-3 gap-y-1 type-body ${dimmed ? "opacity-60" : ""}`}
             data-placement={placement.kind}
             key={child.key}
           >
@@ -360,17 +361,17 @@ function IssueChildren({
             <StatusPill>{statusText(child.status)}</StatusPill>
             {placement.kind === "elsewhere" ? (
               <Link
-                className={`text-xs ${textSecondaryOnSurface} ${linkHoverText}`}
+                className={`type-meta ${textSecondaryOnSurface} ${linkHoverText}`}
                 {...componentLink(placement.component)}
               >
                 elsewhere · {placement.component}
               </Link>
             ) : placement.kind === "not-architectural" ? (
-              <span className={`text-xs ${textMutedOnSurface}`}>not architectural</span>
+              <span className={`type-meta ${textMutedOnSurface}`}>not architectural</span>
             ) : placement.kind === "unassigned" ? (
-              <span className={`text-xs ${textMutedOnSurface}`}>unassigned</span>
+              <span className={`type-meta ${textMutedOnSurface}`}>unassigned</span>
             ) : placement.kind === "uncounted" ? (
-              <span className={`text-xs ${textMutedOnSurface}`}>not counted</span>
+              <span className={`type-meta ${textMutedOnSurface}`}>not counted</span>
             ) : null}
           </li>
         );

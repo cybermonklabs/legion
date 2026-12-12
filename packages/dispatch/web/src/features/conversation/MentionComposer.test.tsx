@@ -1721,8 +1721,10 @@ test("the mention picker shows a session's last activity as a relative timestamp
     const seen = new Date(planner.last_seen);
     const shown = option.querySelector("time");
     expect(shown?.getAttribute("datetime")).toBe(seen.toISOString());
-    expect(shown?.getAttribute("title")).toBe(seen.toLocaleString());
-    expect(shown?.textContent).toBe(relativeTimeLabel(seen, Date.now()));
+    if (!(shown instanceof HTMLElement)) throw new Error("option timestamp missing");
+    await user.hover(shown);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(seen.toLocaleString());
+    expect(shown.textContent).toBe(relativeTimeLabel(seen, Date.now()) ?? "");
     expect(option.textContent).toContain("/workspaces/planner");
   } finally {
     view.unmount();

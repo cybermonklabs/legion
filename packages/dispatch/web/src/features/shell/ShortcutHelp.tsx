@@ -5,7 +5,7 @@ import {
   type KeymapScope,
   keyTokens,
 } from "@legion/design/shell/keymap";
-import { useCloseOnNavigation } from "@legion/design/shell/useDialog";
+import { useCloseOnNavigation } from "@legion/design/hooks/useCloseOnNavigation";
 import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import { kbdHint, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useMemo, useRef, useState } from "react";
@@ -139,7 +139,10 @@ export function ShortcutHelp({
       <DialogPopup
         aria-label="Keyboard shortcuts"
         className="max-h-dvh w-full overflow-hidden xl:max-h-[calc(100dvh-var(--space-8))] xl:max-w-2xl"
-        initialFocus={filterRef}
+        initialFocus={() => {
+          filterRef.current?.focus({ preventScroll: true });
+          return false;
+        }}
       >
         <div className="flex items-center gap-3">
           <DialogTitle>Keyboard shortcuts</DialogTitle>

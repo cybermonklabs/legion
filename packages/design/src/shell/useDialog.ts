@@ -1,6 +1,21 @@
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { NavigationType, useLocation, useNavigationType } from "react-router-dom";
-
+import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  DIALOG_RETURN_ATTRIBUTE,
+  dialogOpen,
+  dialogOpenWithin,
+  isInnermostDialog,
+  openDialogs,
+  registerOpenDialog,
+} from "../components/dialog-stack";
+export {
+  DIALOG_RETURN_ATTRIBUTE,
+  dialogOpen,
+  dialogOpenWithin,
+  isInnermostDialog,
+  registerOpenDialog,
+};
+export { useCloseOnNavigation } from "../hooks/useCloseOnNavigation";
+export { useMediaQuery } from "../hooks/useMediaQuery";
 import { firstFocusableIn, focusableIn } from "../components/focus-place";
 import {
   dialogOwnsFocus,
@@ -47,52 +62,6 @@ const scrollLock = {
 // that are siblings - neither containing the other, such as the phone navigation sheet and a
 // second dialog a control inside it opens without closing the sheet first - have no containment
 // relationship to resolve by, so the most recently opened of the two wins instead.
-const openDialogs = new Set<HTMLElement | null>();
-
-function innermostOpenDialog(): HTMLElement | null | undefined {
-  let innermost: HTMLElement | null | undefined;
-  for (const container of openDialogs) {
-    const containerIsAncestorOfInnermost =
-      container !== null &&
-      innermost !== null &&
-      innermost !== undefined &&
-      container.contains(innermost);
-    if (innermost === undefined || !containerIsAncestorOfInnermost) {
-      innermost = container;
-    }
-  }
-  return innermost;
-}
-
-/** Whether a dialog is open. Its Escape is then its own wherever the focus is: on the dialog
- *  itself in the frame before its field takes the focus, or on the page after a press on its
- *  text took the focus there. A layer under it that answers Escape itself leaves the key to it. */
-export function dialogOpen(): boolean {
-  return openDialogs.size > 0;
-}
-
-/** Records the selected foundation's dialog without installing the legacy interaction engine. */
-export function registerOpenDialog(container: HTMLElement): () => void {
-  tellPanelsDialogOpens(container);
-  openDialogs.add(container);
-  return () => {
-    openDialogs.delete(container);
-  };
-}
-
-/** Page adapters such as selection shortcuts act only in the foremost open dialog. */
-export function isInnermostDialog(container: HTMLElement | null): boolean {
-  return container !== null && innermostOpenDialog() === container;
-}
-
-/** The mark of an element a dialog gives the focus back to as it closes where the control it was
- *  to give the focus back to has gone since. A row of the new issue page carries it, whose acts
- *  are drawn only while the row holds the focus, so a dialog opened from an act takes the act away
- *  as it takes the focus (decision 396; `NodeRow.tsx`). So does the live view's group of its
- *  context ring and question mark: a ring with no reading is drawn only while its panel is open.
- *  The marked element takes the focus itself, so it carries a `tabindex` (`-1` where it is no Tab
- *  stop). */
-export const DIALOG_RETURN_ATTRIBUTE = "data-dialog-return";
 
 /** The element nearest around a control that carries `DIALOG_RETURN_ATTRIBUTE`, by the control,
  *  written as a dialog opens with the focus on that control. It is kept by the control, not on
@@ -132,15 +101,6 @@ const focusRecords = new Map<HTMLElement, FocusRecord>();
  *  dialog's wherever the focus is, and the panel passes over it and stays open behind it
  *  (`AnchoredPanel`, `usePanelDismiss`). Both the legacy hook and the foundation register the
  *  open fact without sharing their interaction engines. */
-export function dialogOpenWithin(layers: Iterable<Element | null>): boolean {
-  for (const layer of layers) {
-    if (layer === null) continue;
-    for (const container of openDialogs) {
-      if (container !== null && layer.contains(container)) return true;
-    }
-  }
-  return false;
-}
 
 /** Layout phase, by a dialog (`container`, its `record`) opening with the focus already its own
  *  (`dialogOwnsFocus`): inside its element, or in a panel of its own portalled outside it. It
@@ -363,7 +323,7 @@ export function useDialog<T extends HTMLElement>({
             keys: "Escape",
             label: "Close dialog",
             run: () => onCloseRef.current(),
-            when: () => innermostOpenDialog() === containerRef.current,
+            when: () => isInnermostDialog(containerRef.current),
           },
           ...(designConfig().selectionKeys?.() ?? []).map(
             (binding): KeyBinding => ({
@@ -373,8 +333,7 @@ export function useDialog<T extends HTMLElement>({
                 const container = containerRef.current;
                 const selection = window.getSelection();
                 return (
-                  container !== null &&
-                  innermostOpenDialog() === container &&
+                  isInnermostDialog(container) &&
                   selection !== null &&
                   selection.rangeCount > 0 &&
                   container.contains(selection.getRangeAt(0).commonAncestorContainer) &&
@@ -576,53 +535,3 @@ export function useDialog<T extends HTMLElement>({
   return { containerRef };
 }
 
-/** Tracks a media query so mobile-only dialog behaviour does not activate on desktop. */
-export function useMediaQuery(query: string): boolean {
-  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
-
-  useEffect(() => {
-    const list = window.matchMedia(query);
-    const update = () => setMatches(list.matches);
-    update();
-    list.addEventListener("change", update);
-    return () => list.removeEventListener("change", update);
-  }, [query]);
-
-  return matches;
-}
-
-/** Closes an open overlay when the route changes under the reader. A push or a pop is the reader
- *  moving and closes it; the mount render does not. A `replace` is two different things, which
- *  the navigation type alone cannot tell apart, so the rule turns on the address. A replace that
- *  moves the address is the page correcting itself under a reader who has not moved - a route
- *  settling in place, a filter or a selection writing itself into the address - and leaves the
- *  overlay open. Closing on a key change alone would close the overlay during those corrections.
- *  A replace that leaves the address unchanged is the reader moving: React Router makes a
- *  `<Link>` click a replace whenever the link's target equals the address already shown, and that
- *  click closes the overlay. Key and address are both recorded on every run, so the next
- *  navigation is compared against the location the reader is on. */
-export function useCloseOnNavigation(open: boolean, onClose: () => void): void {
-  const lastLocationKey = useRef<string | undefined>(undefined);
-  const lastAddress = useRef<string | undefined>(undefined);
-  const location = useLocation();
-  const navigationType = useNavigationType();
-  useEffect(() => {
-    const address = `${location.pathname}${location.search}${location.hash}`;
-    const changed =
-      lastLocationKey.current !== undefined && lastLocationKey.current !== location.key;
-    const moved = lastAddress.current !== address;
-    lastLocationKey.current = location.key;
-    lastAddress.current = address;
-    if (open && changed && !(navigationType === NavigationType.Replace && moved)) {
-      onClose();
-    }
-  }, [
-    location.hash,
-    location.key,
-    location.pathname,
-    location.search,
-    navigationType,
-    onClose,
-    open,
-  ]);
-}

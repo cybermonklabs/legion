@@ -2,7 +2,6 @@ import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { IssueDetails } from "../../api/types";
 import { safeExternalHref } from "../../lib/external-href";
-import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "./page-structure";
 import { PULL_REQUEST_STATE_WORDS } from "./page-words";
 
@@ -26,7 +25,7 @@ export function PullRequestLink({
   if (href === null) return null;
   return (
     <a
-      className={`inline-flex min-h-6 shrink-0 items-center gap-1 text-xs leading-5 font-medium underline ${pageInkText} ${focusVisibleRing}`}
+      className={`inline-flex min-h-6 shrink-0 items-center gap-1 type-meta underline text-text ${focusVisibleRing}`}
       data-testid="issue-pull-request"
       href={href}
       rel="noreferrer"
@@ -34,9 +33,7 @@ export function PullRequestLink({
       {...pageChrome}
     >
       <span {...authorText}>{`#${pullRequest.number}`}</span>{" "}
-      <span className={`font-normal ${pageMutedText}`}>
-        {PULL_REQUEST_STATE_WORDS[pullRequest.state]}
-      </span>
+      <span className="text-text-muted">{PULL_REQUEST_STATE_WORDS[pullRequest.state]}</span>
     </a>
   );
 }

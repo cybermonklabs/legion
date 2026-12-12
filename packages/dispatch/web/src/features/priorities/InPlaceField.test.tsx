@@ -1,5 +1,6 @@
 import { expect, jest, test } from "bun:test";
 import { jump, onFakeClock, realClock, settle } from "@legion/design/testing/fake-clock";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
 import {
   COMPOSING,
   KEY_CODE_229,
@@ -60,8 +61,11 @@ test("the text a reader left stands through the write, rather than the old text 
   // still the old text; the reader must not see their own words undone while it travels.
   await user.tab();
   expect((field as HTMLInputElement).value).toBe("New name");
-  // A one-line field shortens a long text to an ellipsis, so its whole text is its title.
-  expect(field).toHaveAttribute("title", "New name");
+  // A one-line field shortens a long text to an ellipsis, so its whole text is its tooltip.
+  await user.unhover(field);
+  await user.hover(field);
+  expect(await within(document.body).findByRole("tooltip")).toHaveTextContent("New name");
+  await user.unhover(field);
   await user.click(page.getByRole("button", { name: "Land the write" }));
   expect((field as HTMLInputElement).value).toBe("New name");
   view.unmount();
@@ -341,8 +345,11 @@ test("the write the page going makes is let finish as the page goes, and one mad
     act(() => {
       window.dispatchEvent(new Event("pagehide"));
     });
-    await settle();
+    // The field's tooltip opened as the typing focused the field, and places itself on promises
+    // and frames of its own: they run inside `act`, here and once the real clock is back.
+    await act(settle);
   });
+  await afterFrameAndTasks();
   view.unmount();
   expect(
     sent.map((init) => ({

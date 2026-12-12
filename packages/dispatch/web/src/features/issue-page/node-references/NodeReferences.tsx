@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/components/Button";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -5,8 +6,6 @@ import { Link } from "react-router-dom";
 import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
-import { pageHeaderControl } from "../../../theme/classes";
-import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { drawsEdge } from "../../refs/ReferencedBy";
 import { EVENT_FRESH, referencesQuery, standsFailed } from "../../refs/reference-target";
@@ -19,7 +18,6 @@ import { shortDay } from "../node-time";
 import { useIssueNames } from "../one-line";
 import { authorText, pageChrome } from "../page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
-import { ROW_LINK } from "../row-references";
 import {
   citingBlockRefs,
   issueItemWords,
@@ -196,21 +194,21 @@ export function NodeReferences({
       className="mt-2"
       data-node-references={node.id}
     >
-      <button
+      <Button
         aria-controls={panelId}
         aria-expanded={open}
-        className={pageHeaderControl}
+        variant="ghost"
         onClick={() => setOpenedOn(open ? undefined : node.id)}
         ref={toggle}
         type="button"
         {...pageChrome}
       >
         {NODE_REFERENCES_WORDS.what_references}
-      </button>
+      </Button>
       {open ? (
         <div id={panelId}>
           {reading && query.isPending && !failed ? (
-            <p className={`mt-1 text-xs ${pageQuietText}`} {...pageChrome}>
+            <p className="mt-1 type-meta text-text-muted" {...pageChrome}>
               {ANSWER_LINES.references_loading}
             </p>
           ) : null}
@@ -227,7 +225,7 @@ export function NodeReferences({
             </div>
           ) : null}
           {query.data !== undefined && rows.length === 0 ? (
-            <p className={`mt-1 text-xs ${pageQuietText}`} {...pageChrome}>
+            <p className="mt-1 type-meta text-text-muted" {...pageChrome}>
               {CONTROL_LABELS.none}
             </p>
           ) : null}
@@ -254,7 +252,7 @@ function ReferenceList({
   const pages = useListPages<HTMLUListElement>();
   return (
     <>
-      <ul className="mt-1 flex min-w-0 flex-col gap-0.5" ref={pages.list}>
+      <ul className="mt-1 flex min-w-0 flex-col gap-1" ref={pages.list}>
         {rows.slice(0, pages.drawn).map((row) => {
           const route = row.ref === undefined ? undefined : parseNodeReference(row.ref);
           const href = route === undefined ? undefined : referenceHref(route);
@@ -281,9 +279,9 @@ function ReferenceList({
             text
           );
           return (
-            <li className="flex min-w-0 items-baseline gap-2 text-sm" key={row.key}>
+            <li className="flex min-w-0 items-baseline gap-2 type-body" key={row.key}>
               {word === undefined || !named ? null : (
-                <span className={`shrink-0 text-xs ${pageQuietText}`} {...pageChrome}>
+                <span className="shrink-0 type-meta text-text-muted" {...pageChrome}>
                   {word}
                 </span>
               )}
@@ -296,7 +294,7 @@ function ReferenceList({
                 </span>
               ) : (
                 <Link
-                  className={`dispatch-inline-link min-w-0 flex-1 [overflow-wrap:anywhere] ${ROW_LINK} ${pageInkText}`}
+                  className="dispatch-inline-link min-w-0 flex-1 underline decoration-border-strong underline-offset-4 [overflow-wrap:anywhere] text-text"
                   to={href}
                   {...(named ? authorText : pageChrome)}
                 >
@@ -304,7 +302,7 @@ function ReferenceList({
                 </Link>
               )}
               <span
-                className={`shrink-0 text-xs whitespace-nowrap ${pageQuietText}`}
+                className="shrink-0 type-meta whitespace-nowrap text-text-muted"
                 data-reference-facts=""
               >
                 {elsewhere ? (

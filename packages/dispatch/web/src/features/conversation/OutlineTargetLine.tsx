@@ -1,7 +1,7 @@
+import { Button } from "@legion/design";
 import type { MouseEvent, ReactNode } from "react";
 
 import type { Actor } from "../../api/types";
-import { pageComposer, pageComposerControl } from "../../theme/classes";
 import type { TextMarks } from "../ask-body/ask-text";
 import { AgentName } from "../refs/AgentName";
 import type { AgentStateWords } from "../refs/SessionName";
@@ -22,7 +22,7 @@ export function OutlineTargetNamed({ target }: { readonly target: OutlineTargetD
       <span {...target.marks}>{target.doing}</span>{" "}
       {target.author === undefined ? null : (
         <>
-          <b className="font-semibold text-page-ink">
+          <b className="text-text">
             <AgentName actor={target.author} author inline stateWords={target.stateWords} />
           </b>{" "}
           <span aria-hidden="true">{target.separator}</span>{" "}
@@ -51,17 +51,22 @@ export function OutlineTargetLine({
   readonly onClear: () => void;
 }): ReactNode {
   return (
-    <div className={pageComposer.target} data-composer-target="">
+    <div
+      className="flex min-w-0 max-w-full items-center gap-2 self-start rounded-control bg-surface-hover pl-2 type-meta text-text-muted"
+      data-composer-target=""
+    >
       <span className="min-w-0 truncate">{children}</span>
-      <button
+      <Button
         aria-label={clearLabel}
-        className={`${pageComposer.targetClear} ${pageComposerControl}`}
+        className="flex-none"
+        iconOnly
         onClick={onClear}
         onMouseDown={keepFocusOnPress}
         type="button"
+        variant="ghost"
       >
         <span aria-hidden="true">{mark}</span>
-      </button>
+      </Button>
     </div>
   );
 }

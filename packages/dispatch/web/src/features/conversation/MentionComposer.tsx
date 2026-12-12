@@ -3,26 +3,11 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design";
 import { useHeldThroughAnswer } from "@legion/design/components/held-press";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { useFootInset } from "@legion/design/hooks/useFootInset";
-import {
-  dangerHoverBorder,
-  hoverToDangerText,
-  quoteAccentBorder,
-  quoteBodyText,
-} from "@legion/design/theme/classes";
-import {
-  borderStrong,
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-  dangerText,
-  primaryButtonBg,
-  secondaryButtonText,
-  textSecondaryOnSurface,
-} from "@legion/design/theme/shell-classes";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -52,7 +37,6 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import { pageComposer, pageSend } from "../../theme/classes";
 import { type DraftUpload, uploadErrorMessage } from "../artifacts/ArtifactUpload";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
@@ -130,7 +114,6 @@ import {
   composerWrites,
   isComposerDormant,
   isRefusedKind,
-  type TONES,
 } from "./composer-look";
 import {
   type AnchorRefusal,
@@ -219,16 +202,16 @@ export function DiscardDraftPrompt({
 }): ReactNode {
   return (
     <div
-      className={`flex items-center gap-3 rounded-lg border p-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
+      className="flex items-center gap-3 rounded-card border border-attention bg-attention-tint p-2 type-body text-attention"
       role="alert"
     >
       <span>Discard draft?</span>
-      <button className="font-semibold underline" onClick={onDiscard} type="button">
+      <Button onClick={onDiscard} variant="danger">
         Discard
-      </button>
-      <button className="underline" onClick={onKeep} type="button">
+      </Button>
+      <Button onClick={onKeep} variant="ghost">
         Keep
-      </button>
+      </Button>
     </div>
   );
 }
@@ -718,10 +701,6 @@ interface MentionComposerProps {
    *  that comes without a count is the host's move - another row, another thread, a Reply on a
    *  message - and what the composer holds stays with the address it was made for. */
   readonly ownMoves?: number;
-  /** The palette the reply's quote, the body's box with its label, and the
-   *  composer's muted lines draw in (`TONES`): `main`'s, unless the host hands the new issue
-   *  page's, as Dashboard's thread items there do (dispatch://INFRA-3940 R13). */
-  readonly palette?: keyof typeof TONES;
   /** The host drew `replyTo` again as it mounted, from the send the tab holds for it, with no set
    *  of its own since - the reader's Reply, their end of it (`useHeldReplyTo`): the composer shows
    *  that reply with its draft and its refusal and takes no focus for it, since the Reply that
@@ -794,7 +773,6 @@ export function MentionComposer({
   outline,
   owner,
   ownMoves = 0,
-  palette = "main",
   replyKept = false,
   replyParent,
   replyTo = null,
@@ -1437,7 +1415,7 @@ export function MentionComposer({
   const title = composerTitle(editing, kind);
   const writes = composerWrites(editing, kind, owner, replyTo);
   const { pickerIssue, pickerProject } = composerPickerScope(owner);
-  const { tones, mutedTone, quietTone, failedTone } = composerTones(palette, outlined);
+  const { mutedTone, quietTone, failedTone } = composerTones();
   const discardPrompt: ComponentProps<typeof ComposerDiscardQuestion> = {
     confirming: confirmingDiscard,
     onDiscard: discard,
@@ -1565,7 +1543,6 @@ export function MentionComposer({
       edited: replyParent?.edited_at,
       excerpt: replyParent === undefined ? "" : replyTo.excerpt,
       excerptTree: replyParent === undefined ? undefined : replyTo.excerptTree,
-      palette,
       source: textSourceOf(
         replyTo.parentKind,
         replyTo.id,
@@ -1577,7 +1554,6 @@ export function MentionComposer({
     outline,
     compact,
     docked,
-    pickerOpen,
     outgoing.held,
     outgoing.stop,
     quietTone
@@ -1646,7 +1622,6 @@ export function MentionComposer({
           standing={standing}
           submitReason={submitReason}
           title={title}
-          tones={tones}
         />
       )}
     </ComposerForm>
@@ -1935,7 +1910,7 @@ function OutlineControls({
   const { upload } = homes;
   const targetName = (target: string): string => targetNameOf(target, options, text.sessionShown);
   return (
-    <fieldset className="flex min-w-0 flex-col gap-[3px] border-0 p-0" {...controls.heldFieldset}>
+    <fieldset className="flex min-w-0 flex-col gap-1 border-0 p-0" {...controls.heldFieldset}>
       {outline.target === undefined ? null : (
         // The target is part of the message's address, fixed once the send is out, so the held
         // fieldset holds its control with every other draft control.
@@ -1951,7 +1926,7 @@ function OutlineControls({
       <ComposerDiscardQuestion {...controls.discardPrompt} />
       {/* The line wraps only for what asks a row of its own: the open picker's list, and on a
           phone the kinds and Send under the field while it holds the caret. */}
-      <div className={`${pageComposer.line} flex-wrap`}>
+      <div className="flex min-w-0 flex-wrap items-end gap-2">
         <MentionField
           body={body}
           description={outline.names?.description}
@@ -1960,7 +1935,7 @@ function OutlineControls({
           issueKey={pickerIssue}
           label={bodyLabel}
           labelHidden
-          look={pageComposer.field}
+          look="block min-h-[var(--size-control-fine)] min-w-0 flex-1 resize-none placeholder:truncate max-[761px]:group-focus-within:basis-full"
           onChange={onBodyChange}
           onDrop={homes.drop}
           onKeyDown={(event: KeyboardEvent<HTMLTextAreaElement>) =>
@@ -1985,7 +1960,7 @@ function OutlineControls({
         {/* A press here leaves the focus where it is (`keepFocusOnPress`), so on a phone the
             line keeps its form under the pointer and the press lands where it was aimed. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the buttons inside from moving the focus, and each of them is its own control. */}
-        <div className={pageComposer.controls} onMouseDown={keepFocusOnPress}>
+        <div className="flex flex-none flex-wrap items-center gap-1" onMouseDown={keepFocusOnPress}>
           <OutlineKindChips
             kind={controls.kind}
             kinds={outline.kinds}
@@ -1993,7 +1968,6 @@ function OutlineControls({
           />
           <RefusableButton
             busy={controls.sendBusy}
-            lookClassName={pageSend}
             onRefusedPress={refusedPress}
             refusal={submitReason ?? null}
             refusalShownBy={
@@ -2011,7 +1985,7 @@ function OutlineControls({
       {/* Why Send refuses, once the reader has pressed it (`pressedReason`), on a line Send names
           as its description: empty, and off screen, until that press. */}
       <p
-        className={pressedReason === undefined ? "sr-only" : `text-sm ${quietTone}`}
+        className={pressedReason === undefined ? "sr-only" : `type-body ${quietTone}`}
         id={pressedReasonId}
         role="status"
       >
@@ -2060,9 +2034,9 @@ function ComposerKindSwitch({
       <fieldset className="flex gap-1">
         <legend className="sr-only">Kind</legend>
         {(["comment", "suggestion", "ask"] as const).map((next) => (
-          <button
+          <Button
             aria-pressed={kind === next}
-            className={`min-h-11 rounded-lg px-3 text-sm ${kind === next ? primaryButtonBg : textSecondaryOnSurface}`}
+            variant={kind === next ? "primary" : "ghost"}
             key={next}
             onClick={() => {
               const refused = onKindChange(next);
@@ -2075,13 +2049,13 @@ function ComposerKindSwitch({
             type="button"
           >
             {next === "comment" ? "Comment" : next === "suggestion" ? "Suggest" : "Ask"}
-          </button>
+          </Button>
         ))}
       </fieldset>
       {/* Why the kind did not change, where the reader pressed; a switch that takes clears it,
           and a newer anchor leaves it behind. */}
       {kindRefusal === undefined || kindRefusal.markId !== anchor?.mark_id ? null : (
-        <p className={`text-sm ${dangerText}`} role="status">
+        <p className="type-body text-danger" role="status">
           {/* not stored prose: the host's own words for why the kind did not change */}
           {kindRefusal.text}
         </p>
@@ -2154,9 +2128,10 @@ function renderComposerAskOptionRow(
           writing={dispatchWritingBox("ask-option-description", "ask")}
         />
       </div>
-      <button
+      <Button
         aria-label={`Remove option ${index + 1}`}
-        className={`self-start rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${secondaryButtonText} ${dangerHoverBorder} ${hoverToDangerText}`}
+        className="self-start"
+        variant="danger"
         onClick={() =>
           askFields.setAskOptions((current) =>
             current.filter((_option, currentIndex) => currentIndex !== index)
@@ -2165,7 +2140,7 @@ function renderComposerAskOptionRow(
         type="button"
       >
         Remove
-      </button>
+      </Button>
     </div>
   );
 }
@@ -2190,7 +2165,6 @@ function ComposerControls({
   standing,
   submitReason,
   title,
-  tones,
 }: {
   readonly anchor: ComposerAnchor | undefined;
   readonly askFields: AskFields;
@@ -2211,7 +2185,6 @@ function ComposerControls({
   readonly standing: boolean;
   readonly submitReason: string | undefined;
   readonly title: string;
-  readonly tones: (typeof TONES)[keyof typeof TONES];
 }): ReactNode {
   const {
     body,
@@ -2236,13 +2209,13 @@ function ComposerControls({
       )}
       <ComposerReplyRow
         cancelReply={cancelReply}
-        footTone={tones.foot}
+        footTone="text-text-muted"
         replyQuote={replyQuote}
         sending={controls.sending}
         standing={standing}
       />
       {compact || anchor === undefined ? null : (
-        <blockquote className={`border-l-2 pl-2 text-sm ${quoteAccentBorder} ${quoteBodyText}`}>
+        <blockquote className="border-l-2 border-accent pl-2 type-body text-text">
           {/* The document's own words, as they are: the reading list's `anchor-quote`. */}
           {anchor.quote}
         </blockquote>
@@ -2268,13 +2241,11 @@ function ComposerControls({
       ) : null}
       <MentionField
         body={body}
-        fieldClassName={tones.field}
         fieldRef={field}
         held={sending}
         inline={inline}
         issueKey={pickerIssue}
         label={bodyLabel}
-        labelClassName={tones.label}
         labelHidden={compact}
         onChange={onBodyChange}
         onDrop={homes.drop}
@@ -2307,7 +2278,7 @@ function ComposerControls({
       <ComposerFoot
         compact={compact}
         footId={controls.footId}
-        footTone={tones.foot}
+        footTone="text-text-muted"
         held={controls.sending}
         pills={pills}
         sendBusy={controls.sendBusy}

@@ -1,26 +1,20 @@
-import { textPrimaryOnSurface } from "@legion/design/theme/classes";
-import {
-  dangerText,
-  linkText,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnSurface,
-} from "@legion/design/theme/shell-classes";
+import { Button, CardHeader } from "@legion/design";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import { ScrollingText } from "../../components/ScrollingText";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
-import { AgentName } from "../refs/AgentName";
+import { useAgentPerson } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { Timestamp } from "../refs/Timestamp";
+import { relativeTimeLabel } from "../refs/relative-time";
+import { useRelativeTimeTick } from "../refs/Timestamp";
 import type { DwellRef } from "../shell/useDwell";
-import { AvatarTurn, UnreadMark } from "./ConversationCards";
+import { AvatarTurn } from "./ConversationCards";
 import { type Conversation, handoffFields } from "./conversation-model";
+import { useUnread } from "./tab-values";
 
-/** How a handoff shows JSON: an array or object field. */
-const handoffPre = `mt-1 max-h-64 overflow-auto rounded-md p-2 text-xs whitespace-pre-wrap ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
+const handoffPre =
+  "mt-1 max-h-64 overflow-auto rounded-control bg-surface-hover p-2 type-meta text-text-muted whitespace-pre-wrap";
 
 /** A handoff's body, fetched when the reader expands its card: each top-level field a labelled
  *  row, the `proof` list one row per entry. A version never changes once written, so the read
@@ -43,14 +37,14 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
   );
   if (handoff.isPending) {
     return (
-      <p className={`mt-2 text-sm ${textMutedOnSurface}`} id={id}>
+      <p className="mt-2 type-body text-text-muted" id={id}>
         Loading handoff…
       </p>
     );
   }
   if (handoff.isError) {
     return (
-      <p className={`mt-2 text-sm ${dangerText}`} id={id}>
+      <p className="mt-2 type-body text-danger" id={id}>
         Could not load the handoff.
       </p>
     );
@@ -58,7 +52,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
   const trees = handoff.data.field_trees;
   if (fields === undefined) {
     return (
-      <div className="mt-2 text-sm" data-handoff-raw id={id}>
+      <div className="mt-2 type-body" data-handoff-raw id={id}>
         <MarkdownBody
           markdown={handoff.data.body}
           surface="conversation-handoff-body"
@@ -68,10 +62,10 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
     );
   }
   return (
-    <dl className={`mt-2 flex flex-col gap-2 text-sm ${textPrimaryOnSurface}`} id={id}>
+    <dl className="mt-2 flex flex-col gap-2 type-body text-text" id={id}>
       {fields.map(({ field, label, path, shape, text }) => (
         <div data-handoff-field={field} key={`${field}/${label}`}>
-          <dt className={`font-medium ${textMutedOnSurface}`}>{label}</dt>
+          <dt className="type-meta text-text-muted">{label}</dt>
           <dd className="min-w-0">
             {shape === "prose" ? (
               <MarkdownBody
@@ -122,6 +116,10 @@ export function HandoffTurn({
   }, [current]);
   const fieldsId = useId();
   const { author, phase, version } = item.handoff;
+  const person = useAgentPerson(author);
+  const unread = useUnread(item.at);
+  useRelativeTimeTick();
+  const createdAt = new Date(item.handoff.created_at);
   return (
     <AvatarTurn
       actions={{ pin: { onPin, pinned } }}
@@ -130,23 +128,25 @@ export function HandoffTurn({
       id={item.id}
       register={register}
     >
-      <p className={`flex items-baseline gap-2 text-sm ${textSecondaryOnSurface}`}>
-        <AgentName actor={author} className="font-semibold" inline />
-        <Timestamp at={item.handoff.created_at} />
-        <UnreadMark at={item.at} />
-      </p>
-      <p className={`font-medium ${textPrimaryOnSurface}`}>
-        {phase} handoff, version {version}
-      </p>
-      <button
+      <CardHeader
+        issue={{ kind: "item", title: `${phase} handoff, version ${version}` }}
+        who={{ author: person, avatar: false }}
+        time={{
+          relative: relativeTimeLabel(createdAt, Date.now()) ?? item.handoff.created_at,
+          full: createdAt.toLocaleString(),
+          dateTime: item.handoff.created_at,
+        }}
+        status={{ record: unread ? { word: "New", tone: "progress" } : undefined }}
+      />
+      <Button
         aria-controls={expanded ? fieldsId : undefined}
         aria-expanded={expanded}
-        className={`min-h-8 text-sm font-medium ${linkText}`}
+        variant="ghost"
         onClick={() => setExpanded((open) => !open)}
         type="button"
       >
         {expanded ? "Hide fields" : "Show fields"}
-      </button>
+      </Button>
       {expanded ? <HandoffFields handoffId={item.handoff.id} id={fieldsId} /> : null}
     </AvatarTurn>
   );

@@ -1,22 +1,9 @@
+import { Button, Dialog, DialogPopup } from "@legion/design";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "@legion/design/hooks/useFootInset";
 import { placeInView, whatScrolls } from "@legion/design/shell/readers-place";
-import { useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
+import { useMediaQuery } from "@legion/design/hooks/useMediaQuery";
 import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
-import {
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-  textPrimaryOnSurfaceMuted,
-} from "@legion/design/theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  secondaryButtonBorder,
-  surfaceMutedBg,
-  textSecondaryOnCanvas,
-} from "@legion/design/theme/shell-classes";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   type MutationKey,
   useInfiniteQuery,
@@ -338,10 +325,6 @@ export function ConversationTab({
           ),
     [phone.id, shown]
   );
-  const phoneThreadDialog = useDialog<HTMLElement>({
-    onClose: phone.leave,
-    open: phoneThread !== undefined,
-  });
   const commentActions = useCommentActionQueue({
     issue: issueKey,
     // Resolving a comment, or accepting or rejecting its suggestion, is the reader done with its
@@ -660,7 +643,7 @@ export function ConversationTab({
       ) : (
         <ViewportAnchor
           as="section"
-          className="flex min-h-[60dvh] flex-col gap-3 pb-56 sm:pb-16 xl:pb-0"
+          className="flex min-h-[60dvh] flex-col gap-3 pb-[calc(var(--space-8)_*_7)] sm:pb-[calc(var(--space-8)_*_2)] xl:pb-0"
           enabled={() => visible && phoneThread === undefined && !follow.pinnedToTop()}
           item="data-turn"
           label="Conversation"
@@ -696,24 +679,17 @@ export function ConversationTab({
           {/* All / Open / Closed, the one control over the list. It starts on All every visit: a
             reader who filtered yesterday still meets the whole conversation today. */}
           <div className="flex items-center justify-end">
-            <fieldset
-              aria-label="Conversations"
-              className={`flex rounded-md border ${secondaryButtonBorder}`}
-            >
+            <fieldset aria-label="Conversations" className="flex rounded-control border border-border-strong p-1">
               {FILTERS.map(({ label, value }) => (
-                <button
+                <Button
                   aria-pressed={filter === value}
-                  className={`min-h-11 px-3 text-sm font-medium first:rounded-l-md last:rounded-r-md ${
-                    filter === value
-                      ? `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
-                      : textSecondaryOnCanvas
-                  }`}
+                  className="aria-pressed:bg-surface-hover"
                   key={value}
                   onClick={() => setFilter(value)}
-                  type="button"
+                  variant="ghost"
                 >
                   {label}
-                </button>
+                </Button>
               ))}
             </fieldset>
           </div>
@@ -737,19 +713,20 @@ export function ConversationTab({
             Conversation the pill acts on, and its own composer sits at the foot, so the pill waits
             for Back. */}
           {jumpShown ? (
-            <button
-              className={`fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}
+            <Button
+              className="fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,var(--space-0))_+_var(--space-4)))] z-popup rounded-full whitespace-nowrap shadow-[var(--shadow-popup)] [--foot-floor:calc(var(--space-8)_*_2_+_var(--space-4))] sm:[--foot-floor:calc(var(--space-8)_*_4_+_var(--space-4))] xl:[--foot-floor:calc(var(--space-8)_*_3)]"
               data-testid="jump-to-latest"
               onClick={follow.jumpToLatest}
               ref={jumpRef}
               type="button"
+              variant="primary"
             >
               Jump to latest{unreadCount === 0 ? "" : ` · ${unreadCount} new`}
-            </button>
+            </Button>
           ) : null}
           {/* Each read that failed, said above the cards the other reads returned. */}
           {failures.map((failure) => (
-            <p className={`text-sm ${dangerText}`} key={failure} role="alert">
+            <p className="type-body text-danger" key={failure} role="alert">
               {failure}
             </p>
           ))}
@@ -774,11 +751,11 @@ export function ConversationTab({
           {/* The older comment threads: said to be on their way while pages of them are out, and
             how many could not be read where a page of them failed. */}
           {isFetchNextPageError ? (
-            <p className={`text-sm ${dangerText}`} role="alert">
+            <p className="type-body text-danger" role="alert">
               Could not load {olderLeft} older comment {olderLeft === 1 ? "thread" : "threads"}.
             </p>
           ) : hasNextPage ? (
-            <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+            <p className="type-body text-text-muted" role="status">
               Loading older comments…
             </p>
           ) : null}
@@ -790,30 +767,34 @@ export function ConversationTab({
             the comment's Reply; a send that landed, or a Discard, leaves nothing to carry
             (`endReply`). */}
           {phoneThread === undefined && phone.replyTo === null ? null : (
-            <section
-              aria-label="Thread"
-              aria-modal="true"
-              className={`fixed inset-0 z-20 flex flex-col ${card}`}
-              hidden={phoneThread === undefined}
-              ref={phoneThreadDialog.containerRef}
-              role="dialog"
+            <Dialog
+              open={phoneThread !== undefined}
+              onOpenChange={(open) => {
+                if (!open) phone.leave();
+              }}
             >
-              <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
-                <button
-                  className={`min-h-11 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
+              <DialogPopup
+                aria-label="Thread"
+                className="w-full !gap-0 !rounded-none !border-0 !p-0"
+                hidden={phoneThread === undefined}
+                keepMounted
+                placement="left"
+              >
+              <header className="flex items-center border-b border-border px-4 py-3">
+                <Button
                   disabled={phone.cardReplySending}
                   onClick={phone.leave}
-                  type="button"
+                  variant="ghost"
                 >
                   Back
-                </button>
+                </Button>
               </header>
               {phoneThread === undefined ? null : (
                 // Firefox makes a box that scrolls and holds controls a Tab stop of its own, which
                 // Chromium and WebKit do not: -1 takes that stop away. The thread's card holds its
                 // controls from its head to its foot, the Tab stops that bring each part into view,
                 // and the arrow keys scroll the list from any of them.
-                <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-32" tabIndex={-1}>
+                <ol className="min-h-0 flex-1 overflow-y-auto px-4 pb-[calc(var(--space-8)_*_4)]" tabIndex={-1}>
                   <CommentTurn
                     actionFailure={
                       commentActions.actionFailure?.id === phoneThread.root.id
@@ -821,7 +802,7 @@ export function ConversationTab({
                         : undefined
                     }
                     issueArtifacts={issueArtifacts}
-                    composerClassName={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                    composerClassName={`fixed inset-x-0 bottom-0 z-modal border-t border-border bg-surface px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND}`}
                     current={phoneThread.id === focus?.id}
                     currentReplyId={phoneThread.id === focus?.id ? focus?.replyId : undefined}
                     viewerLogin={viewerLogin}
@@ -855,7 +836,7 @@ export function ConversationTab({
                   <MentionComposer
                     box="phone-thread-composer"
                     closed={isClosed}
-                    frame={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                    frame={`fixed inset-x-0 bottom-0 z-modal border-t border-border bg-surface px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND}`}
                     intake={phone.threadIntake}
                     listed={listed}
                     mutationKey={phone.composerKey}
@@ -872,7 +853,8 @@ export function ConversationTab({
                   />
                 </div>
               )}
-            </section>
+              </DialogPopup>
+            </Dialog>
           )}
           {/* Nothing to list only where every read answered and no page of older comments is out. */}
           {shown.length === 0 && failures.length === 0 && !hasNextPage ? (

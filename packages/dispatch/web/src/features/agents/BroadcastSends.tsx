@@ -1,4 +1,5 @@
 import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-constants";
+import { Button } from "@legion/design/components/Button";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
 import {
   borderDefault,
@@ -6,7 +7,6 @@ import {
   dangerText,
   linkHoverText,
   linkText,
-  secondaryButtonCompact,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
@@ -183,7 +183,7 @@ export function BroadcastSends({
   return (
     <section
       aria-label="Sends"
-      className={`max-h-28 overflow-y-auto rounded-xl border px-3 py-2 text-sm narrow-or-short:text-xs ${card} ${borderDefault} ${className}`}
+      className={`max-h-28 overflow-y-auto rounded-card border px-3 py-2 type-body narrow-or-short:type-meta ${card} ${borderDefault} ${className}`}
     >
       <ul className="space-y-1">
         {rows.map((row) => {
@@ -240,23 +240,15 @@ export function BroadcastSends({
               ) : null}
               {row.status === "queued" ? (
                 // Never sent, so dropping it sends nothing.
-                <button
-                  className={secondaryButtonCompact}
-                  onClick={() => onDiscard(row)}
-                  type="button"
-                >
+                <Button onClick={() => onDiscard(row)} type="button" variant="secondary">
                   {DISCARD_LABEL}
-                </button>
+                </Button>
               ) : null}
               {row.status === "failed" ? (
                 <>
-                  <button
-                    className={secondaryButtonCompact}
-                    onClick={() => onRetry(row)}
-                    type="button"
-                  >
+                  <Button onClick={() => onRetry(row)} type="button" variant="secondary">
                     Retry
-                  </button>
+                  </Button>
                   <RefusableButton
                     look="secondary-compact"
                     onPress={() => onRestore(row)}
@@ -266,17 +258,13 @@ export function BroadcastSends({
                     Restore draft
                   </RefusableButton>
                   {row.error instanceof SendStoppedError ? (
-                    <button
-                      className={secondaryButtonCompact}
-                      onClick={() => onDiscard(row)}
-                      type="button"
-                    >
+                    <Button onClick={() => onDiscard(row)} type="button" variant="secondary">
                       {DISCARD_LABEL}
-                    </button>
+                    </Button>
                   ) : null}
                   {restoreRefusal === null ? null : (
                     <span
-                      className={`basis-full text-xs ${textMutedOnSurface}`}
+                      className={`basis-full type-meta ${textMutedOnSurface}`}
                       id={restoreReasonId}
                     >
                       {restoreRefusal}

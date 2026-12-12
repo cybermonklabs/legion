@@ -1,10 +1,8 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
+import { Button, FieldControl } from "@legion/design";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { hearPresses } from "@legion/design/shell/hear-presses";
-import { bgTransparent, borderStrongHover, focusBorder } from "@legion/design/theme/classes";
-import { borderTransparent, focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { pageInkText } from "../../theme/shell-classes";
 import type { IssueDrafts } from "../issue/useIssueDrafts";
 import { authorText } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -31,10 +29,7 @@ export const EDIT_TITLE_BUTTON = `button[aria-label="${CONTROL_LABELS.edit_title
  * as the prototype draws it and the heading keeps its box and its type to the pixel. A closed
  * issue's title edits nothing, so it is the heading alone.
  *
- * The type is the prototype's `.title`: 600 weight, 22 px on 29 px from 761 px up, held to two
- * lines there, and 20 px on 26 px at 760 px and below, where nothing clamps it. It keeps that
- * size while the identity block is stuck to the top of the screen, as the approved picture of
- * the scrolled page draws it.
+ * The heading and editor share the sheet's title style at every width.
  *
  * The heading and the editor are one box. Both sit in one grid cell, and while the reader
  * edits, the heading stays in that cell unseen, holding the draft and drawn whole, so the
@@ -211,21 +206,15 @@ export function IssueTitleRow({
     setEditing(false);
   }, [drafts, editing, isClosed]);
 
-  const type = "text-xl leading-[26px] min-[761px]:text-[22px] min-[761px]:leading-[29px]";
-  // The box both views share, to the pixel: the font, the wrapping and the rule the editor
-  // draws on focus, which the heading keeps transparent and Edit title, laid over the heading's
-  // box, draws on hover. The rule and the padding inside it are 5 px on each side and 1 px above
-  // and below, which the wrapper's negative margins take back, so the words have the header's
-  // whole column - 362 px at 390 px, the prototype's own - and the row is the prototype's
-  // height: 2 px above the words and none below.
-  const box = `[grid-area:1/1] min-w-0 rounded-md border px-1 font-semibold tracking-[-0.012em] whitespace-pre-wrap [overflow-wrap:anywhere] ${type} ${pageInkText}`;
+  const box =
+    "[grid-area:1/1] min-w-0 rounded-control border px-1 type-title whitespace-pre-wrap text-text [overflow-wrap:anywhere]";
   const whole = editing || held;
 
   return (
-    <div className="-mx-[5px] mt-px -mb-px grid min-w-0">
+    <div className="-mx-1 mt-px -mb-px grid min-w-0">
       <h1
         aria-hidden={editing ? true : undefined}
-        className={`${box} ${borderTransparent} ${whole ? "" : "min-[761px]:line-clamp-2"} ${
+        className={`${box} border-transparent ${whole ? "" : "min-[761px]:line-clamp-2"} ${
           editing ? "invisible" : ""
         }`}
         id={headingId}
@@ -239,22 +228,24 @@ export function IssueTitleRow({
         // Edit title, in the heading's cell after it, so it takes the heading's whole box and a
         // press anywhere on the title lands on it. It holds no words: its name is its label and
         // the heading's words are its description.
-        <button
+        <Button
           aria-describedby={headingId}
           aria-label={CONTROL_LABELS.edit_title}
-          className={`[grid-area:1/1] min-w-0 cursor-text rounded-md border outline-none focus-visible:ring-2 ${borderTransparent} ${borderStrongHover} ${focusVisibleRing}`}
+          className="[grid-area:1/1] min-h-0! min-w-0 cursor-text rounded-control border border-transparent bg-transparent! p-0! hover:border-border-strong hover:bg-transparent!"
           onClick={openEdit}
           ref={editButton}
           type="button"
+          variant="ghost"
         />
       )}
       {editing ? (
         // One line of text that holds no markup, so this box takes no reference picker:
         // `issue-title` in `DISPATCH_WRITING_BOXES` says why.
-        <textarea
+        <FieldControl
+          as="textarea"
           aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}
           aria-label="Issue title"
-          className={`${box} resize-none overflow-hidden outline-none ${borderTransparent} ${bgTransparent} ${borderStrongHover} ${focusBorder}`}
+          className={`${box} resize-none overflow-hidden border-transparent bg-transparent px-1! py-0! hover:border-border-strong focus:border-accent`}
           disabled={isClosed}
           maxLength={ISSUE_TITLE_MAX}
           onBlur={(event) => {
