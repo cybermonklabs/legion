@@ -52,6 +52,10 @@ const (
 	drainLegionIssues = 10
 	drainLegionSteps  = 5
 	drainLegion       = drainLegionIssues * drainLegionSteps
+	// drainTransactions is the read-write transactions the drain begins: one for each Legion
+	// event, and one more for each Legion pull request's opening, whose pull request no row records
+	// yet, so its shared take is refused (LGT03) and it runs again exclusive (intake.ScopeOf).
+	drainTransactions = drainLegion + drainLegionIssues
 	// drainRoundTrip is the network between the daemon and its Postgres.
 	drainRoundTrip = 3 * time.Millisecond
 	// drainBound is how long the backlog may take to drain when the drain is measured.
@@ -220,9 +224,9 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		if waiting = count; waiting == 0 {
 			return true
 		}
-		if begun := counter.begun.Load(); begun > drainLegion {
-			t.Fatalf("%d transactions begun with %d messages still waiting, want one for each of the %d Legion events and none for any other",
-				begun, waiting, drainLegion)
+		if begun := counter.begun.Load(); begun > drainTransactions {
+			t.Fatalf("%d transactions begun with %d messages still waiting, want at most %d: one for each of the %d Legion events, one more for each Legion pull request's opening, and none for any other",
+				begun, waiting, drainTransactions, drainLegion)
 		}
 		return false
 	}) {
@@ -282,9 +286,11 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 		t.Errorf("the consumer and the handlers logged, want nothing at warn or above but lagWatch's line:\n%s", others.String())
 	}
 
-	// Only the Legion events took a transaction, and each was applied.
-	if begun := counter.begun.Load(); begun != drainLegion {
-		t.Errorf("%d transactions begun, want %d: one for each Legion event and none for any other", begun, drainLegion)
+	// Only the Legion events took a transaction, and each was applied. The opening of each Legion
+	// pull request names a pull request no row records yet, so its shared take is refused (LGT03)
+	// and it runs again exclusive (intake.ScopeOf): one transaction more for each of them.
+	if begun := counter.begun.Load(); begun != drainTransactions {
+		t.Errorf("%d transactions begun, want %d: one for each Legion event, one more for each Legion pull request's opening, and none for any other", begun, drainTransactions)
 	}
 	var want []string
 	for _, event := range backlog {
