@@ -3160,8 +3160,8 @@ tells nothing: that completion decides the issue.
     record `legion intake replay` takes. An issue event (created, updated or closed) older than
     the newest issue event of that issue the daemon applied is skipped: a Dispatch fact applies
     its own event's issue, so an older one would set the issue back. Any other event of the issue,
-    an ask's answer or a document's approval, applies whatever its sequence, since Dispatch orders
-    its events per owner. An event created before the window and not applied, of a kind the
+    an ask's answer or a document's approval, applies whatever its sequence: the sequence the
+    daemon keeps counts issue events alone, so it says nothing of whether an answer is stale. An event created before the window and not applied, of a kind the
     consumer would apply (an event of this project's, or of a watched issue of another), is one
     Dispatch held back more than an hour: the repair does not apply it, counts it in the gap's note
     as created before the window, and closes the gap as given up, so `legion state` shows it; read
@@ -3171,7 +3171,14 @@ tells nothing: that completion decides the issue.
     gave up a run of Dispatch's global log that cannot be read; the repair goes on past it` (an
     error line with `consumer`, `epoch`, `after`, `through`, `attempts` and `error`). Its record's
     subject names the run's events (`dispatch-log:<first>-<last>`, or `dispatch-log:<id>` for
-    one), and `legion intake replay` reads the run again and applies each of its events. The
+    one), and `legion intake replay` reads the run again and applies each of its events, skipping
+    an issue event the daemon has passed and giving up at the bound one of this project that does
+    not decode. A run longer than about a thousand ids is given up in parts of that size, one
+    record each, so the repair goes on instead of waiting; a log that answers no read at all keeps
+    the gap instead, with no bound. A run read again before its bound leaves its record with the
+    tries of a run that is no longer there, so the repair closes it, with `intake: the records of
+    coverage-repair runs read again are closed` (an info line with `consumer`, `through` and
+    `records`). The
     fetch starts again when the gap resolves. A consumer whose epoch knows no
     Dispatch event (one carried from the release before epochs were kept, or the first epoch of
     one created on a stream with no Dispatch message) cannot be repaired from the log: intake

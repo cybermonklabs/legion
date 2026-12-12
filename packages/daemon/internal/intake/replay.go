@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -221,80 +222,113 @@ func (g *GiveUps) replayOne(ctx context.Context, given record.IntakeFailure, cal
 }
 
 // replayUnreadableRun replays given, the record of run, events of Dispatch's global log no read of
-// which answered (unreadableRunMessage). It reads the run again, applies each of its events but
-// the last as the repair does, each in a transaction of its own that leaves the record open
-// (applyRepairEvent), and replays the last as a record of that one event, whose close the record
-// takes (replayOne). An event an earlier replay applied is a duplicate by its mark. A read that
-// fails, and an event that fails, leave the record open with that error; a run of which the log
-// holds no event now is no fact.
+// which answered (unreadableRunMessage). It reads the run alone — one read of the ids the run
+// holds, never the pages past it, so an event above the run that the log still cannot read does
+// not fail this replay — and applies each of its events but the last as the repair does, each in a
+// transaction of its own that leaves the record open (applyRepairEvent), then replays the last as a
+// record of that one event, whose close the record takes (replayOne). An event an earlier replay
+// applied is a duplicate by its mark; an issue event older than an issue event of its issue the
+// daemon applied is skipped, as the repair skips it (repairItem.superseded); an event of this
+// project that does not decode is given up on its own record at the bound and passed over, as a
+// failing repaired event is. A read that fails, and an event whose apply fails, leave the record
+// open with that error; a run whose every event is gone, skipped or given up is no fact.
 func (g *GiveUps) replayUnreadableRun(ctx context.Context, given record.IntakeFailure, run unreadableRun, caller string) ReplayedGiveUp {
 	replayed := ReplayedGiveUp{ID: given.ID, Consumer: given.Consumer, StreamSeq: given.StreamSeq}
-	var events []json.RawMessage
-	for after := run.after; after < run.through; {
-		page, err := g.spec.ReadDispatchLog(ctx, after, repairPage)
-		if err != nil {
-			return g.failed(ctx, replayed, fmt.Errorf("read Dispatch's global log again after event %d: %w", after, err))
-		}
-		past := false
-		for _, raw := range page {
-			var event repairEvent
-			if err := json.Unmarshal(raw, &event); err != nil {
-				return g.failed(ctx, replayed, fmt.Errorf("decode an event of Dispatch's global log after event %d: %w", after, err))
-			}
-			if event.ID <= after {
-				return g.failed(ctx, replayed, fmt.Errorf("Dispatch's global log event %d does not follow event %d", event.ID, after))
-			}
-			if event.ID > run.through {
-				past = true
-				break
-			}
-			events, after = append(events, raw), event.ID
-		}
-		if past || len(page) < repairPage {
+	page, err := g.spec.ReadDispatchLog(ctx, run.after, int(run.through-run.after))
+	if err != nil {
+		return g.failed(ctx, replayed, fmt.Errorf("read Dispatch's global log again after event %d: %w", run.after, err))
+	}
+	events, _, err := decodeLogPage(page, run.after)
+	if err != nil {
+		return g.failed(ctx, replayed, err)
+	}
+	var items []repairItem
+	for i, event := range events {
+		if event.ID > run.through {
 			break
 		}
+		items = append(items, g.repairItemOf(event, page[i]))
 	}
-	if len(events) == 0 {
-		return g.noFact(ctx, replayed, caller)
+	applied, err := g.appliedIssueSeqs(ctx, items)
+	if err != nil {
+		return g.failed(ctx, replayed, err)
 	}
-	for _, raw := range events[:len(events)-1] {
-		if err := g.applyRepairEvent(ctx, given, raw); err != nil {
+	var apply []repairItem
+	for _, item := range items {
+		if item.superseded(applied) {
+			continue
+		}
+		apply = append(apply, item)
+	}
+	for i, item := range apply {
+		if i == len(apply)-1 {
+			last := given
+			last.Payload = item.raw
+			return g.replayOne(ctx, last, caller)
+		}
+		if err := g.applyRepairEvent(ctx, given, item); err != nil {
 			return g.failed(ctx, replayed, err)
 		}
 	}
-	last := given
-	last.Payload = events[len(events)-1]
-	return g.replayOne(ctx, last, caller)
+	return g.noFact(ctx, replayed, caller)
 }
 
-// applyRepairEvent applies raw, an event of Dispatch's global log, as a repair applies it
-// (storedDispatchFact, applyStored), in a transaction of its own that leaves given's record open.
-// An event that is no fact here, another project's that does not decode among them, applies
-// nothing.
-func (g *GiveUps) applyRepairEvent(ctx context.Context, given record.IntakeFailure, raw json.RawMessage) error {
-	var event repairEvent
-	if err := json.Unmarshal(raw, &event); err != nil {
-		return err
-	}
+// repairItemOf and appliedIssueSeqs read the same way a repair reads them (Consumers.repairItemOf,
+// Consumers.appliedIssueSeqs), for the events of a run a replay reads again.
+func (g *GiveUps) repairItemOf(event repairEvent, raw json.RawMessage) repairItem {
 	kind, key := event.kind(g.spec.Project)
-	decoded, err := storedDispatchFact(g.spec, kind, key, raw)
-	if err != nil {
-		if kind == foreignKind {
-			return nil
+	return repairItem{event: event, raw: raw, kind: kind, key: key, mark: dispatchMark(g.spec, kind, event.ID)}
+}
+
+func (g *GiveUps) appliedIssueSeqs(ctx context.Context, items []repairItem) (map[string]int64, error) {
+	var keys []string
+	for _, item := range items {
+		if item.kind == issueKind && isIssueEvent(item.event.Type) && !slices.Contains(keys, item.key) {
+			keys = append(keys, item.key)
 		}
-		return fmt.Errorf("decode event %d of the run: %w", event.ID, err)
 	}
-	if decoded.Fact == nil {
+	return appliedIssueSeqs(ctx, g.pool, keys)
+}
+
+// applyRepairEvent applies item, an event of a run a replay read again, as a repair applies it
+// (repairFactOf, applyStored), in a transaction of its own that leaves given's record open. An
+// event that is no fact here applies nothing. An event of this project that does not decode, and
+// one whose apply fails, is noted on its own repair record and given up at the bound, as a failing
+// repaired event is (noteRepairFailure): it then answers no error, and the replay goes on past it.
+func (g *GiveUps) applyRepairEvent(ctx context.Context, given record.IntakeFailure, item repairItem) error {
+	decoded, fact, err := repairFactOf(g.spec, item)
+	if err == nil && !fact {
 		return nil
 	}
-	log := func(level slog.Level, line string, attributes ...any) {
-		g.spec.Logger.Log(context.Background(), level, line,
-			append(attributes, "subject", storetext.Text(given.Subject), "event", event.ID, "replay", given.ID)...)
+	if err == nil {
+		log := func(level slog.Level, line string, attributes ...any) {
+			g.spec.Logger.Log(context.Background(), level, line,
+				append(attributes, "subject", storetext.Text(given.Subject), "event", item.event.ID, "replay", given.ID)...)
+		}
+		work, cancel := context.WithTimeout(ctx, g.spec.HandlerLimit)
+		outcome := applyStored(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped)
+		cancel()
+		if outcome.kind != outcomeNak {
+			return nil
+		}
+		err = outcome.err
 	}
-	work, cancel := context.WithTimeout(ctx, g.spec.HandlerLimit)
-	defer cancel()
-	if outcome := applyStored(work, log, nil, g.spec, g.pool, decoded, g.handlers, g.dropped); outcome.kind == outcomeNak {
-		return fmt.Errorf("apply event %d of the run: %w", event.ID, outcome.err)
+	message := record.IntakeMessage{Project: g.spec.Project, Consumer: given.Consumer, Origin: record.IntakeOriginRepair,
+		Subject: fmt.Sprintf("dispatch-log:%d", item.event.ID), StreamSeq: uint64(item.event.ID), StoredAt: item.event.CreatedAt,
+		Payload: item.raw, EventSource: "dispatch", EventID: DispatchEventID(item.event.ID)}
+	attempt, givenUp, readErr := repairAttempt(ctx, g.pool, g.spec.Project, given.Consumer, uint64(item.event.ID), item.event.CreatedAt)
+	if readErr != nil {
+		return readErr
+	}
+	if givenUp {
+		return nil
+	}
+	gaveUp, writeErr := noteRepairFailure(ctx, g.pool, g.spec, message, attempt, err)
+	if writeErr != nil {
+		return writeErr
+	}
+	if !gaveUp {
+		return fmt.Errorf("apply event %d of the run: %w", item.event.ID, err)
 	}
 	return nil
 }

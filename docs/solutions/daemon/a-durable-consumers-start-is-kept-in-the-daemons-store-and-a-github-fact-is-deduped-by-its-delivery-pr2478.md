@@ -26,8 +26,8 @@ module: packages/daemon
   issue event (created, updated, closed) older than an issue event of that issue already applied
   (`dispatch_issues.applied_seq`): a Dispatch fact applies its own event's issue, and an
   unrecorded issue has no record to fence an older one. Never skip any other event by that
-  sequence: it measures issue events alone, and Dispatch orders per owner, so an ask's answer or
-  a document's approval below it is still news. Count an event created before the window that the
+  sequence: it counts issue events alone, so it says nothing of whether an ask's answer or a
+  document's approval below it is stale. Count an event created before the window that the
   consumer would apply (decoded as its live delivery is) and close the gap as given up, never skip
   it in silence.
   GitHub gaps use the daemon's start read, counting a pull request GitHub answers 404 or 410 for as

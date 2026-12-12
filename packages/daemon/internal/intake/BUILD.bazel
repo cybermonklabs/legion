@@ -120,6 +120,7 @@ go_test(
         "repair_boundary_test.go",
         "repair_github_bounds_test.go",
         "repair_github_test.go",
+        "repair_run_test.go",
         "repair_window_test.go",
         "replay_external_test.go",
         "replay_test.go",
