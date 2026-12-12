@@ -5635,6 +5635,596 @@
     }
   },
   {
+    "name": "byte-order-mark-as-a-character-reference-opening-a-later-run",
+    "markdown": "first\n\n&#65279;x~\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "first"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "﻿x~"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEFZmlyc3QoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMJcGFyYWdyYXBoBwABCAYEAAEJBe+7v3h+KAABCAdibG9ja0lkAXcIYi0wMDAwMDIA",
+    "rendered_by_milkdown": "first\n\n﻿x\\~\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "first"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x~"
+        }
+      ]
+    }
+  },
+  {
+    "name": "byte-order-mark-as-a-character-reference",
+    "markdown": "&#65279;x\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "﻿x"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQQBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEE77u/eCgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": "﻿x\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "x"
+        }
+      ]
+    }
+  },
+  {
+    "name": "byte-order-mark-before-a-checked-task",
+    "markdown": "﻿- [x] Shipped.\n- [ ] Announce it.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Shipped."
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Announce it."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARcBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwhTaGlwcGVkLigAAQIHYmxvY2tJZAF3CGItMDAwMDAzKAABAQVsYWJlbAF3A+KAoigAAQEIbGlzdFR5cGUBdwZidWxsZXQoAAEBBnNwcmVhZAF5KAABAQdjaGVja2VkAXgoAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMocBAQMJbGlzdF9pdGVtBwABEgMJcGFyYWdyYXBoBwABEwYEAAEUDEFubm91bmNlIGl0LigAARMHYmxvY2tJZAF3CGItMDAwMDA1KAABEgVsYWJlbAF3A+KAoigAARIIbGlzdFR5cGUBdwZidWxsZXQoAAESBnNwcmVhZAF5KAABEgdjaGVja2VkAXkoAAESB2Jsb2NrSWQBdwhiLTAwMDAwNCgAAQAGc3ByZWFkAXkoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMQA=",
+    "rendered_by_milkdown": "* [x] Shipped.\n* [ ] Announce it.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Shipped."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Announce it."
+        }
+      ]
+    }
+  },
+  {
+    "name": "byte-order-mark-before-a-nul-and-crlf-line-endings",
+    "markdown": "﻿\u0000 after the mark\r\n\r\n# Heading\r\n\r\n- [x] Done.\r\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "� after the mark"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 1,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Heading"
+            }
+          ]
+        },
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000004"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Done."
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARcBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQES77+9IGFmdGVyIHRoZSBtYXJrKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADB2hlYWRpbmcHAAETBgQAARQHSGVhZGluZygAARMCaWQBdwAoAAETBWxldmVsAX0BKAABEwdibG9ja0lkAXcIYi0wMDAwMDKHARMDC2J1bGxldF9saXN0BwABHwMJbGlzdF9pdGVtBwABIAMJcGFyYWdyYXBoBwABIQYEAAEiBURvbmUuKAABIQdibG9ja0lkAXcIYi0wMDAwMDUoAAEgBWxhYmVsAXcD4oCiKAABIAhsaXN0VHlwZQF3BmJ1bGxldCgAASAGc3ByZWFkAXkoAAEgB2NoZWNrZWQBeCgAASAHYmxvY2tJZAF3CGItMDAwMDA0KAABHwZzcHJlYWQBeSgAAR8HYmxvY2tJZAF3CGItMDAwMDAzAA==",
+    "rendered_by_milkdown": "� after the mark\n\n# Heading\n\n* [x] Done.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "� after the mark"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Done."
+        }
+      ]
+    }
+  },
+  {
+    "name": "byte-order-mark-before-a-task-item-holding-a-comment",
+    "markdown": "﻿- [x] done <!-- -->\n  # H\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "done "
+                    },
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    }
+                  ]
+                },
+                {
+                  "type": "heading",
+                  "attrs": {
+                    "id": "",
+                    "level": 1,
+                    "blockId": "b-000004"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "H"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ARUBAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAwVkb25lIIcBAwMEaHRtbCgAAQkFdmFsdWUBdwg8IS0tIC0tPigAAQIHYmxvY2tJZAF3CGItMDAwMDAzhwECAwdoZWFkaW5nBwABDAYEAAENAUgoAAEMAmlkAXcAKAABDAVsZXZlbAF9ASgAAQwHYmxvY2tJZAF3CGItMDAwMDA0KAABAQVsYWJlbAF3A+KAoigAAQEIbGlzdFR5cGUBdwZidWxsZXQoAAEBBnNwcmVhZAF5KAABAQdjaGVja2VkAXgoAAEBB2Jsb2NrSWQBdwhiLTAwMDAwMigAAQAGc3ByZWFkAXkoAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMQA=",
+    "rendered_by_milkdown": "* [x] done <!-- -->\n  # H\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "done <!-- -->"
+        }
+      ]
+    }
+  },
+  {
+    "name": "byte-order-mark-before-an-ask-block",
+    "markdown": "﻿:::ask{#ask-1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: Matches the existing platform\n* gRPC: Adds streaming\n:::\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "ask",
+          "attrs": {
+            "urgency": "high",
+            "multiple": false,
+            "state": "open",
+            "shaped": null,
+            "blockId": "ask-1"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000001"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which transport should we expose?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "attrs": {
+                "spread": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000004"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "REST: Matches the existing platform"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "label": "•",
+                    "listType": "bullet",
+                    "spread": false,
+                    "checked": null,
+                    "blockId": "b-000005"
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "attrs": {
+                        "blockId": "b-000006"
+                      },
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "gRPC: Adds streaming"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "ASUBAAcBC3Byb3NlbWlycm9yAwNhc2sHAAEAAwlwYXJhZ3JhcGgHAAEBBgQAAQIhV2hpY2ggdHJhbnNwb3J0IHNob3VsZCB3ZSBleHBvc2U/KAABAQdibG9ja0lkAXcIYi0wMDAwMDGHAQEDC2J1bGxldF9saXN0BwABJQMJbGlzdF9pdGVtBwABJgMJcGFyYWdyYXBoBwABJwYEAAEoI1JFU1Q6IE1hdGNoZXMgdGhlIGV4aXN0aW5nIHBsYXRmb3JtKAABJwdibG9ja0lkAXcIYi0wMDAwMDQoAAEmBWxhYmVsAXcD4oCiKAABJghsaXN0VHlwZQF3BmJ1bGxldCgAASYGc3ByZWFkAXkoAAEmB2Jsb2NrSWQBdwhiLTAwMDAwM4cBJgMJbGlzdF9pdGVtBwABUQMJcGFyYWdyYXBoBwABUgYEAAFTFGdSUEM6IEFkZHMgc3RyZWFtaW5nKAABUgdibG9ja0lkAXcIYi0wMDAwMDYoAAFRBWxhYmVsAXcD4oCiKAABUQhsaXN0VHlwZQF3BmJ1bGxldCgAAVEGc3ByZWFkAXkoAAFRB2Jsb2NrSWQBdwhiLTAwMDAwNSgAASUGc3ByZWFkAXkoAAElB2Jsb2NrSWQBdwhiLTAwMDAwMigAAQAHdXJnZW5jeQF3BGhpZ2goAAEACG11bHRpcGxlAXkoAAEABXN0YXRlAXcEb3BlbigAAQALYW5zd2VyZWRfYnkBfygAAQALYW5zd2VyZWRfYXQBfygAAQAIc2VsZWN0ZWQBfygAAQAGYW5zd2VyAX8oAAEAB2ludmFsaWQBfygAAQALY29waWVkX2Zyb20BfygAAQAUY29waWVkX2Zyb21fZG9jdW1lbnQBfygAAQAHYmxvY2tJZAF3BWFzay0xAA==",
+    "rendered_by_milkdown": ":::ask{#ask-1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: Matches the existing platform\n* gRPC: Adds streaming\n:::\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Which transport should we expose?"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "REST: Matches the existing platform"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "gRPC: Adds streaming"
+        }
+      ]
+    }
+  },
+  {
+    "name": "byte-order-mark-before-front-matter",
+    "markdown": "﻿---\ntitle: Behind one mark\n---\n\n# Heading\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "frontmatter",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "---\ntitle: Behind one mark\n---"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 1,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Heading"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQoBAAcBC3Byb3NlbWlycm9yAwtmcm9udG1hdHRlcgcAAQAGBAABAR4tLS0KdGl0bGU6IEJlaGluZCBvbmUgbWFyawotLS0oAAEAB2Jsb2NrSWQBdwhiLTAwMDAwMYcBAAMHaGVhZGluZwcAASEGBAABIgdIZWFkaW5nKAABIQJpZAF3ACgAASEFbGV2ZWwBfQEoAAEhB2Jsb2NrSWQBdwhiLTAwMDAwMgA=",
+    "rendered_by_milkdown": "---\ntitle: Behind one mark\n---\n\n# Heading\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": []
+    }
+  },
+  {
+    "name": "byte-order-mark-in-the-middle-of-a-line",
+    "markdown": "A mark in the mid﻿dle of a line.\n\n# A heading ending in a mark﻿\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "A mark in the mid﻿dle of a line."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 1,
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "A heading ending in a mark﻿"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQoBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEiQSBtYXJrIGluIHRoZSBtaWTvu79kbGUgb2YgYSBsaW5lLigAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwdoZWFkaW5nBwABIwYEAAEkHUEgaGVhZGluZyBlbmRpbmcgaW4gYSBtYXJr77u/KAABIwJpZAF3ACgAASMFbGV2ZWwBfQEoAAEjB2Jsb2NrSWQBdwhiLTAwMDAwMgA=",
+    "rendered_by_milkdown": "A mark in the mid﻿dle of a line.\n\n# A heading ending in a mark﻿\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "A mark in the mid dle of a line."
+        }
+      ]
+    }
+  },
+  {
+    "name": "byte-order-marks-two-before-a-heading",
+    "markdown": "﻿﻿# Two marks stand before this line\n\nThe second mark is text.\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "﻿# Two marks stand before this line"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "The second mark is text."
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQgBAAcBC3Byb3NlbWlycm9yAwlwYXJhZ3JhcGgHAAEABgQAAQEl77u/IyBUd28gbWFya3Mgc3RhbmQgYmVmb3JlIHRoaXMgbGluZSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxhwEAAwlwYXJhZ3JhcGgHAAEmBgQAAScYVGhlIHNlY29uZCBtYXJrIGlzIHRleHQuKAABJgdibG9ja0lkAXcIYi0wMDAwMDIA",
+    "rendered_by_milkdown": "﻿# Two marks stand before this line\n\nThe second mark is text.\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "# Two marks stand before this line"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "The second mark is text."
+        }
+      ]
+    }
+  },
+  {
     "name": "callout-blocks",
     "markdown": ":::callout{#callout-blocks-1 kind=\"note\" title=\"Body blocks\"}\nIntroduction.\n\n- Choice one\n- Choice two\n\n```text\nexample\n```\n\n> Quoted context.\n:::\n",
     "pm_json": {

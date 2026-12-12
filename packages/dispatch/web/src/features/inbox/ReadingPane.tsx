@@ -467,6 +467,7 @@ function ApprovalBody({
           source={textSourceOf("ask", ask.id, ask.issue_key)}
           surface="approval-ask-question"
           tree={ask.question_tree}
+          wholeText
         />
       </div>
     );

@@ -20,8 +20,11 @@ type displayFixture struct {
 
 // displayCorpusDocuments are the documents the display read is held to: every one of
 // testdata/corpus-display, which holds the shapes a reader must still be shown and no writer
-// stores, the documents of testdata/corpus written to carry a U+0000 (nulCorpusDocuments), and
-// the documents of testdata/corpus this change added. Their fixture is a golden of
+// stores, the documents of testdata/corpus written to carry a U+0000 (nulCorpusDocuments), five
+// documents of testdata/corpus - a list nested 33 deep, a mention, a reply quoting a block, a
+// typed block with an attribute the server owns, and typed blocks of every type - and three of
+// testdata/corpus that start with a byte order mark, which the read drops: before a checked task,
+// before front matter, and before a U+0000 and CR LF line endings. Their fixture is a golden of
 // what Go reads, not of what a browser reads: that the two agree is what the differential's
 // cross-reader gate answers, over the whole corpus (gen/differential.sh).
 func displayCorpusDocuments(t *testing.T) []string {
@@ -36,6 +39,8 @@ func displayCorpusDocuments(t *testing.T) []string {
 	for _, name := range []string{
 		"list-nested-33-deep", "mention", "reply-quoting-a-block",
 		"typed-block-with-a-server-attribute", "typed-blocks-of-every-type",
+		"byte-order-mark-before-a-checked-task", "byte-order-mark-before-front-matter",
+		"byte-order-mark-before-a-nul-and-crlf-line-endings",
 	} {
 		paths = append(paths, filepath.Join("testdata", "corpus", name+".md"))
 	}

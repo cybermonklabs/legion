@@ -398,6 +398,21 @@ export const CODE_CONTEXT: readonly DispatchTextReferenceRow[] = [
     links: [],
     inCode: ["dispatch://CORE-1"],
   },
+  // A byte order mark the body starts with is dropped before its first line is read, as the
+  // browser's reader drops it, so a fence on the line behind it opens a block and the party in it
+  // is delivered to nobody. A second mark is text: the line behind two marks is a paragraph's, the
+  // party under it is prose and delivered to, and the closing fence under that opens a block of its
+  // own that nothing closes.
+  {
+    body: "\uFEFF```\ndispatch://role/reviewer\n```\n",
+    refs: ["dispatch://role/reviewer"],
+    links: [],
+    inCode: ["dispatch://role/reviewer"],
+  },
+  {
+    body: "\uFEFF\uFEFF```\ndispatch://role/reviewer\n```\n",
+    refs: ["dispatch://role/reviewer"],
+  },
   // The renderer opens no quote and no list past a hundred blocks one inside another, and reads
   // the opener past them as the text it is (`maxBlockNesting` in proof-editor's
   // block-nesting.ts): a list opener counts two blocks, the list and its item, and a quote one.

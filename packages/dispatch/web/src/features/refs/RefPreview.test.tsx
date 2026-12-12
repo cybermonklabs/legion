@@ -1425,6 +1425,100 @@ test("an ask part's card names the ask and its author, its pin a revision, and t
   }
 });
 
+// A part of an ask - its question, an option or its answer - is a whole stored text, which the
+// server reads past the one byte order mark it starts with, so the key right after the mark
+// starts the text and is cited. A block of a comment is cut from inside the comment's body: a
+// piece, where a U+FEFF it starts with is its first character and the key against it cites
+// nothing (`blockTextIsAPiece`).
+test("an ask part's card links the key after the byte order mark its text opens with, and a comment block's card of the same text links nothing", async () => {
+  const ask = "22222222-2222-4222-8222-222222222222";
+  const comment = "11111111-1111-4111-8111-111111111111";
+  const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) => {
+    const [holder, id] = reference.includes("/ask/")
+      ? (["ask", ask] as const)
+      : (["comment", comment] as const);
+    return {
+      edges: [],
+      node: {
+        ...graphNodeFields(),
+        block_id: "b1",
+        id: `${holder}/${id}#b1`,
+        issue_key: "CORE-1",
+        kind: "block",
+        made_by: [{ id: "alice", kind: "user" }],
+        parent: { id, kind: holder, ref: `dispatch://CORE-1/${holder}/${id}` },
+        project: "CORE",
+        ref: reference,
+        text: "\ufeffCORE-1 needs review",
+      },
+    };
+  });
+  // The cache says CORE-1 exists, so a bare `CORE-1` a card's text cites links. The row names
+  // what a text links, never what a title says, so the summary's own read stays out and reaches
+  // no network when the cached answer goes stale.
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["issue-summary", "CORE-1"], {
+    documents: [],
+    key: "CORE-1",
+    project: "CORE",
+    status: "in_progress",
+    title: "Design decision",
+  } satisfies IssueReferenceSummary);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Link
+          to="/"
+          {...referenceTriggerProps({ block: { id: "b1" }, id: ask, key: "CORE-1", kind: "ask" })}
+        >
+          the ask part
+        </Link>
+        <Link
+          to="/"
+          {...referenceTriggerProps({
+            block: { id: "b1" },
+            id: comment,
+            key: "CORE-1",
+            kind: "comment",
+          })}
+        >
+          the comment block
+        </Link>
+        <RefPreviewHost />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    act(() => {
+      screen.getByRole("link", { name: "the ask part" }).focus();
+    });
+    await waitFor(() =>
+      expect(
+        [...screen.getByRole("tooltip").querySelectorAll("[data-dispatch-ref]")].map((reference) =>
+          reference.getAttribute("data-dispatch-ref")
+        )
+      ).toEqual(["dispatch://CORE-1"])
+    );
+
+    act(() => {
+      screen.getByRole("link", { name: "the comment block" }).focus();
+    });
+    await waitFor(() => {
+      const card = screen.getByRole("tooltip");
+      expect(card).toHaveTextContent("Comment · alice");
+      expect(card).toHaveTextContent("CORE-1 needs review");
+    });
+    expect(screen.getByRole("tooltip").querySelector("[data-dispatch-ref]")).toBeNull();
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
+    getReferences.mockRestore();
+  }
+});
+
 // INFRA-440 (exclusion E1). The card is a tooltip inside one link to the reference, so the
 // comment's agent is named by its current registry title and marked running, with no link of
 // its own: the reference link stays the card's only anchor.

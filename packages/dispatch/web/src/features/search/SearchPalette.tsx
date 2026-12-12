@@ -240,6 +240,10 @@ function ResultOption({
         <EditedMark at={result.edited_at} className="shrink-0" deleted={deleted} />
       </div>
       {deleted === null ? (
+        // The server spells a snippet to be read whole: one from its source's start keeps the
+        // U+FEFF the source opens with, its byte order mark, and one cut from later that opens
+        // with the character has a line feed in front of it (`pieceSpelled` in `pmdoc`), so the
+        // snippet is read as a whole text, as the server reads its tree (`DisplaySnippetJSON`).
         <MarkdownPreview
           className={`mt-1 text-sm ${muted ? textMutedOnSelectedCard : textPrimaryOnSurface}`}
           highlightClassName={`rounded px-0.5 ${searchHitBg} ${searchHitText}`}
@@ -248,6 +252,7 @@ function ResultOption({
           source={record}
           surface="search-result"
           tree={result.snippet_tree}
+          wholeText
         />
       ) : (
         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
