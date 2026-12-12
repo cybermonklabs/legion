@@ -13,13 +13,14 @@
 -- holds an embedding, a delivery's row, a priority tuple or a link's row, so those tables stay
 -- empty.
 --
--- The test runs the file once, in one transaction, on a migrated database whose events table is
--- empty. The triggers of these tables are off while the file writes: some of them queue work for
--- the server's loops (block indexes, reference grammar, search term statistics, embeddings), and
--- the file writes the columns that the others compute (search vectors, ref_key) itself, with the
--- functions those triggers call, and the table one of them keeps (issue_sessions, which the insert
--- trigger of events writes, 20261204124951).
-begin;
+-- The test runs the file once, inside one transaction it opens through the store
+-- (deriveAsOfCorpus), on a migrated database whose events table is empty: the store refuses
+-- transaction-control SQL, so the file holds no BEGIN or COMMIT. The triggers of these tables are
+-- off while the file writes: some of them queue work for the server's loops (block indexes,
+-- reference grammar, search term statistics, embeddings), and the file writes the columns that
+-- the others compute (search vectors, ref_key) itself, with the functions those triggers call,
+-- and the table one of them keeps (issue_sessions, which the insert trigger of events writes,
+-- 20261204124951).
 set local statement_timeout = 0;
 set local lock_timeout = 0;
 
@@ -473,4 +474,3 @@ alter table public.messages enable trigger user;
 
 analyze public.projects, public.issues, public.artifacts, public.artifact_versions, public.document_search, public.events,
         public.issue_sessions, public.asks, public.comments, public.messages;
-commit;

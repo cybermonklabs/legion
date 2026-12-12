@@ -393,17 +393,20 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 // (shapeCommentThread), since the shaping reads the pool, which a request that holds a
 // transaction may not (store.ErrNestedAcquire), and the document service.
 func (s *server) readCommentThreadWithBlocks(ctx context.Context, who model.Actor, id string, trees bool) (commentRead, *model.ItemBlocks, error) {
-	var comment model.Comment
-	var replies []model.Comment
-	var blocks model.ItemBlocks
-	err := pgx.BeginTxFunc(ctx, s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
-		if comment, replies, err = s.readCommentThreadRows(ctx, tx, who, id); err != nil {
-			return err
-		}
-		blocks, err = s.itemBlocks(ctx, tx, who, refs.ItemComment, id)
-		return err
-	})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
+	if err != nil {
+		return commentRead{}, nil, err
+	}
+	defer tx.Rollback(ctx)
+	comment, replies, err := s.readCommentThreadRows(ctx, tx, who, id)
+	if err != nil {
+		return commentRead{}, nil, err
+	}
+	blocks, err := s.itemBlocks(ctx, tx, who, refs.ItemComment, id)
+	if err != nil {
+		return commentRead{}, nil, err
+	}
+	err = tx.Commit(ctx)
 	if err != nil {
 		return commentRead{}, nil, err
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -182,7 +183,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	defer cancel()
 	key := int32(conn.PgConn().PID())
 	var held bool
-	if _, err = conn.Exec(ctx, "listen "+testHooksChannel+"; listen "+testHookAcksChannel); err == nil {
+	if err = store.ListenChannels(ctx, conn, testHooksChannel, testHookAcksChannel); err == nil {
 		err = conn.QueryRow(ctx, `select pg_try_advisory_lock($1, $2)`, testHookLockNamespace, key).Scan(&held)
 	}
 	if err == nil && !held {
@@ -327,6 +328,8 @@ func (f *testHookFanout) call(ctx context.Context, call testHookCall) (int, []by
 	if err != nil {
 		return f.unanswered(ctx, err, "this process's test-hook listener did not take its lock")
 	}
+	// Each listening process can run the hook as soon as the notifications land.
+	store.AttemptFrom(ctx).RecordLaunch("test hook fanout")
 	if err := pgx.BeginFunc(ctx, f.server.deps.Store.Pool, func(tx pgx.Tx) error {
 		for _, part := range parts {
 			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, testHooksChannel, part); err != nil {

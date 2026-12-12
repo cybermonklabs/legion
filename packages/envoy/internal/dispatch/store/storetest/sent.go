@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -45,6 +46,8 @@ type SentStatements struct {
 	mu    sync.Mutex
 	sent  []SentStatement
 	blind []string
+	// conns is how many connections the recorder has wrapped: the id of the last (SentStatement.Conn).
+	conns uint64
 }
 
 // SentStatement is one statement the server ran or refused (SentStatements). Failed is whether the
@@ -52,12 +55,16 @@ type SentStatements struct {
 // that failed while it ran. ResultBytes is the bytes of the data rows the server answered for it:
 // the whole DataRow messages, each with its type byte and length, as they crossed the wire, of
 // every row it sent before the statement completed or failed. A statement that answers no row,
-// as a write without returning does, has none.
+// as a write without returning does, has none. Conn is the connection that sent it: the recorder
+// numbers the connections it wraps from 1, in the order SentStore's dial makes them, so a test
+// keeps one transaction's statements from what the store's other connections sent meanwhile by
+// that number (SentConn).
 type SentStatement struct {
 	SQL         string
 	Failed      bool
 	Code        string
 	ResultBytes int
+	Conn        uint64
 	formats     []int16
 	values      [][]byte
 }
@@ -123,6 +130,9 @@ func (r *SentStatements) Blind() []string {
 }
 
 func (r *SentStatements) record(statement SentStatement) {
+	if hiddenObservation(statement.SQL) {
+		return
+	}
 	r.mu.Lock()
 	r.sent = append(r.sent, statement)
 	r.mu.Unlock()
@@ -132,6 +142,24 @@ func (r *SentStatements) blindTo(what string) {
 	r.mu.Lock()
 	r.blind = append(r.blind, what)
 	r.mu.Unlock()
+}
+
+// nextConn is the id of a connection the recorder wraps now: one more than the last.
+func (r *SentStatements) nextConn() uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.conns++
+	return r.conns
+}
+
+// SentConn is the id the recorder gave conn's connection (SentStatement.Conn), or false when conn
+// is not a connection of a store SentStore opened.
+func SentConn(conn *pgx.Conn) (uint64, bool) {
+	wrapped, ok := conn.PgConn().Conn().(*sendingConn)
+	if !ok {
+		return 0, false
+	}
+	return wrapped.id, true
 }
 
 // SentStore is a store on database's database whose every connection records what it sends in
@@ -212,10 +240,12 @@ type sent struct {
 // client's CopyDone or CopyFail, since the server ignores a Sync or a Flush sent then. prepared
 // holds the connection's prepared statements and portals its portals, by name, each as the server
 // last acknowledged it. lost is set once the recorder reads no more of the connection: one it
-// could not read (lose), or one the server ended with a FATAL error (refused).
+// could not read (lose), or one the server ended with a FATAL error (refused). id is the number
+// every statement it records carries (SentStatement.Conn).
 type sendingConn struct {
 	net.Conn
 	recorder   *SentStatements
+	id         uint64
 	mu         sync.Mutex
 	written    []byte
 	answered   []byte
@@ -230,7 +260,16 @@ type sendingConn struct {
 }
 
 func newSendingConn(conn net.Conn, recorder *SentStatements) *sendingConn {
-	return &sendingConn{Conn: conn, recorder: recorder, prepared: map[string]string{}, portals: map[string]SentStatement{}}
+	return &sendingConn{
+		Conn: conn, recorder: recorder, id: recorder.nextConn(),
+		prepared: map[string]string{}, portals: map[string]SentStatement{},
+	}
+}
+
+// record records statement as one this connection sent.
+func (c *sendingConn) record(statement SentStatement) {
+	statement.Conn = c.id
+	c.recorder.record(statement)
 }
 
 func (c *sendingConn) Write(p []byte) (int, error) {
@@ -497,15 +536,15 @@ func (c *sendingConn) answer(kind byte, body []byte) {
 			return
 		}
 		portal.ResultBytes = head.resultBytes
-		c.recorder.record(portal)
+		c.record(portal)
 		c.done()
 	case (kind == 'C' || kind == 'I') && head.kind == 'Q':
 		// A simple query may hold several statements, each ended by its own CommandComplete: the
 		// rows read so far are this one's, and the next statement's start from none.
-		c.recorder.record(SentStatement{SQL: head.query, ResultBytes: head.resultBytes})
+		c.record(SentStatement{SQL: head.query, ResultBytes: head.resultBytes})
 		head.resultBytes = 0
 	case kind == 'V' && head.kind == 'F':
-		c.recorder.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function)})
+		c.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function)})
 	case kind == 'G' && (head.kind == 'E' || head.kind == 'Q'):
 		c.copyIn()
 	case kind == 'D' && (head.kind == 'E' || head.kind == 'Q'):
@@ -603,10 +642,10 @@ func (c *sendingConn) refused(body []byte) {
 		head := &c.waiting[0]
 		switch head.kind {
 		case 'Q':
-			c.recorder.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code, ResultBytes: head.resultBytes})
+			c.record(SentStatement{SQL: head.query, Failed: true, Code: refusal.Code, ResultBytes: head.resultBytes})
 			head.refused = true
 		case 'F':
-			c.recorder.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function), Failed: true, Code: refusal.Code})
+			c.record(SentStatement{SQL: fmt.Sprintf("a call of the function with object id %d", head.function), Failed: true, Code: refusal.Code})
 			head.refused = true
 		case 'E':
 			statement, bound := c.portals[head.name]
@@ -614,7 +653,7 @@ func (c *sendingConn) refused(body []byte) {
 				statement = SentStatement{SQL: fmt.Sprintf("the portal %q, which the server never acknowledged binding", head.name)}
 			}
 			statement.Failed, statement.Code, statement.ResultBytes = true, refusal.Code, head.resultBytes
-			c.recorder.record(statement)
+			c.record(statement)
 		}
 	}
 	if ends {

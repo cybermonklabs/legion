@@ -42,9 +42,10 @@ var sqlWhitespace = regexp.MustCompile(`\s+`)
 // walk want the same trees, and parsing the module twice doubled this test's wall time. positions
 // is the file set it was parsed into, which turns a node's position into a line.
 type moduleSource struct {
-	path      string
-	file      *ast.File
-	positions *token.FileSet
+	path       string
+	importPath string
+	file       *ast.File
+	positions  *token.FileSet
 }
 
 // moduleRoot is the envoy module's root, from this package.

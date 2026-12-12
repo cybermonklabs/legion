@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "place": {
+      "type": "string"
+    },
+    "sqlstate": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "sqlstate",
+    "place"
+  ],
+  "type": "object"
+}

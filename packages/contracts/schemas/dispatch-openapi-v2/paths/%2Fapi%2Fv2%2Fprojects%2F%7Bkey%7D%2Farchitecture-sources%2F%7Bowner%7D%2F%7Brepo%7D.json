@@ -125,7 +125,8 @@
       "SOURCE_ACCESS": 409,
       "SOURCE_INPUT": 400,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   },
@@ -257,7 +258,8 @@
       "SOURCE_INPUT": 400,
       "SOURCE_NOT_FOUND": 404,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }
