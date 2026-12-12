@@ -22,38 +22,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// ConnectLettingRetries builds a client with connect (Connect or ConnectOwningStream) and options,
-// so that no retry of the constructor after a failed dial waits on a clock of the row's own
-// (WithClock). The wait between a connect's tries (connectRetryWait, connectTrying) runs on the
-// dial clock (WithDialClock), the real clock unless options set one, so a row's WithClock fake
-// holds none of it. ConnectLettingRetries keeps that true should a retry of the constructor be
-// armed on the row's own clock: without it, a row whose fake never moves past that retry, or moves
-// only after the constructor returns, would never connect after a failed dial on a loaded machine.
+// ConnectLettingRetries builds a client with connect (Connect or ConnectOwningStream), passing
+// options unchanged. With the real client clock it calls connect directly. With any other client
+// clock it runs connect on a worker and fails t if testwait.Context's shared wait gives up before
+// connect returns. The worker closes any client returned after the owner gives up.
 //
-// When options set no client clock (or leave it at clock.Real), ConnectLettingRetries calls
-// connect as it is and returns its answer. Otherwise it wraps the row's clock so that any Sleep
-// called while the constructor runs waits on a clocktest.Fake of the helper's own and reports its
-// deadline to the helper, which moves its fake there. ConnectLettingRetries runs connect on a
-// goroutine of its own, never waits for a retry, returns as soon as connect does, and fails t
-// through testwait.Context if connect never returns. retrySleepClock says what becomes of a Sleep
-// called after connect has returned and before that goroutine marks the constructor done
-// (constructorDone). Everything else stays on the row's own clock: Now, timers, deadline contexts,
-// and any Sleep called once the constructor is marked done.
+// Constructor retries wait on the independent dial clock (WithDialClock), real unless options set
+// one. This helper never advances a clock.
 func ConnectLettingRetries(t testing.TB, connect func([]string, ...ConnectOption) (*Client, error), urls []string, options ...ConnectOption) (*Client, error) {
 	t.Helper()
 	parsed := parseConnectOptions(options)
 	if parsed.clock == clock.Real() {
 		return connect(urls, options...)
 	}
+	ctx := testwait.Context(t)
 	stopped := make(chan struct{})
 	defer close(stopped)
-	wrapped := &retrySleepClock{
-		Clock:   parsed.clock,
-		retries: clocktest.New(time.Time{}),
-		armed:   make(chan time.Time),
-		stopped: stopped,
-	}
-	wrappedOptions := append(append([]ConnectOption(nil), options...), WithClock(wrapped))
 	type answer struct {
 		client *Client
 		err    error
@@ -63,10 +47,7 @@ func ConnectLettingRetries(t testing.TB, connect func([]string, ...ConnectOption
 	// made, which nothing else would close.
 	done := make(chan answer)
 	go func() {
-		client, err := connect(urls, wrappedOptions...)
-		wrapped.mu.Lock()
-		wrapped.constructorDone = true
-		wrapped.mu.Unlock()
+		client, err := connect(urls, options...)
 		select {
 		case done <- answer{client: client, err: err}:
 		case <-stopped:
@@ -75,75 +56,14 @@ func ConnectLettingRetries(t testing.TB, connect func([]string, ...ConnectOption
 			}
 		}
 	}()
-	ctx := testwait.Context(t)
 	for {
 		select {
 		case got := <-done:
 			return got.client, got.err
-		case at := <-wrapped.armed:
-			wrapped.mu.Lock()
-			if at.After(wrapped.retries.Now()) {
-				wrapped.retries.Set(at)
-			}
-			wrapped.mu.Unlock()
 		case <-ctx.Done():
 			name := runtime.FuncForPC(reflect.ValueOf(connect).Pointer()).Name()
 			t.Fatalf("%s did not return before the test's shared wait gave up: %v", name, ctx.Err())
 		}
-	}
-}
-
-// retrySleepClock is the row's clock in every method except that Sleep called while the
-// constructor runs waits on retries (a clocktest.Fake of ConnectLettingRetries's own) and tells
-// ConnectLettingRetries its deadline on armed. The goroutine that ran connect marks the constructor
-// done (constructorDone) only after connect has returned, so a Sleep called in between, on a
-// goroutine connect left running, still waits on retries, which ConnectLettingRetries moves until
-// it has connect's answer; one whose deadline ConnectLettingRetries has not taken before it returns
-// waits its whole span on the row's clock instead (stopped). A Sleep called once the constructor is
-// marked done is the row's clock's Sleep. The wait between a connect's tries runs on the dial clock
-// (WithDialClock), the real clock unless the options set one, and never on this clock, so a retry
-// of the constructor reaches this Sleep only should one be armed on the row's own clock
-// (WithClock).
-type retrySleepClock struct {
-	clock.Clock
-	mu              sync.Mutex
-	retries         *clocktest.Fake
-	armed           chan time.Time
-	stopped         <-chan struct{}
-	constructorDone bool
-}
-
-func (c *retrySleepClock) Sleep(ctx context.Context, d time.Duration) error {
-	c.mu.Lock()
-	if c.constructorDone {
-		c.mu.Unlock()
-		return c.Clock.Sleep(ctx, d)
-	}
-	if err := ctx.Err(); err != nil {
-		c.mu.Unlock()
-		return err
-	}
-	if d <= 0 {
-		c.mu.Unlock()
-		return nil
-	}
-	at := c.retries.Now().Add(d)
-	timer := c.retries.NewTimer(d)
-	c.mu.Unlock()
-	defer timer.Stop()
-
-	select {
-	case c.armed <- at:
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-c.stopped:
-		return c.Clock.Sleep(ctx, d)
-	}
-	select {
-	case <-timer.C():
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }
 
