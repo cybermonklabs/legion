@@ -407,12 +407,12 @@ Revoking a leaked secret on this store, by archiving or deleting its item, works
 
 - Its value stops flowing within six minutes, held budget or not. Once the replica's kept copy expires, the read asks the vault and sees the archive if its budget has room, or returns the budget error at the ceiling. It never extends the old value's life.
 - Its grants end at the first reload while the budget is not held, as on any store.
-- While a List hold persists, reloads answer the replica's last list, so grants can last longer. After six minutes, value reads either ask the vault again or fail at the whole-budget ceiling. A successful read refreshes the listing too, and a held reload whose listing then lacks the archived item describes it again: a Describe that reads the vault commits its removal, but while Describe is held as well its answer is no evidence of a change, so the item keeps its committed entry and stays served, with its grants, until a List or a Describe reads the vault. The hold ends when the moving count has room under the List allowance below. Value reads spend from the reserve during a hold, so an undersized allowance can remain held if they spend requests as quickly as old requests age out. To end every grant at once, above all while both List and Describe are held, use the restart below.
+- While a List hold persists, reloads answer the replica's last list, so grants can last longer. After six minutes, value reads either ask the vault again or fail at the whole-budget ceiling. A successful read refreshes the listing too, and a held reload whose listing then lacks the archived item describes it again: a Describe the budget does not hold commits its removal, but while Describe is held as well its answer is no evidence of a change, so the item keeps its committed entry and stays served, with its grants, until a List or a Describe that the budget does not hold reads the vault. The hold ends when the moving count has room under the List allowance below. Value reads spend from the reserve during a hold, so an undersized allowance can remain held if they spend requests as quickly as old requests age out. To end every grant at once, above all while both List and Describe are held, use the restart below.
 
 A held List answers the replica's last list, not what the vault lists now, so a reload that gets one is no full validation of the policy.
-While the hold lasts, approvals and releases refuse with `503 POLICY_STALE` once the last List that read the vault began 600 seconds ago, and `broker_policy_age_seconds` keeps rising.
+While the hold lasts, approvals and releases refuse with `503 POLICY_STALE` once the last List the budget did not hold began 600 seconds ago, and `broker_policy_age_seconds` keeps rising.
 A held reload can still commit a change that a fresh Describe found, and so can a write's reread; that revision has no full validation, and a catch-up load whose List is held validates nothing, so approvals and releases refuse from the moment it commits, and `broker_policy_age_seconds` reads `NaN`.
-Both last until a List reads the vault again: when the hold ends, or once `BROKER_ONEPASSWORD_DAILY_REQUESTS` is raised and the broker restarted.
+Both last until a List the budget does not hold reads the vault again: when the hold ends, or once `BROKER_ONEPASSWORD_DAILY_REQUESTS` is raised and the broker restarted.
 Creates, the reuse of a live grant and denials go on.
 This is the cost of the 600-second validation fence on a store the broker cannot read.
 
@@ -2798,12 +2798,12 @@ Approvals, by a person or the judge, and the three releases also need a current 
 validation of the head. When this pod holds the head's revision and the head's last full
 validation began 600 seconds ago or more, they refuse with `503 POLICY_STALE` at once, with no
 load. A pod behind the head takes its one catch-up load first, as above, and that full load
-validates the head anew where its List read the store, so its operation usually goes through; a
-catch-up whose List the 1Password store answered from its last result, during a budget hold,
-validates nothing. When no full load validated the head's revision, as after a reread committed a
-new one, they take the one catch-up load, which validates it where its List read the store, and
-refuse only if the head is still unvalidated or moved again after that load. A request's
-creation, a reuse and a denial take no part in that bound and keep every other check.
+validates the head anew where the store did not hold its List, so its operation usually goes
+through; a catch-up whose List the 1Password store answered from its last result, during a budget
+hold, validates nothing. When no full load validated the head's revision, as after a reread
+committed a new one, they take the one catch-up load, which validates it where the store did not
+hold its List, and refuse only if the head is still unvalidated or moved again after that load. A
+request's creation, a reuse and a denial take no part in that bound and keep every other check.
 
 A pod of an older profile generation stays healthy on `GET /healthz` but answers `POLICY_STALE`
 to every operation the fence covers, so a rollout that leaves such pods running answers 503s until

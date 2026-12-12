@@ -252,14 +252,14 @@ func (c *Current) reloadUnlocked(ctx context.Context) (reads []valueRead, first 
 // reloadFrom is reloadUnlocked from head, the committed head it read before it starts listing:
 // the head its commit must still find (policyrev.Candidate.Base), and whose sources it describes
 // where its own listing differs from them. A described source whose answer the store gave from
-// its last result (Lookup.held) is no evidence of a change: where the List read the store, the
-// List's entry for it stands, and otherwise it keeps the head's entry (Loader.entryOf), present or
-// absent, so held answers alone commit nothing and the set made live is the head. A List the
-// store answered from its last result (listAnswer.held) is no listing of the store, so its commit
-// validates nothing: the full-validation observation stays where the last List that read the
-// store left it, and approvals and releases refuse once that is PolicyAgeLimit old (requests). A
-// store holds no last result before its first read, so a load at revision 0 never meets a held
-// answer.
+// its last result (Lookup.held) is no evidence of a change: where the store did not hold the List,
+// the List's entry for it stands, and otherwise it keeps the head's entry (Loader.entryOf), present
+// or absent, so held answers alone commit nothing and the set made live is the head. A List the
+// store answered from its last result (listAnswer.held) is no listing of the store as it is now,
+// so its commit validates nothing: the full-validation observation stays where the last List the
+// store did not hold left it, and approvals and releases refuse once that is PolicyAgeLimit old
+// (requests). A store holds no last result before its first read, so a load at revision 0 never
+// meets a held answer.
 func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []valueRead, first bool, err error) {
 	now := c.now()
 	set, answered, err := c.loader.load(ctx)
@@ -393,12 +393,12 @@ func catchUpBudget(ctx context.Context) *atomic.Bool {
 // another operation's catch-up, queued ahead of this one on the writer lock, has loaded: CatchUp
 // answers nil, listing nothing, and the operation runs again under the published set, fencing it
 // again. Otherwise it is Refresh from that head: the full load commits over it or confirms it,
-// validating it only where its List read the store (Current.commit), publishes the set, and reads
-// the values that set calls for. A load whose start head moved meanwhile (policyrev.ErrHeadMoved),
-// and one that failed, answer ErrPolicyStale wrapping that error, since the operation still cannot
-// use the head; a ctx that ended answers its own error. It writes no LoadFailedMessage line: the
-// operation's refusal reports it. An unbound Current has no head to reach and answers
-// ErrPolicyStale.
+// validating it only where the store did not hold its List (Current.commit), publishes the set,
+// and reads the values that set calls for. A load whose start head moved meanwhile
+// (policyrev.ErrHeadMoved), and one that failed, answer ErrPolicyStale wrapping that error, since
+// the operation still cannot use the head; a ctx that ended answers its own error. It writes no
+// LoadFailedMessage line: the operation's refusal reports it. An unbound Current has no head to
+// reach and answers ErrPolicyStale.
 func (c *Current) CatchUp(ctx context.Context) error {
 	if !catchUpBudget(ctx).CompareAndSwap(false, true) {
 		return fmt.Errorf("%w: this operation has already taken its one catch-up load", ErrPolicyStale)
