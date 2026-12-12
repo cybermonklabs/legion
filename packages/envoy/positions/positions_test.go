@@ -65,35 +65,43 @@ func nativeRecordOf(p native.NativePosition) map[string]any {
 	return record
 }
 
-// The position writes on a three-server cluster store each shared position vector's record under
-// the vector's key as its exact bytes, which native's codec decodes back to the vector's record,
-// every field, outcome, repeats, accounted_seq and accounted_at included: the legacy positions
-// under <sid>.legacy, and the native positions of a session's two contexts under two keys, each
-// <sid>.<ctx>. The move tool's writes of <sid>.legacy compare and set: a write and a delete at the
-// revision the key holds are taken, at a revision it has moved past are refused as
-// jetstream.ErrKeyRevisionMismatch with the key unchanged, a write at revision 0 creates a key
-// whose subject holds nothing and is refused once it holds one, and a delete at revision 0 is
-// refused before it is sent. Each read is the stream leader's, so it follows the writes at once.
-func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
+// sharedVectors are the valid vectors of position.json: the legacy positions and the native ones.
+type sharedVectors struct {
+	Legacy []positionVector `json:"legacy"`
+	Native []positionVector `json:"native"`
+}
+
+// positionVectors are the shared position vectors, at least the two legacy ones and the four
+// native ones the tests rely on.
+func positionVectors(t *testing.T) sharedVectors {
+	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "envoy-native", "position.json"))
 	require.NoError(t, err)
-	var vectors struct {
-		Legacy []positionVector `json:"legacy"`
-		Native []positionVector `json:"native"`
-	}
+	var vectors sharedVectors
 	require.NoError(t, json.Unmarshal(raw, &vectors))
 	require.GreaterOrEqual(t, len(vectors.Legacy), 2, "the shared legacy positions")
 	require.GreaterOrEqual(t, len(vectors.Native), 4, "the shared native positions")
+	return vectors
+}
+
+// The position writes, each a publish to its key's subject on the admin's connection, on a
+// three-server cluster store each shared position vector's record under the vector's key as its
+// exact bytes, which native's codec decodes back to the vector's record, every field, outcome,
+// repeats, accounted_seq and accounted_at included: the legacy positions under <sid>.legacy, and
+// the native positions of a session's two contexts under two keys, each <sid>.<ctx>. The move
+// tool's writes of <sid>.legacy compare and set: a write and a delete at the revision the key
+// holds are taken, at a revision it has moved past are refused as jetstream.ErrKeyRevisionMismatch
+// with the key unchanged, a write at revision 0 creates a key whose subject holds nothing and is
+// refused once it holds one, and a delete at revision 0 is refused before it is sent. Each read is
+// the stream leader's, so it follows the writes at once.
+func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
+	vectors := positionVectors(t)
 
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
 	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: native.PositionsBucket, Replicas: 3})
-	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	require.NoError(t, err)
 	ctx := testnats.Context(t)
-	kv, err := js.KeyValue(ctx, native.PositionsBucket)
-	require.NoError(t, err)
 	legacyJS, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	// last is key's last message, read by a stream message get, which the stream's leader alone
@@ -118,7 +126,7 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 		t.Run(v.Name, func(t *testing.T) {
 			position, err := native.DecodeLegacyPosition([]byte(v.Value))
 			require.NoError(t, err)
-			revision, err := positions.WriteLegacy(ctx, kv, v.SID, position)
+			revision, err := positions.WriteLegacy(ctx, conn, v.SID, position)
 			require.NoError(t, err)
 			value := stored(t, v.Key, revision)
 			require.Equal(t, v.Value, value)
@@ -132,7 +140,7 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 		t.Run(v.Name, func(t *testing.T) {
 			position, err := native.DecodeNativePosition([]byte(v.Value))
 			require.NoError(t, err)
-			revision, err := positions.WriteNative(ctx, kv, position)
+			revision, err := positions.WriteNative(ctx, conn, position)
 			require.NoError(t, err)
 			value := stored(t, v.Key, revision)
 			require.Equal(t, v.Value, value)
@@ -156,26 +164,26 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 		position, err := native.DecodeLegacyPosition([]byte(to.Value))
 		require.NoError(t, err)
 		current := last(t, from.Key).Sequence
-		moved, err := positions.UpdateLegacy(ctx, kv, from.SID, position, current)
+		moved, err := positions.UpdateLegacy(ctx, conn, from.SID, position, current)
 		require.NoError(t, err)
 		require.Equal(t, to.Value, stored(t, from.Key, moved))
 
-		_, err = positions.UpdateLegacy(ctx, kv, from.SID, position, current)
+		_, err = positions.UpdateLegacy(ctx, conn, from.SID, position, current)
 		require.ErrorIs(t, err, jetstream.ErrKeyRevisionMismatch, "a write at a revision the key moved past")
-		require.ErrorIs(t, positions.DeleteLegacy(ctx, kv, from.SID, current), jetstream.ErrKeyRevisionMismatch,
+		require.ErrorIs(t, positions.DeleteLegacy(ctx, conn, from.SID, current), jetstream.ErrKeyRevisionMismatch,
 			"a delete at a revision the key moved past")
 		require.Equal(t, to.Value, stored(t, from.Key, moved), "the refused writes changed the key")
 
-		require.Error(t, positions.DeleteLegacy(ctx, kv, from.SID, 0), "a delete at revision 0, which DeleteLegacy refuses")
+		require.Error(t, positions.DeleteLegacy(ctx, conn, from.SID, 0), "a delete at revision 0, which DeleteLegacy refuses")
 		require.Equal(t, to.Value, stored(t, from.Key, moved), "a delete at revision 0 changed the key")
 
-		require.NoError(t, positions.DeleteLegacy(ctx, kv, from.SID, moved))
+		require.NoError(t, positions.DeleteLegacy(ctx, conn, from.SID, moved))
 		require.Equal(t, "DEL", last(t, from.Key).Header.Get("KV-Operation"), "the delete left the key's value last")
 
-		created, err := positions.UpdateLegacy(ctx, kv, "ses_new", position, 0)
+		created, err := positions.UpdateLegacy(ctx, conn, "ses_new", position, 0)
 		require.NoError(t, err, "a write at revision 0 of a key whose subject holds nothing")
 		require.Equal(t, to.Value, stored(t, "ses_new."+native.LegacyPositionToken, created))
-		_, err = positions.UpdateLegacy(ctx, kv, "ses_new", position, 0)
+		_, err = positions.UpdateLegacy(ctx, conn, "ses_new", position, 0)
 		require.ErrorIs(t, err, jetstream.ErrKeyRevisionMismatch, "a write at revision 0 of a key that holds one")
 	})
 }

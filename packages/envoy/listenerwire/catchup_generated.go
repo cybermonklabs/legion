@@ -147,7 +147,7 @@ const (
 // derivation; catchup_live_test.go measures each. The context record states none.
 const (
 	CatchupBudgetRecordMaxBytes  = 1047552
-	CatchupQueuedRequestMaxBytes = 8921
+	CatchupQueuedRequestMaxBytes = 8668
 )
 
 // CatchupRequestMaxBytes is not a final maximum: the encoding of a registration whose topics are at

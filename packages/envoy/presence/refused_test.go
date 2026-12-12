@@ -12,11 +12,12 @@ import (
 )
 
 // Each operation refuses, before it sends anything, what names no one key or no record the codec
-// takes: the operations are handed no JetStream client and no bucket, so any request would panic.
-// StopIf refuses conditions whose instance id and instance_missing disagree, and conditions with no
-// revision, whose delete would be a delete at any revision, or with no moment the process ended;
-// ReadSession and StopIf refuse a session id that is no one subject token; and Write refuses a
-// record of another session and one the codec refuses.
+// takes: the operations are handed no JetStream client and no connection, so a read's request
+// would panic and a write's would fail as an *Outage (nats.ErrInvalidConnection), never as the
+// *Refused each row requires. StopIf refuses conditions whose instance id and instance_missing
+// disagree, and conditions with no revision, whose delete would be a delete at any revision, or
+// with no moment the process ended; ReadSession and StopIf refuse a session id that is no one
+// subject token; and Write refuses a record of another session and one the codec refuses.
 func TestEachOperationRefusesWhatNamesNoOneKeyBeforeAnyRequest(t *testing.T) {
 	ctx := context.Background()
 	ended := time.Now()

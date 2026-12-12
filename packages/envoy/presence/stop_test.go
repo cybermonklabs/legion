@@ -52,7 +52,7 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		t.Helper()
 		record := v.record(t)
 		record.SessionID = sid
-		revision, err := presence.Write(ctx, r.kv, sid, record)
+		revision, err := presence.Write(ctx, r.conn, sid, record)
 		require.NoError(t, err)
 		return revision
 	}
