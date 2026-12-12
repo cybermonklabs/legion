@@ -41,11 +41,13 @@ const OPERATIONS = [
   },
   ...["- ", "1. "].flatMap((marker) =>
     ["[ ] ", "[x] "].flatMap((box) =>
-      ["", marker, marker + "[ ] ", marker + "[x] ", marker + "[ ] next", marker + "[x] next"].map((with_, index) => ({
-        name: `task replacement:${marker}:${box}:${index}`,
-        document: `${marker}${box}deploy\n`,
-        edits: [{ op: "replace", find: `${marker}${box}deploy`, with: with_ }],
-      }))
+      ["", marker, marker + "[ ] ", marker + "[x] ", marker + "[ ] next", marker + "[x] next"].map(
+        (with_, index) => ({
+          name: `task replacement:${marker}:${box}:${index}`,
+          document: `${marker}${box}deploy\n`,
+          edits: [{ op: "replace", find: `${marker}${box}deploy`, with: with_ }],
+        })
+      )
     )
   ),
   ...["- ", "1. "].flatMap((marker) =>

@@ -401,6 +401,9 @@ function identity(): Record<string, string> {
       join(tool, "dump_test.go"),
       join(tool, "ops/docs_dump_test.go"),
       join(tool, "fixtures/html-replacement.jsonl"),
+      ...[values["replacement-reference"], values["replacement-candidate"]].filter(
+        (path): path is string => path !== undefined
+      ),
       ...api.sort(),
     ]),
     classifier: hashFiles(

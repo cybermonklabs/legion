@@ -209,14 +209,16 @@ if [ "$production" = 1 ]; then
   if [ ! -s "$out/replacement-base.jsonl" ]; then
     [ $((SECONDS - started)) -lt "$budget" ] || resumable
     build_ops_dump base
-    ops_dump "$out/base-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-base.jsonl"
+    ops_dump "$out/base-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-base.tmp"
+    mv "$out/replacement-base.tmp" "$out/replacement-base.jsonl"
   fi
   replacement+=(--replacement-reference "$out/replacement-base.jsonl")
   if [ "$stage" = 2 ]; then
     if [ ! -s "$out/replacement-head.jsonl" ]; then
       [ $((SECONDS - started)) -lt "$budget" ] || resumable
       build_ops_dump head cgo
-      ops_dump "$out/head-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-head.jsonl"
+      ops_dump "$out/head-ops.test" "$tool/fixtures/html-replacement.jsonl" "$out/replacement-head.tmp"
+      mv "$out/replacement-head.tmp" "$out/replacement-head.jsonl"
     fi
     replacement+=(--replacement-candidate "$out/replacement-head.jsonl")
   fi
