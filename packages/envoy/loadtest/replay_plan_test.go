@@ -950,7 +950,7 @@ func TestReplaySynthDoc(t *testing.T) {
 			t.Fatalf("synthetic document of %d bytes for %d", len(d), n)
 		}
 	}
-	if len(fallbackCandidates(replaySynthDoc(4096, 9))) < 10 {
+	if len(mustFallbackCandidates(t, replaySynthDoc(4096, 9))) < 10 {
 		t.Fatal("a synthetic document holds too few unique sentences for substitute edits")
 	}
 }

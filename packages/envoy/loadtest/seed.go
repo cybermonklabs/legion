@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // commitTriggerSQL installs public.loadtest_event_commits and its trigger on events; loadgen
@@ -209,7 +211,10 @@ func seedIssueWith(ctx context.Context, a *api, sess, project string, projectInd
 		size = 40000 + r.IntN(10000)
 	}
 	placeholder := fmt.Sprintf("%s-%d", project, n)
-	spec, quotes := specMarkdown(r, placeholder, size, big)
+	spec, quotes, err := specMarkdown(r, placeholder, size, big)
+	if err != nil {
+		return seedIssue{}, err
+	}
 	res := a.callRetry(ctx, "POST", "/api/v1/issues", who{}, map[string]any{
 		"project": project, "title": fmt.Sprintf("Load issue %s %s", placeholder, sentence(r, 5)),
 		"spec": spec, "force": true, "actor": sessionActor(sess),
@@ -269,31 +274,48 @@ func sentence(r *rand.Rand, n int) string {
 	return b.String()
 }
 
+// specHeader is the header row of a spec's tables.
+var specHeader = []string{"Id", "Requirement", "Owner", "Status", "Evidence", "Notes"}
+
 // specMarkdown builds a spec of roughly target bytes: sections of prose and 6-column tables. Every
 // table row carries a stable, unique requirement cell ("Requirement <key>-R<n> holds") that load
 // comments anchor to, and the document carries one "Revision token r0" line that spec edits and
-// uploads bump.
-func specMarkdown(r *rand.Rand, key string, target int, tableHeavy bool) (string, []string) {
-	var b strings.Builder
+// uploads bump. It builds the document's tree and writes it with pmdoc's writer (writeDocument);
+// the size it builds to counts each block's text and the syntax a written block adds around it.
+func specMarkdown(r *rand.Rand, key string, target int, tableHeavy bool) (string, []string, error) {
 	var quotes []string
-	fmt.Fprintf(&b, "# Spec for %s\n\n%s\n\n", key, revisionToken(0))
+	blocks := []*pmdoc.Node{headingNode(1, "Spec for "+key), paragraphNode(revisionToken(0))}
+	size := len("# Spec for ") + len(key) + 2 + len(revisionToken(0)) + 2
+	cellsSize := func(cells []string) int {
+		n := 2
+		for _, cell := range cells {
+			n += len(cell) + 3
+		}
+		return n
+	}
 	row := 0
 	section := 0
-	for b.Len() < target {
+	for size < target {
 		section++
-		fmt.Fprintf(&b, "## Section %d\n\n%s.\n\n%s.\n\n", section, sentence(r, 40), sentence(r, 30))
+		title, first, second := fmt.Sprintf("Section %d", section), sentence(r, 40)+".", sentence(r, 30)+"."
+		blocks = append(blocks, headingNode(2, title), paragraphNode(first), paragraphNode(second))
+		size += len("## ") + len(title) + 2 + len(first) + 2 + len(second) + 2
 		rows := 4
 		if tableHeavy {
 			rows = 18
 		}
-		b.WriteString("| Id | Requirement | Owner | Status | Evidence | Notes |\n|---|---|---|---|---|---|\n")
+		size += cellsSize(specHeader) + 1 + len(specHeader)*4
+		var cells [][]string
 		for range rows {
 			row++
 			q := fmt.Sprintf("Requirement %s-R%d holds", key, row)
 			quotes = append(quotes, q)
-			fmt.Fprintf(&b, "| R%d | %s | team-%d | open | %s | %s |\n", row, q, r.IntN(9), sentence(r, 6), sentence(r, 5))
+			cells = append(cells, []string{fmt.Sprintf("R%d", row), q, fmt.Sprintf("team-%d", r.IntN(9)), "open", sentence(r, 6), sentence(r, 5)})
+			size += cellsSize(cells[len(cells)-1])
 		}
-		b.WriteString("\n")
+		blocks = append(blocks, tableNode(specHeader, cells))
+		size++
 	}
-	return b.String(), quotes
+	written, err := writeDocument(blocks...)
+	return written, quotes, err
 }

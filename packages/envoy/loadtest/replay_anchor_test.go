@@ -37,7 +37,7 @@ func inSpan(t *testing.T, c anchorChoice, want string) {
 
 func TestChooseAnchorBranches(t *testing.T) {
 	bm := anchorMap()
-	c := chooseAnchor(anchorDoc, bm, "p2", "second paragraph sentence", false, false, 1, "d", "c1")
+	c := mustChooseAnchor(t, anchorDoc, bm, "p2", "second paragraph sentence", false, false, 1, "d", "c1")
 	if c.Branch != ruleLoggedQuote || !slices.Equal(c.Candidates, []string{"second paragraph sentence"}) {
 		t.Fatalf("logged quote inside its block: %+v", c)
 	}
@@ -45,24 +45,24 @@ func TestChooseAnchorBranches(t *testing.T) {
 
 	// The quote lies outside its logged block but once in the text: still the logged quote, its
 	// span the quote itself; a logged block that is gone does not stop it either.
-	c = chooseAnchor(anchorDoc, bm, "p2", "third paragraph sentence", false, false, 1, "d", "c2")
+	c = mustChooseAnchor(t, anchorDoc, bm, "p2", "third paragraph sentence", false, false, 1, "d", "c2")
 	if c.Branch != ruleLoggedQuote || anchorDoc[c.Start:c.End] != "third paragraph sentence" {
 		t.Fatalf("quote outside its block: %s", c.Branch)
 	}
-	if c := chooseAnchor(anchorDoc, bm, "unknown", "third paragraph sentence", false, false, 1, "d", "c2b"); c.Branch != ruleLoggedQuote {
+	if c := mustChooseAnchor(t, anchorDoc, bm, "unknown", "third paragraph sentence", false, false, 1, "d", "c2b"); c.Branch != ruleLoggedQuote {
 		t.Fatalf("absent block, usable quote: %s", c.Branch)
 	}
 	// A repeated logged quote, once inside its located block: that occurrence (the second of
 	// three), under in_logged_block.
-	c = chooseAnchor(anchorDoc, bm, "p2", "paragraph sentence", false, false, 1, "d", "c2c")
+	c = mustChooseAnchor(t, anchorDoc, bm, "p2", "paragraph sentence", false, false, 1, "d", "c2c")
 	if c.Branch != ruleInBlock || c.Occurrence == nil || *c.Occurrence != 1 || anchorDoc[c.QuoteAt:c.QuoteAt+len("paragraph sentence")] != "paragraph sentence" ||
 		c.QuoteAt < c.Start || !slices.Equal(c.Candidates, []string{"paragraph sentence"}) || quoteAt(c) != c.QuoteAt {
 		t.Fatalf("repeated quote in its block: %+v", c)
 	}
 	// Orphaned, or refused (skipLogged): in the block too.
 	for _, c := range []anchorChoice{
-		chooseAnchor(anchorDoc, bm, "p2", "second paragraph sentence", true, false, 1, "d", "c3"),
-		chooseAnchor(anchorDoc, bm, "p2", "second paragraph sentence", false, true, 1, "d", "c3"),
+		mustChooseAnchor(t, anchorDoc, bm, "p2", "second paragraph sentence", true, false, 1, "d", "c3"),
+		mustChooseAnchor(t, anchorDoc, bm, "p2", "second paragraph sentence", false, true, 1, "d", "c3"),
 	} {
 		if c.Branch != ruleInBlock {
 			t.Fatalf("orphaned or refused: %s", c.Branch)
@@ -71,7 +71,7 @@ func TestChooseAnchorBranches(t *testing.T) {
 	}
 
 	// The block's text is not in the text at At: the nearest surviving block, the earlier on a tie.
-	c = chooseAnchor(anchorDoc, bm, "gone", "", false, false, 1, "d", "c4")
+	c = mustChooseAnchor(t, anchorDoc, bm, "gone", "", false, false, 1, "d", "c4")
 	if c.Branch != ruleNearest || c.BlockID != "p2" {
 		t.Fatalf("missing block text: %s %s", c.Branch, c.BlockID)
 	}
@@ -79,20 +79,20 @@ func TestChooseAnchorBranches(t *testing.T) {
 
 	// The block id is absent and the quote orphaned: from the block holding the quote in the
 	// current text.
-	c = chooseAnchor(anchorDoc, bm, "unknown", "third paragraph sentence", true, false, 1, "d", "c5")
+	c = mustChooseAnchor(t, anchorDoc, bm, "unknown", "third paragraph sentence", true, false, 1, "d", "c5")
 	if c.Branch != ruleNearest || c.BlockID != "p3" {
 		t.Fatalf("absent id with quote: %s %s", c.Branch, c.BlockID)
 	}
 	// Absent id, quote nowhere: the block at the middle.
-	c = chooseAnchor(anchorDoc, bm, "unknown", "nowhere at all", false, false, 1, "d", "c6")
+	c = mustChooseAnchor(t, anchorDoc, bm, "unknown", "nowhere at all", false, false, 1, "d", "c6")
 	if c.Branch != ruleNearest || c.BlockID != "p2" {
 		t.Fatalf("absent id without quote: %s %s", c.Branch, c.BlockID)
 	}
 	// Deterministic.
-	if a, b := chooseAnchor(anchorDoc, bm, "gone", "", false, false, 7, "d", "x"), chooseAnchor(anchorDoc, bm, "gone", "", false, false, 7, "d", "x"); !slices.Equal(a.Candidates, b.Candidates) {
+	if a, b := mustChooseAnchor(t, anchorDoc, bm, "gone", "", false, false, 7, "d", "x"), mustChooseAnchor(t, anchorDoc, bm, "gone", "", false, false, 7, "d", "x"); !slices.Equal(a.Candidates, b.Candidates) {
 		t.Fatal("the choice must be deterministic")
 	}
-	if c := chooseAnchor(anchorDoc, nil, "p2", "second paragraph sentence", false, false, 1, "d", "c7"); c.Branch != ruleNoBlockMap {
+	if c := mustChooseAnchor(t, anchorDoc, nil, "p2", "second paragraph sentence", false, false, 1, "d", "c7"); c.Branch != ruleNoBlockMap {
 		t.Fatalf("no block map: %s", c.Branch)
 	}
 	q, branch, err := substituteAnchor(anchorDoc, bm, "gone", "", 1, "d", "w1")
@@ -104,7 +104,7 @@ func TestChooseAnchorBranches(t *testing.T) {
 func TestStripAnswers(t *testing.T) {
 	md := ":::ask{#b1 urgency=\"high\" multiple=\"false\" state=\"answered\" answered_by=\"u\" answered_at=\"2026-10-26T22:00:00Z\" selected=\"[]\" answer=\"x\"}\nQ\n:::\n" +
 		":::ask{#b2 urgency=\"high\" multiple=\"false\" state=\"answered\" answered_by=\"u\" answered_at=\"t\" selected=\"[]\"}\nQ\n:::\n"
-	got := stripAnswers(md, map[string]bool{"b1": true})
+	got := mustStripAnswers(t, md, map[string]bool{"b1": true})
 	want := ":::ask{#b1 urgency=\"high\" multiple=\"false\"}\nQ\n:::\n" + md[strings.Index(md, ":::ask{#b2"):]
 	if got != want {
 		t.Fatalf("stripped\n%q\nwant\n%q", got, want)
@@ -214,7 +214,10 @@ func TestChooseRunFitsTheRestoreBody(t *testing.T) {
 	one := "## One\n\n" + strings.Repeat("plain words. ", 10) + "\n\n"
 	two := "## Two\n\n" + strings.Repeat("\"quoted\" <tag> & words.\n", 10) + "\n"
 	text := "Intro.\n\n" + one + two
-	start, end := chooseRun(text, len(one)+len(two), 1<<20)
+	start, end, err := chooseRun(text, len(one)+len(two), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if text[start:end] != one+two {
 		t.Fatalf("unbounded: run %q", text[start:end])
 	}
@@ -222,7 +225,9 @@ func TestChooseRunFitsTheRestoreBody(t *testing.T) {
 	if enc <= len(one) || len(two) >= enc {
 		t.Fatalf("the escaped section must encode longer than the plain one: %d, %d", enc, len(one))
 	}
-	start, end = chooseRun(text, len(one)+len(two), enc-1)
+	if start, end, err = chooseRun(text, len(one)+len(two), enc-1); err != nil {
+		t.Fatal(err)
+	}
 	if text[start:end] != "Intro.\n\n"+one {
 		t.Fatalf("bounded under the escaped section's %d encoded bytes: run %q", enc, text[start:end])
 	}

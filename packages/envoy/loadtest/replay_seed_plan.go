@@ -221,79 +221,70 @@ func loggedQuote(text string, a *replayAnchor) (string, bool) {
 // escapes, so the sentence reads the same in the markdown and in the document's text.
 const fallbackSyntax = "`*_~[](){}<>#|\\!:=&\"$^@"
 
-// blockMarker is a list item's or a block quote's marker at a line's start.
-var blockMarker = regexp.MustCompile(`^(?:[-*+]|\d+[.)]|>)\s+`)
-
-func withoutBlockMarkers(text string) string {
-	for loc := blockMarker.FindStringIndex(text); loc != nil; loc = blockMarker.FindStringIndex(text) {
-		text = text[loc[1]:]
-	}
-	return text
-}
-
 // fallbackCandidates are the sentences of text an anchor can fall back to, in text order: plain
-// text of 20 to 200 bytes outside code fences, front matter and directive blocks, starting with a
-// letter, holding no markdown syntax character, tab or double blank, and occurring exactly once in
-// the text.
-func fallbackCandidates(text string) []string {
+// text of 20 to 200 bytes on one line of a paragraph, a table cell or a heading underlined with =
+// or -, outside code, front matter, HTML and directives, starting with a letter, holding no markdown
+// syntax character, tab or double blank, and occurring exactly once in the text. The blocks and
+// their lines are the parser's (markdownSyntax); a sentence holding a mark, a link or code is
+// read with its syntax and so left out. An error is the Markdown engine's.
+func fallbackCandidates(text string) ([]string, error) {
+	syntax, err := markdownSyntaxOf(text)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
 	seen := map[string]bool{}
-	inFence, inFront := false, false
-	directive := 0
-	for i, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if i == 0 && trimmed == "---" {
-			inFront = true
-			continue
-		}
-		if inFront {
-			if trimmed == "---" {
-				inFront = false
+	var walk func(node *pmdoc.SyntaxNode)
+	walk = func(node *pmdoc.SyntaxNode) {
+		switch node.Type {
+		case "yaml", "code", "html", "definition", "containerDirective", "leafDirective", "footnoteDefinition":
+			return
+		case "heading":
+			// A heading written with # holds its marker on its line, so its words are no sentence.
+			if node.From >= 0 && node.From < len(text) && text[node.From] == '#' {
+				return
 			}
-			continue
-		}
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			inFence = !inFence
-			continue
-		}
-		if inFence {
-			continue
-		}
-		if strings.HasPrefix(trimmed, ":::") {
-			if trimmed == ":::" {
-				directive = max(0, directive-1)
-			} else {
-				directive++
+			fallthrough
+		case "paragraph", "tableCell":
+			for line := range strings.SplitSeq(textblockLines(text, node), "\n") {
+				for _, s := range sentences(strings.TrimSpace(line)) {
+					if len(s) < 20 || len(s) > 200 || seen[s] {
+						continue
+					}
+					seen[s] = true
+					r := s[0]
+					if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') || strings.ContainsAny(s, fallbackSyntax+"\t") ||
+						strings.Contains(s, "  ") || strings.Contains(s, padToken) || strings.Count(text, s) != 1 {
+						continue
+					}
+					out = append(out, s)
+				}
 			}
-			continue
+			return
 		}
-		if directive > 0 || strings.HasPrefix(line, "    ") {
-			continue
-		}
-		trimmed = withoutBlockMarkers(trimmed)
-		// A table row's cells are each a segment of their own.
-		segments := []string{trimmed}
-		if strings.HasPrefix(trimmed, "|") {
-			segments = strings.Split(trimmed, "|")
-		}
-		var lineSentences []string
-		for _, seg := range segments {
-			lineSentences = append(lineSentences, sentences(strings.TrimSpace(seg))...)
-		}
-		for _, s := range lineSentences {
-			if len(s) < 20 || len(s) > 200 || seen[s] {
-				continue
-			}
-			seen[s] = true
-			r := s[0]
-			if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z') || strings.ContainsAny(s, fallbackSyntax+"\t") ||
-				strings.Contains(s, "  ") || strings.Contains(s, padToken) || strings.Count(text, s) != 1 {
-				continue
-			}
-			out = append(out, s)
+		for index := range node.Children {
+			walk(&node.Children[index])
 		}
 	}
-	return out
+	walk(syntax.root)
+	return out, nil
+}
+
+// textblockLines is block's inline content as its lines: a text node as the characters the parser
+// reads, without its lines' indentation and containers' markers, and every other inline node - a
+// mark, a link, code, HTML - as the markdown writes it, syntax and all.
+func textblockLines(text string, block *pmdoc.SyntaxNode) string {
+	var lines strings.Builder
+	for index := range block.Children {
+		child := &block.Children[index]
+		switch {
+		case child.Type == "text" && child.Value != nil:
+			lines.WriteString(*child.Value)
+		case child.From >= 0 && child.To <= len(text) && child.From <= child.To:
+			lines.WriteString(text[child.From:child.To])
+		}
+	}
+	return lines.String()
 }
 
 // sentences cuts a line after each ". ", "? " and "; ", keeping the punctuation.
@@ -464,8 +455,8 @@ func claimWanted(cur liveIssue, want *replayIssue) bool {
 // --- checks --------------------------------------------------------------------------------------
 
 // maskAnsweredAt blanks every typed ask block's answered_at attribute, which the seed cannot set
-// through the API (the answer's time is the seed's own).
-func maskAnsweredAt(markdown string) string {
+// through the API (the answer's time is the seed's own). An error is the Markdown engine's.
+func maskAnsweredAt(markdown string) (string, error) {
 	return rewriteAskDirectives(markdown, func(_ string, attrs *pmdoc.BlockValues) bool {
 		view := pmdoc.AskOfValues(attrs)
 		if at, held := view.AnsweredAt(); !held || at == "" {

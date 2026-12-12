@@ -81,7 +81,7 @@ func TestReplayEditsBundle(t *testing.T) {
 				t.Errorf("%s event %d: an edit of document %s the client never held", act.Issue, act.EventID, act.Doc)
 				continue
 			}
-			got, code := applyAsDispatch(text, batch)
+			got, code := applyAsDispatch(t, text, batch)
 			switch {
 			case code != "":
 				outcomes[code]++
@@ -101,7 +101,7 @@ func TestReplayEditsBundle(t *testing.T) {
 				continue
 			}
 			quote := anchor["quote"].(string)
-			if n := strings.Count(scanMarkdown(texts[act.Doc]).rendered, renderedLine(quote)); n > 1 {
+			if n := strings.Count(mustScanMarkdown(t, texts[act.Doc]).rendered, mustRenderedText(t, quote)); n > 1 {
 				outcomes["anchor 409 TARGET_AMBIGUOUS"]++
 				t.Errorf("%s event %d: the anchor quote on document %s matches %d places", act.Issue, act.EventID, act.Doc, n)
 			} else {

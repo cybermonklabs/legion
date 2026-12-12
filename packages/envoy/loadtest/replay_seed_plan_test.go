@@ -179,7 +179,7 @@ Short one.
 `
 
 func TestFallbackCandidates(t *testing.T) {
-	got := fallbackCandidates(fallbackDoc)
+	got := mustFallbackCandidates(t, fallbackDoc)
 	want := []string{"The first plain sentence is long enough here.", "Second sentence of the same line goes on.", "A list item sentence is long enough too."}
 	if !slices.Equal(got, want) {
 		t.Fatalf("candidates\n got %q\nwant %q", got, want)
@@ -192,7 +192,7 @@ func TestFallbackCandidates(t *testing.T) {
 }
 
 func TestFallbackOrderDeterministic(t *testing.T) {
-	cands := fallbackCandidates(fallbackDoc)
+	cands := mustFallbackCandidates(t, fallbackDoc)
 	a := fallbackOrder(1, "doc-1", "comment-1", cands)
 	if !slices.Equal(a, fallbackOrder(1, "doc-1", "comment-1", cands)) {
 		t.Fatal("the same seed, document and item must draw the same order")
@@ -290,10 +290,10 @@ func TestIssuePatchAndClaim(t *testing.T) {
 
 func TestMaskAnsweredAt(t *testing.T) {
 	md := `:::ask{#b1 state="answered" answered_at="2026-10-26T22:00:00Z" selected="[]"}` + "\nQ\n:::\n"
-	if masked := maskAnsweredAt(md); strings.Contains(masked, "2026") {
+	if masked := mustMaskAnsweredAt(t, md); strings.Contains(masked, "2026") {
 		t.Fatalf("masked %q", masked)
 	}
-	if masked := maskAnsweredAt("plain"); masked != "plain" {
+	if masked := mustMaskAnsweredAt(t, "plain"); masked != "plain" {
 		t.Fatalf("plain text has nothing to mask, masked %q", masked)
 	}
 }

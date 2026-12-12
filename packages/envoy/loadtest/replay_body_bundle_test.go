@@ -160,7 +160,7 @@ func seedBodies(t *testing.T, s *replaySeeder, p seedIssuePlan, sizes *bodySizes
 			continue
 		}
 		docs[a.ID] = &issueDoc{a: a, text: text, plan: plan, is: is}
-		first := firstVersionText(is, a, text, plan)
+		first := mustFirstVersionText(t, is, a, text, plan)
 		if !a.Primary {
 			sizes.body("seed doc-create", where, docCreateBody(a.Name, first))
 		}

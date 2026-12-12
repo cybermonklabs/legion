@@ -122,9 +122,9 @@ func TestHistoryPadsFromStoredSizes(t *testing.T) {
 	resolved := `:::ask{#b2 urgency="high" multiple="false" state="resolved"}`
 	text := "Intro paragraph.\n\n" + answered + "\nShip it?\n:::\n\n" + resolved + "\nStill needed?\n:::\n\n## One\n\n" + strings.Repeat("first section words. ", 20) +
 		"\n\n## Two\n\n" + strings.Repeat("second section words. ", 20) + "\n"
-	stripped := stripAnswers(text, map[string]bool{blockID: true})
+	stripped := mustStripAnswers(t, text, map[string]bool{blockID: true})
 	grow := len(text) - len(stripped)
-	settle := len(resolved) - len(stripAnswers(resolved, map[string]bool{resolvedID: true}))
+	settle := len(resolved) - len(mustStripAnswers(t, resolved, map[string]bool{resolvedID: true}))
 	real := []int{300, 340, 340 + grow, 340 + grow + settle, 200, 260, len(text) + 40}
 	is := &replayIssue{Key: "PRJ-1", Asks: []replayAsk{
 		{ID: "a1", BlockID: &blockID, BlockArtifactID: &docID, State: "answered", AnswerVersion: 3},
@@ -139,13 +139,13 @@ func TestHistoryPadsFromStoredSizes(t *testing.T) {
 	if p.Restore != 7 || !slices.Equal(p.AskAt[3], []askStep{{Ask: 0}}) || !slices.Equal(p.AskAt[4], []askStep{{Ask: 1, Resolve: true}}) || p.Unreachable != 0 {
 		t.Fatalf("plan %+v", p)
 	}
-	strippedLine := stripAnswers(answered, map[string]bool{blockID: true})
-	openLine := stripAnswers(resolved, map[string]bool{resolvedID: true})
-	if first := firstVersionText(is, a, text, p); !strings.Contains(first, openLine) || strings.Contains(first, resolved) || !strings.Contains(first, strippedLine) {
+	strippedLine := mustStripAnswers(t, answered, map[string]bool{blockID: true})
+	openLine := mustStripAnswers(t, resolved, map[string]bool{resolvedID: true})
+	if first := mustFirstVersionText(t, is, a, text, p); !strings.Contains(first, openLine) || strings.Contains(first, resolved) || !strings.Contains(first, strippedLine) {
 		t.Fatal("version 1 must hold both blocks open")
 	}
 	for _, c := range []struct{ shift, drift int }{{-4, 0}, {3, 0}, {-2, 1}} {
-		md := firstVersionText(is, a, text, p)
+		md := mustFirstVersionText(t, is, a, text, p)
 		drift := 0
 		stored := func() int { return len(md) + c.shift + drift }
 		sizes := []int{stored()}

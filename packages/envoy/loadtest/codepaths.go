@@ -245,7 +245,9 @@ var subsystemRules = []subsystemRule{
 	{"runtime.mallocgc (allocation)", false, hasPrefix("runtime.mallocgc")},
 	{"pgx / pgconn (database driver)", false, hasPrefix("github.com/jackc/pgx/", "github.com/jackc/puddle/")},
 	{"crypto (sha256 of block tokens; TLS)", false, hasPrefix("crypto/")},
-	{"goldmark (markdown)", false, hasPrefix("github.com/yuin/goldmark")},
+	// The Markdown engine runs in V8 through cgo, so a sample in it holds the adapter's frames and
+	// v8go's above the cgo call.
+	{"Markdown engine (mdengine, V8)", false, hasPrefix(dispatchPkg+"mdengine.", "github.com/tommie/v8go")},
 	{"dispatch/events (SSE stream)", false, hasPrefix(dispatchPkg + "events.")},
 	// The symbol table escapes the dot of the last path element: nats%2ego.
 	{"NATS client", false, hasPrefix("github.com/nats-io/nats.go", "github.com/nats-io/nats%2ego")},

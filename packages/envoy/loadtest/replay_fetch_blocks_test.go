@@ -55,7 +55,9 @@ func TestDropResolvedOutsideText(t *testing.T) {
 		{ID: "open", State: "open", BlockID: new("b9"), BlockArtifactID: new("d1")},
 		{ID: "plain", State: "answered"},
 	}}}}
-	dropResolvedOutsideText(&st, map[string]string{"d1": "Intro.\n\n:::ask{#b1 urgency=\"med\" state=\"resolved\"}\nQ\n:::\n\nb2 is named but not a block.\n"})
+	if err := dropResolvedOutsideText(&st, map[string]string{"d1": "Intro.\n\n:::ask{#b1 urgency=\"med\" state=\"resolved\"}\nQ\n:::\n\nb2 is named but not a block.\n"}); err != nil {
+		t.Fatal(err)
+	}
 	var ids []string
 	for _, a := range st.Issues[0].Asks {
 		ids = append(ids, a.ID)
@@ -119,7 +121,10 @@ func TestCountAnchorRules(t *testing.T) {
 		{Type: "comment.created", Payload: json.RawMessage(`{"id":"w1","anchor":{"artifact_id":"d1","quote":"other words","block_id":"p2"}}`)},
 		{Type: "comment.created", Payload: json.RawMessage(`{"id":"w2","body":"plain"}`)},
 	}
-	got := countAnchorRules(st, window, map[string]string{"d1": text})
+	got, err := countAnchorRules(st, window, map[string]string{"d1": text})
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := map[string]int{ruleLoggedQuote: 2, ruleInBlock: 1, "no_text": 1}
 	if len(got) != len(want) || got[ruleLoggedQuote] != 2 || got[ruleInBlock] != 1 || got["no_text"] != 1 {
 		t.Fatalf("rules %v, want %v", got, want)

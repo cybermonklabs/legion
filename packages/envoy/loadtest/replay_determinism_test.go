@@ -53,7 +53,7 @@ func rpDetBundle(t *testing.T) *replayBundle {
 			Comments: []replayComment{{ID: "C" + n, Actor: rpSession, Body: "c", Open: true}},
 			Asks: []replayAsk{{ID: "K" + n, Kind: "question", State: "open", Question: "q", Author: rpSession,
 				BlockID: &blk, BlockArtifactID: &dd}}})
-		quote := fallbackCandidates(text)[0]
+		quote := mustFallbackCandidates(t, text)[0]
 		child, cn := "ACME-"+itoa(100+i), itoa(100+i)
 		at := func(k int) time.Duration { return time.Duration(i)*time.Millisecond + time.Duration(k)*20*time.Second }
 		ev("comment.created", key, rpSession, at(0), map[string]any{"id": "A" + n + "a", "body": "b", "anchor": map[string]any{"artifact_id": "DD" + n, "quote": quote}})

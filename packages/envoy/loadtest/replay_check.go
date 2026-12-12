@@ -454,7 +454,15 @@ func checkSeed(ctx context.Context, conn *pgx.Conn, b *replayBundle, plans []see
 			// keeps no answer's words or selection and no open ask's state, so no answer is read
 			// off the text.
 			same := true
-			if want, got := servedText(string(raw)), servedText(latest); want != got {
+			want, err := servedText(string(raw))
+			if err != nil {
+				return r, err
+			}
+			got, err := servedText(latest)
+			if err != nil {
+				return r, err
+			}
+			if want != got {
 				diff(p.Key, a.Name, "text", textDigest(want), textDigest(got))
 				same = false
 			}
@@ -572,7 +580,11 @@ func replayChecksum(ctx context.Context, conn *pgx.Conn) (replaySum, error) {
 	}
 	if _, err := pgx.ForEachRow(rows, []any{&key, &name, &slug, &number, &md, &sha}, func() error {
 		// A typed ask block's answered_at is the time the seed answered it, so it is masked.
-		md5Fields(h, "version", key, name, slug, fmt.Sprint(number), maskAnsweredAt(md), sha)
+		masked, err := maskAnsweredAt(md)
+		if err != nil {
+			return err
+		}
+		md5Fields(h, "version", key, name, slug, fmt.Sprint(number), masked, sha)
 		return nil
 	}); err != nil {
 		return s, err

@@ -898,7 +898,9 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 				if c.Anchor.BlockID != nil {
 					blockID = *c.Anchor.BlockID
 				}
-				quote, sub = anchorQuote(d.text, pl.b.State.BlockMaps[c.Anchor.ArtifactID], blockID, c.Anchor.Quote, pl.o.rngSeed, c.Anchor.ArtifactID, c.ID)
+				if quote, sub, err = anchorQuote(d.text, pl.b.State.BlockMaps[c.Anchor.ArtifactID], blockID, c.Anchor.Quote, pl.o.rngSeed, c.Anchor.ArtifactID, c.ID); err != nil {
+					return nil, "", err
+				}
 			}
 			if quote == "" {
 				pl.p.Counts.Unanchorable++
@@ -953,7 +955,10 @@ func (pl *replayPlanner) planWrite(ev replayEvent, offset time.Duration) (*repla
 		if v.Diff != nil {
 			diff = *v.Diff
 		}
-		ops, next, fromDiff, ok := planEdit(d.text, diff, delta, pl.o.rngSeed, v.ArtifactID, eid)
+		ops, next, fromDiff, ok, err := planEdit(d.text, diff, delta, pl.o.rngSeed, v.ArtifactID, eid)
+		if err != nil {
+			return nil, "", err
+		}
 		if !ok {
 			return nil, "no_edit:artifact.version", nil
 		}
@@ -1342,18 +1347,31 @@ func nullIfEmpty(x json.RawMessage) json.RawMessage {
 }
 
 // anchorQuote is the quote an anchored root comment sends: the logged quote when the client's text
-// holds it exactly once and its rendered text (renderedLine) occurs at most once in the document's
+// holds it exactly once and its rendered text (renderedText) occurs at most once in the document's
 // (a quote Dispatch matches in two places is 409 TARGET_AMBIGUOUS), else substituteAnchor's; ""
-// when the text has no usable quote.
-func anchorQuote(text string, bm *replayBlockMap, blockID, quote string, rngSeed uint64, docID, itemID string) (string, bool) {
-	if quote != "" && strings.Count(text, quote) == 1 && strings.Count(scanMarkdown(text).rendered, renderedLine(quote)) <= 1 {
-		return quote, false
+// when the text has no usable quote. An error is the Markdown engine's.
+func anchorQuote(text string, bm *replayBlockMap, blockID, quote string, rngSeed uint64, docID, itemID string) (string, bool, error) {
+	if quote != "" && strings.Count(text, quote) == 1 {
+		d, err := scanMarkdown(text)
+		if err != nil {
+			return "", false, err
+		}
+		rendered, err := renderedText(quote)
+		if err != nil {
+			return "", false, err
+		}
+		if strings.Count(d.rendered, rendered) <= 1 {
+			return quote, false, nil
+		}
 	}
 	q, _, err := substituteAnchor(text, bm, blockID, quote, rngSeed, docID, itemID)
-	if err != nil {
-		return "", false
+	switch {
+	case errors.Is(err, errNoUsableQuote):
+		return "", false, nil
+	case err != nil:
+		return "", false, err
 	}
-	return q, true
+	return q, true, nil
 }
 
 // replaySynthDoc is n bytes of synthetic markdown: numbered sentences of synthetic words in

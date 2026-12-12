@@ -30,9 +30,10 @@ import (
 //   - What the document then holds is its canonical rendering.
 //
 // So every op planned here replaces a plain run of one line, a run Dispatch renders exactly as the
-// markdown writes it, outside every inline mark and inside one textblock (plainBytes), by plain
-// text that is never empty: Dispatch then holds the client's text with the find replaced, byte for
-// byte (replay_edit_bundle_test.go checks it over a bundle).
+// markdown writes it, outside every inline mark and inside one textblock, as the parser's syntax
+// tree places it (markdownSyntax.plain), by plain text that is never empty: Dispatch then holds the
+// client's text with the find replaced, byte for byte (replay_edit_bundle_test.go checks it over a
+// bundle).
 
 // replayEditOp is one op of POST /api/v1/artifacts/{id}/edits: a replace of find by with, or an
 // insert of markdown after the top-level block holding the quote after.
@@ -48,18 +49,22 @@ type replayEditOp struct {
 // (not cut at production's 4,094 characters) and every change can be one (diffOps), else
 // substitute replaces whose length change is delta, the logged size change (substituteEdit). It
 // returns the ops, the text after them, whether they came from the diff, and false when no edit can
-// be made.
-func planEdit(text, diff string, delta int, rngSeed uint64, docID, itemID string) ([]replayEditOp, string, bool, bool) {
+// be made. An error is the Markdown engine's, which read no syntax of a text.
+func planEdit(text, diff string, delta int, rngSeed uint64, docID, itemID string) ([]replayEditOp, string, bool, bool, error) {
 	if diff != "" && !diffCut(diff) {
-		if ops, next, ok := diffOps(text, diff); ok {
-			return ops, next, true, true
+		ops, next, ok, err := diffOps(text, diff)
+		if err != nil {
+			return nil, text, false, false, err
+		}
+		if ok {
+			return ops, next, true, true, nil
 		}
 	}
-	ops, next, ok := substituteEdit(text, delta, rngSeed, docID, itemID)
-	if !ok {
-		return nil, text, false, false
+	ops, next, ok, err := substituteEdit(text, delta, rngSeed, docID, itemID)
+	if err != nil || !ok {
+		return nil, text, false, false, err
 	}
-	return ops, next, false, true
+	return ops, next, false, true, nil
 }
 
 // diffCut says whether production cut the diff: it ends in the "… (truncated)" line or reaches the
@@ -134,11 +139,11 @@ func diffRuns(lines []string, diff string) ([]diffRun, bool) {
 // one replace for each line it changes, the k-th removed line becoming the k-th added one (lineOp),
 // and a run adding lines alone is one insert (insertOp). A diff with any other change, or a change
 // neither can make, is not one diffOps can make.
-func diffOps(text, diff string) ([]replayEditOp, string, bool) {
+func diffOps(text, diff string) ([]replayEditOp, string, bool, error) {
 	lines := strings.Split(text, "\n")
 	runs, ok := diffRuns(lines, diff)
 	if !ok {
-		return nil, "", false
+		return nil, "", false, nil
 	}
 	var ops []replayEditOp
 	shift := 0 // the lines the runs before added, less those they removed
@@ -150,40 +155,52 @@ func diffOps(text, diff string) ([]replayEditOp, string, bool) {
 				if run.removed[k] == a {
 					continue
 				}
-				find, with, ok := lineOp(scanMarkdown(strings.Join(lines, "\n")), at+k, a)
-				if !ok {
-					return nil, "", false
+				d, err := scanMarkdown(strings.Join(lines, "\n"))
+				if err != nil {
+					return nil, "", false, err
+				}
+				find, with, ok, err := lineOp(d, at+k, a)
+				if err != nil || !ok {
+					return nil, "", false, err
 				}
 				lines[at+k] = a
 				ops = append(ops, replayEditOp{Op: "replace", Find: find, With: &with})
 			}
 		case len(run.removed) == 0:
-			op, ok := insertOp(scanMarkdown(strings.Join(lines, "\n")), at, run.added)
-			if !ok {
-				return nil, "", false
+			d, err := scanMarkdown(strings.Join(lines, "\n"))
+			if err != nil {
+				return nil, "", false, err
+			}
+			op, ok, err := insertOp(d, at, run.added)
+			if err != nil || !ok {
+				return nil, "", false, err
 			}
 			lines = slices.Insert(lines, at, run.added...)
 			ops = append(ops, op)
 		default:
-			return nil, "", false
+			return nil, "", false, nil
 		}
 		shift += len(run.added) - len(run.removed)
 	}
-	return ops, strings.Join(lines, "\n"), true
+	return ops, strings.Join(lines, "\n"), true, nil
 }
 
 // lineOp is the replace turning line li of d into a: the run of the line from the first to the
 // last byte where it and a differ, widened to whole words, then a word at a time while its find is
-// not unique, its with empty or its find blank. Both runs must be plain (the line's in d, a's read
-// as a line of its own), and a with opening the block's text must open with a letter or a digit
-// that starts no list item (opensText).
-func lineOp(d *mdDoc, li int, a string) (find, with string, ok bool) {
+// not unique, its with empty or its find blank. Both runs must be plain: the line's in d, and a's
+// in the text with a in the line's place, so a is read where it lands. A with opening the block's
+// text must open with a letter or a digit that Dispatch writes as it is (opensText).
+func lineOp(d *mdDoc, li int, a string) (find, with string, ok bool, err error) {
 	l := d.lines[li]
 	r := l.text
 	lPlain := d.plain(li)
-	aContent, aPlain := plainBytes(a)
+	landed, err := scanMarkdown(d.text[:l.start] + a + d.text[l.start+len(r):])
+	if err != nil {
+		return "", "", false, err
+	}
+	aContent, aPlain := landed.contentStart(li), landed.plain(li)
 	if lPlain == nil || aPlain == nil {
-		return "", "", false
+		return "", "", false, nil
 	}
 	p := 0
 	for p < len(r) && p < len(a) && r[p] == a[p] {
@@ -197,11 +214,17 @@ func lineOp(d *mdDoc, li int, a string) (find, with string, ok bool) {
 	s, e := wordStart(r, p), wordEnd(r, len(r)-q)
 	for {
 		if !allPlain(lPlain, s, e) || !allPlain(aPlain, s, e+shift) {
-			return "", "", false
+			return "", "", false, nil
 		}
 		find, with = r[s:e], a[s:e+shift]
-		if strings.TrimSpace(find) != "" && with != "" && (s > aContent || opensText(with)) && d.unique(find, l.start+s) {
-			return find, with, true
+		opens := s > aContent
+		if !opens && with != "" {
+			if opens, err = opensText(with); err != nil {
+				return "", "", false, err
+			}
+		}
+		if strings.TrimSpace(find) != "" && with != "" && opens && d.unique(find, l.start+s) {
+			return find, with, true, nil
 		}
 		// Widen right by a word, else left; a run that can widen neither way is not unique.
 		if ne := wordEnd(r, skipSpaces(r, e)); ne > e && allPlain(lPlain, s, ne) && allPlain(aPlain, s, ne+shift) {
@@ -209,7 +232,7 @@ func lineOp(d *mdDoc, li int, a string) (find, with string, ok bool) {
 		} else if ns := wordStart(r, skipSpacesBack(r, s)); ns < s && allPlain(lPlain, ns, e) && allPlain(aPlain, ns, e+shift) {
 			s = ns
 		} else {
-			return "", "", false
+			return "", "", false, nil
 		}
 	}
 }
@@ -219,8 +242,9 @@ func lineOp(d *mdDoc, li int, a string) (find, with string, ok bool) {
 // inserted after it and anchored on a plain run of it that is unique (anchorRun). Dispatch writes
 // an insert after the top-level block holding its anchor, a blank line apart, so the text it then
 // holds is the text the diff gives. The lines hold no directive (an ask block is the asks route's),
-// and a list they end with must not meet a list after them, which it would join.
-func insertOp(d *mdDoc, at int, added []string) (replayEditOp, bool) {
+// and a list they end with must not meet a top-level list after them, which it would join. The
+// lines are read as the parser reads them on their own, the document as it reads the document.
+func insertOp(d *mdDoc, at int, added []string) (replayEditOp, bool, error) {
 	n, lines := len(added), d.lines
 	blank := func(i int) bool { return i >= len(lines) || lines[i].text == "" }
 	var j int
@@ -231,26 +255,24 @@ func insertOp(d *mdDoc, at int, added []string) (replayEditOp, bool) {
 	case n >= 2 && added[n-1] == "" && added[0] != "" && at >= 2 && blank(at-1) && !blank(at):
 		j, frag = at-2, added[:n-1]
 	default:
-		return replayEditOp{}, false
+		return replayEditOp{}, false, nil
 	}
-	if frag[0] == "" || frag[len(frag)-1] == "" || slices.ContainsFunc(frag, func(f string) bool { return strings.HasPrefix(strings.TrimSpace(f), ":::") }) {
-		return replayEditOp{}, false
+	if frag[0] == "" || frag[len(frag)-1] == "" || !d.textLine(j) || (j > 0 && !blank(j-1)) || !blank(j+1) {
+		return replayEditOp{}, false, nil
 	}
-	l := lines[j].text
-	if !lines[j].editable || (j > 0 && !blank(j-1)) || !blank(j+1) || strings.HasPrefix(l, "|") || (blockStart(l) > 0 && !strings.HasPrefix(l, "#")) {
-		return replayEditOp{}, false
+	fragment, err := readMarkdownSyntax(strings.Join(frag, "\n"))
+	if err != nil {
+		return replayEditOp{}, false, err
 	}
-	if listItem.MatchString(frag[len(frag)-1]) && j+2 < len(lines) && listItem.MatchString(lines[j+2].text) {
-		return replayEditOp{}, false
+	if fragment.holdsDirective() || (fragment.endsWithList() && j+2 < len(lines) && d.listAt(j+2)) {
+		return replayEditOp{}, false, nil
 	}
 	quote, ok := d.anchorRun(j)
 	if !ok {
-		return replayEditOp{}, false
+		return replayEditOp{}, false, nil
 	}
-	return replayEditOp{Op: "insert", After: quote, Markdown: strings.Join(frag, "\n")}, true
+	return replayEditOp{Op: "insert", After: quote, Markdown: strings.Join(frag, "\n")}, true, nil
 }
-
-var listItem = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])(?:\s|$)`)
 
 // anchorRun is the longest plain run of line li, its edge spaces trimmed, that is unique.
 func (d *mdDoc) anchorRun(li int) (string, bool) {
@@ -280,14 +302,20 @@ func (d *mdDoc) anchorRun(li int) (string, bool) {
 	return "", false
 }
 
-// opensText says whether with can open a block's text: it starts with a letter or a digit, and not
-// with a number and a period or parenthesis, which Dispatch writes escaped.
-func opensText(with string) bool {
+// opensText says whether with can open a block's text: it starts with a letter or a digit, and
+// Dispatch's writer writes its first word as it is in a paragraph, where a number and a period or
+// parenthesis that would open a list item is written escaped.
+func opensText(with string) (bool, error) {
 	r, _ := utf8.DecodeRuneInString(with)
-	return (unicode.IsLetter(r) || unicode.IsDigit(r)) && !orderedStart.MatchString(with)
+	if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+		return false, nil
+	}
+	written, err := writtenParagraph(with)
+	if err != nil {
+		return false, err
+	}
+	return strings.HasPrefix(written, with[:wordEnd(with, 0)]), nil
 }
-
-var orderedStart = regexp.MustCompile(`^\d+[.)]`)
 
 func wordStart(s string, i int) int {
 	for i > 0 && s[i-1] != ' ' {
@@ -334,8 +362,11 @@ func allPlain(plain []bool, s, e int) bool {
 // sentence by words of its length plus delta, or, for a shrink past what a sentence can give while
 // keeping a byte, as many sentences as the shrink takes. A shrink larger than all of them shrinks
 // what they hold.
-func substituteEdit(text string, delta int, rngSeed uint64, docID, itemID string) ([]replayEditOp, string, bool) {
-	cands := fallbackCandidates(text)
+func substituteEdit(text string, delta int, rngSeed uint64, docID, itemID string) ([]replayEditOp, string, bool, error) {
+	cands, err := fallbackCandidates(text)
+	if err != nil {
+		return nil, text, false, err
+	}
 	order := fallbackOrder(rngSeed, docID, itemID, cands)
 	tried := map[string]bool{}
 	for _, c := range order {
@@ -349,7 +380,10 @@ func substituteEdit(text string, delta int, rngSeed uint64, docID, itemID string
 	salt := int(replayHash(rngSeed, "edit", itemID) % 1000)
 	// The sentences are distinct and the synthetic words hold no syntax, so a sentence's plain run
 	// in text stays one in the text the ops before it left; it must still occur there once.
-	d := scanMarkdown(text)
+	d, err := scanMarkdown(text)
+	if err != nil {
+		return nil, text, false, err
+	}
 	cur, rest := text, delta
 	var ops []replayEditOp
 	for _, c := range order {
@@ -365,78 +399,80 @@ func substituteEdit(text string, delta int, rngSeed uint64, docID, itemID string
 			break
 		}
 	}
-	return ops, cur, len(ops) > 0
+	return ops, cur, len(ops) > 0, nil
 }
 
 // --- the markdown as Dispatch's find reads it -----------------------------------------------------
 
-// mdLine is one line of a document: its offset in the text, the line, and whether it can hold a
-// plain run at all: no line in a code fence, front matter or a directive block, nor a directive
-// line, can.
+// mdLine is one line of a document: its offset in the text and the line.
 type mdLine struct {
-	start    int
-	text     string
-	editable bool
+	start int
+	text  string
 }
 
-// mdDoc is a document's lines and its rendered text as far as a find can match it (rendered): the
-// lines' text with block markers, inline syntax and link destinations dropped and a table's cells
-// trimmed, every line a space apart. It holds every occurrence of a plain run the rendered text
-// holds, and possibly more. masks caches plainBytes of the lines asked about.
+// mdDoc is a document's lines with its syntax as the parser reads it (markdownSyntax): which of
+// its bytes are plain and its rendered text, which a find is matched against.
 type mdDoc struct {
 	text     string
 	lines    []mdLine
 	rendered string
-	masks    map[int][]bool
+	syntax   *markdownSyntax
 }
 
-func scanMarkdown(text string) *mdDoc {
-	d := &mdDoc{text: text, masks: map[int][]bool{}}
-	var rendered strings.Builder
-	inFence, inFront := false, false
-	directive, start := 0, 0
-	for i, line := range strings.Split(text, "\n") {
-		l := mdLine{start: start, text: line}
-		start += len(line) + 1
-		trimmed := strings.TrimSpace(line)
-		switch {
-		case i == 0 && trimmed == "---":
-			inFront = true
-		case inFront:
-			inFront = trimmed != "---"
-		case strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~"):
-			inFence = !inFence
-		case inFence:
-			rendered.WriteString(line + " ")
-		case strings.HasPrefix(trimmed, ":::"):
-			if trimmed == ":::" {
-				directive = max(0, directive-1)
-			} else {
-				directive++
-			}
-		default:
-			l.editable = directive == 0
-			if t := renderedLine(line[blockStart(line):]); t != "" {
-				rendered.WriteString(t + " ")
-			}
-		}
-		d.lines = append(d.lines, l)
+// scanMarkdown is text's lines and syntax. An error is the Markdown engine's.
+func scanMarkdown(text string) (*mdDoc, error) {
+	syntax, err := markdownSyntaxOf(text)
+	if err != nil {
+		return nil, err
 	}
-	d.rendered = rendered.String()
-	return d
+	d := &mdDoc{text: text, rendered: syntax.rendered, syntax: syntax}
+	start := 0
+	for line := range strings.SplitSeq(text, "\n") {
+		d.lines = append(d.lines, mdLine{start: start, text: line})
+		start += len(line) + 1
+	}
+	return d, nil
 }
 
-// plain is line i's plain bytes (plainBytes), nil when it has none.
+// plain is line i's plain bytes (markdownSyntax.plain), nil when it has none.
 func (d *mdDoc) plain(i int) []bool {
-	if !d.lines[i].editable {
+	l := d.lines[i]
+	mask := d.syntax.plain[l.start : l.start+len(l.text)]
+	if !slices.Contains(mask, true) {
 		return nil
 	}
-	m, ok := d.masks[i]
-	if !ok {
-		_, m = plainBytes(d.lines[i].text)
-		d.masks[i] = m
+	return mask
+}
+
+// contentStart is the offset in line i of its block text: its first byte of a textblock's inline
+// content (markdownSyntax.content), past its indentation and its containers' and its block's
+// markers, and the line's length where it holds none.
+func (d *mdDoc) contentStart(i int) int {
+	l := d.lines[i]
+	if at := slices.Index(d.syntax.content[l.start:l.start+len(l.text)], true); at >= 0 {
+		return at
 	}
-	return m
+	return len(l.text)
+}
+
+// textLine says whether line i is the whole of a top-level paragraph or heading.
+func (d *mdDoc) textLine(i int) bool {
+	l := d.lines[i]
+	block, ok := d.syntax.topLevelBlockAt(l.start)
+	return ok && (block.Type == "paragraph" || block.Type == "heading") &&
+		block.To <= l.start+len(l.text) && strings.TrimSpace(d.text[block.To:l.start+len(l.text)]) == ""
+}
+
+// listAt says whether a top-level list starts on line i.
+func (d *mdDoc) listAt(i int) bool {
+	l := d.lines[i]
+	for index := range d.syntax.root.Children {
+		child := &d.syntax.root.Children[index]
+		if child.Type == "list" && child.From >= l.start && child.From <= l.start+len(l.text) {
+			return true
+		}
+	}
+	return false
 }
 
 // unique says whether find occurs once in the text, at at, and once in the rendered text.
@@ -451,202 +487,4 @@ func (d *mdDoc) plainRun(from, to int) bool {
 		return false
 	}
 	return allPlain(d.plain(i), from-d.lines[i].start, to-d.lines[i].start)
-}
-
-// inlineSyntax are the characters that open or close an inline mark, an autolink, inline HTML or
-// an entity, or escape, or part a table's cells: never plain. A "!" opening an image is not either.
-const inlineSyntax = "`*_~[]<>\\|&@"
-
-var (
-	// blockPrefix is one block marker at the start of a line's remaining text: a task or list item,
-	// a block quote, or an ATX heading, with the space after it.
-	blockPrefix = regexp.MustCompile(`^(?:[-*+][ \t]+\[[ xX]\]|[-*+]|\d+[.)]|>|#{1,6})(?:[ \t]+|$)`)
-	// linkDefinition is a link reference definition's opening.
-	linkDefinition = regexp.MustCompile(`^ {0,3}\[[^\]]+\]:`)
-)
-
-// blockStart is the offset of a line's block text: past its indentation and its block markers.
-func blockStart(line string) int {
-	c := len(line) - len(strings.TrimLeft(line, " "))
-	for {
-		loc := blockPrefix.FindStringIndex(line[c:])
-		if loc == nil || loc[1] == 0 {
-			return c
-		}
-		c += loc[1]
-	}
-}
-
-// plainBytes is the offset of a line's block text (blockStart) and which of its bytes are plain:
-// rendered as written, outside every inline mark, inside one textblock. It is nil when no byte is:
-// indented code, a thematic break, a blank line, a table's delimiter row or a link reference
-// definition. It reads the line on its own, outside any fence or directive.
-func plainBytes(line string) (int, []bool) {
-	if strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t") || strings.Trim(line, "-*_= \t") == "" ||
-		(strings.HasPrefix(strings.TrimLeft(line, " "), "[") && linkDefinition.MatchString(line)) {
-		return 0, nil
-	}
-	c := blockStart(line)
-	// A table's delimiter row.
-	if strings.Trim(line[c:], "|:- \t") == "" {
-		return c, nil
-	}
-	plain := make([]bool, len(line))
-	for i := c; i < len(line); i++ {
-		plain[i] = line[i] != '\t' && strings.IndexByte(inlineSyntax, line[i]) < 0 && !(line[i] == '!' && i+1 < len(line) && line[i+1] == '[')
-	}
-	// An escape and the character it escapes.
-	for i := c; i < len(line)-1; i++ {
-		if line[i] == '\\' {
-			plain[i+1] = false
-			i++
-		}
-	}
-	// A code span: from a backtick run to the next run of its length.
-	for i := c; i < len(line); {
-		if line[i] != '`' || (i > 0 && line[i-1] == '\\') {
-			i++
-			continue
-		}
-		n := runLen(line, i, '`')
-		end := closingRun(line, i+n, '`', n)
-		if end < 0 {
-			i += n
-			continue
-		}
-		clear(plain[i:end])
-		i = end
-	}
-	// Emphasis and strikethrough: everything from the first unescaped delimiter of a kind to its last.
-	for _, delim := range []byte{'*', '_', '~'} {
-		first, last := -1, -1
-		for i := c; i < len(line); i++ {
-			if line[i] == delim && (i == 0 || line[i-1] != '\\') {
-				if first < 0 {
-					first = i
-				}
-				last = i
-			}
-		}
-		if first >= 0 {
-			clear(plain[first : last+1])
-		}
-	}
-	// A link's or an image's text and destination, an autolink or inline HTML.
-	for i := c; i < len(line); i++ {
-		switch line[i] {
-		case '[':
-			if end := matching(line, i, '[', ']'); end > 0 {
-				if end+1 < len(line) && line[end+1] == '(' {
-					if close := matching(line, end+1, '(', ')'); close > 0 {
-						end = close
-					}
-				}
-				clear(plain[i : end+1])
-				i = end
-			}
-		case '<':
-			if end := strings.IndexByte(line[i:], '>'); end > 0 {
-				clear(plain[i : i+end+1])
-				i += end
-			}
-		}
-	}
-	// A bare URL or email address, which Dispatch links: a word holding "://" or "@", or starting
-	// "www.".
-	for i := c; i < len(line); {
-		j := wordEnd(line, i)
-		if w := line[i:j]; strings.Contains(w, "://") || strings.Contains(w, "@") || strings.HasPrefix(w, "www.") {
-			clear(plain[i:j])
-		}
-		i = skipSpaces(line, j)
-	}
-	// Whitespace at the block text's edges and at a table cell's is no text of the block.
-	for i := c; i < len(line); i++ {
-		if line[i] != ' ' {
-			continue
-		}
-		j := skipSpaces(line, i)
-		if i == c || j == len(line) || line[i-1] == '|' || line[j] == '|' {
-			clear(plain[i:j])
-		}
-		i = j - 1
-	}
-	return c, plain
-}
-
-func runLen(s string, i int, b byte) int {
-	n := 0
-	for i+n < len(s) && s[i+n] == b {
-		n++
-	}
-	return n
-}
-
-// closingRun is the end of the first run of exactly n bs at or after i, or -1.
-func closingRun(s string, i int, b byte, n int) int {
-	for i < len(s) {
-		if s[i] != b {
-			i++
-			continue
-		}
-		m := runLen(s, i, b)
-		if m == n {
-			return i + m
-		}
-		i += m
-	}
-	return -1
-}
-
-// matching is the offset of the close matching the open at i, or -1.
-func matching(s string, i int, open, close byte) int {
-	depth := 0
-	for j := i; j < len(s); j++ {
-		switch {
-		case s[j] == '\\':
-			j++
-		case s[j] == open:
-			depth++
-		case s[j] == close:
-			depth--
-			if depth == 0 {
-				return j
-			}
-		}
-	}
-	return -1
-}
-
-// renderedLine is a line's block text as the rendered text holds it, roughly: a table row's cells
-// trimmed and a space apart, link destinations and inline HTML dropped, every other syntax
-// character and escape dropped.
-func renderedLine(s string) string {
-	if strings.HasPrefix(s, "|") {
-		cells := strings.Split(strings.Trim(s, "| "), "|")
-		for i := range cells {
-			cells[i] = renderedLine(strings.TrimSpace(cells[i]))
-		}
-		return strings.Join(cells, " ")
-	}
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		switch ch := s[i]; {
-		case ch == '\\' && i+1 < len(s):
-			i++
-			b.WriteByte(s[i])
-		case ch == ']' && i+1 < len(s) && s[i+1] == '(':
-			if close := matching(s, i+1, '(', ')'); close > 0 {
-				i = close
-			}
-		case ch == '<':
-			if end := strings.IndexByte(s[i:], '>'); end > 0 {
-				i += end
-			}
-		case strings.IndexByte("`*_~[]|", ch) >= 0:
-		default:
-			b.WriteByte(ch)
-		}
-	}
-	return strings.TrimSpace(b.String())
 }

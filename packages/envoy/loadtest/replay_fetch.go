@@ -467,7 +467,9 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 			docTexts[a.ID] = texts[i]
 		}
 	}
-	dropResolvedOutsideText(&rec.State, docTexts)
+	if err := dropResolvedOutsideText(&rec.State, docTexts); err != nil {
+		return counts, err
+	}
 	mapsUnavailable, err := f.fetchBlockMaps(ctx, &rec.State, rec.Window, byID, docTexts)
 	if err != nil {
 		return counts, err
@@ -498,7 +500,9 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	counts.CreatedSpecsUnreadable = len(specs) - len(createdSpecs)
 	counts.VersionSizesMissing = versionSizesMissing(docs)
 	counts.BlockMaps, counts.BlockMapsUnavailable = len(rec.State.BlockMaps), mapsUnavailable
-	counts.AnchorRules = countAnchorRules(rec.State, rec.Window, docTexts)
+	if counts.AnchorRules, err = countAnchorRules(rec.State, rec.Window, docTexts); err != nil {
+		return counts, err
+	}
 	f.lg.Printf("requests: %d GETs sent this run", f.gets.Load())
 
 	stateJSON, err := json.MarshalIndent(rec.State, "", "  ")

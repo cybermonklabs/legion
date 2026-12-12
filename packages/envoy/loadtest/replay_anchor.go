@@ -6,8 +6,8 @@ package main
 // as many bytes as the production version it stands for (planHistory).
 
 import (
+	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -61,16 +61,21 @@ func (bm *replayBlockMap) find(id string) (int, string, bool) {
 	return -1, "", false
 }
 
-// spanCandidates are the fallback sentences inside text[start:end) that occur once in the whole
-// text.
-func spanCandidates(text string, start, end int) []string {
+// spanCandidates are the document's fallback sentences (fallbackCandidates, each unique in the
+// whole text) that lie inside text[start:end): the sentences of the span as the parser reads it in
+// its document, so a table row's cells are cells and a block inside a directive holds none.
+func spanCandidates(text string, start, end int) ([]string, error) {
+	all, err := fallbackCandidates(text)
+	if err != nil {
+		return nil, err
+	}
 	var out []string
-	for _, c := range fallbackCandidates(text[start:end]) {
-		if strings.Count(text, c) == 1 {
+	for _, c := range all {
+		if at := strings.Index(text, c); at >= start && at+len(c) <= end {
 			out = append(out, c)
 		}
 	}
-	return out
+	return out, nil
 }
 
 // locate is the span of block text in the document's text when it occurs there exactly once.
@@ -98,21 +103,26 @@ func locate(text, block string) (int, int, bool) {
 //     document's middle when the quote is not in text either).
 //
 // Without a block map the whole text is the span (no_block_map); with no usable sentence anywhere
-// the anchor is unanchorable. skipLogged drops branch 1, for a logged quote Dispatch refused.
-func chooseAnchor(text string, bm *replayBlockMap, blockID, quote string, orphaned, skipLogged bool, rngSeed uint64, docID, itemID string) anchorChoice {
+// the anchor is unanchorable. skipLogged drops branch 1, for a logged quote Dispatch refused. An
+// error is the Markdown engine's, which read no syntax of text.
+func chooseAnchor(text string, bm *replayBlockMap, blockID, quote string, orphaned, skipLogged bool, rngSeed uint64, docID, itemID string) (anchorChoice, error) {
 	pick := func(branch, id string, start, end int, cands []string) anchorChoice {
 		return anchorChoice{Branch: branch, BlockID: id, Start: start, End: end, Candidates: fallbackOrder(rngSeed, docID, itemID, cands)}
 	}
 	useLogged := !skipLogged && !orphaned && quote != ""
 	if bm == nil || len(bm.Blocks) == 0 {
 		if useLogged && strings.Count(text, quote) == 1 {
-			return anchorChoice{Branch: ruleNoBlockMap, Start: 0, End: len(text), Candidates: []string{quote}}
+			return anchorChoice{Branch: ruleNoBlockMap, Start: 0, End: len(text), Candidates: []string{quote}}, nil
 		}
 		// fallbackCandidates already keeps only sentences unique in the whole text.
-		if c := fallbackCandidates(text); len(c) > 0 {
-			return pick(ruleNoBlockMap, "", 0, len(text), c)
+		c, err := fallbackCandidates(text)
+		if err != nil {
+			return anchorChoice{}, err
 		}
-		return anchorChoice{Branch: ruleUnanchorable}
+		if len(c) > 0 {
+			return pick(ruleNoBlockMap, "", 0, len(text), c), nil
+		}
+		return anchorChoice{Branch: ruleUnanchorable}, nil
 	}
 	top, btext, found := bm.find(blockID)
 	start, end, located := 0, 0, false
@@ -125,9 +135,9 @@ func chooseAnchor(text string, bm *replayBlockMap, blockID, quote string, orphan
 	if useLogged && strings.Count(text, quote) == 1 {
 		q := strings.Index(text, quote)
 		if located && q >= start && q+len(quote) <= end {
-			return anchorChoice{Branch: ruleLoggedQuote, BlockID: blockID, Start: start, End: end, Candidates: []string{quote}}
+			return anchorChoice{Branch: ruleLoggedQuote, BlockID: blockID, Start: start, End: end, Candidates: []string{quote}}, nil
 		}
-		return anchorChoice{Branch: ruleLoggedQuote, Start: q, End: q + len(quote), Candidates: []string{quote}}
+		return anchorChoice{Branch: ruleLoggedQuote, Start: q, End: q + len(quote), Candidates: []string{quote}}, nil
 	}
 	// A logged quote repeated in the text but once inside its located block: that occurrence,
 	// counted under in_logged_block.
@@ -145,12 +155,16 @@ func chooseAnchor(text string, bm *replayBlockMap, blockID, quote string, orphan
 			off += j + 1
 		}
 		if inside == 1 {
-			return anchorChoice{Branch: ruleInBlock, BlockID: blockID, Start: start, End: end, Candidates: []string{quote}, Occurrence: &k, QuoteAt: at}
+			return anchorChoice{Branch: ruleInBlock, BlockID: blockID, Start: start, End: end, Candidates: []string{quote}, Occurrence: &k, QuoteAt: at}, nil
 		}
 	}
 	if located {
-		if c := spanCandidates(text, start, end); len(c) > 0 {
-			return pick(ruleInBlock, blockID, start, end, c)
+		c, err := spanCandidates(text, start, end)
+		if err != nil {
+			return anchorChoice{}, err
+		}
+		if len(c) > 0 {
+			return pick(ruleInBlock, blockID, start, end, c), nil
 		}
 	}
 	ref := top
@@ -163,8 +177,12 @@ func chooseAnchor(text string, bm *replayBlockMap, blockID, quote string, orphan
 				continue
 			}
 			if s, e, ok := locate(text, bm.Blocks[i].Text); ok {
-				if c := spanCandidates(text, s, e); len(c) > 0 {
-					return pick(ruleNearest, bm.Blocks[i].ID, s, e, c)
+				c, err := spanCandidates(text, s, e)
+				if err != nil {
+					return anchorChoice{}, err
+				}
+				if len(c) > 0 {
+					return pick(ruleNearest, bm.Blocks[i].ID, s, e, c), nil
 				}
 			}
 			if d == 0 {
@@ -172,7 +190,7 @@ func chooseAnchor(text string, bm *replayBlockMap, blockID, quote string, orphan
 			}
 		}
 	}
-	return anchorChoice{Branch: ruleUnanchorable}
+	return anchorChoice{Branch: ruleUnanchorable}, nil
 }
 
 // refByQuote is where the search for the nearest surviving block starts when the logged block id
@@ -193,25 +211,40 @@ func refByQuote(text string, bm *replayBlockMap, quote string) int {
 	return min(len(bm.Blocks)-1, int(rel*float64(len(bm.Blocks))))
 }
 
+// errNoUsableQuote is substituteAnchor's answer for a document that holds no quote an anchor can
+// land on.
+var errNoUsableQuote = errors.New("no usable quote")
+
 // substituteAnchor is chooseAnchor for the replay source's window anchors: given a document's
 // text, the logged block id and quote, the first of the choice's candidates that the document's
 // rendered text holds once (mdDoc.rendered: a sentence unique in the markdown recurs in a code
 // block or where markup splits another copy of it, and Dispatch, matching the rendered text,
 // answers 409 TARGET_AMBIGUOUS), else the first such sentence of the whole text in fallbackOrder,
-// and the branch that chose it.
+// and the branch that chose it. Its error is errNoUsableQuote for a text with none, else the
+// Markdown engine's.
 func substituteAnchor(text string, bm *replayBlockMap, blockID, quote string, rngSeed uint64, docID, itemID string) (string, string, error) {
-	c := chooseAnchor(text, bm, blockID, quote, false, false, rngSeed, docID, itemID)
-	rendered := scanMarkdown(text).rendered
-	once := func(q string) bool { return strings.Count(rendered, q) == 1 }
+	c, err := chooseAnchor(text, bm, blockID, quote, false, false, rngSeed, docID, itemID)
+	if err != nil {
+		return "", "", err
+	}
+	d, err := scanMarkdown(text)
+	if err != nil {
+		return "", "", err
+	}
+	once := func(q string) bool { return strings.Count(d.rendered, q) == 1 }
 	for _, q := range c.Candidates {
 		if once(q) {
 			return q, c.Branch, nil
 		}
 	}
-	if all := fallbackOrder(rngSeed, docID, itemID, slices.DeleteFunc(fallbackCandidates(text), func(q string) bool { return !once(q) })); len(all) > 0 {
+	cands, err := fallbackCandidates(text)
+	if err != nil {
+		return "", "", err
+	}
+	if all := fallbackOrder(rngSeed, docID, itemID, slices.DeleteFunc(slices.Clone(cands), func(q string) bool { return !once(q) })); len(all) > 0 {
 		return all[0], ruleNoBlockMap, nil
 	}
-	return "", c.Branch, fmt.Errorf("anchor %s on document %s has no usable quote", itemID, docID)
+	return "", c.Branch, fmt.Errorf("anchor %s on document %s: %w", itemID, docID, errNoUsableQuote)
 }
 
 // --- history sizes -------------------------------------------------------------------------------
@@ -274,49 +307,50 @@ func padOverhead(baseLen int) int {
 	return 2
 }
 
-// atxHeading matches an ATX heading line.
-var atxHeading = regexp.MustCompile(`^#{1,6} `)
-
-// sectionStarts are the offsets in text where a removable run may start or end: 0 and each ATX
-// heading line that follows a blank line outside code fences and directive blocks.
-func sectionStarts(text string) []int {
+// sectionStarts are the offsets in a document where a removable run may start or end: 0 and the
+// start of each top-level heading the parser reads that is written with # at the start of its line
+// after a blank line, so a heading in a code block, a directive or a list is none.
+func sectionStarts(syntax *markdownSyntax) []int {
 	starts := []int{0}
-	fence, directive, pos, prevBlank := false, 0, 0, true
-	for _, line := range strings.Split(text, "\n") {
-		s := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(s, "```") || strings.HasPrefix(s, "~~~"):
-			fence = !fence
-		case !fence && strings.HasPrefix(s, ":::"):
-			if s == ":::" {
-				directive = max(0, directive-1)
-			} else {
-				directive++
-			}
-		case !fence && directive == 0 && pos > 0 && prevBlank && atxHeading.MatchString(line):
-			starts = append(starts, pos)
+	text := syntax.text
+	for index := range syntax.root.Children {
+		heading := &syntax.root.Children[index]
+		at := heading.From
+		if heading.Type != "heading" || at <= 0 || at >= len(text) || text[at] != '#' || text[at-1] != '\n' {
+			continue
 		}
-		prevBlank = s == ""
-		pos += len(line) + 1
+		previous := strings.LastIndexByte(text[:at-1], '\n') + 1
+		if strings.TrimSpace(text[previous:at-1]) == "" {
+			starts = append(starts, at)
+		}
 	}
 	return starts
 }
 
 // chooseRun picks the run of whole sections to remove. It considers the runs that hold no typed ask
-// block and whose markdown, JSON-encoded, takes at most maxJSON bytes (the restore edit re-inserts
-// the run whole, in one body): the shortest one of at least need bytes, else (none is long enough)
-// the longest one. Both ends are section starts (the end may be the text's end). It returns 0, 0
-// when need <= 0 or no run qualifies.
-func chooseRun(text string, need, maxJSON int) (int, int) {
+// block (askOpeners) and whose markdown, JSON-encoded, takes at most maxJSON bytes (the restore edit
+// re-inserts the run whole, in one body): the shortest one of at least need bytes, else (none is
+// long enough) the longest one. Both ends are section starts (the end may be the text's end). It
+// returns 0, 0 when need <= 0 or no run qualifies, and the Markdown engine's error where it reads no
+// syntax of text.
+func chooseRun(text string, need, maxJSON int) (int, int, error) {
 	if need <= 0 {
-		return 0, 0
+		return 0, 0, nil
 	}
-	starts := append(sectionStarts(text), len(text))
+	syntax, err := markdownSyntaxOf(text)
+	if err != nil {
+		return 0, 0, err
+	}
+	asks := syntax.askOpeners()
+	holdsAsk := func(start, end int) bool {
+		return slices.ContainsFunc(asks, func(ask askOpener) bool { return start <= ask.from && ask.from < end })
+	}
+	starts := append(sectionStarts(syntax), len(text))
 	enc := jsonPrefix(text)
 	bestS, bestE, longS, longE := 0, 0, 0, 0
 	for i := 0; i < len(starts)-1; i++ {
 		for j := i + 1; j < len(starts); j++ {
-			if strings.Contains(text[starts[i]:starts[j]], ":::ask") || enc[starts[j]]-enc[starts[i]] > maxJSON {
+			if holdsAsk(starts[i], starts[j]) || enc[starts[j]]-enc[starts[i]] > maxJSON {
 				break
 			}
 			n := starts[j] - starts[i]
@@ -329,9 +363,9 @@ func chooseRun(text string, need, maxJSON int) (int, int) {
 		}
 	}
 	if bestE > 0 {
-		return bestS, bestE
+		return bestS, bestE, nil
 	}
-	return longS, longE
+	return longS, longE, nil
 }
 
 // jsonCost is how many bytes encoding/json's Marshal writes, inside a string's quotes, for the
@@ -444,7 +478,10 @@ func planHistory(text string, sizes []int, final int, steps []askStep, versions 
 	for n := 1; n < p.Restore; n++ {
 		smallest = min(smallest, local(n))
 	}
-	p.RunStart, p.RunEnd = chooseRun(text, len(text)+padOverhead(len(text))+padMin-smallest, maxJSONBody-restoreEnvelope)
+	var err error
+	if p.RunStart, p.RunEnd, err = chooseRun(text, len(text)+padOverhead(len(text))+padMin-smallest, maxJSONBody-restoreEnvelope); err != nil {
+		return p, err
+	}
 	base := baseText(text, p.RunStart, p.RunEnd)
 	floor := len(base) + padOverhead(len(base)) + padMin
 	// Walk back from Restore: each padded version is the next one less production's change; one
@@ -466,14 +503,12 @@ func planHistory(text string, sizes []int, final int, steps []askStep, versions 
 	return p, nil
 }
 
-// askDirective finds the id of an opener for askBlockIDs; it does not read its attributes.
-var askDirective = regexp.MustCompile(`^:::ask\{#([^ }]+)([^}]*)\}`)
-
 // stripAnswers is text with the typed ask blocks named in ids written as this build stores an
-// open block: it keeps neither the answer's state and authorship nor its words and selection.
-func stripAnswers(text string, ids map[string]bool) string {
+// open block: it keeps neither the answer's state and authorship nor its words and selection. An
+// error is the Markdown engine's.
+func stripAnswers(text string, ids map[string]bool) (string, error) {
 	if len(ids) == 0 {
-		return text
+		return text, nil
 	}
 	return rewriteAskDirectives(text, func(id string, attrs *pmdoc.BlockValues) bool {
 		if !ids[id] {
@@ -491,8 +526,8 @@ func stripAnswers(text string, ids map[string]bool) string {
 // servedText is markdown as the text route serves it: every ask block's directive without a
 // server-owned attribute. Two texts that agree so are the same document whatever
 // state each wrote into its ask blocks; the answers are compared apart, as the asks' nodes hold
-// them (servedAnswers).
-func servedText(markdown string) string {
+// them (servedAnswers). An error is the Markdown engine's.
+func servedText(markdown string) (string, error) {
 	return rewriteAskDirectives(markdown, func(_ string, attrs *pmdoc.BlockValues) bool {
 		changed := false
 		for _, name := range pmdoc.ServerAttributes("ask") {
@@ -506,27 +541,31 @@ func servedText(markdown string) string {
 }
 
 // rewriteAskDirectives rewrites the attributes of the opener of a block of a type that waits on a
-// person (pmdoc.TypeWaitsOnPerson), an ask, only when rewrite changes them.
-func rewriteAskDirectives(text string, rewrite func(id string, attrs *pmdoc.BlockValues) bool) string {
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		if !strings.Contains(line, ":::") {
-			continue
-		}
-		opener := withoutBlockMarkers(strings.TrimLeft(line, " \t"))
-		start := len(line) - len(opener)
-		opener = strings.TrimRight(opener, " \t\r")
-		kind, attrs, ok := pmdoc.ParseTypedDirectiveOpen(opener)
-		if !ok || !pmdoc.TypeWaitsOnPerson(kind) {
-			continue
-		}
-		id, _ := attrs[pmdoc.BlockIDAttr].(string)
-		if rewrite(id, &attrs) {
-			brace := strings.IndexByte(opener, '{')
-			lines[i] = line[:start+brace+1] + pmdoc.RenderTypedDirectiveAttributes(kind, attrs) + "}" + line[start+len(opener):]
-		}
+// person, an ask, as the parser places it (askOpeners), only when rewrite changes them. An error
+// is the Markdown engine's.
+func rewriteAskDirectives(text string, rewrite func(id string, attrs *pmdoc.BlockValues) bool) (string, error) {
+	syntax, err := markdownSyntaxOf(text)
+	if err != nil {
+		return "", err
 	}
-	return strings.Join(lines, "\n")
+	var rewritten strings.Builder
+	last := 0
+	for _, ask := range syntax.askOpeners() {
+		if !rewrite(ask.id, &ask.attrs) {
+			continue
+		}
+		opener := text[ask.from:ask.end]
+		attributes := "{" + pmdoc.RenderTypedDirectiveAttributes(ask.kind, ask.attrs) + "}"
+		if brace := strings.IndexByte(opener, '{'); brace >= 0 {
+			rewritten.WriteString(text[last : ask.from+brace])
+		} else {
+			rewritten.WriteString(text[last:ask.end])
+		}
+		rewritten.WriteString(attributes)
+		last = ask.end
+	}
+	rewritten.WriteString(text[last:])
+	return rewritten.String(), nil
 }
 
 // padText is n bytes of synthetic lowercase words, starting with a token no document holds, and

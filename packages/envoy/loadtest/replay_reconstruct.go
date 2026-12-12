@@ -650,28 +650,42 @@ func setBlockVersions(st *replayState, byID map[string]listedArtifact) {
 }
 
 // dropResolvedOutsideText drops each resolved typed ask block whose block is not in its
-// document's text at At (texts by document id): nothing at At shows it.
-func dropResolvedOutsideText(st *replayState, texts map[string]string) {
+// document's text at At (texts by document id): nothing at At shows it. An error is the Markdown
+// engine's.
+func dropResolvedOutsideText(st *replayState, texts map[string]string) error {
 	for i := range st.Issues {
 		is := &st.Issues[i]
+		var err error
 		is.Asks = slices.DeleteFunc(is.Asks, func(a replayAsk) bool {
-			if a.State != "resolved" {
+			if a.State != "resolved" || err != nil {
 				return false
 			}
-			return a.BlockArtifactID == nil || !slices.Contains(askBlockIDs(texts[*a.BlockArtifactID]), *a.BlockID)
+			if a.BlockArtifactID == nil {
+				return true
+			}
+			var ids []string
+			ids, err = askBlockIDs(texts[*a.BlockArtifactID])
+			return err == nil && !slices.Contains(ids, *a.BlockID)
 		})
-	}
-}
-
-// askBlockIDs are the block ids of the typed ask block directives in markdown.
-func askBlockIDs(markdown string) []string {
-	var ids []string
-	for _, line := range strings.Split(markdown, "\n") {
-		if m := askDirective.FindStringSubmatch(line); m != nil {
-			ids = append(ids, m[1])
+		if err != nil {
+			return err
 		}
 	}
-	return ids
+	return nil
+}
+
+// askBlockIDs are the block ids of the typed ask blocks in markdown, as the parser places their
+// openers (markdownSyntax.askOpeners). An error is the Markdown engine's.
+func askBlockIDs(markdown string) ([]string, error) {
+	syntax, err := markdownSyntaxOf(markdown)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, ask := range syntax.askOpeners() {
+		ids = append(ids, ask.id)
+	}
+	return ids, nil
 }
 
 // windowAnchor is the anchor a window comment.created or ask.opened payload carries.
@@ -858,20 +872,30 @@ func (f *replayFetcher) fetchBlockMaps(ctx context.Context, st *replayState, win
 }
 
 // countAnchorRules counts the state's and the window's anchors by the branch chooseAnchor takes on
-// the text at At (rng seed 1); an anchor on a document with no text at At counts as no_text.
-func countAnchorRules(st replayState, window []replayEvent, texts map[string]string) map[string]int {
+// the text at At (rng seed 1); an anchor on a document with no text at At counts as no_text. An
+// error is the Markdown engine's.
+func countAnchorRules(st replayState, window []replayEvent, texts map[string]string) (map[string]int, error) {
 	counts := map[string]int{}
+	var failed error
 	add := func(id string, a *replayAnchor) {
 		text, ok := texts[a.ArtifactID]
 		if !ok {
 			counts["no_text"]++
 			return
 		}
+		if failed != nil {
+			return
+		}
 		blockID := ""
 		if a.BlockID != nil {
 			blockID = *a.BlockID
 		}
-		counts[chooseAnchor(text, st.BlockMaps[a.ArtifactID], blockID, a.Quote, a.Orphaned, false, 1, a.ArtifactID, id).Branch]++
+		choice, err := chooseAnchor(text, st.BlockMaps[a.ArtifactID], blockID, a.Quote, a.Orphaned, false, 1, a.ArtifactID, id)
+		if err != nil {
+			failed = err
+			return
+		}
+		counts[choice.Branch]++
 	}
 	for _, is := range st.Issues {
 		for _, c := range is.Comments {
@@ -896,5 +920,5 @@ func countAnchorRules(st replayState, window []replayEvent, texts map[string]str
 			}
 		}
 	}
-	return counts
+	return counts, failed
 }

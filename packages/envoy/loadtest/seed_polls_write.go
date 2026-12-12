@@ -15,10 +15,18 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func pollsQuestionBlockMarkdown(blockID, question string) string {
-	return ":::ask{#" + blockID + " urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n"
+// pollsQuestionBlocks are the blocks a block spec's questions add under it: a "Polls Questions"
+// heading, then one typed ask block for each question.
+func pollsQuestionBlocks(questions []pollsBlockQuestion) []*pmdoc.Node {
+	blocks := []*pmdoc.Node{headingNode(2, "Polls Questions")}
+	for _, q := range questions {
+		blocks = append(blocks, askNode(q.blockID, q.question))
+	}
+	return blocks
 }
 
 // pollsCommentBody builds a deterministic ASCII string of exactly n bytes with no leading or
@@ -64,13 +72,16 @@ func writePollsBlockSpecs(ctx context.Context, a *api, specs []pollsBlockSpecPla
 			if err := json.Unmarshal(res.body, &doc); err != nil || doc.Token == "" {
 				return fmt.Errorf("decode spec %s text: %v %s", bs.issue.Key, err, trunc(res.body))
 			}
+			// The questions are written as pmdoc's writer writes their blocks, after the
+			// document as Dispatch wrote it, a blank line apart.
+			questions, err := writeDocument(pollsQuestionBlocks(bs.questions)...)
+			if err != nil {
+				return err
+			}
 			var content strings.Builder
 			content.WriteString(strings.TrimRight(doc.Markdown, "\n"))
-			content.WriteString("\n\n## Polls Questions\n")
-			for _, q := range bs.questions {
-				content.WriteByte('\n')
-				content.WriteString(pollsQuestionBlockMarkdown(q.blockID, q.question))
-			}
+			content.WriteString("\n\n")
+			content.WriteString(questions)
 			body := map[string]any{
 				"name":         specName,
 				"content":      content.String(),
@@ -101,9 +112,13 @@ func writePollsCopyDocs(ctx context.Context, a *api, copies []pollsCopyPlan, blo
 			return nil, fmt.Errorf("copy plan for %s %s has no settled source ask", cp.issue.Key, cp.blockID)
 		}
 		g.Go(func() error {
+			content, err := writeDocument(headingNode(1, "Copied Question"), askNode(cp.blockID, cp.question))
+			if err != nil {
+				return err
+			}
 			body := map[string]any{
 				"name":    pollsCopyDocName,
-				"content": "# Copied Question\n\n" + pollsQuestionBlockMarkdown(cp.blockID, cp.question),
+				"content": content,
 				"actor":   sessionActor("ses-polls"),
 			}
 			res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+cp.issue.Key+"/artifacts", who{}, body, "polls-copy-"+cp.issue.Key)

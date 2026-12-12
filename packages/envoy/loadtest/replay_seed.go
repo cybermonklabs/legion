@@ -500,7 +500,10 @@ func (s *replaySeeder) issueBody(p seedIssuePlan) (who, map[string]any, int, err
 	if err != nil {
 		return w, nil, 0, err
 	}
-	spec := firstVersionText(p.Issue, pa, text, plan)
+	spec, err := firstVersionText(p.Issue, pa, text, plan)
+	if err != nil {
+		return w, nil, 0, err
+	}
 	body["title"], body["spec"] = p.Issue.Title, spec
 	return w, withActor(body, actor), len(spec), nil
 }
@@ -595,18 +598,22 @@ func blockIDs(is *replayIssue, steps []askStep) map[string]bool {
 
 // firstVersionText is what a document is created with: its text at At when its whole history is
 // that version, else the base (the text less the plan's run, every answered or resolved block
-// stripped to open) and a padding paragraph that makes version 1 plan.Sizes[0] bytes.
-func firstVersionText(is *replayIssue, a *replayArtifact, text string, p historyPlan) string {
+// stripped to open) and a padding paragraph that makes version 1 plan.Sizes[0] bytes. An error is
+// the Markdown engine's.
+func firstVersionText(is *replayIssue, a *replayArtifact, text string, p historyPlan) (string, error) {
 	steps, _ := blockSteps(is, a)
 	if p.Restore == 1 {
-		return text
+		return text, nil
 	}
-	base := stripAnswers(baseText(text, p.RunStart, p.RunEnd), blockIDs(is, steps))
+	base, err := stripAnswers(baseText(text, p.RunStart, p.RunEnd), blockIDs(is, steps))
+	if err != nil {
+		return "", err
+	}
 	pad := padAt(p.Sizes[0] - len(base) - padOverhead(len(base)))
 	if base == "" {
-		return pad + "\n"
+		return pad + "\n", nil
 	}
-	return base + "\n" + pad + "\n"
+	return base + "\n" + pad + "\n", nil
 }
 
 func (s *replaySeeder) seedIssue(ctx context.Context, p seedIssuePlan) error {
@@ -715,7 +722,10 @@ func (s *replaySeeder) ensureDoc(ctx context.Context, key string, d *issueDoc) e
 		return err
 	}
 	if local == "" {
-		text := firstVersionText(d.is, d.a, d.text, d.plan)
+		text, err := firstVersionText(d.is, d.a, d.text, d.plan)
+		if err != nil {
+			return err
+		}
 		res, err := s.write(ctx, seedWrite{kind: "doc-create", issue: key, docBytes: len(text), step: "doc-create", logged: d.a.ID,
 			method: "POST", path: "/api/v1/issues/" + key + "/artifacts", body: jsonBody(docCreateBody(d.a.Name, text))})
 		if err != nil {
@@ -880,7 +890,15 @@ func (s *replaySeeder) history(ctx context.Context, key string, docs map[string]
 			// (servedText): a version this build writes holds no answer's words or selection and
 			// no open ask's state, so no block's answer is read off it; replay-check-seed compares
 			// the answers as the asks' nodes hold them.
-			if servedText(got) != servedText(d.text) {
+			gotServed, err := servedText(got)
+			if err != nil {
+				return err
+			}
+			wantServed, err := servedText(d.text)
+			if err != nil {
+				return err
+			}
+			if gotServed != wantServed {
 				return fmt.Errorf("history %s: the restored version %d has %d bytes and differs from the text at At (%d bytes) outside its ask blocks' server-owned attributes", d.a.ID, n, len(got), len(d.text))
 			}
 			if stepsLater {
@@ -1002,27 +1020,28 @@ func (s *replaySeeder) restoreOps(ctx context.Context, d *issueDoc, markdown, pa
 	return restoreEditOps(padBlock, run, before), nil
 }
 
-// headingAt is the offset in markdown of the heading the plan's run goes back before: that heading
-// line's occurrence nearest the run's offset.
+// headingAt is the offset in markdown of the heading the plan's run goes back before: of the
+// top-level headings the parser reads in markdown that write that heading's line, the one nearest
+// the run's offset. An error is the Markdown engine's, or the heading missing from markdown.
 func headingAt(d *issueDoc, markdown string) (int, error) {
 	heading := d.text[d.plan.RunEnd:]
 	if i := strings.IndexByte(heading, '\n'); i >= 0 {
 		heading = heading[:i]
 	}
+	syntax, err := markdownSyntaxOf(markdown)
+	if err != nil {
+		return 0, err
+	}
 	best := -1
-	// Searched in "\n"+markdown, so a heading on the first line is found; an index there is the
-	// heading's offset in markdown.
-	padded := "\n" + markdown
-	for off := 0; ; {
-		i := strings.Index(padded[off:], "\n"+heading+"\n")
-		if i < 0 {
-			break
+	for index := range syntax.root.Children {
+		node := &syntax.root.Children[index]
+		at := node.From
+		if node.Type != "heading" || at < 0 || at >= len(markdown) || markdown[at:lineEnd(markdown, at)] != heading {
+			continue
 		}
-		at := off + i
 		if best < 0 || abs(at-d.plan.RunStart) < abs(best-d.plan.RunStart) {
 			best = at
 		}
-		off = at + 1
 	}
 	if best < 0 {
 		return 0, fmt.Errorf("history %s: the heading after the run is not in the document", d.a.ID)
@@ -1133,7 +1152,10 @@ func (s *replaySeeder) adoptComment(ctx context.Context, c *replayComment, d *is
 	}
 	*orphans = (*orphans)[1:]
 	if c.Anchor != nil && d != nil {
-		choice := s.choose(d, c.ID, c.Anchor, o.quote != c.Anchor.Quote)
+		choice, err := s.choose(d, c.ID, c.Anchor, o.quote != c.Anchor.Quote)
+		if err != nil {
+			return false, err
+		}
 		if err := s.recordAnchor(ctx, idComment, c.ID, o.id, d, choice); err != nil {
 			return false, err
 		}
@@ -1231,7 +1253,7 @@ func (s *replaySeeder) mapCreated(ctx context.Context, kind, logged string, res 
 }
 
 // choose is chooseAnchor for a logged anchor on a seeded document.
-func (s *replaySeeder) choose(d *issueDoc, logged string, a *replayAnchor, skipLogged bool) anchorChoice {
+func (s *replaySeeder) choose(d *issueDoc, logged string, a *replayAnchor, skipLogged bool) (anchorChoice, error) {
 	blockID := ""
 	if a.BlockID != nil {
 		blockID = *a.BlockID
@@ -1268,7 +1290,10 @@ func (s *replaySeeder) anchored(ctx context.Context, kind, key string, d *issueD
 	}
 	var last error
 	for _, skip := range []bool{false, true} {
-		choice := s.choose(d, logged, a, skip)
+		choice, err := s.choose(d, logged, a, skip)
+		if err != nil {
+			return "", err
+		}
 		if choice.Branch == ruleUnanchorable {
 			break
 		}

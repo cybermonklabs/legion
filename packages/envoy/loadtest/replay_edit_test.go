@@ -14,13 +14,15 @@ import (
 // 400 TARGET_SPANS_BLOCKS; the match must be a plain run of one line, the only run the markdown
 // writes it as, else Dispatch's match is not the client's (404 TARGET_NOT_FOUND here). A replace's
 // with must be one line of plain text that reads back as itself where it lands and opens a block's
-// text only with a letter or a digit that starts no list item (else 400 INVALID_OP: Dispatch
-// refuses a with of two paragraphs or one opening with the block's own marker, and writes other
-// openings escaped). An insert lands after the one-line top-level paragraph or heading holding its
-// anchor, a blank line apart; any other landing is not modelled ("unmodelled").
-func applyAsDispatch(text string, ops []replayEditOp) (string, string) {
+// text only where Dispatch's writer writes it unescaped (else 400 INVALID_OP: Dispatch refuses a
+// with of two paragraphs or one opening with the block's own marker, and writes other openings
+// escaped). An insert lands after the one-line top-level paragraph or heading holding its anchor, a
+// blank line apart; any other landing is not modelled ("unmodelled"). The syntax it reads is the
+// parser's (markdownSyntax).
+func applyAsDispatch(t testing.TB, text string, ops []replayEditOp) (string, string) {
+	t.Helper()
 	for _, op := range ops {
-		d := scanMarkdown(text)
+		d := mustScanMarkdown(t, text)
 		switch op.Op {
 		case "replace":
 			at, code := resolveAsDispatch(d, op.Find)
@@ -32,9 +34,16 @@ func applyAsDispatch(text string, ops []replayEditOp) (string, string) {
 			}
 			with := *op.With
 			next := text[:at] + with + text[at+len(op.Find):]
-			nd := scanMarkdown(next)
+			nd := mustScanMarkdown(t, next)
 			li := lineOf(nd, at)
-			if !nd.plainRun(at, at+len(with)) || (at-nd.lines[li].start == blockStart(nd.lines[li].text) && !opensText(with)) {
+			opens := true
+			if at-nd.lines[li].start == nd.contentStart(li) {
+				var err error
+				if opens, err = opensText(with); err != nil {
+					t.Fatalf("opensText(%q): %v", with, err)
+				}
+			}
+			if !nd.plainRun(at, at+len(with)) || !opens {
 				return "", "400 INVALID_OP"
 			}
 			text = next
@@ -46,11 +55,18 @@ func applyAsDispatch(text string, ops []replayEditOp) (string, string) {
 			li := lineOf(d, at)
 			l := d.lines[li].text
 			blank := func(i int) bool { return i < 0 || i >= len(d.lines) || d.lines[i].text == "" }
-			if !blank(li-1) || !blank(li+1) || strings.HasPrefix(l, "|") || (blockStart(l) > 0 && !strings.HasPrefix(l, "#")) {
+			if !blank(li-1) || !blank(li+1) || !d.textLine(li) {
 				return "", "unmodelled"
 			}
 			md := op.Markdown
-			if md == "" || strings.TrimSpace(md) != md || strings.Contains(md, ":::") {
+			if md == "" || strings.TrimSpace(md) != md {
+				return "", "unmodelled"
+			}
+			fragment, err := readMarkdownSyntax(md)
+			if err != nil {
+				t.Fatalf("read the inserted markdown %q: %v", md, err)
+			}
+			if fragment.holdsDirective() {
 				return "", "unmodelled"
 			}
 			end := d.lines[li].start + len(l)
@@ -108,60 +124,67 @@ func TestApplyAsDispatchRefusals(t *testing.T) {
 		{"repeated", replayEditOp{Op: "replace", Find: "Alpha beta", With: new("x")}, "409 TARGET_AMBIGUOUS"},
 		{"anchor in a list", replayEditOp{Op: "insert", After: "second item here", Markdown: "x"}, "unmodelled"},
 	} {
-		if _, code := applyAsDispatch(doc, []replayEditOp{c.op}); code != c.code {
+		if _, code := applyAsDispatch(t, doc, []replayEditOp{c.op}); code != c.code {
 			t.Errorf("%s: %q, want %q", c.name, code, c.code)
 		}
 	}
-	next, code := applyAsDispatch(doc, []replayEditOp{{Op: "replace", Find: "second", With: new("2nd")}, {Op: "insert", After: "stays", Markdown: "New paragraph."}})
+	next, code := applyAsDispatch(t, doc, []replayEditOp{{Op: "replace", Find: "second", With: new("2nd")}, {Op: "insert", After: "stays", Markdown: "New paragraph."}})
 	if code != "" || next != "# Plan\n\n- first item here\n- 2nd item here\n\nThe word \\_\\_kmem stays escaped.\n\nNew paragraph.\n\nAlpha beta. Alpha beta.\n" {
 		t.Fatalf("applied: %q %q", code, next)
 	}
 }
 
+// TestPlainBytes holds which bytes of a line the parser's tree makes plain, each line read in its
+// document: a table row is a row only under its delimiter row.
 func TestPlainBytes(t *testing.T) {
-	plainOf := func(line string) string {
-		_, p := plainBytes(line)
+	plainOf := func(doc string, line int) string {
+		d := mustScanMarkdown(t, doc)
+		p := d.plain(line)
 		var b strings.Builder
 		for i := range p {
 			if p[i] {
-				b.WriteByte(line[i])
+				b.WriteByte(d.lines[line].text[i])
 			} else {
 				b.WriteByte('.')
 			}
 		}
 		return b.String()
 	}
-	for line, want := range map[string]string{
-		"- item with `code x` and *em y* end":    "..item with ........ and ...... end",
-		"1. see [the link](http://x) or www.a.b": "...see .................... or .......",
-		"| cell one | two |":                     "..cell one...two..",
-		"## Heading: a=b (c)":                    "...Heading: a=b (c)",
-		"Escaped \\_x and a@b.c and ![i](s)":     "Escaped ..x and ..... and .......",
-		"|---|:--:|":                             "",
-		"    indented code":                      "",
-		"[ref]: http://x":                        "",
+	for _, c := range []struct {
+		doc  string
+		line int
+		want string
+	}{
+		{"- item with `code x` and *em y* end", 0, "..item with ........ and ...... end"},
+		{"1. see [the link](http://x) or www.a.b", 0, "...see .................... or ......."},
+		{"| cell one | two |\n|---|:--:|", 0, "..cell one...two.."},
+		{"## Heading: a=b (c)", 0, "...Heading: a=b (c)"},
+		{"Escaped \\_x and a@b.c and ![i](s)", 0, "Escaped ..x and ..... and ......."},
+		{"| cell one | two |\n|---|:--:|", 1, ""},
+		{"    indented code", 0, ""},
+		{"[ref]: http://x", 0, ""},
 	} {
-		if got := plainOf(line); got != want {
-			t.Errorf("%q:\n got %q\nwant %q", line, got, want)
+		if got := plainOf(c.doc, c.line); got != c.want {
+			t.Errorf("line %d of %q:\n got %q\nwant %q", c.line, c.doc, got, c.want)
 		}
 	}
 }
 
 func TestPlanEditDiffAndSubstitute(t *testing.T) {
 	// A complete diff changing a line: one replace of the changed word, unique in the text.
-	ops, next, fromDiff, ok := planEdit(rpDocText, rpDiff, 0, 1, "D1", "e1")
+	ops, next, fromDiff, ok := mustPlanEdit(t, rpDocText, rpDiff, 0, 1, "D1", "e1")
 	if !ok || !fromDiff || len(ops) != 1 || ops[0].Find != "dog" || *ops[0].With != "cat" || next != strings.Replace(rpDocText, "lazy dog", "lazy cat", 1) {
 		t.Fatalf("diff edit: ok %v diff %v ops %+v", ok, fromDiff, ops)
 	}
 	// A repeated word widens until unique; two changed lines are two replaces; a paragraph added
 	// between two is an insert after the one before it.
 	two := "--- a\n+++ b\n@@ -3,3 +3,5 @@\n-Alpha bravo charlie delta echo foxtrot golf. Hotel india juliet kilo lima mike november.\n+Alpha bravo charlie delta echo foxtrot golf. Hotel india juliet kilo lima mike october.\n \n+Inserted paragraph here.\n+\n-Oscar papa quebec romeo sierra tango uniform. Victor whiskey xray yankee zulu again here.\n+Oscar papa quebec romeo sierra tango uniform. Victor whiskey xray yankee zulu again there.\n"
-	ops, next, fromDiff, ok = planEdit(rpDocText, two, 0, 1, "D1", "e2")
+	ops, next, fromDiff, ok = mustPlanEdit(t, rpDocText, two, 0, 1, "D1", "e2")
 	want := strings.NewReplacer("november.", "october.", "again here.", "again there.", "\n\nOscar", "\n\nInserted paragraph here.\n\nOscar").Replace(rpDocText)
 	if !ok || !fromDiff || len(ops) != 3 || ops[1].Op != "insert" || next != want {
 		t.Fatalf("lines and insert: ok %v diff %v ops %+v\n%q", ok, fromDiff, ops, next)
 	}
-	if got, code := applyAsDispatch(rpDocText, ops); code != "" || got != next {
+	if got, code := applyAsDispatch(t, rpDocText, ops); code != "" || got != next {
 		t.Fatalf("Dispatch would answer %q", code)
 	}
 	// A cut diff, a removed line, a diff the text is not the base of, a change inside a code span:
@@ -173,24 +196,24 @@ func TestPlanEditDiffAndSubstitute(t *testing.T) {
 	code := "--- a\n+++ b\n@@ -1,1 +1,1 @@\n-# Plan `x`\n+# Plan `y`\n"
 	for _, d := range []string{cut, removed, missing, ""} {
 		for _, delta := range []int{0, 37, -10, -150} {
-			ops, next, fromDiff, ok := planEdit(rpDocText, d, delta, 1, "D1", "e3")
+			ops, next, fromDiff, ok := mustPlanEdit(t, rpDocText, d, delta, 1, "D1", "e3")
 			if !ok || fromDiff || len(ops) == 0 || (delta > -40 && len(ops) != 1) {
 				t.Fatalf("delta %d: ok %v diff %v ops %+v", delta, ok, fromDiff, ops)
 			}
 			if got := len(next) - len(rpDocText); got != delta {
 				t.Fatalf("delta %d: the text changed by %d bytes", delta, got)
 			}
-			if got, code := applyAsDispatch(rpDocText, ops); code != "" || got != next {
+			if got, code := applyAsDispatch(t, rpDocText, ops); code != "" || got != next {
 				t.Fatalf("delta %d: Dispatch would answer %q", delta, code)
 			}
 		}
 	}
-	if _, _, fromDiff, _ := planEdit(strings.Replace(rpDocText, "# Plan", "# Plan `x`", 1), code, 0, 1, "D1", "e5"); fromDiff {
+	if _, _, fromDiff, _ := mustPlanEdit(t, strings.Replace(rpDocText, "# Plan", "# Plan `x`", 1), code, 0, 1, "D1", "e5"); fromDiff {
 		t.Fatal("a change inside a code span came from the diff")
 	}
 	// One seed, one substitute.
-	a, _, _, _ := planEdit(rpDocText, "", 5, 1, "D1", "e4")
-	b, _, _, _ := planEdit(rpDocText, "", 5, 1, "D1", "e4")
+	a, _, _, _ := mustPlanEdit(t, rpDocText, "", 5, 1, "D1", "e4")
+	b, _, _, _ := mustPlanEdit(t, rpDocText, "", 5, 1, "D1", "e4")
 	if !reflect.DeepEqual(a, b) {
 		t.Fatal("the substitute is not deterministic")
 	}
@@ -219,7 +242,7 @@ func TestSubstituteAnchorMatchesOnce(t *testing.T) {
 	if err != nil || q != "Golf hotel india juliet kilo lima." {
 		t.Fatalf("substituteAnchor: %q %v", q, err)
 	}
-	if q, sub := anchorQuote(doc, nil, "", "Alpha bravo charlie", 1, "d", "c2"); !sub || q != "Golf hotel india juliet kilo lima." {
-		t.Fatalf("anchorQuote kept a logged quote matching twice: %q %v", q, sub)
+	if q, sub, err := anchorQuote(doc, nil, "", "Alpha bravo charlie", 1, "d", "c2"); err != nil || !sub || q != "Golf hotel india juliet kilo lima." {
+		t.Fatalf("anchorQuote kept a logged quote matching twice: %q %v %v", q, sub, err)
 	}
 }

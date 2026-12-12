@@ -23,7 +23,10 @@ import (
 // pmdoc.Update into the prosemirror fragment, with the marks map, in one transaction.
 func seededDocument(t *testing.T) *crdt.Doc {
 	t.Helper()
-	markdown, _ := specMarkdown(rand.New(rand.NewPCG(1, 1)), "LGA-0001", 4000, false)
+	markdown, _, err := specMarkdown(rand.New(rand.NewPCG(1, 1)), "LGA-0001", 4000, false)
+	if err != nil {
+		t.Fatalf("write the seeded spec: %v", err)
+	}
 	tree, err := pmdoc.Parse(markdown)
 	if err != nil {
 		t.Fatalf("parse the seeded spec: %v", err)
