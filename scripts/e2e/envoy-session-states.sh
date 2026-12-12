@@ -89,13 +89,14 @@
 # about 132 times in it, and the check asks for 100 unchanged registrations of each session: the
 # margin is for a host's own timer, never for a heartbeat that took the full path, which the full
 # count shows by itself. The registration counter has no session label, so each session's own
-# count is the writes of its entry that a watcher of $KV.envoy_sessions.<session id> sees inside
-# the window. An unchanged registration is one compare-and-swap of that entry, and no other write
-# is among them while the full count and both records' revisions stand still and the writes of the
-# two sessions together pass the counter's unchanged rise by no more than the heartbeats that
-# straddle its two reads. It runs at whatever maximum age the session bucket carries when it
-# starts, 5m once check 8 has run, because each heartbeat writes the session's entry far inside
-# either age.
+# count is read off the writes of its entry that a watcher of $KV.envoy_sessions.<session id> sees
+# inside the window, and an unchanged registration is one compare-and-swap of that entry. While the
+# full count and both records' revisions stand still, the writes of the two sessions together may
+# pass the counter's unchanged rise by no more than the heartbeats that straddle its two reads, and
+# each session's writes, less the writes other than unchanged registrations that this total and the
+# counter's rise leave room for, must reach the 100. It runs at whatever maximum age the session
+# bucket carries when it starts, 5m once check 8 has run, because each heartbeat writes the
+# session's entry far inside either age.
 #
 # ---- the named checks ---------------------------------------------------------------------------
 # Each prints `PASS <name>` or `FAIL <name>: <reason>`, every selected check runs whatever the one
@@ -1997,12 +1998,13 @@ check_max_age_change_reaches_both_listeners() {
 # running is stopped first, so that no third session heartbeats into them. Each session's own count
 # is read off its entry instead (watch_entry_writes): an unchanged registration is one
 # compare-and-swap of the session's entry (SessionRegistry.PutAt), so the puts of each session's
-# entry inside the window, at least unchanged_per_session of them, are its unchanged registrations
-# as long as nothing else wrote either entry. Nothing else did when the full count stood still and
-# the puts of both sessions together pass the counter's unchanged rise by no more than the
-# heartbeats that straddle its two reads, each put inside the window and counted outside it: at
-# most one of each session at each read. Both reads, the watcher's lines and their tally are kept
-# as JSON under answers/, each value beside the time it was read or arrived at.
+# entry inside the window are its unchanged registrations and any other write of that entry. With
+# the full count standing still, the puts of both sessions together may pass the counter's
+# unchanged rise by no more than the heartbeats that straddle its two reads, at most one of each
+# session at each read, and each session's puts, less the writes other than unchanged
+# registrations that this total and the rise leave room for, must reach unchanged_per_session.
+# Both reads, the watcher's lines and their tally are kept as JSON under answers/, each value
+# beside the time it was read or arrived at.
 check_unchanged_heartbeats() {
   local status=0
   omp_stop
@@ -2022,7 +2024,8 @@ unchanged_heartbeats_window() {
   local before start=$evidence/answers/$check.start.json end=$evidence/answers/$check.end.json
   local writes=$evidence/answers/$check.entry-writes.jsonl tally=$evidence/answers/$check.entry-writes.json
   local full_start full_end unchanged_start unchanged_end want host session record was now
-  local seen seen_at age joined settle_note watching='' delta=null puts total straddle failed=()
+  local seen seen_at age joined settle_note watching='' delta=null puts total excess straddle end_straddle
+  local failed=()
   # Each session's first registration takes the full path, so the full count before either session
   # starts is what tells the wait below that both have made theirs. A listener that has registered
   # nothing yet has no series, which is none made.
@@ -2104,24 +2107,43 @@ unchanged_heartbeats_window() {
       fi
     done
   done
-  # Each session's own unchanged registrations, which the counter cannot tell apart, are the puts
-  # of its entry inside the window, as entry_writes_tally counts them. With no full registration in
-  # the window, a put the counter did not count is a heartbeat that straddles one of its two reads:
-  # at most one of each of the two sessions at each read.
+  # Each session's own unchanged registrations, which the counter cannot tell apart, are read off
+  # the puts of its entry inside the window, as entry_writes_tally counts them. The unchanged path
+  # counts a write as it sends it and the watcher sees the write after that, so a heartbeat can
+  # straddle a read only one way, at most one of each session at each read: at the start read it is
+  # counted before the read and seen after it, a put the rise does not hold, and at the end read it
+  # is counted before the read and seen after it, a count the puts do not hold. Otherwise a count
+  # and a put are one write, whether the stream stores it or refuses it: the write is counted on
+  # sent just before kv.Update publishes it (SessionRegistry.updateEntry), and the watcher
+  # subscribes to the entry's raw subject, $KV.envoy_sessions.<session id>, so it sees each
+  # published write. The one other count with no put is a write whose send failed before it
+  # reached the server, which only a closed NATS connection makes, since the client buffers its
+  # publishes while it reconnects, and a closed connection fails the window's freshness and
+  # full-count conditions on its own. So the puts that are not unchanged registrations of either
+  # session number at most the total less the rise plus the end read's heartbeats, which the rise
+  # holds and the puts do not (end_straddle), and never fewer than 0, and each session's puts less
+  # that excess must reach unchanged_per_session. A total or a rise that was not counted has
+  # already failed the check by name, and leaves the excess 0. The total itself may pass the rise
+  # by no more than the heartbeats that straddle its two reads (straddle).
   if counted "$unchanged_start" && counted "$unchanged_end"; then
     delta=$((unchanged_end - unchanged_start))
   fi
   entry_writes_tally "$writes" "$start" "$end" "$delta" "$tally" || failed+=("$reason")
   if [ -n "$watching" ]; then
+    straddle=$((2 * 2))
+    end_straddle=2
+    total=$(jq -r .entry_puts_total "$tally")
+    excess=0
+    if counted "$total" && counted "$delta" && [ "$((total - delta + end_straddle))" -gt 0 ]; then
+      excess=$((total - delta + end_straddle))
+    fi
     for host in omp claude; do
       session=$(observed "$tally" "$host" session_id)
       puts=$(observed "$tally" "$host" entry_puts)
-      if counted "$puts" && [ "$puts" -lt "$unchanged_per_session" ]; then
-        failed+=("the $host session $session's entry in envoy_sessions was written $puts times over the ${quiet_window}s window, under the $unchanged_per_session unchanged registrations asked of each session")
+      if counted "$puts" && [ "$((puts - excess))" -lt "$unchanged_per_session" ]; then
+        failed+=("the $host session $session's entry in envoy_sessions was written $puts times over the ${quiet_window}s window, of which up to $excess may be writes other than its unchanged registrations, leaving $((puts - excess)) under the $unchanged_per_session asked of each session")
       fi
     done
-    straddle=$((2 * 2))
-    total=$(jq -r .entry_puts_total "$tally")
     if counted "$total" && counted "$delta" && counted "$full_start" && counted "$full_end" &&
       [ "$full_end" -eq "$full_start" ] && [ "$total" -gt "$((delta + straddle))" ]; then
       failed+=("the two sessions' entries in envoy_sessions were written $total times over the ${quiet_window}s window, more often than the $delta unchanged registrations listener A counted and the $straddle heartbeats that may straddle its two reads: a write other than an unchanged registration reached them")
