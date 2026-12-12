@@ -220,22 +220,34 @@ type sourceCopy struct {
 	headers    nats.Header
 }
 
+// storedCopy is message, a destination message, as the copy it stores: its headers decoded once
+// (sourceHeaders), so each comparison with a wanted copy reads them as they are.
+func storedCopy(message *sourceMessage) (sourceCopy, error) {
+	provenance, headers, err := sourceHeaders(message.Header)
+	return sourceCopy{provenance: provenance, data: message.Data, headers: headers}, err
+}
+
+// equal reports whether c and other carry the same Nats-Stream-Source, payload and headers.
+func (c sourceCopy) equal(other sourceCopy) bool {
+	return c.provenance == other.provenance && bytes.Equal(c.data, other.data) &&
+		maps.EqualFunc(c.headers, other.headers, slices.Equal[[]string])
+}
+
 // missingCopies counts the copies of want that the destination stream, of state as read, does
 // not store on subject: the subject's last message settles a subject with one copy to find,
 // and otherwise every message on the subject is read.
 func missingCopies(ctx context.Context, nc *nats.Conn, stream string, state nats.StreamState, subject string, want []sourceCopy) (int, error) {
-	stored := func(message *sourceMessage, copy sourceCopy) (bool, error) {
-		provenance, headers, err := sourceHeaders(message.Header)
-		return err == nil && provenance == copy.provenance && bytes.Equal(message.Data, copy.data) &&
-			maps.EqualFunc(headers, copy.headers, slices.Equal[[]string]), err
-	}
 	if len(want) == 1 {
 		last, err := sourceRecord(ctx, nc, stream, recordRequest{Last: subject})
 		if err != nil || last == nil {
 			return 1, err
 		}
-		if found, err := stored(last, want[0]); found || err != nil {
+		stored, err := storedCopy(last)
+		if err != nil {
 			return 0, err
+		}
+		if stored.equal(want[0]) {
+			return 0, nil
 		}
 	}
 	left := slices.Clone(want)
@@ -248,15 +260,12 @@ func missingCopies(ctx context.Context, nc *nats.Conn, stream string, state nats
 			break
 		}
 		next = message.Seq + 1
-		for i, copy := range left {
-			found, err := stored(message, copy)
-			if err != nil {
-				return 0, err
-			}
-			if found {
-				left = slices.Delete(left, i, i+1)
-				break
-			}
+		stored, err := storedCopy(message)
+		if err != nil {
+			return 0, err
+		}
+		if i := slices.IndexFunc(left, stored.equal); i >= 0 {
+			left = slices.Delete(left, i, i+1)
 		}
 	}
 	return len(left), nil
@@ -310,9 +319,9 @@ func sourceHeaders(raw []byte) (string, nats.Header, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	provenance := headers.Get("Nats-Stream-Source")
+	provenance := headers.Get(natsserver.JSStreamSource)
 	for key := range headers {
-		if key == "Nats-Stream-Source" || strings.HasPrefix(key, "Nats-Expected-") || strings.HasPrefix(key, "Nats-Batch-") {
+		if key == natsserver.JSStreamSource || strings.HasPrefix(key, "Nats-Expected-") || strings.HasPrefix(key, "Nats-Batch-") {
 			delete(headers, key)
 		}
 	}

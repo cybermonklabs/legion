@@ -101,7 +101,7 @@ func (h *sourceHub) setSources(t *testing.T, sources []topology.WireSource) {
 // makeConsumer has the admin make config on the origin with one durable create.
 func (h *sourceHub) makeConsumer(t *testing.T, config nats.ConsumerConfig) {
 	t.Helper()
-	body, err := json.Marshal(map[string]any{"stream_name": testnats.SourceOrigin, "config": config, "action": "create"})
+	body, err := json.Marshal(reconcile.ConsumerRequest{Stream: testnats.SourceOrigin, Config: config, Action: "create"})
 	if err != nil {
 		t.Fatal(err)
 	}

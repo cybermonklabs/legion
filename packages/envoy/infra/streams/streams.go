@@ -324,7 +324,13 @@ func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []strea
 		if found {
 			for _, difference := range streamset.Drift(stream, info) {
 				if !difference.Raise {
-					report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: difference.String() + ": update stops here; a census or a restore puts it right"})
+					why := "a census or a restore puts it right"
+					if difference.Setting == streamset.SettingSources && stream.Source != nil {
+						// The census keeps a row's consumer source whatever is wrong with it, so this
+						// ends as lower's refusal of the source does (lowerSourceRefusals).
+						why = "a restore or a new epoch puts it right"
+					}
+					report.Failures = append(report.Failures, Finding{Stream: stream.Name, What: difference.String() + ": update stops here; " + why})
 					return report, nil
 				}
 				if difference.Setting == streamset.SettingSources {
@@ -368,14 +374,6 @@ func makeAndRaiseRefusing(ctx context.Context, conn *nats.Conn, declared []strea
 	return report, nil
 }
 
-// consumerCreate is the body of a consumer's create: the action "create" refuses a consumer that
-// exists with another configuration.
-type consumerCreate struct {
-	Stream string              `json:"stream_name"`
-	Config nats.ConsumerConfig `json:"config"`
-	Action string              `json:"action"`
-}
-
 // makeSource is update's work on the consumer source of stream (streamset.Stream.Source), once
 // every row is made and raised. It reads the stream and its origin whole and lists the origin's
 // consumers, and judges them (streamset.JudgeSource). On a stream that holds no source it makes the
@@ -394,20 +392,16 @@ func makeSource(ctx context.Context, conn *nats.Conn, stream streamset.Stream) (
 		return []Finding{{Stream: stream.Name, What: "its consumer source: " + err.Error(), Err: err}}
 	}
 	info, found, err := StreamInfo(ctx, conn, stream.Name)
-	if err != nil || !found {
-		if err != nil {
-			return nil, fail(err)
-		}
-		return nil, nil
-	}
-	origin, found, err := StreamInfo(ctx, conn, source.Origin)
-	if err == nil && !found {
-		err = fmt.Errorf("its origin %s is missing", source.Origin)
-	}
 	if err != nil {
 		return nil, fail(err)
 	}
-	consumers, err := ListConsumers(ctx, conn, source.Origin)
+	if !found {
+		return nil, nil
+	}
+	origin, consumers, found, err := sourceOrigin(ctx, conn, source.Origin)
+	if err == nil && !found {
+		err = fmt.Errorf("its origin %s is missing", source.Origin)
+	}
 	if err != nil {
 		return nil, fail(err)
 	}
@@ -423,7 +417,7 @@ func makeSource(ctx context.Context, conn *nats.Conn, stream streamset.Stream) (
 		}
 	}
 	consumer := source.Consumer(1, 1, origin.Config.Replicas)
-	create := consumerCreate{Stream: source.Origin, Config: consumer, Action: "create"}
+	create := reconcile.ConsumerRequest{Stream: source.Origin, Config: consumer, Action: "create"}
 	if err := Request(ctx, conn, "$JS.API.CONSUMER.DURABLE.CREATE."+source.Origin+"."+consumer.Durable, create, nil); err != nil {
 		return nil, fail(fmt.Errorf("make consumer %s on %s: %w", consumer.Durable, source.Origin, err))
 	}
@@ -434,6 +428,17 @@ func makeSource(ctx context.Context, conn *nats.Conn, stream streamset.Stream) (
 		return changes, fail(fmt.Errorf("add its source: %w", err))
 	}
 	return append(changes, Finding{Stream: stream.Name, What: "source added: " + findings[0].Declared}), nil
+}
+
+// sourceOrigin reads a consumer source's origin on conn whole (StreamInfo), and, only where it is
+// found, lists its consumers (ListConsumers): what makeSource and lower judge a source against.
+func sourceOrigin(ctx context.Context, conn *nats.Conn, name string) (origin streamset.Info, consumers []*nats.ConsumerInfo, found bool, err error) {
+	origin, found, err = StreamInfo(ctx, conn, name)
+	if err != nil || !found {
+		return origin, nil, found, err
+	}
+	consumers, err = ListConsumers(ctx, conn, name)
+	return origin, consumers, true, err
 }
 
 // sourceFailures are findings, the ways the hub differs from stream's consumer source

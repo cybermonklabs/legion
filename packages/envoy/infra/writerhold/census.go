@@ -63,7 +63,7 @@ func takeCensus(ctx context.Context, nc *nats.Conn, step string, present, missin
 	accept := func(ctx context.Context, missing []string) error {
 		return absentAssignments(ctx, nc, step, missing, missingAccepted)
 	}
-	if _, ok := streamset.Find(streamDeclarations(ctx), streamset.MailboxStream); ok || len(streamset.SourceStreams(streamDeclarations(ctx))) > 0 {
+	if admitsServerRoutes(streamDeclarations(ctx)) {
 		accept = nil // Every listed configuration is required for route disjointness.
 	}
 	listed, _, err := streams.ListStreams(ctx, nc, accept)
@@ -182,11 +182,9 @@ func writersInside(ctx context.Context, step string, census *Census) error {
 			return write.Setting == streamset.SettingRePublish || write.Setting == streamset.SettingSubjectTransform
 		})
 		if stream.Source != nil {
-			for _, origin := range census.Streams {
-				if origin.Config.Name == stream.Source.Origin && streamset.AdmitsSource(stream, info, census.Consumers[origin.Config.Name], origin.Config.Replicas) {
-					writes = slices.DeleteFunc(writes, func(write streamset.ServerWrite) bool { return write.Setting == streamset.SettingSources })
-					break
-				}
+			origin := slices.IndexFunc(census.Streams, func(listed streamset.Info) bool { return listed.Config.Name == stream.Source.Origin })
+			if origin >= 0 && streamset.AdmitsSource(stream, info, census.Consumers[stream.Source.Origin], census.Streams[origin].Config.Replicas) {
+				writes = slices.DeleteFunc(writes, func(write streamset.ServerWrite) bool { return write.Setting == streamset.SettingSources })
 			}
 		}
 		if err := refuseServerWrites(step, cfg.Name, writes); err != nil {
@@ -199,7 +197,7 @@ func writersInside(ctx context.Context, step string, census *Census) error {
 			if deliver == "" {
 				continue
 			}
-			if subject, ok := overlapping(deliver, protected); ok {
+			if subject, ok := streamset.Overlapping(deliver, protected); ok {
 				return refusef(step, "push consumer %s of stream %s delivers to %q, which overlaps the protected subject %q", consumer.Name, info.Config.Name, deliver, subject)
 			}
 		}
@@ -213,7 +211,7 @@ func destination(step string, protected []string, what, dest string) error {
 	if !literalSubject(dest) {
 		return refusef(step, "%s writes to %q, which is not a literal subject: a wildcard, a $<digits> token or a {{...}} function builds its output from the source subject's tokens", what, dest)
 	}
-	if subject, ok := overlapping(dest, protected); ok {
+	if subject, ok := streamset.Overlapping(dest, protected); ok {
 		return refusef(step, "%s writes to %q, which overlaps the protected subject %q", what, dest, subject)
 	}
 	return nil
@@ -229,17 +227,6 @@ func protectedSubjects(ctx context.Context, streams []streamset.Info) []string {
 		}
 	}
 	return subjects
-}
-
-// overlapping is the first of protected that subject could share a literal subject with, by
-// nats-server's own SubjectsCollide.
-func overlapping(subject string, protected []string) (string, bool) {
-	for _, p := range protected {
-		if natsserver.SubjectsCollide(subject, p) {
-			return p, true
-		}
-	}
-	return "", false
 }
 
 // literalSubject reports whether dest names one subject, whatever subject the server maps to it: a

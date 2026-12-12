@@ -60,23 +60,23 @@ const resumeLane = bus.SessionResumeSubjectPrefix + ">"
 // ciEventsLane is the CI events subject family, which no current grant publishes directly.
 const ciEventsLane = topology.CIEventsSubjectPrefix + ">"
 
-// protectedConsumerDelete is the delete of the catch-up service's durable on the notification
+// catchupDurableDelete is the delete of the catch-up service's durable on the notification
 // stream (topology.CatchupRetirementsDurable), by its exact name. The topology's provisioning makes
 // that durable from its row and no serving process makes one, so a delete would leave the
 // retirement requests unread until the next apply. The consumer deletes grants hold name the
 // consumer by a wildcard token (sessionConsumerCalls, the held operator's census removals), which
 // no allow entry can narrow to every consumer but one, so a deny entry, which nats-server applies
 // after the allow list, refuses this one.
-const protectedConsumerDelete = jsAPI + "CONSUMER.DELETE." + bus.Stream + "." + topology.CatchupRetirementsDurable
+const catchupDurableDelete = jsAPI + "CONSUMER.DELETE." + bus.Stream + "." + topology.CatchupRetirementsDurable
 
 // everyGrantDeny is the publish deny every grant of this package starts from,
-// protectedConsumerDelete, then own, the grant's own deny entries. Every grant takes it, the
+// catchupDurableDelete, then own, the grant's own deny entries. Every grant takes it, the
 // operator's in each phase included, so a hub's static user (packages/envoy/infra/core renders it)
 // and a connection the auth service admits (internal/cipher/natscallout encodes it) both carry
 // it. Each call builds the list afresh, so a caller that edits one grant's deny changes no other's.
 func everyGrantDeny(own ...string) []string {
 	deny := make([]string, 0, 1+len(own))
-	deny = append(deny, protectedConsumerDelete)
+	deny = append(deny, catchupDurableDelete)
 	return append(deny, own...)
 }
 
@@ -1647,7 +1647,12 @@ func operatorHeld(stores []topology.Store) []string {
 // notification through a push consumer delivering to its own inbox, which held already allows the
 // same identity by a snapshot.
 func Operator(phase OperatorPhase) Permissions {
-	return Permissions{Publish: OperatorPublish(phase, topology.Declared()), Subscribe: []string{OperatorInbox + ".>"}, PublishDeny: everyGrantDeny()}
+	// Only the held phase reads the table (OperatorPublish), so the others build none.
+	var stores []topology.Store
+	if phase == OperatorPhaseHeld {
+		stores = topology.Declared()
+	}
+	return Permissions{Publish: OperatorPublish(phase, stores), Subscribe: []string{OperatorInbox + ".>"}, PublishDeny: everyGrantDeny()}
 }
 
 // OperatorPublish is the publish list of Operator(phase) built from stores in place of

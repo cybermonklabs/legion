@@ -152,7 +152,7 @@ func sourceHoldMismatch(t *testing.T, change string) {
 	case "start", "mirror", "schedule":
 		// The server rejects some combinations on update. A forwarding responder changes only
 		// that field of its real STREAM.INFO/LIST answers, never the admission result.
-		conn = h.forward(t, func(subject string, _ []byte, answer map[string]json.RawMessage) {
+		conn = h.forward(t, func(subject string, answer map[string]json.RawMessage) {
 			sourceHoldEditInfos(t, subject, answer, func(info map[string]json.RawMessage) {
 				var config map[string]json.RawMessage
 				require.NoError(t, json.Unmarshal(info["config"], &config))
@@ -220,7 +220,7 @@ func sourceHoldCollision(t *testing.T, collision string) {
 
 // forward relays the real server's API replies, editing only the fault under test. All requests
 // retain their bodies, so record enumeration and paged inventory still exercise the real store.
-func (h *sourceHold) forward(t *testing.T, edit func(string, []byte, map[string]json.RawMessage)) *nats.Conn {
+func (h *sourceHold) forward(t *testing.T, edit func(string, map[string]json.RawMessage)) *nats.Conn {
 	t.Helper()
 	_, url := testnats.StartConfig(t, "", nil, true)
 	responder, err := testnats.ConnectSeed(t, url, "")
@@ -237,7 +237,7 @@ func (h *sourceHold) forward(t *testing.T, edit func(string, []byte, map[string]
 			_ = msg.Respond(reply.Data)
 			return
 		}
-		edit(msg.Subject, msg.Data, answer)
+		edit(msg.Subject, answer)
 		_ = msg.Respond(sourceHoldJSON(t, answer))
 	})
 	require.NoError(t, err)
@@ -309,7 +309,7 @@ func sourceHoldProvenance(t *testing.T, raw []byte, edit func([]string)) []byte 
 func sourceHoldDrainFailure(t *testing.T, fault string) {
 	h := newSourceHold(t)
 	var enabled atomic.Bool
-	conn := h.forward(t, func(subject string, _ []byte, answer map[string]json.RawMessage) {
+	conn := h.forward(t, func(subject string, answer map[string]json.RawMessage) {
 		if !enabled.Load() {
 			return
 		}

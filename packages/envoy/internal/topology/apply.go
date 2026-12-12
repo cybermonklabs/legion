@@ -138,10 +138,10 @@ func applySource(ctx context.Context, conn Requester, store topology.Store) ([]C
 	if err == nil && !found {
 		err = errors.New("the origin is missing")
 	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("make the source of %s: read %s: %w", named(name, ""), named(source.Origin, ""), err)
+	var origin nats.StreamConfig
+	if err == nil {
+		origin, err = legacyConfig[nats.StreamConfig](originHeld)
 	}
-	origin, err := legacyConfig[nats.StreamConfig](originHeld)
 	if err != nil {
 		return nil, nil, fmt.Errorf("make the source of %s: read %s: %w", named(name, ""), named(source.Origin, ""), err)
 	}
@@ -301,7 +301,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 			continue
 		}
 		if len(changes) > 0 {
-			body, err := json.Marshal(consumerRequest{Stream: stream, Config: update.held, Action: "update"})
+			body, err := json.Marshal(ConsumerRequest{Stream: stream, Config: update.held, Action: "update"})
 			if err == nil {
 				err = request(ctx, conn, consumerCreateSubject(stream, durable, update.legacy), body, nil)
 			}
@@ -389,7 +389,7 @@ func makeStream(ctx context.Context, conn Requester, config topology.WireConfig)
 // makeConsumer creates consumer on stream and returns the change naming it.
 func makeConsumer(ctx context.Context, conn Requester, stream string, consumer topology.Consumer) (Change, error) {
 	config := consumer.Config
-	body, err := json.Marshal(consumerRequest{Stream: stream, Config: config, Action: "create"})
+	body, err := json.Marshal(ConsumerRequest{Stream: stream, Config: config, Action: "create"})
 	if err == nil {
 		err = request(ctx, conn, consumerCreateSubject(stream, config.Durable, config), body, nil)
 	}

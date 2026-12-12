@@ -160,9 +160,10 @@ func consumerCreateSubject(stream, durable string, config nats.ConsumerConfig) s
 	return subject
 }
 
-// consumerRequest is the body of a consumer's create or update: the action "create" refuses a
-// consumer that exists with another configuration, and "update" one the hub lacks.
-type consumerRequest struct {
+// ConsumerRequest is the body of a consumer's create or update: the action "create" refuses a
+// consumer that exists with another configuration, and "update" one the hub lacks. Apply sends
+// it, and so does envoy-infra streams update for a consumer source's first epoch's consumer.
+type ConsumerRequest struct {
 	Stream string `json:"stream_name"`
 	Config any    `json:"config"`
 	Action string `json:"action"`

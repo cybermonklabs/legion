@@ -313,7 +313,7 @@ func (i Info) UpdateConfig(config nats.StreamConfig) topology.WireConfig {
 // The settings of a stream's configuration through which the server writes with no client
 // (ServerWrites), by their names in nats-server's stream configuration.
 const (
-	SettingSources                = "sources"
+	SettingSources                = topology.SettingSources
 	SettingMirror                 = "mirror"
 	SettingRePublish              = "republish"
 	SettingSubjectTransform       = "subject_transform"
@@ -401,7 +401,9 @@ func ServerWrites(info Info) []ServerWrite {
 
 // Difference is one setting in which a deployed stream differs from the build's configuration.
 // One that is none of Raise, Lowering and Immutable stops the operator's update at its stream,
-// in Declared's order, naming it: only a census or a restore puts it right.
+// in Declared's order, naming it: only a census or a restore puts it right, but for the sources
+// of a stream whose row declares a consumer source, which the census keeps whatever is wrong with
+// them, so only a restore or a new epoch puts them right.
 type Difference struct {
 	// Setting is the setting's name in nats-server's stream configuration: num_replicas,
 	// subjects, sources, republish and the rest.
@@ -689,9 +691,16 @@ func bucketDrift(want, got nats.StreamConfig) []Difference {
 // it names; only update makes the source and its first epoch's consumer where the stream holds
 // none.
 func JudgeSource(s Stream, info Info, consumers []*nats.ConsumerInfo, originReplicas int) []topology.SourceFinding {
+	_, findings := judgeSource(s, info, consumers, originReplicas)
+	return findings
+}
+
+// judgeSource is JudgeSource's findings with the epoch the sources name (0 for none), which
+// AdmitsSource reads its consumer's name from.
+func judgeSource(s Stream, info Info, consumers []*nats.ConsumerInfo, originReplicas int) (uint64, []topology.SourceFinding) {
 	epoch, findings := s.Source.JudgeSources(info.wireSources())
 	if epoch == 0 {
-		return findings
+		return epoch, findings
 	}
 	configs := make(map[string]nats.ConsumerConfig, len(consumers))
 	for _, consumer := range consumers {
@@ -699,7 +708,7 @@ func JudgeSource(s Stream, info Info, consumers []*nats.ConsumerInfo, originRepl
 			configs[consumer.Name] = consumer.Config
 		}
 	}
-	return append(findings, s.Source.JudgeConsumers(epoch, configs, originReplicas)...)
+	return epoch, append(findings, s.Source.JudgeConsumers(epoch, configs, originReplicas)...)
 }
 
 // SourceFamily reports whether consumer, of stream, is an epoch's consumer of a consumer source a
@@ -742,10 +751,13 @@ func SourceStreams(declared []Stream) []string {
 // sequence of 1 or more. It proves no disjointness (SourceDisjoint) and no drain: ServerWrites
 // still names the sources, and each caller drops them by this answer.
 func AdmitsSource(stream Stream, info Info, consumers []*nats.ConsumerInfo, originReplicas int) bool {
-	if stream.Source == nil || len(JudgeSource(stream, info, consumers, originReplicas)) != 0 {
+	if stream.Source == nil {
 		return false
 	}
-	epoch, _ := stream.Source.JudgeSources(info.wireSources())
+	epoch, findings := judgeSource(stream, info, consumers, originReplicas)
+	if len(findings) != 0 {
+		return false
+	}
 	return slices.ContainsFunc(consumers, func(consumer *nats.ConsumerInfo) bool {
 		return consumer != nil && consumer.Name == stream.Source.ConsumerName(epoch) && consumer.Config.OptStartSeq > 0
 	})
@@ -777,10 +789,8 @@ func SourceDisjoint(declared []Stream, inventory []Info) error {
 				if name == stream.Name && !own {
 					return nil
 				}
-				for _, subject := range subjects {
-					if natsserver.SubjectsCollide(language, subject) {
-						return fmt.Errorf("%s's source %s %q overlaps %s's %s subject %q", stream.Name, what, language, name, scope, subject)
-					}
+				if subject, ok := Overlapping(language, subjects); ok {
+					return fmt.Errorf("%s's source %s %q overlaps %s's %s subject %q", stream.Name, what, language, name, scope, subject)
 				}
 				return nil
 			}
@@ -817,21 +827,15 @@ func SourceDisjoint(declared []Stream, inventory []Info) error {
 
 // destinationLanguage is the subject pattern of every subject transform stores under: its
 // destination, or its source for an empty destination, with each token nats-server fills with
-// one token of the source subject, a {{wildcard(n)}} function or a $n reference, read as *. Any
-// other mapping function is an error: split and its kind can fill a token with several.
+// one token of the source subject, a {{wildcard(n)}} function or a $n reference, read as *
+// (topology.TransformPattern). Any other mapping function is an error: split and its kind can
+// fill a token with several.
 func destinationLanguage(transform nats.SubjectTransformConfig) (string, error) {
 	destination := cmp.Or(transform.Destination, transform.Source)
-	tokens := strings.Split(destination, ".")
-	for i, token := range tokens {
-		switch {
-		case strings.HasPrefix(token, "{{wildcard(") && strings.HasSuffix(token, ")}}"),
-			len(token) > 1 && token[0] == '$' && strings.Trim(token[1:], "0123456789") == "":
-			tokens[i] = "*"
-		case strings.Contains(token, "{{"):
-			return "", fmt.Errorf("%q holds a mapping function whose output the hold cannot bound", destination)
-		}
+	language, bounded := topology.TransformPattern(destination)
+	if !bounded {
+		return "", fmt.Errorf("%q holds a mapping function whose output the hold cannot bound", destination)
 	}
-	language := strings.Join(tokens, ".")
 	if !natsserver.IsValidSubject(language) {
 		return "", fmt.Errorf("%q is no subject pattern", destination)
 	}

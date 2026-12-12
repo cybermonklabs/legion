@@ -156,9 +156,15 @@ type SourceFinding struct {
 	Missing bool
 }
 
+// MissingConsumer reports whether f is the origin holding no consumer of the epoch the source
+// names: a finding of a consumer with no setting.
+func (f SourceFinding) MissingConsumer() bool {
+	return f.Consumer != "" && f.Setting == ""
+}
+
 // String is the finding as a line names it, after the stream and the consumer it is of.
 func (f SourceFinding) String() string {
-	if f.Consumer != "" && f.Setting == "" {
+	if f.MissingConsumer() {
 		return "missing: the origin holds no consumer of the epoch the source names"
 	}
 	return fmt.Sprintf("%s is %s, declared %s", f.Setting, f.Deployed, f.Declared)
@@ -191,11 +197,11 @@ func (c ConsumerSource) JudgeSources(sources []WireSource) (uint64, []SourceFind
 		finding := SourceFinding{Setting: SettingSources, Deployed: showSource(source)}
 		switch {
 		case i == current:
-			declared := c.Source(epoch)
-			if showSource(source) == showSource(declared) {
+			declared := showSource(c.Source(epoch))
+			if finding.Deployed == declared {
 				continue
 			}
-			finding.Declared = showSource(declared)
+			finding.Declared = declared
 		case current < 0 && i == 0:
 			finding.Declared = showSource(c.source(c.ConsumerPrefix+"<epoch>", c.DeliverPrefix+".<epoch>"))
 		default:
@@ -269,15 +275,10 @@ func (c ConsumerSource) consumerDifferences(epoch uint64, name string, deployed 
 	normalize(&declared)
 	normalize(&deployed)
 	want, got := jsonObject(declared), jsonObject(deployed)
-	keys := slices.Sorted(maps.Keys(want))
-	for key := range got {
-		if _, ok := want[key]; !ok {
-			keys = append(keys, key)
-		}
-	}
-	slices.Sort(keys)
+	keys := maps.Clone(want)
+	maps.Copy(keys, got)
 	var findings []SourceFinding
-	for _, key := range keys {
+	for _, key := range slices.Sorted(maps.Keys(keys)) {
 		if !bytes.Equal(want[key], got[key]) {
 			findings = append(findings, SourceFinding{Consumer: name, Setting: key, Deployed: showValue(got[key]), Declared: showValue(want[key])})
 		}
@@ -349,7 +350,7 @@ func ValidateSources(stores []Store) error {
 			if transform.Source == "" {
 				refuse("a transform to %q has no source subject", transform.Destination)
 			}
-			if !slices.ContainsFunc(subjects, func(subject string) bool { return subjectWithin(transformPattern(transform.Destination), subject) }) {
+			if pattern, _ := TransformPattern(transform.Destination); !slices.ContainsFunc(subjects, func(subject string) bool { return subjectWithin(pattern, subject) }) {
 				refuse("the transform of %q stores under %q, outside the row's subjects %q", transform.Source, transform.Destination, subjects)
 			}
 		}
@@ -380,17 +381,25 @@ func literalSubject(subject string) bool {
 	return true
 }
 
-// transformPattern is destination, a subject transform's destination, as the subject pattern of
-// what it stores under: each token that a mapping function or a $<n> reference fills from the
-// source subject read as *.
-func transformPattern(destination string) string {
+// TransformPattern is destination, a subject transform's destination, as the subject pattern of
+// what it stores under: each token that nats-server fills with one token of the source subject,
+// a {{wildcard(n)}} function or a $<n> reference, read as *. Any other mapping function's token
+// reads as * too, and makes bounded false: split and its kind can fill a token with several, so
+// the pattern does not bound what such a destination stores under.
+func TransformPattern(destination string) (pattern string, bounded bool) {
 	tokens := strings.Split(destination, ".")
+	bounded = true
 	for i, token := range tokens {
-		if strings.Contains(token, "{{") || (len(token) > 1 && token[0] == '$' && strings.Trim(token[1:], "0123456789") == "") {
+		switch {
+		case strings.HasPrefix(token, "{{wildcard(") && strings.HasSuffix(token, ")}}"),
+			len(token) > 1 && token[0] == '$' && strings.Trim(token[1:], "0123456789") == "":
 			tokens[i] = "*"
+		case strings.Contains(token, "{{"):
+			tokens[i] = "*"
+			bounded = false
 		}
 	}
-	return strings.Join(tokens, ".")
+	return strings.Join(tokens, "."), bounded
 }
 
 // subjectWithin reports whether every literal subject pattern matches also matches subject, a

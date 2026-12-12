@@ -196,11 +196,11 @@ func lower(ctx context.Context, conn *nats.Conn, rows []streamset.Stream, phase 
 			refusals = append(refusals, fmt.Errorf("%w: %s: %s", ErrLowerRefused, row.Name, what))
 		}
 		if row.Source != nil {
-			found, err := lowerSourceRefusals(ctx, conn, row, info)
+			failures, err := lowerSourceRefusals(ctx, conn, row, info)
 			if err != nil {
 				return result, fmt.Errorf("%s: read %s's consumer source: %w", lowerCommand, row.Name, err)
 			}
-			for _, failure := range found {
+			for _, failure := range failures {
 				refusals = append(refusals, fmt.Errorf("%w: %s", ErrLowerRefused, failure.String()))
 			}
 		}
@@ -312,15 +312,9 @@ func lowerInfo(ctx context.Context, conn *nats.Conn, name string) (info streamse
 // of the source (streamset.JudgeSource) but a stream that holds none, whose source the final
 // `streams update` adds. Each names the stream, or the origin and its consumer.
 func lowerSourceRefusals(ctx context.Context, conn *nats.Conn, row streamset.Stream, info streamset.Info) ([]Finding, error) {
-	origin, found, err := StreamInfo(ctx, conn, row.Source.Origin)
+	origin, consumers, _, err := sourceOrigin(ctx, conn, row.Source.Origin)
 	if err != nil {
 		return nil, err
-	}
-	var consumers []*nats.ConsumerInfo
-	if found {
-		if consumers, err = ListConsumers(ctx, conn, row.Source.Origin); err != nil {
-			return nil, err
-		}
 	}
 	findings := slices.DeleteFunc(streamset.JudgeSource(row, info, consumers, origin.Config.Replicas), func(finding topology.SourceFinding) bool { return finding.Missing })
 	return sourceFailures(row, findings, lowerCommand+" judges a consumer source and changes none of it; a restore or a new epoch puts it right"), nil

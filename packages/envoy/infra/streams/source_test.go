@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -24,12 +25,13 @@ import (
 // server's.
 func sourceStores() []topology.Store { return testnats.SourceRows(1) }
 
-// sourceRows are sourceStores as declared streams.
-func sourceRows() []streamset.Stream {
-	stores := sourceStores()
+// sourceRows are the rows of a consumer source (testnats.SourceRows) at replicas copies, as
+// declared streams at that count: sourceRows(1) is sourceStores as declared streams.
+func sourceRows(replicas int) []streamset.Stream {
+	stores := testnats.SourceRows(replicas)
 	rows := make([]streamset.Stream, len(stores))
 	for i, store := range stores {
-		rows[i] = streamset.Row(store, streamset.Settings{Replicas: 1})
+		rows[i] = streamset.Row(store, streamset.Settings{Replicas: replicas})
 	}
 	return rows
 }
@@ -79,7 +81,7 @@ func (h *hub) setSources(t *testing.T, sources []topology.WireSource) {
 // the held operator's grant names, and returns the error the server answers.
 func makeOriginConsumer(t *testing.T, conn *natsgo.Conn, config natsgo.ConsumerConfig) error {
 	t.Helper()
-	body := map[string]any{"stream_name": testnats.SourceOrigin, "config": config, "action": "create"}
+	body := reconcile.ConsumerRequest{Stream: testnats.SourceOrigin, Config: config, Action: "create"}
 	return streams.Request(t.Context(), conn, "$JS.API.CONSUMER.DURABLE.CREATE."+testnats.SourceOrigin+"."+config.Durable, body, nil)
 }
 
@@ -149,7 +151,7 @@ func TestHeldStreamsUpdateMakesADeclaredConsumerSource(t *testing.T) {
 		t.Parallel()
 		h := startHub(t, 1, heldGrant(sourceStores()))
 		conn := h.connect(t, operatorInbox, nil)
-		report, err := streams.UpdateRows(heldContext(t), conn, sourceRows(), phase(natsgrant.OperatorPhaseHeld))
+		report, err := streams.UpdateRows(heldContext(t), conn, sourceRows(1), phase(natsgrant.OperatorPhaseHeld))
 		require.NoError(t, err)
 		require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
 		require.Len(t, report.Changes, 4, "%v", report.Lines())
@@ -162,7 +164,7 @@ func TestHeldStreamsUpdateMakesADeclaredConsumerSource(t *testing.T) {
 		h.requireFirstEpoch(t, 1)
 
 		h.writes.Take(t)
-		report, err = streams.UpdateRows(heldContext(t), conn, sourceRows(), phase(natsgrant.OperatorPhaseHeld))
+		report, err = streams.UpdateRows(heldContext(t), conn, sourceRows(1), phase(natsgrant.OperatorPhaseHeld))
 		require.NoError(t, err)
 		require.Equal(t, []string{"CLEAN"}, report.Lines())
 		require.Empty(t, h.writes.Take(t), "a second update sent a stream write")
@@ -170,11 +172,11 @@ func TestHeldStreamsUpdateMakesADeclaredConsumerSource(t *testing.T) {
 	t.Run("on a hub whose destination is there without its source", func(t *testing.T) {
 		t.Parallel()
 		h := startHub(t, 1, heldGrant(sourceStores()))
-		destination := sourceRows()[1].Config
+		destination := sourceRows(1)[1].Config
 		_, err := h.js.AddStream(&destination)
 		require.NoError(t, err)
 		conn := h.connect(t, operatorInbox, nil)
-		report, err := streams.UpdateRows(heldContext(t), conn, sourceRows(), phase(natsgrant.OperatorPhaseHeld))
+		report, err := streams.UpdateRows(heldContext(t), conn, sourceRows(1), phase(natsgrant.OperatorPhaseHeld))
 		require.NoError(t, err)
 		require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
 		require.Contains(t, report.Changes, streams.Finding{Stream: testnats.SourceOrigin, Consumer: source.ConsumerName(1), What: "made"}, "%v", report.Lines())
@@ -182,14 +184,9 @@ func TestHeldStreamsUpdateMakesADeclaredConsumerSource(t *testing.T) {
 	})
 	t.Run("on a fresh three-member cluster", func(t *testing.T) {
 		t.Parallel()
-		stores := testnats.SourceRows(topology.Replicas)
-		rows := make([]streamset.Stream, len(stores))
-		for i, store := range stores {
-			rows[i] = streamset.Row(store, streamset.Settings{Replicas: topology.Replicas})
-		}
-		h := startHub(t, 3, heldGrant(stores))
+		h := startHub(t, 3, heldGrant(testnats.SourceRows(topology.Replicas)))
 		conn := h.connect(t, operatorInbox, nil)
-		report, err := streams.UpdateRows(heldContext(t), conn, rows, phase(natsgrant.OperatorPhaseHeld))
+		report, err := streams.UpdateRows(heldContext(t), conn, sourceRows(topology.Replicas), phase(natsgrant.OperatorPhaseHeld))
 		require.NoError(t, err)
 		require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
 		require.Contains(t, report.Changes, streams.Finding{Stream: testnats.SourceOrigin, Consumer: source.ConsumerName(1), What: "made"}, "%v", report.Lines())
@@ -200,14 +197,14 @@ func TestHeldStreamsUpdateMakesADeclaredConsumerSource(t *testing.T) {
 		t.Parallel()
 		h := startHub(t, 1, heldGrant(sourceStores()))
 		conn := h.connect(t, operatorInbox, nil)
-		report, err := streams.UpdateRows(heldContext(t), conn, sourceRows(), phase(natsgrant.OperatorPhaseHeld))
+		report, err := streams.UpdateRows(heldContext(t), conn, sourceRows(1), phase(natsgrant.OperatorPhaseHeld))
 		require.NoError(t, err)
 		require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
 		moved := source.Source(1)
 		moved.SubjectTransforms = []natsgo.SubjectTransformConfig{moved.SubjectTransforms[0], {Source: moved.SubjectTransforms[1].Source, Destination: "test.context.moved"}}
 		h.setSources(t, []topology.WireSource{moved})
 		before := h.sourceState(t)
-		report, err = streams.UpdateRows(heldContext(t), conn, sourceRows(), phase(natsgrant.OperatorPhaseHeld))
+		report, err = streams.UpdateRows(heldContext(t), conn, sourceRows(1), phase(natsgrant.OperatorPhaseHeld))
 		require.NoError(t, err)
 		require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 		requireFailureNaming(t, report, testnats.SourceDestination, "sources is ")
@@ -220,7 +217,7 @@ func TestHeldStreamsUpdateMakesADeclaredConsumerSource(t *testing.T) {
 		h := startHub(t, 1, heldGrant(stores))
 		errs := make(chan error, 16)
 		conn := h.connect(t, operatorInbox, errs)
-		report, err := streams.UpdateRows(heldContext(t), conn, sourceRows(), phase(natsgrant.OperatorPhaseHeld))
+		report, err := streams.UpdateRows(heldContext(t), conn, sourceRows(1), phase(natsgrant.OperatorPhaseHeld))
 		require.NoError(t, err)
 		require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 		requireFailureNaming(t, report, testnats.SourceDestination, "make consumer "+source.ConsumerName(1))
@@ -243,11 +240,11 @@ func sourceCensus(t *testing.T) (*census, *natsgo.Conn, []streamset.Stream) {
 	t.Helper()
 	c := startCensus(t, heldGrant(sourceStores()))
 	conn := c.connect(t, operatorInbox, nil)
-	report, err := streams.UpdateRows(heldContext(t), conn, sourceRows(), phase(natsgrant.OperatorPhaseHeld))
+	report, err := streams.UpdateRows(heldContext(t), conn, sourceRows(1), phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)
 	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
 	c.atSecondEpoch(t)
-	return c, conn, append(streamset.Declared(streamset.Settings{}), sourceRows()...)
+	return c, conn, append(streamset.Declared(streamset.Settings{}), sourceRows(1)...)
 }
 
 // requireNoSourceChange fails t on a change report names of the source's streams.
@@ -274,11 +271,11 @@ func TestTheCensusUpdateAndLowerKeepADeclaredConsumerSource(t *testing.T) {
 	requireNoSourceChange(t, report)
 	require.Equal(t, before, c.sourceState(t), "the census changed the source")
 
-	report, err = streams.UpdateRows(heldContext(t), conn, sourceRows(), phase(natsgrant.OperatorPhaseHeld))
+	report, err = streams.UpdateRows(heldContext(t), conn, sourceRows(1), phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)
 	require.Equal(t, []string{"CLEAN"}, report.Lines())
 
-	rows := sourceRows()
+	rows := sourceRows(1)
 	rows[1].Config.MaxBytes = 512 << 10
 	lowered, err := streams.LowerRows(heldContext(t), conn, rows, phase(natsgrant.OperatorPhaseHeld))
 	require.NoError(t, err)
@@ -370,7 +367,7 @@ func TestTheCensusUpdateAndLowerReportEachWrongCaseOfAConsumerSource(t *testing.
 				return
 			}
 
-			report, err = streams.UpdateRows(heldContext(t), conn, sourceRows(), phase(natsgrant.OperatorPhaseHeld))
+			report, err = streams.UpdateRows(heldContext(t), conn, sourceRows(1), phase(natsgrant.OperatorPhaseHeld))
 			require.NoError(t, err)
 			require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
 			if row.consumer == "" {
@@ -381,7 +378,7 @@ func TestTheCensusUpdateAndLowerReportEachWrongCaseOfAConsumerSource(t *testing.
 			requireNoSourceChange(t, report)
 			require.Equal(t, before, c.sourceState(t), "update changed the source")
 
-			_, err = streams.LowerRows(heldContext(t), conn, sourceRows(), phase(natsgrant.OperatorPhaseHeld))
+			_, err = streams.LowerRows(heldContext(t), conn, sourceRows(1), phase(natsgrant.OperatorPhaseHeld))
 			require.ErrorIs(t, err, streams.ErrLowerRefused)
 			prefix := row.stream + ": "
 			if row.consumer != "" {

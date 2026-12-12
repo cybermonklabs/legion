@@ -224,7 +224,7 @@ func judgeSource(ctx context.Context, conn Requester, store topology.Store) (sou
 	}
 	origin, err := legacyConfig[nats.StreamConfig](originHeld)
 	if err != nil {
-		return judged, fmt.Errorf("read %s: %w", named(source.Origin, ""), err)
+		return judged, wrapRead(source.Origin, "", err)
 	}
 	durable := source.ConsumerName(epoch)
 	consumers := map[string]nats.ConsumerConfig{}
@@ -234,12 +234,12 @@ func judgeSource(ctx context.Context, conn Requester, store topology.Store) (sou
 	}
 	if found {
 		if consumers[durable], err = legacyConfig[nats.ConsumerConfig](consumerHeld); err != nil {
-			return judged, fmt.Errorf("read %s: %w", named(source.Origin, durable), err)
+			return judged, wrapRead(source.Origin, durable, err)
 		}
 	}
 	for _, finding := range source.JudgeConsumers(epoch, consumers, origin.Replicas) {
 		reason := consumerKept
-		if finding.Setting == "" {
+		if finding.MissingConsumer() {
 			reason = consumerNotMade
 		}
 		judged.differences = append(judged.differences, Refusal{
