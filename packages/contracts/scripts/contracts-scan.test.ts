@@ -26,6 +26,7 @@ function scan(files: Record<string, string>, request: Partial<ScanRequest> = {},
     names: request.names ?? [],
     requirements: request.requirements ?? [],
     targets: request.targets,
+    listed: request.listed,
   });
 }
 
@@ -553,6 +554,285 @@ describe("a locator", () => {
     expect(found.failures).toEqual([
       expect.objectContaining({ path: "a.ts", line: 1, message: expect.any(String) }),
     ]);
+  });
+});
+
+describe("listed declarations", () => {
+  const header = 'import { z } from "zod";';
+
+  test("retains nonmatching nested Zod objects only at the listed path and symbol", () => {
+    const source = lines(
+      header,
+      "export const Rows = {",
+      " copy: z.looseObject({ wa: z.string(), wb: z.string(), wc: z.string() }),",
+      " other: z.object({ wa: z.string() }),",
+      "};",
+      "const plain = { wa: 1 };",
+      "const fake = { object: () => 1 };",
+      "export const Impostor = { copy: fake.object() };"
+    );
+    const files = { "a.ts": source, "other/a.ts": source };
+    const request = { requirements: [["wa", "wb", "wc", "carries_version"]] };
+    const found = scan(
+      files,
+      {
+        ...request,
+        listed: [
+          { path: "a.ts", symbol: "Rows/copy" },
+          { path: "a.ts", symbol: "Rows/copy/literal" },
+          { path: "a.ts", symbol: "plain/literal" },
+          { path: "a.ts", symbol: "Impostor/copy" },
+        ],
+      },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    expect(found.declarations).toEqual([
+      expect.objectContaining({
+        path: "a.ts",
+        symbol: "Rows/copy",
+        category: "ts-zod-object",
+        members: ["wa", "wb", "wc"],
+        occurrence: 1,
+        at: "copy: z.looseObject({ wa: z.string(), wb: z.string(), wc: z.string() }),",
+        canonical: "z.looseObject({ wa: z.string(), wb: z.string(), wc: z.string() })",
+      }),
+    ]);
+    expect(found.declarations[0]?.unresolved).toBeUndefined();
+    expect(scan(files, request, true).declarations).toEqual([]);
+  });
+
+  for (const [proof, value] of [
+    ["syntax-proven", "z.string()"],
+    ["checker-dependent", "text()"],
+  ]) {
+    for (const requirements of [[["wa", "wb", "carries_version"]], []]) {
+      test(`retains every ${proof} prunable literal with ${requirements.length === 0 ? "empty" : "nonmatching"} requirements`, () => {
+        const firstLine = `export const fields = [{ wa: ${value} }, { wb: ${value}.optional() }];`;
+        const source = lines(
+          header,
+          "const text = () => z.string();",
+          firstLine,
+          `const unlisted = { wa: ${value} };`
+        );
+        const found = scan(
+          { "a.ts": source, "other.ts": source },
+          { requirements, listed: [{ path: "a.ts", symbol: "fields/literal" }] },
+          true
+        );
+        expect(found.failures).toEqual([]);
+        expect(
+          found.declarations.map(
+            ({ path, symbol, category, members, optionalMembers, occurrence, at, unresolved }) => ({
+              path,
+              symbol,
+              category,
+              members,
+              optionalMembers,
+              occurrence,
+              at,
+              unresolved,
+            })
+          )
+        ).toEqual([
+          {
+            path: "a.ts",
+            symbol: "fields/literal",
+            category: "ts-schema-literal",
+            members: ["wa"],
+            optionalMembers: [],
+            occurrence: 1,
+            at: `${firstLine}#1`,
+            unresolved: undefined,
+          },
+          {
+            path: "a.ts",
+            symbol: "fields/literal",
+            category: "ts-schema-literal",
+            members: ["wb"],
+            optionalMembers: ["wb"],
+            occurrence: 2,
+            at: `${firstLine}#2`,
+            unresolved: undefined,
+          },
+        ]);
+      });
+    }
+  }
+
+  for (const requirements of [[["op", "wa", "carries_version"]], []]) {
+    test(`retains listed builder calls with ${requirements.length === 0 ? "empty" : "nonmatching"} requirements without reviving replaced literals`, () => {
+      const found = scan(
+        {
+          "builder.ts": lines(
+            header,
+            "export function build(shape: z.ZodRawShape) {",
+            " return z.object({ op: z.string(), ...shape });",
+            "}"
+          ),
+          "caller.ts": lines(
+            header,
+            'import { build } from "./builder";',
+            "export const result = build({ wa: z.string().optional() });",
+            "const unlisted = build({ wb: z.string() });"
+          ),
+        },
+        {
+          requirements,
+          listed: [
+            { path: "caller.ts", symbol: "result/call" },
+            { path: "caller.ts", symbol: "result/literal" },
+          ],
+        },
+        true
+      );
+      expect(found.failures).toEqual([]);
+      const caller = found.declarations.filter((one) => one.path === "caller.ts");
+      expect(caller).toEqual([
+        expect.objectContaining({
+          symbol: "result/call",
+          category: "ts-builder-call",
+          members: ["op", "wa"],
+          optionalMembers: ["wa"],
+          occurrence: 1,
+          at: "export const result = build({ wa: z.string().optional() });",
+          unresolved: undefined,
+        }),
+      ]);
+      expect(JSON.parse(caller[0]?.canonical ?? "{}")).toEqual({
+        call: expect.any(String),
+        builder: expect.any(String),
+        members: ["op", "wa"],
+        literals: [expect.any(String)],
+      });
+    });
+  }
+
+  test("resolves listed-only builder calls through imported and aliased literals", () => {
+    const found = scan(
+      {
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: {
+            target: "ES2022",
+            module: "ESNext",
+            moduleResolution: "Bundler",
+            types: [],
+          },
+        }),
+        "builder.ts": lines(
+          header,
+          "export function build(shape: z.ZodRawShape) {",
+          " return z.object({ op: z.string(), ...shape });",
+          "}"
+        ),
+        "fields.ts": lines(
+          header,
+          "const text = () => z.string();",
+          "export const fields = { wa: text(), wb: text().optional() };",
+          "export const known = { wc: text() };"
+        ),
+        "caller.ts": lines(
+          header,
+          'import { build } from "./builder";',
+          'import { fields, known } from "./fields";',
+          "const alias = fields;",
+          "export const Built = build(fields);",
+          "export const Aliased = build(alias);",
+          "export const Known = build(known);"
+        ),
+      },
+      {
+        requirements: [],
+        listed: [
+          { path: "caller.ts", symbol: "Built/call" },
+          { path: "caller.ts", symbol: "Aliased/call" },
+        ],
+      },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    expect(found.declarations.filter((one) => one.path === "fields.ts")).toEqual([]);
+    const caller = found.declarations.filter((one) => one.path === "caller.ts");
+    expect(
+      caller.map(({ symbol, category, members, optionalMembers, occurrence, at, unresolved }) => ({
+        symbol,
+        category,
+        members,
+        optionalMembers,
+        occurrence,
+        at,
+        unresolved,
+      }))
+    ).toEqual([
+      {
+        symbol: "Built/call",
+        category: "ts-builder-call",
+        members: ["op", "wa", "wb"],
+        optionalMembers: ["wb"],
+        occurrence: 1,
+        at: "export const Built = build(fields);",
+        unresolved: undefined,
+      },
+      {
+        symbol: "Aliased/call",
+        category: "ts-builder-call",
+        members: ["op", "wa", "wb"],
+        optionalMembers: ["wb"],
+        occurrence: 1,
+        at: "export const Aliased = build(alias);",
+        unresolved: undefined,
+      },
+    ]);
+    const [built, aliased] = caller.map((one) => JSON.parse(one.canonical));
+    expect(built.members).toEqual(["op", "wa", "wb"]);
+    expect(aliased.literals).toEqual(built.literals);
+    expect(built.literals).toHaveLength(1);
+  });
+
+  test("retains both nested occurrences when only one still matches a requirement", () => {
+    const found = scan(
+      {
+        "a.ts": lines(
+          header,
+          "export const Rows = {",
+          " copy: z.union([",
+          "  z.object({",
+          "   wa: z.string(),",
+          "  }),",
+          "  z.object({",
+          "   wb: z.string(),",
+          "  }),",
+          " ]),",
+          "};"
+        ),
+      },
+      { requirements: [["wa"]], listed: [{ path: "a.ts", symbol: "Rows/copy" }] },
+      true
+    );
+    expect(found.failures).toEqual([]);
+    expect(
+      found.declarations.map(({ symbol, members, occurrence, at }) => ({
+        symbol,
+        members,
+        occurrence,
+        at,
+      }))
+    ).toEqual([
+      { symbol: "Rows/copy", members: ["wa"], occurrence: 1, at: "z.object({#1" },
+      { symbol: "Rows/copy", members: ["wb"], occurrence: 2, at: "z.object({#2" },
+    ]);
+  });
+
+  test("collects listed named declarations without broadening the name rule", () => {
+    const source = "export type Retired = { previous: string };\n";
+    const found = scan(
+      { "a.ts": source, "b.ts": source },
+      { listed: [{ path: "a.ts", symbol: "Retired" }] }
+    );
+    expect(found.declarations).toEqual([
+      expect.objectContaining({ path: "a.ts", symbol: "Retired", category: "ts-type" }),
+    ]);
+    expect(scan({ "a.ts": source }).declarations).toEqual([]);
   });
 });
 

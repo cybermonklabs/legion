@@ -20,12 +20,20 @@ import (
 )
 
 // request is what the caller asks for: the names the name rule matches, the member lists the
-// structural rule matches (a struct matches a list when its members hold each member of it), and
-// the files to read, relative to the root.
+// structural rule matches (a struct matches a list when its members hold each member of it), the
+// files to read, relative to the root, and the listed path/symbol pairs whose declarations are
+// retained independent of shape.
 type request struct {
-	Names        []string   `json:"names"`
-	Requirements [][]string `json:"requirements"`
-	Files        []string   `json:"files"`
+	Names        []string            `json:"names"`
+	Requirements [][]string          `json:"requirements"`
+	Files        []string            `json:"files"`
+	Listed       []listedDeclaration `json:"listed"`
+}
+
+// listedDeclaration retains every occurrence at this path and symbol, independent of shape.
+type listedDeclaration struct {
+	Path   string `json:"path"`
+	Symbol string `json:"symbol"`
 }
 
 // span locates a declaration that holds another, by its symbol and its lines.
@@ -113,6 +121,12 @@ func scan(root string, req request) (result, error) {
 	for _, name := range req.Names {
 		s.names[name] = true
 	}
+	if len(req.Listed) > 0 {
+		s.listed = make(map[listedDeclaration]bool, len(req.Listed))
+		for _, row := range req.Listed {
+			s.listed[row] = true
+		}
+	}
 	for _, dir := range dirs {
 		slices.Sort(byDir[dir])
 		s.scanDir(byDir[dir])
@@ -142,6 +156,7 @@ type scanner struct {
 	root   string
 	names  map[string]bool
 	reqs   [][]string
+	listed map[listedDeclaration]bool
 	loader *loader
 	out    result
 }
@@ -535,7 +550,8 @@ func (s *scanner) finish(f *goFile, records []*record) []*record {
 	}
 	var emitted []*record
 	for _, r := range records {
-		emit := r.named && s.names[r.decl.Name]
+		key := listedDeclaration{Path: f.path, Symbol: r.decl.Symbol}
+		emit := (r.named && s.names[r.decl.Name]) || s.listed[key]
 		if r.strct != nil {
 			root := resolved{kind: kindStruct, strct: r.strct, ctx: f.fileCtx, scope: r.scope, key: r.key}
 			names, why := s.members(root)

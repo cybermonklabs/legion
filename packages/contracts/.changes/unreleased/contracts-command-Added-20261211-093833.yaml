@@ -42,6 +42,15 @@ body: |-
   memo entries and increment evaluation depth.
   The `/api/v1` report keeps `closed-objects` and `closed-sets` off until `dispatch-v1-end`
   removes the routes and emitted document.
+  The Dispatch tool register names `dispatch_tool_dispatch_followers_generated.go` as an output of `gen-go-dispatch-tools`.
+  The copy inventory preserves each Dispatch tool's identity after locator shifts, lists broker
+  pod-session registration bodies as broker-api copies, and keeps the distinct refused-publish proof
+  fields, synthetic seam-trade bodies and shim prompt-result status as incidental matches.
+  The copy inventory keeps the independent claims-heap measurement format in
+  `phase-work-revision-shapes.json`, whose case labels accompany page and live-row targets
+  and source provenance.
+  Listed declarations remain locatable when their shape no longer matches a current schema;
+  absent or ambiguous declarations, stale locators and unlisted matches still fail.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command

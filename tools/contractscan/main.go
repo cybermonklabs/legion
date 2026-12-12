@@ -2,15 +2,17 @@
 // (docs/contracts.md, "Copies across languages"). It parses each Go file it is given with
 // go/parser and prints one JSON document: each declaration the name rule reads whose name the
 // request names, each struct whose JSON members, as encoding/json computes them, hold every member
-// of one of the request's requirements, and each struct whose members it cannot read, with the
-// reason. scripts/contracts/scan.ts runs it beside the TypeScript half
+// of one of the request's requirements, each declaration at a path and symbol the request lists,
+// independent of shape, and each struct whose members it cannot read, with the reason.
+// scripts/contracts/scan.ts runs it beside the TypeScript half
 // (packages/contracts/scripts/contracts-scan.ts), whose result has the same shape, and matches
 // both with the register's schemas.
 //
 //	GOWORK=off go -C tools run ./contractscan <root> < request.json
 //
-// The request is {"names": [...], "requirements": [[...], ...], "files": [...]}, the files
-// relative to <root>; without files it reads every .go file `git ls-files -z -co
+// The request is {"names": [...], "requirements": [[...], ...], "files": [...]}, optionally
+// with "listed": [{"path": "...", "symbol": "..."}] to retain declarations independent of shape.
+// Paths are relative to <root>; without files it reads every .go file `git ls-files -z -co
 // --exclude-standard` lists there.
 package main
 

@@ -409,22 +409,32 @@ export function copyScan(
     if (schema.requirement !== undefined)
       requirements.set(JSON.stringify(schema.requirement), schema.requirement);
   }
+  // Every row of a path and symbol asks for the same occurrences, so the request names it once.
+  const listed: { path: string; symbol: string }[] = [];
+  const listedKeys = new Set<string>();
+  for (const entry of entries) {
+    for (const rows of [entry.copies, entry.kept_names, entry.kept_matches]) {
+      for (const { path, symbol } of rows) {
+        const key = `${path}\0${symbol}`;
+        if (listedKeys.has(key)) continue;
+        listedKeys.add(key);
+        listed.push({ path, symbol });
+      }
+    }
+  }
   const request: ScanRequest = {
     names: [
       ...new Set([
         ...schemas.map((schema) => schema.name),
         ...sourceNames,
-        ...entries.flatMap((entry) =>
-          [...entry.copies, ...entry.kept_names, ...entry.kept_matches].flatMap((row) =>
-            locatorName(row.symbol)
-          )
-        ),
+        ...listed.flatMap((row) => locatorName(row.symbol)),
         ...sameoutput.metadata.flatMap((document) =>
           document.rows.flatMap((row) => locatorName(row.renamed?.name ?? row.symbol))
         ),
       ]),
     ],
     requirements: [...requirements.values()],
+    listed,
   };
   const typescript = scanTypeScript(root, files, request);
   const goFiles = files.filter((file) => file.endsWith(".go"));

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/parser"
 	"go/token"
@@ -794,8 +795,9 @@ func TestContractScanPrintsDeclarationsWithoutCommentsOrLayout(t *testing.T) {
 	}
 }
 
-// The scan prints what the request asks for alone: a declaration whose name it names, and a
-// struct whose members hold one of its requirements, or whose members it cannot read.
+// The scan prints what the request asks for alone: a declaration whose name it names or whose
+// path and symbol it lists, and a struct whose members hold one of its requirements, or whose
+// members it cannot read.
 func TestContractScanEmitsOnlyWhatTheRequestAsks(t *testing.T) {
 	got := scanTree(t, map[string]string{"p/p.go": lines(
 		"package p",
@@ -816,6 +818,87 @@ func TestContractScanEmitsOnlyWhatTheRequestAsks(t *testing.T) {
 	if have, want := declared(got, "p/p.go"), []string{"Asked go-type", "Named go-type"}; !slices.Equal(have, want) {
 		t.Fatalf("declarations %q, want %q", have, want)
 	}
+}
+
+// Each declaration at a listed path and symbol is printed, every duplicate with its own at and
+// members, whatever the requirements, while the same source at an unlisted path prints only what
+// matches them.
+func TestContractScanRetainsListedDeclarations(t *testing.T) {
+	source := lines(
+		"package p",
+		"type Retired string",
+		"func build() []any {",
+		"\treturn []any{",
+		"\t\tstruct {",
+		"\t\t\tA string `json:\"wa\"`",
+		"\t\t}{},",
+		"\t\tstruct {",
+		"\t\t\tB string `json:\"wb\"`",
+		"\t\t}{},",
+		"\t}",
+		"}",
+		"func other() any { return struct { C string }{} }",
+	)
+	files := map[string]string{"p/a.go": source, "p/b.go": source}
+	for _, row := range []struct {
+		name         string
+		requirements string
+		unlisted     []string
+	}{
+		{name: "nonmatching requirements", requirements: `[["wa","carries_version"]]`},
+		{name: "empty requirements", requirements: `[]`},
+		{
+			name:         "only one duplicate matches",
+			requirements: `[["wa"]]`,
+			unlisted:     []string{"build/struct go-struct"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var req request
+			input := `{"names":[],"requirements":` + row.requirements + `,"listed":[` +
+				`{"path":"p/a.go","symbol":"build/struct"},` +
+				`{"path":"p/a.go","symbol":"Retired"},` +
+				`{"path":"p/a.go","symbol":"build/struct"}]}`
+			if err := json.NewDecoder(strings.NewReader(input)).Decode(&req); err != nil {
+				t.Fatal(err)
+			}
+			got := scanTree(t, files, req)
+			if len(got.Failures) != 0 {
+				t.Fatalf("failures: %+v", got.Failures)
+			}
+			want := []string{"Retired go-type", "build/struct go-struct", "build/struct go-struct"}
+			if have := declared(got, "p/a.go"); !slices.Equal(have, want) {
+				t.Fatalf("listed declarations %q, want %q", have, want)
+			}
+			if have := declared(got, "p/b.go"); !slices.Equal(have, row.unlisted) {
+				t.Fatalf("unlisted path declarations %q, want %q", have, row.unlisted)
+			}
+			var structs []declaration
+			for _, d := range got.Declarations {
+				if d.Path == "p/a.go" && d.Symbol == "build/struct" {
+					structs = append(structs, d)
+				}
+			}
+			for i, d := range structs {
+				if wantAt := fmt.Sprintf("struct {#%d", i+1); d.At != wantAt || d.Occurrence != i+1 {
+					t.Errorf("duplicate %d: at %q, occurrence %d, want %q, %d", i+1, d.At, d.Occurrence, wantAt, i+1)
+				}
+				wantMembers := [][]string{{"wa"}, {"wb"}}[i]
+				if have := members(t, d); !slices.Equal(have, wantMembers) {
+					t.Errorf("duplicate %d members %q, want %q", i+1, have, wantMembers)
+				}
+				if d.Category != "go-struct" || d.Name != "" {
+					t.Errorf("duplicate %d lost its anonymous declaration identity: %+v", i+1, d)
+				}
+			}
+		})
+	}
+	t.Run("omitted listed", func(t *testing.T) {
+		got := scanTree(t, files, request{Requirements: [][]string{{"wa", "carries_version"}}})
+		if len(got.Declarations) != 0 || len(got.Failures) != 0 {
+			t.Fatalf("unlisted nonmatching declarations: %+v", got)
+		}
+	})
 }
 
 // A file the parser refuses is a failure that names the file and the line, never an empty file.

@@ -101,11 +101,15 @@ export interface ScanFailure {
   message: string;
 }
 
-/** What a scan is asked for: the names the name rule matches, and the member lists the structural
- * rule matches, a zod object or a struct matching one when it declares every member of it. */
+/** What a scan is asked for: the names the name rule matches, the member lists the structural
+ * rule matches, a zod object or a struct matching one when it declares every member of it, and
+ * the listed path/symbol pairs whose declarations are retained independent of shape. */
 export interface ScanRequest {
   names: readonly string[];
   requirements: readonly (readonly string[])[];
+  /** Exact path/symbol pairs to retain even when their declarations match no current schema.
+   * Every occurrence is retained; row validation still resolves `at` and rejects ambiguity. */
+  listed?: readonly { path: string; symbol: string }[] | undefined;
   /** The files whose declarations the scan reports; every file where undefined. Every file is
    * still parsed and visited in the same order, so filtering cannot change a shared literal's
    * type-checker context or canonical identity. */
@@ -697,7 +701,11 @@ class FileReader {
 
   constructor(
     private readonly source: ts.SourceFile,
-    private readonly request: { names: Set<string>; structural?: boolean },
+    private readonly request: {
+      names: Set<string>;
+      structural?: boolean;
+      listed?: ReadonlySet<string> | undefined;
+    },
     path = source.fileName
   ) {
     this.scan = {
@@ -1130,7 +1138,8 @@ class FileReader {
         const list = this.named.get(found.name.text) ?? [];
         list.push(found);
         this.named.set(found.name.text, list);
-        if (this.request.names.has(found.name.text)) named(found);
+        if (this.request.names.has(found.name.text) || this.request.listed?.has(found.name.text))
+          named(found);
       }
       if (ts.isCallExpression(node)) this.construction(node, named);
       if (this.request.structural && ts.isCallExpression(node)) {
@@ -3052,7 +3061,8 @@ function readRuntimeCandidates(
   fallback: Evaluator,
   objects: Map<Pending, Value>,
   pending: Pending[],
-  satisfies: (keys: string[]) => boolean
+  satisfies: (keys: string[]) => boolean,
+  listed: ReadonlyMap<string, ReadonlySet<string>>
 ): void {
   const templates = new Map<
     string,
@@ -3090,6 +3100,9 @@ function readRuntimeCandidates(
   // checking a prunable site's siblings when that symbol can be reported, so its locators
   // (including same-line #n suffixes) remain unchanged.
   const reportable = new Set<string>();
+  for (const [file, symbols] of listed) {
+    for (const symbol of symbols) reportable.add(`${file}\0${symbol}`);
+  }
   for (const item of pending) {
     if (item.anonymous) reportable.add(`${item.file.path}\0${item.decl.symbol}`);
   }
@@ -3323,11 +3336,12 @@ function readRuntimeCandidates(
 /**
  * Scans each TypeScript file of `files` (repository-relative, under `root`) and returns what
  * `request` asks for: each declaration the name rule reads whose name it names, each zod object
- * that declares every member of one of its requirements, and each zod object whose members the
- * scan cannot read, with why. Each is one physical declaration, in file and source order. A file
- * the parser refuses is a failure, never an empty file. `files` may name other files: the
- * package.json files among them tell the workspace packages' modules apart. Where the request
- * names targets, only their declarations are returned, and every file's failures.
+ * that declares every member of one of its requirements, each declaration at one of its listed
+ * path and symbol pairs, independent of shape, and each zod object whose members the scan cannot
+ * read, with why. Each is one physical declaration, in file and source order. A file the parser
+ * refuses is a failure, never an empty file. `files` may name other files: the package.json files
+ * among them tell the workspace packages' modules apart. Where the request names targets, only
+ * their declarations are returned, and every file's failures.
  */
 export function scanTypeScript(
   root: string,
@@ -3337,6 +3351,14 @@ export function scanTypeScript(
   const typescript = files.filter((file) => TYPESCRIPT_FILE.test(file));
   const targets = request.targets === undefined ? undefined : new Set(request.targets);
   const names = new Set(request.names);
+  const listed = new Map<string, Set<string>>();
+  for (const { path, symbol } of request.listed ?? []) {
+    const symbols = listed.get(path) ?? new Set<string>();
+    symbols.add(symbol);
+    listed.set(path, symbols);
+  }
+  // A listed pair can resolve through literals of unlisted files, as a structural match does.
+  const collects = request.requirements.length > 0 || listed.size > 0;
   const scans = new Map<string, FileScan>();
   const pending: Pending[] = [];
   const sites = new Map<string, LiteralSite[]>();
@@ -3361,7 +3383,11 @@ export function scanTypeScript(
       true,
       path.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
     );
-    const reader = new FileReader(source, { names, structural: request.requirements.length > 0 });
+    const reader = new FileReader(source, {
+      names,
+      structural: collects,
+      listed: listed.get(path),
+    });
     const errorLine = reader.errorLine();
     if (errorLine !== undefined) {
       failures.push({
@@ -3376,10 +3402,8 @@ export function scanTypeScript(
     reader.visit();
     scans.set(path, reader.scan);
     pending.push(...reader.pending);
-    if (request.requirements.length > 0 && reader.literalSites.length > 0)
-      sites.set(path, reader.literalSites);
-    if (request.requirements.length > 0 && reader.callSites.length > 0)
-      callSites.set(path, reader.callSites);
+    if (collects && reader.literalSites.length > 0) sites.set(path, reader.literalSites);
+    if (collects && reader.callSites.length > 0) callSites.set(path, reader.callSites);
   }
   const modules = new Modules(root, files, new Set(typescript));
   const evaluator = new Evaluator(scans, modules);
@@ -3415,7 +3439,8 @@ export function scanTypeScript(
       typed,
       objects,
       pending,
-      satisfies
+      satisfies,
+      listed
     );
   }
   // An anonymous call that builds no zod object is no declaration, so only the confirmed ones
@@ -3454,7 +3479,8 @@ export function scanTypeScript(
       if (!object) continue;
       anonymous.push(item);
     }
-    if (item.byName || structural) emitted.push(item);
+    if (item.byName || structural || listed.get(item.decl.path)?.has(item.decl.symbol))
+      emitted.push(item);
   }
   numberAnonymous(anonymous);
   emitted.sort((a, b) =>

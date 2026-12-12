@@ -5,6 +5,7 @@ import {
   COPIED,
   copied,
   copy,
+  documentAt,
   ENTRY,
   fullLists,
   gadget,
@@ -164,6 +165,138 @@ describe("copy lists (T26, T41)", () => {
       "no declaration"
     );
   }, 120_000);
+});
+
+describe("listed anonymous copies", () => {
+  const header = 'import { z } from "zod";\n';
+  const typedHeader =
+    "interface SchemaNode { optional(): SchemaNode; nullable(): SchemaNode; describe(text: string): SchemaNode }\ndeclare function text(): SchemaNode;\n";
+  const fixtures = [
+    {
+      name: "nested Zod object",
+      path: "planted/listed.ts",
+      symbol: "Rows/copy",
+      at: "copy: z.looseObject({ wa: z.string() }),",
+      source: `${header}export const Rows = {\n copy: z.looseObject({ wa: z.string() }),\n};\n`,
+      duplicates:
+        `${header}export const Rows = {\n copy: z.union([\n` +
+        "  z.looseObject({\n   wa: z.string(),\n  }),\n" +
+        "  z.looseObject({\n   wb: z.string(),\n  }),\n ]),\n};\n",
+      empty: "export {};\n",
+    },
+    {
+      name: "checker-pruned schema literal",
+      path: "planted/listed.ts",
+      symbol: "fields/literal",
+      at: "export const fields = { wa: text() };",
+      source: `${typedHeader}export const fields = { wa: text() };\n`,
+      duplicates: `${typedHeader}export const fields = [\n {\n  wa: text(),\n },\n {\n  wb: text(),\n },\n];\n`,
+      empty: "export {};\n",
+    },
+    {
+      name: "Go anonymous struct",
+      path: "planted/listed.go",
+      symbol: "build/struct",
+      at: "return struct {",
+      source:
+        'package planted\nfunc build() any {\n return struct {\n  A string `json:"wa"`\n }{}\n}\n',
+      duplicates:
+        "package planted\nfunc build() []any {\n return []any{\n" +
+        '  struct {\n   A string `json:"wa"`\n  }{},\n' +
+        '  struct {\n   B string `json:"wb"`\n  }{},\n }\n}\n',
+      empty: "package planted\n",
+    },
+  ];
+  const drift = (root: string) =>
+    documentAt(root, {
+      Widget: {
+        ...widget,
+        properties: { ...widget.properties, carries_version: { type: ["string", "null"] } },
+        required: [...widget.required, "carries_version"],
+      },
+      Gadget: gadget,
+    });
+
+  for (const fixture of fixtures) {
+    const { name, path, symbol, at, source, duplicates, empty } = fixture;
+    const listed = `copies:\n  - ${copy(path, symbol)}\n`;
+
+    test(`keeps an unchanged ${name} listed after its schema gains a required member`, () => {
+      const root = treeWith(suite, listed, { [path]: source });
+      baseAt(suite, root);
+      drift(root);
+      const done = suite.run(root, ["--check"]);
+      passes(done, `drifted ${name}`);
+      expect(done.stdout).toContain(
+        `copy lists: copy fixture-schema schema Widget: ${path}#${symbol} at ${JSON.stringify(at)}; deleting child fixture-cut`
+      );
+    }, 120_000);
+
+    test(`rejects deletion of a listed ${name} after schema drift`, () => {
+      const root = treeWith(suite, listed, { [path]: source });
+      baseAt(suite, root);
+      drift(root);
+      write(root, path, empty);
+      refuses(
+        suite.run(root, ["--check"]),
+        `deleted ${name}`,
+        `copies row ${path}#${symbol}`,
+        "no declaration matches this path, symbol and at locator"
+      );
+    }, 120_000);
+
+    test(`rejects an ambiguous ${name} locator even when only one occurrence matches`, () => {
+      const root = treeWith(suite, listed, { [path]: duplicates });
+      baseAt(suite, root);
+      refuses(
+        suite.run(root, ["--check"]),
+        `ambiguous ${name}`,
+        `copies row ${path}#${symbol}`,
+        "ambiguous declaration (2 occurrences)",
+        "give at the exact first line"
+      );
+    }, 120_000);
+
+    test(`rejects a stale ${name} locator after schema drift`, () => {
+      const root = treeWith(suite, listed, { [path]: source });
+      baseAt(suite, root);
+      drift(root);
+      registerAt(root, `copies:\n  - ${copy(path, symbol, "Widget", `${at}#2`)}\n`);
+      refuses(
+        suite.run(root, ["--check"]),
+        `stale ${name}`,
+        `copies row ${path}#${symbol} at ${JSON.stringify(`${at}#2`)}`,
+        "no declaration matches this path, symbol and at locator"
+      );
+    }, 120_000);
+
+    test(`still requires a kept ${name} to match its schema`, () => {
+      const root = treeWith(
+        suite,
+        `copies: []\nkept_matches:\n  - {path: ${JSON.stringify(path)}, symbol: ${JSON.stringify(symbol)}, schema: Widget, reason: another contract}\n`,
+        { [path]: source }
+      );
+      baseAt(suite, root);
+      drift(root);
+      refuses(
+        suite.run(root, ["--check"]),
+        `drifted kept ${name}`,
+        `kept_matches row ${path}#${symbol}`,
+        "the declaration no longer structurally matches schema Widget"
+      );
+    }, 120_000);
+
+    test(`still rejects an unlisted matching ${name}`, () => {
+      const root = treeWith(suite, "copies: []\n", { [path]: source });
+      refuses(
+        suite.run(root, ["--check"]),
+        `unlisted ${name}`,
+        `${path}#${symbol}`,
+        "unlisted structural match",
+        "schema Widget"
+      );
+    }, 120_000);
+  }
 });
 
 describe("unlisted copy controls", () => {

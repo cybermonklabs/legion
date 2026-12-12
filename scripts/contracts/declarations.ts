@@ -49,7 +49,7 @@ export function scanDeclarations(
   const go = goScan(
     root,
     files.filter((file) => file.endsWith(".go")),
-    { names: request.names, requirements: request.requirements }
+    { names: request.names, requirements: request.requirements, listed: request.listed }
   );
   if (typeof go === "string") throw new Error(go);
   const targets = request.targets === undefined ? undefined : new Set(request.targets);

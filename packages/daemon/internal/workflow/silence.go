@@ -188,12 +188,11 @@ type phaseWorkerReading struct {
 // risk. The phase's resume task would be the wrong prompt there: it says to carry the existing
 // phase work on, and the completion it answered with would be refused as behind that entry.
 //
-// A claim level with that entry is sent the phase's resume task (ResumeTask) at entry 0,
-// marked resumeTask, as readyWorkerTask's and the boot's level branches send it: entry 0 hands
-// the role no number the record does not already name and moves no phases row, and resumeTask
-// is what keeps the outbox from delivering a second prompt to a claim that holds its phase's
-// task by the time the start runs (record.SuperviseRequest.ResumeTask). It is built through
-// Engine.started, so it waits for the issue's admission slot as the boot's level start does.
+// A claim level with that entry is sent the phase's resume task (ResumeTask), with the row's entry
+// as its fence and resend mark. The outbox sends its delivery at entry zero. The resume mark keeps
+// the outbox from delivering a second prompt to a claim that holds its phase's task by the time the
+// start runs (record.SuperviseRequest.ResumeTask). It waits for the issue's admission slot as the
+// boot's level start does.
 //
 // Neither start marks a movement of the issue (startMarks.reasserts). Both are the daemon
 // re-asserting work the record already owes the worker: nothing outside the daemon happened, and
@@ -220,7 +219,7 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 		if err != nil {
 			return err
 		}
-		if err := e.started(ctx, tx, s, fact.Role, resume, 0, startMarks{resumeTask: true, reasserts: true}); err != nil {
+		if err := e.started(ctx, tx, s, fact.Role, resume, row.Entry, startMarks{resumeTask: true, resend: true, reasserts: true}); err != nil {
 			return err
 		}
 	}
