@@ -1,0 +1,126 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "attempt": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "bot_group": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "bot_group_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "bot_members": {
+      "items": {
+        "type": "integer"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "bot_verdict": {
+      "enum": [
+        "lands",
+        "leaves",
+        "splits",
+        "runs_again",
+        "unknown",
+        "not_tested"
+      ],
+      "type": "string"
+    },
+    "cause": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MergeBotShadowCauseV2"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "conclusion": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "differences": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotShadowDifferenceV2"
+      },
+      "type": "array"
+    },
+    "head_branch": {
+      "type": "string"
+    },
+    "head_sha": {
+      "type": "string"
+    },
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "members": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotShadowMemberV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "members_read_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "attempt",
+    "head_sha",
+    "head_branch",
+    "created_at",
+    "started_at",
+    "status",
+    "conclusion",
+    "url",
+    "members",
+    "members_read_at",
+    "bot_group",
+    "cause",
+    "bot_group_at",
+    "bot_members",
+    "bot_verdict",
+    "differences"
+  ],
+  "type": "object"
+}

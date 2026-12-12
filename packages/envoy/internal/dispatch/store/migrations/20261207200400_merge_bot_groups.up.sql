@@ -1,0 +1,63 @@
+-- 20261207200400_merge_bot_groups.up.sql
+--
+-- The merge bot's groups (mergebot.Group): the group of ready pull requests the bot chose for a
+-- repository at one pass of the merge window that judged it, one row each, written once.
+--   repo          the repository, as DISPATCH_MERGE_WINDOW_REPOS names it.
+--   id            the group's own id, a UUIDv7.
+--   pass_at       the time of the pass that chose it.
+--   judgement     database-issued identity of the window evaluation, immutable on rechecks.
+--   base_sha      the head of the default branch the group is built on.
+--   members       the pull requests the group holds, in the order it applies them, as a JSON
+--                 array: each one's number, the head the group holds it at, and its delivery rank
+--                 as the window read it.
+--   size          the configured maximum group size at that pass (N).
+--   left_out      the pull requests of the window's admission list the group does not hold, as a
+--                 JSON array (mergebot.LeftOut): each one's number; its delivery rank as the
+--                 window read it, which tells a read whether its caller may see the pull
+--                 request's issue; its reason, a fixed code (mergebot.LeftOutReason), never free
+--                 text; the check that has not passed, for check_not_passed; the lower pull
+--                 request it is behind, for waits_for_layer; and the fact not read, for
+--                 fact_not_read (a mergebot.LeftOutFact name). Each of the last three is empty,
+--                 or zero, for every other reason.
+--   mode          the bot's mode when it recorded the group: print.
+-- The index serves a repository's newest group (mergebot.Store.LastGroup) and its groups of one day
+-- (DayGroups).
+--
+-- A new table: nothing existing is read, locked or rewritten, and the release before this one
+-- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
+-- migrations").
+create table merge_bot_groups (
+    repo text not null,
+    id uuid not null,
+    pass_at timestamptz not null,
+    judgement bigint not null,
+    base_sha text not null,
+    members jsonb not null,
+    -- mergebot.ParseGroupSizes bounds size to the positive math.MaxInt32 configuration domain.
+    -- squawk-ignore prefer-bigint-over-int
+    size integer not null,
+    left_out jsonb not null,
+    mode text not null,
+    primary key (repo, id)
+);
+
+create index merge_bot_groups_pass_at on merge_bot_groups (repo, pass_at);
+
+-- The window holds its lease while allocating an id, so sequence order is judgement order.
+create sequence merge_window_judgements as bigint;
+
+-- Lock one row per repository while accepting a judgement and deciding whether its
+-- group changed. An unchanged group still advances this marker.
+create table merge_bot_judgements (
+    repo text primary key,
+    judgement bigint not null
+);
+
+create index merge_bot_groups_judgement on merge_bot_groups (repo, judgement desc, pass_at desc, id desc);
+
+-- This is a database-clock rate claim, not a held lease. The claimant releases
+-- the ordinary pool connection before making any GitHub read.
+create table merge_bot_outcome_claims (
+    repo text primary key,
+    claimed_at timestamptz not null
+);

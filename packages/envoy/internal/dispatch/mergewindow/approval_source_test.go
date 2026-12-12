@@ -82,7 +82,7 @@ func TestReadinessApprovalCheckRun(t *testing.T) {
 		want   Readiness
 	}{
 		{"not read", func(p *PullRequest) { p.Unread = []string{UnreadApprovalCheck} },
-			Readiness{Unread: "the approval check of #7 at abcdef0"}},
+			Readiness{Unread: "the approval check of #7 at abcdef0", Fact: UnreadApprovalCheck}},
 		{"still running", func(p *PullRequest) { p.ApprovalCheck.Conclusion, p.ApprovalCheck.CompletedAt = "", time.Time{} },
 			Readiness{Reason: "the approval check dispatch-approval is still running at abcdef0"}},
 		{"concluded failure", func(p *PullRequest) { p.ApprovalCheck.Conclusion = "failure" },

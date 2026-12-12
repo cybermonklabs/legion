@@ -84,6 +84,21 @@ type Evaluator struct {
 	// (fingerprintOf): buildversion.ConnectionBuild, the stamped commit, when empty, so a release
 	// judges every repository again once. A test sets it to stand for another release.
 	Build string
+	// OnEvaluation, when set, is called once for each repository whose snapshot a pass evaluates
+	// (judge), inside the lease merge-window, right after the evaluation and before the pass plans
+	// or posts any check run of the repository: with the pass's context for the repository, the
+	// repository, the snapshot as the pass judged it and that snapshot's evaluation. A pass that
+	// evaluates no repository calls it for none. The pass waits for it, so a call that waits on
+	// GitHub delays every post of the pass. It is the merge bot's seam (package mergebot, which
+	// imports this one); this package imports nothing of the bot.
+	OnEvaluation func(ctx context.Context, repo string, s Snapshot, e Evaluation)
+	// WantsJudgement requests bot metadata only for repositories in print mode.
+	// Nil requests none. Allocation failure still delivers the evaluation with
+	// zero metadata and never suppresses the window's own publication.
+	WantsJudgement func(repo string) bool
+	// OnPass records lease activity for each repository, even when its input is
+	// unchanged and no judgement is needed. Like OnEvaluation, it must not do I/O.
+	OnPass func(ctx context.Context, repo string)
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -170,6 +185,9 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	for k, repo := range e.Repos {
 		m := &member{repo: repo, order: k, log: e.log().With("repository", repo)}
 		m.ctx = m.cost.requests.Observe(ctx, repo)
+		if e.OnPass != nil {
+			e.OnPass(m.ctx, repo)
+		}
 		m.owner, m.name, _ = strings.Cut(repo, "/")
 		m.token = e.cachedRepoToken(repo, &e.checkTokens)
 		e.classify(lease, m)
@@ -672,6 +690,17 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
+	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
+		// Bot metadata is optional to the window. The single statement uses the already-held
+		// lease connection; its implicit transaction leaves no aborted block on failure.
+		if err := lease.QueryRow(ctx, `select nextval('merge_window_judgements'), clock_timestamp()`).Scan(&evaluation.Judgement, &evaluation.PassAt); err != nil {
+			evaluation.Judgement, evaluation.PassAt = 0, time.Time{}
+			log.Warn("dispatch: merge window: bot judgement unavailable; window publication continues", "error", err)
+		}
+	}
+	if e.OnEvaluation != nil {
+		e.OnEvaluation(ctx, m.repo, s, evaluation)
+	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
 	p := &publication{member: m, lease: lease, all: carried && asked}
@@ -777,7 +806,7 @@ func queueStays(s Snapshot) map[string][]int {
 // needsCarry excludes a known refusal and a read queue place: neither needs approval proof. A
 // repository in check mode needs none either (carry's review).
 func needsCarry(p PullRequest) bool {
-	return !queuedAndRead(p) && !p.Draft && !p.Conflicting && len(p.Approvals) > 0
+	return !queuedAndRead(p) && !p.Draft && p.Mergeable != MergeableConflicting && len(p.Approvals) > 0
 }
 
 // approvalPairs asks whether each standing approval's commit carries to Head. Approvals at Head
@@ -793,12 +822,12 @@ func approvalPairs(p PullRequest) []conflicts.ForwardMergePair {
 	return pairs
 }
 
-// baseHeads is, by name, each base branch whose head s knows: the default branch's, s.BaseSHA,
+// BaseHeads is, by name, each base branch whose head s knows: the default branch's, s.BaseSHA,
 // and the head branch of each layer a chain of s steps onto, its head, which layersByHeadRef pairs
 // as newWindow does. An approval carries across merges of its pull request's own base branch, so a
 // stacked layer's merges of the layer below it are read against that layer's head, not the
 // default branch's.
-func baseHeads(s Snapshot) map[string]string {
+func BaseHeads(s Snapshot) map[string]string {
 	layers := layersByHeadRef(s.PullRequests)
 	heads := make(map[string]string, len(layers)+1)
 	for ref, i := range layers {
@@ -812,7 +841,7 @@ func baseHeads(s Snapshot) map[string]string {
 
 // carry obtains immutable Git proofs from the worker memo and clones the loader's approval slices
 // before applying derived Proof fields. It asks each pull request's pairs at the head of its own
-// base branch (baseHeads), one call for each base, and asks nothing where the snapshot knows no
+// base branch (BaseHeads), one call for each base, and asks nothing where the snapshot knows no
 // base head (proveBaseUnknown). A worker built before BaseMergesOnly was added still proves clean
 // carry through ForwardMergeOnly. With no base the worker is asked nothing and the pass is
 // complete, as before the first repository read.
@@ -829,7 +858,7 @@ func (e *Evaluator) carry(workerCtx context.Context, end time.Time, repo, token 
 	// review is whether s's repository is in review mode: in check mode approval is the approval
 	// check alone, so no pull request needs approval proof and the worker is asked for none.
 	review := !s.ApprovalCheck.CheckMode(s.RequiredChecks)
-	heads := baseHeads(*s)
+	heads := BaseHeads(*s)
 	bases := make([]string, len(s.PullRequests))
 	unknown := make([]bool, len(s.PullRequests))
 	var keys []carryKey
@@ -939,7 +968,7 @@ func proveApprovals(p *PullRequest, answers map[conflicts.ForwardMergePair]confl
 }
 
 // proveBaseUnknown proves only approvals at Head where the snapshot knows no head of p's base
-// branch (baseHeads). An approval at an earlier commit needs that base head, so it is not ready
+// branch (BaseHeads). An approval at an earlier commit needs that base head, so it is not ready
 // and its reason names the branch. That holds until p is retargeted or an open pull request heads
 // the branch, so it is a refusal and no unread fact, which would let p hold lower pull requests.
 func proveBaseUnknown(p *PullRequest) {
@@ -1051,7 +1080,7 @@ func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo str
 	}
 	var heads []string
 	for _, p := range s.PullRequests {
-		if queuePlaceUnread(p) {
+		if QueuePlaceUnread(p) {
 			heads = append(heads, p.Head)
 		}
 	}

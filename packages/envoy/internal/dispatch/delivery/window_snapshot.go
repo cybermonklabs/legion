@@ -64,6 +64,13 @@ func (a *Attributor) LoadWindowSnapshot(ctx context.Context, db windowStore, rep
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
+	if !a.mergeableReadSince.IsZero() {
+		for _, p := range read.PullRequests {
+			if f := p.Facts; f != nil && f.Mergeable == mergewindow.MergeableYes && f.MergeableReadAt.Before(a.mergeableReadSince) {
+				f.Mergeable = mergewindow.MergeableUnknown
+			}
+		}
+	}
 	in := WindowSnapshotInput(read, repo)
 	var keys []string
 	for _, p := range in.PullRequests {
@@ -153,11 +160,10 @@ func windowIssueKey(p WindowPullRequest) string {
 
 // windowPullRequest is one pull request ReadWindow read, as the window judges it: its standing
 // approvals, each with the time it was given, its facts at the head they were read at (none, and
-// its state unread, where no facts row is), GitHub's conflict answer at its head and base, and its
-// stack, known where it was read at its head and base. Only the layer selected by ReadWindow keeps
-// a HeadRef, so forks and alternate candidates cannot define a second chain. Its Unread holds no
-// approval check, a mark a read of one left in the facts included: review mode reads none, and in
-// check mode withWindowApprovalCheck adds the one that mode reads.
+// its state unread, where no facts row is), GitHub's mergeable answer at its head and base,
+// its check results, and its stack as selected by ReadWindow. Only the selected layer keeps a
+// HeadRef. Review mode holds no approval-check unread mark; withWindowApprovalCheck adds the
+// check-mode evidence separately.
 func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 	pr := mergewindow.PullRequest{Number: p.Head.Number, Head: p.Head.HeadSHA, HeadRef: p.Head.HeadRef, BaseRef: p.Head.BaseRef}
 	if !p.SelectedLayer {
@@ -178,7 +184,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadApprovalCheck })
 	}
 	pr.FailedChecks, pr.PassedChecks, pr.RunningChecks = f.FailedChecks, f.PassedChecks, f.RunningChecks
-	pr.Conflicting = f.Conflicting
+	pr.Mergeable, pr.SuccessfulChecks = f.Mergeable, f.SuccessfulChecks
 	if f.Draft != nil {
 		pr.Draft = *f.Draft
 	}

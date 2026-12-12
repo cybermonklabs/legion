@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `dispatch merge-bot-shadow --repo <owner/name> --day <YYYY-MM-DD>` prints the merge bot's
+  print-only day beside GitHub's merge-group runs, with each run's members, outcomes and cause and
+  each reason the day fails as a print-only day.
+time: 2026-12-07T22:13:35Z
+custom:
+  Issue: merge-bot-shadow

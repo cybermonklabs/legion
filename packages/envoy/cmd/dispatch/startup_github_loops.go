@@ -2,10 +2,8 @@ package main
 
 import (
 	"cmp"
-	"context"
 	"log/slog"
 	"os"
-	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/buildversion"
@@ -18,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -153,26 +152,24 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	switch {
 	case len(mergeWindow) > 0:
 		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, mergeWindow, slog.Default()).
-			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck)
+			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
 		// (mergewindow.MergeWindowChannel) and by Dispatch's events, never by a request for a read.
 		go window.Run(ctx, windowReconcileLeases, windowRefreshWake)
 		// The window's evaluator posts the merge-window check run to each head whose verdict
-		// changed, through the App, asking the conflict worker for the answers it lacks.
-		evaluator := &mergewindow.Evaluator{
-			Pool:      database.Pool,
-			GitHub:    appCtx.GitHub(),
-			Worker:    appCtx.ConflictWorker(),
-			Repos:     mergeWindow,
-			QueueCaps: boot.MergeWindowQueueCaps,
-			Log:       slog.Default(),
-			Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-				return attributor.LoadWindowSnapshot(ctx, database.Pool, repo, now)
-			},
-		}
+		// changed, through the App, asking the conflict worker for the answers it lacks. The merge
+		// bot is its hook: each pass that judges a repository hands it the evaluation, which it only
+		// keeps, and its own loop records the group that evaluation builds and the outcome of each
+		// head that left the merge queue, reading GitHub outside the window's passes. A repository
+		// DISPATCH_MERGE_BOT_MODES leaves off gets nothing recorded.
+		worker := appCtx.ConflictWorker()
+		bot := newMergeBot(boot.MergeBotModes, boot.MergeBotGroupSizes, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker)
+		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
-			"approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID, "worker", redact.URL(boot.MergeWindowWorkerURL))
+			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
+			"worker", redact.URL(boot.MergeWindowWorkerURL))
+		startMergeBotLoop(bot, mergeWindow, func() { go bot.Run(ctx) })
 		go mergewindow.Run(ctx, evaluator, mergeWindowLeases, mergeWindowWakes...)
 	case len(boot.MergeWindowRepos) > 0:
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)

@@ -1,0 +1,31 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "head": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer"
+    },
+    "outcome": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MergeBotOutcomeV2"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "position": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "number",
+    "head",
+    "position",
+    "outcome"
+  ],
+  "type": "object"
+}
