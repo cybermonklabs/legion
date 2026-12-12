@@ -7,7 +7,7 @@ import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dism
 import { chooseShow } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import { drawer } from "./inbox-drawer";
-import { backToList, inboxList, paneScroller, readingViewOf } from "./inbox-pane";
+import { backToList, inboxList, paneScroller, readingView, readingViewOf } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
 import { boxesApart } from "./layout";
 import { expect, type Locator, type Page, test } from "./test";
@@ -187,6 +187,47 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     const after = (await readWindow(box)).drawn;
     const others = before.filter((id) => id !== third);
     expect(after.slice(0, others.length)).toEqual(others.slice(0, after.length));
+  } finally {
+    await alice.close();
+  }
+});
+
+// Below the column's width, `j` in the reading view moves to the next item with no focus event,
+// so the item the pane noted at its last focus is one step behind. Back by a press that takes no
+// focus - WebKit's pointer, and Firefox's on macOS; here a script's click - still hands the focus
+// to the row the view was reading, once the window draws that row.
+// SLOW(>=2s): 1,000 threads seeded and dismissed.
+test("Back after j in the reading view hands the focus to the row it was reading once drawn", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
+  await seedDismissedThreads({ count: 1_000, issueKey: pile.key, prefix: "Mirror" });
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: WIDE.height, width: 1000 });
+    const opened = await openDismissed(page);
+    const deep = opened.ids[100] ?? "";
+    const next = opened.ids[101] ?? "";
+    await page.goto(`/?show=dismissed&item=${encodeURIComponent(deep)}`);
+    await expect(readingViewOf(page, deep)).toBeVisible();
+    await paneScroller(page).focus();
+    await page.keyboard.press("j");
+    await expect(readingViewOf(page, next)).toBeVisible();
+    await expect(paneScroller(page)).toBeFocused();
+    await expect(row(page, next)).toHaveCount(0);
+
+    // The click arms the Inbox's press, as a pointer's does, and leaves the focus where it is.
+    await readingView(page)
+      .getByRole("button", { exact: true, name: "Back to the Inbox list" })
+      .evaluate((back) => (back as HTMLElement).click());
+    await expect(readingView(page)).toHaveCount(0);
+    await expect(row(page, next)).toBeFocused();
+    await expect(row(page, next)).toBeInViewport();
   } finally {
     await alice.close();
   }

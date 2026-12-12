@@ -1983,12 +1983,12 @@ function InboxBody({
     answerRecorded,
     listScroller,
     mode,
-    owedLanding: (id) => dismissedWindow.current?.focusTarget() === id,
     ownSendLeaving: (id) => ownSend.leaving(id),
     paneRef,
     paneScroller,
     paneSelection,
     reach,
+    rowFocusPending: () => dismissedWindow.current?.focusTarget() !== undefined,
     rows,
   });
   const step = (delta: 1 | -1, onFocus?: (id: string) => void) => {
