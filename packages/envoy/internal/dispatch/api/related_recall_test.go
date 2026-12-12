@@ -292,8 +292,9 @@ func recallOldQuery(text string) string {
 }
 
 // recallOldSearch runs the old query as the check ran it then (runFusedSearch at 08c345f7):
-// nothing for a text with no word or a query of stopwords alone, else search's own keyword query
-// (searchQuery), here with no time limit.
+// nothing for a text with no word or a query of stopwords alone, else search's own keyword search
+// (runKeywordSearch) under the normal statement bound. It ranks by BM25 over search_items, which
+// the database measured must hold filled, not by the weighted statement runFusedSearch ran.
 func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]displaymodel.SearchResult, error) {
 	query := recallOldQuery(text)
 	if query == "" {
@@ -306,7 +307,7 @@ func recallOldSearch(ctx context.Context, srv *server, project, text string) ([]
 	if nodes == 0 {
 		return nil, nil
 	}
-	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth}, searchStatementBound)
+	response, err := srv.runKeywordSearch(ctx, searchParameters{text: query, project: project, limit: suggestionSearchDepth, viewer: everyProjectViewer}, searchStatementBound)
 	return response.Results, err
 }
 
@@ -322,7 +323,7 @@ func recallNewSearch(ctx context.Context, srv *server, project string, picked re
 	if picked.NoLexemes || len(picked.Terms) == 0 {
 		return nil, nil
 	}
-	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, picked, nil)
+	response, err := srv.relatedSearch(ctx, srv.deps.Store.Pool, relatedKeywordStatement, project, everyProjectViewer, picked, nil)
 	return response.Results, err
 }
 

@@ -242,7 +242,7 @@ function search(channel: string, where: string, text: string, terms: Term[]) {
     term.pattern.lastIndex = 0;
     let found = 0;
     for (const match of text.matchAll(term.pattern)) {
-      const at = match.index ?? 0;
+      const at = match.index;
       const context = text
         .slice(Math.max(0, at - 60), at + match[0].length + 60)
         .replace(/[^\x20-\x7e]/g, " ");
@@ -538,7 +538,7 @@ async function viewWorld(
       for (const term of matchers) {
         if (!term.literals.some((literal) => lower.includes(literal))) continue;
         for (const match of name.matchAll(term.pattern)) {
-          const at = match.index ?? 0;
+          const at = match.index;
           const end = at + match[0].length;
           const cut = term === WORK_TERM ? end : name.indexOf("/", end);
           const where = cut === -1 ? name : name.slice(0, cut);

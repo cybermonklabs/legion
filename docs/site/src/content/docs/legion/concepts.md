@@ -252,7 +252,10 @@ the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
 gives that version to Legion with the `legion` tool's `register_plan` before the issue's work
 starts: for a child, before `release_children` releases it, since a released child can start its
-first step in the same admission pass. Legion holds a plan given for a child it has not recorded
+first step in the next admission pass, which runs within one rest and one pass of the release (the
+rest is twice the summed duration of the passes that began since the last rest ran out, and at
+least two seconds), so a plan given after the release comes too late.
+Legion holds a plan given for a child it has not recorded
 yet, and the child's first step takes the newest plan its owner gave. Legion runs only those steps,
 in the order the plan names them, then the merge with the retro beside it, so an issue with that plan runs no
 planner and no tester. Legion refuses with `PLAN_REFUSED` and its reasons a plan that breaks a
@@ -1038,7 +1041,7 @@ The task lists the recorded pull request and its merge separately from that prod
 Checks owned by CI contribute to that target even though the task does not list them as work for the look.
 A read that counts at a later containing merge does not by itself open a second check beside the open one or restart that check's current look.
 A check whose `subject` is `code` is recorded at a commit of the merge's branch that holds the task's result basis.
-A check whose `subject` is `production` or `graph` is recorded at the commit of the build that the live system runs, which holds that basis.
+A check whose `subject` is `production` or `graph` is recorded at the commit `dispatch results` names as its program's deploy: the build that the live system runs, which holds that basis.
 The task keeps the recorded merge as the result basis for `default_branch` checks.
 A pass of a check after the merge comes from CI, another program, or an agent that made no commit
 of the change, never from the implementer: the tester qualifies.

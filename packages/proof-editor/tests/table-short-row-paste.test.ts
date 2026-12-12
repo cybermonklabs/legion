@@ -29,12 +29,13 @@
  * keeps `D` over its column.
  *
  * The editor writes the repair it appends to a change from the Yjs document, such as a shared
- * Undo, to the Yjs document a microtask later (`src/table-repair.ts`). So the shared Undo rows
- * come in pairs: one presses the Redo in the Undo's own task, before that write, and the other
- * pauses between the two, which lets the write run and reach the other editor. Local Undo has no
- * paused row: prosemirror-history keeps its Redo only while no other editor writes, and the other
- * editor here writes back the cells' `alignment`, which it reads as `null` where the Yjs document
- * stores none and this editor reads Milkdown's default, `"left"`.
+ * Undo, to the Yjs document a microtask later (`src/table-repair.ts`). So the Undo rows come in
+ * pairs: one presses the Redo in the Undo's own task, before that write, and the other pauses
+ * between the two, which lets the write run and reach the other editor. With local Undo, the
+ * other editor takes the Undo from the Yjs document, and prosemirror-history keeps the Redo only
+ * while no other editor writes: the paused row holds that the other editor writes nothing back,
+ * since both editors hold each cell of a column that aligns nowhere as `"none"`
+ * (`src/table-cell-alignment.ts`).
  *
  * One more paused row puts a heading above the table, and its one Undo step holds words typed
  * into the heading as well as the paste. The heading's id is written apart from that step, so the
@@ -69,7 +70,7 @@ import {
   tableRows,
   withDomGlobals,
 } from "./paste";
-import { SHARED_UNDO, withTwoEditors } from "./two-editors";
+import { LOCAL_UNDO, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 /** A table a test loads with `setMarkdown`, which keeps its short rows as written, and what the
  *  editor's repair makes of it. */
@@ -154,8 +155,7 @@ function textOf(node: NodeJson): string {
 }
 
 /** The blocks the editor holds and those the Yjs document holds, which y-prosemirror reads into
- *  a tree as its binding does. Each is compared with its own in the other run: an attribute the
- *  editor holds as null is no attribute in the Yjs document. */
+ *  a tree as its binding does. Each is compared with its own in the other run. */
 interface Blocks {
   editor: NodeJson[];
   yjsDocument: NodeJson[];
@@ -488,7 +488,12 @@ const PASTED_TABLES: PastedFixture[] = [
 ];
 
 const UNDO_MODES = [
-  { name: "local Undo", options: { awareness: true, undo: "local" }, pause: false },
+  { name: "local Undo", options: LOCAL_UNDO, pause: false },
+  {
+    name: "local Undo and a pause between the Undo and the Redo",
+    options: LOCAL_UNDO,
+    pause: true,
+  },
   { name: "shared Undo", options: SHARED_UNDO, pause: false },
   {
     name: "shared Undo and a pause between the Undo and the Redo",

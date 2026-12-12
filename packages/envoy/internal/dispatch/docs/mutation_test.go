@@ -572,7 +572,7 @@ func TestSnapshotVersionWritesNoVersionForAnotherRendererVersionsSpellingOfTheSa
 	}
 	seedServiceText(t, service, artifactID, looseList)
 	settleCurrentGeneration(t, service, artifactID)
-	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList)
+	approved := respellLatestVersion(t, service.store, artifactID, respelledLooseList, pmdoc.RendererVersion-1)
 	approveStoredVersion(t, service.store, artifactID, approved, "alice")
 	typeAndUndo(t, service, artifactID)
 

@@ -51,9 +51,10 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 // daemon running the project under kubernetes recorded — that this daemon takes over
 // (`runtime.tmux.take_over`) and cannot see. The observation's detail names which. An end that
 // something outside the pod made (runtime.PodEndNotOurs) is no fault of the process either:
-// endedFromOutside recovers it through this one's two steps (recordDisplaced, replaceProcess),
-// with the take-back and its decision between them. The process did nothing wrong, so it is
-// recovered as repoint recovers a stale one: nothing is charged, neither a launch failure nor a
+// endedFromOutside also records the end, takes the task back, persists its judgement and replaces
+// the process. This recovery marks the displacement before the take-back; endedFromOutside marks
+// its decision after it. The process is recovered as repoint recovers a stale one: nothing is
+// charged, neither a launch failure nor a
 // death with work outstanding, and the claim's session is relaunched at once (replaceProcess). A
 // turn the process was in is lost, and its task goes back to waiting, sent again once the session
 // resumes; a held suspension ends in a suspension. The process is gone, so a compaction running
@@ -96,19 +97,24 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 func (m *Machine) displaced(ctx context.Context, observation runtime.Observation) error {
 	m.recordDisplaced(ctx, observation, endDisplaced, false)
 	m.markDisplaced()
+	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
+		return err
+	}
+	// The uncharged judgement must survive a restart even when the launch queues no task or its
+	// lifecycle check refuses it. As for an outside end, write after the take-back and before the
+	// replacement; a failed write follows the existing owed/refused rule.
+	written := m.persist(ctx)
 	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
-	return err
+	return errors.Join(written, err)
 }
 
-// recordDisplaced is displaced's first step: the line that says the process was displaced, and
-// the record of what that ended (recordGoneEnd), made before the replacement's take-back changes
-// the task the record reads. Its second step is the replacement (replaceProcess).
-// endedFromOutside takes the task back and writes its decision after this step and before that
-// one, so the claim it writes carries the record. cause is who ended the process, in the
-// daemon's words, and fromOutside whether that was something outside the pod, which the record
-// carries from its making (EndedWork.FromOutside), and otherwise that displaced judged it
-// (EndedWork.Displaced): endDisplaced and false for displaced, endFromOutside and true for
-// endedFromOutside.
+// recordDisplaced records the line and what the end cut off (recordGoneEnd), before either
+// displaced or endedFromOutside takes the task back and persists its judgement. Each then
+// replaces the process (replaceProcess), with the stored claim carrying this record.
+// cause is who ended the process, in the daemon's words, and fromOutside whether that was
+// something outside the pod, which the record carries from its making (EndedWork.FromOutside),
+// and otherwise that displaced judged it (EndedWork.Displaced): endDisplaced and false for
+// displaced, endFromOutside and true for endedFromOutside.
 func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Observation, cause string, fromOutside bool) {
 	// Guarded as repoint's own read is, and for the reason its comment gives
 	// (backstopStalledTurn, noProcessRecorded).
@@ -229,7 +235,7 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 	if !decided {
 		m.claim.DeathCharged = true
 		if m.turnOpen() {
-			m.claim.LastTurnEnd = m.deps.Clock.Now()
+			m.closeEndedTurn()
 		}
 		m.markFromOutside()
 		written = m.persist(ctx)

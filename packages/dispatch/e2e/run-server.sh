@@ -351,6 +351,15 @@ unrecorded_mark_ttl="${DISPATCH_TEST_UNRECORDED_MARK_TTL:-4s}"
 # above.
 listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 
+# How long an idle Postgres connection stays open in the server's pools before pgxpool closes it,
+# read before the sweep below and passed under the same DISPATCH_TEST_HOOKS=1. 15s in place of
+# DATABASE_URL's idle time, else pgxpool's 30 minutes, retires idle backends across a long browser
+# shard while leaving active connections pooled and pool sizes unchanged. No colon, as for
+# DISPATCH_E2E_SPEC_ROOTS above, so empty and unset differ: a caller that set the variable keeps
+# its value, and an empty value keeps DATABASE_URL's idle time and health-check period, else
+# pgxpool's 30m and 1m.
+pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
+
 # How often the delivery reconcile pass runs, read before the sweep below and passed under the
 # same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
 # (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
@@ -531,6 +540,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_HOOKS=1 \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
+  DISPATCH_TEST_POOL_IDLE="$pool_idle" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \

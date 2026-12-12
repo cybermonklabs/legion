@@ -1,0 +1,518 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/bep"
+)
+
+type reportObservation struct {
+	Name        string        `json:"name"`
+	Side        string        `json:"side"`
+	Package     string        `json:"package"`
+	BEP         *bep.ResultID `json:"bep_result,omitempty"`
+	Conversion  []string      `json:"conversion,omitempty"`
+	Events      int           `json:"events"`
+	Terminal    string        `json:"terminal"`
+	FailedTests int           `json:"failed_tests,omitempty"`
+	SHA256      string        `json:"sha256"`
+}
+
+func sameProducer(files *sourceFiles, a, b inputRef) bool {
+	x, y := files.specs[a.Source], files.specs[b.Source]
+	return x.Key != "" && y.Key != "" && x.RunID == y.RunID && x.Attempt == y.Attempt && x.JobID == y.JobID && x.HeadSHA == y.HeadSHA
+}
+
+func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
+	if stream.Started == nil || stream.Finished == nil || !stream.Finished.HasExitCode || !stream.LastMessage {
+		return nil, fmt.Errorf("BEP invocation is incomplete")
+	}
+	results := make(map[bep.ResultID]*bep.TestResult, len(stream.TestResults))
+	for i := range stream.TestResults {
+		r := &stream.TestResults[i]
+		if results[r.ID] != nil {
+			return nil, fmt.Errorf("BEP repeats result %+v", r.ID)
+		}
+		results[r.ID] = r
+	}
+	for _, announced := range stream.AnnouncedTests {
+		if results[announced] == nil {
+			return nil, fmt.Errorf("BEP is missing announced result %+v", announced)
+		}
+	}
+	r := results[id]
+	if r == nil || !r.HasPayload || r.Aborted != nil || r.CachedLocally || r.ExecutionInfo.CachedRemotely {
+		return nil, fmt.Errorf("BEP result %+v is missing, aborted or reused", id)
+	}
+	if r.Status != "PASSED" && r.Status != "FLAKY" && r.Status != "FAILED" {
+		return nil, fmt.Errorf("BEP result %+v has unsupported status %q", id, r.Status)
+	}
+	configured, completed := false, false
+	for _, c := range stream.Configured {
+		if c.Label == id.Label && c.TargetKind == "go_test rule" {
+			configured = true
+		}
+	}
+	for _, c := range stream.Completed {
+		if c.Label == id.Label && c.Configuration == id.Configuration && c.Aspect == "" && c.HasPayload && c.Aborted == nil {
+			completed = true
+		}
+	}
+	if !configured || !completed {
+		return nil, fmt.Errorf("BEP result has no configured Go test/completed target binding")
+	}
+	return r, nil
+}
+
+func verifyLogBinding(files *sourceFiles, binding *bepBinding, result *bep.TestResult) error {
+	if !sameProducer(files, binding.Stream, binding.Log) {
+		return fmt.Errorf("BEP and log have different source producers")
+	}
+	name, err := files.get(binding.Log)
+	if err != nil {
+		return err
+	}
+	var selected *bep.File
+	for i := range result.Outputs {
+		if result.Outputs[i].Name == "test.log" {
+			if selected != nil {
+				return fmt.Errorf("BEP result has multiple test.log outputs")
+			}
+			selected = &result.Outputs[i]
+		}
+	}
+	if selected == nil {
+		return fmt.Errorf("BEP result has no test.log output")
+	}
+	u, err := url.Parse(selected.URI)
+	if err != nil || u.Scheme != "file" || !strings.Contains(u.Path, "/testlogs/") {
+		return fmt.Errorf("test.log URI does not match the producer's file/testlogs layout")
+	}
+	_, suffix, _ := strings.Cut(u.Path, "/testlogs/")
+	expected := path.Join(path.Dir(binding.Stream.Member), "testlogs", suffix)
+	if binding.Log.Member != expected {
+		return fmt.Errorf("test.log member %q does not match producer path %q", binding.Log.Member, expected)
+	}
+	digest, size, err := hashFile(name)
+	if err != nil {
+		return err
+	}
+	if selected.Digest != "" && selected.Digest != digest {
+		return fmt.Errorf("test.log differs from BEP output digest")
+	}
+	if selected.Length < 0 || ((selected.Length > 0 || selected.Digest != "") && selected.Length != size) {
+		return fmt.Errorf("test.log differs from BEP output length")
+	}
+	return nil
+}
+
+// The producer copies the original proto ID into executed.jsonl, including its configuration
+// object. This is an association file, not another build-event parser.
+func verifyEventsMapping(files *sourceFiles, r reportInput) error {
+	b := r.BEP
+	if !sameProducer(files, b.Stream, r.Data) || !sameProducer(files, b.Stream, *b.Executed) {
+		return fmt.Errorf("events and BEP have different source producers")
+	}
+	name, err := files.get(*b.Executed)
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	d := json.NewDecoder(f)
+	matches := 0
+	for {
+		var row struct {
+			ID struct {
+				Label         string `json:"label"`
+				Configuration struct {
+					ID string `json:"id"`
+				} `json:"configuration"`
+				Run     int32 `json:"run"`
+				Shard   int32 `json:"shard"`
+				Attempt int32 `json:"attempt"`
+			} `json:"id"`
+			Events string `json:"events"`
+		}
+		err := d.Decode(&row)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("executed.jsonl: %w", err)
+		}
+		id := bep.ResultID{Label: row.ID.Label, Configuration: row.ID.Configuration.ID, Run: row.ID.Run, Shard: row.ID.Shard, Attempt: row.ID.Attempt}
+		if id != b.Result {
+			continue
+		}
+		if !validMember(row.Events) {
+			return fmt.Errorf("executed mapping has invalid events path")
+		}
+		root := path.Dir(path.Dir(path.Dir(b.Executed.Member)))
+		if path.Join(root, row.Events) != r.Data.Member {
+			return fmt.Errorf("executed mapping names another report")
+		}
+		matches++
+	}
+	if matches != 1 {
+		return fmt.Errorf("executed mapping has %d matching results, expected one", matches)
+	}
+	return nil
+}
+
+func convertLog(ctx context.Context, log, dst, pkg string, duration time.Duration) error {
+	in, err := os.Open(log)
+	if err != nil {
+		return err
+	}
+	out, err := openPrivate(dst)
+	if err != nil {
+		return errors.Join(err, in.Close())
+	}
+	cmd := exec.CommandContext(ctx, "go", "tool", "test2json", "-t", "-p", pkg)
+	cmd.Env = childEnv("GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off")
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, os.Stderr
+	err = cmd.Run()
+	if err := errors.Join(err, in.Close(), out.Close()); err != nil {
+		return err
+	}
+	// Convert once per result; only conversion-time fields and package duration change.
+	in, err = os.Open(dst)
+	if err != nil {
+		return err
+	}
+	normalized := dst + ".normalized"
+	out, err = openPrivate(normalized)
+	if err != nil {
+		return errors.Join(err, in.Close())
+	}
+	d, encoder := json.NewDecoder(in), json.NewEncoder(out)
+	for {
+		var event map[string]json.RawMessage
+		err = d.Decode(&event)
+		if err == io.EOF {
+			err = nil
+			break
+		}
+		if err != nil {
+			break
+		}
+		delete(event, "Time")
+		if len(event["Test"]) == 0 && (string(event["Action"]) == `"pass"` || string(event["Action"]) == `"fail"` || string(event["Action"]) == `"skip"`) {
+			event["Elapsed"], err = json.Marshal(duration.Seconds())
+			if err != nil {
+				break
+			}
+		}
+		if err = encoder.Encode(event); err != nil {
+			break
+		}
+	}
+	if err := errors.Join(err, in.Close(), out.Close()); err != nil {
+		return err
+	}
+	return os.Rename(normalized, dst)
+}
+
+func inspectEvents(name, pkg string, timed bool) (events int, terminal string, failedTests int, err error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return 0, "", 0, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	d := json.NewDecoder(bufio.NewReader(f))
+	for {
+		var e struct {
+			Package string
+			Test    string
+			Action  string
+			Elapsed *float64
+			Output  string
+		}
+		err = d.Decode(&e)
+		if err == io.EOF {
+			err = nil
+			break
+		}
+		if err != nil {
+			return
+		}
+		if e.Package != pkg || e.Action == "" || strings.Contains(e.Output, "(cached)") {
+			err = fmt.Errorf("events contain another package, cached data or no action")
+			return
+		}
+		events++
+		if e.Action == "pass" || e.Action == "fail" || e.Action == "skip" {
+			if e.Test == "" {
+				if terminal != "" {
+					err = fmt.Errorf("multiple package results in one report")
+					return
+				}
+				terminal = e.Action
+			} else {
+				if e.Action == "fail" {
+					failedTests++
+				}
+				if timed && (e.Elapsed == nil || *e.Elapsed < 0) {
+					err = fmt.Errorf("test result lacks its own nonnegative Elapsed; -t is required")
+					return
+				}
+			}
+		}
+	}
+	if events == 0 || terminal == "" {
+		err = fmt.Errorf("empty or incomplete go test report")
+	}
+	return
+}
+
+func packageForLabel(label string) (string, error) {
+	target, ok := strings.CutPrefix(label, "//")
+	if !ok {
+		return "", fmt.Errorf("report needs a repository-local Go target")
+	}
+	directory, _, ok := strings.Cut(target, ":")
+	if !ok {
+		return "", fmt.Errorf("Go target has no explicit rule name")
+	}
+	for _, module := range []struct{ directory, importPath string }{
+		{"packages/daemon", "github.com/sjawhar/legion/daemon"},
+		{"packages/envoy/infra", "github.com/sjawhar/envoy/infra"},
+		{"packages/envoy", "github.com/sjawhar/envoy"},
+		{"tools", "github.com/sjawhar/legion/tools"},
+	} {
+		if directory == module.directory {
+			return module.importPath, nil
+		}
+		if suffix, ok := strings.CutPrefix(directory, module.directory+"/"); ok {
+			return module.importPath + "/" + suffix, nil
+		}
+	}
+	return "", fmt.Errorf("target %s is outside the provider's known workspace module layout", label)
+}
+
+func raceAPIJob(name string) bool {
+	if i := strings.LastIndex(name, " / "); i >= 0 {
+		name = name[i+3:]
+	}
+	if name == "envoy-go-race-api" {
+		return true
+	}
+	for _, prefix := range []string{"envoy-go-race-api (share ", "envoy-go-race-api (leg "} {
+		if rest, ok := strings.CutPrefix(name, prefix); ok {
+			digits, ok := strings.CutSuffix(rest, ")")
+			if !ok || digits == "" || digits[0] == '0' {
+				return false
+			}
+			for _, digit := range digits {
+				if digit < '0' || digit > '9' {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return false
+}
+
+type reportDataKey struct {
+	source sourcePhysicalID
+	member string
+}
+
+func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, scratch string, record *invocation) (base, head []string, err error) {
+	populations := map[string]map[string]bool{"base": {}, "head": {}}
+	seen := make(map[string]bool)
+	data := make(map[reportDataKey]string)
+	streams := make(map[inputRef]*bep.Stream)
+	for i, r := range m.Reports {
+		s := files.specs[r.Data.Source]
+		expected := m.HeadSHA
+		if r.Side == "base" {
+			expected = m.BaseSHA
+		}
+		if s.HeadSHA != expected {
+			return nil, nil, fmt.Errorf("report %s source head is not its declared comparison side", r.Name)
+		}
+		if m.Profile == "race-api-976" && (r.Side != "head" || r.BEP == nil || r.Package != "github.com/sjawhar/envoy/internal/dispatch/api" || !raceAPIJob(s.JobName) || !strings.HasPrefix(r.BEP.Result.Label, "//packages/envoy/internal/dispatch/api:")) {
+			return nil, nil, fmt.Errorf("race report %s needs exact-head executed API results from envoy-go-race-api", r.Name)
+		}
+		dk := reportDataKey{source: physicalSourceID(s), member: r.Data.Member}
+		if first, ok := data[dk]; ok {
+			return nil, nil, fmt.Errorf("report %s repeats report %s's bound input: each report needs its own individual run or result", r.Name, first)
+		}
+		data[dk] = r.Name
+		name, err := files.get(r.Data)
+		if err != nil {
+			return nil, nil, err
+		}
+		obs := reportObservation{Name: r.Name, Side: r.Side, Package: r.Package}
+		var result *bep.TestResult
+		if b := r.BEP; b != nil {
+			expectedPackage, err := packageForLabel(b.Result.Label)
+			if err != nil {
+				return nil, nil, err
+			}
+			if r.Package != expectedPackage {
+				return nil, nil, fmt.Errorf("report %s package does not match its BEP target's module path", r.Name)
+			}
+			streamPath, err := files.get(b.Stream)
+			if err != nil {
+				return nil, nil, err
+			}
+			stream := streams[b.Stream]
+			if stream == nil {
+				stream, err = bep.ReadFile(streamPath)
+				if err != nil {
+					return nil, nil, err
+				}
+				streams[b.Stream] = stream
+			}
+			result, err = findResult(stream, b.Result)
+			if err != nil {
+				return nil, nil, fmt.Errorf("report %s: %w", r.Name, err)
+			}
+			identity := fmt.Sprintf("%s/%d/%d/%d/%s/%+v", r.Side, s.RunID, s.Attempt, s.JobID, b.Stream.Member, b.Result)
+			if seen[identity] {
+				return nil, nil, fmt.Errorf("same executed result supplied more than once on one comparison side")
+			}
+			seen[identity] = true
+			if err := verifyLogBinding(files, b, result); err != nil {
+				return nil, nil, err
+			}
+			obs.BEP = &b.Result
+			if r.Format == "test-log" {
+				if r.Data != b.Log {
+					return nil, nil, fmt.Errorf("test-log data must be the bound result's log")
+				}
+				if result.Duration <= 0 {
+					return nil, nil, fmt.Errorf("conversion needs positive BEP attempt duration")
+				}
+				converted := filepath.Join(scratch, fmt.Sprintf("report-%d.jsonl", i))
+				if err := convertLog(ctx, name, converted, r.Package, result.Duration); err != nil {
+					return nil, nil, err
+				}
+				name = converted
+				obs.Conversion = []string{"go", "tool", "test2json", "-t", "-p", r.Package}
+				if err := record.inventory("test2json-derived", r.Data.Source, r.Name, name); err != nil {
+					return nil, nil, err
+				}
+			} else if err := verifyEventsMapping(files, r); err != nil {
+				return nil, nil, err
+			}
+		} else {
+			count := false
+			if len(r.NativeCommand) < 3 || r.NativeCommand[0] != "go" || r.NativeCommand[1] != "test" || !slices.Contains(r.NativeCommand, "-json") {
+				return nil, nil, fmt.Errorf("native report needs its actual go test -json command")
+			}
+			for _, arg := range r.NativeCommand[2:] {
+				if strings.HasPrefix(arg, "-count") {
+					if arg != "-count=1" {
+						return nil, nil, fmt.Errorf("native producer must pass only -count=1")
+					}
+					count = true
+				}
+			}
+			if !count {
+				return nil, nil, fmt.Errorf("native producer must pass -count=1")
+			}
+		}
+		obs.Events, obs.Terminal, obs.FailedTests, err = inspectEvents(name, r.Package, m.Profile == "race-api-976")
+		if err != nil {
+			return nil, nil, fmt.Errorf("report %s: %w", r.Name, err)
+		}
+		if obs.Terminal == "fail" && obs.FailedTests == 0 {
+			return nil, nil, fmt.Errorf("report %s: package failed without test-level fail events", r.Name)
+		}
+		if obs.Terminal != "fail" && obs.FailedTests > 0 {
+			return nil, nil, fmt.Errorf("report %s: test-level fail events disagree with package terminal %s", r.Name, obs.Terminal)
+		}
+		if result != nil {
+			if (result.Status == "FAILED") != (obs.Terminal == "fail") {
+				return nil, nil, fmt.Errorf("report %s: BEP status %s disagrees with package terminal %s", r.Name, result.Status, obs.Terminal)
+			}
+		}
+		if m.Profile == "race-api-976" && (obs.Terminal != "pass" || obs.FailedTests != 0 || result.Status == "FAILED") {
+			return nil, nil, fmt.Errorf("report %s: race model requires passing BEP and event results (status %s, terminal %s, %d failed tests)", r.Name, result.Status, obs.Terminal, obs.FailedTests)
+		}
+		obs.SHA256, _, err = hashFile(name)
+		if err != nil {
+			return nil, nil, err
+		}
+		record.Reports = append(record.Reports, obs)
+		if err := record.save(); err != nil {
+			return nil, nil, err
+		}
+		pkg := strings.TrimPrefix(r.Package, "github.com/sjawhar/envoy/")
+		populations[r.Side][pkg] = true
+		if r.Side == "base" {
+			base = append(base, name)
+		} else {
+			head = append(head, name)
+		}
+	}
+	if m.Profile == "race-api-976" {
+		for ref, stream := range streams {
+			for _, result := range stream.TestResults {
+				if !strings.HasPrefix(result.ID.Label, "//packages/envoy/internal/dispatch/api:") {
+					continue
+				}
+				bound := false
+				for _, report := range m.Reports {
+					if report.BEP.Stream == ref && report.BEP.Result == result.ID {
+						bound = true
+						break
+					}
+				}
+				if !bound {
+					return nil, nil, fmt.Errorf("API result %+v has no individual executed report", result.ID)
+				}
+			}
+		}
+	}
+	if m.Profile == "kept-go-v9" {
+		for _, pkg := range m.Options.Packages {
+			if !populations["base"][pkg] || !populations["head"][pkg] {
+				return nil, nil, fmt.Errorf("UNKNOWN %s: missing complete base/head report population", pkg)
+			}
+			for _, seed := range m.Binding.Seeds {
+				for _, side := range []string{"base", "head"} {
+					bound := false
+					for _, report := range m.Reports {
+						if report.Side == side && strings.TrimPrefix(report.Package, "github.com/sjawhar/envoy/") == pkg && report.Seed != nil && *report.Seed == seed {
+							bound = true
+							break
+						}
+					}
+					if !bound {
+						return nil, nil, fmt.Errorf("UNKNOWN %s %s seed %d: missing report", pkg, side, seed)
+					}
+				}
+			}
+		}
+		for _, side := range populations {
+			for pkg := range side {
+				if !slices.Contains(m.Options.Packages, pkg) {
+					return nil, nil, fmt.Errorf("report package %s is absent from complete changed-package list", pkg)
+				}
+			}
+		}
+	}
+	return base, head, nil
+}

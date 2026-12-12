@@ -94,13 +94,18 @@ type liveDispatch struct {
 	// (holdWrites), so a row the outbox queued stays in the outbox until the test lets it go.
 	held       map[string]chan struct{}
 	heldWrites chan struct{}
+	// heldArrivals signals the first request that reaches each document's hold. readPaths, when
+	// set, counts GET requests as they arrive, including callers that give up while held.
+	heldArrivals map[string]chan struct{}
+	readPaths    map[string]int
 	// parkedListing has a project listing filtered by status, the read of
 	// dispatch.Client.ParkedLabelled, answer every root the board holds handed to Legion at one of
 	// those statuses, whether or not the board lists (lists).
 	parkedListing bool
 	// fed is each issue whose event log the board serves (feed), with the last_seq its reads
-	// answer: GET /api/v1/issues/{key}/events?after=<seq> answers the events it stores of the
-	// issue, and every other issue's log stays empty.
+	// answer where the issue's own sequence (sequence) is no newer: GET
+	// /api/v1/issues/{key}/events?after=<seq> answers the events it stores of the issue, and every
+	// other issue's log stays empty.
 	fed map[string]int64
 	// reviewLists is the review list of each document a test shows one of (showReviews), as GET
 	// /api/v1/artifacts/{id}/reviews answers it; every other document's list is Dispatch's 404.
@@ -174,12 +179,17 @@ func (s *shownApprovals) serve(w http.ResponseWriter, req *http.Request) bool {
 }
 
 // liveDispatchIssue is one issue as the board holds it: its status, its parent ("" for none),
-// whether it is handed to Legion, which its labels say, and its priorities, nil for an issue the
-// test gave none.
+// whether it is handed to Legion, which its labels say, its priorities, nil for an issue the
+// test gave none, its board rank and event sequence, "" and 0 for an issue the test gave none
+// (sequence), which the board answers as rank U at sequence 1, and the keys its blocked_by links
+// name, nil for an issue the test linked to none (block), whose answer then carries no such key.
 type liveDispatchIssue struct {
 	status, parent string
 	handed         bool
 	priority       *liveDispatchPriority
+	rank           string
+	seq            int64
+	blockedBy      []string
 	// primary is the issue's primary document, "" for none (placeParked).
 	primary string
 }
@@ -231,11 +241,40 @@ func (b *liveDispatch) show(key, status string) {
 }
 
 // place puts key on the board at status under parent ("" for none), labelled for Legion when
-// handed. A priority given to key before stays with it, as a move in Dispatch leaves it.
+// handed. Everything else given to key before (a priority, a rank and a sequence, its links, its
+// primary document) stays with it; the caller moves the sequence with the event that moves the
+// issue (sequence).
 func (b *liveDispatch) place(key, status, parent string, handed bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.issues[key] = liveDispatchIssue{status: status, parent: parent, handed: handed, priority: b.issues[key].priority, primary: b.issues[key].primary}
+	held := b.issues[key]
+	held.status, held.parent, held.handed = status, parent, handed
+	b.issues[key] = held
+}
+
+// sequence gives key, which the board holds, the board rank and the sequence of its newest event
+// that its reads answer from then on, as Dispatch's board moves them with each event of the issue.
+func (b *liveDispatch) sequence(key, rank string, seq int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue, held := b.issues[key]
+	if !held {
+		b.t.Fatalf("sequence %s, an issue the Dispatch stand-in does not hold", key)
+	}
+	issue.rank, issue.seq = rank, seq
+	b.issues[key] = issue
+}
+
+// block gives key, which the board holds, the blocked_by links its reads answer from then on.
+func (b *liveDispatch) block(key string, blockedBy []string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	issue, held := b.issues[key]
+	if !held {
+		b.t.Fatalf("block %s, an issue the Dispatch stand-in does not hold", key)
+	}
+	issue.blockedBy = slices.Clone(blockedBy)
+	b.issues[key] = issue
 }
 
 // prioritize gives key, which the board holds, the priorities its reads answer from then on. An
@@ -471,28 +510,41 @@ func (b *liveDispatch) takeCloseWait(key string, req *http.Request, w http.Respo
 
 // issueBody is one issue as Dispatch answers it, the listing's row, the row read and the detail
 // read alike, with its three priority keys only where the test gave it priorities (prioritize).
-// The caller holds the lock.
+// Its last_seq is the newer of its sequence (sequence) and the one its log is fed at (feed), as
+// Dispatch answers an issue at its newest event. The caller holds the lock.
 func (b *liveDispatch) issueBody(key string) map[string]any {
 	issue := b.issues[key]
 	var parent any
 	if issue.parent != "" {
 		parent = issue.parent
 	}
-	lastSeq := int64(1)
+	rank, lastSeq := issue.boardRank()
 	if seq, fed := b.fed[key]; fed {
-		lastSeq = seq
+		lastSeq = max(lastSeq, seq)
 	}
 	body := map[string]any{
-		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": "U",
+		"key": key, "project": b.project, "title": key, "status": issue.status, "parent": parent, "rank": rank,
 		"labels": liveDispatchLabels(issue.handed), "last_seq": lastSeq, "resolved_repo": liveRepo,
 	}
 	if issue.priority != nil {
 		maps.Copy(body, issue.priority.fields())
 	}
+	if issue.blockedBy != nil {
+		body["blocked_by"] = slices.Clone(issue.blockedBy)
+	}
 	if issue.primary != "" {
 		body["primary_artifact_id"] = issue.primary
 	}
 	return body
+}
+
+// boardRank is the issue's board rank and sequence as the board answers them: U at sequence 1
+// for an issue no test sequenced.
+func (i liveDispatchIssue) boardRank() (string, int64) {
+	if i.seq == 0 {
+		return "U", 1
+	}
+	return i.rank, i.seq
 }
 
 // showHandoff answers the handoff record read a completion makes: the seeded record, or Dispatch's
@@ -783,11 +835,14 @@ func issueOfDispatchPath(path string) string {
 
 // placeParked puts key on the board as a parked root handed to Legion, at status, whose primary
 // document is primary: a root the daemon need not record, which a person's approval of primary
-// hands over. The board answers it in its parked listing (parkedListing).
+// hands over. The board answers it in its parked listing (parkedListing). Everything else given to
+// key before (a priority, a rank and a sequence, its links) stays with it, as place keeps it.
 func (b *liveDispatch) placeParked(key, status, primary string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.issues[key] = liveDispatchIssue{status: status, handed: true, priority: b.issues[key].priority, primary: primary}
+	held := b.issues[key]
+	held.status, held.parent, held.handed, held.primary = status, "", true, primary
+	b.issues[key] = held
 }
 
 // liveDispatchIDRead is one read of the event feed by an event's id: the issue the read was under
@@ -1012,7 +1067,8 @@ func (b *liveDispatch) idReadsOf(id int64) []liveDispatchIDRead {
 }
 
 // feed has the board serve key's event log from the events it stores (logAfter), and answer its
-// issue reads at lastSeq: the log the boot's catch-up reads.
+// issue reads at lastSeq, or at the issue's own sequence where that is newer (issueBody): the log
+// the boot's catch-up reads.
 func (b *liveDispatch) feed(key string, lastSeq int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1092,9 +1148,11 @@ func (b *liveDispatch) holdDocument(artifact string) (release func()) {
 	defer b.mu.Unlock()
 	if b.held == nil {
 		b.held = map[string]chan struct{}{}
+		b.heldArrivals = map[string]chan struct{}{}
 	}
 	hold := make(chan struct{})
 	b.held[artifact] = hold
+	b.heldArrivals[artifact] = make(chan struct{})
 	var once sync.Once
 	release = func() {
 		once.Do(func() {
@@ -1106,6 +1164,36 @@ func (b *liveDispatch) holdDocument(artifact string) (release func()) {
 	}
 	b.t.Cleanup(release)
 	return release
+}
+
+// documentHeld is closed when a request reaches artifact's current hold.
+func (b *liveDispatch) documentHeld(artifact string) <-chan struct{} {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.heldArrivals[artifact]
+}
+
+// pathReads counts GET requests of path, including a held request the client later cancels.
+func (b *liveDispatch) pathReads(path string) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.readPaths[path]
+}
+
+// startCountingReads records subsequent GET requests until stopCountingReads.
+func (b *liveDispatch) startCountingReads() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.readPaths = map[string]int{}
+}
+
+// stopCountingReads ends counting and returns the recorded counts without later updates.
+func (b *liveDispatch) stopCountingReads() map[string]int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	reads := b.readPaths
+	b.readPaths = nil
+	return reads
 }
 
 // holdWrites holds every status write (PATCH /api/v1/issues/<key>) from now until the returned
@@ -1141,13 +1229,23 @@ func (b *liveDispatch) holdSlot(slot *chan struct{}) (release func()) {
 	return release
 }
 
-// waitHeld waits for held document reads, status writes and delivery-rank reads. It returns
-// false if the daemon hangs up first, answering that request with 503.
+// waitHeld counts GETs while counting is on and waits for held document reads, status writes and
+// delivery-rank reads. It returns false if the daemon hangs up first, answering that request 503.
 func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 	var hold chan struct{}
 	b.mu.Lock()
+	if req.Method == http.MethodGet && b.readPaths != nil {
+		b.readPaths[req.URL.Path]++
+	}
 	if document, ok := strings.CutPrefix(req.URL.Path, "/api/v1/artifacts/"); ok && req.Method == http.MethodGet && !strings.Contains(document, "/") {
 		hold = b.held[document]
+		if arrived := b.heldArrivals[document]; hold != nil && arrived != nil {
+			select {
+			case <-arrived:
+			default:
+				close(arrived)
+			}
+		}
 	}
 	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 		hold = b.heldWrites

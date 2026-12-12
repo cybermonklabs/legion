@@ -49,7 +49,9 @@ go_test(
     ],
     # testdata/trapchild: the program TestTheTypedReaderRefusesEveryTextAfterATrap builds with
     # cmdtest from its main.go and this package.
-    data = glob(["testdata/**"]),  # keep
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+    ],  # keep
     embed = [":pgmigrate"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [

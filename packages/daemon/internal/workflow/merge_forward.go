@@ -808,14 +808,14 @@ func oneAgent(workers stepWorkers, a, b claim.Role) (bool, error) {
 	return err == nil && first == second, err
 }
 
-// clearMergeForward drops the merge forward the record holds for the pull request of each task of
-// issue (record.PullRequest.MergeForward, record.Store.TaskPullRequests), on a move into
-// awaiting_children (awaitChildren), where the issue waits on its open children, and when the
-// issue leaves the workflow (leave), which ends the work of every task: the ask and its landing
-// are of a stretch of work that is over, and a later conflict is asked about afresh. A record that
-// holds none is not written. It answers each pull request it cleared as the record held it before
-// the clear, in task order, none where it held no merge forward, so a reader of the dropped asks
-// reads them by the one rule every reader of the record's ask reads (record.OpenMergeForward).
+// clearMergeForward drops the merge forward and forward read the record holds for the pull
+// request of each task of issue (record.PullRequest.MergeForward and ForwardRead,
+// record.Store.TaskPullRequests), on a move into awaiting_children (awaitChildren), where the
+// issue waits on its open children, and when the issue leaves the workflow (leave), which ends
+// the work of every task. A record that holds neither is not written. It answers only the pull
+// requests whose asks it cleared, as the record held them before the clear, in task order, so a
+// reader of the dropped asks reads them by the one rule every reader of the record's ask reads
+// (record.OpenMergeForward). A pull request holding only a read is cleared but not returned.
 func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string) ([]record.PullRequest, error) {
 	prs, err := e.store.TaskPullRequests(ctx, tx, issue)
 	if err != nil {
@@ -823,23 +823,25 @@ func (e *Engine) clearMergeForward(ctx context.Context, tx pgx.Tx, issue string)
 	}
 	var cleared []record.PullRequest
 	for _, pr := range prs {
-		if pr.MergeForward == nil {
+		if pr.MergeForward == nil && pr.ForwardRead == nil {
 			continue
 		}
 		before := pr
 		if err := e.dropMergeForward(ctx, tx, &pr); err != nil {
 			return nil, err
 		}
-		cleared = append(cleared, before)
+		if before.MergeForward != nil {
+			cleared = append(cleared, before)
+		}
 	}
 	return cleared, nil
 }
 
 func (e *Engine) dropMergeForward(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) error {
-	if pr.MergeForward == nil {
+	if pr.MergeForward == nil && pr.ForwardRead == nil {
 		return nil
 	}
-	pr.MergeForward = nil
+	pr.MergeForward, pr.ForwardRead = nil, nil
 	return e.putPullRequest(ctx, tx, *pr)
 }
 
@@ -1309,6 +1311,22 @@ func (f mergedForwardFence) Message() string {
 	case f.Own != "":
 		next = fmt.Sprintf("Pull request #%d stands at head %s now, and the merge of %s forward onto head %s is asked of you, as the %s, and has not landed: the merge is yours to make. Merge %s forward and push it, do the phase's work at the head that merge leaves, then %s; this completion changed nothing",
 			f.Number, f.Head, f.Base, f.Head, f.Own, f.Base, again)
+	case f.Role == claim.RoleReviewer:
+		since := ""
+		if f.Replaced != "" {
+			since = fmt.Sprintf(" and `git diff %s %s`", f.Replaced, f.Head)
+		}
+		next = fmt.Sprintf("Pull request #%d stands at head %s. Your verdict must name the recorded launch head in `LEGION_REVIEW_HEAD`."+
+			" If that is not head %s, save staged and unstaged tracked edits (`git diff --binary HEAD`), untracked files and evidence under `$TMPDIR` before a merge or relaunch."+
+			" Before the shared write, tell the implementer which paths you changed and where you saved them through its role topic."+
+			" If pod or disk replacement would delete `$TMPDIR`, attach the saved diff, files and evidence to Dispatch."+
+			" Then end this turn with no review: the daemon starts your process again at head %s."+
+			" A kept session does not preserve uncommitted files."+
+			" At recorded head %s, use ordinary tools to check the full pull request with `git diff \"$LEGION_REVIEW_BASE...$LEGION_REVIEW_HEAD\"`"+
+			" and the merge with `git show --remerge-diff %s`%s."+
+			" Name the recorded base, head and range, and distinguish recorded reads from edited builds, tests and debugging."+
+			" Record the source commit and local edits for each run, then %s. This completion changed nothing",
+			f.Number, f.Head, f.Head, f.Head, f.Head, f.Landed, since, again)
 	default:
 		next = fmt.Sprintf("Pull request #%d stands at head %s now. Read what the merge changed with `git show --remerge-diff %s`, do the phase's work at head %s, then %s; this completion changed nothing",
 			f.Number, f.Head, f.Landed, f.Head, again)

@@ -48,9 +48,11 @@
 // the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt files,
 // MERGER_QUEUED_CONFLICT_BASE_PROMPTS, written over that snapshot before the pane starts. The run
 // reads the launched prompt back and holds it to the merger parts of its own arm's input
-// (queuedCheckArm). The base arm is the chosen base's own instructions, which may already hold a
-// rule for such an entry: where the two arms' merger parts are the same bytes, the base arm is no
-// control, and the run says so.
+// (queuedCheckArm). The base is the fixed commit the script names, the first parent of the commit
+// that added the rule for such an entry to the merger's prompt (merger-queued-conflict.sh, base_sha
+// and base_rule), so the two arms differ by every change to the merger's prompts between them and
+// the comparison does not isolate that one rule. Where the two arms' merger parts are the same
+// bytes, the base arm is no control, and the run says so.
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM

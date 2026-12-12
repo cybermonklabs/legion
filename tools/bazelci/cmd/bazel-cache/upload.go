@@ -68,7 +68,8 @@ import (
 // has not ended), but for a fork's run under workflow_run, which it skips.
 //
 // Each pass entry, blob and row of a pass carries the tag legion-expire=yes, which the bucket's
-// lifecycle rules match; a failure entry, its row and the marker carry none. A dispatched run of a
+// index/ lifecycle rule requires of a row it deletes; a failure entry, its row and the marker
+// carry none, and the ac/, cas/ and scratch/ rules delete by prefix alone. A dispatched run of a
 // scratch/ branch writes into the scratch/ namespace; every other run into the shared one. A
 // fork's run writes nothing. A run named for main whose head commit is no commit of
 // refs/heads/main, such as a run of a tag named main, takes what a run of a branch's own code

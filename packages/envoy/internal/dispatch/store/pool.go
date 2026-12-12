@@ -37,7 +37,7 @@ import (
 //
 // So work that genuinely needs a connection of its own while a transaction is open takes it
 // from a pool of its own - the rooms pool (Pool.Rooms) for a document load, the health pool
-// (Pool.Healthy) for the load balancer's probe - not from here. Everything else reads through
+// (Pool.HealthyOnBy) for the load balancer's probe - not from here. Everything else reads through
 // the transaction it is already inside.
 //
 // This error makes the rule enforce itself. Every entry point that opens one of this pool's
@@ -259,7 +259,7 @@ func NewPool(pool *pgxpool.Pool) *Pool {
 }
 
 // Sizes is how many connections each pool PoolSizes names may hold: production's, unless a test
-// process's connection budget scaled them (OpenWithin). On a Pool NewPool wraps, Outbox's and
+// process's connection budget scaled them (WithPoolBudget). On a Pool NewPool wraps, Outbox's and
 // TextTrees' among them, it is productionPoolSizes whatever the wrapped pool holds, so it states no
 // wrapper's own limit.
 func (p *Pool) Sizes() PoolSizes { return p.sizes }
@@ -376,10 +376,12 @@ func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
 
 // Healthy reports the highest schema migration Postgres has applied, read within
 // healthProbeTimeout on a connection of a pool nothing else uses; the read is the reachability
-// probe too, so an error means the database did not answer. /healthz asks it, and it must never
-// queue behind a writer: proving the shared pool has a free connection is the wrong question,
-// because during a busy period it legitimately has none. Like the rooms pool this one is outside
-// the nested-acquire guard, because a separate pool cannot close the cycle the guard prevents.
+// probe too, so an error means the database did not answer. /healthz makes this read through
+// HealthyOnBy on clock.Real, under the end its handler is given (the zero value, healthProbeTimeout,
+// in a deployment), and it must never queue behind a writer: proving the shared pool has a free
+// connection is the wrong question, because during a busy period it legitimately has none. Like
+// the rooms pool this one is outside the nested-acquire guard, because a separate pool cannot
+// close the cycle the guard prevents.
 //
 // The version is read from schema_migrations on every call rather than remembered from this
 // process's own Migrate, so it reports what the database holds: a deploy check compares it with
@@ -405,7 +407,7 @@ func (p *Pool) HealthyOn(ctx context.Context, c clock.Clock) (int, error) {
 	return p.HealthyOnBy(ctx, c, clock.Deadline{})
 }
 
-// HealthyOnBy is HealthyOn with its bound the end a test process gave it (d, a clock.Deadline) in
+// HealthyOnBy is HealthyOn with its bound the end a test gave it (d, a clock.Deadline) in
 // healthProbeTimeout's place, armed on c as d.WithTimeout arms it: the zero value keeps
 // healthProbeTimeout, a moment bounds the read there on c, and no end arms nothing, so only the
 // caller's context bounds the read. A deployment passes the zero value.
@@ -816,9 +818,9 @@ const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSi
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand. Only a test process given a connection budget
-// runs smaller sizes than productionPoolSizes (OpenWithin, ScaledPoolSizes), so that the Dispatch
-// processes a test suite starts fit a test server too small for production's. The health probe's
-// and the registry's pools and the listener connections are the same whatever the budget
+// runs smaller sizes than productionPoolSizes (WithPoolBudget, ScaledPoolSizes), so that the
+// Dispatch processes a test suite starts fit a test server too small for production's. The health
+// probe's and the registry's pools and the listener connections are the same whatever the budget
 // (unscaledConnections), so none of them is here.
 type PoolSizes struct {
 	Shared      int32
@@ -844,7 +846,10 @@ var productionPoolSizes = PoolSizes{
 //   - Shared, 2: a caller that holds a connection asks for no second one on the same context
 //     (ErrNestedAcquire), except the decisions step, which holds one for its session lock while
 //     its pass's statements and transactions take another, one at a time (docs.DecisionStep,
-//     acquireStepConn), so two connections serve every caller.
+//     acquireStepConn), and the search index build, whose lock watch reads on a second while its
+//     builds run on the first. The watch runs independently while a build's statement runs, and a
+//     holder's diagnosis after a timed-out wait acquires the second only within a bound
+//     (searchIndexWatchConn), so two connections serve every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).
@@ -878,8 +883,8 @@ const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConne
 // it may hold at once, the test hooks' included.
 const unscaledConnections = healthPoolSize + registryPoolSize + listenerConnections + testHooksListenerConnections
 
-// MinBudget is the fewest connections a test process can be given (OpenWithin): every pool at its
-// minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
+// MinBudget is the fewest connections a test process can be given (WithPoolBudget): every pool at
+// its minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
 func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 
 // ScaledPoolSizes is the pool sizes of a test process that may open budget connections to Postgres
@@ -1046,7 +1051,8 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 // copied from the shared pool's configuration. Its connections name themselves applicationName in
 // pg_stat_activity, or keep the shared pool's name when it is empty. The copy keeps the shared
 // pool's tracer, so its connections give back a large statement's arguments on release too
-// (argumentReleaser). Its caller holds mu and has checked the pool is not closed for it.
+// (argumentReleaser), and keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared
+// pool (WithMaxConnIdleTime). Its caller holds mu and has checked the pool is not closed for it.
 func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applicationName string) (*pgxpool.Pool, error) {
 	if *field != nil {
 		return *field, nil

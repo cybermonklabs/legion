@@ -14,6 +14,7 @@ import { askSignInAgain } from "../../api/query-client";
 import type { AuthenticatedUser } from "../../api/types";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
+import { watchClarificationLandings } from "../inbox/clarification-write";
 import { isConflict } from "./conflicts";
 import { indexedDbFiles, type KeptFiles } from "./kept-files";
 import {
@@ -22,6 +23,7 @@ import {
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
   SendStoppedError,
+  WriteBoundError,
   WriteDiscardedError,
   writeUnderKey,
 } from "./keyed-write";
@@ -323,6 +325,7 @@ export const plainWrite = defineWriteKind<null>({
  *  target it is ordered on, and how it is made - from its request alone, from its request by a
  *  callback of its surface's, or by an attempt of its own. */
 export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
+  WriteShown &
   (
     | {
         /** The request the write makes, as its press names it: every attempt of the write is
@@ -354,13 +357,26 @@ export type WriteSpec<T, D, K> = WriteSpecBase<D, K> &
 
 type InlineRefusal = boolean | ((refusal: Error) => boolean | "claim");
 
+/** Where a write shows (`Write.presentation`), and, for one never shown (`quiet`), how long it
+ *  may go unconfirmed. */
+type WriteShown =
+  | {
+      readonly presentation: "quiet";
+      /** How long after its press the write may go without Dispatch's answer: the store lets it
+       *  go there, in place of the `KEPT_SEND_RESUME_MS` every other quiet write is let go at,
+       *  and its press rejects with `WriteBoundError`. No attempt of it starts after, and the
+       *  answer to one still out is not read. A reload keeps no bound: a write it takes up is let
+       *  go as any quiet one is. */
+      readonly endsAfterMs?: number;
+    }
+  | { readonly presentation: Exclude<Presentation, "quiet">; readonly endsAfterMs?: undefined };
+
 interface WriteSpecBase<D, K> {
   readonly kind: WriteKind<D, K>;
   readonly detail: D;
   readonly label: string;
   /** What the write does once it lands, in the reader's words (`Write.made`); left out, `saved`. */
   readonly made?: string;
-  readonly presentation: Presentation;
   /** `true` drops the refusal because its surface shows it. A function can decide for each
    *  refusal, or return `"claim"` to keep it for reload but leave it to the press's surface
    *  until it settles or unclaims it. A Retry from the shell has no press to claim this way. */
@@ -418,6 +434,8 @@ export type WriteOutcome =
       readonly write: Write;
       readonly answer: unknown;
       readonly readBack?: Promise<void>;
+      /** The request that landed, when its write named one; available even after removal. */
+      readonly request?: WriteRequest;
     }
   | { readonly kind: "refused"; readonly write: Write; readonly refusal: Error }
   | { readonly kind: "discarded"; readonly write: Write };
@@ -484,8 +502,11 @@ interface Entry {
   readonly refreshesUnanswered?: boolean;
   /** How it starts once its turn comes; none while it is out. */
   turn: Turn | undefined;
-  /** Ends a quiet write left unconfirmed five minutes after its press. */
+  /** Ends a quiet write left unconfirmed five minutes after its press, or at the bound its press
+   *  set (`endsAfterMs`). */
   expiry: ReturnType<typeof setTimeout> | undefined;
+  /** The bound a quiet write's press set (`WriteSpec.endsAfterMs`); none for any other write. */
+  readonly endsAfterMs?: number;
   /** Whether its trying stopped for a lapsed session (`signedIn(undefined)`), so the attempt loop
    *  ending puts it back in its line to wait for the sign-in rather than refusing it. */
   held: boolean;
@@ -627,6 +648,7 @@ export class Writes {
     this.#client = client;
     this.#kept = kept;
     this.#files = files;
+    watchClarificationLandings(this);
     watcher?.(this);
     for (const kind of kinds.values()) kind.opened?.(client, this);
   }
@@ -688,7 +710,8 @@ export class Writes {
 
   /** Makes `spec`'s write, stamped with the person signed in now, and answers with Dispatch's 2xx,
    *  `null` for a write that landed with no answer to give, or rejects with its refusal - or
-   *  `SendStoppedError` once the reader stops it. A write that names its request is made from it
+   *  `SendStoppedError` once the reader stops it, and `WriteBoundError` once a quiet write passes
+   *  the bound its press set (`endsAfterMs`). A write that names its request is made from it
    *  alone (`api.send`), or by the surface's attempt that must make it (`WriteSpec.write`). A
    *  write on a line of a kind made again from its request that names none
    *  is a page bug, refused at once: waiting its turn, it could not be kept for a reload without
@@ -719,6 +742,7 @@ export class Writes {
         request === undefined
           ? spec.write
           : (spec.write ?? ((bounds: WriteBounds) => api.send(request, bounds))),
+      endsAfterMs: spec.endsAfterMs,
       endsWithSession: spec.endsWithSession ?? false,
       expiry: undefined,
       file: spec.file,
@@ -1367,8 +1391,16 @@ export class Writes {
     settled.promise.catch(() => {});
     entry.turn = { from, settled };
     if (entry.write.presentation === "quiet" && entry.expiry === undefined) {
-      const left = entry.write.pressedAt + KEPT_SEND_RESUME_MS - Date.now();
-      entry.expiry = setTimeout(() => this.#drop([entry]), Math.max(0, left));
+      const { endsAfterMs } = entry;
+      const left = entry.write.pressedAt + (endsAfterMs ?? KEPT_SEND_RESUME_MS) - Date.now();
+      entry.expiry = setTimeout(
+        () =>
+          this.#drop(
+            [entry],
+            endsAfterMs === undefined ? undefined : new WriteBoundError(endsAfterMs)
+          ),
+        Math.max(0, left)
+      );
     }
     this.#update(entry, entry.write);
     kinds
@@ -1613,7 +1645,10 @@ export class Writes {
       kind?.landed === undefined && (!awaited || (answer === null && !entry.refreshesUnanswered));
     const readBack = kind?.landed?.(this.#client, entry.write, answer, awaited);
     const landed = { answer, kind: "landed", write: entry.write } as const;
-    this.#emit(readBack === undefined ? landed : { ...landed, readBack });
+    const request = entry.request === null ? {} : { request: entry.request };
+    this.#emit(
+      readBack === undefined ? { ...landed, ...request } : { ...landed, ...request, readBack }
+    );
     if (refreshedAll) void this.#client.invalidateQueries();
     this.#settleOut(entry, "landed", refreshedAll);
     this.#advance(entry.write.target);
@@ -1722,22 +1757,23 @@ export class Writes {
   /** Drops every one of `entries` wherever it stands (`#take`), and only then starts the writes
    *  whose turn that gives, each line once: a write waiting behind a dropped one is either
    *  dropped with it or still holds its place, and is never started on the way. */
-  #drop(entries: readonly Entry[]): void {
-    for (const target of this.#take(entries)) this.#advance(target);
+  #drop(entries: readonly Entry[], ended?: Error): void {
+    for (const target of this.#take(entries, ended)) this.#advance(target);
   }
 
   /** Takes every one of `entries` out of the store first, then lets each go wherever it stood: its
-   *  trying stops, its press is refused, nothing of it is kept, and its kind undoes what it showed
-   *  of it. Starts nothing, and answers the targets whose lines it took writes from. */
-  #take(entries: readonly Entry[]): Set<string | undefined> {
+   *  trying stops, its press is refused - with `ended`, where the caller says why it ends, else
+   *  `SendStoppedError` - nothing of it is kept, and its kind undoes what it showed of it. Starts
+   *  nothing, and answers the targets whose lines it took writes from. */
+  #take(entries: readonly Entry[], ended?: Error): Set<string | undefined> {
     const taken = entries.filter((entry) => this.#entries.get(entry.write.id) === entry);
     for (const entry of taken) this.#entries.delete(entry.write.id);
     for (const entry of taken) {
       clearTimeout(entry.expiry);
       entry.stop.abort();
-      entry.press?.reject(new SendStoppedError());
+      entry.press?.reject(ended ?? new SendStoppedError());
       entry.press = undefined;
-      entry.turn?.settled.reject(new SendStoppedError());
+      entry.turn?.settled.reject(ended ?? new SendStoppedError());
       entry.turn = undefined;
       this.#forget(entry);
       kinds.get(entry.write.kind)?.undone?.(this.#client, entry.write);

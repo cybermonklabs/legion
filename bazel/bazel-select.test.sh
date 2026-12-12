@@ -10,12 +10,12 @@
 # .github/scripts/edited-migrations-base.sh, as the first job does. The event is a payload the
 # script's own event-fields verb reads, which also says whether the run selects as a pull request
 # (a dispatch naming as-pull-request-labels does; .github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request).
-# bazel-diff's answer is
-# bazel/testdata/select/<change>.bazel-diff.txt and <change>.reached.txt, its raw answer
-# and bazel/affected.sh's stdout, captured in the pod over scratch commits of this repository,
-# each changing one file. Bazel is a stand-in that answers `bazel query` over the test targets
-# the real query listed at that commit (bazel/testdata/select/tests.txt, and the two binaries
-# this file names), and logs each query, so a row can say that no query ran.
+# Captured bazel-diff answers are bazel/testdata/select/<change>.bazel-diff.txt and
+# <change>.reached.txt, its raw answer and bazel/affected.sh's stdout, captured in the pod over
+# scratch commits of this repository, each changing one file. Rows that isolate one unit write
+# synthetic answer pairs under work instead. Bazel is a stand-in that answers `bazel query` over
+# the test targets the real query listed at that commit (bazel/testdata/select/tests.txt, and the
+# two binaries this file names), and logs each query, so a row can say that no query ran.
 #
 # No case reaches the network, starts a server or runs Bazel.
 #
@@ -109,6 +109,9 @@ chmod +x "$work/bazel"
 #                  _steps target; the two tool-fallback jobs read one output
 #   worker-image   a job only a merge group's first attempt runs, its output answered as any
 #                  job's is
+#   browser-image, pgvector-textsearch-image  modelled image units declared by one prepare job
+#                  in a shared called workflow
+#   dispatch-browser-pr  the preview lane's shard, references, embedder and ask-card units
 #   dispatch-two-builds  the job two-builds-previous runs alone, with the unit that answers the
 #                  step gate dispatch_two_builds_go
 #   formal-models  the job a formal-models-deep dispatch runs alone, whole, its one unit the job's
@@ -134,6 +137,9 @@ jobs:
       envoy_go_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.envoy_go_checks }}
       tool_fallback: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.tool_fallback }}
       worker_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.worker_image }}
+      browser_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.browser_image }}
+      pgvector_textsearch_image: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.pgvector_textsearch_image }}
+      dispatch_browser_pr: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_browser_pr }}
       dispatch_browser: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.dispatch_browser }}
       preview: ${{ steps.scope.outputs.every_job && 'true' || steps.select.outputs.preview }}
       dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.select.outputs.dispatch_two_builds }}
@@ -184,6 +190,20 @@ jobs:
     needs: changes
     if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/worker-image.yaml
+  browser-image:
+    needs: changes
+    if: needs.changes.result != 'success' || needs.changes.outputs.browser_image == 'true'
+    uses: ./.github/workflows/ci-image-build.yaml
+  pgvector-textsearch-image:
+    needs: changes
+    if: needs.changes.result != 'success' || needs.changes.outputs.pgvector_textsearch_image == 'true'
+    uses: ./.github/workflows/ci-image-build.yaml
+  dispatch-browser-pr:
+    needs: changes
+    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true'
+    uses: ./.github/workflows/dispatch-browser.yaml
+    with:
+      job: dispatch-browser-pr
   preview:
     needs: changes
     if: needs.changes.outputs.preview == 'true' && needs.changes.outputs.dispatch_browser != 'true'
@@ -245,6 +265,19 @@ YAML
   called "$root" ci-job-tool-fallback.yaml tool-fallback/tool-fallback "//.github/ci/jobs:tool-fallback_steps"
   called "$root" ci-job-tool-fallback-arm.yaml tool-fallback-arm/tool-fallback-arm "//.github/ci/jobs:tool-fallback-arm_steps"
   called "$root" worker-image.yaml worker-image/worker-image "//packages/daemon:worker_image"
+  cat > "$root/.github/workflows/ci-image-build.yaml" <<'YAML'
+on: workflow_call
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: browser-image/browser-image
+      BAZEL_TARGETS: //:browser_image //.github/ci/jobs:browser-image_steps
+      BAZEL_UNIT_2: pgvector-textsearch-image/pgvector-textsearch-image
+      BAZEL_TARGETS_2: //:pgvector_textsearch_image //.github/ci/jobs:pgvector-textsearch-image_steps
+    steps:
+      - run: "true"
+YAML
   called "$root" ci-job-formal-models.yaml formal-models/formal-models "//.github/ci/jobs:formal-models_steps"
   cat > "$root/.github/workflows/dispatch-browser.yaml" <<'YAML'
 on:
@@ -259,6 +292,38 @@ jobs:
     env:
       BAZEL_UNIT: preview/preview
       BAZEL_TARGETS: //packages/dispatch:all
+    steps:
+      - run: "true"
+  ask-card:
+    if: inputs.job == 'dispatch-browser-pr'
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: dispatch-browser-pr/ask-card
+      BAZEL_TARGETS: //packages/dispatch:e2e_ask_card
+    steps:
+      - run: "true"
+  embedder:
+    if: inputs.job == 'dispatch-browser-pr'
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: dispatch-browser-pr/embedder
+      BAZEL_TARGETS: //packages/dispatch:e2e_embedder
+    steps:
+      - run: "true"
+  references:
+    if: inputs.job == 'dispatch-browser-pr'
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: dispatch-browser-pr/references
+      BAZEL_TARGETS: //packages/dispatch:e2e_references_shard_1 //packages/dispatch:e2e_references_shard_2
+    steps:
+      - run: "true"
+  shard:
+    if: inputs.job == 'dispatch-browser-pr'
+    runs-on: ubuntu-24.04
+    env:
+      BAZEL_UNIT: dispatch-browser-pr/shard[2]
+      BAZEL_TARGETS: //packages/dispatch:e2e_pull_request_shard_1 //packages/dispatch:e2e_pull_request_shard_2
     steps:
       - run: "true"
   full:
@@ -347,8 +412,9 @@ payload() {
   printf '%s\n' "${3:-{\}}" > "$1"
 }
 
-# run_select <root> <event> <payload json> <change fixture or -> [env...]: the three verbs a
-# run of the first job makes, in order, in that repository. EVERY_JOB, TWO_BUILDS_ALONE, FORMAL_MODELS_ALONE,
+# run_select <root> <event> <payload json> <change fixture, absolute fixture prefix, or -> [env...]:
+# the three verbs a run of the first job makes, in order, in that repository.
+# EVERY_JOB, TWO_BUILDS_ALONE, FORMAL_MODELS_ALONE,
 # OUTCOMES and STUB_FAIL may be given as env words, and BASE, the plan's base, which is the
 # repository's `base` tag otherwise. Sets `out` (both verbs' output), `outputs`
 # (the answer's name=value lines), `event_out` (the event-fields verb's), `status`, `queries` (how
@@ -361,8 +427,9 @@ run_select() {
   mkdir -p "$run/affected"
   payload "$run/event.json" "$event" "$json"
   if [ "$fixture" != - ]; then
-    cp "$testdata/$fixture.reached.txt" "$run/affected/reached.txt"
-    cp "$testdata/$fixture.bazel-diff.txt" "$run/affected/bazel-diff.txt"
+    if [[ $fixture != /* ]]; then fixture="$testdata/$fixture"; fi
+    cp "$fixture.reached.txt" "$run/affected/reached.txt"
+    cp "$fixture.bazel-diff.txt" "$run/affected/bazel-diff.txt"
   fi
   : > "$run/queries.log"
   set +e
@@ -394,7 +461,7 @@ plan_value() { sed -n "s/^$1=//p" <<<"$plan_out"; }
 units() { value bazel_units; }
 file_is() { [ -f "$1" ] && [ "$(cat "$1")" = "$2" ] && echo true || echo false; }
 
-ALL_TRUE="daemon_go_tests=true text_checks=true pi_shared=true envoy_go_build=true envoy_go_checks=true tool_fallback=true worker_image=true dispatch_browser=true preview=true dispatch_two_builds=true dispatch_two_builds_go=true formal_models=true go_notices=true"
+ALL_TRUE="daemon_go_tests=true text_checks=true pi_shared=true envoy_go_build=true envoy_go_checks=true tool_fallback=true worker_image=true browser_image=true pgvector_textsearch_image=true dispatch_browser_pr=true dispatch_browser=true preview=true dispatch_two_builds=true dispatch_two_builds_go=true formal_models=true go_notices=true"
 every_output_true() {
   local word
   for word in $ALL_TRUE; do
@@ -402,7 +469,7 @@ every_output_true() {
   done
   echo true
 }
-WHOLE_UNITS='{"daemon-go":{"daemon":[1],"legs":[1,2,3]},"dispatch-browser":{"full":[1,2]},"dispatch-two-builds":{"dispatch-two-builds":[1],"dispatch-two-builds-go":[1]},"envoy-go-build":{"envoy-go-build":[1],"services":[1]},"envoy-go-checks":{"envoy-go-checks":[1]},"formal-models":{"formal-models":[1]},"lint":{"go-notices":[1]},"pi-shared":{"pi-shared":[1]},"preview":{"preview":[1]},"text-checks":{"text-checks":[1]},"tool-fallback":{"tool-fallback":[1]},"tool-fallback-arm":{"tool-fallback-arm":[1]},"worker-image":{"worker-image":[1]}}'
+WHOLE_UNITS='{"browser-image":{"browser-image":[1]},"daemon-go":{"daemon":[1],"legs":[1,2,3]},"dispatch-browser":{"full":[1,2]},"dispatch-browser-pr":{"ask-card":[1],"embedder":[1],"references":[1],"shard":[1,2]},"dispatch-two-builds":{"dispatch-two-builds":[1],"dispatch-two-builds-go":[1]},"envoy-go-build":{"envoy-go-build":[1],"services":[1]},"envoy-go-checks":{"envoy-go-checks":[1]},"formal-models":{"formal-models":[1]},"lint":{"go-notices":[1]},"pgvector-textsearch-image":{"pgvector-textsearch-image":[1]},"pi-shared":{"pi-shared":[1]},"preview":{"preview":[1]},"text-checks":{"text-checks":[1]},"tool-fallback":{"tool-fallback":[1]},"tool-fallback-arm":{"tool-fallback-arm":[1]},"worker-image":{"worker-image":[1]}}'
 DAEMON_LEGS_WHOLE='whole
 //packages/daemon/...
 -//packages/daemon/internal/daemon:all
@@ -423,6 +490,8 @@ check "go_notices is true: the go-notices unit's _steps targets are reached" "$(
 check "pi-shared does not run: the change reached none of its targets" "$(is "$(value pi_shared)" false)"
 check "tool-fallback does not run" "$(is "$(value tool_fallback)" false)"
 check "dispatch_two_builds and its Go gate are false" "$(is "$(value dispatch_two_builds)/$(value dispatch_two_builds_go)" false/false)"
+check "the unrelated Go leaf selects neither the preview lane nor either image" \
+  "$(is "$(value dispatch_browser_pr)/$(value browser_image)/$(value pgvector_textsearch_image)" false/false/false)"
 check "the build unit runs the binary the tool reached among its patterns" \
   "$(file_is "$reached/envoy-go-build/services.1.txt" //packages/daemon/cmd/legion:legion)"
 check "selector_failed is false" "$(is "$(value selector_failed)" false)"
@@ -439,15 +508,102 @@ check "bazel_units lists the three legs, and no unit the change did not reach" \
 check "and leaves out pi-shared and the tool-fallback jobs" \
   "$(is "$(grep -c 'pi-shared\|tool-fallback' <<<"$(units)")" 0)"
 
-echo "case: merge_group with .github/workflows/release.yaml changed: every job, whole, no query"
+echo "case: merge_group with .github/workflows/release.yaml changed: the query, and no job whole, since no job runs release.yaml"
 root=$(repo mg-workflow)
 change "$root" .github/workflows/release.yaml
-run_select "$root" merge_group "$MERGE_GROUP" go-leaf
+run_select "$root" merge_group "$MERGE_GROUP" release-yaml
+check "exits 0" "$(is "$status" 0)"
+check "plans the query: release.yaml is no workflow ci.yaml calls" "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
+check "  and says so" "$(contains "$out" '^bazel-select plan: query: bazel-diff between the base and the head$')"
+check "  plan.json records the query, the file it changed, and no job whole" \
+  "$(is "$(jq -c '[.mode, .changed_workflows, .whole_jobs]' "$root.run/select/plan.json")" '["query",[".github/workflows/release.yaml"],{}]')"
+check "  and the plan prints no job that runs whole" "$(is "$(contains "$out" '^bazel-select plan: .* runs whole: ')" false)"
+check "the answer runs no job whole" "$(is "$(jq -c .whole "$root.run/select/answer.json")" '{}')"
+check "daemon-go runs the cmd/legion test through its daemon unit" \
+  "$(file_is "$reached/daemon-go/daemon.1.txt" //packages/daemon/cmd/legion:legion_test)"
+check "and its legs unit runs the textcheck test the change reached" \
+  "$(is "$(contains "$(units)" '"daemon-go":{"daemon":\[1\],"legs":\[1\]}')/$(file_is "$reached/daemon-go/legs.1.txt" //packages/daemon/internal/textcheck:textcheck_test)" true/true)"
+check "pi-shared runs: release.yaml is data of its Bun test" "$(is "$(value pi_shared)" true)"
+check "worker_image is the query's answer, false, since release.yaml is no data of the image target" \
+  "$(is "$(value worker_image)/$([ -e "$reached/worker-image/worker-image.1.txt" ] && echo listed || echo unlisted)" false/unlisted)"
+check "and no selector_failed" "$(is "$(value selector_failed)" false)"
+
+echo "case: merge_group with a called workflow changed: the job that calls it whole, the query for the rest"
+root=$(repo mg-called)
+change "$root" .github/workflows/ci-job-daemon-go.yaml
+run_select "$root" merge_group "$MERGE_GROUP" bun-lock
+check "exits 0" "$(is "$status" 0)"
+check "plans the query" "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
+check "  and says so" "$(contains "$out" '^bazel-select plan: query: bazel-diff between the base and the head$')"
+check "plan.json runs daemon-go alone whole, naming the file that changed" \
+  "$(is "$(jq -c .whole_jobs "$root.run/select/plan.json")" '{"daemon-go":".github/workflows/ci-job-daemon-go.yaml, which runs this job, changed"}')"
+check "  and the plan prints it" \
+  "$(contains "$out" '^bazel-select plan: daemon-go runs whole: .github/workflows/ci-job-daemon-go.yaml, which runs this job, changed$')"
+check "the answer runs daemon-go alone whole, for that file" \
+  "$(is "$(jq -c .whole "$root.run/select/answer.json")" '{"daemon-go":".github/workflows/ci-job-daemon-go.yaml, which runs this job, changed"}')"
+check "daemon-go runs whole, its legs on every leg" "$(file_is "$reached/daemon-go/legs.3.txt" "$DAEMON_LEGS_WHOLE")"
+check "  and its daemon unit whole" "$(contains "$(units)" '"daemon-go":{"daemon":\[1\],"legs":\[1,2,3\]}')"
+check "pi-shared runs on the Bun targets the lock change reached" "$(file_is "$reached/pi-shared/pi-shared.1.txt" '//packages/pi-shared:bun_test
+//packages/pi-shared:typecheck')"
+check "and tool-fallback, which the lock change does not reach, stays false" "$(is "$(value tool_fallback)" false)"
+check "and no selector_failed" "$(is "$(value selector_failed)" false)"
+
+echo "case: merge_group with a workflow changed that two called workflows call: each job that runs it whole, and no other"
+# tool-install.yaml is no file ci.yaml calls: both tool-fallback workflows call it, and the plan
+# finds it among the files each of their jobs runs. bazel-diff's answer for a change to
+# release.yaml, another workflow file, stands for the tool's answer here.
+root=$(repo mg-called-twice)
+cat > "$root/.github/workflows/tool-install.yaml" <<'YAML'
+on: workflow_call
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: "true"
+YAML
+for caller in ci-job-tool-fallback.yaml ci-job-tool-fallback-arm.yaml; do
+  printf '  install:\n    uses: ./.github/workflows/tool-install.yaml\n' >> "$root/.github/workflows/$caller"
+done
+git -C "$root" add -A && git -C "$root" commit -qm 'call tool-install.yaml from both tool-fallback workflows' && git -C "$root" tag -f base >/dev/null
+change "$root" .github/workflows/tool-install.yaml
+run_select "$root" merge_group "$MERGE_GROUP" release-yaml
+tool_whole='{"tool-fallback":".github/workflows/tool-install.yaml, which runs this job, changed","tool-fallback-arm":".github/workflows/tool-install.yaml, which runs this job, changed"}'
+check "exits 0" "$(is "$status" 0)"
+check "plans the query" "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
+check "  and says so" "$(contains "$out" '^bazel-select plan: query: bazel-diff between the base and the head$')"
+check "plan.json runs tool-fallback and tool-fallback-arm whole, each for the inner file, and no other job" \
+  "$(is "$(jq -cS .whole_jobs "$root.run/select/plan.json")" "$tool_whole")"
+check "  and the plan prints a line for each, and for no other job" \
+  "$(is "$(grep '^bazel-select plan: .* runs whole: ' <<<"$out" || true)" 'bazel-select plan: tool-fallback runs whole: .github/workflows/tool-install.yaml, which runs this job, changed
+bazel-select plan: tool-fallback-arm runs whole: .github/workflows/tool-install.yaml, which runs this job, changed')"
+check "the answer runs those two whole, for that file, and no other job" \
+  "$(is "$(jq -cS .whole "$root.run/select/answer.json")" "$tool_whole")"
+check "tool_fallback, which both jobs read, is true" "$(is "$(value tool_fallback)" true)"
+check "each runs its unit whole" \
+  "$(is "$(file_is "$reached/tool-fallback/tool-fallback.1.txt" 'whole
+//.github/ci/jobs:tool-fallback_steps')/$(file_is "$reached/tool-fallback-arm/tool-fallback-arm.1.txt" 'whole
+//.github/ci/jobs:tool-fallback-arm_steps')" true/true)"
+check "daemon-go runs the cmd/legion test the tool reached, not whole" \
+  "$(file_is "$reached/daemon-go/daemon.1.txt" //packages/daemon/cmd/legion:legion_test)"
+check "worker_image is the query's answer, false" \
+  "$(is "$(value worker_image)/$([ -e "$reached/worker-image/worker-image.1.txt" ] && echo listed || echo unlisted)" false/unlisted)"
+check "and no selector_failed" "$(is "$(value selector_failed)" false)"
+
+echo "case: merge_group with ci.yaml changed: every job, whole, no query"
+root=$(repo mg-ci)
+change "$root" .github/workflows/ci.yaml
+run_select "$root" merge_group "$MERGE_GROUP" go-leaf OUTCOMES="plan=success setup=skipped affected=skipped"
 check "exits 0" "$(is "$status" 0)"
 check "plans no query" "$(is "$(plan_value mode)/$(plan_value query)" workflow/)"
+check "  and says why: the group changes ci.yaml, which every job reads" \
+  "$(contains "$out" '^bazel-select plan: workflow: this merge group changes .github/workflows/ci.yaml under .github/workflows/$')"
+check "  plan.json records the mode and the why, and runs no job whole apart from the mode" \
+  "$(is "$(jq -c '[.mode, .why, .whole_jobs]' "$root.run/select/plan.json")" '["workflow","this merge group changes .github/workflows/ci.yaml under .github/workflows/",{}]')"
+check "the answer runs every job whole, for that reason" \
+  "$(is "$(jq -c '[(.whole | keys), ([.whole[]] | unique)]' "$root.run/select/answer.json")" "[$(jq -c keys <<<"$WHOLE_UNITS"),[\"this merge group changes .github/workflows/ci.yaml under .github/workflows/\"]]")"
 check "every output is true" "$(every_output_true)"
 check "every unit runs whole, on every leg" "$(is "$(units)" "$WHOLE_UNITS")"
-check "  worker-image, the job a merge group's first attempt alone runs, among them: the workflow rule starts it whole" \
+check "  worker-image, the job a merge group's first attempt alone runs, among them: the workflow mode starts it whole" \
   "$(is "$(value worker_image)/$(file_is "$reached/worker-image/worker-image.1.txt" 'whole
 //packages/daemon:worker_image')" true/true)"
 check "a whole leg's file is the line whole and the unit's patterns" "$(file_is "$reached/daemon-go/legs.2.txt" "$DAEMON_LEGS_WHOLE")"
@@ -502,20 +658,27 @@ check "the daemon's job runs: the entry ahead's change reached its legs unit's t
   "$(is "$(value daemon_go_tests)" true)"
 check "  and selector_failed is false" "$(is "$(value selector_failed)" false)"
 
-echo "case: merge_group behind a group that changes a workflow file: every job, whole, no query"
-# A workflow is no input of the targets that run the job it defines, so the plan's workflow rule
-# runs every job whole; it diffs from the plan's base, so the entry ahead's workflow file counts.
+echo "case: merge_group behind a group that changes a workflow no job runs: the query from main's commit, and no job whole"
+# A workflow is no input of the targets that run the job it defines, so the plan runs whole each
+# job whose own workflow changed; it diffs from the plan's base, so the entry ahead's workflow file
+# counts. The entry ahead changes release.yaml, which no job of ci.yaml runs, so no job runs whole,
+# and the daemon's job runs the tests the group's own entry, the Go leaf, reached.
 queue mg-behind-workflow .github/workflows/release.yaml packages/daemon/internal/lookpath/lookpath.go
 base_step "$root"
 check "the base step prints main's commit under the group, not E1" "$(is "$base_sha" "$(git -C "$root" rev-parse base)")"
 run_select "$root" merge_group "$GROUP_BEHIND" go-leaf BASE="$base_sha"
 check "exits 0" "$(is "$status" 0)"
-check "plans no query: the workflow rule" "$(is "$(plan_value mode)/$(plan_value query)" workflow/)"
+check "plans the query" "$(is "$(plan_value mode)/$(plan_value query)" query/true)"
+check "  from main's commit" \
+  "$(is "$(plan_value base)/$(jq -r .base "$root.run/select/plan.json")" "$base_sha/$base_sha")"
+check "  and says so" "$(contains "$out" '^bazel-select plan: query: bazel-diff between the base and the head$')"
 check "  naming the file the entry ahead changed" \
   "$(is "$(jq -c .changed_workflows "$root.run/select/plan.json")" '[".github/workflows/release.yaml"]')"
-check "every output is true" "$(every_output_true)"
-check "every unit runs whole, on every leg" "$(is "$(units)" "$WHOLE_UNITS")"
-check "calls no Bazel" "$(is "$queries" 0)"
+check "no job runs whole: not in plan.json, and not in the answer" \
+  "$(is "$(jq -c .whole_jobs "$root.run/select/plan.json")/$(jq -c .whole "$root.run/select/answer.json")" '{}/{}')"
+check "the daemon's job runs: its three legs hold the tests the leaf reached, not the unit whole" \
+  "$(is "$(cat "$reached/daemon-go/legs.1.txt" "$reached/daemon-go/legs.2.txt" "$reached/daemon-go/legs.3.txt" 2>/dev/null)" "$expected")"
+check "  daemon_go_tests is true, and selector_failed is false" "$(is "$(value daemon_go_tests)/$(value selector_failed)" true/false)"
 run_select "$root" merge_group "$GROUP_BEHIND" go-leaf BASE="$ahead"
 check "control: measured from E1, the event's base_sha, the plan queries, so the group would run its own entry's targets alone" \
   "$(is "$(plan_value mode)/$(jq -c .changed_workflows "$root.run/select/plan.json")" "query/[]")"
@@ -552,7 +715,7 @@ check "daemon-go runs the cmd/legion test through its daemon unit" \
   "$(file_is "$reached/daemon-go/daemon.1.txt" //packages/daemon/cmd/legion:legion_test)"
 check "and its legs unit runs the textcheck test the change reached" "$(contains "$(units)" '"daemon-go":{"daemon":\[1\],"legs":\[1\]}')"
 check "pi-shared runs: release.yaml is data of its Bun test" "$(is "$(value pi_shared)" true)"
-check "the merge group's workflow rule does not apply: worker_image is the query's answer, false, since release.yaml is no data of the image target" \
+check "release.yaml runs no job whole: worker_image is the query's answer, false, since release.yaml is no data of the image target" \
   "$(is "$(value worker_image)/$([ -e "$reached/worker-image/worker-image.1.txt" ] && echo listed || echo unlisted)" false/unlisted)"
 
 echo "case: pull_request_review (large-pr-lanes.yaml's call): the pull request's rules and the query"
@@ -565,14 +728,14 @@ check "the event fields keep the event and the pull request's labels" \
   "$(is "$(jq -c '[.event_name, .pull_request.labels]' "$root.run/event-fields.json")" '["pull_request_review",["large-pr"]]')"
 check "daemon-go runs on the reached tests" "$(is "$(value daemon_go_tests)" true)"
 
-echo "case: pull_request_review with release.yaml changed: the pull request's workflow rule, not the merge group's"
+echo "case: pull_request_review with release.yaml changed: the pull request's workflow rule, which a merge group takes too"
 root=$(repo review-release)
 change "$root" .github/workflows/release.yaml
 run_select "$root" pull_request_review "$PULL_REQUEST" release-yaml
 check "plans the query" "$(is "$(plan_value mode)" query)"
 check "and starts no job whole" "$(is "$(jq '.whole | length' "$root.run/select/answer.json")" 0)"
 
-echo "case: workflow_dispatch of a branch, without every-job: the query, and the pull request's workflow rule"
+echo "case: workflow_dispatch of a branch, without every-job, with ci.yaml changed: the workflow mode, and every job whole"
 root=$(repo dispatch-branch)
 change "$root" .github/workflows/ci.yaml
 run_select "$root" workflow_dispatch '{"inputs": {"every-job": "false", "migration-base": "", "two-builds-previous": ""}, "ref": "refs/heads/x"}' go-leaf
@@ -674,6 +837,8 @@ check "bazel_units lists the two-build job's units alone, whole" \
   "$(is "$(units)" '{"dispatch-two-builds":{"dispatch-two-builds":[1],"dispatch-two-builds-go":[1]}}')"
 check "no query ran" "$(is "$queries" 0)"
 check "formal_models is false" "$(is "$(value formal_models)" false)"
+check "the preview lane and both images stay false in two-builds-alone mode" \
+  "$(is "$(value dispatch_browser_pr)/$(value browser_image)/$(value pgvector_textsearch_image)" false/false/false)"
 
 echo "case: workflow_dispatch with formal-models-deep: the formal-models job alone, whole"
 # A deep dispatch, with or without formal-models-models, runs formal-models alone at the depth
@@ -694,6 +859,8 @@ check "its leg's file is the unit's patterns, whole" \
 //.github/ci/jobs:formal-models_steps')"
 check "no query ran" "$(is "$queries" 0)"
 check "and no selector_failed" "$(is "$(value selector_failed)" false)"
+check "the preview lane and both images stay false in formal-models-alone mode" \
+  "$(is "$(value dispatch_browser_pr)/$(value browser_image)/$(value pgvector_textsearch_image)" false/false/false)"
 
 echo "case: a base with no MODULE.bazel: every job, whole, no query, no selector_failed"
 root=$(repo no-module no-module)
@@ -804,6 +971,107 @@ check "and its leg file is not written" \
   "$([ ! -f "$reached/dispatch-two-builds/dispatch-two-builds.1.txt" ] && echo true || echo false)"
 check "a partially reached sibling unit runs only its reached target, not whole" \
   "$(file_is "$reached/dispatch-two-builds/partial.1.txt" //packages/pi-shared:bun_test)"
+
+echo "case: an unrelated pull request or merge group selects neither preview nor image work"
+root=$(repo preview-images-unrelated)
+change "$root" README.md
+fixture="$work/unrelated"
+: > "$fixture.reached.txt"
+: > "$fixture.bazel-diff.txt"
+for event in pull_request merge_group; do
+  if [ "$event" = pull_request ]; then event_json=$PULL_REQUEST; else event_json=$MERGE_GROUP; fi
+  run_select "$root" "$event" "$event_json" "$fixture"
+  check "$event: exits 0 in query mode without selector_failed" \
+    "$(is "$status/$(plan_value mode)/$(value selector_failed)" 0/query/false)"
+  check "  preview and both image outputs are false" \
+    "$(is "$(value dispatch_browser_pr)/$(value browser_image)/$(value pgvector_textsearch_image)" false/false/false)"
+  check "  no unit is listed" "$(is "$(units)" '{}')"
+done
+
+echo "case: a reached ask-card target selects its modelled preview unit without its siblings or images"
+root=$(repo preview-ask-card)
+change "$root" README.md
+fixture="$work/ask-card"
+printf '//packages/dispatch:e2e_ask_card\n' > "$fixture.reached.txt"
+cp "$fixture.reached.txt" "$fixture.bazel-diff.txt"
+run_select "$root" pull_request "$PULL_REQUEST" "$fixture"
+check "exits 0 in query mode without selector_failed" \
+  "$(is "$status/$(plan_value mode)/$(value selector_failed)" 0/query/false)"
+check "dispatch_browser_pr is true" "$(is "$(value dispatch_browser_pr)" true)"
+check "only ask-card is listed among the preview lane's units" \
+  "$(is "$(jq -c '.["dispatch-browser-pr"]' <<<"$(units)")" '{"ask-card":[1]}')"
+check "its reached file holds the ask-card test, not a whole-unit marker" \
+  "$(file_is "$reached/dispatch-browser-pr/ask-card.1.txt" //packages/dispatch:e2e_ask_card)"
+check "neither image is selected" "$(is "$(value browser_image)/$(value pgvector_textsearch_image)" false/false)"
+
+echo "case: each reached image target selects only its own modelled image unit"
+root=$(repo image-targets)
+change "$root" README.md
+fixture="$work/image-target"
+for image in browser pgvector_textsearch; do
+  target="//:${image}_image"
+  job="${image//_/-}-image"
+  printf '%s\n' "$target" > "$fixture.reached.txt"
+  cp "$fixture.reached.txt" "$fixture.bazel-diff.txt"
+  for event in pull_request merge_group; do
+    if [ "$event" = pull_request ]; then event_json=$PULL_REQUEST; else event_json=$MERGE_GROUP; fi
+    run_select "$root" "$event" "$event_json" "$fixture"
+    check "$event, $target: exits 0 in query mode without selector_failed" \
+      "$(is "$status/$(plan_value mode)/$(value selector_failed)" 0/query/false)"
+    check "  only $job is listed" "$(is "$(units)" "{\"$job\":{\"$job\":[1]}}")"
+    check "  its own output is true" "$(is "$(value "${image}_image")" true)"
+    check "  exactly one image output is true" \
+      "$(is "$(value browser_image) $(value pgvector_textsearch_image)" "$([ "$image" = browser ] && echo 'true false' || echo 'false true')")"
+    check "  the image file holds only the reached target" "$(file_is "$reached/$job/$job.1.txt" "$target")"
+    check "  the preview lane stays false" "$(is "$(value dispatch_browser_pr)" false)"
+  done
+done
+
+echo "case: preview and image step-context targets select their caller whole without selecting the other callers"
+root=$(repo preview-image-steps)
+change "$root" README.md
+fixture="$work/preview-image-steps"
+for job in dispatch-browser-pr browser-image pgvector-textsearch-image; do
+  printf '//.github/ci/jobs:%s_steps\n' "$job" > "$fixture.reached.txt"
+  cp "$fixture.reached.txt" "$fixture.bazel-diff.txt"
+  run_select "$root" pull_request "$PULL_REQUEST" "$fixture"
+  check "$job: exits 0 without selector_failed" "$(is "$status/$(value selector_failed)" 0/false)"
+  check "  only its own caller is whole" \
+    "$(is "$(jq -c '.whole | keys' "$root.run/select/answer.json")" "[\"$job\"]")"
+  check "  its output is true" "$(is "$(value "${job//-/_}")" true)"
+  if [ "$job" = dispatch-browser-pr ]; then
+    check "  every preview unit and shard leg is listed" \
+      "$(is "$(units)" '{"dispatch-browser-pr":{"ask-card":[1],"embedder":[1],"references":[1],"shard":[1,2]}}')"
+    check "  ask-card runs its test whole" "$(file_is "$reached/$job/ask-card.1.txt" 'whole
+//packages/dispatch:e2e_ask_card')"
+    check "  the last shard leg runs its patterns whole" "$(file_is "$reached/$job/shard.2.txt" 'whole
+//packages/dispatch:e2e_pull_request_shard_1
+//packages/dispatch:e2e_pull_request_shard_2')"
+    check "  neither image output is true" "$(is "$(value browser_image)/$(value pgvector_textsearch_image)" false/false)"
+  else
+    check "  only its own image unit is listed" "$(is "$(units)" "{\"$job\":{\"$job\":[1]}}")"
+    check "  the image unit runs the image target and step context whole" \
+      "$(file_is "$reached/$job/$job.1.txt" "whole
+//:${job//-/_}
+//.github/ci/jobs:${job}_steps")"
+    check "  the preview lane stays false" "$(is "$(value dispatch_browser_pr)" false)"
+  fi
+done
+
+echo "case: shared image setup reaches both step-context targets, and neither preview lane unit"
+root=$(repo shared-image-steps)
+change "$root" README.md
+fixture="$work/shared-image-steps"
+printf '//.github/ci/jobs:browser-image_steps\n//.github/ci/jobs:pgvector-textsearch-image_steps\n' > "$fixture.reached.txt"
+cp "$fixture.reached.txt" "$fixture.bazel-diff.txt"
+run_select "$root" pull_request "$PULL_REQUEST" "$fixture"
+check "exits 0 without selector_failed" "$(is "$status/$(value selector_failed)" 0/false)"
+check "both image units are listed, and no other job" \
+  "$(is "$(units)" '{"browser-image":{"browser-image":[1]},"pgvector-textsearch-image":{"pgvector-textsearch-image":[1]}}')"
+check "both image callers run whole" \
+  "$(is "$(jq -c '.whole | keys' "$root.run/select/answer.json")" '["browser-image","pgvector-textsearch-image"]')"
+check "both image outputs are true and the preview output false" \
+  "$(is "$(value browser_image)/$(value pgvector_textsearch_image)/$(value dispatch_browser_pr)" true/true/false)"
 
 echo "case: a change no target reads: no job runs, and no leg starts"
 root=$(repo nothing)
@@ -988,6 +1256,10 @@ check "a second unit of the sub-job gets its own step, a build" \
   "$(is "$(jq -c '.["daemon-go"].services.runs[0].steps' <<<"$units_out")" '[{"command":"build","flags":[]}]')"
 check "an inline job of ci.yaml that sets no Bazel up says so, and runs its unit with no step" \
   "$(is "$(jq -c '.["text-checks"]["text-checks"].runs | map([.workflow, .setup_bazel, .restore_cache, .steps])' <<<"$units_out")" '[[".github/workflows/ci.yaml",false,false,[]]]')"
+check "ask-card is inventoried as a modelled preview unit with its own target" \
+  "$(is "$(jq -c '.["dispatch-browser-pr"]["ask-card"].patterns' <<<"$units_out")" '["//packages/dispatch:e2e_ask_card"]')"
+check "both image units retain the same prepare job in their shared workflow" \
+  "$(is "$(jq -c '[.["browser-image"]["browser-image"], .["pgvector-textsearch-image"]["pgvector-textsearch-image"]] | map(.runs | map([.workflow, .job]))' <<<"$units_out")" '[[[".github/workflows/ci-image-build.yaml","prepare"]],[[".github/workflows/ci-image-build.yaml","prepare"]]]')"
 # setup-bazel with restore-cache: 'false' reports setup_bazel=true and restore_cache=false.
 cat > "$root/.github/workflows/ci-job-tool-fallback.yaml" <<'YAML'
 on: workflow_call
@@ -1105,7 +1377,7 @@ root=$(repo batched)
 change "$root" packages/daemon/internal/lookpath/lookpath.go
 run_select "$root" merge_group "$MERGE_GROUP" go-leaf
 check "exits 0" "$(is "$status" 0)"
-check "runs two whole-graph queries for all twelve units (tests + build unit)" "$(is "$queries" 2)"
+check "runs two whole-graph queries for all units (tests + build unit)" "$(is "$queries" 2)"
 check "the two queries are tests(//...) and //..." \
   "$(is "$(tr '\n' '|' < "$root.run/queries.log")" 'tests("//...")|"//..."|')"
 # When the build unit's job runs whole (workflow changed on a PR), only the single tests(//...) query runs.

@@ -597,8 +597,21 @@ func likeLiteral(text string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text)
 }
 
+// asks reports whether block asks content, an ask row's wording: the same question, options,
+// multiple and urgency. Both sides are read with line feeds. The block's text reads each carriage
+// return as a line feed where it is read out of the tree (parseAskBlockLeniently, optionOfItem),
+// and a row written before that read can hold the raw CR that a character reference such as
+// `&#13;` in its block decodes to, so the row's question and each option's label and description
+// are read through pmdoc.LineFeeds too. Read raw, such a row would never match its own block
+// again: settlement would take the block's text into an open row as an edit nobody made, fail to
+// write a decided row's wording back (writeDecidedWording), and the carry would read the block as
+// disagreeing with its row (askAgreesWithItsNode). Text that holds no CR is compared as it stands.
 func (block askBlock) asks(content model.AskEditPrevious) bool {
-	return block.question == content.Question && slices.Equal(block.options, content.Options) &&
+	return block.question == pmdoc.LineFeeds(content.Question) &&
+		slices.EqualFunc(block.options, content.Options, func(read, stored model.AskOption) bool {
+			return read.ID == stored.ID && read.Label == pmdoc.LineFeeds(stored.Label) &&
+				read.Description == pmdoc.LineFeeds(stored.Description)
+		}) &&
 		block.multiple == content.Multiple && block.urgency == content.Urgency
 }
 

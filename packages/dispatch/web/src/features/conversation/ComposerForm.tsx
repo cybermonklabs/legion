@@ -20,8 +20,9 @@ export function ComposerForm({
   readonly ariaLabel: string;
   readonly children: ReactNode;
   readonly className: string;
-  /** The form's ref, a callback that tracks the form so the Inbox can land the focus once the
-   *  reader's own send takes its row away (`useSendFormRef`). */
+  /** The form's ref, a callback that tracks the form so the Inbox can land the focus if the form
+   *  goes while the reader's own send is out, as when another write takes its row away
+   *  (`useSendFormRef`); the reader's own reply keeps its row. */
   readonly formRef: Ref<HTMLFormElement>;
   readonly frame: string | undefined;
   readonly frameRef: RefObject<HTMLDivElement | null>;

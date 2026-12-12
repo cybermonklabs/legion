@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -224,7 +225,8 @@ func (s *server) putIssueStepRatingFrom(w http.ResponseWriter, r *http.Request, 
 	write := input.write()
 	write.Rating = &workflowstore.StepRating{Rating: *input.Rating}
 	if input.RatingReason != nil {
-		write.Rating.Reason = *input.RatingReason
+		// Stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores is.
+		write.Rating.Reason = pmdoc.LineFeeds(*input.RatingReason)
 	}
 	s.writeIssueStep(w, r, write, actor, key, unmade, unchanged)
 }
@@ -286,6 +288,9 @@ func (s *server) putIssueStepCommits(w http.ResponseWriter, r *http.Request) {
 	actor, key, ok := s.requireIssueDaemon(w, r, input.Actor, "a step record")
 	if !ok {
 		return
+	}
+	if input.FixCheck != nil {
+		warnOfALoneCR(r, "fix_check", *input.FixCheck)
 	}
 	write := input.identityWrite()
 	write.StartCommit, write.EndCommit, write.FixCheck = input.StartCommit, input.EndCommit, input.FixCheck

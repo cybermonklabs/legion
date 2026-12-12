@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -764,6 +765,89 @@ func TestProjectRecordsExpediteWakesOnlyWhenItMovedARow(t *testing.T) {
 	expedite(false)
 	if len(wakes) != 0 {
 		t.Fatalf("wakes after a no-op expedite = %v, want none", wakes)
+	}
+}
+
+// An unlabelled todo event creates a held intent through admission's real waking store. A
+// no-controller paying pass consumes it, and that commit must wake its lane so the empty lane
+// retires and stops its far-future timer. A rolled-back payment leaves both the row and its
+// existing timer held. Neither the future timer nor the sweep is fired in this proof.
+func TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	clock := microClock()
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", log: quietLogger()}
+	records := wakingRecords(runner)
+	runner.records = records
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock.Now}, quietLogger())
+	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
+	admission.UseClock(clock.Now)
+	runLanes(t, runner, clock)
+
+	const issue = "LEGION-208"
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "held-todo", intake.DispatchIssue{Key: issue, Seq: 1,
+		Type: "issue.updated", Status: "todo", Title: "An unlabelled todo", ResolvedRepo: "acme/widgets"}, admission); err != nil {
+		t.Fatalf("commit the todo event: %v", err)
+	}
+	heldWait := record.TodoHeldAt.Sub(clock.Now())
+	testwait.Eventually(t, "the todo lane armed its held-row timer", func() bool {
+		live, total := clock.armed(heldWait)
+		return liveLanes(runner) == 1 && live == 1 && total == 1
+	})
+	var heldID int64
+	var next time.Time
+	if err := pool.QueryRow(ctx, `select id, next_at from outbox
+		where kind = 'controller_notice' and issue = $1 and payload->>'kind' = 'todo'`, issue).Scan(&heldID, &next); err != nil {
+		t.Fatalf("read the held intent: %v", err)
+	}
+	if !next.Equal(record.TodoHeldAt) {
+		t.Fatalf("todo row is due %s, want held at %s", next, record.TodoHeldAt)
+	}
+	abort := errors.New("abort the paying pass")
+	if _, err := intake.ApplyFact(ctx, pool, "owed-pass", "consume-todo", intake.OwedPass{}, admission,
+		applyFunc(func(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+			var left bool
+			if err := tx.QueryRow(ctx, "select exists(select 1 from outbox where id = $1)", heldID).Scan(&left); err != nil {
+				return intake.Result{}, err
+			}
+			if left {
+				t.Fatal("the paying pass did not consume its held intent before the rollback")
+			}
+			return intake.Result{}, abort
+		})); !errors.Is(err, abort) {
+		t.Fatalf("aborted payment returned %v, want %v", err, abort)
+	}
+	var afterID int64
+	if err := pool.QueryRow(ctx, `select id, next_at from outbox
+		where kind = 'controller_notice' and issue = $1 and payload->>'kind' = 'todo'`, issue).Scan(&afterID, &next); err != nil {
+		t.Fatalf("read the held intent after rollback: %v", err)
+	}
+	if afterID != heldID || !next.Equal(record.TodoHeldAt) {
+		t.Fatalf("rollback left todo row %d due %s, want original row %d still held", afterID, next, heldID)
+	}
+	if live, total := clock.armed(heldWait); live != 1 || total != 1 || liveLanes(runner) != 1 {
+		t.Fatalf("rollback left %d live held timers of %d armed and %d lanes, want the original timer and lane", live, total, liveLanes(runner))
+	}
+	if owed, paid, _ := admission.OwedPasses(); owed != 1 || paid != 0 {
+		t.Fatalf("rollback left owed=%d paid=%d, want 1, 0", owed, paid)
+	}
+
+	if result, err := intake.ApplyFact(ctx, pool, "owed-pass", "consume-todo", intake.OwedPass{}, admission); err != nil || result.Duplicate {
+		t.Fatalf("commit the paying pass: %+v, %v; want a new committed payment", result, err)
+	}
+	testwait.Eventually(t, "the consumed todo's lane retired and stopped its held timer", func() bool {
+		live, _ := clock.armed(heldWait)
+		return liveLanes(runner) == 0 && live == 0 && outboxRowsOf(t, pool, issue) == 0
+	})
+	if owed, paid, _ := admission.OwedPasses(); owed != 1 || paid != 1 {
+		t.Fatalf("committed payment left owed=%d paid=%d, want 1, 1", owed, paid)
+	}
+	if _, total := clock.armed(heldWait); total != 1 {
+		t.Fatalf("the held timer was armed %d times, want once and stopped without firing", total)
+	}
+	if live, total := clock.armed(runner.sweepInterval()); live != 1 || total != 1 {
+		t.Fatalf("sweep timers: %d live of %d armed, want the original unfired sweep", live, total)
 	}
 }
 
