@@ -175,15 +175,11 @@ func membershipMaintenanceWrites(t *testing.T, db *pgx.Conn, id, name string) bo
 }
 func membershipMigrationWriters(t *testing.T, db *pgx.Conn, source string) bool {
 	t.Helper()
-	// 0026's final kind constraint has already removed 'vm' from this schema.
-	// Exercise that refusal rather than replaying its retirement CTE over zero
-	// rows. Its supported request-ending/terminal-event paths are covered by the
-	// native ending writers; here 0033 gets fresh, undismissed inputs for BOTH
-	// of its data statements, and maintenance changes those same live sources.
-	_, vmErr := db.Exec(t.Context(), `update enrollments set kind='vm'where id=(select id from enrollments limit 1)`)
-	if membershipSQLState(vmErr) != "23514" {
-		return false
-	}
+	// 0026 never runs after the cutover: the kind check it narrows refuses every
+	// vm row it retires, so history/migration_0026 runs it where it ran, on its
+	// own database. 0033's two data statements still find targets in the final
+	// schema, so each runs here on fresh, undismissed inputs, and maintenance
+	// changes those same live sources.
 	id, request := membershipRaceRecord(t, db, "agent_secret")
 	membershipSQL(t, db, `update requests set state='expired',pending_expires_at=now()-interval '1 hour',decided_at=now()where id=$1`, request)
 	machineID, _ := membershipRaceRecord(t, db, "launcher_credential")

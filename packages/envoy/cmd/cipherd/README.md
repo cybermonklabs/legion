@@ -339,15 +339,40 @@ an independently authenticated restricted login, with only its inventoried grant
 The separate `psql` refusal check supplies TCP connection settings through libpq
 environment variables, never a credential-bearing argument or `SET ROLE`.
 Maintenance operations retain the existing owner actor rather than granting DDL to that login.
-The current enrollment constraint refuses `kind='vm'`, so the maintenance row
-checks that refusal rather than replaying 0026's retirement over an empty target.
-It runs both 0033 dismissal INSERTs on fresh expired source rows and exercises
-nonempty request, event and dismissal maintenance paths.
+The combined `migration_0026_0033_and_maintenance_sql` writer row runs both 0033 dismissal
+INSERTs on fresh, undismissed expired source rows, each changing at least one row, and
+exercises nonempty request, event and dismissal maintenance paths.
+For 0026 its evidence names `history/migration_0026`: 0026 never runs after the cutover,
+since the kind check it narrows refuses every `vm` row it retires.
+
+`history/migration_0026` runs 0026 where it ran, on a disposable database of its own.
+The retained source's real files through 0025 run there in one transaction, each recorded
+after it runs under the identity the runner records.
+That database then gets a live `vm` enrollment with a live grant, a pending request due an
+hour ahead on the database's clock and linked to its immutable record, and a live `session`
+enrollment as the control.
+The label's own `bin/broker migrate` applies 0026, every later file and the membership
+phase, as the login and under the 1,800-second end of every other migrate of the driver.
+The row reads each of 0026's effects on its own: the retired `vm` enrollment, the revoked
+grant, the cancelled request's decision fields, its cancelled event and both audit rows, each
+with the broker as actor and 0026's reason, and the session's earlier fields unchanged.
+It then requires every file recorded, a valid ready readback, the eleven valid indexes, a
+computed anchor equal to its sources for every record, active entries exactly the nonempty
+anchors, and the cancelled record's computed, empty anchor: that request is on no list, so
+only its anchor shows that initialization reached it.
+Its evidence keeps the sources and recorded file identities before and after the command,
+never the signed body, and the command's PID, exit, duration and readback.
+The collector keeps the migrate command's native phase error separately from its seven
+structured report fields; missing, duplicate or malformed report fields still invalidate
+the readback, and an error cannot accompany a valid success.
 
 Build mode also retains separate `early-checkpoint`, `early-ready`, `stale-backfill`,
 `missing-old-trigger`, `second-pool-acquisition`, `boot-backfill`, `ignored-cancellation`,
 `early-seed-trigger`, `long-source-lock`, `waiting-backfill`, `explicit-unready-page`,
-`silent-fallback`, `false-success` and `phase-local-deadline-reset` control inputs.
+`silent-fallback`, `false-success`, `phase-local-deadline-reset` and
+`historical-0026-omission` control inputs.
+`historical-0026-omission` changes only `initializePendingMembership`'s seed SELECT, which
+then skips every record linked to a cancelled request, and must fail `history/migration_0026`.
 Run a control with its own retained `bin/driver`, `MEMBERSHIP_LABEL` and `MEMBERSHIP_INPUTS`,
 and a fresh capture directory, using the same named test.
 Its nonzero native test exit is not sufficient evidence.

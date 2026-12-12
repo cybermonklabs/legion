@@ -57,6 +57,9 @@ func (s *membershipSuite) run(t *testing.T) {
 	if s.e.label == "head" || s.e.label == "early-seed-trigger" {
 		t.Run("compatibility_insert_history", func(t *testing.T) { s.compatibilityHistory(t) })
 	}
+	if s.selected("history/migration_0026") {
+		t.Run("history_migration_0026", func(t *testing.T) { s.migrationTwentySixHistory(t) })
+	}
 	if s.e.label == "head" || s.e.label == "missing-old-trigger" || s.e.label == "long-source-lock" {
 		t.Run("old_head_backfill_writers", func(t *testing.T) { s.onlineWriters(t) })
 	}

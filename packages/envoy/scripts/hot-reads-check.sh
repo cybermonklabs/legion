@@ -54,7 +54,8 @@ CONTROLS = {
     "membership-migrate": ["early-checkpoint", "early-ready", "stale-backfill", "missing-old-trigger",
                            "second-pool-acquisition", "boot-backfill", "ignored-cancellation",
                            "early-seed-trigger", "long-source-lock", "waiting-backfill",
-                           "explicit-unready-page", "silent-fallback", "false-success", "phase-local-deadline-reset"],
+                           "explicit-unready-page", "silent-fallback", "false-success", "phase-local-deadline-reset",
+                           "historical-0026-omission"],
 }
 DRIVERS = {
     "pending": ("PENDING", "TestCipherdPendingProcess", "15m"),
