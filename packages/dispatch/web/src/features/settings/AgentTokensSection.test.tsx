@@ -14,15 +14,14 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import type {
-  AgentToken,
-  CreatedAgentToken,
-  DispatchScope,
-  DispatchTokenScope,
-} from "../../api/types";
+import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
+import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AgentTokensSection } from "./AgentTokensSection";
+
+type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -237,7 +236,7 @@ test("a token's row shows the scopes it holds, and each change sends the whole s
   const personOnly: AgentToken = { ...token, scopes: ["person"] };
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([personOnly]);
   const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-    async (id: string, scopes: DispatchScope[]) => ({ ...personOnly, id, scopes })
+    async (id: string, scopes: WritingTokenScope[]) => ({ ...personOnly, id, scopes })
   );
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -647,6 +646,34 @@ test("the token table's box takes tabindex -1 while a token is live, and none wh
   }
 });
 
+// A new token's settings are drawn as two code blocks, which scroll sideways once a line runs
+// past a narrow screen, and Firefox makes a box that scrolls a Tab stop of its own: each block is
+// then a region named as a code block. The test's DOM loads no stylesheet and lays nothing out,
+// so the case gives the blocks their scroll and their overflow.
+test("each block of a new token's settings is a region named as code while its lines run past it", async () => {
+  const user = userEvent.setup();
+  const sheet = document.createElement("style");
+  sheet.textContent = ".overflow-x-auto{overflow-x:auto}";
+  document.head.append(sheet);
+  const unstub = overflowing("pre");
+  const createAgentToken = answerMints();
+  const restore = renderMintForm();
+  try {
+    await pressNewToken(user, "reviewer");
+    await screen.findByText(MINTED);
+    // The blocks are named in the microtask after the commit that draws them.
+    await act(async () => {});
+    const blocks = screen.getAllByRole("region", { name: SCROLLER_LABELS.code });
+    expect(blocks).toHaveLength(2);
+    expect(blocks).toEqual([...document.querySelectorAll("pre")]);
+  } finally {
+    restore();
+    createAgentToken.mockRestore();
+    unstub();
+    sheet.remove();
+  }
+});
+
 // Settings offers Set P0, the scope a priority of 0 needs, only where Dispatch says the person at
 // the browser holds it: the section reads `GET /api/v1/whoami` and draws the box, on the mint form
 // and on the row of each token that writes, once its scopes name p0. While that read has not
@@ -802,7 +829,7 @@ test("with whoami naming p0, a writing token's row shows Set P0 as the token hol
   const user = userEvent.setup();
   answerWhoami(NAMES_P0);
   const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-    async (id: string, scopes: DispatchScope[]) => ({ ...token, id, scopes })
+    async (id: string, scopes: WritingTokenScope[]) => ({ ...token, id, scopes })
   );
   const restore = renderMintForm([token, holdsP0]);
 
@@ -841,7 +868,7 @@ for (const [state, answer, held] of [
     const user = userEvent.setup();
     const whoami = answerWhoami(answer, { held });
     const setAgentTokenScopes = spyOn(api, "setAgentTokenScopes").mockImplementation(
-      async (id: string, scopes: DispatchScope[]) => ({ ...holdsP0, id, scopes })
+      async (id: string, scopes: WritingTokenScope[]) => ({ ...holdsP0, id, scopes })
     );
     const restore = renderMintForm([holdsP0]);
 

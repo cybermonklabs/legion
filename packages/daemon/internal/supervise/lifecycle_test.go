@@ -45,7 +45,7 @@ func (s *epochStore) CheckLaunch(_ context.Context, c Claim) error {
 		return treelifecycle.ErrCleanupReserved
 	}
 	if c.TreeEpoch != s.epoch {
-		return fmt.Errorf("bound epoch %d is stale; current is %d", c.TreeEpoch, s.epoch)
+		return fmt.Errorf("bound epoch %d is stale; current is %d: %w", c.TreeEpoch, s.epoch, treelifecycle.ErrEpochStale)
 	}
 	return nil
 }

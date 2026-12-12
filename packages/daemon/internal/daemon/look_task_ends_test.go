@@ -139,6 +139,7 @@ func (r *lookEndsRig) apply(id string, fact intake.Fact) {
 	if err != nil || res.Refusal != nil {
 		r.t.Fatalf("apply %s = %#v, %v", id, res, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.handlers...)
 }
 
 func (r *lookEndsRig) drain() {

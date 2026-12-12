@@ -547,8 +547,8 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
-	if reason, below := r.floorDrift(annotations); below {
-		drifted = append(drifted, reason)
+	if floor, below := r.floorDrift(annotations); below {
+		drifted = append(drifted, floor)
 	}
 	return drifted, nil
 }
@@ -565,10 +565,11 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
 // (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. TaskBranch is
 // the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
-// BelowTaskBranch), and MergedHeads the first whose pods' shim and launcher leave a workspace
-// read's merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads,
-// BelowMergedHeads); zero holds no pod below either.
-type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads int }
+// BelowTaskBranch), MergedHeads the first whose pods' shim and launcher leave a workspace read's
+// merged heads out of the work they count (api.DaemonAPIWorkspaceMergedHeads, BelowMergedHeads),
+// and ResumeInCWD the task-branch entry, from which pods' Oh My Pi is known to take --resume-in-cwd
+// (api.DaemonAPITaskBranchAdoption, BelowResumeInCWD); zero holds no pod below any of them.
+type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ResumeInCWD int }
 
 // floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
 // whether the pod was made below the floor, by the floor rule (Contracts.Below) under this
@@ -588,9 +589,8 @@ type PodContract struct {
 }
 
 // Below is the floor's reason for pod, whose template records its maker's contract, and whether
-// the pod was made below c's floor: the one floor rule, which the drift read (floorDrift), a
-// reviewer's launch (reviewerAwaitsFloor) and the daemon's reviewer rule (internal/daemon's
-// reviewerPods) each read. A pod that records no contract counts as made at the first floor, so
+// the pod was made below c's floor, as the drift read (floorDrift) checks for every role.
+// A pod that records no contract counts as made at the first floor, so
 // the move onto the release that began the record replaces no pod, and a later floor above the
 // first replaces such a pod. A pod recorded above this daemon's own contract, after a pin moved
 // back, is above the floor and gets no reason: a newer daemon's pod is no pod this one has
@@ -628,6 +628,18 @@ func (c Contracts) BelowTaskBranch(pod PodContract) bool {
 // takes (Runtime.PodLacksMergedHeads), read by belowEntry.
 func (c Contracts) BelowMergedHeads(pod PodContract) bool {
 	return c.belowEntry(c.MergedHeads, pod)
+}
+
+// BelowResumeInCWD is whether pod, whose template records its maker's contract, was made below c's
+// ResumeInCWD, the task-branch adoption entry, read by belowEntry. That entry's image already pins
+// an Oh My Pi that takes --resume-in-cwd, and the image probe requires the image's plugin to declare
+// the daemon's own contract (ImageProbe.Contract). Later image pins also take the flag, so a pod
+// alive at rollout recorded at or above that entry resumes with it, even on another image.
+// A pod below it, or recording none, may run an Oh My Pi without the flag, so an Oh My Pi resume
+// into it is refused unless it runs the configured image this daemon's own probe passed
+// (resumeDirectoryUnknown), and the claim starts a fresh agent there instead.
+func (c Contracts) BelowResumeInCWD(pod PodContract) bool {
+	return c.belowEntry(c.ResumeInCWD, pod)
 }
 
 // belowEntry is whether pod was made below entry, the number of a contract entry from which a

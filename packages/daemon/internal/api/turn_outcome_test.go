@@ -24,7 +24,7 @@ func (h *harness) turnOutcome(req claim.TurnOutcomeRequest) (*httptest.ResponseR
 // A session that holds its registration's secret reports each turn it ends on the claim's own
 // route, and the answer says what the daemon derived: the run of refused turns the reports now
 // end with, counted up to the launch failure limit. A run of refusals fails no claim, however long
-// it is (dispatch://INFRA-4508), so the answer's `failed` is false at the limit and past it, and
+// it is, so the answer's `failed` is false at the limit and past it, and
 // the claim keeps the provider's words for the newest refusal.
 func TestTheClaimsSecretReportsEveryTurnAndARunOfRefusalsFailsNoClaim(t *testing.T) {
 	h := newHarness(t)
@@ -84,8 +84,8 @@ func TestTheLaunchsBootTokenReportsTheSameClaimsTurns(t *testing.T) {
 // A pane left running from a launch the claim has replaced still holds that launch's boot token,
 // and its provider's refusals are not the current pane's: the route refuses the token a relaunch
 // left behind, exactly as the shim's hello on that token is refused, and refuses a report for any
-// generation but the one its launch was minted for. Either would otherwise walk a working claim
-// to the launch failure limit and abandon the session it is working in.
+// generation but the one its launch was minted for. Neither report belongs to the current
+// launch, so neither may change its recorded outcomes.
 func TestATurnOutcomeFromAReplacedLaunchIsRefusedAndRecordsNothing(t *testing.T) {
 	h := newHarness(t)
 	token, first := h.launch("LEGION-209", claim.RoleImplementer)

@@ -5,12 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
+	"github.com/sjawhar/legion/daemon/internal/omplaunch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
@@ -122,5 +125,71 @@ func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 	}
 	if err := p.gate(context.Background()); err == nil || err.Error() != want {
 		t.Fatalf("the boot gate = %v, want %q", err, want)
+	}
+}
+
+// The tmux boot gate reads, from one help of the configured Oh My Pi as a pane runs it, whether it
+// takes the --resume-in-cwd every pane's resume carries (checkPaneResumeInCWD). Help that lists
+// the flag passes. Help that lists no such flag, and help that could not be read, refuse the boot,
+// naming the Oh My Pi's version or that it could not be read, and naming the invocation without
+// the launch prefix's argument, which can carry a credential. A deployment that puts every phase
+// worker on Claude Code still reads it, since its architect runs on Oh My Pi alone: no
+// configuration has no Oh My Pi role. A regression that passed such an Oh My Pi would leave every
+// resumed pane stopping at an unknown flag; one that quoted the prefix would print its secret.
+func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpPrefixToken0123456789"
+	claudeWorkers := map[claim.Role]runtime.Backend{}
+	for _, role := range []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
+		claudeWorkers[role] = runtime.BackendClaude
+	}
+	for _, tc := range []struct {
+		name, help, version string
+		backends            map[claim.Role]runtime.Backend
+		want                []string
+	}{
+		{"help that lists the flag", "printf '      --resume-in-cwd  Resume in the current working directory\\n'", "echo omp/18.18.6", nil, nil},
+		{"help that lists no such flag", "printf '      --resume=<value>  Resume a session\\n'", "echo omp/18.18.6", nil,
+			[]string{"boot gate: the configured Oh My Pi invocation ", ", version omp/18.18.6, does not take --resume-in-cwd (its help lists no such flag)", "install an Oh My Pi that takes --resume-in-cwd"}},
+		{"help that could not be read", "echo 'Error: the profile is locked' >&2; exit 1", "echo omp/18.18.6", nil,
+			[]string{"boot gate: the daemon could not read whether the configured Oh My Pi invocation ", ", version omp/18.18.6, takes --resume-in-cwd", "the profile is locked"}},
+		{"no such flag and a version that could not be read", "printf '      --resume=<value>  Resume a session\\n'", "exit 1", nil,
+			[]string{", whose version could not be read, does not take --resume-in-cwd"}},
+		{"every phase worker on Claude Code", "printf '      --resume=<value>  Resume a session\\n'", "echo omp/18.18.6", claudeWorkers,
+			[]string{"does not take --resume-in-cwd"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			omp := filepath.Join(dir, "omp")
+			script := "#!/bin/sh\ncase \"$*\" in\n--help) " + tc.help + " ;;\n--version) " + tc.version + " ;;\n*) exit 64 ;;\nesac\n"
+			if err := execfile.Write(omp, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			prefix := []string{"env", "OMP_TOKEN=" + token}
+			image := capabilities.Image{Launch: omplaunch.WithPrefix(prefix, omp), Shown: omplaunch.WithPrefixShown(prefix, omp), Prefix: prefix,
+				Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
+			cfg := config.Config{Runtime: config.Runtime{Name: "tmux"}, WorkerBackends: tc.backends}
+
+			err := checkPaneResumeInCWD(context.Background(), cfg, image)
+
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("checkPaneResumeInCWD = %v, want a pass", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("checkPaneResumeInCWD passed, want a refusal holding %q", tc.want)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("checkPaneResumeInCWD = %q, want it to hold %q", err, want)
+				}
+			}
+			if strings.Contains(err.Error(), token[:10]) {
+				t.Errorf("checkPaneResumeInCWD = %q, which quotes the launch prefix's argument", err)
+			}
+		})
 	}
 }
