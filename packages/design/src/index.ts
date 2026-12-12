@@ -50,6 +50,7 @@ export { STATUS_DOMAINS, Status, statusDescriptor } from "./components/forms/Sta
 export { Time } from "./components/forms/Time";
 export type {
   KindValue,
+  PersonDisclosure,
   PersonValue,
   PriorityLevel,
   PriorityValue,

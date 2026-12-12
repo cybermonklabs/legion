@@ -327,9 +327,8 @@ function AnsweredAsk({
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        {/* The one header every place draws an ask's fields through:
-            its urgency, its anchor, and the record's line "Asked … · Answered by …", which the
-            state label opens and the copy control ends. */}
+        {/* The shared header keeps who asked and when before the answer result, in reading
+            and visual order. Its content still follows the record's anchor. */}
         <AskHeader
           agentNames={agentNames}
           ask={ask}
@@ -401,22 +400,22 @@ function AnsweredAsk({
               />
             </div>
           )}
-          {answer === null ? null : (
-            <p className={`mt-2 type-meta ${tones.answeredQuiet}`}>
-              {`${ASK_RECORD_WORDS.answered_by} `}
-              <span
-                className="font-semibold"
-                data-ask-answer-at={answer.at}
-                data-ask-answer-result={ask.id}
-                {...{ elementtiming: "issue-answer-result" }}
-                key={`${ask.id}:${answer.at}`}
-              >
-                {actorActText(answer.user, answer.act)}
-              </span>{" "}
-              <Timestamp at={answer.at} />
-            </p>
-          )}
         </AskHeader>
+        {answer === null ? null : (
+          <p className={`mt-2 type-meta ${tones.answeredQuiet}`}>
+            {`${ASK_RECORD_WORDS.answered_by} `}
+            <span
+              className="font-semibold"
+              data-ask-answer-at={answer.at}
+              data-ask-answer-result={ask.id}
+              {...{ elementtiming: "issue-answer-result" }}
+              key={`${ask.id}:${answer.at}`}
+            >
+              {actorActText(answer.user, answer.act)}
+            </span>{" "}
+            <Timestamp at={answer.at} />
+          </p>
+        )}
         <AskAnswerHistory
           answers={answers}
           askId={ask.id}

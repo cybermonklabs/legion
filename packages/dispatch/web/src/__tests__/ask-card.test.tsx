@@ -436,13 +436,17 @@ test("AskCard keeps a blocking urgency in its edge and its name, with no urgency
 });
 
 // An untitled session is named by its short form, which sessions started in the same minute
-// share; the asker's tooltip, the innermost title a browser shows, carries its full id.
-test("an untitled session asker's tooltip carries its full id", () => {
+// share; the asker's tooltip, on its name's control, carries its full id.
+test("an untitled session asker's tooltip carries its full id", async () => {
+  const user = userEvent.setup();
   const input = ask({ author: { id: "0123456789abcdef-untitled", kind: "session" } });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    expect(view.getByTitle("session:01234567… · 0123456789abcdef-untitled")).toBeTruthy();
+    await user.hover(view.getByRole("button", { expanded: false, name: "session:01234567…" }));
+    expect((await within(document.body).findByRole("tooltip")).textContent).toBe(
+      "session:01234567… · 0123456789abcdef-untitled"
+    );
   } finally {
     view.unmount();
   }
@@ -1457,9 +1461,7 @@ for (const variant of ["full", "compact"] as const) {
       expect(alert.textContent).toBe(cardRefusal);
       expect(alert.textContent).not.toContain("choose Request changes");
       expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-      expect(
-        (within(card).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-      ).toBe(true);
+      expect(within(card).getByRole("radio", { name: "Request changes" })).toBeChecked();
       expect((within(card).getByLabelText("Reason (required)") as HTMLTextAreaElement).value).toBe(
         specFormRefusalBody.changes_reason
       );
@@ -1670,9 +1672,7 @@ for (const pressed of ["first", "second"] as const) {
 
       for (const each of [card, other]) {
         expect((await within(each).findByRole("alert")).textContent).toBe(cardRefusal);
-        expect(
-          (within(each).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-        ).toBe(true);
+        expect(within(each).getByRole("radio", { name: "Request changes" })).toBeChecked();
       }
       await waitFor(() =>
         expect(within(card).getByRole("button", { name: "Answer" })).toHaveFocus()
@@ -1714,10 +1714,7 @@ test("a card of the request that the person did not press shows Dispatch's form 
     expect((await within(card).findByRole("alert")).textContent).toBe(cardRefusal);
     // The options are drawn through the Markdown engine, a module loaded on first use, so the
     // refusal can show before them in a run that reaches this row first.
-    expect(
-      ((await within(card).findByRole("radio", { name: "Request changes" })) as HTMLInputElement)
-        .checked
-    ).toBe(true);
+    expect(await within(card).findByRole("radio", { name: "Request changes" })).toBeChecked();
     expect(elsewhere).toHaveFocus();
   } finally {
     view.unmount();
@@ -1778,9 +1775,7 @@ for (const pressed of ["header", "card"] as const) {
         specFormRefusalBody.error
       );
       expect((await within(card).findByRole("alert")).textContent).toBe(cardRefusal);
-      expect(
-        (within(card).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-      ).toBe(true);
+      expect(within(card).getByRole("radio", { name: "Request changes" })).toBeChecked();
       await waitFor(() =>
         expect(
           (within(card).getByLabelText("Reason (required)") as HTMLTextAreaElement).value
@@ -2106,9 +2101,7 @@ test("a form refusal of Approve that lands after the card moves to another reque
     });
 
     expect(within(shown).queryByRole("alert")).not.toBeInTheDocument();
-    expect(
-      (within(shown).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-    ).toBe(false);
+    expect(within(shown).getByRole("radio", { name: "Request changes" })).not.toBeChecked();
     expect((shown.querySelector("textarea[data-ask-answer]") as HTMLTextAreaElement).value).toBe(
       ""
     );
@@ -2116,9 +2109,7 @@ test("a form refusal of Approve that lands after the card moves to another reque
     view.rerender(draw(first));
     const again = await view.findByTestId("ask-ask-1");
     expect((await within(again).findByRole("alert")).textContent).toBe(cardRefusal);
-    expect(
-      (within(again).getByRole("radio", { name: "Request changes" }) as HTMLInputElement).checked
-    ).toBe(true);
+    expect(within(again).getByRole("radio", { name: "Request changes" })).toBeChecked();
     expect((within(again).getByLabelText("Reason (required)") as HTMLTextAreaElement).value).toBe(
       specFormRefusalBody.changes_reason
     );
@@ -2406,7 +2397,25 @@ test("an answered ask lists every option, marks the selection, and shows when it
     await waitFor(() => expect(options[1]?.textContent).toContain("Wait for QA"));
 
     const card = view.getByTestId("ask-ask-1");
-    expect(card.textContent).toMatch(/Asked .*\s·\sAnswered by alice/);
+    const who = card.querySelector<HTMLElement>('header [data-place="who"]');
+    const created = card.querySelector<HTMLTimeElement>('header [data-place="time"] time');
+    const result = card.querySelector('[data-ask-answer-result="ask-1"]')?.closest("p");
+    if (who === null || created === null || result == null) {
+      throw new Error("The answered card needs its asked header and answer result");
+    }
+    expect(within(who).getByRole("link", { name: "session:session-…" })).toBeVisible();
+    expect(who).toHaveTextContent(/session:session-…\s*·\s*Asked$/);
+    expect(created).toBeVisible();
+    expect(created).not.toBeEmptyDOMElement();
+    expect(created).toHaveAttribute("datetime", input.created_at);
+    expect(result).toHaveTextContent(/^Answered by alice /);
+    const answerTime = result.querySelector("time");
+    expect(answerTime).toBeVisible();
+    expect(answerTime).not.toBeEmptyDOMElement();
+    expect(answerTime).toHaveAttribute("datetime", "2026-09-09T00:05:00Z");
+    expect(who.compareDocumentPosition(created) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(who.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(created.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(card.querySelectorAll("time")).toHaveLength(2);
     expect(card).toHaveTextContent("session:session-…");
   } finally {
@@ -2433,7 +2442,25 @@ test("AskCard shows submitted free text in its answered card", async () => {
 
     await waitFor(() => expect(view.getByText(/Answered by/)).toBeTruthy());
     const card = view.getByTestId("ask-ask-1");
-    expect(card.textContent).toMatch(/Asked .*\s·\sAnswered by alice/);
+    const who = card.querySelector<HTMLElement>('header [data-place="who"]');
+    const created = card.querySelector<HTMLTimeElement>('header [data-place="time"] time');
+    const result = card.querySelector('[data-ask-answer-result="ask-1"]')?.closest("p");
+    if (who === null || created === null || result == null) {
+      throw new Error("The answered card needs its asked header and answer result");
+    }
+    expect(within(who).getByRole("link", { name: "session:session-…" })).toBeVisible();
+    expect(who).toHaveTextContent(/session:session-…\s*·\s*Asked$/);
+    expect(created).toBeVisible();
+    expect(created).not.toBeEmptyDOMElement();
+    expect(created).toHaveAttribute("datetime", input.created_at);
+    expect(result).toHaveTextContent(/^Answered by alice /);
+    const answerTime = result.querySelector("time");
+    expect(answerTime).toBeVisible();
+    expect(answerTime).not.toBeEmptyDOMElement();
+    expect(answerTime).toHaveAttribute("datetime", "2026-09-09T00:05:00Z");
+    expect(who.compareDocumentPosition(created) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(who.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(created.compareDocumentPosition(result) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(card.querySelectorAll("time")).toHaveLength(2);
     expect(within(card).getAllByRole("listitem")[0]?.dataset.selected).toBe("true");
     expect(view.getByText("Proceed.")).toBeTruthy();
@@ -2648,7 +2675,7 @@ test("AskCard asks back from its answer field and clears the text without cleari
       expect(posted).toEqual([{ issueKey: "CORE-1", body: "Any update on this?", askId: "ask-1" }])
     );
     await waitFor(() => expect(field).toHaveProperty("value", ""));
-    expect((ship as HTMLInputElement).checked).toBe(true);
+    expect(ship).toBeChecked();
   } finally {
     view.unmount();
   }
@@ -3018,7 +3045,12 @@ test("AskCard with no replies offers Write a reply only once the ask is not open
     await openCard.findByRole("button", { name: "More actions" });
     expect(openCard.queryByRole("button", { name: "Write a reply" })).not.toBeInTheDocument();
     const retry = await failedCard.findByRole("button", { name: "Replies unavailable — retry" });
-    expect(retry).toHaveAttribute("title", "boom");
+    expect(retry).toHaveAttribute("data-base-ui-tooltip-trigger");
+    await user.hover(retry);
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toBe("boom");
+    expect(retry).toHaveAttribute("aria-describedby", tooltip.id);
+    await user.unhover(retry);
 
     await user.click(retry);
     await waitFor(() =>
@@ -3469,7 +3501,7 @@ test("asking back from a document ask posts an artifact comment and keeps the se
       )
     );
     await waitFor(() => expect(field).toHaveProperty("value", ""));
-    expect((ship as HTMLInputElement).checked).toBe(true);
+    expect(ship).toBeChecked();
   } finally {
     view.unmount();
     createArtifactComment.mockRestore();
@@ -3487,10 +3519,8 @@ test("AskCard compact variant keeps its answer box in place after selecting an o
     const card = view.getByTestId("ask-ask-1");
     const ship = await within(card).findByRole("radio", { name: "Ship" });
     await user.click(ship);
-    expect((ship as HTMLInputElement).checked).toBe(true);
-    expect((within(card).getByRole("radio", { name: "Hold" }) as HTMLInputElement).checked).toBe(
-      false
-    );
+    expect(ship).toBeChecked();
+    expect(within(card).getByRole("radio", { name: "Hold" })).not.toBeChecked();
     expect(within(card).getByLabelText("Your answer")).toBeTruthy();
   } finally {
     view.unmount();
@@ -3548,9 +3578,6 @@ test("AskCard compact variant renders long options as the same wrapping choice r
     // Markdown in a label renders to its text, and the text is the radio's accessible name.
     expect(await within(options).findByRole("radio", { name: /^no UI/ })).toBeTruthy();
     expect(within(options).queryAllByRole("button")).toHaveLength(0);
-    expect(
-      options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]')
-    ).toHaveLength(0);
     // The answer box and the action stand in place. With no option picked the action asks back,
     // and refuses the empty box with its reason: it stays focusable and says why.
     const refused = within(card).getByRole("button", { name: "Ask back" });
@@ -3559,7 +3586,7 @@ test("AskCard compact variant renders long options as the same wrapping choice r
     expect(refused).toHaveAccessibleDescription("Write something first.");
 
     await user.click(first);
-    expect((first as HTMLInputElement).checked).toBe(true);
+    expect(first).toBeChecked();
     expect(within(card).getByRole("button", { name: "Answer" })).not.toHaveAttribute(
       "aria-disabled"
     );

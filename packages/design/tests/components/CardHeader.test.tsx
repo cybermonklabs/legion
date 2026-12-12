@@ -159,6 +159,41 @@ test("each place draws its typed value, in the sheet's order", () => {
   }
 });
 
+test("with no author the who place says its provenance words, and words before an author lead it", () => {
+  const words = render(
+    <CardHeader who={{ words: "asked", dataAttributes: { "data-provenance": "" } }} time={time} />
+  );
+  try {
+    const place = placeOf(words.container, "who");
+    expect(place.textContent).toBe("asked");
+    expect(place.querySelector("[data-provenance]")).toHaveTextContent("asked");
+    expect(within(place).queryByText("Author unknown")).not.toBeInTheDocument();
+    expect(within(place).queryByText("?")).not.toBeInTheDocument();
+    expect(within(placeOf(words.container, "time")).getByText("42 min ago")).toBeVisible();
+  } finally {
+    words.unmount();
+  }
+  const led = render(
+    <CardHeader
+      who={{
+        author: { kind: "agent", name: "Planner", href: "#planner" },
+        beforeAuthor: "Asked by ",
+        avatar: false,
+      }}
+    />
+  );
+  try {
+    const place = placeOf(led.container, "who");
+    expect(place.textContent).toBe("Asked by Planner");
+    expect(within(place).getByRole("link", { name: "Planner" })).toHaveAttribute(
+      "href",
+      "#planner"
+    );
+  } finally {
+    led.unmount();
+  }
+});
+
 test("an empty status place keeps 40 px and 180 px", () => {
   expect([SIZES.statusPlaceHeight, SIZES.statusPlaceMinWidth]).toEqual([40, 180]);
   expect(sizeToken("--size-status-place-height")).toBe("40px");

@@ -52,6 +52,24 @@ export const invalidRichTitles: readonly CardHeaderProps[] = [
   { issue: { kind: "issue", issueKey: "CORE-1", title: richTitle, href: "/issues/CORE-1" } },
 ];
 
+/** Where no author is recorded, the who place holds its provenance words; words may lead an
+ *  author. */
+export const typedWhoForms: readonly CardHeaderProps[] = [
+  { who: { words: "asked", dataAttributes: { "data-provenance": "" } } },
+  { who: { author: { kind: "agent", name: "Ada" }, beforeAuthor: "Asked by ", avatar: false } },
+];
+
+export const invalidWho: readonly CardHeaderProps[] = [
+  // @ts-expect-error The who place holds an author or provenance words, never both.
+  { who: { author: { kind: "person", name: "Ada" }, words: "asked" } },
+  // @ts-expect-error The who place holds an author or provenance words, never neither.
+  { who: {} },
+  // @ts-expect-error Provenance words are a string, not a free element.
+  { who: { words: free } },
+  // @ts-expect-error Words before the author are a string, not a free element.
+  { who: { author: { kind: "person", name: "Ada" }, beforeAuthor: free } },
+];
+
 export const freeHeaderPlaces: readonly CardHeaderProps[] = [
   // @ts-expect-error A free element is no issue reference.
   { issue: free },

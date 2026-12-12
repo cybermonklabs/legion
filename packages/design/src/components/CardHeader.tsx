@@ -58,14 +58,24 @@ export type CardHeaderIssue =
       readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
     };
 
-/** Who made the item, and "to" whom it is asked of. */
-export interface CardHeaderWho {
-  readonly author: PersonValue;
-  readonly to?: readonly PersonValue[];
-  readonly afterAuthor?: string;
-  /** False for a text-only byline, such as the attribution under a deleted comment. */
-  readonly avatar?: boolean;
-}
+/** Who made the item, and "to" whom it is asked of; or, where no author is recorded, the words
+ *  that say how the item came to be ("asked"), which are words and never an unknown person. */
+export type CardHeaderWho =
+  | {
+      readonly author: PersonValue;
+      /** Words before the author, such as "Asked by ". */
+      readonly beforeAuthor?: string;
+      readonly to?: readonly PersonValue[];
+      readonly afterAuthor?: string;
+      /** False for a text-only byline, such as the attribution under a deleted comment. */
+      readonly avatar?: boolean;
+      readonly words?: never;
+    }
+  | {
+      readonly words: string;
+      readonly dataAttributes?: Readonly<Record<`data-${string}`, string>>;
+      readonly author?: never;
+    };
 
 export type CardHeaderStatusTone = "muted" | "attention" | "progress" | "success" | "danger";
 
@@ -336,9 +346,20 @@ function IssuePlace({ issue }: { issue: CardHeaderIssue }) {
 }
 
 function WhoPlace({ who }: { who: CardHeaderWho }) {
+  if (who.author === undefined)
+    return (
+      <span {...who.dataAttributes} className="type-meta text-text-muted">
+        {who.words}
+      </span>
+    );
   return (
     <>
-      <Person value={who.author} suffix={who.afterAuthor} avatar={who.avatar} />
+      <Person
+        value={who.author}
+        prefix={who.beforeAuthor}
+        suffix={who.afterAuthor}
+        avatar={who.avatar}
+      />
       {who.to !== undefined && who.to.length > 0 && (
         <span className="flex flex-wrap items-center gap-1 ps-[var(--size-indent)]">
           <span className="type-meta text-text-muted">to</span>

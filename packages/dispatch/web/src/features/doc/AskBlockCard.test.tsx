@@ -287,6 +287,28 @@ function renderCard({
   };
 }
 
+/** The `who` and `time` places of the one ask header `scope` draws: the shared card header's
+ *  places that say who asked and when. */
+function askHeaderPlaces(scope: HTMLElement): { who: HTMLElement; time: HTMLElement } {
+  const headers = scope.querySelectorAll<HTMLElement>("[data-ask-header]");
+  expect(headers).toHaveLength(1);
+  const place = (name: "time" | "who") => {
+    const found = headers[0]?.querySelector<HTMLElement>(`[data-place="${name}"]`);
+    if (found === null || found === undefined) throw new Error(`the ask header has no ${name}`);
+    return found;
+  };
+  return { who: place("who"), time: place("time") };
+}
+
+/** The `time` place says when `asked` was asked as `3 minutes ago`, in its one timestamp, whose
+ *  instant is the ask's own creation. */
+function expectAskedAt(time: HTMLElement, asked: Ask): void {
+  expect(within(time).getByText("3 minutes ago")).toBeDefined();
+  const stamps = time.querySelectorAll("time");
+  expect(stamps).toHaveLength(1);
+  expect(stamps[0]?.getAttribute("datetime")).toBe(asked.created_at);
+}
+
 test.each([
   ["blocking", "Blocking"],
   ["high", "High"],
@@ -679,9 +701,9 @@ test("the hosted card offers the options as the shared choice rows, plus Other, 
   });
   try {
     // Option labels render through MarkdownBody, asynchronously.
-    const ship = (await card.footer.findByRole("radio", {
+    const ship = await card.footer.findByRole("radio", {
       name: "Ship Release it",
-    })) as HTMLInputElement;
+    });
     expect(card.footer.getByRole("radio", { name: "Hold" })).toBeDefined();
     expect(card.footer.getByRole("radio", { name: "Other" })).toBeDefined();
     // Nothing chosen: the box holds a question back, and the action under it is Ask back, which
@@ -692,7 +714,7 @@ test("the hosted card offers the options as the shared choice rows, plus Other, 
     expect(refused).toHaveAccessibleDescription("Write something first.");
     expect(card.footer.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
     await card.user.click(ship);
-    expect(ship.checked).toBe(true);
+    expect(ship).toBeChecked();
     const submit = card.footer.getByRole("button", { name: "Answer" });
     expect((submit as HTMLButtonElement).disabled).toBe(false);
     expect(submit.getAttribute("aria-disabled")).toBeNull();
@@ -750,12 +772,12 @@ test("with multiple choice, Other sits beside the options and both are sent", as
     node: askNode({ multiple: true, urgency: "high" }),
   });
   try {
-    const ship = (await card.footer.findByRole("checkbox", {
+    const ship = await card.footer.findByRole("checkbox", {
       name: "Ship Release it",
-    })) as HTMLInputElement;
+    });
     await card.user.click(ship);
     await card.user.click(card.footer.getByRole("checkbox", { name: "Other" }));
-    expect(ship.checked).toBe(true);
+    expect(ship).toBeChecked();
     const submit = card.footer.getByRole("button", { name: "Answer" });
     // Other still needs words, even with an option ticked beside it.
     expect(submit).toHaveAttribute("aria-disabled", "true");
@@ -956,15 +978,18 @@ test("an answered decision hosts the shared record: who answered and when, the c
 });
 
 test("a hosted block whose ask has no recorded author says when it was asked, without a dangling separator", async () => {
+  const asked = askedThreeMinutesAgo({ author: { id: "", kind: "user" } });
   const card = renderCard({
-    ask: askedThreeMinutesAgo({ author: { id: "", kind: "user" } }),
+    ask: asked,
     node: askNode({ urgency: "high" }),
   });
   try {
     const hosted = card.footer.getByRole("article", { name: "Urgency: High" });
-    const meta = (await within(hosted).findByText("asked")).parentElement as HTMLElement;
-    await waitFor(() => expect(meta).toHaveTextContent("3 minutes ago"));
-    expect(meta.textContent?.startsWith("asked")).toBe(true);
+    const { who, time } = await waitFor(() => askHeaderPlaces(hosted));
+    expect(await within(who).findByText("asked")).toBeDefined();
+    await waitFor(() => expectAskedAt(time, asked));
+    expect(who.textContent).toBe("asked");
+    expect(time.textContent).not.toContain("·");
   } finally {
     card.unmount();
   }
@@ -1019,8 +1044,9 @@ test("a resolved decision hosts the shared resolution record, with Write a reply
 // card, so nothing to answer or ask back, and the header carries what the card would have said.
 
 test("a read-only surface shows an open decision's options with nothing to answer or ask back, and names who asked", () => {
+  const asked = askedThreeMinutesAgo();
   const card = renderCard({
-    ask: askedThreeMinutesAgo(),
+    ask: asked,
     node: askNode({ urgency: "med" }),
     readOnly: true,
   });
@@ -1029,9 +1055,9 @@ test("a read-only surface shows an open decision's options with nothing to answe
     expect(card.footer.queryByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
     expect(card.footer.queryByRole("button")).not.toBeInTheDocument();
     expect(card.recordRows().map(([selected]) => selected)).toEqual(["false", "false"]);
-    expect(card.section.querySelector("[data-dispatch-ask-asked]")?.textContent).toBe(
-      "Asked by Architect for CORE-1 (for sjawhar)·3 minutes ago"
-    );
+    const { who, time } = askHeaderPlaces(card.section);
+    expect(who.textContent).toBe("Asked by Architect for CORE-1 (for sjawhar)");
+    expectAskedAt(time, asked);
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
     card.unmount();
@@ -1039,15 +1065,17 @@ test("a read-only surface shows an open decision's options with nothing to answe
 });
 
 test("a read-only block whose ask has no recorded author still says when it was asked", () => {
+  const asked = askedThreeMinutesAgo({ author: { id: "", kind: "user" } });
   const card = renderCard({
-    ask: askedThreeMinutesAgo({ author: { id: "", kind: "user" } }),
+    ask: asked,
     node: askNode({ urgency: "med" }),
     readOnly: true,
   });
   try {
-    expect(card.section.querySelector("[data-dispatch-ask-asked]")?.textContent).toBe(
-      "Asked3 minutes ago"
-    );
+    const { who, time } = askHeaderPlaces(card.section);
+    expect(who.textContent).toBe("Asked");
+    expect(time.textContent).not.toContain("·");
+    expectAskedAt(time, asked);
   } finally {
     card.unmount();
   }

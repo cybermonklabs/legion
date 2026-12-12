@@ -34,6 +34,7 @@ The twelve control families, each entry under `@legion/design/components/` excep
 
 `SplitButton` is a shared package control.
 `PeoplePicker` stays in Dispatch, under `DISPATCH_CONTROL` in `packages/dispatch/web/src/components/dispatch-controls.ts`.
+`PanelTrigger` also exports its parts, `PanelRoot`, `PanelRootTrigger` and `PanelPopup`, for a trigger that stands inside another composition: a person's name that opens a panel (`PersonValue.disclosure`) is the `PanelRootTrigger` of the `PanelRoot` around its card header.
 
 The other entries:
 

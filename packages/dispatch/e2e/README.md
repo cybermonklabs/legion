@@ -226,6 +226,16 @@ When the badge is shown again, every box returns to its failed-state position.
 Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
 `e2e:ask-card:run` does not name them, so they run on the full lane.
 
+`e2e/ask-card-pairs.e2e.ts` reads the two answered-card fixtures in Conversation.
+It records the shared header's `who` and `time` rectangles and the answer result's rectangle, and requires asked-before-answered order in both the DOM and the drawn card.
+Two further rows reuse the full reading-pane and compact margin drivers, with the card's containing block set to 320 px.
+They retain the long option label and description, the Markdown option and Other, and read every text fragment inside the bordered option row rather than treating the inner label as the row.
+The readings require wrapping without clipping, ellipsis, line clamp or horizontal overflow, with all row corners equal to the computed `rounded-control` corner rather than a pill.
+Each row writes its geometry under its own output directory and attaches it to the result.
+The answered-card revert control moves the answer-result paragraph back inside `AskHeader`'s children, before the asked header.
+The choice-row revert control restores the pre-foundation `rounded-lg` row corner in `AskOptionRow.tsx`; both variants must fail the rendered-corner comparison.
+Separate truncation and pill controls can set the option text to a clipped single line or the bordered row to a full radius; the text and corner readings must reject them independently.
+
 `e2e/ask-card-define-ends.e2e.ts` checks Define under a model delayed by 40 seconds, model refusals of 429 and 500, a database insert delayed by 45 or 200 seconds, a refused insert, and a second press on the same word 35 seconds into the 200-second hold (check df2038f1, cases a–f and h).
 It also checks a model delayed by 20 seconds, past the page's 15-second try, while the database refuses every insert (case i).
 It is an untagged general spec, so the full browser lane (`dispatch-browser`) runs it in its desktop Chromium project; neither `bun run e2e:ask-card` nor the pull-request lane runs it.

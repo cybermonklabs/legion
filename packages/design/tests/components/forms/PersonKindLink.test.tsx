@@ -11,10 +11,13 @@ import { Kind } from "@legion/design/components/forms/Kind";
 import { IssueLink, Link, PullRequestLink } from "@legion/design/components/forms/Link";
 import { Person } from "@legion/design/components/forms/Person";
 import type { PersonValue } from "@legion/design/components/forms/types";
+import { PanelPopup, PanelRoot } from "@legion/design/components/PanelTrigger";
 import { FOCUS_RING_CLASS } from "@legion/design/components/recipes";
-import { render, screen } from "@testing-library/react";
+import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef } from "react";
+import { createRef, useState } from "react";
 import { MemoryRouter, Link as RouterLink } from "react-router-dom";
 
 test("the forms barrel reuses the foundation Field controls and Button", () => {
@@ -89,7 +92,7 @@ test.each([
   }
 );
 
-test("the optional live status follows the name as a compact named mark", () => {
+test("the optional live status precedes the name as a compact named mark", () => {
   const view = render(
     <Person
       value={{ kind: "agent", name: "builder", status: { domain: "agent", state: "running" } }}
@@ -99,7 +102,7 @@ test("the optional live status follows the name as a compact named mark", () => 
     const mark = screen.getByRole("img", { name: "Running" });
     expect(mark).toHaveClass("text-progress");
     expect(screen.queryByText("Running")).not.toBeInTheDocument();
-    expect(screen.getByText("builder").nextElementSibling).toContainElement(mark);
+    expect(screen.getByText("builder").previousElementSibling).toContainElement(mark);
   } finally {
     view.unmount();
   }
@@ -126,6 +129,79 @@ test("a named person's destination uses the foundation link without linking the 
     view.unmount();
   }
 });
+
+// A name that opens a panel is the trigger of the panel root around it: the button the name
+// names, inside the identity container, after the live mark, carrying the person's tooltip on
+// hover, whose panel the root keeps and closes back onto it. The person's destination is then a
+// link of its own after the attribution, outside the button.
+test("a name that opens a panel is its root's trigger, and the destination is its own link after the attribution", () =>
+  onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const navigate = mock();
+    function Host() {
+      const [open, setOpen] = useState(false);
+      return (
+        <PanelRoot onOpenChange={setOpen} open={open}>
+          <Person
+            value={{
+              kind: "agent",
+              name: "builder",
+              href: "#builder",
+              attribution: { text: " (for alice)" },
+              status: { domain: "agent", state: "running" },
+              statusDescription: "Running · seen 3 minutes ago",
+              tooltip: "builder · session-1",
+              containerDataAttributes: { "data-person": "" },
+              dataAttributes: { "data-person-name": "" },
+              disclosure: { hrefLabel: "Open builder's page" },
+              onNavigate: navigate,
+            }}
+          />
+          <PanelPopup label="builder's handles">
+            <button type="button">Copy</button>
+          </PanelPopup>
+        </PanelRoot>
+      );
+    }
+    const view = render(<Host />);
+    try {
+      const trigger = screen.getByRole("button", { name: "builder" });
+      expect(trigger).toHaveAttribute("aria-haspopup", "dialog");
+      expect(trigger).toHaveAttribute("aria-expanded", "false");
+      expect(trigger.querySelector("[data-person-name]")).toHaveTextContent("builder");
+      expect(trigger).not.toHaveAttribute("title");
+      const mark = screen.getByRole("img", { name: "Running" });
+      expect(mark.compareDocumentPosition(trigger) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "builder" })).not.toBeInTheDocument();
+      const container = view.container.querySelector<HTMLElement>("[data-person]");
+      expect(container).toContainElement(trigger);
+      expect(container).not.toHaveAttribute("data-base-ui-tooltip-trigger");
+      expect(container?.textContent).toContain("builder (for alice)");
+      const link = screen.getByRole("link", { name: "Open builder's page" });
+      expect(link).toHaveAttribute("href", "#builder");
+      expect(container).toContainElement(link);
+      expect(trigger).not.toContainElement(link);
+
+      await user.hover(trigger);
+      await tick(300);
+      expect(screen.getByRole("tooltip")).toHaveTextContent("builder · session-1");
+      expect(trigger).toHaveAccessibleDescription("builder · session-1");
+
+      await user.click(trigger);
+      expect(trigger).toHaveAttribute("aria-expanded", "true");
+      const panel = screen.getByRole("dialog", { name: "builder's handles" });
+      expect(within(panel).getByRole("button", { name: "Copy" })).toBeTruthy();
+      await user.keyboard("{Escape}");
+      await tick(0);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(trigger).toHaveFocus();
+
+      await user.click(link);
+      expect(navigate).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+    }
+  }));
 
 const kindNames = [
   "issue",

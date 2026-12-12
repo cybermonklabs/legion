@@ -1,4 +1,10 @@
-import { CardHeader, type CardHeaderStatusMessage, type PersonValue, Time } from "@legion/design";
+import {
+  CardHeader,
+  type CardHeaderStatusMessage,
+  type CardHeaderWho,
+  type PersonValue,
+  Time,
+} from "@legion/design";
 import { useTooltips } from "@legion/design/components/surface";
 import { badgeHigh, badgeLow, badgeMed } from "@legion/design/theme/classes";
 import { badgeBlocking, surfaceBg } from "@legion/design/theme/shell-classes";
@@ -10,15 +16,20 @@ import { pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askUrgency } from "../inbox/ask-urgency";
 import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
-import { useAgentPerson } from "../refs/AgentName";
+import { useAgentPerson, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { useRelativeTimeTick } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
-import { AskAsker } from "./AskAsker";
-import { ASK_APPROVAL_WORDS, ASK_LINE_WORDS, ASK_SHARED_WORDS } from "./ask-body-words";
+import { AskAsker, askerTitle } from "./AskAsker";
+import {
+  ASK_APPROVAL_WORDS,
+  ASK_LINE_WORDS,
+  ASK_RECORD_WORDS,
+  ASK_SHARED_WORDS,
+} from "./ask-body-words";
 import type { AskPalette, TextMarks } from "./ask-text";
 import type { AskRewrite } from "./useAskRewrite";
 
@@ -114,21 +125,32 @@ export function AskHeader(props: AskHeaderProps): ReactNode {
 
 function NamedAskHeader(props: AskHeaderProps & { ask: Ask }): ReactNode {
   const live = props.agentNames !== "cache";
-  const person = useAgentPerson(props.ask.author, { live, link: live });
+  // On the card the asker's name opens its popover (`AskAsker`), and a session's live
+  // conversation is the separate link after its attribution.
+  const disclosure = props.place === "card" && props.askerPopover !== undefined;
+  const person = useAgentPerson(props.ask.author, { disclosure, live, link: live });
+  const agentText = useAgentText();
   const asker: PersonValue = {
     ...person,
+    // A page mark the drawn name already carries stays alone: a session nothing names is the
+    // page's word, and what is said of a person's agent is the page's, never an author's text.
     dataAttributes: {
-      ...person.dataAttributes,
+      ...(person.dataAttributes ?? props.marks?.authorText),
       "data-ask-asker-name": "",
-      ...props.marks?.authorText,
     },
     attribution:
       person.attribution === undefined
         ? undefined
         : {
             ...person.attribution,
-            dataAttributes: { ...person.attribution.dataAttributes, ...props.marks?.authorText },
+            dataAttributes: person.attribution.dataAttributes ?? props.marks?.authorText,
           },
+    // On the card and on a block the asker's whole label, a session's with its full id, is the
+    // tooltip of its name.
+    tooltip:
+      props.place === "card" || props.place === "block"
+        ? askerTitle(props.ask.author, agentText)
+        : person.tooltip,
   };
   return <DrawnAskHeader {...props} asker={asker} />;
 }
@@ -189,9 +211,30 @@ function rewriteMessage(
   };
 }
 
-/** Groups, in order: the foundation's seven header places, then copy and asker controls.
- * Records put their anchor and content before that header; open asks put their question after it.
- * The fixed status subplaces reserve rewrite room before a rewrite starts. */
+/** Who asked, in the header's `who` place: the asker, led by "Asked by" on a decision block's own
+ *  header, where the byline draws no avatar before its words, and followed by "· Asked" on a
+ *  record, whose time says when; where no author is recorded, the word that stands for one,
+ *  "asked" on the card and "Asked" on a block and a record. */
+function askWho(
+  place: AskHeaderPlace,
+  asker: PersonValue | undefined,
+  marks: TextMarks | undefined
+): CardHeaderWho {
+  if (asker === undefined)
+    return {
+      words: place === "card" ? ASK_LINE_WORDS.asked : ASK_RECORD_WORDS.asked,
+      dataAttributes: marks?.pageChrome,
+    };
+  if (place === "block")
+    return { author: asker, beforeAuthor: `${ASK_LINE_WORDS.asked_by} `, avatar: false };
+  if (place === "card") return { author: asker };
+  return { author: asker, afterAuthor: `\u00a0·\u00a0${ASK_RECORD_WORDS.asked}` };
+}
+
+/** Groups, in order: the foundation's seven header places, then the copy control. On the card the
+ * asker's name in `who` is the trigger of the asker's popover (`AskAsker`), whose root holds the
+ * header. Records put their anchor and content before that header; open asks put their question
+ * after it. The fixed status subplaces reserve rewrite room before a rewrite starts. */
 function DrawnAskHeader({
   ask,
   asker,
@@ -245,7 +288,7 @@ function DrawnAskHeader({
         kind={
           place === "card" && !inBlock ? { kind: "question", word: ASK_LINE_WORDS.kind } : undefined
         }
-        who={asker === undefined ? undefined : { author: asker }}
+        who={provenance ? askWho(place, asker, marks) : undefined}
         time={
           provenance && ask !== undefined && at !== undefined
             ? {
@@ -278,11 +321,6 @@ function DrawnAskHeader({
         </span>
       ) : null}
       <div className="flex flex-wrap items-center gap-2" data-quote-skip="">
-        {ask === undefined || askerPopover === undefined ? null : (
-          <AskAsker ask={ask} {...askerPopover}>
-            <span className="sr-only">{`Details for ${asker?.name ?? ASK_LINE_WORDS.asked}`}</span>
-          </AskAsker>
-        )}
         {route === undefined ? null : (
           <CopyRefButton copiedMark failureIn={failureIn} route={route} />
         )}
@@ -337,7 +375,13 @@ function DrawnAskHeader({
         </>
       ) : null}
       {record ? children : null}
-      {header}
+      {asker?.disclosure === undefined || ask === undefined || askerPopover === undefined ? (
+        header
+      ) : (
+        <AskAsker ask={ask} {...askerPopover}>
+          {header}
+        </AskAsker>
+      )}
       {record ? null : children}
     </div>
   );

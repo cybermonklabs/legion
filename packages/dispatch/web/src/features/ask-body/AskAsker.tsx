@@ -1,39 +1,43 @@
 import { CopyButton } from "@legion/design/components/CopyButton";
-import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
-import { PanelTrigger } from "@legion/design/components/PanelTrigger";
+import { PanelPopup, PanelRoot } from "@legion/design/components/PanelTrigger";
 import { useTooltips } from "@legion/design/components/surface";
 import { menuRule } from "@legion/design/theme/classes";
-import {
-  borderDefault,
-  card,
-  textMutedHoverToSecondary,
-  textMutedOnSurface,
-} from "@legion/design/theme/shell-classes";
+import { borderDefault, card, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-import type { Ask, AskRead } from "../../api/types";
+import type { Actor, Ask, AskRead } from "../../api/types";
 import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { AskRecipients } from "../inbox/AskRecipients";
-import { useAgentText } from "../refs/AgentName";
+import { type AgentText, useAgentText } from "../refs/AgentName";
 import { ASK_CARD_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
 
 /**
- * Each colour the asker's elements draw inside `NoTooltips`, the new issue page's: the asker's
- * control is the quiet grey a reader acts on, the copy handles the quiet grey, and the popover
- * the control opens the page's paper inside its hairline rule, a hairline between its parts.
- * They stand in this table, not beside `main`'s classes, for the reason the ask body's own table
- * gives (`ON_PAGE` in `AskBody.tsx`).
+ * Each colour the asker's elements draw inside `NoTooltips`, the new issue page's: the copy
+ * handles the quiet grey, and the popover the asker's name opens the page's paper inside its
+ * hairline rule, a hairline between its parts. They stand in this table, not beside `main`'s
+ * classes, for the reason the ask body's own table gives (`ON_PAGE` in `AskBody.tsx`).
  */
 const ON_PAGE = {
   frame: `${pageHairBorder} ${pagePaperBg}`,
   quiet: pageQuietText,
-  quietAct: `${pageQuietText} hover:text-text-muted`,
   rule: pageHairBg,
 } as const;
 
+/** The asker's whole label, as its name's tooltip and its popover's name say it: a block ask the
+ *  server indexed with no pending author reads as "asked", and a session's label also carries
+ *  its full id, since an untitled session's name is the short form `session:<8>…` that sessions
+ *  started in the same minute share. */
+export function askerTitle(author: Actor, agentText: AgentText): string {
+  if (author.id === "") return ASK_LINE_WORDS.asked;
+  return author.kind === "session"
+    ? `${agentText.label(author)} · ${author.id}`
+    : agentText.label(author);
+}
+
 /**
- * The asker's disclosure opens the session's copy handles and every session the answer reaches.
- * Its children label the trigger; the body keeps whether the popover is open.
+ * The asker's disclosure, around the header whose asker's name is its trigger (`AskHeader`, by
+ * `PersonValue.disclosure`): it opens the session's copy handles and every session the answer
+ * reaches. The body keeps whether the popover is open.
  */
 export function AskAsker({
   ask,
@@ -44,7 +48,7 @@ export function AskAsker({
 }: {
   /** The ask the body draws (`AskAnswerForm.displayedAsk`). */
   ask: Ask;
-  /** The trigger's accessible label or visible content. */
+  /** What holds the asker's name, the disclosure's trigger: the ask's header. */
   children: ReactNode;
   onOpenChange: (open: boolean) => void;
   open: boolean;
@@ -53,17 +57,7 @@ export function AskAsker({
 }): ReactNode {
   const tooltips = useTooltips();
   const agentText = useAgentText();
-  // The asker as its popover's label: a block ask the server indexed with no pending author has
-  // an empty label and reads as "asked". A session's label also carries its full id, since an
-  // untitled session's name is the short form `session:<8>…` that sessions started in the same
-  // minute share.
   const sessionAuthor = ask.author.kind === "session" ? ask.author : undefined;
-  const askerTitle =
-    ask.author.id === ""
-      ? ASK_LINE_WORDS.asked
-      : sessionAuthor === undefined
-        ? agentText.label(ask.author)
-        : `${agentText.label(sessionAuthor)} · ${sessionAuthor.id}`;
   // The copy handles' values: the title the session stamped, as the clipboard has always had it.
   const sessionTitle = sessionAuthor?.origin?.session_title?.trim();
   const tmuxTarget = sessionAuthor?.origin?.tmux;
@@ -106,25 +100,16 @@ export function AskAsker({
     </>
   );
   return (
-    <PanelTrigger
-      appearance={{
-        className: `flex min-w-0 items-center gap-1 ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`,
-        kind: "class",
-      }}
-      label={
-        <>
-          {children}
-          <ChevronIcon expanded={open} />
-        </>
-      }
-      onOpenChange={onOpenChange}
-      open={open}
-      panelClassName={`z-popup flex w-80 flex-col gap-3 rounded-card border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
-      // Inside `NoTooltips` the popover is named by the asker's name as the body draws it, so a
-      // session nothing names is An agent there too; its id is the copy's own name.
-      panelLabel={tooltips ? askerTitle : agentText.author(ask.author)}
-    >
-      {() => askerPanel}
-    </PanelTrigger>
+    <PanelRoot onOpenChange={onOpenChange} open={open}>
+      {children}
+      <PanelPopup
+        className={`z-popup flex w-80 flex-col gap-3 rounded-card border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+        // Inside `NoTooltips` the popover is named by the asker's name as the body draws it, so a
+        // session nothing names is An agent there too; its id is the copy's own name.
+        label={tooltips ? askerTitle(ask.author, agentText) : agentText.author(ask.author)}
+      >
+        {askerPanel}
+      </PanelPopup>
+    </PanelRoot>
   );
 }

@@ -23,6 +23,7 @@ export { STATUS_DOMAINS, Status, type StatusProps, statusDescriptor } from "./St
 export { Time, type TimeProps } from "./Time";
 export type {
   KindValue,
+  PersonDisclosure,
   PersonValue,
   PriorityLevel,
   PriorityValue,

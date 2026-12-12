@@ -16,9 +16,12 @@ import {
   untitledId,
   untitledShort,
 } from "./agent-name";
+import { type AgentOrderSeed, seedAgentOrder } from "./agent-order";
 import { setLiveSessions, setSessionLive } from "./agents";
+import { openSurface } from "./ask-card";
 import { askCard } from "./inbox-pane";
-import { devices, expect, test } from "./test";
+import { settledValue } from "./settled";
+import { devices, expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
 /**
@@ -210,15 +213,186 @@ test("on a phone the ask card's asker reads its whole name beside the live link,
     await expect(
       card.getByRole("link", { exact: true, name: `Open live conversation with ${runCurrent}` })
     ).toBeVisible();
-    const name = card
-      .getByRole("button", { expanded: false, name: /Running agent \(current\)/ })
-      .locator(`[title="${runCurrent} · ${runId}"]`);
+    const trigger = card.getByRole("button", { expanded: false, name: /Running agent \(current\)/ });
+    const name = trigger.locator("[data-ask-asker-name]");
     await expect(name).toHaveText(runCurrent);
+    // The asker's whole label, the session's full id with it, is the name's tooltip (a native
+    // `title` before the foundation's Tooltip).
+    await trigger.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(`${runCurrent} · ${runId}`);
     const fits = await name.evaluate((element) => ({
       client: element.clientWidth,
       scroll: element.scrollWidth,
     }));
     expect(fits.scroll, "the asker's name is not cut short").toBeLessThanOrEqual(fits.client);
+  } finally {
+    await alice.close();
+  }
+});
+
+/** Read the typed person's own rendered parts, not their DOM order. Soft geometry failures let
+ *  the same reversal fault report all three hosts before the row ends. */
+async function expectRenderedAgentOrder(
+  host: Locator,
+  hostName: string,
+  seeded: AgentOrderSeed,
+  ask: boolean
+): Promise<void> {
+  const page = host.page();
+  const who = host.locator('[data-place="who"]');
+  await expect(who, `${hostName}: exactly one shared who place`).toHaveCount(1);
+  const agent = who.locator(`[data-agent-name="${seeded.sessionId}"]`);
+  await expect(agent, `${hostName}: exactly one typed agent`).toHaveCount(1);
+  await expect(agent, `${hostName}: the seeded session stays live`).toHaveAttribute(
+    "data-agent-state",
+    "running"
+  );
+  await expect(agent).not.toContainText(seeded.stampedName);
+  await agent.scrollIntoViewIfNeeded();
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+
+  const mark = agent.locator("svg[data-status-mark]");
+  const name = ask
+    ? agent.getByText(seeded.currentName, { exact: true })
+    : agent.getByRole("link", { exact: true, name: seeded.currentName });
+  const attribution = agent.getByText("(for alice)", { exact: true });
+  await expect(mark, `${hostName}: the running mark keeps its name`).toHaveAccessibleName(
+    "Running"
+  );
+  await expect(mark).toHaveAttribute("data-status-mark", "agent-running");
+  await expect(name).toHaveText(seeded.currentName);
+  await expect(attribution).toHaveText(" (for alice)");
+  const parts: [string, Locator][] = [
+    ["state mark", mark],
+    ["name", name],
+    ["attribution", attribution],
+  ];
+  if (ask) {
+    const live = agent.getByRole("link", {
+      exact: true,
+      name: `Open live conversation with ${seeded.currentName} (for alice)`,
+    });
+    await expect(live).toHaveAttribute("href", livePath(seeded.sessionId));
+    await expect(
+      agent.getByRole("button", { exact: true, name: seeded.currentName }).getByRole("link")
+    ).toHaveCount(0);
+    parts.push(["live link", live]);
+  } else {
+    await expect(name).toHaveAttribute("href", livePath(seeded.sessionId));
+  }
+  for (const [part, element] of parts) {
+    await expect(element, `${hostName}: ${part} is visible`).toBeVisible();
+  }
+  const boxes = await settledValue(`${hostName}: agent boxes`, () =>
+    Promise.all(
+      parts.map(async ([part, element]) => ({
+        part,
+        ...(await element.evaluate(
+          (node, text) => {
+            const box = node.getBoundingClientRect();
+            const range = document.createRange();
+            range.selectNodeContents(node);
+            const fragments = Array.from(
+              text ? range.getClientRects() : node.getClientRects(),
+              (rect) => ({ bottom: rect.bottom, top: rect.top })
+            ).filter((rect) => rect.bottom > rect.top);
+            return {
+              bottom: box.bottom,
+              fragments,
+              height: box.height,
+              left: box.left,
+              right: box.right,
+              top: box.top,
+              width: box.width,
+            };
+          },
+          part === "name" || part === "attribution"
+        )),
+      }))
+    )
+  );
+  const failures: string[] = [];
+  for (const [index, box] of boxes.entries()) {
+    if (box.width <= 0 || box.height <= 0) failures.push(`${box.part} has no rendered area`);
+    if (
+      box.fragments.length === 0 ||
+      Math.max(...box.fragments.map((rect) => rect.top)) >=
+        Math.min(...box.fragments.map((rect) => rect.bottom))
+    ) {
+      failures.push(`${box.part} does not occupy one rendered line band`);
+    }
+    const previous = boxes[index - 1];
+    if (previous !== undefined && box.left <= previous.left) {
+      failures.push(`${box.part} is not to the right of ${previous.part}`);
+    }
+  }
+  if (Math.max(...boxes.map((box) => box.top)) >= Math.min(...boxes.map((box) => box.bottom))) {
+    failures.push("the agent's parts do not share one rendered line band");
+  }
+  expect.soft(failures, `${hostName}: observed boxes ${JSON.stringify(boxes)}`).toEqual([]);
+
+  if (ask) {
+    const disclosure = agent.getByRole("button", { exact: true, name: seeded.currentName });
+    await expect(disclosure, `${hostName}: the name is the closed disclosure`).toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    await disclosure.click();
+    const copyName = `Copy session ID ${seeded.sessionId}`;
+    const handles = page
+      .getByRole("dialog")
+      .filter({ has: page.getByRole("button", { exact: true, name: copyName }) });
+    await expect(
+      handles.getByRole("button", { exact: true, name: copyName }),
+      `${hostName}: pressing the name opens the session-copy control`
+    ).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(handles).toHaveCount(0);
+    await expect(disclosure).toHaveAttribute("aria-expanded", "false");
+  }
+}
+
+// SLOW(>=2s): one attributed seed, three real page views and both askers' copy-handle disclosures.
+test("shared agent identities read state, name, attribution and live link in full and compact asks and margin comments", async ({
+  browser,
+}) => {
+  const seeded = await seedAgentOrder();
+  expect(seeded.approvalAsk).toMatchObject({ kind: "approval", state: "open" });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await test.step("default full blocking AskCard in the Inbox drawer", async () => {
+      const { card } = await openSurface(page, "inbox row", {
+        artifactId: seeded.artifactId,
+        askId: seeded.blockingAsk.id,
+        issueKey: seeded.issueKey,
+      });
+      await expect(card).toHaveAccessibleName("Urgency: Blocking");
+      await expectRenderedAgentOrder(card, "full blocking Inbox AskCard", seeded, true);
+    });
+    await test.step("compact open approval AskCard in Conversation", async () => {
+      await page.goto(`/issues/${seeded.issueKey}/conversation`);
+      const card = page
+        .locator("#issue-conversation-panel")
+        .getByTestId(`ask-${seeded.approvalAsk.id}`);
+      await expect(card).toHaveAttribute("data-ask-card", seeded.approvalAsk.id);
+      await expect(
+        card.getByRole("link", { exact: true, name: "spec.md, version 1" })
+      ).toBeVisible();
+      await expectRenderedAgentOrder(
+        card,
+        "compact open approval Conversation AskCard",
+        seeded,
+        true
+      );
+    });
+    await test.step("independent margin comment header", async () => {
+      await page.goto(`/issues/${seeded.issueKey}/spec`);
+      const thread = await openMarginThread(page, seeded.commentId);
+      await expectRenderedAgentOrder(thread, "margin comment ThreadCard header", seeded, false);
+    });
   } finally {
     await alice.close();
   }

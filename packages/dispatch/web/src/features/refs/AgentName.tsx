@@ -307,16 +307,21 @@ export function useAgentText(): AgentText {
   }, [page, registry]);
 }
 
-/** The same resolved identity as AgentName, supplied as typed data to foundation compositions. */
+/** The same resolved identity as AgentName, supplied as typed data to foundation compositions.
+ *  `disclosure` makes the name the trigger of the panel its host opens around it (`PanelRoot`);
+ *  a session's live conversation is then the separate link `AgentName`'s `control` form draws
+ *  beside its host's control, named by the same words. */
 export function useAgentPerson(
   actor: Actor | undefined,
   {
     author = false,
+    disclosure = false,
     live = true,
     link = true,
     stateWords = STATE_WORDS,
   }: {
     author?: boolean;
+    disclosure?: boolean;
     live?: boolean;
     link?: boolean;
     stateWords?: AgentStateWords;
@@ -353,6 +358,7 @@ export function useAgentPerson(
         !author || person === undefined || person.through === ""
           ? undefined
           : { text: person.through, dataAttributes: page?.pageChrome },
+      disclosure: disclosure ? {} : undefined,
     };
   }
   const { attribution } = resolveAgent({ actor }, registry);
@@ -371,6 +377,12 @@ export function useAgentPerson(
     containerDataAttributes: { "data-agent-name": actor.id, "data-agent-state": state },
     attribution:
       attribution === "" ? undefined : { text: attribution, dataAttributes: page?.authorText },
+    disclosure: disclosure
+      ? {
+          hrefLabel:
+            href === undefined ? undefined : `Open live conversation with ${name}${attribution}`,
+        }
+      : undefined,
     status: live
       ? agentLiveStatusValue(state === "not-running" ? "not_running" : state)
       : undefined,

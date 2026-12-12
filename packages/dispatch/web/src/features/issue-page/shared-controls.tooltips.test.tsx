@@ -1534,6 +1534,23 @@ function titlesOf(elements: readonly Element[]): string[] {
   });
 }
 
+/** What each of the elements says to a pointer, in document order: its `title`, and, where it is
+ *  a trigger of the foundation's tooltip (`data-base-ui-tooltip-trigger`), the words of the
+ *  `role="tooltip"` a hover opens, read and closed before the next. */
+async function titlesShown(elements: readonly Element[], user: UserEvent): Promise<string[]> {
+  const shown: string[] = [];
+  for (const element of elements) {
+    const title = element.getAttribute("title");
+    if (title !== null) shown.push(title);
+    if (!element.hasAttribute("data-base-ui-tooltip-trigger")) continue;
+    await user.hover(element);
+    shown.push((await within(document.body).findByRole("tooltip")).textContent ?? "");
+    await user.unhover(element);
+    await waitFor(() => expect(within(document.body).queryByRole("tooltip")).toBeNull());
+  }
+  return shown;
+}
+
 /** What `main`'s `title`s say again and again: a running and an unresponsive session's state
  *  mark three minutes after its heartbeat (`listed`), what a claim is, and why a route's
  *  vacancy may pass. */
@@ -2734,18 +2751,23 @@ function registeredAsText(text: string, ground: string): boolean {
 // ---------------------------------------------------------------------------------------------
 
 // Outside `NoTooltips` each shared control carries every `title` `main` gives it, in each state
-// that sets one, and no other.
+// that sets one, and no other: as its `title`, or as the words of the foundation's tooltip that a
+// hover opens on it (`titlesShown`).
 test("outside NoTooltips each shared control sets the title that main sets", async () => {
+  const user = userEvent.setup();
   for (const mount of [...EVERY_MOUNT, chips]) {
     if (MOVING_INSTANTS.includes(mount)) continue;
     const titles = MAIN_TITLES.get(mount);
     if (titles === undefined) throw new Error(`no titles of main recorded for ${mount.name}`);
-    await readDrawn(mount, "outside", (_view, elements) => {
-      expect({ mount: mount.name, titles: titlesOf(elements) }).toEqual({
+    const { elements, view } = await drawMount(mount, "outside");
+    try {
+      expect({ mount: mount.name, titles: await titlesShown(elements, user) }).toEqual({
         mount: mount.name,
         titles: [...titles],
       });
-    });
+    } finally {
+      undraw(view);
+    }
   }
 });
 
