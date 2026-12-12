@@ -6,7 +6,9 @@ The `envoy-go-race/forced-order` unit runs four targets from `packages/envoy/scr
 `forced_order_test` runs the refusal harness.
 `forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/` and `./internal/dispatch/legion/` against the nats-server version the workspace links.
 `forced_order_v2_15_3_test` runs hooktest, `./internal/bus/`, `./consumernames/` and listener against v2.15.3.
-`forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29 and retains its `exclusive` tag because that server writes consumer state in place.
+`forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29.
+That server writes a consumer's state file in place, so a read during the write can find the file empty or cut short.
+Every reader of the file in these runs reads it again until it is whole (`testnats.AwaitConsumerStored`, `forcedorder.StoredState` and hooktest's `state`), so the target runs beside the others: a busy machine only makes such a reader read again.
 The session consumers and the listener refuse 2.10.29, so the v2.10.29 target runs neither `internal/bus` nor listener.
 
 The linked target is the runner for both tests in `internal/dispatch/legion/forced_order_quiet_test.go`:

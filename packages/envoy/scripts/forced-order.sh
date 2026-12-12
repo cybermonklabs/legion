@@ -252,16 +252,22 @@ echo "forced-order.sh: nats-server v$server, hooked by $patch_dir, in $module, b
 # the build holds a lock on the cache's directory (flock(1), where the machine has it), and runs
 # build one at a time: the first compiles what the runs share, each next one what its own
 # nats-server changes, and the tests of a run that has built go on beside the next one's build.
+# The lock is on descriptor 9, which the script closes once the build is over, so the tests do not
+# hold it.
 cache="$("${go_cmd[@]}" env GOCACHE)"
-build_lock=()
+locked=""
 if command -v flock >/dev/null && [ -n "$cache" ] && [ "$cache" != off ]; then
   mkdir -p "$cache"
-  build_lock=(flock "$cache")
-  flock -n "$cache" true ||
+  exec 9<"$cache"
+  if ! flock -n 9; then
     echo "forced-order.sh: another run builds on the Go build cache $cache; this one builds after it" >&2
+    flock 9
+  fi
+  locked=1
 fi
-${build_lock[@]+"${build_lock[@]}"} "${go_cmd[@]}" test "${flags[@]}" -list '^TestForcedOrder' "$@" >"$work/list" ||
+"${go_cmd[@]}" test "${flags[@]}" -list '^TestForcedOrder' "$@" >"$work/list" ||
   { cat "$work/list" >&2; die "go test -list failed"; }
+[ -z "$locked" ] || exec 9<&-
 empty="$(awk '
   /^TestForcedOrder/ { n++; next }
   /^ok[ \t]/ { if (n == 0) print $2; n = 0; seen++; next }
