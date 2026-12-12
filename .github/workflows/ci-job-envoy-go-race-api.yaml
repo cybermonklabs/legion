@@ -5,8 +5,8 @@ name: CI job envoy-go-race-api
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the legs'
 # own `if:` reads only their unit's presence in `bazel_units`, which lists it whenever the call
 # runs (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
-# The proof job `unit-marked-bound` runs only when the legs' plan selected api_test, the target
-# that runs both read-ahead bound tests.
+# The proof job `unit-marked-bound` runs once every leg passed; the comment above it says why it
+# has no `if:` of its own.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
@@ -70,12 +70,6 @@ jobs:
     # package took 32.6 minutes under the race detector on a dev box, and this job took 32
     # minutes 48 seconds, past the 30 minutes it had.
     timeout-minutes: 90
-    # Whether this run selected api_test, the target that runs both read-ahead bound tests, for the
-    # job `unit-marked-bound` below. A run whose selection omits it plans no proof, and that job is
-    # then skipped.
-    # Each leg plans from the same selector answer, so the output any leg leaves is the same value.
-    outputs:
-      marked_bound: ${{ steps.marked-bound-plan.outputs.state }}
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -241,18 +235,6 @@ jobs:
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
 
-      # Read the selector's plan to identify selected legs and whether they cover api_test, the
-      # target that runs both read-ahead bound tests. An unreadable or invalid plan returns refused
-      # and fails this leg.
-      # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
-      - id: marked-bound-plan
-        name: Read whether this run selected the read-ahead bound tests
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/ci-unit-result
-        with:
-          proof: marked-bound
-          changes: ${{ inputs.ci-ok-changes }}
-          mode: plan
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -311,13 +293,18 @@ jobs:
   # The stable result of the read-ahead bound proof: one check, named for the proof, that passes
   # only when every planned leg ran and passed and api_test reported both read-ahead bound tests,
   # TestTheReadAheadMarksNoMorePastItsLimit and TestTheReadAheadCountsOpenGapsAgainstItsLimit, as
-  # passed. It is skipped, and so proves nothing, when the change did not select api_test.
+  # passed. It has no `if:` of its own: this file's jobs are judged through the caller, so their
+  # conditions name only their own units (`.github/scripts/ci-ok.test.sh#gate_facts`). So it runs
+  # once every leg passed, and is skipped, proving nothing, when a leg failed or was skipped or the
+  # run was cancelled. Every event that runs the legs plans api_test (a merge group, the daily run
+  # and an ordinary dispatch request the full eligible population, and a pull request holds the
+  # caller back), and its own evaluation reads the plan, so a plan that omitted api_test would fail
+  # it rather than pass it.
   # It posts no check, and its checkout and its downloads of this run's artifacts need only the
   # read of the repository.
   unit-marked-bound:
     name: unit envoy-go-race-api/marked-bound
     needs: envoy-go-race-api-legs
-    if: ${{ !cancelled() && needs.envoy-go-race-api-legs.outputs.marked_bound == 'planned' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

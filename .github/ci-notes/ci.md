@@ -1254,7 +1254,9 @@ The producer must execute again in the consumer's attempt.
 So when `unit envoy-go-build/openapi` fails while `envoy-go-build-share` passed, as when its download of `ci-unit-openapi` failed, "Re-run failed jobs" and `gh run rerun --failed` re-run only the consumer, which then refuses the earlier attempt's receipt.
 To recover, re-run `envoy-go-build-share` together with the consumer, or the whole run.
 `ci-ok` reads `needs.envoy-go-build.result`, the called workflow's combined result, so it stays red until then.
-Every stable job skips cancelled workflows, but still evaluates evidence after a failed dependency.
+Every stable job but the read-ahead bound job skips cancelled workflows, and still evaluates evidence after a failed dependency.
+The read-ahead bound job carries no condition of its own, because its caller `envoy-go-race-api` is a gate: `.github/scripts/ci-ok.test.sh#gate_facts` permits a job of a gate's called file only its own units' presence and the fail-open term (#a-job-split-into-legs-is-judged-through-its-caller).
+So it runs only after every leg passed, and is skipped, with no pass, after a failed leg or a cancelled workflow.
 
 A result has one of four states.
 `proven`: the job succeeds.
@@ -1268,7 +1270,9 @@ An OpenAPI receipt from another run or attempt is refused; configured-plan evide
 So are unfinished commands and receipts whose commands do not together check both API versions.
 
 `absent`: the unit was not selected, or the selection omitted a required target of the proof.
-Each unit proof's job is skipped when its plan is absent.
+Each unit proof's job but the read-ahead bound job is skipped when its plan is absent.
+The read-ahead bound job has no plan condition, since every event that runs its legs requests them whole: a merge group, the daily run and an ordinary dispatch request the full eligible population, and a pull request holds the caller back (`.github/ci/pull-request-held-back.json#envoy-go-race-api`).
+So an absent plan there would fail the job, never pass it.
 A skipped check carries no pass, and it fails nothing.
 
 A plan step reports `planned` or `absent` without judging execution, and succeeds for both.
