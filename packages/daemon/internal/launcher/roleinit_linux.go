@@ -164,7 +164,8 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 
 // prepareReviewObjects fills, for a reviewer told a recorded head (workspace.ReviewHeadEnv), the
 // launch commits the shared object store of the workspace dir lacks, through the first compiled
-// git on PATH in the role's own unprivileged user namespace, and tells the reviewer that git
+// git on PATH in the role's own unprivileged user namespace, from the git origin the daemon tells
+// it (workspace.GitBaseURLVariable, GitHub where it tells none), and tells the reviewer that git
 // (workspace.ReviewGitExecEnv). A reviewer told no head prepares nothing.
 func prepareReviewObjects(ctx context.Context, dir string) error {
 	head := os.Getenv(workspace.ReviewHeadEnv)
@@ -177,7 +178,7 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 	}
 	run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
 	base := os.Getenv(workspace.ReviewBaseEnv)
-	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head); err != nil {
+	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head, os.Getenv(workspace.GitBaseURLVariable)); err != nil {
 		return fmt.Errorf("prepare the recorded review commits: %w", err)
 	}
 	// The pod log records the verified launch commits, not the shared checkout's HEAD.
