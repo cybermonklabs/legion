@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A fix beside a review, through the real surface: the real Dispatch this checkout builds, the
@@ -470,8 +471,9 @@ func (e *fixEnd) k1PassesAt(commit string) {
 //     row, its job read, its start row and its pending delivery, each after its barrier; the fix's
 //     task reaches the implementer while the reviewer's turn stays open, its adoption naming X and
 //     the fix's own branch; and the reviewer is told of the fix by its fix-started row.
-//     control-no-settlement, read inside it: no read of X the fake GitHub answered before the
-//     publish served the failure, and one after it did.
+//     control-no-settlement, read inside it between the run's set and the publish: with the
+//     listener's record of X holding unit's failure and no settlement published, the daemon
+//     holds no failure of k-ci at X within scratchCIWithin of the run's set.
 //   - fix-pushes (issue 1): the fix's one push, Y, and its completion at Y; the reviewer's approval
 //     of X then decides its step.
 //   - way-two (issue 1): the fix's way is 2, the tester starts again at Y with one return, and
@@ -543,15 +545,35 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		})
 
 		run := e.unit("completed", "failure")
+		set := time.Now()
 		er.setRun(e.x, run)
 		// From the conclusion until the last barrier of this check the test writes no result, no
 		// check block and no head of the issue.
 		if owed := er.owed(); owed != "none" {
 			t.Fatalf("Dispatch owes %s a settle once unit concluded at X (%s), so a settle other than the settlement's could read the failure", e.key, owed)
 		}
+		// control-no-settlement judges the settle's input. Dispatch's settle reads a head's CI only
+		// from the listener's record, never from GitHub (check_states_ci.go), and setRun has
+		// written that record concluded failure; the fake GitHub's reads say nothing of the
+		// settle, and the fix's own job read reads GitHub through Dispatch's results route. So,
+		// with no settlement published, the control wants no failure of k-ci at X held within
+		// scratchCIWithin of the run's set: the rule and the bound of the scratch rig's control
+		// with no settlement (scratchCIRig.failureWithin). The barrier above proved the daemon
+		// holds a state of k-ci at X, so the control cannot pass for want of a row.
+		r.walk("control-no-settlement", func() {
+			var unsettled scratchCIState
+			if testwait.Holds(testwait.Bounded(t, time.Until(set.Add(scratchCIWithin)), time.Second), 100*time.Millisecond, func() bool {
+				var found bool
+				unsettled, found = er.heldState(scratchCICheck, e.x)
+				return found && unsettled.CICase == scratchCIFailure
+			}) {
+				t.Fatalf("the daemon holds k-ci at X %s %s within %s of the run's set with no settlement published: a trigger other than the settlement made Dispatch publish the failure the record holds; %s",
+					e.x, unsettled, scratchCIWithin, er.readout())
+			}
+			er.fact("held-state", "with no settlement the daemon holds %s at %s: %s, %s after the run's set", scratchCICheck, e.x, unsettled,
+				time.Since(set).Round(time.Millisecond))
+		})
 		before := e.dispatchSeq()
-		// The fake's reads up to the publish: control-no-settlement judges each by what it served.
-		reads := len(r.checks.Reads())
 		er.settle(e.x, run)
 
 		held := er.awaitState(scratchCICheck, e.x, "that says its run failed", func(held scratchCIState) bool { return held.CICase == scratchCIFailure })
@@ -577,33 +599,6 @@ func TestFixBesideReviewThroughDispatch(t *testing.T) {
 		}
 		e.assertFixAdopted(t)
 		e.assertFixStartedTold(t, claim.RoleReviewer)
-
-		r.walk("control-no-settlement", func() {
-			all := r.checks.Reads()
-			concluded := func(read githubtest.CheckRunsRead) bool {
-				for _, served := range read.Runs {
-					if served.Name == scratchCIJob && served.Status == "completed" && served.Conclusion == "failure" {
-						return true
-					}
-				}
-				return false
-			}
-			for i, read := range all[:reads] {
-				if read.SHA == e.x && concluded(read) {
-					t.Fatalf("read %d of X, at %s, served unit concluded failure before the settlement was published: a trigger other than the settlement made Dispatch read the failed run",
-						i+1, read.At.UTC().Format("15:04:05.000"))
-				}
-			}
-			after := 0
-			for _, read := range all[reads:] {
-				if read.SHA == e.x && concluded(read) {
-					after++
-				}
-			}
-			if after == 0 {
-				t.Fatalf("no read of X after the settlement's publish served unit concluded failure; the reads: %+v", all)
-			}
-		})
 	})
 
 	y := scratchCIHead(one.key, "y")
