@@ -13,3 +13,16 @@ func IssueRankRevisionOf(key string) string {
 func ProjectRankRevisionOf(key string) string {
 	return "coalesce((select revision from delivery_rank_project_revisions where project_key = " + key + "), 0)"
 }
+
+// ProjectRankRevisionJoin is a left join of delivery_rank_project_revisions, as alias, to the
+// project whose key the SQL expression key names: a read of many projects reads every revision in
+// one joined read rather than a subquery a row, and selects ProjectRankRevisionColumn(alias).
+func ProjectRankRevisionJoin(alias, key string) string {
+	return " left join delivery_rank_project_revisions " + alias + " on " + alias + ".project_key = " + key
+}
+
+// ProjectRankRevisionColumn is the revision ProjectRankRevisionJoin's row alias holds, 0 for a
+// project with no row, as ProjectRankRevisionOf answers it.
+func ProjectRankRevisionColumn(alias string) string {
+	return "coalesce(" + alias + ".revision, 0)"
+}

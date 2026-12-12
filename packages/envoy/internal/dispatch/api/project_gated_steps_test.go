@@ -389,9 +389,9 @@ func TestProjectRankOrderInListsAndGatedStepsEvent(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("list v1 projects: status=%d body=%s", response.Code, response.Body.String())
 	}
-	v1Orders := map[string]string{}
+	v1Orders, v1Revisions := map[string]string{}, map[string]*int64{}
 	for _, project := range decodeBody[[]model.Project](t, response) {
-		v1Orders[project.Key] = project.RankOrder
+		v1Orders[project.Key], v1Revisions[project.Key] = project.RankOrder, project.RankRevision
 	}
 	for key, want := range map[string]string{"RANK": "board_rank_alone", "BARE": "priority_first"} {
 		if got := v1Orders[key]; got != want {
@@ -399,6 +399,14 @@ func TestProjectRankOrderInListsAndGatedStepsEvent(t *testing.T) {
 		}
 		if got := string(v2ProjectMembers(t, handler, key)["rank_order"]); got != `"`+want+`"` {
 			t.Errorf("GET /api/v2/projects lists %s with rank_order %s, want %q", key, got, want)
+		}
+	}
+	// The list answers each project's rank revision as the project.updated row carries it: RANK's
+	// stored change of its rank order left 1, and BARE, whose setting never changed, has no
+	// revision row and reads 0.
+	for key, want := range map[string]int64{"RANK": 1, "BARE": 0} {
+		if got := v1Revisions[key]; got == nil || *got != want {
+			t.Errorf("GET /api/v1/projects lists %s with rank_revision %v, want %d", key, got, want)
 		}
 	}
 }

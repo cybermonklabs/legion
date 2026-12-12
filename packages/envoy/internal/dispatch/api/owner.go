@@ -83,7 +83,7 @@ func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.
 	var project model.Project
 	if err := q.QueryRow(ctx, `
 		select p.key, p.name, p.gated_steps, p.default_repo, p.proven_sessions, p.created_at,
-			`+deliveryrank.SettingColumn+`
+			`+deliveryrank.SettingColumn+`, `+store.ProjectRankRevisionOf("p.key")+`
 		from projects p`+deliveryrank.SettingJoin+`
 		where p.key = $1
 	`, key).Scan(
@@ -94,6 +94,7 @@ func (s *server) loadProject(ctx context.Context, q queryer, key string) (model.
 		&project.ProvenSessions,
 		&project.CreatedAt,
 		&project.RankOrder,
+		&project.RankRevision,
 	); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return model.Project{}, errorf(apicode.ProjectNotFound, "project not found")

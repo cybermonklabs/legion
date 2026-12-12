@@ -538,12 +538,15 @@ type Project struct {
 	// resolved priority, then its board rank. board_rank_alone uses only its board rank.
 	// A project with no stored value reads priority_first. A reader treats an absent
 	// rank_order from an older release as priority_first.
-	RankOrder    string    `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
+	RankOrder string `json:"rank_order,omitempty" enum:"priority_first,board_rank_alone"`
+	// RankRevision is the project's delivery-rank revision, which a change of its rank setting or
+	// its visibility advances; a project whose setting and visibility never changed is at 0. The
+	// project reads answer it, and project.created and project.updated carry it as their row.
 	RankRevision *int64    `json:"rank_revision,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 }
 
-// WithRankRevision records the project setting revision at event insertion.
+// WithRankRevision records the project's delivery-rank revision at event insertion.
 func (p Project) WithRankRevision(revision *int64) any {
 	p.RankRevision = revision
 	return p
@@ -2730,7 +2733,6 @@ type AskAnsweredEventPayload struct {
 type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
-	RankRevision *int64        `json:"rank_revision,omitempty"`
 	Changed      []string      `json:"changed,omitzero"`
 	Ancestors    []string      `json:"ancestors,omitzero"`
 	ThreadLogins []string      `json:"thread_logins,omitzero"`
@@ -2780,9 +2782,10 @@ func (p IssueEventPayload) WithOwnerLastSeq(seq int) any {
 	return p
 }
 
-// WithRankRevision records the rank revision from the issue row at event insertion.
+// WithRankRevision records the rank revision from the issue row at event insertion, as the
+// issue's own rank_revision (Issue.RankRevision): the payload names it once.
 func (p IssueEventPayload) WithRankRevision(revision *int64) any {
-	p.RankRevision = revision
+	p.Issue.RankRevision = revision
 	return p
 }
 
