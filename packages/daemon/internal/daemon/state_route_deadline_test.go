@@ -17,11 +17,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -134,7 +136,7 @@ func TestTheStateRouteEndsItsTransactionAtItsDeadline(t *testing.T) {
 	// replaces that connection behind the test's back (daemonDSN).
 	watcher := isolatedOutboxPool(t)
 	application := "legion-daemon-" + strings.ToLower(randomSuffix(t))
-	st, err := store.Open(context.Background(), daemonDSN(t, watcher, application))
+	st, err := testpg.OpenStore(context.Background(), daemonDSN(t, watcher, application))
 	if err != nil {
 		t.Fatalf("open the daemon's store: %v", err)
 	}

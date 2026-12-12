@@ -20,6 +20,7 @@ go_test(
     srcs = ["treelock_test.go"],
     deps = [
         ":treelock",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testwait",
