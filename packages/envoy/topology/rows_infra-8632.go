@@ -22,8 +22,17 @@ const (
 	// minutes, rounded up to the next five.
 	catchupQueueDuplicates = 25 * time.Minute
 
-	// catchupBudgetBucket holds one budget record per sender.
+	// catchupBudgetBucket holds one budget record per sender, each kept one refill time after its
+	// last write by the per-message TTL that write carries.
 	catchupBudgetBucket = "envoy_sender_budget"
+
+	// catchupBudgetTTLMaxBytes is the longest Nats-TTL value a budget record's write carries. The
+	// writer sends its TTL, a whole number of seconds, as Go's duration text
+	// (internal/senderbudget's write, time.Duration.String), and refuses a refill time over 100
+	// years, 876,000 hours (senderbudget's maxRecordTTL). So the text has at most six digits of
+	// hours and two each of minutes and seconds, as one second short of 100 years, 875999h59m59s,
+	// has.
+	catchupBudgetTTLMaxBytes = len("875999h59m59s")
 
 	// catchupPositionsBucket holds one position per native context and one legacy position per
 	// moved session, each kept catchupPositionsRetention after its last write.
@@ -62,11 +71,13 @@ var catchupQueueRecordBytes = recordBytes(
 
 // catchupBudgetRecordBytes is the largest budget record in the bucket's file store (recordBytes):
 // on $KV.envoy_sender_budget.<sid>, written conditional on the key's last sequence (kvUpdateHeader)
-// with Nats-Expected-Stream naming the bucket's stream, with the largest encoded record as its
-// value.
+// with Nats-Expected-Stream naming the bucket's stream and the longest Nats-TTL its writer sends,
+// with the largest encoded record as its value.
 var catchupBudgetRecordBytes = recordBytes(
 	len("$KV."+catchupBudgetBucket+".")+catchupSessionIDMaxBytes,
-	kvUpdateHeader+len("Nats-Expected-Stream: ")+len("KV_"+catchupBudgetBucket)+len("\r\n"),
+	kvUpdateHeader+
+		len("Nats-Expected-Stream: ")+len("KV_"+catchupBudgetBucket)+len("\r\n")+
+		len("Nats-TTL: ")+catchupBudgetTTLMaxBytes+len("\r\n"),
 	catchupBudgetRecordMaxBytes,
 )
 
@@ -150,19 +161,20 @@ func rowsINFRA8632() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:     "INFRA-8632",
-			Writer:    "the catch-up service and the role service, each write conditional on the key's last sequence (internal/senderbudget)",
-			WriteRule: "one key per sender, <sid>, holding its budget record: its balance, the time it is refilled to and its open reservations; each reservation and each settle replaces the record, and no age removes it",
-			Source:    "dispatch://INFRA-8632/spec#b-catchup-budget (R4); dispatch://INFRA-7053/spec, Sender budget (one compare-and-set record per sender in envoy_sender_budget, in the store account), which names no age limit; the byte limit is Sizing's, and none while a number of it is owed",
+			AllowMsgTTL: true,
+			Owner:       "INFRA-8632",
+			Writer:      "the catch-up service and the role service, each write conditional on the key's last sequence (internal/senderbudget)",
+			WriteRule:   "one key per sender, <sid>, holding its budget record: its balance, the time it is refilled to and its open reservations; each reservation and each settle replaces the record and carries a Nats-TTL of one refill time, the time the sender's empty budget takes to refill to the burst (burst × a minute ÷ rate, rounded up to whole seconds, at least 1 s), so the key leaves one refill time after its last write; the bucket has no age, and an expired record leaves no subject delete marker (dispatch://INFRA-8632/comment/d982869a-42c6-43b9-bfd0-63b294651da0)",
+			Source:      "dispatch://INFRA-8632/spec#b-catchup-budget (R4); dispatch://INFRA-7053/spec (v50), Sender budget (one compare-and-set record per sender in envoy_sender_budget, in the store account; each write carries a per-message TTL of one refill time, rounded up to whole seconds and at least 1 s, and the bucket allows message TTLs, places no subject delete marker and has no age limit), as dispatch://INFRA-8632/comment/d982869a-42c6-43b9-bfd0-63b294651da0 decides; the stream is the service's fixed settings (SenderBudgetFixedSettings, packages/envoy/topology/fixed_infra-8632.go on INFRA-8632's branch); the byte limit is Sizing's, and none while a number of it is owed",
 			Sizing: &Sizing{
 				Terms: []Term{
 					{
 						What: "sender budget records",
 						Size: Number{
 							Value:  strconv.Itoa(catchupBudgetRecordBytes),
-							Source: "the largest budget record, listenerwire.CatchupBudgetRecordMaxBytes = 1,047,552 B (catchup_live_test.go TestTheLargestBudgetRecordEncodesWithinItsStatedBytes), on $KV.envoy_sender_budget.<sid> under the 71-byte expected-revision header and Nats-Expected-Stream: KV_envoy_sender_budget (bus.PublishIfLastSubjectSequence), " + catchupRecordSource,
+							Source: "the largest budget record, listenerwire.CatchupBudgetRecordMaxBytes = 1,047,552 B (catchup_live_test.go TestTheLargestBudgetRecordEncodesWithinItsStatedBytes), on $KV.envoy_sender_budget.<sid> under the 71-byte expected-revision header, Nats-Expected-Stream: KV_envoy_sender_budget (bus.PublishIfLastSubjectSequence) and the longest Nats-TTL its writer sends, 875999h59m59s, Go's duration text of a whole number of seconds up to the 100 years past which internal/senderbudget refuses a refill time (maxRecordTTL), " + catchupRecordSource,
 						},
-						Count:   &Number{Owed: "INFRA-7049: the senders in the rate window of today's sender limit (cmd/listener/sender_limit.go, which keeps a count for each sending session until it is full again) at ten times, the agent sessions plus the role service's sources, from its T1 reading of the agent family and its T9 reading of role sends a second. That count bounds the bucket's keys only once a sender's key leaves the bucket when its budget is full again, as today's count does: the bucket has no age and internal/senderbudget deletes no key, so until INFRA-8632 makes a full budget's key leave, every sender that ever sent keeps its key"},
+						Count:   &Number{Owed: "INFRA-7049: the senders that wrote within one refill time at ten times, the agent sessions plus the role service's sources, from its T1 reading of the agent family and its T9 reading of role sends a second. One refill time is the time a sender's empty budget takes to refill to the burst at the configured rate, the Nats-TTL every write of its record carries, so a sender's key leaves the bucket one refill time after its last write (dispatch://INFRA-8632/comment/d982869a-42c6-43b9-bfd0-63b294651da0)"},
 						History: oneRecordPerKey(),
 					},
 					{

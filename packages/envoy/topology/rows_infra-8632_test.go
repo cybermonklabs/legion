@@ -2,6 +2,7 @@ package topology_test
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"reflect"
@@ -144,9 +145,10 @@ func TestTheCatchupRowsStayOutsideTheTable(t *testing.T) {
 
 // The rows carry the catch-up service's fixed settings as the service declares them: the queue, a
 // work-queue stream on each context's one subject that refuses a second request there, with a
-// 25-minute duplicate window; the budget, a bucket of one record per key and no age; and the
-// positions, a bucket of one record per key kept 72 hours after its last write that refuses
-// rollup headers and places no delete marker. Each renders no byte limit.
+// 25-minute duplicate window; the budget, a bucket of one record per key and no age that takes a
+// per-message TTL on each record and places no delete marker when one runs out; and the positions,
+// a bucket of one record per key kept 72 hours after its last write that refuses rollup headers
+// and places no delete marker. Each renders no byte limit, and none takes atomic batches.
 func TestTheCatchupRowsCarryTheServicesFixedSettings(t *testing.T) {
 	t.Parallel()
 	bucket := func(name string, age time.Duration, rollup bool) nats.StreamConfig {
@@ -168,6 +170,8 @@ func TestTheCatchupRowsCarryTheServicesFixedSettings(t *testing.T) {
 			Discard:           nats.DiscardNew,
 		}
 	}
+	budget := bucket("envoy_sender_budget", 0, true)
+	budget.AllowMsgTTL = true
 	want := []nats.StreamConfig{
 		{
 			Name:                 "ENVOY_CATCHUP_REQUESTS",
@@ -180,7 +184,7 @@ func TestTheCatchupRowsCarryTheServicesFixedSettings(t *testing.T) {
 			DiscardNewPerSubject: true,
 			Duplicates:           25 * time.Minute,
 		},
-		bucket("envoy_sender_budget", 0, true),
+		budget,
 		bucket("envoy_session_positions", 72*time.Hour, false),
 	}
 	rows := topology.RowsINFRA8632()
@@ -191,8 +195,11 @@ func TestTheCatchupRowsCarryTheServicesFixedSettings(t *testing.T) {
 		if got := row.Config(); !reflect.DeepEqual(got, want[i]) {
 			t.Errorf("the row %s renders %+v, want %+v", row.Name(), got, want[i])
 		}
-		if row.AllowAtomic || row.AllowMsgTTL {
-			t.Errorf("the row %s takes atomic batches (%t) or a per-message TTL (%t), want neither", row.Name(), row.AllowAtomic, row.AllowMsgTTL)
+		if row.AllowAtomic {
+			t.Errorf("the row %s takes atomic batches, want none", row.Name())
+		}
+		if row.AllowMsgTTL != want[i].AllowMsgTTL {
+			t.Errorf("the row %s states a per-message TTL %t, want %t", row.Name(), row.AllowMsgTTL, want[i].AllowMsgTTL)
 		}
 	}
 }
@@ -301,22 +308,28 @@ func catchupRecordFaults(rows []topology.Store, records map[string]catchupRecord
 // (topology.RecordBytes), built here from its longest parts: a session id of 253 bytes, the most a
 // KV key token of the native path holds; a context id of 64 and a request id of 32 hexadecimal
 // characters; a sequence of 20 digits, 2^64 - 1, as a conditional write's expected last sequence;
-// and the encoded maxima the wire contracts state: 8,668 B for a queued request
-// (listenerwire.CatchupQueuedRequestMaxBytes), 1,047,552 B for a budget record
-// (listenerwire.CatchupBudgetRecordMaxBytes) and 818 B for a position (native.PositionMaxBytes). A
-// queued request is stored under its message id and the expected stream; a budget record by a
-// write conditional on its key's last sequence that names the expected stream; a position by a
-// write conditional on its key's last revision. The control states the queued request's size as
-// its value alone, and the check names it.
+// the longest TTL text a budget record's write carries, Go's text of a whole number of seconds up
+// to 100 years, the longest refill time senderbudget takes; and the encoded maxima the wire
+// contracts state: 8,668 B for a queued request (listenerwire.CatchupQueuedRequestMaxBytes),
+// 1,047,552 B for a budget record (listenerwire.CatchupBudgetRecordMaxBytes) and 818 B for a
+// position (native.PositionMaxBytes). A queued request is stored under its message id and the
+// expected stream; a budget record by a write conditional on its key's last sequence that names
+// the expected stream and carries its Nats-TTL; a position by a write conditional on its key's last
+// revision. The controls state the queued request's size as its value alone, and the budget
+// record's headers without its Nats-TTL, and the check names the terms each changes.
 func TestTheCatchupRowsSizeEachRecordAsTheFileStoreKeepsIt(t *testing.T) {
 	t.Parallel()
 	sid := strings.Repeat("s", 253)
 	ctx := strings.Repeat("c", 64)
 	request := strings.Repeat("f", 32)
 	expected := "Nats-Expected-Last-Subject-Sequence: " + strconv.FormatUint(math.MaxUint64, 10) + "\r\n"
+	// One second short of 100 years, 875999h59m59s: the most digits of hours that 876,000 hours
+	// allow, and two each of minutes and seconds, so no whole number of seconds up to 100 years
+	// has a longer text.
+	ttl := "Nats-TTL: " + (100*365*24*time.Hour - time.Second).String() + "\r\n"
 	budget := catchupRecord{
 		"$KV.envoy_sender_budget." + sid,
-		"NATS/1.0\r\nNats-Expected-Stream: KV_envoy_sender_budget\r\n" + expected + "\r\n",
+		"NATS/1.0\r\n" + ttl + "Nats-Expected-Stream: KV_envoy_sender_budget\r\n" + expected + "\r\n",
 		1_047_552,
 	}
 	barrier := func(bucket string) catchupRecord {
@@ -347,5 +360,15 @@ func TestTheCatchupRowsSizeEachRecordAsTheFileStoreKeepsIt(t *testing.T) {
 	changed[0].Sizing.Terms[0].Size.Value = "8668"
 	if got := catchupRecordFaults(changed, records); len(got) != 1 || !strings.HasPrefix(got[0], "ENVOY_CATCHUP_REQUESTS: queued requests: ") {
 		t.Errorf("control: with the queued request's size its value alone the check names %q, want the queued requests alone", got)
+	}
+
+	untimed := budget
+	untimed.header = strings.Replace(budget.header, ttl, "", 1)
+	withoutTTL := maps.Clone(records)
+	withoutTTL["KV_envoy_sender_budget: sender budget records"] = untimed
+	withoutTTL["KV_envoy_sender_budget: budget writes"] = untimed
+	got := catchupRecordFaults(topology.RowsINFRA8632(), withoutTTL)
+	if len(got) != 2 || !strings.HasPrefix(got[0], "KV_envoy_sender_budget: sender budget records: ") || !strings.HasPrefix(got[1], "KV_envoy_sender_budget: budget writes: ") {
+		t.Errorf("control: with the budget record's headers without its Nats-TTL the check names %q, want the two budget terms", got)
 	}
 }
