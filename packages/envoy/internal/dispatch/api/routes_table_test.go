@@ -886,10 +886,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 // table declares it: the routes that declare it are exactly the list's, read from the
 // declarations alone with nothing mounted. Every other route of the table that declares a scope
 // writes a setting and declares `settings` alone (the contracts' settings-scope test holds every
-// settings write to it). The one exception is
-// `PATCH /api/v1/comments/{id}`, which names no scope since INFRA-1523: an agent's comment has an
+// settings write to it). Two routes are the exceptions.
+// `PATCH /api/v1/comments/{id}` names no scope: an agent's comment has an
 // author of kind session, so a person scope would shut every author of one out of its own edit, and
-// the route holds the caller to that author instead (editComment).
+// the route holds the caller to that author instead (editComment). `GET
+// /api/v1/issues/{key}/subscribers` names none either: which sessions hear an issue is what any
+// credential that reads the issue's project may read, an agent's among them, so the route holds the
+// caller to that project instead (readsProjectOf).
 func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{
@@ -901,7 +904,6 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// A person's own page is no older row either: it reads what one person wrote and what
 		// reached them, so a credential that proves no person has no business on it.
 		"GET /api/v1/people/{login}/nodes",
-		"GET /api/v1/issues/{key}/subscribers",
 		"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 		"GET /api/v1/inbox",
 		"GET /api/v1/me/answers",

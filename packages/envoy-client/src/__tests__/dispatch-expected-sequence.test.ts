@@ -14,7 +14,7 @@ import {
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
-// `dispatch issue-update --expected-sequence <n>` from the surface: the real CLI, through
+// `dispatch issue-update` sequence fences and targeted link removal from the surface: the real CLI,
 // `runDispatchCli`, against one fake Dispatch that serves ACME-1 and its child ACME-2 and records
 // every request before it routes it, so a request the command should not have sent is still on
 // the record.
@@ -51,6 +51,17 @@ const ISSUE = {
   blocked_by: [] as string[],
   last_seq: 9,
 };
+
+const LINKS = [
+  { url: "https://ci.example/run/1", kind: "url" },
+  { url: "https://github.com/acme/widgets/pull/7", kind: "github_pr" },
+  { url: "https://docs.example/guide", kind: "document" },
+];
+const REMOVED_URL = "https://github.com/acme/widgets/pull/7";
+const CONCURRENT_LINK = { url: "https://ci.example/run/2", kind: "url" };
+type StoredIssue = typeof ISSUE & { external_links: { url: string; kind?: string }[] };
+let storedIssue: StoredIssue = { ...ISSUE, external_links: [] };
+let snapshotSequence: unknown = ISSUE.last_seq;
 
 const CHILD = { key: "ACME-2", title: "Gadget", status: "backlog", parent: "ACME-1" };
 
@@ -159,12 +170,14 @@ const server = Bun.serve({
       if (pathname === "/api/v1/issues/ACME-1" && request.method === "GET") {
         const { key, title, status } = CHILD;
         const child = { key, title, status, subtree_done: 0, subtree_total: 0, external_links: [] };
-        return Response.json(
-          routeAnswer("GET /api/v1/issues/{key}", {
-            ...ISSUE,
-            children: [{ ...child, active_at: "2026-01-01T00:00:01Z" }],
-          })
-        );
+        const answer = routeAnswer("GET /api/v1/issues/{key}", {
+          ...storedIssue,
+          children: [{ ...child, active_at: "2026-01-01T00:00:01Z" }],
+        });
+        // An older or malformed answer must never produce an unfenced removal.
+        if (snapshotSequence === undefined) delete answer.last_seq;
+        else answer.last_seq = snapshotSequence;
+        return Response.json(answer);
       }
       // --include-children reads the project's issues first, unpaged.
       if (pathname === "/api/v1/issues" && request.method === "GET") {
@@ -172,11 +185,20 @@ const server = Bun.serve({
         return declared(LIST_ROUTE, 200, [listed({ key, title, status, parent }), listed(CHILD)]);
       }
       if (pathname === "/api/v1/issues/ACME-1" && request.method === "PATCH") {
-        if (changedSince) return declared(ISSUE_ROUTE, 409, ISSUE_CHANGED);
+        if (changedSince) {
+          storedIssue = {
+            ...storedIssue,
+            title: "Changed elsewhere",
+            last_seq: storedIssue.last_seq + 1,
+            external_links: [...storedIssue.external_links, CONCURRENT_LINK],
+          };
+          return declared(ISSUE_ROUTE, 409, ISSUE_CHANGED);
+        }
         const sent = Object.entries((body ?? {}) as Record<string, unknown>).filter(
-          ([field]) => field in ISSUE
+          ([field]) => field in storedIssue
         );
-        return Response.json(routeAnswer(ISSUE_ROUTE, { ...ISSUE, ...Object.fromEntries(sent) }));
+        storedIssue = { ...storedIssue, ...(Object.fromEntries(sent) as Partial<StoredIssue>) };
+        return Response.json(routeAnswer(ISSUE_ROUTE, storedIssue));
       }
       if (pathname === "/api/v1/issues/ACME-1/messages" && request.method === "POST") {
         return Response.json(
@@ -210,6 +232,8 @@ beforeEach(() => {
   requests.length = 0;
   changedSince = false;
   stoppedMidway = false;
+  storedIssue = { ...ISSUE, external_links: [] };
+  snapshotSequence = ISSUE.last_seq;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -381,5 +405,128 @@ describe("issue-update --expected-sequence", () => {
 
     expect(code, stdout).toBe(2);
     expect(made()).toEqual([]);
+  });
+});
+
+describe("issue-update --remove-external-link", () => {
+  test("removes only the exact URL in one fenced PATCH, preserving link objects, order and ordinary fields", async () => {
+    storedIssue.external_links = LINKS;
+    const { code, stdout } = await run(["--remove-external-link", REMOVED_URL]);
+
+    expect(code, stdout).toBe(0);
+    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v1/issues/ACME-1"]);
+    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
+    expect(patch).toEqual({
+      external_links: [LINKS[0], LINKS[2]],
+      expected_sequence: ISSUE.last_seq,
+      actor: expect.objectContaining({ kind: "session", id: "ses-1" }),
+    });
+    expect(storedIssue).toEqual({ ...ISSUE, external_links: [LINKS[0], LINKS[2]] });
+    expect(stdout.split("\n")[0]).toBe(`ACME-1: unlinked ${REMOVED_URL} (2 links)`);
+  });
+
+  test("removing the last link sends an empty set in the same fenced PATCH", async () => {
+    storedIssue.external_links = [{ url: REMOVED_URL, kind: "github_pr" }];
+    const { code, stdout } = await run(["--remove-external-link", REMOVED_URL]);
+
+    expect(code, stdout).toBe(0);
+    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v1/issues/ACME-1"]);
+    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
+    expect(patch.external_links).toEqual([]);
+    expect(patch.expected_sequence).toBe(ISSUE.last_seq);
+    expect(storedIssue.external_links).toEqual([]);
+    expect(stdout.split("\n")[0]).toBe(`ACME-1: unlinked ${REMOVED_URL} (0 links)`);
+  });
+
+  test("a concurrent change refuses the removal without retrying or clearing and keeps the other writer's link", async () => {
+    storedIssue.external_links = LINKS;
+    changedSince = true;
+    const { code, stdout } = await run(["--remove-external-link", REMOVED_URL]);
+
+    expect(code, stdout).toBe(1);
+    expect(stdout).toContain(`${ISSUE_CHANGED.code}: ${ISSUE_CHANGED.error}`);
+    expect(made()).toEqual(["GET /api/v1/issues/ACME-1", "PATCH /api/v1/issues/ACME-1"]);
+    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
+    expect(patch.external_links).toEqual([LINKS[0], LINKS[2]]);
+    expect(patch.expected_sequence).toBe(ISSUE.last_seq);
+    expect(storedIssue.external_links).toEqual([...LINKS, CONCURRENT_LINK]);
+    expect(storedIssue.title).toBe("Changed elsewhere");
+  });
+
+  test("a caller's explicit sequence takes precedence over this command's snapshot", async () => {
+    storedIssue.external_links = LINKS;
+    const { code, stdout } = await run([
+      "--remove-external-link",
+      REMOVED_URL,
+      "--expected-sequence",
+      "7",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
+    expect(patch.expected_sequence).toBe(7);
+    expect(patch.external_links).toEqual([LINKS[0], LINKS[2]]);
+  });
+
+  test("a URL not linked from the issue is refused with exit 1 and no PATCH", async () => {
+    for (const external_links of [LINKS, []]) {
+      storedIssue.external_links = external_links;
+      requests.length = 0;
+      const url = `${REMOVED_URL}/`;
+      const { code, stdout } = await run(["--remove-external-link", url, "--title", "Renamed"]);
+
+      expect(code, stdout).toBe(1);
+      expect(stdout.split("\n")[0]).toBe(`${url} is not linked from ACME-1. Nothing was sent.`);
+      expect(made()).toEqual(["GET /api/v1/issues/ACME-1"]);
+      expect(storedIssue).toEqual({ ...ISSUE, external_links });
+    }
+  });
+
+  test("a missing or invalid snapshot sequence refuses the removal with no PATCH", async () => {
+    storedIssue.external_links = LINKS;
+    for (const sequence of [undefined, null, 0, -1, 1.5, "9", Number.MAX_SAFE_INTEGER + 1]) {
+      snapshotSequence = sequence;
+      requests.length = 0;
+      const { code, stdout } = await run(["--remove-external-link", REMOVED_URL]);
+
+      expect(code, `${sequence}: ${stdout}`).toBe(1);
+      expect(stdout).toContain("without a valid last_seq. Nothing was sent.");
+      expect(made()).toEqual(["GET /api/v1/issues/ACME-1"]);
+      expect(storedIssue).toEqual({ ...ISSUE, external_links: LINKS });
+    }
+  });
+
+  test("a caller's sequence permits removal when the snapshot has no sequence", async () => {
+    storedIssue.external_links = LINKS;
+    snapshotSequence = undefined;
+    const { code, stdout } = await run([
+      "--remove-external-link",
+      REMOVED_URL,
+      "--expected-sequence",
+      "7",
+    ]);
+
+    expect(code, stdout).toBe(0);
+    const patch = bodyOf("PATCH", "/api/v1/issues/ACME-1");
+    expect(patch.expected_sequence).toBe(7);
+    expect(patch.external_links).toEqual([LINKS[0], LINKS[2]]);
+  });
+
+  test("additions, clear-all, a closing reason and status-change options are refused before network access", async () => {
+    for (const fields of [
+      ["--external-link", "https://ci.example/run/3"],
+      ["--clear-external-links"],
+      ["--reason", "Closing."],
+      ["--status", "done"],
+      ["--status", "done", "--reason", "Closing."],
+      ["--status", "in_progress", "--include-children"],
+      ["--status", "in_progress", "--unlink-children"],
+      ["--status", "in_progress", "--include-parent"],
+    ]) {
+      const { code, stdout } = await run(["--remove-external-link", REMOVED_URL, ...fields]);
+
+      expect(code, `${fields.join(" ")}: ${stdout}`).toBe(2);
+      expect(made()).toEqual([]);
+    }
   });
 });
