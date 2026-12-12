@@ -2084,6 +2084,18 @@ func eventPublishedAt(t *testing.T, database *store.Store, eventID string) (time
 	return *published, true
 }
 
+// eventCreatedAt is the created_at of the eventType event of issue key whose payload names id.
+func eventCreatedAt(t *testing.T, database *store.Store, key, eventType, id string) time.Time {
+	t.Helper()
+	var created time.Time
+	if err := database.Pool.QueryRow(context.Background(), `
+		select created_at from events where issue_key = $1 and type = $2 and payload->>'id' = $3
+	`, key, eventType, id).Scan(&created); err != nil {
+		t.Fatalf("read the %s event of %s on %s: %v", eventType, id, key, err)
+	}
+	return created
+}
+
 // tapStream holds one accepted connection's captured client-to-server bytes.
 type tapStream struct {
 	sent     []byte
@@ -8351,12 +8363,7 @@ func TestClaimAndAnswerTimesComeFromTheDatabaseOnEitherProcess(t *testing.T) {
 	if err := json.Unmarshal(answered, &answer); err != nil || answer.Answer == nil {
 		t.Fatalf("decode the answer given on B: %v: %s", err, answered)
 	}
-	var answeredEvent time.Time
-	if err := pair.database.Pool.QueryRow(ctx, `
-		select created_at from events where issue_key = $1 and type = 'ask.answered' and payload->>'id' = $2
-	`, key, ask.ID).Scan(&answeredEvent); err != nil {
-		t.Fatalf("read the ask.answered event: %v", err)
-	}
+	answeredEvent := eventCreatedAt(t, pair.database, key, "ask.answered", ask.ID)
 	if !answeredEvent.Equal(answer.Answer.At) {
 		t.Errorf("B's answer: at %s, ask.answered created at %s, want the one transaction time",
 			answer.Answer.At.Format(time.RFC3339Nano), answeredEvent.Format(time.RFC3339Nano))
@@ -8405,12 +8412,7 @@ func TestDeclineTimesComeFromTheDatabaseOnEitherProcess(t *testing.T) {
 		if err := json.Unmarshal(declined, &ask); err != nil || ask.Resolution == nil || ask.Resolution.Kind != "declined" {
 			t.Fatalf("decode the decline given on B: %v: %s", err, declined)
 		}
-		var resolvedEvent time.Time
-		if err := pair.database.Pool.QueryRow(ctx, `
-			select created_at from events where issue_key = $1 and type = 'ask.resolved' and payload->>'id' = $2
-		`, key, askID).Scan(&resolvedEvent); err != nil {
-			t.Fatalf("read the ask.resolved event: %v", err)
-		}
+		resolvedEvent := eventCreatedAt(t, pair.database, key, "ask.resolved", askID)
 		if !resolvedEvent.Equal(ask.Resolution.At) {
 			t.Errorf("B's decline: at %s, ask.resolved created at %s, want the one transaction time",
 				ask.Resolution.At.Format(time.RFC3339Nano), resolvedEvent.Format(time.RFC3339Nano))
@@ -8513,7 +8515,6 @@ func TestMessageTimesComeFromTheDatabaseOnEitherProcess(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := startPair(t, nil)
-	ctx := context.Background()
 	project := uniqueProjectKey(t, "MCK")
 	pair.a.createProject(t, project, "Database clock of messages")
 	key, _ := pair.a.createIssueIn(t, project, "Posted on A, answered on B", "spec")
@@ -8540,12 +8541,7 @@ func TestMessageTimesComeFromTheDatabaseOnEitherProcess(t *testing.T) {
 		{"A's message", "message.created", root},
 		{"B's reply", "message.answered", reply},
 	} {
-		var created time.Time
-		if err := pair.database.Pool.QueryRow(ctx, `
-			select created_at from events where issue_key = $1 and type = $2 and payload->>'id' = $3
-		`, key, written.event, written.message.ID).Scan(&created); err != nil {
-			t.Fatalf("read the %s event of %s: %v", written.event, written.who, err)
-		}
+		created := eventCreatedAt(t, pair.database, key, written.event, written.message.ID)
 		if !created.Equal(written.message.CreatedAt) {
 			t.Errorf("%s: created_at %s, %s created at %s, want the one transaction time", written.who,
 				written.message.CreatedAt.Format(time.RFC3339Nano), written.event, created.Format(time.RFC3339Nano))

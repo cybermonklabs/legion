@@ -861,9 +861,15 @@ func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *S
 // database such a test would apply the whole history again through Migrate for setup alone.
 func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
+	return storeWithPool(t, latestTemplateCopy(t), configure)
+}
+
+// latestTemplateCopy is the URL of a new database copied from the newest template, which the test
+// owns.
+func latestTemplateCopy(t *testing.T) string {
+	t.Helper()
 	admin := adminDatabaseURL(t)
-	template := migratedTemplates.template(t, admin, latestVersion)
-	return storeWithPool(t, copyOfTemplate(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), template), configure)
+	return copyOfTemplate(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), migratedTemplates.template(t, admin, latestVersion))
 }
 
 // storeWithPool is a store on databaseURL whose pool is built as the shared pool is (PoolConfig),

@@ -2111,6 +2111,18 @@ interface StubSearch {
 }
 
 /**
+ * stubAnswer is the stub's answer to the try numbered `tried` of a read whose tries answer
+ * `answers` in turn, the last again once they run out: `ok` as JSON for a 200, else a refusal with
+ * the answer's status and code.
+ */
+function stubAnswer(answers: StubSearch[], tried: number, ok: unknown): Response {
+  const answer = answers[Math.min(tried, answers.length - 1)] ?? { status: 200 };
+  return answer.status === 200
+    ? Response.json(ok)
+    : Response.json({ code: answer.code, error: "stub refusal" }, { status: answer.status });
+}
+
+/**
  * preflight runs `short-transactions.ts preflight` against a stub of the server whose searches
  * answer `searches` in turn and whose coverage reads answer `coverages` in turn (the last again once
  * they run out), and answers its exit status, the search and coverage checks of preflight.json, and
@@ -2141,18 +2153,9 @@ async function preflight(
           headers: { "Set-Cookie": "dsession=stub; Path=/", Location: "/" },
         });
       }
-      if (path === "/api/v1/search") {
-        const answer = searches[Math.min(tried++, searches.length - 1)] ?? { status: 200 };
-        return answer.status === 200
-          ? Response.json({ results: [], total: 0 })
-          : Response.json({ code: answer.code, error: "stub refusal" }, { status: answer.status });
-      }
-      if (path === "/api/v1/search/coverage") {
-        const answer = coverages[Math.min(covered++, coverages.length - 1)] ?? { status: 200 };
-        return answer.status === 200
-          ? Response.json({ total: 0 })
-          : Response.json({ code: answer.code, error: "stub refusal" }, { status: answer.status });
-      }
+      if (path === "/api/v1/search")
+        return stubAnswer(searches, tried++, { results: [], total: 0 });
+      if (path === "/api/v1/search/coverage") return stubAnswer(coverages, covered++, { total: 0 });
       if (path === "/api/v1/inbox") return Response.json([]);
       if (path === "/api/v1/artifacts/a1/text") {
         return Response.json({ markdown: "# Stub\n\nRevision token r0.\n" });

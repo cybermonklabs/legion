@@ -2907,6 +2907,21 @@ func (s *server) readyPool() (*store.Pool, error) {
 	return s.deps.Store.Pool, nil
 }
 
+// timeBeforeOwnerWait reads the database's time through the pool, outside any transaction: the
+// read mark of a close that waits for its ask's owner before its transaction begins
+// (beginAskClosing), so a reply that committed while it waited stays unread.
+func (s *server) timeBeforeOwnerWait(ctx context.Context) (time.Time, error) {
+	pool, err := s.readyPool()
+	if err != nil {
+		return time.Time{}, err
+	}
+	var at time.Time
+	if err := pool.QueryRow(ctx, `select now()`).Scan(&at); err != nil {
+		return time.Time{}, err
+	}
+	return at, nil
+}
+
 // lockIssue takes the issue's owner lock and returns its lifecycle status, closed or not. It is
 // the lock requireOpenOwnerStatus takes, without the closed refusal, for the writes a closed
 // issue still takes: a message, its deliveries and the agent's reply to one. The read is the

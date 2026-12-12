@@ -294,15 +294,10 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if input.Text != nil && !approveOnly {
 		named = answerPartiesOf(*input.Text, s.deps.Origins)
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
 	// The database's time before the answer waits for its ask's owner, which it does before its
 	// transaction begins (beginAskClosing): the answerer's read mark (answerOptions.ReadMarkAt).
-	var readMarkAt time.Time
-	if err := pool.QueryRow(r.Context(), `select now()`).Scan(&readMarkAt); err != nil {
+	readMarkAt, err := s.timeBeforeOwnerWait(r.Context())
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
@@ -599,19 +594,20 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
-	pool, err := s.readyPool()
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
 	// The database's time before the decline waits for its ask's owner, which it does before its
 	// transaction begins (beginAskClosing): the read mark of the person who declined, which the
 	// dismissal closeAskTx writes for them moves to (askTransition.ReadMarkAt), so a reply that
 	// committed while the decline waited stays unread for them. It is no time of the decline's own.
+	// Only a person's own decline writes that dismissal (directPersonLogin), so a decline an agent
+	// makes for them reads nothing here and leaves the mark zero.
 	var readMarkAt time.Time
-	if err := pool.QueryRow(r.Context(), `select now()`).Scan(&readMarkAt); err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
+	if directPersonLogin(actor) != "" {
+		at, err := s.timeBeforeOwnerWait(r.Context())
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
+		readMarkAt = at
 	}
 	// The resolve route refuses a reason opening with docs.SettlementRetractionReason because
 	// such a reason marks a retraction settlement itself wrote, which returning the block undoes

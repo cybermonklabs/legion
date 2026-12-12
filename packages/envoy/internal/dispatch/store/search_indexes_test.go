@@ -302,15 +302,7 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 			conn.Release()
 		}
 	})
-	type answer struct {
-		built []string
-		err   error
-	}
-	done := make(chan answer, 1)
-	go func() {
-		built, err := store.BuildSearchIndexes(ctx)
-		done <- answer{built, err}
-	}()
+	done := buildInBackground(func() ([]string, error) { return store.BuildSearchIndexes(ctx) })
 	testwait.Until(t, "the first build to wait for the writer", func() (bool, bool) {
 		select {
 		case got := <-done:
@@ -370,8 +362,7 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 // past 5 s, and its end line, each with that pid.
 func TestASearchIndexBuildOpenPast5sLogsNoLongTransactionAndEndsValid(t *testing.T) {
 	t.Parallel()
-	admin := adminDatabaseURL(t)
-	database := copyOfTemplate(t, admin, "dispatch_test_"+randomDatabaseSuffix(t), migratedTemplates.template(t, admin, latestVersion))
+	database := latestTemplateCopy(t)
 	store, log := openWatched(t, database, false)
 	dropSearchIndexes(t, store)
 	ctx := context.Background()
@@ -389,15 +380,7 @@ func TestASearchIndexBuildOpenPast5sLogsNoLongTransactionAndEndsValid(t *testing
 	if err := snapshot.QueryRow(ctx, "select count(*) from search_items").Scan(&items); err != nil {
 		t.Fatalf("hold a snapshot that read search_items: %v", err)
 	}
-	type answer struct {
-		built []string
-		err   error
-	}
-	done := make(chan answer, 1)
-	go func() {
-		built, err := store.BuildSearchIndexes(ctx)
-		done <- answer{built, err}
-	}()
+	done := buildInBackground(func() ([]string, error) { return store.BuildSearchIndexes(ctx) })
 	pid := testwait.Until(t, "the first build to wait for the test's snapshot", func() (int32, bool) {
 		select {
 		case got := <-done:
@@ -540,19 +523,28 @@ func stopBuild(t *testing.T, store *Store, index SearchIndex, reached func() int
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	type answer struct {
-		built []string
-		err   error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		built, err := store.buildSearchIndexes(ctx, []SearchIndex{index})
-		answered <- answer{built, err}
-	}()
+	answered := buildInBackground(func() ([]string, error) { return store.buildSearchIndexes(ctx, []SearchIndex{index}) })
 	pid = reached()
 	cancel()
 	got := testwait.Receive(t, "buildSearchIndexes to answer once its context ended", answered)
 	return pid, got.built, got.err
+}
+
+// searchIndexBuildAnswer is what a search index build answered: the names it built and its error.
+type searchIndexBuildAnswer struct {
+	built []string
+	err   error
+}
+
+// buildInBackground runs build on a goroutine of its own and answers the channel its answer comes
+// on.
+func buildInBackground(build func() ([]string, error)) <-chan searchIndexBuildAnswer {
+	done := make(chan searchIndexBuildAnswer, 1)
+	go func() {
+		built, err := build()
+		done <- searchIndexBuildAnswer{built, err}
+	}()
+	return done
 }
 
 // endSlowBuildInMidway runs buildSearchIndexes over index alone (slowSearchIndex), ends its
