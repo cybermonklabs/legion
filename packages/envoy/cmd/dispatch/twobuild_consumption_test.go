@@ -294,13 +294,14 @@ func keepTwoBuildConsumption(t *testing.T, record twoBuildConsumption) {
 }
 
 // twoBuildCurrentBuild is the receipt of one component this checkout builds inside the test spawn,
-// which no earlier build spawn produces: the envoy-dispatch binary (cmdtest.BuildStamped) and the
-// dispatch.js bundle (build-dispatch-cli.sh). The spawn writes it as it builds the component, beside
-// the consumption records. A reader joins each ordinary current record to the receipt of the same
-// run_id, component, path and sha256, and compares commit with the GITHUB_SHA Bazel records in the
-// same spawn's environment. Commit and the tree status are what the checkout showed, not a
-// requirement: a changed checkout still builds and runs, its receipt records a non-empty status,
-// and the reader refuses that receipt.
+// which no earlier build spawn produces: the envoy-dispatch binary (cmdtest.BuildStamped, or
+// cmdtest.Build for the same-source control newTwoBuildsOf runs) and the dispatch.js bundle
+// (build-dispatch-cli.sh). The spawn writes it as it builds the component, beside the consumption
+// records. A reader joins each ordinary current record to the receipt of the same run_id,
+// component, path and sha256, and compares commit with the GITHUB_SHA Bazel records in the same
+// spawn's environment. Commit and the tree status are what the checkout showed, not a requirement:
+// a changed checkout still builds and runs, its receipt records a non-empty status, and the reader
+// refuses that receipt.
 type twoBuildCurrentBuild struct {
 	Schema           int    `json:"schema"`
 	Kind             string `json:"kind"`

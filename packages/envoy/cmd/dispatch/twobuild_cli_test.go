@@ -73,7 +73,10 @@ func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 		t.Fatal(twoBuildCLI.err)
 	}
 	keepTwoBuildCurrentBuild(t, "dispatch.js", twoBuildCLI.path, "build-dispatch-cli.sh", checkout, b.executable.input.CheckoutCommit)
-	return cliBuild{name: "current build's CLI", argv: []string{"bun", twoBuildCLI.path}, input: b.executable.input}
+	// The bundle is no control, whichever server this pair runs: its input takes the server's
+	// checkout and commit, never the server's Control.
+	input := twoBuildInput{Directory: checkout, CheckoutCommit: b.executable.input.CheckoutCommit}
+	return cliBuild{name: "current build's CLI", argv: []string{"bun", twoBuildCLI.path}, input: input}
 }
 
 // cliRun is one run of a CLI.

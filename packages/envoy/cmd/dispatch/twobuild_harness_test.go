@@ -20,7 +20,8 @@
 // runs another earlier build instead, the first-rollout build named by
 // DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
 // than firstRolloutRelease. The current side is this tree: its server from cmdtest.BuildStamped,
-// its CLI bundled by build-dispatch-cli.sh, its corpus read from the working tree.
+// or from cmdtest.Build where the earlier build is this checkout's commit (newTwoBuildsOf), its CLI
+// bundled by build-dispatch-cli.sh, its corpus read from the working tree.
 //
 // Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
 // reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
@@ -158,8 +159,9 @@ func (b previousBuild) path(parts ...string) string {
 type twoBuilds struct {
 	*dispatchPair
 	build previousBuild
-	// executable is this tree's stamped ordinary server; lane setup uses its separate unstamped
-	// control.
+	// executable is this tree's server: the stamped ordinary build, or, where build is this
+	// checkout's commit, the unstamped same-source control (newTwoBuildsOf). Lane setup uses its
+	// own unstamped migration-order control.
 	executable twoBuildExecutable
 }
 
@@ -176,10 +178,21 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst).
+// test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries the
+// checkout's commit unless build is that commit, as in dispatch-two-builds-same: stamped, both
+// servers would register one commit, each would count the other as its own build (docs'
+// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
+// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
+// two builds; its binary keeps its current-build receipt, and its records name the control.
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
-	current := currentTwoBuildExecutable(t)
+	var current twoBuildExecutable
+	if build.commit != defectsCheckoutCommit(t) {
+		current = currentTwoBuildExecutable(t)
+	} else {
+		current = unstampedTwoBuildExecutable(t, "same-source-pair")
+		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, "cmdtest.Build", current.input.Directory, current.input.CheckoutCommit)
+	}
 	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build)), build: build,
 		executable: current}
 	requireEarlierBuildFirst(t, b)
