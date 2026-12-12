@@ -72,7 +72,7 @@ test("withheld accepts only a list of field names", () => {
   }
 });
 
-test("shared role-holder and comment copies keep markers beside their reduced fields", () => {
+test("shared role-holder, comment and review copies keep markers beside their reduced fields", () => {
   const bare = { kind: "session", id: "session-hidden" } satisfies api.WrittenActor;
   const holders = {
     key: "PUBA-1",
@@ -93,6 +93,16 @@ test("shared role-holder and comment copies keep markers beside their reduced fi
     withheld: ["author", "reply_block", "references_changed"],
   };
   expect(CommentEventPayloadSchema.parse(comment)).toEqual(comment);
+  const review = {
+    artifact_id: "doc-1",
+    name: "spec.md",
+    version: 1,
+    actor: bare,
+    reason: null,
+    ask_id: null,
+    withheld: ["actor"],
+  };
+  expect(api.ArtifactReviewEventPayloadSchema.parse(review)).toEqual(review);
   expect(api.ActorSchema.parse(bare)).toEqual(bare);
   expect(api.ActorActSchema.parse({ session: bare.id })).toEqual({ session: bare.id });
   for (const withheld of [null, "holders", [1], {}]) {
@@ -108,7 +118,7 @@ function rootField(path: string): string {
   return root.replace(/\[\]/g, "");
 }
 
-test("every written payload with an actor site accepts optional top-level withheld names", () => {
+test("every bus payload with an actor site accepts optional top-level withheld names", () => {
   const source = readFileSync(new URL("./dispatch-api-events.ts", import.meta.url), "utf8");
   const union = source
     .slice(
@@ -126,8 +136,12 @@ test("every written payload with an actor site accepts optional top-level withhe
   for (const [type, sites] of Object.entries(actorSites)) {
     const payload = payloads.get(type);
     expect(payload, `${type} has a named written payload`).toBeDefined();
-    const name =
+    let name =
       `Written${payload}Schema` in exported ? `Written${payload}Schema` : `${payload}Schema`;
+    // Reviews store no marker; only their reduced bus copies carry withheld.
+    if (payload === "ArtifactReviewEventPayload") {
+      name = "ArtifactReviewEventPayloadSchema";
+    }
     const schema = exported[name];
     expect(schema, `${type}: ${name}`).toBeInstanceOf(z.ZodType);
     if (!(schema instanceof z.ZodType)) throw new Error(`${name} is not a schema`);

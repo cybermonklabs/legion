@@ -277,7 +277,6 @@ export const ArtifactHumanEditedEventPayloadSchema = z.object({
  *  however many carries stand between, which its `reason` names too, and its `ask_id` is null
  *  unless a request was open at the carry, which it answers (see `ArtifactReview`). */
 export const artifactReviewEventPayloadFields = {
-  withheld: referenceChangesFields.withheld,
   artifact_id: z.string(),
   name: z.string(),
   version: z.number().int(),
@@ -304,8 +303,12 @@ export type ArtifactReviewEventPayload = z.output<typeof WrittenArtifactReviewEv
 
 /** What a reader of the bus makes of an `artifact.approved` or `artifact.changes_requested`
  *  payload: every field optional, because a frame is untrusted and a missing one must not
- *  discard the event, and the actor an inbound writer, whose extra fields ride along. */
+ *  discard the event, and the actor an inbound writer, whose extra fields ride along.
+ *  `withheld` belongs to the bus copy alone: Dispatch adds it, naming `actor`, to a shared copy
+ *  whose actor it reduced. The stored payload, which `WrittenArtifactReviewEventPayloadSchema`
+ *  describes member for member, never holds it. */
 export const ArtifactReviewEventPayloadSchema = z.object({
+  withheld: referenceChangesFields.withheld,
   artifact_id: artifactReviewEventPayloadFields.artifact_id.optional(),
   name: artifactReviewEventPayloadFields.name.optional(),
   version: artifactReviewEventPayloadFields.version.optional(),
