@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -315,10 +316,11 @@ const owedRolesOfHold = `coalesce((select array_agg(distinct r.role order by r.r
 // roles that still need it, so the daemon reads a standing hold as unused from the latest pause's
 // end where the pod was built without every such role (runtime.IssuePodRoles.PodLacks),
 // while the hold still stands for the all-heads read.
+// OFFSET 0 keeps each EXISTS as a correlated probe; the whole-statement growth test measures it.
 func unusedPausePod(project, issue string) string {
 	return pausePodNeededOnlyByClaims(project, issue) + `
-		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and ` + claimMayRun + `)
-		and not exists (` + pauseOwesLaunch(project, issue) + `)`
+		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and ` + claimMayRun + ` offset 0)
+		and not exists (` + pauseOwesLaunch(project, issue) + ` offset 0)`
 }
 
 // pausePodNeededOnlyByClaims requires an ended pause, no queued held work, and a row of the claim
@@ -326,10 +328,10 @@ func unusedPausePod(project, issue string) string {
 // owed to a claim the store holds no row of fails it, even where another claim of the launch's role
 // stands.
 func pausePodNeededOnlyByClaims(project, issue string) string {
-	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
-		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null)
+	return `not exists (select 1 from project_pauses active where active.project = upper(` + project + `) and lower(active.project) = ` + project + ` and active.ended_at is null offset 0)
+		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null offset 0)
 		and not exists (` + pauseOwesLaunch(project, issue) + ` and not exists (select 1 from claims oc
-			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.token = owed.claim))`
+			where oc.project = ` + project + ` and oc.issue = ` + issue + ` and oc.token = owed.claim offset 0) offset 0)`
 }
 
 // pausePodNeededOnlyByRoles is the predicate, over project (the claim token's spelling) and issue
@@ -337,9 +339,9 @@ func pausePodNeededOnlyByClaims(project, issue string) string {
 // pause launches still needs: no pause of the project stands, no outbox row of the issue that a
 // pause held is still queued, and no claim of the issue records a process (locator is not null).
 func pausePodNeededOnlyByRoles(project, issue string) string {
-	return `not exists (select 1 from project_pauses active where lower(active.project) = ` + project + ` and active.ended_at is null)
-		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null)
-		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and c.locator is not null)`
+	return `not exists (select 1 from project_pauses active where active.project = upper(` + project + `) and lower(active.project) = ` + project + ` and active.ended_at is null offset 0)
+		and not exists (select 1 from outbox o where o.issue = ` + issue + ` and o.held_by_pause is not null offset 0)
+		and not exists (select 1 from claims c where c.project = ` + project + ` and c.issue = ` + issue + ` and c.locator is not null offset 0)`
 }
 
 // pausePodRolesNeeded is, over project (the claim token's spelling) and issue as SQL expressions,
@@ -421,40 +423,65 @@ func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, n
 		ofIssues = " and h.issue = any($4::text[])"
 		args = append(args, issues)
 	}
+	// The unique open-hold index orders issues within a project. Keyset probes keep
+	// PostgreSQL from scanning other projects' open holds when its estimates are wrong.
+	// An ended hold older than since is needed only when its own pause has a late or owed resume.
+	candidates := `with recursive standing_holds as (
+		(select h.issue, h.id from project_pause_pod_holds h
+			where h.project = $1 and h.ended_at is null` + ofIssues + ` order by h.issue limit 1)
+		union all
+		select next.issue, next.id from standing_holds previous
+			cross join lateral (select h.issue, h.id from project_pause_pod_holds h
+				where h.project = $1 and h.ended_at is null and h.issue > previous.issue` + ofIssues + `
+				order by h.issue limit 1) next
+	), candidate_holds as materialized (
+		select id from standing_holds
+		union
+		select h.id from project_pause_pod_holds h
+			where h.project = $1 and h.ended_at > $2` + ofIssues + `
+		union
+		select h.id from pod_resumes r
+			join project_pause_pod_holds h on h.pause_id = r.pause_id and h.issue = r.issue
+			where h.project = $1 and r.project = lower($1) and r.pause_id is not null and h.ended_at <= $2` + ofIssues + `
+			and (r.clock_at > $2 or
+				(r.queued and r.first_turn_at is null and r.closed_at is null and $3::timestamptz > $2) or
+				(r.first_turn_at is null and r.closed_at is null and r.pod_ready_at is null))
+	) `
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		// The parenthesized part, from `and owed.claim` to `where h.project = $1`, is one constant
-		// that holds the decline's join and its confirmation's (declineConfirmation), so the text is
-		// a chain of no more parts than the claims walk reads (internal/textcheck/claimwalk's
-		// maxDepth).
-		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+`,
+		// The claims inventory reads the whole query; Join avoids a left-deep expression.
+		query := strings.Join([]string{
+			candidates, `select `, pausePodHoldColumns, `,
 				o.owed_roles, l.let_out,
-				`+string(holdUnusedSince)+`,
-				`+string(holdRolesOnlySince)+`, ro.roles_only,
+				`, string(holdUnusedSince), `,
+				`, string(holdRolesOnlySince), `, ro.roles_only,
 				case when h.ended_at is null and p.ended_at is not null and k.kept is not null
-					and `+pausePodNeededOnlyByClaims("lower(h.project)", "h.issue")+`
-					then `+holdEnded+` end,
+					and `, pausePodNeededOnlyByClaims("lower(h.project)", "h.issue"), `
+					then `, holdEnded, ` end,
 				k.kept,
 				d.declined_at, d.checked_at, d.reason, d.started_row, d.pod_uid, d.commits > 0 or d.changed,
-				d.role = '`+string(claim.RoleController)+`' and d.told_pod is not null
+				d.role = '`, string(claim.RoleController), `' and d.told_pod is not null
 					and (d.told_pod = '' or d.pod_uid = '' or d.told_pod = d.pod_uid),
 				dc.id, dc.started_row, dc.turn_start
-			from project_pause_pod_holds h
-			join project_pauses p on p.id = h.pause_id
-			cross join lateral (select `+owedRolesOfHold+` as owed_roles) o
-			cross join lateral (select `+pausePodRolesNeeded("lower(h.project)", "h.issue")+` as roles_only) ro
+			from candidate_holds candidate
+			cross join lateral (select * from project_pause_pod_holds h where h.id = candidate.id offset 0) h
+			cross join lateral (select * from project_pauses p where p.id = h.pause_id offset 0) p
+			cross join lateral (select `, owedRolesOfHold, ` as owed_roles) o
+			cross join lateral (select `, pausePodRolesNeeded("lower(h.project)", "h.issue"), ` as roles_only) ro
 			left join lateral (select max(case when r.queued and r.first_turn_at is null and r.closed_at is null
 						then $3::timestamptz else r.clock_at end) as let_out
 				from pod_resumes r
-				where r.project = lower(h.project) and r.issue = h.issue and `+holdsPauses+`) l on true
+				where r.project = lower(h.project) and r.issue = h.issue and `, holdsPauses, `) l on true
 			left join lateral (select array_agg(c.token order by c.token) as kept
 				from claims c
 				where c.project = lower(h.project) and c.issue = h.issue
-					and (`+claimMayRun+` or exists (`+pauseOwesLaunch("lower(h.project)", "h.issue")+(` and owed.claim = c.token))) k on true
+					and (`, claimMayRun, ` or exists (`, pauseOwesLaunch("lower(h.project)", "h.issue"), ` and owed.claim = c.token))) k on true
 			left join idle_release_declines d on d.project = lower(h.project) and d.issue = h.issue
 				and h.ended_at is null and k.kept is not null
-			`+declineConfirmation+`
-			where h.project = $1`)+ofIssues+` and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(o.owed_roles) > 0)
-			order by h.issue, h.held_at`, args...)
+			`, declineConfirmation, `
+			where h.project = $1`, ofIssues, ` and (h.ended_at is null or h.ended_at > $2 or l.let_out > $2 or cardinality(o.owed_roles) > 0)
+			order by h.issue, h.held_at`,
+		}, "")
+		rows, err := tx.Query(ctx, query, args...)
 		if err != nil {
 			return err
 		}
@@ -507,7 +534,7 @@ const holdsPauses = `(r.pause_id = h.pause_id or (h.ended_at is null and r.pause
 // holdEnded is the end of the latest pause of a hold `h`'s project since its own pause: a hold
 // that stands keeps its pod at least until no pause of the project stands (unusedPausePod), so it
 // counts on to that moment, whichever pause ended last.
-const holdEnded = `(select max(latest.ended_at) from project_pauses latest where latest.project = h.project and latest.id >= h.pause_id)`
+const holdEnded = `(select max(latest.ended_at) from project_pauses latest where latest.project = h.project and latest.id >= h.pause_id and latest.ended_at is not null)`
 
 // holdUnusedSince is, over a hold `h` and its own pause `p` (project_pauses joined on h.pause_id),
 // the moment from which nothing needs the hold's pod any more (PausePodHold.UnusedSince): the
