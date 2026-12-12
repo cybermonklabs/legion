@@ -4056,6 +4056,78 @@ for (const [name, tag, refused] of [
     rowLimit("short")
   );
 
+// A member a declared view selects by name holds a function through an immutable lexical name as
+// it does through a written initializer: a shorthand property, a named initializer, the words
+// function itself, a static field naming a function and a nested object's method are read like
+// the methods above. A member naming a function that reads no words passes.
+for (const [name, helper, call, refused] of [
+  [
+    "status words an exported object's shorthand function returns, drawn privately by a view, fail",
+    "function words(status: string) { return statusLabel(status as never); }\nexport const h = { words };",
+    "h.words(column.status)",
+    true,
+  ],
+  [
+    "status words an exported object's named function initializer returns, drawn privately by a view, fail",
+    "const wordsFn = (status: string) => statusLabel(status as never);\nexport const h = { words: wordsFn };",
+    "h.words(column.status)",
+    true,
+  ],
+  [
+    "status words an exported object's field holding the words function draws, drawn privately by a view, fail",
+    "export const h = { words: statusLabel };",
+    "h.words(column.status as never)",
+    true,
+  ],
+  [
+    "status words an exported class's static field naming a function returns, drawn privately by a view, fail",
+    "const wordsFn = (status: string) => statusLabel(status as never);\nexport class H { static words = wordsFn; }",
+    "H.words(column.status)",
+    true,
+  ],
+  [
+    "status words a nested object's method returns, drawn privately by a view, fail",
+    "export const h = { labels: { words(status: string) { return statusLabel(status as never); } } };",
+    "h.labels.words(column.status)",
+    true,
+  ],
+  [
+    "plain words an exported object's named function initializer returns, drawn by a view, pass",
+    'const wordsFn = (status: string) => (status ? "set" : "unset");\nexport const h = { words: wordsFn };',
+    "h.words(column.status)",
+    false,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      built.table.inventory = [{ file: board, parts: ["status"] }];
+      built.files["features/project/words.ts"] =
+        `import { statusLabel } from "./board-model";\n${helper}\n`;
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      const taken = call.slice(0, call.search(/[.(]/));
+      built.files[board] =
+        imports(built.table, board, others) +
+        `import { StatusPill } from "../../components/list/status";\nimport { ${taken} } from "./words";\n` +
+        `export const ColumnHead = ({ column }) => <header><StatusPill>{column.status}</StatusPill><span>{${call}}</span></header>;\n`;
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 // A view takes a part through `require(...)` only where `require` is the runtime's; a function of
 // the file named `require` loads nothing, so the view still misses the part.
 for (const [name, declaration, refused] of [
