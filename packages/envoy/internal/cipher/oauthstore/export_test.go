@@ -45,3 +45,10 @@ func SweepStatements() []SweepStatement {
 		SweepStatement{What: "refresh token candidates", SQL: sweepRefreshCandidates, Args: []any{1000, time.Time{}, ""}, PicksBatch: true},
 		SweepStatement{What: "refresh token families", SQL: sweepRefreshDelete, Args: []any{[]string{"a", "b"}}})
 }
+
+// SweepRefreshCandidates and SweepRefreshDelete are the refresh sweep's two statements: its batch of
+// candidates after a cursor, and its delete of the spent ones among them.
+const (
+	SweepRefreshCandidates = sweepRefreshCandidates
+	SweepRefreshDelete     = sweepRefreshDelete
+)
