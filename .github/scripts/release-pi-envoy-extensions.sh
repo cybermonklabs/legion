@@ -1,4 +1,17 @@
 #!/usr/bin/env bash
+# packages/pi-envoy/package.json's omp.extensions, pointed at the packed bundle, dist/envoy.js,
+# before the package is packed.
+#
+# Who runs it, and what it takes:
+#
+#   .github/scripts/release-pi-envoy-extensions.sh
+#
+# No arguments and no variables: it rewrites the manifest of the checkout in place, named by its
+# path from the repository root, so that is the working directory.
+#
+# Run from the repository root: .github/scripts/release-pi-envoy-extensions.sh
+# CI runs it in release.yaml's pi_envoy_build job, at the step "Point extensions at the packed
+# bundle".
 set -euo pipefail
 
 # The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts
