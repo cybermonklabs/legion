@@ -44,7 +44,7 @@ The worker image carries Bazel:
 `bazel` and `bazelisk` on its `PATH` are the bazelisk of the `bazelisk` row of `.github/ci-tools.yaml`, and its `~/.bazeliskrc` points bazelisk at `/opt/bazelisk`, which holds the Bazel `.bazelversion` pins, so bazelisk runs that version with no download.
 A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
-In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`skills/legion-worker/references/tools.md`).
+In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`packages/daemon/internal/prompts/roles/pod.md`).
 
 ## Optional servers for a target
 
@@ -260,16 +260,18 @@ A target that needs core NATS for its normal tests and a separate JetStream NATS
 ```starlark
 services = ["nats_core", "nats", "postgres"]
 service_aliases = {
+    "DISPATCH_TEST_DATABASE_URL": "postgres",
     "SKILL_SCENARIOS_NATS_URL": "nats",
     "SKILL_SCENARIOS_POSTGRES_URL": "postgres",
 }
 ```
 
 Here `nats_core` has no aliases, so it keeps `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`.
-The JetStream server exports only `SKILL_SCENARIOS_NATS_URL`, and PostgreSQL exports only `SKILL_SCENARIOS_POSTGRES_URL`.
+The JetStream server exports only `SKILL_SCENARIOS_NATS_URL`, and PostgreSQL exports both `SKILL_SCENARIOS_POSTGRES_URL` and `DISPATCH_TEST_DATABASE_URL`.
 No canonical NATS variable is shared by the two servers.
 `//packages/pi-legion:bun_test` uses this three-server topology.
 Its `LEGION_TEST_SKILL_SCENARIOS_SERVICES=declared` fixture mode selects the nonempty dedicated pair together before evaluation of native cases and uses its PostgreSQL URL for database cleanup.
+It also declares `LEGION_E2E_DISPATCH_STACK=1`, so controller-start-omp.test.ts's real Dispatch/open-records cases run on that same owned PostgreSQL server rather than a workflow service or ambient URL.
 A partially configured dedicated pair fails instead of mixing in the core server or falling back to Docker.
 Outside that dedicated mode, native developer runs retain their complete `LEGION_TEST_*` pair or the rig's own service containers.
 The OMP suites keep core-only NATS, including their real JetStream probe and its two intentional skips.

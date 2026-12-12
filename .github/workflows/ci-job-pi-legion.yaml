@@ -65,7 +65,7 @@ jobs:
     runs-on: ubuntu-24.04
     # The budget, added up part by part from slow runs of this job rather than
     # copied from another job, includes the typecheck and pack that pi-legion-build
-    # runs: the job's set-up with the NATS service started and the checkout (15 s), setup-bun
+    # runs: the set-up and checkout (15 s, including the former job-owned NATS service), setup-bun
     # (2), install-jj (3), install-omp (6), setup-go and the go-daemon cache restore (26), the
     # workspace install and contracts' build (14), the lint and the typecheck (16), an allowance
     # for the test step (520: its two commands, below), the pack, the upload and the ci-ok report (4), the post
@@ -75,6 +75,12 @@ jobs:
     # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-02T09:03Z)
     # took 1 085 s (run 46835106710, job 143301957264), its bun install 529 s, and that note
     # sizes that command's guard inside 40 minutes less that run and the 20 s that command adds.
+    # Not in that sum, and not yet timed in this job: the target-owned Postgres server's startup
+    # and settings readback, and the four open-records cases of
+    # extensions/controller-start-omp.test.ts, each on a real Dispatch server built from this tree.
+    # The bun_test target enables them with LEGION_E2E_DISPATCH_STACK=1 and gives them its owned
+    # Postgres URL as DISPATCH_TEST_DATABASE_URL. The four are in one file, so they run in one of
+    # the four workers below and lengthen the step only where that worker becomes the slowest.
     # The test step's first command, the package's `test:main` script, runs the package's files but
     # score.test.ts in four workers (`bun test --parallel=4 --timings=test-timings.json`; README.md,
     # "Development", says why the count is fixed and why the slowest files start first), one per
@@ -210,10 +216,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
-      # The contracts build, the typecheck, the skills' guard (every skill within its budget, every
-      # link resolving, and the Legion guides' sentences on what counts a review round; a text
-      # check a pull request runs here rather than leave it to pi-legion's suite in the merge
-      # queue, .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build) and the release's
+      # The contracts build, the typecheck, the skills' guard (every skill within its budget and
+      # every link resolving; a text check a pull request runs here rather than leave it to
+      # pi-legion's suite in the merge queue,
+      # .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build) and the release's
       # pack (release.yaml's pi_legion_build job; scripts/pack-check.sh checks what the tarball
       # ships and its legion.daemonApiVersion), each in a copy of its own, on Bazel's own Bun and
       # install.
