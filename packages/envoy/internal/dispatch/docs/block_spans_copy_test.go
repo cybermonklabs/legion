@@ -2039,8 +2039,14 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 			if halved := service.blockTextsCopy.capOf(document.ID); halved != max(1, capBefore/2) {
 				t.Errorf("after the ended batch the document's batches take %d rows, want its cap of %d halved", halved, capBefore)
 			}
-			if kept := slices.Contains(requirePoolDefaults(t, database, "the ended batch"), batch); kept == row.session {
-				t.Errorf("the ended batch's connection, backend %d, is in the pool %v, want it there only where its session outlived the batch", batch, kept)
+			// The ended batch's connection is back among the pool's idle connections only where its
+			// session outlived the batch: where the server ended the session, Release destroyed it.
+			if row.session {
+				if slices.Contains(requirePoolDefaults(t, database, "the ended batch", 0), batch) {
+					t.Errorf("the ended batch's connection, backend %d, whose session the server ended, is among the pool's idle connections", batch)
+				}
+			} else {
+				requirePoolDefaults(t, database, "the ended batch", batch)
 			}
 
 			var locked, committed uint32
@@ -2058,9 +2064,7 @@ func TestACopyBatchThatPausesBetweenStatementsReleasesItsLockWithinTheBound(t *t
 			if committed == 0 {
 				t.Fatal("the next ticks copied the document in no committed batch")
 			}
-			if !slices.Contains(requirePoolDefaults(t, database, "a committed batch"), committed) {
-				t.Errorf("the committed batch's connection, backend %d, is not among the pool's idle connections", committed)
-			}
+			requirePoolDefaults(t, database, "a committed batch", committed)
 			requireConsistent(t, database)
 		})
 	}
@@ -4788,11 +4792,33 @@ func watchBlocked(database *store.Store, waiter, holder uint32, within time.Dura
 // copyBoundSettings are the settings copyBoundsStatement sets, each local to its transaction.
 var copyBoundSettings = []string{"idle_in_transaction_session_timeout", "lock_timeout", "statement_timeout", "transaction_timeout"}
 
-// requirePoolDefaults fails t, naming after, unless each idle connection of database's pool reads
+// requirePoolDefaults waits until database's pool holds an idle connection, and backend want among
+// them where want is not 0, and fails t, naming after, unless each idle connection it read reads
 // each of copyBoundSettings, in a transaction of its own, as the session's default
-// (pg_settings.reset_val, what the server gives a session of the pool's configuration), and
-// answers the backends it read on.
-func requirePoolDefaults(t *testing.T, database *store.Store, after string) []uint32 {
+// (pg_settings.reset_val, what the server gives a session of the pool's configuration). It
+// answers the backends of the read that held. One read of the idle connections can miss one the
+// pool holds idle: pgxpool's health check takes every idle connection at once (AcquireAllIdle)
+// each HealthCheckPeriod, and 500 ms after the pool destroys a connection, as it destroys a
+// batch's whose session the server ended. So it reads again until a read holds what it waits for,
+// and a connection the copy never gives back still fails it, naming want.
+func requirePoolDefaults(t *testing.T, database *store.Store, after string, want uint32) []uint32 {
+	t.Helper()
+	what := "after " + after + ", an idle connection in the pool to read the settings on"
+	if want != 0 {
+		what = fmt.Sprintf("after %s, backend %d among the pool's idle connections", after, want)
+	}
+	pids := testwait.Until(t, what, func() ([]uint32, bool) {
+		pids := readPoolDefaults(t, database, after)
+		return pids, len(pids) > 0 && (want == 0 || slices.Contains(pids, want))
+	})
+	t.Logf("after %s, the %d idle connections of the pool read %v at the session's defaults", after, len(pids), copyBoundSettings)
+	return pids
+}
+
+// readPoolDefaults reads, on each connection idle in database's pool at this moment, each of
+// copyBoundSettings in a transaction of its own, fails t, naming after, where one is not the
+// session's default, and answers the backends it read on.
+func readPoolDefaults(t *testing.T, database *store.Store, after string) []uint32 {
 	t.Helper()
 	ctx := context.Background()
 	conns := database.Pool.AcquireAllIdle(ctx)
@@ -4801,9 +4827,6 @@ func requirePoolDefaults(t *testing.T, database *store.Store, after string) []ui
 			conn.Release()
 		}
 	}()
-	if len(conns) == 0 {
-		t.Fatalf("after %s the pool holds no idle connection to read the settings on", after)
-	}
 	pids := make([]uint32, 0, len(conns))
 	for _, conn := range conns {
 		pid := conn.Conn().PgConn().PID()
@@ -4837,7 +4860,6 @@ func requirePoolDefaults(t *testing.T, database *store.Store, after string) []ui
 			}
 		}
 	}
-	t.Logf("after %s, the %d idle connections of the pool read %v at the session's defaults", after, len(conns), copyBoundSettings)
 	return pids
 }
 
