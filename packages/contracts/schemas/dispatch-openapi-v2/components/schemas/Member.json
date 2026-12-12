@@ -13,6 +13,9 @@
     },
     "signed_in": {
       "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
