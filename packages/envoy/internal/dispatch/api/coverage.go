@@ -253,8 +253,9 @@ func (s *server) requirementBlocksIn(ctx context.Context, artifactID string, tre
 // same rule. The source's labels are the footnotes the block's node calls that the document
 // defines outside it (pmdoc.CalledFootnoteLabels), which each of the three reads registers the
 // markdown with (registerBlockTree): one block answers one tree in all three reads, a typed block
-// in a quote included, whose content is cut once the prefix its closing fence carries, the
-// quote's `>`, is taken off its lines (fencePrefix), and a call of such a footnote reads in it as
+// in a quote included, whose content is cut once the prefix its containers write, the quote's `>`
+// as the document's container facts read it at the block's place, is taken off its lines
+// (visitTypedBlocks), and a call of such a footnote reads in it as
 // the reference the document holds. The ranges come with the markdown from that one read, which
 // serves both from the read cache without a render where it can (typedBlockMarkdown); a block the
 // read gives no range for answers the block's own content (blockContent).
@@ -269,16 +270,43 @@ func (s *server) typedBlocksIn(ctx context.Context, artifactID, blockType string
 // visitTypedBlocks parses markdown, a rendering of document artifactID, and hands visit each block
 // of blockType in it as typedBlocksIn says. texts is the text the block index stores for each
 // block, by id, which the content visit is handed when trees is true is cut from
-// (typedBlockTree); a block it holds no text for answers its own content.
+// (typedBlockTree); a block it holds no text for answers its own content. With trees the one parse
+// also gives the syntax tree, and what a block's containers take off its later lines is what the
+// container facts of markdown read at the place of the block's opening fence
+// (containerFacts.cuts); an error is then the Markdown engine's failure to cut a block's content
+// (blockTextContent).
 func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]string, trees bool, visit func(node *pmdoc.Node, id string, tree typedBlockTree)) error {
-	tree, err := pmdoc.ParseRendering(markdown)
+	var tree *pmdoc.Node
+	var syntax *pmdoc.SyntaxNode
+	var err error
+	if trees {
+		tree, syntax, err = pmdoc.ParseRenderingWithSyntax(markdown)
+	} else {
+		tree, err = pmdoc.ParseRendering(markdown)
+	}
 	if err != nil {
 		return fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, err)
 	}
-	seen := map[string]struct{}{}
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != blockType {
+	var facts containerFacts
+	starts := map[string]int{}
+	if syntax != nil {
+		facts = containerFactsOf(syntax)
+		pmdoc.WalkSyntax(syntax, func(node *pmdoc.SyntaxNode) bool {
+			if node.Type == "containerDirective" && node.Name != nil && *node.Name == blockType {
+				if id := node.Attributes["id"]; id != nil {
+					if _, held := starts[*id]; !held {
+						starts[*id] = node.From
+					}
+				}
+			}
 			return true
+		})
+	}
+	seen := map[string]struct{}{}
+	var cutErr error
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type != blockType || cutErr != nil {
+			return cutErr == nil
 		}
 		id := node.ID()
 		if id == "" {
@@ -293,7 +321,14 @@ func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]s
 			source := blockTreeSource{labels: pmdoc.CalledFootnoteLabels(node)}
 			var content string
 			if whole, held := texts[id]; held {
-				content = blockTextContent(whole, true, fencePrefix(whole))
+				var cuts []int
+				if start, placed := starts[id]; placed && start >= 0 && start+len(whole) <= len(markdown) &&
+					markdown[start:start+len(whole)] == whole {
+					cuts, _ = facts.cuts(markdown, start, whole)
+				}
+				if content, cutErr = blockTextContent(whole, true, cuts); cutErr != nil {
+					return false
+				}
 			} else {
 				content = blockContent(node)
 			}
@@ -302,6 +337,9 @@ func visitTypedBlocks(artifactID, blockType, markdown string, texts map[string]s
 		visit(node, id, blockTree)
 		return true
 	})
+	if cutErr != nil {
+		return fmt.Errorf("read the %s blocks of document %s: %w", blockType, artifactID, cutErr)
+	}
 	return nil
 }
 

@@ -49,7 +49,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import type { Extension } from "micromark-util-types";
 import { boundBlockNesting } from "../src/block-nesting.js";
+import { recordExtensionContentStarts } from "../src/container-content-starts.js";
 import { directiveContainerSyntax } from "../src/directive-container.js";
 
 const packageDirectory = join(import.meta.dir, "..");
@@ -616,7 +618,13 @@ for (const { name } of packages) {
 }
 
 const oldReadings = readings(await load(oracleAt));
-const newReadings = readings(await load(patchedAt));
+// The patched readings record where each container's lines start their content: importing the
+// recorder wrapped this workspace's own quotes and lists, and here it wraps the footnote
+// definition of the patched GFM extension, so the comparison holds the recorder to changing no
+// HTML, no tree and no position (../src/container-content-starts.ts).
+const patchedEngine = await load(patchedAt);
+recordExtensionContentStarts([patchedEngine.gfm as Extension]);
+const newReadings = readings(patchedEngine);
 
 const started = Date.now();
 let read = 0;

@@ -12,17 +12,18 @@ import (
 
 // blockTextContent answers every shape of a block's stored text found so far with the content
 // its text_tree is read from, the bytes each row pins, and reads no database. A document's block,
-// which can stand in a list item, a quote or a footnote definition, has the prefix its containers
-// write, which its read learns from the blocks that hold it and the row gives, taken off its lines
-// after the first (withoutPrefix). A block of a comment, a message or an ask, stored from the
-// start of its line, passes no prefix: it has its opening line's indentation, up to three spaces,
-// taken off it and up to as many columns off each later line, and its content reads as the item's
-// own parse reads what the block holds, node by node as sameNodes compares them, but where the
-// row's kind names a limit of columnsOff's: there the content reads otherwise than the item, and
-// as the item does once that limit's difference is allowed for. A text that does not read back as
-// one typed block is answered as it stands, a document's with its containers' prefix off. The
-// documents' texts are slices of a rendering, as the block index stores them; the items' texts are
-// as a comment writes them.
+// which can stand in a list item, a quote or a footnote definition, has what its containers take
+// off its lines after the first taken off them (withoutPrefix): the cuts the parser's facts give
+// for the containers the row's prefix names, which on these rows are main's (mainCuts). A block
+// of a comment, a message or an ask, stored from the start of its line, passes none: it has its
+// opening line's indentation, up to three spaces, taken off it and as many columns off each later
+// line as the parser took (columnsOff), and its content reads as the item's own parse reads what
+// the block holds, node by node as sameNodes compares them, but where the row's kind names a limit
+// of the cut's: there the content reads otherwise than the item, and as the item does once that
+// limit's difference is allowed for. A text that does not read back as one typed block is
+// answered as it stands, a document's with its containers' prefix off. The documents' texts are
+// slices of a rendering, as the block index stores them; the items' texts are as a comment writes
+// them.
 func TestBlockTextContentReadsEveryShape(t *testing.T) {
 	t.Parallel()
 	// kind is what a row's text is the block of, and how its content is read past its bytes.
@@ -32,14 +33,10 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		document kind = iota
 		// item is an item's block, whose content reads as the item's own parse reads the block.
 		item
-		// quoteLimit is an item's block at columnsOff's limit for a quote whose `>` stands four
-		// columns or more into a list item: its content reads as the item does once each line of
-		// only spaces and tabs in a code block is emptied in both trees (emptyBlankCodeLines).
-		quoteLimit
-		// codeSpanLimit is an item's block at columnsOff's limit for a code span that crosses
-		// lines, one of whose ends a run written as spaces decides: its content reads as the item
-		// does once a span that differs from the item's only at its ends, by one space or line
-		// ending at each, either way, is given the item's text (alignSpanEnds).
+		// codeSpanLimit is an item's block at the cut's limit for a code span that crosses lines,
+		// one of whose ends a run written as spaces decides: its content reads as the item does
+		// once a span that differs from the item's only at its ends, by one space or line ending at
+		// each, either way, is given the item's text (alignSpanEnds).
 		codeSpanLimit
 	)
 	for _, row := range []struct {
@@ -179,11 +176,11 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 			"  :::callout{}\n  -\t\tCodeInItem.\n  :::",
 			"-     CodeInItem.\n"},
 		// Past a run five columns or more wide the walk reads markers still. Here the second `-`
-		// and its tab are code, which the item holds with the tab: columnsOff's limit for a tab
-		// the item keeps as text, so sameNodes compares that text run by run.
+		// and its tab are code, which the item holds with the tab, and the parser reads no marker
+		// there, so the cut keeps the tab as the item does.
 		{"an item's block whose opening line stands two spaces in, over a list item whose marker two tabs follow, then in its code a second marker and a tab", item, "",
 			"  :::callout{}\n  -\t\t-\tx\n  :::",
-			"-     -   x\n"},
+			"-     -\tx\n"},
 		{"an item's block whose opening line stands one space in, over a list item in a quote, then a line whose `>` two tabs follow and whose `-` opens a list in that item", item, "",
 			" :::callout{}\n > 1. a\n >\t\t-\t\tb\n :::",
 			"> 1. a\n>      -       b\n"},
@@ -208,18 +205,22 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 		{"an item's block whose opening line stands two spaces in, over a paragraph and a line of `2) `, which opens no list there, a `>` and two tabs", item, "",
 			"  :::callout{}\n  foo\n  2) >\t\t\n  bar\n  :::",
 			"foo\n2) >\t\t\nbar\n"},
-		{"an item's block whose opening line stands one space in, over code in a quote after `10. `, a line of that `>` and two tabs alone, and more of that code", quoteLimit, "",
+		// The parser reads each `>` here as its quote's, so the cut writes the tabs after it as
+		// spaces on every line, a line of that `>` alone too.
+		{"an item's block whose opening line stands one space in, over code in a quote after `10. `, a line of that `>` and two tabs alone, and more of that code", item, "",
 			" :::callout{}\n 10. >\t\tcode\n     >\t\t\n     >\t\tmore\n :::",
-			"10. >      code\n    >\t\t\n    >      more\n"},
-		{"an item's block whose opening line stands one space in, over code in a quote after `-   `, a line of that `>` and two tabs alone, and more of that code", quoteLimit, "",
+			"10. >      code\n    >      \n    >      more\n"},
+		{"an item's block whose opening line stands one space in, over code in a quote after `-   `, a line of that `>` and two tabs alone, and more of that code", item, "",
 			" :::callout{}\n -   >\t\tcode\n     >\t\t\n     >\t\tmore\n :::",
-			"-   >      code\n    >\t\t\n    >      more\n"},
-		{"an item's block whose opening line stands one space in, over code in a quote after `> 1.  `, a line of those `>` and two tabs alone, and more of that code", quoteLimit, "",
+			"-   >      code\n    >      \n    >      more\n"},
+		{"an item's block whose opening line stands one space in, over code in a quote after `> 1.  `, a line of those `>` and two tabs alone, and more of that code", item, "",
 			" :::callout{}\n > 1.  >\t\tcode\n >     >\t\t\n >     >\t\tmore\n :::",
-			"> 1.  >        code\n>     >\t\t\n>     >        more\n"},
-		{"an item's block whose opening line stands one space in, over a paragraph whose code span opens at its first line's end and closes after `2)`, two tabs, `-` and a tab, which open no list, and loses its ends in the content", codeSpanLimit, "",
+			"> 1.  >        code\n>     >        \n>     >        more\n"},
+		// `2)` opens no list after a paragraph's line, and the parser reads no marker there, so the
+		// cut keeps the tabs after it as the item's span does.
+		{"an item's block whose opening line stands one space in, over a paragraph whose code span opens at its first line's end and closes after `2)`, two tabs, `-` and a tab, which open no list", item, "",
 			" :::callout{}\n foo `\n 2)\t\t-\t`\n :::",
-			"foo `\n2)     -   `\n"},
+			"foo `\n2)\t\t-\t`\n"},
 		{"an item's block whose opening line stands three spaces in, over a code span that opens at a line's end and closes after the next line's spaces, two tabs and a space, whose ends the item loses and the content keeps", codeSpanLimit, "",
 			"   :::callout{}\n `\n   \t\t `\n   :::",
 			"`\n      `\n"},
@@ -233,7 +234,10 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 			"```\n  code\n```\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			content := blockTextContent(row.whole, row.kind == document, row.prefix)
+			content, err := blockTextContent(row.whole, row.kind == document, mainCuts(row.whole, row.prefix))
+			if err != nil {
+				t.Fatalf("blockTextContent(%q): %v", row.whole, err)
+			}
 			if content != row.want {
 				t.Fatalf("blockTextContent(%q, document=%t, %q) = %q, want %q", row.whole, row.kind == document, row.prefix, content, row.want)
 			}
@@ -253,12 +257,7 @@ func TestBlockTextContentReadsEveryShape(t *testing.T) {
 			if same {
 				t.Fatalf("the content %q reads as the item's own parse reads the block, %s, so the row is no longer at the limit", content, got)
 			}
-			if row.kind == quoteLimit {
-				emptyBlankCodeLines(read)
-				emptyBlankCodeLines(held)
-			} else {
-				alignSpanEnds(read, held)
-			}
+			alignSpanEnds(read, held)
 			if same, _ := sameNodes(read, held); !same {
 				t.Errorf("the content %q reads as\n\t%s\nwant what the item's own parse reads in the block, but for the row's limit\n\t%s", content, got, want)
 			}
@@ -373,38 +372,6 @@ func sameRuns(content, item string) bool {
 
 // whitespaceRuns is a run of spaces and tabs.
 var whitespaceRuns = regexp.MustCompile(`[ \t]+`)
-
-// emptyBlankCodeLines empties, in place, each line of only spaces and tabs in the text of every
-// code block of tree, a decoded tree as sameNodes takes it: what columnsOff's limit for a quote
-// whose `>` stands four columns or more into a list item lets differ.
-func emptyBlankCodeLines(tree any) {
-	switch tree := tree.(type) {
-	case []any:
-		for _, node := range tree {
-			emptyBlankCodeLines(node)
-		}
-	case map[string]any:
-		if tree["type"] != "code_block" {
-			emptyBlankCodeLines(tree["content"])
-			return
-		}
-		texts, _ := tree["content"].([]any)
-		for _, text := range texts {
-			node, _ := text.(map[string]any)
-			code, isText := node["text"].(string)
-			if !isText {
-				continue
-			}
-			lines := strings.Split(code, "\n")
-			for index, line := range lines {
-				if strings.Trim(line, " \t") == "" {
-					lines[index] = ""
-				}
-			}
-			node["text"] = strings.Join(lines, "\n")
-		}
-	}
-}
 
 // alignSpanEnds walks content, the decoded tree a block's content reads as, and item, the decoded
 // tree the item's own parse gives what the block holds, together, and gives each code span of

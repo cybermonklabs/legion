@@ -660,10 +660,11 @@ func requireAmbiguousBlocks(t *testing.T, handler http.Handler, database *store.
 			t.Fatalf("%s: the block's text stands in its outermost container at the starts %v, which the facts take as a block's %v; want two or more, the last at %d, the block's own, writing %q, and none before it taken",
 				row.name, starts, accepted, len(row.opener), row.prefix)
 		}
-		if placedAt, ambiguous := placedPrefix(t, outer, text); placedAt != row.prefix || ambiguous {
-			t.Fatalf("%s: placedPrefix answers %q (ambiguous %t), want the block's own %q, not ambiguous", row.name, placedAt, ambiguous, row.prefix)
+		if placedAt, ambiguous := placedPrefix(t, outer, text); !slices.Equal(placedAt, mainCuts(text, row.prefix)) || ambiguous {
+			t.Fatalf("%s: placedPrefix answers %v (ambiguous %t), want the block's own %v (%q), not ambiguous",
+				row.name, placedAt, ambiguous, mainCuts(text, row.prefix), row.prefix)
 		}
-		if quoted, own := withoutPrefix(text, row.prefix+"> "), withoutPrefix(text, row.prefix); quoted == own {
+		if quoted, own := withoutPrefix(text, mainCuts(text, row.prefix+"> ")), withoutPrefix(text, mainCuts(text, row.prefix)); quoted == own {
 			t.Fatalf("%s: the block's text taken off with %q is %q, as with its own prefix %q; want another text",
 				row.name, row.prefix+"> ", quoted, row.prefix)
 		}

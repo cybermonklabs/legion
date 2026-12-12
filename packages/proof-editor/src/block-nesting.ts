@@ -151,7 +151,7 @@ export function directivesAround(context: TokenizeContext): number {
  * first start of a line twice, once inside the `check` of its `checkNewContainers`, whose events
  * it throws away, and once for real; both runs then read the same depth.
  */
-function openedOnLine(context: TokenizeContext): Token | undefined {
+export function openedOnLine(context: TokenizeContext): Token | undefined {
   const events = context.events;
   let closed = 0;
   for (let index = events.length - 1; index >= 0; index--) {

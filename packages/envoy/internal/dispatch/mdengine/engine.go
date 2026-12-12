@@ -207,15 +207,27 @@ type SyntaxNode struct {
 // (packages/proof-editor/src/syntax-facts.ts), each place in byte offsets: Resource on a link or a
 // picture written with an address, Fence and FenceLines on a fenced code block, CodeSpan on a code
 // span, Marker on a list item, Directive on a container directive, Label on a footnote definition
-// and a footnote reference (its `[^label]`), and QuotePrefixes on the root.
+// and a footnote reference (its `[^label]`), CellDelimiters on a table row, ContentStarts on a
+// block quote, a list and a footnote definition, and QuotePrefixes on the root.
 type SyntaxFacts struct {
-	Resource      *ResourceFacts     `json:"resource,omitempty"`
-	Fence         *FenceFacts        `json:"fence,omitempty"`
-	FenceLines    *FenceLinesFacts   `json:"fenceLines,omitempty"`
-	CodeSpan      *CodeSpanFacts     `json:"codeSpan,omitempty"`
-	Marker        *ListMarkerFacts   `json:"marker,omitempty"`
-	Directive     *DirectiveFacts    `json:"directive,omitempty"`
-	Label         *SyntaxSpan        `json:"label,omitempty"`
+	Resource   *ResourceFacts   `json:"resource,omitempty"`
+	Fence      *FenceFacts      `json:"fence,omitempty"`
+	FenceLines *FenceLinesFacts `json:"fenceLines,omitempty"`
+	CodeSpan   *CodeSpanFacts   `json:"codeSpan,omitempty"`
+	Marker     *ListMarkerFacts `json:"marker,omitempty"`
+	Directive  *DirectiveFacts  `json:"directive,omitempty"`
+	Label      *SyntaxSpan      `json:"label,omitempty"`
+	// CellDelimiters is where each `|` of a table row's line stands that the parser reads as a
+	// delimiter of the row's cells, in order: the header row's and each body row's, none for a row
+	// whose line holds no such `|`. The row's own place is the node's From and To.
+	CellDelimiters []int `json:"cellDelimiters,omitempty"`
+	// ContentStarts is where each line a block quote, a list or a footnote definition goes on to
+	// starts its content past the container's own prefix, in line order: on the line it opens on,
+	// past a quote's `>` and its space, an item's marker and the spaces its content column counts,
+	// or a definition's label; on each later line, past the `>` or the indentation the container's
+	// continuation takes off, and at the line's start for a blank line that takes none. A lazy line
+	// records none (packages/proof-editor/src/container-content-starts.ts).
+	ContentStarts []int              `json:"contentStarts,omitempty"`
 	QuotePrefixes []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
 }
 
@@ -271,9 +283,15 @@ type ListMarkerFacts struct {
 
 // DirectiveFacts place a container directive's fence lines, each from its first colon to the end
 // of its line's content: Opening, and Closing where a fence of its own closes the directive.
+// ContentStarts is where each line after the opening line that the directive goes on to (its
+// closing fence's not) starts past the directive's own indentation, in line order: the parser
+// takes as many columns off each such line as the opening line's indentation, and the line's
+// content starts there. The directive tokenizer records each such start as it continues the
+// directive (proof-editor's src/directive-container.ts).
 type DirectiveFacts struct {
-	Opening SyntaxSpan  `json:"opening"`
-	Closing *SyntaxSpan `json:"closing,omitempty"`
+	Opening       SyntaxSpan  `json:"opening"`
+	Closing       *SyntaxSpan `json:"closing,omitempty"`
+	ContentStarts []int       `json:"contentStarts,omitempty"`
 }
 
 // QuotePrefixFacts place one line's prefix of one block quote: Start at its `>`, MarkerEnd past

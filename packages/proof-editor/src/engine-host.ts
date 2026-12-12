@@ -548,6 +548,8 @@ const SYNTAX_FACTS = [
   "marker",
   "directive",
   "label",
+  "cellDelimiters",
+  "contentStarts",
   "quotePrefixes",
 ] as const;
 
