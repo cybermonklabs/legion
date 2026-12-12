@@ -68,7 +68,7 @@ test("a request is a Dispatch route, a sign-in route, a GitHub read, a socket, t
   expect(requestKind(new URL("https://fonts.example/a.woff2"), ORIGIN)).toBe("elsewhere");
 });
 
-test("a route is named by the committed documents' template and operation id, a literal over a parameter", () => {
+test("a route is named by the committed OpenAPI entries' template and operation id, a literal over a parameter", () => {
   expect(routeOf("GET", "/api/v1/issues/SHAPE-1")?.operation.operationId).toBe(
     "getApiV1IssuesByKey"
   );

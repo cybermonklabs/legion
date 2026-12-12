@@ -112,8 +112,10 @@ filegroup(
         "fixtures/event-payloads.json",
         # e2e/priorities.e2e.ts reads it when the harness lane's Playwright listing loads it.
         "fixtures/priority-ids.json",
-        # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json from, which
-        # e2e/__tests__/stub-recordings.test.ts, tab-work/reads.ts and e2e/visual-guard.ts read.
+        # The entries gen-api.ts assembles both schemas/dispatch-openapi*.json from.
+        # e2e/tab-work/reads.ts and e2e/__tests__/tab-work-classes.test.ts read these entries
+        # themselves (web/scripts/openapi-entries.ts); e2e/__tests__/stub-recordings.test.ts and
+        # e2e/visual-guard.ts read the documents gen-api.ts assembles from them.
         ":api_documents",
     ],
     visibility = ["//packages/dispatch:__pkg__"],

@@ -1,6 +1,6 @@
 import { describe, expect, type Mock, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { FETCH_URL_NOT_READ, kindsForGroup, runCensus } from "../../../scripts/data-census/kinds";
@@ -33,8 +33,8 @@ function runPrinting(
 }
 
 /** Writes a package of one production file at `root/packages/dispatch`, beside a
- *  `packages/contracts/schemas` holding the OpenAPI documents `openapi` names, and returns the
- *  package's directory. */
+ *  `packages/contracts/schemas` holding the OpenAPI entry files `openapi` names by their path
+ *  under it, and returns the package's directory. */
 function writePackage(root: string, openapi: Readonly<Record<string, string>>): string {
   const packageDir = join(root, "packages/dispatch");
   mkdirSync(join(packageDir, "web/src"), { recursive: true });
@@ -44,8 +44,10 @@ function writePackage(root: string, openapi: Readonly<Record<string, string>>): 
   );
   writeFileSync(join(packageDir, "web/src/main.tsx"), "export const ok = 1;\n");
   const schemas = join(root, "packages/contracts/schemas");
-  mkdirSync(schemas, { recursive: true });
-  for (const [name, text] of Object.entries(openapi)) writeFileSync(join(schemas, name), text);
+  for (const [name, text] of Object.entries(openapi)) {
+    mkdirSync(dirname(join(schemas, name)), { recursive: true });
+    writeFileSync(join(schemas, name), text);
+  }
   return packageDir;
 }
 
@@ -210,29 +212,36 @@ describe("data census CLI arguments and formatting", () => {
     expect(out).toContain("census read 0 files");
   });
 
-  test("runCli prints UNKNOWN and exits 2 when an OpenAPI document is missing, does not parse or is not an object, rather than counting hand-written-wire-type 0", () => {
+  test("runCli prints UNKNOWN and exits 2 when an OpenAPI document's entries are missing, do not parse or hold a path that is not an object, rather than counting hand-written-wire-type 0", () => {
     const unread = runPrinting(
       ["--group", "wire"],
-      writePackage(scratch(), { "dispatch-openapi.json": "{ not json" })
+      writePackage(scratch(), { "dispatch-openapi/paths/%2Fapi%2Fv1%2Fx.json": "{ not json" })
     );
     expect(unread.code).toBe(2);
     expect(unread.out).toContain("UNKNOWN: data census (wire) could not complete");
-    expect(unread.out).toMatch(/cannot read OpenAPI document \S*\/dispatch-openapi\.json: /);
-    expect(unread.out).toMatch(/cannot read OpenAPI document \S*\/dispatch-openapi-v2\.json: /);
+    expect(unread.out).toMatch(/cannot read OpenAPI entries \S*\/dispatch-openapi: /);
+    expect(unread.out).toMatch(/OpenAPI entry \S*\/paths\/%2Fapi%2Fv1%2Fx\.json does not parse: /);
+    expect(unread.out).toMatch(/cannot read OpenAPI entries \S*\/dispatch-openapi-v2: /);
     expect(unread.out).not.toContain("count hand-written-wire-type");
 
     const notObject = runPrinting(
       ["--group", "wire"],
-      writePackage(scratch(), { "dispatch-openapi-v2.json": "null", "dispatch-openapi.json": "{}" })
+      writePackage(scratch(), {
+        "dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fx.json": "null",
+        "dispatch-openapi/metadata.json": "{}",
+      })
     );
     expect(notObject.code).toBe(2);
     expect(notObject.out).toMatch(
-      /OpenAPI document \S*\/dispatch-openapi-v2\.json is not a JSON object/
+      /OpenAPI path \/api\/v2\/x of \S*\/dispatch-openapi-v2 is not a JSON object/
     );
 
     const read = runPrinting(
       ["--group", "wire"],
-      writePackage(scratch(), { "dispatch-openapi-v2.json": "{}", "dispatch-openapi.json": "{}" })
+      writePackage(scratch(), {
+        "dispatch-openapi-v2/metadata.json": "{}",
+        "dispatch-openapi/metadata.json": "{}",
+      })
     );
     expect(read.code).toBe(0);
     expect(read.out).toContain("count hand-written-wire-type 0: ");

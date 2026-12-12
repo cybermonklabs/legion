@@ -294,7 +294,7 @@ bun run census:data --group reads
   `--json` prints the report as one JSON object: the file counts (`filesRead`, `productionFilesCount`, `allPackageFilesCount`), `group`, `breach`, `exitCode`, each kind's entries in `hits`, the `fetch-url-not-read` entries in `fetchUrlNotRead` (with no sentence), and each kind's role, sentence and count in `kinds`.
 
 - **Exit codes:** `0` when no breach kind is above `0` (an inventory never counts); `1` when any breach kind is above `0`; `2` when the arguments are invalid, which prints `error: …` and the usage.
-  It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read, an OpenAPI document is missing or does not parse as a JSON object, an import failed to resolve, a project file it reads (`tsconfig.json`, or a file that one references or extends) cannot be read or parsed, or another step of the census throws, whose error message is then the reason.
+  It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read; an OpenAPI document's committed entries (`packages/contracts/schemas/dispatch-openapi/` or `dispatch-openapi-v2/`, read by `web/scripts/openapi-entries.ts`) cannot be read, hold a file that does not parse as JSON or is no path or component entry, or hold a path that is not a JSON object; an import failed to resolve; a project file it reads (`tsconfig.json`, or a file that one references or extends) cannot be read or parsed; or another step of the census throws, whose error message is then the reason.
 
 - **The counts of a pull request:** no file keeps the counts, and no test compares them with any.
 

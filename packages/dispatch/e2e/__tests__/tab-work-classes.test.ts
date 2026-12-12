@@ -1,8 +1,14 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { DISPATCH_EVENT_TYPES, EVENT_PAYLOAD_CONTRACTS, type EventType } from "@legion/contracts";
 
+import {
+  CONTRACT_SCHEMAS,
+  OPENAPI_DOCUMENTS,
+  readOpenApiEntries,
+} from "../../web/scripts/openapi-entries";
 import * as api from "../api";
 import {
   type ClassContext,
@@ -386,15 +392,11 @@ test("each hook entry names its owner, a payload its type's contract reads", () 
       expect(parsed.success, `${type}: ${parsed.error?.message ?? ""}`).toBe(true);
     } else {
       // A payload whose contract is an OpenAPI component: every property it requires is there.
-      const document = JSON.parse(
-        readFileSync(
-          new URL("../../../contracts/schemas/dispatch-openapi.json", import.meta.url),
-          "utf8"
-        )
-      );
       const component = field(contract, "openapi");
       if (typeof component !== "string") throw new Error(`${type} names no OpenAPI component`);
-      const required: string[] = document.components.schemas[component].required;
+      const { components } = readOpenApiEntries(join(CONTRACT_SCHEMAS, OPENAPI_DOCUMENTS[0]));
+      const required = field(components.schemas?.[component], "required");
+      if (!Array.isArray(required)) throw new Error(`${component} lists no required property`);
       expect(
         required.filter((name) => field(payload, name) === undefined),
         type

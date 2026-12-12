@@ -2,13 +2,17 @@
  * The reads of the tab-work measure: which request is a read of what, the key a shown read goes
  * by, and the compare that says whether a window's event changed it.
  *
- * A route is named by the committed OpenAPI documents (`packages/contracts/schemas/
- * dispatch-openapi.json` and `dispatch-openapi-v2.json`), read when this module loads: its path
- * template and its operation id. Two Go tests hold those documents to the server's route table, so
- * a route the server mounts is a route here. Three prefixes sit outside them: the sign-in routes
- * under `/auth/` (`/auth/whoami` among them), the GitHub reads under `/api/github/`, which the
- * server answers as the GitHub App, and the live and document sockets under `/ws/`
- * (`packages/envoy/internal/dispatch/routes/router.go`).
+ * A route is named by the two OpenAPI documents, `/api/v1`'s and `/api/v2`'s: its path template
+ * and its operation id. The assembled documents are not committed, so this module reads their
+ * committed entries when it loads (`web/scripts/openapi-entries.ts`): one file per path under
+ * `packages/contracts/schemas/dispatch-openapi/paths/` and `dispatch-openapi-v2/paths/`. Two Go
+ * tests hold those entries to the server's route table:
+ * TestOpenAPIDocumentHasOneOperationPerMountedRoute and
+ * TestTheCommittedOpenAPIDocumentIsWhatTheEmitterWrites (`packages/envoy/internal/dispatch/api/
+ * openapi_test.go`), so a route the server mounts is a route here. Three prefixes sit outside
+ * them: the sign-in routes under `/auth/` (`/auth/whoami` among them), the GitHub reads under
+ * `/api/github/`, which the server answers as the GitHub App, and the live and document sockets
+ * under `/ws/` (`packages/envoy/internal/dispatch/routes/router.go`).
  *
  * A shown read is a GET a tab sent to a Dispatch route or to a sign-in route. Its key is its
  * method, its path and its query sorted by name and then value, so two requests of one read with
@@ -33,13 +37,18 @@
  */
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
+import {
+  CONTRACT_SCHEMAS,
+  OPENAPI_DOCUMENTS,
+  readOpenApiEntries,
+} from "../../web/scripts/openapi-entries";
 import type { TabAnswer } from "../api";
 
 export type { TabAnswer };
 
-/** One operation of the committed OpenAPI documents, by its path template and operation id. */
+/** One operation the committed OpenAPI entries name, by its path template and operation id. */
 export interface ApiOperation {
   readonly method: string;
   readonly template: string;
@@ -74,8 +83,6 @@ const API_PREFIX = "/api/";
 /** The sockets' prefix: `/ws/live` and `/ws/doc`. */
 export const SOCKET_PREFIX = "/ws/";
 
-const DOCUMENTS = ["dispatch-openapi.json", "dispatch-openapi-v2.json"] as const;
-
 /** `value` as an object's fields, or undefined where it is no object, or an array. */
 export function plainObject(value: unknown): Readonly<Record<string, unknown>> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -84,11 +91,11 @@ export function plainObject(value: unknown): Readonly<Record<string, unknown>> |
 }
 
 function operationsOf(document: string): ApiOperation[] {
-  const url = new URL(`../../../contracts/schemas/${document}`, import.meta.url);
-  const paths = plainObject(plainObject(JSON.parse(readFileSync(url, "utf8")))?.paths);
-  if (paths === undefined) throw new Error(`${url.pathname} holds no paths`);
+  const directory = join(CONTRACT_SCHEMAS, document);
+  const paths = Object.entries(readOpenApiEntries(directory, { components: false }).paths);
+  if (paths.length === 0) throw new Error(`${directory} holds no path entries`);
   const operations: ApiOperation[] = [];
-  for (const [template, item] of Object.entries(paths)) {
+  for (const [template, item] of paths) {
     for (const [method, operation] of Object.entries(plainObject(item) ?? {})) {
       const read = plainObject(operation);
       const operationId = read?.operationId;
@@ -108,12 +115,12 @@ function operationsOf(document: string): ApiOperation[] {
       });
     }
   }
-  if (operations.length === 0) throw new Error(`${url.pathname} names no operation`);
+  if (operations.length === 0) throw new Error(`${directory} names no operation`);
   return operations;
 }
 
-/** Every operation of both committed documents. */
-export const API_OPERATIONS: readonly ApiOperation[] = DOCUMENTS.flatMap(operationsOf);
+/** Every operation of both documents, read from their committed entries. */
+export const API_OPERATIONS: readonly ApiOperation[] = OPENAPI_DOCUMENTS.flatMap(operationsOf);
 
 const byOperationId = new Map(
   API_OPERATIONS.map((operation) => [operation.operationId, operation])
@@ -123,7 +130,7 @@ const byOperationId = new Map(
 export function operationNamed(operationId: string): ApiOperation {
   const operation = byOperationId.get(operationId);
   if (operation === undefined) {
-    throw new Error(`no committed OpenAPI document holds the operation ${operationId}`);
+    throw new Error(`no committed OpenAPI entry holds the operation ${operationId}`);
   }
   return operation;
 }

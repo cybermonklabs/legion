@@ -699,7 +699,8 @@ export function judgePolls(tabs: readonly PollsTab[]): GroupVerdict {
 // lists
 
 /** The list families `lists` bounds, each by the OpenAPI operation ids that read it. A row of
- *  `e2e/__tests__/tab-work-bounds.test.ts` holds each id to the committed documents. */
+ *  `e2e/__tests__/tab-work-bounds.test.ts` holds each id to the operations of the committed
+ *  OpenAPI entries (`API_OPERATIONS`). */
 export const LIST_FAMILIES: readonly {
   readonly family: string;
   readonly operationIds: readonly string[];

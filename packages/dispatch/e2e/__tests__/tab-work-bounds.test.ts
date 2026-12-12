@@ -752,7 +752,7 @@ describe("polls", () => {
 });
 
 describe("lists", () => {
-  test("each list family's operation id is in the committed documents", () => {
+  test("each list family's operation id is in the committed OpenAPI entries", () => {
     const ids = new Set(API_OPERATIONS.map((operation) => operation.operationId));
     const named = LIST_FAMILIES.flatMap((family) => family.operationIds);
     expect(named.length).toBeGreaterThan(0);

@@ -2,6 +2,8 @@ import { type Dirent, existsSync, readdirSync, readFileSync, statSync } from "no
 import { dirname, join, relative, resolve } from "node:path";
 import * as ts from "typescript";
 
+import { OPENAPI_DOCUMENTS, readOpenApiEntries } from "../openapi-entries";
+
 export interface OpenApiParameter {
   readonly name?: string;
   readonly in?: string;
@@ -196,7 +198,7 @@ export interface BuildFromFilesOptions {
    *  `e2e/` are roots; absent, the roots are the non-test files of `allPackageFiles` under `e2e/`. */
   readonly e2eProgramFiles?: readonly string[];
   /** Reasons the census cannot complete that were found before the program is built, such as an
-   *  OpenAPI document that cannot be read. */
+   *  OpenAPI document whose committed entries cannot be read. */
   readonly unknownReasons?: readonly string[];
 }
 
@@ -343,36 +345,35 @@ export function buildCensusTreeFromFiles(params: BuildFromFilesOptions): CensusT
   };
 }
 
-/** The OpenAPI documents `hand-written-wire-type` matches against, relative to
- *  `packages/dispatch`. */
-const OPENAPI_DOCUMENTS = [
-  "../contracts/schemas/dispatch-openapi.json",
-  "../contracts/schemas/dispatch-openapi-v2.json",
-] as const;
+/** Where `OPENAPI_DOCUMENTS`' entry directories lie, relative to the package the census reads. */
+const SCHEMAS_FROM_PACKAGE = "../contracts/schemas";
 
-/** Reads both OpenAPI documents. One that is missing, or does not parse as a JSON object, is an
- *  unknown reason rather than a document left out: without it `hand-written-wire-type` would
- *  count too few. */
+/** Reads both OpenAPI documents `hand-written-wire-type` matches against, each from its committed
+ *  entries (`readOpenApiEntries`), since the assembled documents are not committed. A directory
+ *  that cannot be read, that holds a file that does not parse or is no entry, or that holds a path
+ *  that is not a JSON object is an unknown reason rather than a document left out: without it
+ *  `hand-written-wire-type` would count too few. */
 function readOpenApiDocs(packageDir: string): {
   readonly docs: OpenApiDocument[];
   readonly unknownReasons: string[];
 } {
   const docs: OpenApiDocument[] = [];
   const unknownReasons: string[] = [];
-  for (const rel of OPENAPI_DOCUMENTS) {
-    const path = resolve(packageDir, rel);
-    let parsed: unknown;
+  for (const name of OPENAPI_DOCUMENTS) {
+    const directory = resolve(packageDir, SCHEMAS_FROM_PACKAGE, name);
     try {
-      parsed = JSON.parse(readFileSync(path, "utf8"));
+      const { components, paths } = readOpenApiEntries(directory);
+      const notObject = Object.entries(paths).find(
+        ([, item]) => item === null || typeof item !== "object" || Array.isArray(item)
+      );
+      if (notObject !== undefined) {
+        unknownReasons.push(`OpenAPI path ${notObject[0]} of ${directory} is not a JSON object`);
+      } else {
+        docs.push({ components: { schemas: components.schemas }, paths } as OpenApiDocument);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      unknownReasons.push(`cannot read OpenAPI document ${path}: ${message}`);
-      continue;
-    }
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      unknownReasons.push(`OpenAPI document ${path} is not a JSON object`);
-    } else {
-      docs.push(parsed as OpenApiDocument);
+      unknownReasons.push(`cannot read OpenAPI entries ${directory}: ${message}`);
     }
   }
   return { docs, unknownReasons };

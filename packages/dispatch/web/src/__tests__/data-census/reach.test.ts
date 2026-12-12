@@ -175,14 +175,15 @@ describe("data census reachability and file boundaries", () => {
   describe("a tsconfig.json that is a solution of programs", () => {
     const packageRoots = temporaryDirectories("data-census-solution-");
 
-    /** A package of the four-program layout on disk, under a root that also holds the two OpenAPI
-     *  documents the census reads, with `e2eOptions` added to the browser tests' program. */
+    /** A package of the four-program layout on disk, under a root that also holds the entry
+     *  directories of the two OpenAPI documents the census reads, with `e2eOptions` added to the
+     *  browser tests' program. */
     function writeSolution(e2eOptions: Record<string, unknown>): string {
       const root = packageRoots();
       const packageDir = join(root, "dispatch");
       const files: Record<string, string> = {
-        "contracts/schemas/dispatch-openapi.json": "{}",
-        "contracts/schemas/dispatch-openapi-v2.json": "{}",
+        "contracts/schemas/dispatch-openapi/metadata.json": "{}",
+        "contracts/schemas/dispatch-openapi-v2/metadata.json": "{}",
         "dispatch/tsconfig.base.json": JSON.stringify({
           compilerOptions: {
             module: "ESNext",
