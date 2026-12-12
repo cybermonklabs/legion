@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Every test file git tracks runs in a Bazel test target, or EXCLUDED below names it with the
-# reason (the lint job's step "Check every test file is in a Bazel test target",
-# .github/workflows/ci-job-lint.yaml, runs this). A test file that no target holds would stop
-# running with no failure, so such a file fails this check with its path and the target it joins.
+# reason (the lint job's step "Check image triggers cover every image input, then every test file
+# is in a Bazel test target", .github/workflows/ci-job-lint.yaml, runs this). A test file that no
+# target holds would stop running with no failure, so such a file fails this check with its path
+# and the target it joins.
 #
 # A test file is one of:
 # - a Go test file: a *_test.go file outside the directories the go command ignores (a testdata
