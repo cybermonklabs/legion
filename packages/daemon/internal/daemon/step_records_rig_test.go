@@ -2073,6 +2073,11 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/git/ref/heads/main":
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"base-main"}}`)
+		case r.Method == http.MethodGet && isRepository && rest == "/git/trees/base-main":
+			// A daemon-launched controller reads its repository's role file and skills at the
+			// commit main stands at (repositoryRoles.fetch), as answerRoleFileRead answers it: an
+			// empty tree, a repository with no skills.
+			_, _ = io.WriteString(w, `{"sha":"base-main","tree":[],"truncated":false}`)
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
