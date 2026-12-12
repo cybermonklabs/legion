@@ -3008,10 +3008,12 @@ Both targets run `scripts/e2e/dispatch-floor.sh` from the checkout, with the e2e
 The `//.github/ci/jobs:dispatch-floor_steps` target declares the setup actions, service checks, historical builder and report action.
 The catalog's `dispatch-floor` entry is `execution: native`: those three targets give the plan the job's graph admission, and the job's own steps run `bazel test` on the two proof targets.
 A `bazel-test` step would refuse to run without a configured plan of the same run, and `release.yaml`, which calls the same job, makes none.
-The output has no lane-label term, so a matching pull request, first merge-group attempt or daily full run runs it.
+The `changes` job's `dispatch_floor` output has no lane-label term, so a matching pull request, first merge-group attempt or daily full run runs the proof.
 Neither untagged tests nor other live proofs run in this job.
 The targets are uncached so every CI or release call runs its own proof.
-Each `bazel test` writes its BEP file beside the proof's evidence, a later step copies each target's `test.log` and `test.xml` there, and the job uploads that directory whatever the result.
+Each `bazel test` writes its BEP file under `$RUNNER_TEMP/dispatch-floor-evidence`.
+A later step copies each target's `test.log` and `test.xml` under that root.
+The job uploads that root whatever the result.
 
 The job's last step reports ci-ok as every job's does, under `if: always() && inputs.ci-ok-changes != ''`.
 `ci.yaml`'s caller passes `ci-ok-changes` and grants the report step's `actions: read` and `checks: write`.

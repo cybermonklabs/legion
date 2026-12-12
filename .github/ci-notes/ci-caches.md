@@ -854,7 +854,7 @@ The floor has its own cache family so advancing the previous release cannot dele
 
 ## What dispatch-builds-superseded deletes
 
-The dispatch-builds-superseded job deletes superseded entries of the previous-release, first-rollout and fixed-floor Dispatch builds
+The dispatch-builds-superseded job deletes superseded entries of the previous-release, first-rollout, base and fixed-floor Dispatch builds
 on main, once dispatch-builds has looked its keys up. For each build it keeps main's
 entry under the key dispatch-builds found or saved, and every main entry created after it, which a
 run that resolved a newer release beside this one saved (a release's dispatch-builds run can overlap

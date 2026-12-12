@@ -4,8 +4,6 @@ name: CI job plugin-pack
 # (.github/scripts/check-workflow-files.sh, rule 5).
 # Each ci.yaml caller passes its own id as `job`, and only that job's steps run
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
-# plugin-pack and step-models-chain run named internal/daemon tests on the real Oh My Pi.
-# dispatch-floor runs the named live proof on the fixed historical Dispatch, also off go-daemon.
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
@@ -455,8 +453,7 @@ jobs:
         run: |
           [[ "$CHECK_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo '::error::GitHub supplied no numeric proof job check-run ID'; exit 1; }
           echo "job=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/job/$CHECK_RUN_ID" >> "$GITHUB_OUTPUT"
-      # Each target's test.log and test.xml beside its BEP file. .bazelrc's --symlink_prefix=/
-      # leaves no bazel-testlogs link in the checkout, so Bazel names the directory.
+      # .bazelrc's --symlink_prefix=/ leaves no bazel-testlogs link in the checkout.
       - name: Keep each proof target's test log and result
         if: always()
         run: |
