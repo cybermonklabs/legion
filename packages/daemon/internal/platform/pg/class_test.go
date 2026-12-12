@@ -200,7 +200,7 @@ func TestEachClassExportsItsConnectionsInUseAndItsWait(t *testing.T) {
 	}
 	t.Run("classes do not limit each other", func(t *testing.T) {
 		t.Parallel()
-		pool := classPool(t, 3)
+		pool := classPool(t, 5)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		var held []pgx.Tx
@@ -209,7 +209,7 @@ func TestEachClassExportsItsConnectionsInUseAndItsWait(t *testing.T) {
 				_ = tx.Rollback(context.Background())
 			}
 		}()
-		for range 2 {
+		for range 4 {
 			tx, err := pool.BeginRaw(Worker(ctx, ClassFacts), pgx.TxOptions{})
 			if err != nil {
 				t.Fatalf("hold facts connections: %v", err)
@@ -218,11 +218,11 @@ func TestEachClassExportsItsConnectionsInUseAndItsWait(t *testing.T) {
 		}
 		tx, err := pool.BeginRaw(Worker(ctx, ClassAPI), pgx.TxOptions{})
 		if err != nil {
-			t.Fatalf("API acquire while facts holds two connections: %v", err)
+			t.Fatalf("API acquire while facts holds four connections: %v", err)
 		}
 		defer func() { _ = tx.Rollback(context.Background()) }()
 		counts := pool.ClassCounts()
-		if counts[ClassFacts].InUse != 2 || counts[ClassAPI].InUse != 1 {
+		if counts[ClassFacts].InUse != 4 || counts[ClassAPI].InUse != 1 {
 			t.Fatalf("in-use counts while held: %#v", counts)
 		}
 	})

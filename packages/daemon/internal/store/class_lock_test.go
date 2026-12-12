@@ -5,7 +5,9 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestAStoreTransactionThatTakesTheFactLockCountsAsFacts(t *testing.T) {
@@ -30,5 +32,25 @@ func TestAStoreTransactionThatTakesTheFactLockCountsAsFacts(t *testing.T) {
 	counts := store.PG().ClassCounts()
 	if counts[pg.ClassFacts].InUse != 0 || counts[pg.ClassAPI].InUse != 0 {
 		t.Fatalf("after the transaction: facts=%d api=%d, want zero", counts[pg.ClassFacts].InUse, counts[pg.ClassAPI].InUse)
+	}
+}
+
+func TestAControllerClaimWithoutTheFactLockKeepsTheCallersClass(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	before := store.PG().ClassCounts()
+	ctx := pg.Track(context.Background(), pg.ClassSupervise)
+	controller := supervise.Claim{
+		Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController,
+		Generation: 1, State: supervise.StateIdle,
+	}
+	if _, err := store.AdmitClaim(ctx, controller); err != nil {
+		t.Fatal(err)
+	}
+	after := store.PG().ClassCounts()
+	supervision := after[pg.ClassSupervise].Wait.Count - before[pg.ClassSupervise].Wait.Count
+	facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
+	if supervision != 1 || facts != 0 {
+		t.Fatalf("controller admission acquisitions: supervise=%d facts=%d, want 1 and 0", supervision, facts)
 	}
 }
