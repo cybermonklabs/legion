@@ -173,6 +173,11 @@ func (g *GitRepo) PullRequests() []PullRequest {
 //     for a number the fake did not give. It writes no comment: a comment on a pull request is a
 //     path the fake leaves to the test's own handler, as it leaves every path beneath a pull
 //     request ({number}/files, {number}/reviews and the like).
+//   - GET /repos/{owner}/{name}/git/trees/{sha}, a full id of a tree or of a commit, whose root
+//     tree it lists: each entry's path, mode, type and sha, and with `recursive` every entry
+//     below the tree, trees included, as GitHub lists them; 404 for a sha the repository lacks.
+//   - GET /repos/{owner}/{name}/git/blobs/{sha}: the blob's own bytes, as GitHub's raw media type
+//     answers them; 404 for a sha the repository holds no blob of.
 //
 // Each branch and commit a request names is checked as the handler reads it, before any git runs:
 // a branch must be a name the fake takes (branchPattern, lockOrHead), and the commit of a create a
@@ -207,10 +212,65 @@ func (g *GitRepo) Handler(w http.ResponseWriter, r *http.Request) bool {
 		g.readPull(w, number)
 	case r.Method == http.MethodPatch && onPull:
 		g.updatePull(w, r, number)
+	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/git/trees/"):
+		g.readTree(w, strings.TrimPrefix(path, prefix+"/git/trees/"), r.URL.Query().Get("recursive") != "")
+	case r.Method == http.MethodGet && strings.HasPrefix(path, prefix+"/git/blobs/"):
+		g.readBlob(w, strings.TrimPrefix(path, prefix+"/git/blobs/"))
 	default:
 		return false
 	}
 	return true
+}
+
+// readTree answers the read of the tree sha names, a commit's root tree for a commit, each entry
+// as GitHub lists it, and every entry below it where recursive asks; a sha that is no full object
+// id, or one the repository holds no tree for, is 404.
+func (g *GitRepo) readTree(w http.ResponseWriter, sha string, recursive bool) {
+	if !commitPattern.MatchString(sha) {
+		g.refuse(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	args := []string{"ls-tree"}
+	if recursive {
+		args = append(args, "-r", "-t")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out, err := g.git(append(args, "--end-of-options", sha+"^{tree}")...)
+	if err != nil {
+		g.refuse(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	entries := []map[string]string{}
+	for line := range strings.Lines(out) {
+		meta, file, cut := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		fields := strings.Fields(meta)
+		if !cut || len(fields) != 3 {
+			continue
+		}
+		entries = append(entries, map[string]string{"path": file, "mode": fields[0], "type": fields[1], "sha": fields[2]})
+	}
+	g.answer(w, http.StatusOK, map[string]any{"sha": sha, "tree": entries, "truncated": false})
+}
+
+// readBlob answers the blob sha names in its own bytes, which git's output carries untrimmed; a
+// sha that is no full object id, or one the repository holds no blob of, is 404.
+func (g *GitRepo) readBlob(w http.ResponseWriter, sha string) {
+	if !commitPattern.MatchString(sha) {
+		g.refuse(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	command := exec.Command("git", "cat-file", "blob", sha)
+	command.Dir, command.Env = g.dir, g.env
+	out, err := command.Output()
+	if err != nil {
+		g.refuse(w, http.StatusNotFound, "Not Found")
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.github.raw")
+	_, _ = w.Write(out)
 }
 
 // readRef answers the read of branch's ref; a branch that is no name the fake takes is one the

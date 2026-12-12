@@ -176,9 +176,11 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 //     but GitHub changed #3 last. Its `pullRequest` is acme/gizmos#3, the newest by GitHub's clock
 //     (record.PullRequest.ChangedAfter).
 //   - LEGION-405 is in reviewing. Its own acme/widgets#45 merged, and its reviewer has decided
-//     nothing; acme/gadgets#14 is open, approved at its head, and blocked by GitHub there, so its
-//     round waits on GitHub's next answer about that head. Its `pullRequest` is #45, merged, with
-//     no decision, its `mergeWait` waits on #14's head, and its set serves each pull request with
+//     nothing; acme/gadgets#14 is open, approved at its head, and blocked by GitHub there. Its
+//     `pullRequest` is #45, merged, with no decision, and it carries no `mergeWait`: a planned
+//     issue serves its merging task's wait (api/contract_20261204155717_tasks.go), the task's own
+//     #45 is merged and approved by no round, so that wait is nil, and a caller below the entry is
+//     served the same nil rather than a wait on #14's head. Its set serves each pull request with
 //     the decision of its own round: #14 approved, #45 none.
 //
 // A caller at the entry reads each issue's set under `pullRequests`, in the order of repositories
@@ -189,9 +191,10 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 // The faults it catches are a `pullRequest` that is a newer open pull request of the set in place of
 // the task's own, open (LEGION-401) or merged (LEGION-403); one that is the first open pull request
 // of the set rather than the newest, where the issue has none of its own (LEGION-404); a
-// `pullRequest` and a `mergeWait` built from one pull request, or the task's own served with the
-// decision of the round of the pull request the wait is on (LEGION-405); and a body below the entry
-// that carries `pullRequests`, which that reader refuses whole.
+// `pullRequest` built from another pull request than the task's own, a `mergeWait` on a linked
+// pull request's head served for a planned issue whose merging task waits on nothing, or the task's
+// own served with the decision of a linked pull request's round (LEGION-405); and a body below the
+// entry that carries `pullRequests`, which that reader refuses whole.
 func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 	entry := pullRequestsEntry(t)
 	ctx := context.Background()
@@ -257,8 +260,7 @@ func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 					ReviewDecision: &record.ReviewDecision{State: "approved", Head: "1414141414141414141414141414141414141414"}},
 			},
 			want: servedPullRequests{pullRequest: `acme/widgets#45 merged decision=""`, set: []string{
-				`acme/gadgets#14 open task="" linked=true decision="approved"`, `acme/widgets#45 merged task="default" linked=false decision=""`},
-				waitsOn: "1414141414141414141414141414141414141414"}},
+				`acme/gadgets#14 open task="" linked=true decision="approved"`, `acme/widgets#45 merged task="default" linked=false decision=""`}}},
 	}
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {

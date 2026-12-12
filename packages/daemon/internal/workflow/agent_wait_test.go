@@ -214,6 +214,9 @@ func TestAStepWaitsForItsAgentInAnotherTask(t *testing.T) {
 	assertTask(t, tasks, "x", record.TaskDone, stepPlace(1))
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
 	assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "y")
+	if got, want := startClaim(t, root.Key, newestStart(t, pool, root.Key, claim.RoleImplementer)), agentClaim(t, root.Key, "k"); got != want {
+		t.Fatalf("y's start names claim %q, want agent k's claim %q", got, want)
+	}
 
 	seedTaskPRs(t, pool, root.Key, "y")
 	taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")

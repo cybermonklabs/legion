@@ -139,6 +139,11 @@ type OperatorClaim struct {
 	// list` prints it as the cause word `refusal-unrecorded` where the claim carries no failure
 	// record.
 	UnrecordedRefusal *UnrecordedRefusalView `json:"unrecordedRefusal,omitempty"`
+	// LaunchProfile is the role profile the claim's latest launch ran, `legacy` or `rebuilt`
+	// (supervise.Claim.LaunchProfile, ClaimView.LaunchProfile), absent where the claim_launches
+	// row of that launch names none or the claim has none. The controller's claim is on no claim
+	// view of the state, so these routes are where its launch's profile is read.
+	LaunchProfile string `json:"launchProfile,omitempty"`
 }
 
 // UnrecordedRefusalView is supervise.UnrecordedRefusal as the operator routes serve it: when the
@@ -320,6 +325,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Step:               StepViewOf(step),
 		Failure:            FailureViewOf(c),
 		LeakCheckCause:     c.LeakCheckCause,
+		LaunchProfile:      c.LaunchProfile,
 	}
 	if u := c.UnrecordedRefusal; u != nil {
 		view.UnrecordedRefusal = &UnrecordedRefusalView{Since: u.Since, Attempts: u.Attempts, Error: u.Error}

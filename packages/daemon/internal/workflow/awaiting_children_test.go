@@ -535,16 +535,17 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		if implementer.Rounds != 3 {
 			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
 		}
-		posted := capReached(3, 3, 0) + " " + cwParent +
+		counts := capCounts(3, 3, 0) + " " + cwParent +
 			" waits on its open Dispatch children in awaiting_children, so no implementing round started: " + cwChild + " (todo)."
-		if bodies := messageBodies(t, pool); len(bodies) != 1 || !strings.HasPrefix(bodies[0], posted) || strings.Contains(bodies[0], otherProjectChild) {
-			t.Fatalf("messages = %q, want the cap's one, opening %q and saying nothing of a child of another project", bodies, posted)
+		bodies := messageBodies(t, pool)
+		if len(bodies) != 1 || !strings.HasPrefix(bodies[0], counts) || strings.Contains(bodies[0], otherProjectChild) {
+			t.Fatalf("messages = %q, want the cap's one, opening with %q and saying nothing of a child of another project", bodies, counts)
 		}
-		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 || !strings.Contains(told[0].Reason, posted) ||
-			!strings.HasSuffix(told[0].Reason, " "+otherProjectChild) {
-			t.Fatalf("pr-blocked notices = %+v, want one carrying %q and ending %q", told, posted, " "+otherProjectChild)
+		toArchitect := "task default: " + strings.TrimSuffix(bodies[0], " Task: default.") + " " + otherProjectChild + " " + stalledWorkWords
+		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 || told[0].Reason != toArchitect {
+			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", told, toArchitect)
 		}
-		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapPrompt(t, cwParent), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
+		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapAgents...))
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes: rename the widget") {
 			t.Fatalf("the held start = %+v, want its reason to carry the review's words", held)
 		}

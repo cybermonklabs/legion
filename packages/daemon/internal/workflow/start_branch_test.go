@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -118,7 +119,7 @@ func TestAStartOfAStepThePlanDoesNotRunIsRefused(t *testing.T) {
 func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 	t.Parallel()
 	const key, branch, dir = "LEGION-209", "legion/LEGION-209.b", "/work/legion-209.b"
-	for _, kind := range []string{"first start", "transition", "move back", "restart", "retry", "resume", "relaunch", "silence repair", "claim ready", "news only", "task joined"} {
+	for _, kind := range []string{"first start", "transition", "move back", "restart", "retry", "hand-on", "resume", "relaunch", "silence repair", "claim ready", "news only", "task joined"} {
 		t.Run(kind, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
@@ -161,6 +162,10 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 						return err
 					}
 				}
+				if kind == "hand-on" {
+					since := stepClock.Add(-time.Hour)
+					return records.SetStepWait(t.Context(), tx, key, 1, "b", record.StepWaitAgent, &since)
+				}
 				return nil
 			})
 			standAsRows(t, pool, key)
@@ -197,6 +202,9 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 					switch kind {
 					case "first start":
 						return engine.startReady(ctx, tx, issue, s.plan, TriggerImplementationReady, "")
+					case "hand-on":
+						// Name the issue for settlement to hand the free reviewer to b.
+						return engine.store.DeleteHandover(ctx, tx, key)
 					case "restart", "retry":
 						return engine.restart(ctx, tx, s, role, taskPull{}, func(at Standing) string {
 							return resumeText(s.issue, at)

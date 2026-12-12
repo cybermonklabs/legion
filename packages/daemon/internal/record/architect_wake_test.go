@@ -15,11 +15,11 @@ import (
 // The architect-stalled wake is a controller notice and no architect's. The architect is the
 // role a notice would otherwise go to, and every arm of the wake is a reading that it did not
 // take its work, is not there, or has not moved, so there is nobody inside the tree to tell. The
-// validation takes it in a ControllerNotice and refuses it in a Notice, which is what that split
-// of the two notice-kind lists means.
+// validation takes it in a ControllerNotice, whose table classes it a wake, and refuses it in a
+// Notice, which is what that split of the two notice-kind lists means.
 func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
-	if !controllerOnlyNoticeKind(ArchitectStalledNotice) {
-		t.Fatalf("the %s kind is not controller-only, so a notice of it would be queued to an architect's topic", ArchitectStalledNotice)
+	if class, classed := ControllerNoticeClass(ArchitectStalledNotice); !classed || class != ClassWake {
+		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ArchitectStalledNotice, class, classed)
 	}
 	if validNoticeKind(ArchitectStalledNotice) {
 		t.Fatalf("the %s kind is on the architect's own list, so an architect would be told a wake meant for the controller", ArchitectStalledNotice)
