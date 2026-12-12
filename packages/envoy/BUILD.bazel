@@ -323,6 +323,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/startup:all_files",
         "//packages/envoy/internal/dispatch/store:all_files",
         "//packages/envoy/internal/dispatch/store/cmd/classcorpus:all_files",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration:all_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
         "//packages/envoy/internal/dispatch/store/cmd/sqlfunctions:all_files",
         "//packages/envoy/internal/dispatch/store/internal/functionlist:all_files",
@@ -381,6 +382,7 @@ filegroup(
         "//packages/envoy/internal/pglisten:all_files",
         "//packages/envoy/internal/pgmigrate:all_files",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:all_files",
+        "//packages/envoy/internal/pgmigrate/gitfs:all_files",
         "//packages/envoy/internal/pgmigrate/pgmigratetest:all_files",
         "//packages/envoy/internal/principal:all_files",
         "//packages/envoy/internal/procgroup:all_files",
@@ -737,6 +739,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/startup:context_files",
         "//packages/envoy/internal/dispatch/store:context_files",
         "//packages/envoy/internal/dispatch/store/cmd/classcorpus:context_files",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration:context_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:context_files",
         "//packages/envoy/internal/dispatch/store/cmd/sqlfunctions:context_files",
         "//packages/envoy/internal/dispatch/store/internal/functionlist:context_files",
@@ -795,6 +798,7 @@ filegroup(
         "//packages/envoy/internal/pglisten:context_files",
         "//packages/envoy/internal/pgmigrate:context_files",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:context_files",
+        "//packages/envoy/internal/pgmigrate/gitfs:context_files",
         "//packages/envoy/internal/pgmigrate/pgmigratetest:context_files",
         "//packages/envoy/internal/principal:context_files",
         "//packages/envoy/internal/procgroup:context_files",
@@ -1345,6 +1349,28 @@ go_srcs(
     ],
 )
 
+# What envoy-go-build's edited-migrations step builds with Bazel
+# (//.github/ci/jobs:envoy-go-build_steps): the edited-migrations command's sources.
+# keep
+go_srcs(
+    name = "edited_migrations_go_srcs",
+    visibility = ["//.github/ci/jobs:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+    ],
+)
+
+# What envoy-go-race's cold-migration timing step builds with `go build -race`
+# (//.github/ci/jobs:envoy-go-race_steps): the coldmigration command's sources.
+# keep
+go_srcs(
+    name = "cold_migration_go_srcs",
+    visibility = ["//.github/ci/jobs:__pkg__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration",
+    ],
+)
+
 # What go_tree's globs miss: the files the Go packages under this directory outside a Go module
 # of its own below it embed, and the sources of every package of this repository they import.
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
@@ -1589,6 +1615,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/cmd/classcorpus",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration",
         "//packages/envoy/internal/dispatch/store/cmd/connections",
         "//packages/envoy/internal/dispatch/store/cmd/sqlfunctions",
         "//packages/envoy/internal/dispatch/store/internal/functionlist",
@@ -1646,6 +1673,7 @@ go_srcs(
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
+        "//packages/envoy/internal/pgmigrate/gitfs",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/procgroup",
@@ -1978,6 +2006,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/startup:go_files",
         "//packages/envoy/internal/dispatch/store:go_files",
         "//packages/envoy/internal/dispatch/store/cmd/classcorpus:go_files",
+        "//packages/envoy/internal/dispatch/store/cmd/coldmigration:go_files",
         "//packages/envoy/internal/dispatch/store/cmd/connections:go_files",
         "//packages/envoy/internal/dispatch/store/cmd/sqlfunctions:go_files",
         "//packages/envoy/internal/dispatch/store/internal/functionlist:go_files",
@@ -2036,6 +2065,7 @@ filegroup(
         "//packages/envoy/internal/pglisten:go_files",
         "//packages/envoy/internal/pgmigrate:go_files",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:go_files",
+        "//packages/envoy/internal/pgmigrate/gitfs:go_files",
         "//packages/envoy/internal/pgmigrate/pgmigratetest:go_files",
         "//packages/envoy/internal/principal:go_files",
         "//packages/envoy/internal/procgroup:go_files",

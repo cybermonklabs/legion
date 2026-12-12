@@ -1384,7 +1384,12 @@
       "execution": "bazel",
       "command": "test",
       "startup_flags": ["--host_jvm_args=-Xmx1g"],
-      "flags": ["--config=race", "--test_timeout=1800"],
+      "flags": [
+        "--config=race",
+        "--test_timeout=1800",
+        "--test_env=DISPATCH_MIGRATION_BASE",
+        "--test_env=DISPATCH_MIGRATION_HEAD"
+      ],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race.yaml",
         "job": "envoy-go-race-store",

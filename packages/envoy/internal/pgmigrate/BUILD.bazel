@@ -3,8 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "pgmigrate",
     srcs = [
+        "concurrent_index_scan.go",
         "edits.go",
         "identity.go",
+        "landed.go",
         "lock.go",
         "nontransactional.go",
         "operating_limits.go",
@@ -30,6 +32,7 @@ go_library(
 go_test(
     name = "pgmigrate_test",
     srcs = [
+        "concurrent_index_scan_test.go",
         "context_cut_test.go",
         "edits_test.go",
         "identity_test.go",
