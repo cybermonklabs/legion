@@ -1,13 +1,15 @@
 // engine-dump.ts - the editor engine's answer to every input of the side-by-side run.
 //
 //   bun engine-dump.ts --root <engine tree> --in <inputs.jsonl> --out <dump.jsonl>
-//       [--engine auto|host|headless] [--strict-soft-breaks space|line|inline]
+//       [--engine auto|host|headless] [--strict-soft-breaks space|line|inline] [--parse-only]
 //
 // Writes one JSON line per input, in input order, in the shape of the Go dump (dump_test.go), so
 // compare.ts pairs the two field by field. Each of pmdoc's entry points is answered by the engine
 // read its caller moves to (POLICIES below); a fact or a read the engine does not give is
 // {unsupported}, which compare.ts counts apart from every difference. --strict-soft-breaks reads
 // every strict-mode policy with that soft-break option: `line` is the run's negative control.
+// --parse-only gives each text its strict read alone, as reads.parse, and no fact or write: the
+// cross reads of attention.sh, where one engine reads what another writer wrote.
 import { parseArgs } from "node:util";
 import { BLOCK_ID, canonicalTree, dropMintedIds, stableJSON, treeDifference } from "./canonical.ts";
 import {
@@ -27,6 +29,7 @@ const { values } = parseArgs({
     out: { type: "string" },
     engine: { type: "string", default: "auto" },
     "strict-soft-breaks": { type: "string", default: "space" },
+    "parse-only": { type: "boolean", default: false },
   },
 });
 if (!values.root || !values.in || !values.out) {
@@ -232,10 +235,13 @@ function textRecord(input: Input, markdown: string): Record<string, unknown> {
 
 const out = jsonlWriter(values.out);
 for (const input of records<Input>(values.in)) {
-  out.write(
-    input.md === undefined
-      ? { id: input.id, source: input.source, write: writeOf(input.tree as JSONNode) }
-      : textRecord(input, input.md)
-  );
+  if (input.md === undefined) {
+    out.write({ id: input.id, source: input.source, write: writeOf(input.tree as JSONNode) });
+  } else if (values["parse-only"]) {
+    const reads = { parse: readOf(engine.read(input.md, strict), input.md) };
+    out.write({ id: input.id, source: input.source, reads });
+  } else {
+    out.write(textRecord(input, input.md));
+  }
 }
 out.close();

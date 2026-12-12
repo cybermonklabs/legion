@@ -14,8 +14,12 @@
 //                inline-unicode-boundaries fixture's seed Markdown, and plan v88's web-address
 //                trees, main's spellings of them and the undecided candidate spellings
 //                (url-end-inputs.ts)
-//   generated    the documents of pmdoc/gen's corpus generators
 //   tests        every string of the test files test-sources.txt names (literals.ts)
+//   attention    the 62,239 cases of math release 1's attention matrix (--attention-corpus, the
+//                corpus.jsonl of dispatch://LINUX-2768/artifact/attention-matrix-corpus-ec218fbc-tgz@v1,
+//                checked by its SHA-256), each by its formula-free projection, every case kept;
+//                <out>/attention-not-run.tsv lists each case whose native tree holds a formula
+//                node, which only a revision with release 1's schema reads. Never a default set.
 //
 // Every generator is deterministic, so two runs at one commit write the same files.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -29,6 +33,9 @@ import { firstSetTrees, linkTrees, twoMarkTrees } from "./probe-trees.ts";
 import { URL_END_CANDIDATES, URL_END_TREES, URL_END_WRITTEN } from "./url-end-inputs.ts";
 
 const SETS = ["corpus", "splices", "inventories", "generated", "tests"] as const;
+const ALL_SETS = [...SETS, "attention"] as const;
+/** The SHA-256 of the attention matrix's corpus.jsonl, as its archive's README.txt gives it. */
+const ATTENTION_SHA256 = "ec218fbced765802e6abdd0771b480dd4a8dc2d6c510922d7e20cf976ac8958b";
 
 const { values } = parseArgs({
   options: {
@@ -37,6 +44,7 @@ const { values } = parseArgs({
     sets: { type: "string", default: SETS.join(",") },
     "test-sources": { type: "string", default: join(import.meta.dir, "test-sources.txt") },
     "exhaustive-length": { type: "string", default: "6" },
+    "attention-corpus": { type: "string" },
   },
 });
 if (!values.root || !values.out) {
@@ -56,14 +64,18 @@ type Input =
 function writer(set: string) {
   const output = jsonlWriter(join(out, `${set}.jsonl`));
   const seen = new Map<string, Set<string>>();
+  // The attention matrix's cases are each kept, as the matrix counts them.
+  const dedupe = set !== "attention";
   return {
     /** Writes one input, unless its source already holds the same text or tree. */
     put(input: Input) {
-      const key = "md" in input ? `m${input.md}` : `t${JSON.stringify(input.tree)}`;
-      const held = seen.get(input.source) ?? new Set<string>();
-      seen.set(input.source, held);
-      if (held.has(key)) return;
-      held.add(key);
+      if (dedupe) {
+        const key = "md" in input ? `m${input.md}` : `t${JSON.stringify(input.tree)}`;
+        const held = seen.get(input.source) ?? new Set<string>();
+        seen.set(input.source, held);
+        if (held.has(key)) return;
+        held.add(key);
+      }
       output.write(input);
       counts.set(input.source, (counts.get(input.source) ?? 0) + 1);
     },
@@ -266,17 +278,51 @@ function collectTests(put: (input: Input) => void) {
   }
 }
 
-const collectors: Record<(typeof SETS)[number], (put: (input: Input) => void) => void> = {
+/** Whether `node` holds a formula node of math release 1's schema. */
+function holdsFormula(node: JSONNode): boolean {
+  return node.type.startsWith("math") || (node.content ?? []).some(holdsFormula);
+}
+
+function collectAttention(put: (input: Input) => void) {
+  const path = values["attention-corpus"];
+  if (!path) {
+    console.error("collect-inputs: the attention set needs --attention-corpus <corpus.jsonl>");
+    process.exit(2);
+  }
+  const bytes = readFileSync(path);
+  const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+  if (digest !== ATTENTION_SHA256) {
+    console.error(`collect-inputs: ${path} has SHA-256 ${digest}, not ${ATTENTION_SHA256}`);
+    process.exit(1);
+  }
+  const notRun: string[] = [];
+  for (const line of bytes.toString("utf8").split("\n")) {
+    if (!line.trim()) continue;
+    const row = JSON.parse(line) as { id: string; family: string; doc: string; projection: string };
+    const projection = JSON.parse(row.projection) as JSONNode;
+    if (holdsFormula(projection)) {
+      throw new Error(`the projection of attention case ${row.id} holds a formula node`);
+    }
+    put({ id: `attention:${row.id}`, source: `attention:${row.family}`, tree: projection });
+    if (holdsFormula(JSON.parse(row.doc) as JSONNode)) {
+      notRun.push(`${row.id}\t${row.family}\n`);
+    }
+  }
+  writeFileSync(join(out, "attention-not-run.tsv"), notRun.join(""));
+}
+
+const collectors: Record<(typeof ALL_SETS)[number], (put: (input: Input) => void) => void> = {
   corpus: collectCorpus,
   splices: collectSplices,
   inventories: collectInventories,
   generated: collectGenerated,
   tests: collectTests,
+  attention: collectAttention,
 };
 for (const set of values.sets.split(",")) {
-  const collect = collectors[set as (typeof SETS)[number]];
+  const collect = collectors[set as (typeof ALL_SETS)[number]];
   if (!collect) {
-    console.error(`collect-inputs: no set ${set}; the sets are ${SETS.join(", ")}`);
+    console.error(`collect-inputs: no set ${set}; the sets are ${ALL_SETS.join(", ")}`);
     process.exit(2);
   }
   const output = writer(set);
@@ -297,5 +343,6 @@ function setOf(source: string): string {
   if (source === "splices") return "splices";
   if (source.startsWith("gen:")) return "generated";
   if (source.startsWith("tests:")) return "tests";
+  if (source.startsWith("attention:")) return "attention";
   return "inventories";
 }

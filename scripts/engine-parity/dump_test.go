@@ -241,6 +241,17 @@ func parityRecordOf(input parityInput) parityRecord {
 	}
 	markdown := *input.MD
 	record.Reads = map[string]parityRead{}
+	// ENGINE_PARITY_READS_ONLY names the read policies a text runs, comma-separated, and then no
+	// fact and no write: the cross reads of attention.sh, where pmdoc reads what another writer
+	// wrote.
+	if only := os.Getenv("ENGINE_PARITY_READS_ONLY"); only != "" {
+		for _, name := range strings.Split(only, ",") {
+			if read := parityReaders[name]; read != nil {
+				record.Reads[name] = parityReadOf(func() (*Node, error) { return read(markdown) }, markdown)
+			}
+		}
+		return record
+	}
 	for _, name := range paritySorted(parityReaders) {
 		record.Reads[name] = parityReadOf(func() (*Node, error) { return parityReaders[name](markdown) }, markdown)
 	}
