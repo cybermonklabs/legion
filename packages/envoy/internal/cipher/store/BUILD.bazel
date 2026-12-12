@@ -51,6 +51,7 @@ go_test(
         "identity_test.go",
         "migrate_guard_test.go",
         "person_signin_fold_test.go",
+        "person_signin_plan_test.go",
         "person_signin_test.go",
         "person_standing_test.go",
         "person_subject_test.go",
