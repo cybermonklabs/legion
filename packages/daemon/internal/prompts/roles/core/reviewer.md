@@ -31,7 +31,7 @@ You review a change against its agreed spec, and in each round you approve the h
    - Read the pull request template and body requirements from that same base. Find the template's path with a search that ignores letter case: GitHub ignores it, and `git show` does not. Where the base holds several templates, the body follows the one whose headings it uses. The command below prints each heading of that template that the body does not hold as an exact line. Request changes for each heading that it prints, and name the heading and the template's path: a reworded heading counts as missing. Compare each heading that another file requires in the same way. Match each required line to the body. Request changes for a missing line, and for a body that follows no template: name each template.
 
      ````sh
-     git show "<base>:<template>" | sed 's/[[:space:]]*$//' | awk '/^(```|~~~)/ { f = !f } !f && /^#+ /' |
+     git show "<base>:<template>" | sed 's/[[:space:]]*$//' | awk '/^(```|~~~)/ { f = !f } !f && !c && /^#+ /; /<!--/ { c = 1 } /-->/ { c = 0 }' |
        grep -vxF -f <(gh pr view <n> --repo <owner>/<repo> --json body --jq .body | sed 's/[[:space:]]*$//')
      ````
 
