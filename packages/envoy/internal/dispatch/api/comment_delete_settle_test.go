@@ -12,11 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -78,7 +78,7 @@ func TestTheLatestVersionsStoresHoldNoWordOfAPendingInsertOnceItsDeleteCommits(t
 	if len(blocks) != 1 {
 		t.Fatalf("the spec lists the blocks %#v, want its one paragraph", blocks)
 	}
-	blockRef := specRef + "#b-" + text.EncodeBlockID(blocks[0].ID)
+	blockRef := specRef + "#b-" + blockaddr.EncodeBlockID(blocks[0].ID)
 	reads := []struct{ name, target string }{
 		{"the block's latest text", "/api/v1/references?" + url.Values{"to": {blockRef}}.Encode()},
 		{"the spec's blocks and their excerpts", "/api/v1/references?" + url.Values{"to": {specRef}, "kind": {"part_of"}}.Encode()},

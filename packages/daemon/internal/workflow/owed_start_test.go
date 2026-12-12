@@ -324,10 +324,10 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			token := seedReturningWorker(t, pool, tc.role)
 			engine := tc.engine()
 
-			applyRefusingNothing(t, pool, engine, tc.fact)
+			applyRefusingNothing(t, pool, engine, checkedFact(t, pool, tc.fact))
 			if tc.second != nil {
 				first := entryRow(t, pool, tc.role).Entry
-				applyRefusingNothing(t, pool, engine, tc.second)
+				applyRefusingNothing(t, pool, engine, checkedFact(t, pool, tc.second))
 				if again := entryRow(t, pool, tc.role).Entry; again <= first {
 					t.Fatalf("the second transition left the %s's row at entry %d, want one of its own above it", tc.role, first)
 				}

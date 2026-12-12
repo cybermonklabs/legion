@@ -115,8 +115,8 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// A phase change: the tester sends the work back to implementing, which writes the issue's
 	// phase and starts the implementer there.
 	now = at(4)
-	applyMovement(t, pool, admission, engine, "api", "backward-move", intake.BackwardMove{Issue: movedIssue,
-		Requester: claim.RoleTester, To: phase.Implementing, Reason: "the tests need another round"})
+	applyMovement(t, pool, admission, engine, "api", "backward-move", checkedMove(t, pool, intake.BackwardMove{Issue: movedIssue,
+		Requester: claim.RoleTester, To: phase.Implementing, Reason: "the tests need another round"}))
 	if got := issue(t, pool, movedIssue).Phase; got != phase.Implementing {
 		t.Fatalf("%s stands in %s after the backward move, want implementing: the fact must be the phase change it is read as", movedIssue, got)
 	}
@@ -732,8 +732,8 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		// The control: the transition that raises the entry moves the record at its own moment.
 		transitioned := before.Add(time.Minute)
 		now = transitioned
-		applyMovement(t, pool, admission, engine, "api", "backward-move-"+issueKey, intake.BackwardMove{Issue: issueKey,
-			Requester: claim.RoleTester, To: phase.Implementing, Reason: "the tests need another round"})
+		applyMovement(t, pool, admission, engine, "api", "backward-move-"+issueKey, checkedMove(t, pool, intake.BackwardMove{Issue: issueKey,
+			Requester: claim.RoleTester, To: phase.Implementing, Reason: "the tests need another round"}))
 		entry, work := entryOf(t, pool, issueKey, claim.RoleImplementer)
 		if got := issue(t, pool, issueKey).Phase; got != phase.Implementing || entry == 0 || work == "" {
 			t.Fatalf("%s stands in %s with its implementer's row at entry %d naming %q, want implementing on a raised entry carrying its work: the fact must be the transition that creates the entry",

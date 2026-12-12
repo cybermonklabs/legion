@@ -267,8 +267,11 @@ func TestBasisGateRefusals(t *testing.T) {
 			status: http.StatusBadRequest, code: "INVALID_VERSION", says: []string{"basisVersion"}},
 		{name: "a reason of 1,001 characters", change: func(_ *statusRecorder, body map[string]any) { body["reason"] = basisReason(reasonRunes + 1) },
 			status: http.StatusBadRequest, code: "REASON_INVALID", says: []string{"1001 characters", "1 to 1000"}},
-		{name: "a reason holding a decision block", change: func(_ *statusRecorder, body map[string]any) {
-			body["reason"] = "R serves P2.\n\n" + theDecisionBlock + "\n"
+		{name: "a reason holding a decision block", change: func(world *statusRecorder, body map[string]any) {
+			reason := "R serves P2.\n\n" + theDecisionBlock + "\n"
+			body["reason"] = reason
+			world.bodyRefusals = map[string]*dispatch.BodyRefusal{reason: {Code: "DECISION_BLOCK_IN_BODY",
+				Message: "body block 2 (ask) holds an ask block, which nobody can answer where it stands"}}
 		}, status: http.StatusBadRequest, code: "REASON_HOLDS_DECISION_BLOCK", says: []string{"holds a decision block", "(ask)"}},
 
 		// R's own document.

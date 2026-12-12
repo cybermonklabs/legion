@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -30,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -1005,7 +1005,7 @@ func TestALongDocumentBlocksTailIsFoundByMeaningAtACut(t *testing.T) {
 	if hit.BlockID == nil || *hit.BlockID != block {
 		t.Fatalf("block_id = %v, want the long block %q", hit.BlockID, block)
 	}
-	if want := "#b-" + text.EncodeBlockID(block); !strings.HasSuffix(hit.Href, want) {
+	if want := "#b-" + blockaddr.EncodeBlockID(block); !strings.HasSuffix(hit.Href, want) {
 		t.Fatalf("href = %q, want it to end at the block that matched (%s)", hit.Href, want)
 	}
 }

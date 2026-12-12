@@ -241,7 +241,7 @@ func TestTheCloseWaitsForEachCheckOfTheGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, merge := range []string{waitRootMerge, waitLaterMerge} {
-		if !strings.Contains(doc, merge) {
+		if !strings.Contains(doc.PlainText(), merge) {
 			t.Fatalf("close-wait.md does not name merge %s", merge)
 		}
 	}

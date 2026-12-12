@@ -107,9 +107,9 @@ func architectMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, to pha
 func mergerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
 	standsIn(t, pool, phase.Merging, "retro")
-	applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: "LEGION-208",
+	applyRefusingNothing(t, pool, engine, checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208",
 		Requester: claim.RoleMerger, To: phase.Reviewing,
-		Reason: "the head GitHub shows is not the head this merger read"})
+		Reason: "the head GitHub shows is not the head this merger read"}))
 }
 
 // marksConflicting is the daemon's two reads of GitHub, a minute apart, that judge head, the pull
@@ -256,8 +256,8 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 func reviewerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, to phase.Phase) {
 	t.Helper()
 	standsIn(t, pool, phase.Reviewing, "needs_review")
-	applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: to,
-		Reason: "the change needs another pass first"})
+	applyRefusingNothing(t, pool, engine, checkedMove(t, pool, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: to,
+		Reason: "the change needs another pass first"}))
 }
 
 // A move back out of reviewing is a review round only when a review requested changes
@@ -312,7 +312,7 @@ func taskCounts(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, ge
 // (request_backward_move).
 func testerMovesBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, to phase.Phase) {
 	t.Helper()
-	applyRefusingNothing(t, pool, engine, intake.BackwardMove{Issue: key, Requester: claim.RoleTester, To: to, Reason: "the review missed a case"})
+	applyRefusingNothing(t, pool, engine, checkedMove(t, pool, intake.BackwardMove{Issue: key, Requester: claim.RoleTester, To: to, Reason: "the review missed a case"}))
 }
 
 // A move back is counted by the task's own order, not by phase.Order: with the steps
@@ -353,7 +353,7 @@ func TestAReturnInAnyOrderCountsItsPair(t *testing.T) {
 	if moves := backwardMoves(t, todays); len(moves) != 0 {
 		t.Fatalf("with no plan rows the tester's pass into reviewing counted %v, want nothing", moves)
 	}
-	applyRefusingNothing(t, todays, engine, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Testing, Reason: "test it again"})
+	applyRefusingNothing(t, todays, engine, checkedMove(t, todays, intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleReviewer, To: phase.Testing, Reason: "test it again"}))
 	if moves := backwardMoves(t, todays); !maps.Equal(moves, map[string]int{"reviewing-testing": 1}) {
 		t.Fatalf("with no plan rows the reviewer's move back to testing counted %v, want reviewing-testing 1", moves)
 	}

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // referenceTargetsRequest reads what references point at, as alice, with etag, when set, as
@@ -63,8 +63,8 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 	other := createReferenceAPIIssue(t, handler, "CORE")
 	ids := blockIDsByText(t, handler, issue.PrimaryArtifactID)
 	specRef := "dispatch://" + issue.Key + "/spec"
-	held := specRef + "#b-" + text.EncodeBlockID(ids["First paragraph."])
-	gone := specRef + "#b-" + text.EncodeBlockID(ids["Second paragraph."])
+	held := specRef + "#b-" + blockaddr.EncodeBlockID(ids["First paragraph."])
+	gone := specRef + "#b-" + blockaddr.EncodeBlockID(ids["Second paragraph."])
 	if ids["First paragraph."] == "" || ids["Second paragraph."] == "" {
 		t.Fatalf("the spec's blocks are %v, want both paragraphs", ids)
 	}
@@ -93,7 +93,7 @@ func TestReferenceTargetsResolveABatchInOneRequest(t *testing.T) {
 	asker := readPartAsk(t, handler, ask).Author
 	message := createIssueMessage(t, handler, other.Key, map[string]any{"body": "A message named short."}, "alice")
 	notes := uploadDocument(t, handler, "/api/v1/issues/"+other.Key, "notes.md", "A note.\n")
-	shortBlock := specRef + "#b-" + text.EncodeBlockID(ids["First paragraph."][:8])
+	shortBlock := specRef + "#b-" + blockaddr.EncodeBlockID(ids["First paragraph."][:8])
 	wanted := []displaymodel.ReferenceTarget{
 		{Ref: "dispatch://" + other.Key + "/comment/" + comment.ID[:8], Kind: "comment", Name: "A comment named short.", Author: &comment.Author},
 		{Ref: shortBlock, Kind: "block", Name: "First paragraph."},
@@ -140,7 +140,7 @@ func TestTheReferenceTargetsReadAnswersAnIssuesStatusAlone(t *testing.T) {
 	if ids["First paragraph."] == "" {
 		t.Fatalf("the spec's blocks are %v, want the paragraph", ids)
 	}
-	block := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(ids["First paragraph."])
+	block := "dispatch://" + issue.Key + "/spec#b-" + blockaddr.EncodeBlockID(ids["First paragraph."])
 	comment := createReferenceAPIComment(t, handler, other.Key, "A comment on the started issue.")
 	live := uploadDocument(t, handler, "/api/v1/issues/"+other.Key, "notes.md", "A note.\n")
 
@@ -192,7 +192,7 @@ func TestTheReferenceTargetsETagAnswers304UntilAMemberChanges(t *testing.T) {
 	other := createReferenceAPIIssue(t, handler, "CORE")
 	ids := blockIDsByText(t, handler, issue.PrimaryArtifactID)
 	set := []string{
-		"dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(ids["First paragraph."]),
+		"dispatch://" + issue.Key + "/spec#b-" + blockaddr.EncodeBlockID(ids["First paragraph."]),
 		"dispatch://" + other.Key,
 	}
 
@@ -277,7 +277,7 @@ func TestTheReferenceTargetsV2ReadAnswersAnIssuesStatusUnderATagThatMovesWithIt(
 	if ids["First paragraph."] == "" {
 		t.Fatalf("the spec's blocks are %v, want the paragraph", ids)
 	}
-	block := "dispatch://" + issue.Key + "/spec#b-" + text.EncodeBlockID(ids["First paragraph."])
+	block := "dispatch://" + issue.Key + "/spec#b-" + blockaddr.EncodeBlockID(ids["First paragraph."])
 	comment := createReferenceAPIComment(t, handler, other.Key, "A comment on the other issue.")
 	notes := uploadDocument(t, handler, "/api/v1/issues/"+other.Key, "notes.md", "A note.\n")
 

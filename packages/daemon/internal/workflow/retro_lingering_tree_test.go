@@ -77,8 +77,8 @@ func memberHeldForChildren(t *testing.T, r *retroRig, oldLine bool) {
 // mergerSendsBack is returnedMember's merger moving its work back to implementing.
 func mergerSendsBack(t *testing.T, r *retroRig) {
 	t.Helper()
-	if result := r.apply("merger-moves-back", intake.BackwardMove{Issue: returnedMember, Requester: claim.RoleMerger, To: phase.Implementing,
-		Reason: "the merge queue refused the head"}); result.Refusal != nil {
+	if result := r.apply("merger-moves-back", checkedMove(t, r.pool, intake.BackwardMove{Issue: returnedMember, Requester: claim.RoleMerger, To: phase.Implementing,
+		Reason: "the merge queue refused the head"})); result.Refusal != nil {
 		t.Fatalf("the merger's move back was refused: %+v", result.Refusal)
 	}
 	issueStandsIn(t, r.pool, returnedMember, phase.Implementing)
