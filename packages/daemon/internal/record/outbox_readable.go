@@ -15,9 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 )
 
-// builtSQL is SQL built exclusively from this build's outbox vocabulary, never from a row.
-type builtSQL string
-
 type enumeratedField struct {
 	Kind   OutboxKind
 	Path   string
@@ -76,6 +73,7 @@ var enumeratedFields = func() []enumeratedField {
 var requiredKeys = map[requiredKeyScope][]string{
 	{Kind: OutboxKindDispatchMessage}:                                                                {"body"},
 	{Kind: OutboxKindDispatchStatus}:                                                                 {"kind", "status"},
+	{Kind: OutboxKindSupervise}:                                                                      {"op"},
 	{Kind: OutboxKindSupervise, Discriminator: "op", Value: "start"}:                                 {"op", "tree", "role"},
 	{Kind: OutboxKindSupervise, Discriminator: "op", Value: "tree_close"}:                            {"op", "linger"},
 	{Kind: OutboxKindSupervise, Discriminator: "op", Value: "retire_task"}:                           {"op", "role", "phase"},
