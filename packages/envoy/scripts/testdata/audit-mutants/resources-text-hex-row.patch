@@ -24,14 +24,14 @@
  		types = publicEventColumnTypes[:]
  	}
  	f.sent++
--	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeDescribeExec, pgx.QueryResultFormats{pgx.BinaryFormatCode})
+-	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeCacheDescribe, pgx.QueryResultFormats{pgx.BinaryFormatCode})
 +	// Fault: the payload column arrives as text/hex bytea, about twice its bytes on the wire.
 +	formats := make(pgx.QueryResultFormats, len(types))
 +	for i := range formats {
 +		formats[i] = pgx.BinaryFormatCode
 +	}
 +	formats[13] = pgx.TextFormatCode
-+	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeDescribeExec, formats)
++	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeCacheDescribe, formats)
  	if err != nil {
  		return 0, err
  	}
