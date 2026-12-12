@@ -87,7 +87,7 @@ func (p *treePagePlanner) page() (treePageResult, error) {
 	p.minimumFits = map[int]bool{}
 	p.contextCounts = map[treeTailKey]int{}
 	read := displaymodel.IssueTreeRead{
-		Issue: walk.key, Documents: &walk.documents,
+		Issue: walk.key, Documents: &walk.documents, View: asked.view, Kinds: asked.kinds,
 		Nodes: []displaymodel.IssueTreeNode{}, DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{},
 	}
 	if walk.first && asked.cursor == nil {
@@ -185,7 +185,11 @@ func (p *treePagePlanner) prepareMany(indexes []int) {
 		}
 		context := p.walk.contexts[target]
 		p.contexts[target] = &context
-		built.textIn(treeTextMode(context.Kind), &context.TextTree, context.Text)
+		if treeWholeContext(&context) {
+			registerTreeNodeText(trees, &context, p.walk.sources[target])
+		} else {
+			built.textIn(treeTextMode(context.Kind), &context.TextTree, context.Text)
+		}
 		for _, far := range p.plan.pointsTo[target] {
 			prepareContext(far)
 		}
@@ -203,6 +207,14 @@ func (p *treePagePlanner) prepareMany(indexes []int) {
 	}
 	trees.resolve()
 	built.resolve()
+}
+
+// treeWholeContext reports whether context is a whole node kept as context (retainTreeContext): a
+// requirement a check serves or a shaping decision or ask, which carries a tree node's payload -
+// its place in a document, its decision, its ask or its result - and draws its text as the walk's
+// node would. A parent or a relation's far end carries none of them, and draws its words alone.
+func treeWholeContext(context *displaymodel.IssueTreeNode) bool {
+	return context.Document != nil || context.Decision != nil || context.Ask != nil || context.Result != nil
 }
 
 func (p *treePagePlanner) prepare(index, batch int) error {
@@ -237,7 +249,7 @@ func (p *treePagePlanner) cursorAt(index int, owing [][2]string) *string {
 	if index >= len(p.walk.nodes) {
 		return nil
 	}
-	cursor := treeCursor{Issue: p.walk.key, Source: p.source, Reader: p.asked.reader, Before: p.asked.beforeText(), Kind: p.walk.nodes[index].Kind, ID: p.walk.nodes[index].ID, Owed: owing}
+	cursor := treeCursor{Issue: p.walk.key, Source: p.source, Reader: p.asked.reader, Before: p.asked.beforeText(), Kind: p.walk.nodes[index].Kind, ID: p.walk.nodes[index].ID, Owed: owing, View: p.asked.view, Kinds: p.asked.kinds}
 	if p.walk.window.floor != nil {
 		cursor.Floor, cursor.Ceiling = p.walk.window.floor.String(), p.walk.window.ceiling.String()
 	}
@@ -270,6 +282,11 @@ func (p *treePagePlanner) encoded(node *displaymodel.IssueTreeNode, tuples []dis
 			ask := *node.Ask
 			ask.AnswerTree = nil
 			plain.Ask = &ask
+		}
+		if node.Result != nil {
+			result := *node.Result
+			result.ObservedTree = nil
+			plain.Result = &result
 		}
 		node = &plain
 	}

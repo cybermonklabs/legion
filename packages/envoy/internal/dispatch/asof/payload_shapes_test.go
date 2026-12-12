@@ -56,6 +56,7 @@ var shapeReaders = map[string]func(*shapeSeed){
 	"message.created":          readMessageState,
 	"message.answered":         readMessageState,
 	"message.delivery":         readMessageDelivery,
+	"artifact.created":         readArtifactCreated,
 	"project.created":          readProjectSettings,
 	"project.updated":          readProjectSettings,
 	"settings.project_default_assignee.updated": readProjectDefault,
@@ -69,7 +70,9 @@ var shapeReaders = map[string]func(*shapeSeed){
 // takes from a key the shape has is the payload's value. A field whose key the shape lacks, or
 // holds as null, is the column's default, or a field that AbsentFields names for the routes that
 // answer the table. It is never another value. The present rows hold other values, so a shadow
-// that reads the row in place of the payload fails.
+// that reads the row in place of the payload fails. Where the row can hold no other value, as the
+// kind of a document that its upload made one, the rows beside the event record nothing of the
+// field, so a shadow that does not read the payload finds no record that gives it.
 //
 // First the inventory: each row of the shape list whose type the shadows name has a reader here
 // and its captured event, and each captured event is such a row.
@@ -274,8 +277,7 @@ func seedShape(t *testing.T, w world, defaults *columnDefaults, event capturedEv
 				$4, $5, $5, $4, $5)`, key, number, status, presentActor, made)
 	case event.ArtifactID != nil:
 		s.artifact = event.ArtifactID
-		s.exec(`insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
-			values ($1, 'ACME', 'present-document', 'The present document', 'doc', $2, $3)`, *event.ArtifactID, presentActor, made)
+		s.insertDocument(*event.ArtifactID, made)
 	case event.Seq > 0:
 		s.project = &event.Project
 	}
@@ -347,20 +349,22 @@ func (s *shapeSeed) value(sql string, args ...any) any {
 	return decoded
 }
 
-// payloadString is the payload's string member key; the test fails without one.
-func (s *shapeSeed) payloadString(key string) string {
+// payloadString is the payload's string member at path (member); the test fails without one.
+func (s *shapeSeed) payloadString(path ...string) string {
 	s.t.Helper()
-	value, ok := s.payload[key].(string)
-	if !ok || value == "" {
-		s.t.Fatalf("the payload holds no %s", key)
+	value, _ := member(s.payload, path)
+	text, ok := value.(string)
+	if !ok || text == "" {
+		s.t.Fatalf("the payload holds no %s", strings.Join(path, "."))
 	}
-	return value
+	return text
 }
 
-// optionalString is the payload's string member key, or "" when it holds none.
-func (s *shapeSeed) optionalString(key string) string {
-	value, _ := s.payload[key].(string)
-	return value
+// optionalString is the payload's string member at path (member), or "" when it holds none.
+func (s *shapeSeed) optionalString(path ...string) string {
+	value, _ := member(s.payload, path)
+	text, _ := value.(string)
+	return text
 }
 
 // payloadField is a column that a shadow takes from its event's payload, and the payload member
@@ -957,6 +961,70 @@ func readMessageDelivery(s *shapeSeed) {
 		field("error", nonEmptyTextValue, "error"),
 		field("duplicate", scalarValue, "duplicate"),
 	}, "message_id = $1 and attempt = $2", messageID, int(attempt))
+}
+
+// insertDocument inserts the row of a document made at the time made, owned as the captured event
+// is owned: by its issue, else by the project. Its slug, name and creator are not the payload's.
+func (s *shapeSeed) insertDocument(id string, made time.Time) {
+	s.t.Helper()
+	s.exec(`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ($1, $2, 'ACME', 'present-document', 'The present document', 'doc', $3, $4)`, id, s.issue, presentActor, made)
+}
+
+// issueDocumentKindRoutes are the routes that answer the kind of an issue's document, each with
+// the pointer of the kind.
+var issueDocumentKindRoutes = [][2]string{
+	{"GET /api/v1/issues/{key}", "/artifacts/*/kind"},
+	{"GET /api/v1/issues/{key}/artifacts", "/*/kind"},
+	{"GET /api/v1/issues/{key}/artifacts/{slug}", "/kind"},
+	{"GET /api/v1/projects/{key}/artifacts", "/*/kind"},
+	{"GET /api/v1/artifacts/{id}", "/kind"},
+}
+
+// readArtifactCreated: an artifact.created payload is the artifact its upload made
+// (docs.ArtifactCreatedEventPayload). The artifacts shadow finds an issue's document's event by
+// the payload's artifact.id, and takes the document's kind at a cut from its artifact.kind where
+// no version at the cut stores markdown (createdKind). The seed makes the document's row and its
+// version 1 with the event, as the payload records them, and the version records nothing of what
+// it stored. The row is a document, the one kind whose past the shadow reads from an event, so a
+// payload that records a file or an image gives a kind the row does not hold. Of a payload that
+// records a document, as each captured one does, the payload alone gives the kind: without it
+// ArtifactKindsNotGivenStatement names the document. Where the shape gives no kind, the shadow
+// gives the row's, the statement names the document, and each route that answers the kind leaves
+// it out. No captured shape reaches that branch: each of the five records "kind": "doc", and the
+// writer always encodes the kind (model.Artifact's Kind has no omitempty). A document that no
+// issue owns is a document at every cut, which the shadow gives before it reads an event, so of
+// it the shadow takes nothing from a payload.
+func readArtifactCreated(s *shapeSeed) {
+	if s.artifact != nil {
+		s.appendCaptured()
+		s.checkKind(*s.artifact, "doc", false, "the row's, since no issue owns the document")
+		return
+	}
+	id := s.payloadString("artifact", "id")
+	s.insertDocument(id, s.event.CreatedAt)
+	s.exec(`insert into artifact_versions (artifact_id, number, created_at) values ($1, 1, $2)`, id, s.event.CreatedAt)
+	s.appendCaptured()
+	switch recorded := s.optionalString("artifact", "kind"); recorded {
+	case "doc", "file", "image":
+		s.checkKind(id, recorded, false, "the payload's artifact.kind")
+	default:
+		s.checkKind(id, "doc", true, "the row's, since the payload's artifact records no kind")
+		s.requireAbsent("the payload's artifact records no kind", issueDocumentKindRoutes)
+	}
+}
+
+// checkKind holds the kind that the artifacts shadow gives document id at the cut to want, and
+// whether ArtifactKindsNotGivenStatement names the document, a kind that no record at the cut
+// gives, to notGiven. source says where want comes from.
+func (s *shapeSeed) checkKind(id, want string, notGiven bool, source string) {
+	s.t.Helper()
+	rows, err := s.tx.Query(context.Background(), asof.ArtifactKindsNotGivenStatement, []string{id}, s.cut.Time())
+	named := len(scanAll(s.t, rows, err)) > 0
+	if got := s.value(`select `+textValue.render("kind")+`::text as v from artifacts where id = $1`, id); got != want || named != notGiven {
+		s.t.Errorf("artifacts.kind at the cut is %s, named not given %t, want %s, %s, named not given %t",
+			show(got), named, want, source, notGiven)
+	}
 }
 
 // readProjectSettings checks the project settings the shadows take from project.created and

@@ -288,6 +288,7 @@ ARTIFACT_NOT_THE_RUNS 409 # Dispatch reads a CI-results run with its own App, an
 ARTIFACT_SHAPE_REFUSED 409 # Dispatch reads a CI-results run with its own App, and records why it refused one; no route answers it
 ASK_HOLDS_STATE 409 # #4193, an ask block's state follows its ask node and takes no state write of its own
 ASK_THREAD 409 # #6102, dispatch follow and dispatch unfollow, and a session can leave a comment thread
+AS_OF_CLIENT_NOT_SERVED 400 # #7727, a client that reads a document's unknown kind wrong is refused a read at a past time that leaves it out
 AS_OF_NOT_SERVED 400 # #4639, read routes answer as they stood at a past time
 AS_OF_SEARCH_NOT_FILLED 409 # #4639, read routes answer as they stood at a past time
 AS_OF_TOKEN_NOT_SERVED 403 # #4557, a read at a cut is not served by this build

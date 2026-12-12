@@ -13,6 +13,6 @@ var _ = declareRoute(routeDecl{
 		" Dispatch resolves the slug of a document, file or image within the issue named by key.",
 	Handler:   (*server).getArtifact,
 	Successor: deletedFor(http.MethodGet, "/issues/{key}/artifacts?slug={slug}"),
-	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfDocumentAtACut},
+	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: asOfDocumentAtACut + " " + asOfClientRefusalAtACut},
 	Shape:     routeShape{Status: http.StatusOK, Response: artifactRead{}, Params: asOfQuery{}},
 })

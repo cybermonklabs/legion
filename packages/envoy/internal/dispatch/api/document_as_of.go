@@ -243,14 +243,75 @@ func backfillPinned(approval *model.ArtifactApproval) bool {
 	return approval.ContentSHA256Source != nil && *approval.ContentSHA256Source == reviewPinBackfill
 }
 
-// approvalsAtTheCut is approvalAtTheCut of each of artifacts, an answer that is the list. A
-// request at no cut leaves out nothing, and the call names no place.
-func approvalsAtTheCut(ctx context.Context, artifacts []model.Artifact) {
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return
+// documentsAtTheCut names what a past-time answer leaves out of each of reads, the document at the
+// place that at(index) names in the answer ("" for an answer that is one document):
+//   - its kind, where no record at the cut gives it (reason E,
+//     asof.ArtifactKindsNotGivenStatement), which only an issue's document that is not its spec
+//     can lack (mayHaveBeenFile). The artifacts shadow gives such a document the kind file where
+//     the records give that it held bytes, and the row's kind, a document, where they do not give
+//     whether it was a document then. So of the second the answer also leaves out its role and
+//     its approval where it gives them, which a document can hold and a file cannot, and names
+//     the token of each version that stores a SHA256, which that version carries as a file's
+//     (model.StateFileTokens): read as a document, the answer gives no version a token;
+//   - what approvalAtTheCut leaves out of an approval the answer gives.
+//
+// Before it names any of them, it refuses a client that reads such a document wrong
+// (refuseOldClientAtCut). It answers the ids of the documents whose kind no record at the cut
+// gives. A request at no cut leaves out nothing.
+func (s *server) documentsAtTheCut(ctx context.Context, reads []artifactRead, at func(index int) string) (map[string]bool, error) {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return nil, nil
 	}
-	at := elementsOf("")
-	for index := range artifacts {
-		approvalAtTheCut(ctx, artifacts[index].Approval, at(index))
+	var maybeFiles []string
+	for index := range reads {
+		if mayHaveBeenFile(&reads[index].Artifact) {
+			maybeFiles = append(maybeFiles, reads[index].ID)
+		}
 	}
+	var kindUnknown map[string]bool
+	if len(maybeFiles) > 0 {
+		var err error
+		if kindUnknown, err = s.idsReadAtTheCut(ctx, asof.ArtifactKindsNotGivenStatement, maybeFiles, cut); err != nil {
+			return nil, fmt.Errorf("read which documents' kind no record gives at the cut: %w", err)
+		}
+	}
+	if err := s.refuseOldClientAtCut(ctx, kindUnknown); err != nil {
+		return nil, err
+	}
+	for index := range reads {
+		artifact := &reads[index].Artifact
+		if !kindUnknown[artifact.ID] {
+			if artifact.Approval != nil {
+				approvalAtTheCut(ctx, artifact.Approval, at(index))
+			}
+			continue
+		}
+		place := at(index)
+		leaveOut(ctx, place+"/kind")
+		if artifact.Kind != "doc" {
+			// It held bytes then: a file's or an image's role, approval and tokens are given.
+			continue
+		}
+		if artifact.Role != "" {
+			leaveOut(ctx, place+"/role")
+		}
+		if artifact.Approval != nil {
+			leaveOut(ctx, place+"/approval")
+		}
+		versionAt := elementsOf(place + "/versions")
+		for position := range artifact.Versions {
+			if artifact.Versions[position].SHA256 != nil {
+				leaveOut(ctx, versionAt(position)+"/token")
+			}
+		}
+	}
+	return kindUnknown, nil
+}
+
+// mayHaveBeenFile reports whether artifact, read at a cut, can be a document whose kind then no
+// record gives: one of the documents whose evidence asof's kindEvidence reads (its first arm says
+// which), or a file the artifacts shadow gives in place of one.
+func mayHaveBeenFile(artifact *model.Artifact) bool {
+	return artifact.IssueKey != nil && !artifact.Primary && (artifact.Kind == "doc" || artifact.Kind == "file")
 }

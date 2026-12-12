@@ -1,0 +1,69 @@
+{
+  "id": 14335,
+  "issue_key": null,
+  "artifact_id": "5e9f3ba0-233e-4c03-adca-4a19f1e82d69",
+  "project": "ACME",
+  "seq": 1,
+  "type": "artifact.created",
+  "actor": {
+    "kind": "session",
+    "id": "01a16a9e-aa73-7144-a788-148ad7ee6277",
+    "origin": {
+      "host": "lor",
+      "machine": "lorem ipsum d",
+      "cwd": "lorem ipsum do",
+      "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor"
+    },
+    "owner": "alice@example.com"
+  },
+  "notify": false,
+  "created_at": "2026-10-23T22:13:51.140095Z",
+  "payload": {
+    "artifact": {
+      "id": "5e9f3ba0-233e-4c03-adca-4a19f1e82d69",
+      "kind": "doc",
+      "name": "lorem ipsum dolor ",
+      "slug": "lorem ipsum dolor ",
+      "primary": false,
+      "project": "ACME",
+      "ref_key": "lorem ipsum dolor sit am",
+      "versions": [
+        {
+          "size": 7963,
+          "named": false,
+          "number": 1,
+          "authors": [
+            {
+              "id": "01a16a9e-aa73-7144-a788-148ad7ee6277",
+              "kind": "session",
+              "owner": "alice@example.com",
+              "origin": {
+                "cwd": "lorem ipsum do",
+                "host": "lor",
+                "machine": "lorem ipsum d",
+                "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor"
+              }
+            }
+          ],
+          "summary": null,
+          "created_at": "2026-10-23T22:13:51.140095Z"
+        }
+      ],
+      "issue_key": null,
+      "created_at": "2026-10-23T22:13:51.140095Z",
+      "created_by": {
+        "id": "01a16a9e-aa73-7144-a788-148ad7ee6277",
+        "kind": "session",
+        "owner": "alice@example.com",
+        "origin": {
+          "cwd": "lorem ipsum do",
+          "host": "lor",
+          "machine": "lorem ipsum d",
+          "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor"
+        }
+      },
+      "session_id": null
+    },
+    "references_changed_truncated": true
+  }
+}

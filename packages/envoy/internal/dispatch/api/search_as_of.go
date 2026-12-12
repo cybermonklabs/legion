@@ -540,6 +540,10 @@ const searchAsOfAskDocumentSession = `(
 // statement for `issue` at the newest event of a copy of production's event log, to find the
 // documents whose newest version came later, of which that cut has none. Both arms carry the
 // present arm's columns, filters and rank.
+//
+// Neither arm tests the artifacts shadow's kind (asof's kindEvidence): each tests the present
+// row's kind. Every candidate has a version at the cut that stores Markdown, so its present kind
+// is also its kind at the cut.
 func searchAsOfDocumentLegs(cut string) string {
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
@@ -549,20 +553,22 @@ func searchAsOfDocumentLegs(cut string) string {
 	return columns + `
     from document_search v
     join artifacts a on a.id = v.artifact_id
+    join public.artifacts present_artifact on present_artifact.id = a.id and present_artifact.kind = 'doc'
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
+   where v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
     from document_search d
     join artifacts a on a.id = d.artifact_id
+    join public.artifacts present_artifact on present_artifact.id = a.id and present_artifact.kind = 'doc'
     cross join lateral (select n.number, n.created_at, n.search from artifact_versions n
                          where n.artifact_id = a.id and n.markdown is not null
                          order by n.number desc limit 1) v
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
+   where d.created_at > ` + cut + ` and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince)
 }
 
@@ -712,8 +718,9 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 // The page reads anchors, ask documents and ask blocks from the shadows (searchAsOfShown);
 // the ask's project filter reads its shadow only when its issue does not decide the project.
 // A document uses the artifacts shadow, including its name at the cut, and its present newest
-// version only if that version was made at or before the cut. Delete marks are always present
-// values, as in store.TextVersions.SQL.
+// version only if that version was made at or before the cut. Each candidate has Markdown at the
+// cut, so the document arm needs no kind test (asof's kindEvidence). Delete marks are always
+// present values, as in store.TextVersions.SQL.
 //
 // The keyword legs are the ones at the cut (searchAsOfKeywordLegs, whose reading of the posts
 // ranksFirst chooses), the snippets come from the texts at the cut (searchAsOfTexts) and the page
@@ -766,7 +773,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 ),
 ` + searchMeaningIssueProjection
 	// The arm applies every filter that needs no version in document_row, a MATERIALIZED member
-	// inside the check: the document kind, visibility, project, author and status at the cut.
+	// inside the check: visibility, project, author and status at the cut.
 	// It evaluates those filters on their own for each window the arm checks. The newest-version
 	// lateral depends on the document document_row keeps, so every plan reads that version only
 	// for a window those filters pass. Its creation time then decides whether the version stood
@@ -781,7 +788,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                     select a.id, a.issue_key, a.slug, a.name, p.key as owner_project
                       from artifacts a
                       join meaning_projects p on p.key = a.project_key, q
-                     where a.id = `+windowOwnerUUID+` and a.kind = 'doc'
+                     where a.id = `+windowOwnerUUID+`
                        and `+searchAsOfVisibleItem("artifact", "a.ref_key", seen)+
 				project("p.key")+" and "+searchReadable("p.key")+searchStatusFilter(searchAsOfIssueStatusOf("a.issue_key", cut))+searchAuthorFilter("a.created_by")+`
                   )

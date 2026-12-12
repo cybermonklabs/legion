@@ -1,0 +1,395 @@
+{
+  "id": 129550,
+  "issue_key": "ACME-1",
+  "artifact_id": null,
+  "project": "ACME",
+  "seq": 10,
+  "type": "artifact.created",
+  "actor": {
+    "kind": "session",
+    "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+    "origin": {
+      "host": "lor",
+      "machine": "lorem ipsum d",
+      "cwd": "lorem ipsum dolor sit amet lorem ipsum do",
+      "tmux": "lorem ipsum",
+      "pane": "lore",
+      "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem "
+    },
+    "owner": "alice@example.com"
+  },
+  "notify": false,
+  "created_at": "2026-10-31T05:22:56.188791Z",
+  "payload": {
+    "artifact": {
+      "id": "d6ed3b65-3852-4778-b7d9-545094a11c89",
+      "kind": "doc",
+      "name": "lorem ipsum dolor sit amet ",
+      "slug": "lorem ipsum dolor sit amet ",
+      "primary": false,
+      "project": "ACME",
+      "ref_key": "lorem ipsum dolor sit amet lorem ipsum",
+      "versions": [
+        {
+          "size": 194877,
+          "named": true,
+          "number": 1,
+          "authors": [
+            {
+              "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+              "kind": "session",
+              "owner": "alice@example.com",
+              "origin": {
+                "cwd": "lorem ipsum dolor sit amet lorem ipsum do",
+                "host": "lor",
+                "pane": "lore",
+                "tmux": "lorem ipsum",
+                "machine": "lorem ipsum d",
+                "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem "
+              }
+            }
+          ],
+          "summary": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lore",
+          "created_at": "2026-10-31T05:22:56.188791Z"
+        }
+      ],
+      "issue_key": "ACME-1",
+      "created_at": "2026-10-31T05:22:56.188791Z",
+      "created_by": {
+        "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+        "kind": "session",
+        "owner": "alice@example.com",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet lorem ipsum do",
+          "host": "lor",
+          "pane": "lore",
+          "tmux": "lorem ipsum",
+          "machine": "lorem ipsum d",
+          "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem "
+        }
+      },
+      "session_id": null
+    },
+    "references_changed": [
+      {
+        "id": "87eca0ce-abf2-4df1-9669-e9b057e39c4a",
+        "ref": "dispatch://ACME-2",
+        "kind": "artifact"
+      },
+      {
+        "id": "9a4b2d79-7939-48a6-a804-901a36cd7b20",
+        "ref": "dispatch://ACME-3",
+        "kind": "artifact"
+      },
+      {
+        "id": "167e1ae9-c8db-4f4e-a26a-8ece4f89dc0d",
+        "ref": "dispatch://ACME-4",
+        "kind": "artifact"
+      },
+      {
+        "id": "c43b0acf-7c85-4002-b97f-930cce946ab8",
+        "ref": "dispatch://ACME-5",
+        "kind": "artifact"
+      },
+      {
+        "id": "f6372673-1eb1-4d77-838c-308d4912789a",
+        "ref": "dispatch://ACME-6",
+        "kind": "artifact"
+      },
+      {
+        "id": "3cdf1420-f215-4f32-b839-ca49d6dcbb9c",
+        "ref": "dispatch://ACME-7",
+        "kind": "artifact"
+      },
+      {
+        "id": "0fd1031e-bf27-4222-a15e-869103228ea7",
+        "ref": "dispatch://ACME-8",
+        "kind": "artifact"
+      },
+      {
+        "id": "2d834c2a-c219-4a73-ab46-896b179a28fb",
+        "ref": "dispatch://ACME-9",
+        "kind": "artifact"
+      },
+      {
+        "id": "69e7a7c1-6f77-4867-aee4-71587db76019",
+        "ref": "dispatch://ACME-10",
+        "kind": "artifact"
+      },
+      {
+        "id": "e236cb4d-12c8-4446-8e4f-e6b8e27b72aa",
+        "ref": "dispatch://ACME-11",
+        "kind": "artifact"
+      },
+      {
+        "id": "7adfdb64-9a55-4ba0-8fb4-595299cd9809",
+        "ref": "dispatch://ACME-12",
+        "kind": "artifact"
+      },
+      {
+        "id": "b58fce0c-e871-4128-91f6-6e06b9a98dbe",
+        "ref": "dispatch://ACME-13",
+        "kind": "artifact"
+      },
+      {
+        "id": "c293d040-d154-4b82-8fb4-788d0a3e1577",
+        "ref": "dispatch://ACME-14",
+        "kind": "artifact"
+      },
+      {
+        "id": "a4e7e1f2-c7b1-4740-9f64-7da15fcb12af",
+        "ref": "dispatch://ACME-15",
+        "kind": "artifact"
+      },
+      {
+        "id": "7fca393a-3bd4-48f9-a5d2-0cf71775d8a6",
+        "ref": "dispatch://ACME-16",
+        "kind": "artifact"
+      },
+      {
+        "id": "66bb4b02-38a2-4d95-b12b-35b67e0cfe3d",
+        "ref": "dispatch://ACME-17",
+        "kind": "artifact"
+      },
+      {
+        "id": "33fb1e76-95b0-4655-ab4c-363fea3e352e",
+        "ref": "dispatch://ACME-18",
+        "kind": "artifact"
+      },
+      {
+        "id": "ce6366ec-aaf4-4c16-8e3e-34d6b1561534",
+        "ref": "dispatch://ACME-19",
+        "kind": "artifact"
+      },
+      {
+        "id": "28e17922-3ec6-499d-9d7d-20dd028ae62f",
+        "ref": "dispatch://ACME-20",
+        "kind": "artifact"
+      },
+      {
+        "id": "a93a4313-e516-4f00-8542-0013256853ee",
+        "ref": "dispatch://ACME-21",
+        "kind": "artifact"
+      },
+      {
+        "id": "bfae76d2-734b-4be6-83e1-8dfb96fb41d7",
+        "ref": "dispatch://ACME-22",
+        "kind": "artifact"
+      },
+      {
+        "id": "7ab5983f-453c-4acc-9455-7400c5519fbe",
+        "ref": "dispatch://ACME-23",
+        "kind": "artifact"
+      },
+      {
+        "id": "3839cc75-755e-4483-9f36-f076f88420b5",
+        "ref": "dispatch://ACME-24",
+        "kind": "artifact"
+      },
+      {
+        "id": "cae2643e-269e-4fc9-90ce-5d3a39e4552c",
+        "ref": "dispatch://ACME-25",
+        "kind": "artifact"
+      },
+      {
+        "id": "943c0322-1842-473c-b559-38f089e344bb",
+        "ref": "dispatch://ACME-26",
+        "kind": "artifact"
+      },
+      {
+        "id": "9015fd98-4ca0-4628-bd8b-861cd8effb2e",
+        "ref": "dispatch://ACME-27",
+        "kind": "artifact"
+      },
+      {
+        "id": "7dbf647f-c96f-4332-a4e2-c02ba96bc58c",
+        "ref": "dispatch://ACME-28",
+        "kind": "artifact"
+      },
+      {
+        "id": "159b0ec5-b070-42e4-8aa9-5ef385862c4f",
+        "ref": "dispatch://ACME-29",
+        "kind": "artifact"
+      },
+      {
+        "id": "24b0b666-a1c9-4a73-9e76-0112ce28fdd6",
+        "ref": "dispatch://ACME-30",
+        "kind": "artifact"
+      },
+      {
+        "id": "af724cab-3cc1-4ee9-a1a9-6bacd996de0f",
+        "ref": "dispatch://ACME-31",
+        "kind": "artifact"
+      },
+      {
+        "id": "3358f844-a200-4957-a4d6-bf4e81e22b73",
+        "ref": "dispatch://ACME-32",
+        "kind": "artifact"
+      },
+      {
+        "id": "bef52cf8-1c12-4bb6-b621-36591073d3bd",
+        "ref": "dispatch://ACME-33",
+        "kind": "artifact"
+      },
+      {
+        "id": "4d63d813-69f3-46d5-9d42-d41d29c76a0e",
+        "ref": "dispatch://ACME-34",
+        "kind": "artifact"
+      },
+      {
+        "id": "42701c6b-4277-4a1b-b21d-b3dcea2a4d32",
+        "ref": "dispatch://ACME-35",
+        "kind": "artifact"
+      },
+      {
+        "id": "615e8882-854a-40d6-8918-be79b7837baa",
+        "ref": "dispatch://ACME-36",
+        "kind": "artifact"
+      },
+      {
+        "id": "2f8584b5-b1e7-4980-8b08-7f7123ec5634",
+        "ref": "dispatch://ACME-37",
+        "kind": "artifact"
+      },
+      {
+        "id": "10f7365c-302f-4119-baa7-c7f2a6a48a1a",
+        "ref": "dispatch://ACME-38",
+        "kind": "artifact"
+      },
+      {
+        "id": "3f91c252-da2d-4f35-87d5-144ce97cfe1f",
+        "ref": "dispatch://ACME-39",
+        "kind": "artifact"
+      },
+      {
+        "id": "bc1caa56-665a-4f97-9a55-f137b09f700c",
+        "ref": "dispatch://ACME-40",
+        "kind": "artifact"
+      },
+      {
+        "id": "bf8bff4e-45b7-4036-8691-4c0dc199b8d0",
+        "ref": "dispatch://ACME-41",
+        "kind": "artifact"
+      },
+      {
+        "id": "14dc8450-befa-4c67-8dae-c3d3075a89c7",
+        "ref": "dispatch://ACME-42",
+        "kind": "artifact"
+      },
+      {
+        "id": "131c8dd7-4333-40ed-83ca-752d1a455aa9",
+        "ref": "dispatch://ACME-43",
+        "kind": "artifact"
+      },
+      {
+        "id": "286892df-93cb-47bc-ab3e-d9e8a539dac0",
+        "ref": "dispatch://ACME-44",
+        "kind": "artifact"
+      },
+      {
+        "id": "1d9d6720-728a-4e7a-ad23-eb8f7607ecdc",
+        "ref": "dispatch://ACME-45",
+        "kind": "artifact"
+      },
+      {
+        "id": "944f0e2c-6207-4d99-8085-e26283699253",
+        "ref": "dispatch://ACME-46",
+        "kind": "artifact"
+      },
+      {
+        "id": "f796af04-03f9-4abd-93e1-421f9300f8a6",
+        "ref": "dispatch://ACME-47",
+        "kind": "artifact"
+      },
+      {
+        "id": "04903f8c-4a13-4be6-b714-8cf4fdb809ea",
+        "ref": "dispatch://ACME-48",
+        "kind": "artifact"
+      },
+      {
+        "id": "e1564249-1e52-4eaf-900f-a7b646824d55",
+        "ref": "dispatch://ACME-49",
+        "kind": "artifact"
+      },
+      {
+        "id": "6b5a7252-d8c6-44a4-94e0-aada64632c26",
+        "ref": "dispatch://ACME-50",
+        "kind": "artifact"
+      },
+      {
+        "id": "37158e5b-b0fb-4009-ab4c-a73b800ea22e",
+        "ref": "dispatch://ACME-51",
+        "kind": "artifact"
+      },
+      {
+        "id": "43886cc5-a776-4c25-9746-171a49bfabe8",
+        "ref": "dispatch://ACME-52",
+        "kind": "artifact"
+      },
+      {
+        "id": "29097830-e872-44c1-91bb-dd1c5fc1d8e7",
+        "ref": "dispatch://ACME-53",
+        "kind": "artifact"
+      },
+      {
+        "id": "7fcb1e36-d5b3-4802-816d-e347be6a9aa9",
+        "ref": "dispatch://ACME-54",
+        "kind": "artifact"
+      },
+      {
+        "id": "c5727b1d-2939-4be7-9086-81620663134d",
+        "ref": "dispatch://ACME-55",
+        "kind": "artifact"
+      },
+      {
+        "id": "4d25fb9b-5453-4b22-ae16-42944a502b56",
+        "ref": "dispatch://ACME-56",
+        "kind": "artifact"
+      },
+      {
+        "id": "1f8e6f04-e3b0-463b-863d-c200a657f110",
+        "ref": "dispatch://ACME-57",
+        "kind": "artifact"
+      },
+      {
+        "id": "8b5bddeb-1f23-4818-bd41-162c81e954c7",
+        "ref": "dispatch://ACME-58",
+        "kind": "artifact"
+      },
+      {
+        "id": "3eb203f1-eba8-4a6e-8027-cb786e980d69",
+        "ref": "dispatch://ACME-59",
+        "kind": "artifact"
+      },
+      {
+        "id": "e8b2af34-5a30-419b-b752-4586b6845d7d",
+        "ref": "dispatch://ACME-60",
+        "kind": "artifact"
+      },
+      {
+        "id": "20ee5aea-7640-45c6-94ea-51c24489368e",
+        "ref": "dispatch://ACME-61",
+        "kind": "artifact"
+      },
+      {
+        "id": "45138a9f-1aa5-48b2-aec4-36eebbc65797",
+        "ref": "dispatch://ACME-62",
+        "kind": "artifact"
+      },
+      {
+        "id": "14341eba-d980-4730-8398-6004c9350932",
+        "ref": "dispatch://ACME-63",
+        "kind": "artifact"
+      },
+      {
+        "id": "e2ffeadb-d6eb-4ee7-84e6-677e0631ee8b",
+        "ref": "dispatch://ACME-64",
+        "kind": "artifact"
+      }
+    ],
+    "references_changed_truncated": true,
+    "references_changed_truncated_kinds": [
+      "issue"
+    ]
+  }
+}

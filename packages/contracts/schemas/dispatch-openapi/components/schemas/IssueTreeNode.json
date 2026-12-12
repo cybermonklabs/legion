@@ -18,6 +18,12 @@
     "block_id": {
       "type": "string"
     },
+    "check": {
+      "$ref": "#/components/schemas/IssueTreeCheck"
+    },
+    "checks": {
+      "type": "integer"
+    },
     "converted": {
       "type": "boolean"
     },
@@ -42,6 +48,9 @@
       "type": "string"
     },
     "id": {
+      "type": "string"
+    },
+    "issue": {
       "type": "string"
     },
     "kind": {
@@ -73,12 +82,19 @@
         "string"
       ]
     },
+    "read_only": {
+      "type": "boolean"
+    },
     "replies_to_block": {
       "$ref": "#/components/schemas/IssueTreeEnd"
+    },
+    "result": {
+      "$ref": "#/components/schemas/CheckResult"
     },
     "role": {
       "enum": [
         "tree",
+        "query",
         "context"
       ],
       "type": "string"

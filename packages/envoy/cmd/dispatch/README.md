@@ -7239,6 +7239,9 @@ At a cut the text route serves the newest version's markdown in the form the req
 Where that newest version stores no markdown, no bytes and no hash, its row names no type, so it is no text, an empty one least of all.
 The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`, for the issue's Verification document, then refuse the read at that cut as `GET /api/v1/artifacts/{id}/versions/{number}` refuses that version (`bytelessVersionRefusal`): `500 FILE_MISSING`, or `503 FILE_STORE_UNAVAILABLE` where no file store is configured.
 A version that stores the empty markdown reads as the empty document it is.
+A plan or a Verification document that a Markdown upload made of a file or an image after the cut reads at the cut as that file or image, with no role, as the read at that cut answered it, where the records at the cut show that it held bytes then: a version at the cut that stores bytes, in its row or in the file store, or an `artifact.created` event that records a file or an image, which shows its version 1 a file's, and no later version at the cut that stores neither text nor bytes.
+Its text route then refuses it `400 NOT_DOCUMENT`, and each of its versions at the cut that stores bytes serves them.
+What the document's versions at the cut store decides whether it was a document then, never its row's kind now, and its `artifact.created` event decides whether it was a file or an image (`kindEvidence`, `internal/dispatch/asof/shadows_documents.go`); where no record gives either, the answer leaves the kind out (below).
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
 A search at a cut still stores its record (Search, above), on the server's context with the cut taken off (`asof.WithoutCut`), since the shared pool refuses every write at a cut, and the record names the cut as its `as_of` filter.
 
@@ -7281,6 +7284,16 @@ The reasons, which `asof.AbsentFields` gives for each member:
   So where the source of a document's latest review is `backfill`, an answer at any cut, before the fill or after it, leaves both out of the document's approval.
   An approval whose review its insert pinned (`insert`) gives both at a cut, and one whose review holds no hash gives neither.
   `GET /api/v1/artifacts/{id}/reviews` answers no `as_of`, and an event log's review events keep their own payload, which the fill does not change.
+
+- A Markdown upload under the name of an issue's plan or Verification document makes a file or an image stored at that slug that document, and the file's versions keep their rows (`asof.ArtifactKindsNotGivenStatement`).
+  A version that stores bytes says that the artifact was a file or an image when it was written, and a version that stores markdown that it was a document; only the artifact's `artifact.created` event says whether it was a file or an image.
+  So where no such event records the kind, an answer at a cut after the bytes and before the upload leaves out the document's `kind`.
+  Where a version at the cut that stores neither text nor bytes follows the newest version that shows a file, that version may be the upload's, and no record gives whether the artifact was a document then.
+  Where nothing at the cut shows a file, an image or a document, no record gives that either.
+  In both cases the answer leaves out its `kind`, and its `role` and its `approval` where it has them, which a document can hold and a file cannot, and the approval of the approval gate's line that copies it, in the issue read and the inbox.
+  It also names in `Dispatch-As-Of-Absent` the `token` of each version that stores a SHA256, which that version carries as a file's: the answer reads the artifact as the document its row is now, so it gives no version a token.
+  An issue's spec, and a document whose version 1 stores markdown, read with their kind at every cut.
+  A client whose release reads such an answer wrong is refused it, `400 AS_OF_CLIENT_NOT_SERVED` (below).
 
 - The restore of a decided ask's wording (`docs.Service.RestoreDecidedWordings`) writes its question, options, `multiple` and urgency with no event.
   So these four are left out at a cut where the wording of the ask's newest event at the cut is not the wording just after it by the record: the previous wording of its next edit, the wording of its next other event, or the row's (`asof.AsksWordingUnknownStatement`).
@@ -7336,6 +7349,18 @@ A route outside the read class answers the token `403 READ_ONLY_TOKEN`, as it an
 - `400 AS_OF_NOT_SERVED` (`contracts.DispatchAsOfNotServed`): an `as_of` sent to a route that does not answer it, with the message `as_of: <route> holds no history; it answers the present only`.
   A route of kind answers gives the same code for a filter that the records at the cut cannot evaluate, and names that filter: `route_status` and `pinned` on `GET /api/v1/issues`, whatever their value, and `at` on `GET /api/v1/issues/{key}/results`.
   `GET /api/v1/issues/{key}/asks`, `GET /api/v1/issues/{key}/comments` and `GET /api/v1/issues/{key}/messages` give it for `order`, whatever its value, because a page of threads (`?order=activity`) is answered at the present only (`refuseThreadPageAtCut`).
+
+- `400 AS_OF_CLIENT_NOT_SERVED` (`contracts.DispatchAsOfClientNotServed`): a read at a cut, from `as_of` or from a token, whose answer would leave out the kind of an issue's document (the members above that `asof.ArtifactKindsNotGivenStatement` decides), sent by a client that reads such an answer wrong (`refuseOldClientAtCut`, `internal/dispatch/api/as_of_client_refusal.go`).
+  Only the six reads that can give such an answer refuse it: `GET /api/v1/artifacts/{id}`, `GET /api/v1/issues/{key}/artifacts/{slug}`, `GET /api/v1/issues/{key}/artifacts`, `GET /api/v1/projects/{key}/artifacts`, `GET /api/v1/issues/{key}` and `GET /api/v1/inbox`.
+  Its description in the OpenAPI document names the code on those six alone.
+  The refusal carries neither `Dispatch-As-Of` nor `Dispatch-As-Of-Absent`, though a read can name members it leaves out before it refuses, as the issue read does.
+  The refused clients are read from the request's `User-Agent` (`asOfClientOf`): a release before `pi-envoy` 21.107.1, `claude-envoy` 6.110.1 or `codex-envoy` 6.110.1, as the plugin names itself (`<plugin>/<release>`), as its hooks do (`claude-envoy-hooks/<release>`, `codex-envoy-hooks/<release>`) or as its `dispatch` command does (`dispatch/<release> (@sjawhar/<plugin>)`); a build from source, which names its manifest's version in each of those forms (`claude-envoy/1.0.0`, `codex-envoy/1.0.0`, `pi-envoy/16.12.1`), or is the `dispatch` command run from a checkout (`dispatch/0.0.0-dev (source)`); and Bun's default, `Bun/<version>` alone, which every plugin release sent before the plugins named themselves.
+  A release compares by its first three numbers, each up to its first character that is no digit, as the listener compares a plugin's version, and a release that does not hold three such numbers is served.
+  Every other client is served as before: the web app, a `dispatch` command that names its release, an empty header, and any other name.
+  The message names the plugin, its first fixed release and the commands that update it, and all three plugins for `Bun/…` and `dispatch/0.0.0-dev (source)`, which name none.
+  `/api/v2` never answers the code: no `/api/v2` row answers a cut.
+  Each refusal is counted in `envoy_dispatch_as_of_client_refusals_total`, labelled `client` (`pi-envoy`, `claude-envoy`, `codex-envoy` or `unnamed`) and `form` (`plugin`, `hooks`, `dispatch`, `bun` or `source`; a build from source is `source` in every form), and logged at INFO (`dispatch: a read at a past time that leaves out the kind of a document was refused to an old client`) with its route, its client, its form and its `User-Agent`, cut as the request's line cuts it.
+  The request's line names its `cut`, since the refusal comes once the read runs at the cut.
 
 - `403 AS_OF_TOKEN_NOT_SERVED`: a read-only token that carries a cut, on `GET /ws/live` or on a read that holds no past answer other than the two identity reads and caller-introspection routes (above).
 
@@ -7410,6 +7435,77 @@ A query of excluded words alone at the copy's newest event, which matches nearly
 On the synthetic corpus, on 16 vCPUs, vacuumed and analyzed as production's tables are, with each statement at a cut in a read-only transaction of its own, a search with meaning at a cut took at most 3.4 s on its first run after a restart of PostgreSQL and at most 2.9 s warm, against at most 8.3 s and 8.0 s at the present.
 On its first run right after the build it took at most 2.9 s, and the present search at most 7.5 s.
 Random vectors spread the HNSW graph unlike production's embeddings, so that is no measure of production's meaning arms, and the copy of the events holds no document text, so the document leg was timed on empty text.
+
+## The issue tree read
+
+`GET /api/v1/issues/{key}/tree?view=&kind=&cursor=&comments_before=` reads an issue that has not moved to the node store from its existing sources.
+It changes no existing endpoint and answers `{issue, converted, view, kinds, documents, nodes, document_nodes, tuples, cursor, remaining, comments_before}`, with `view` only on a view read and `kinds` only on a kind read.
+`converted` is always `false`; `documents` holds the spec, Verification and plan artifact ids, with `null` for a missing role.
+The issue node repeats these fields.
+Blocks use their store addresses (`refs.BlockAddress`, `<ref_key>#<block_id>`), not their document-local `block_id`.
+Without `view` or `kind`, the route preserves the original unswitched skeleton and does not read the extra coverage, results, descendant or standing-node selection sources.
+`view=spec`, `view=verification` and `view=decisions` select members with `role: query` and retain required nodes with `role: context`.
+Plan is not served.
+Repeated `kind` selects an OR-set through the same builder, order, placement and pager, with unselected visible ancestors as context.
+Kinds are deduplicated and sorted, so reordering an equivalent filter does not invalidate its cursor.
+A kind read answers `kinds`, the kinds it applied in that order, and a view read answers `view`; a server that reads neither parameter answers the whole walk with neither field, so a reader tells a selected answer from the whole tree.
+`callout` selects only the opening memo; `ask` selects the existing ask UUID, not a second block copy; `check` does not select results unless `kind=result` is also supplied; and `issue` selects child issues, not the requested root.
+Typed-block kinds come from the installed schema, not a separate producer list.
+Generic `block`, empty and unknown kinds are refused.
+The installed block schema declares no `criterion` type, and this route does not synthesize criterion nodes.
+
+Spec selects the opening memo and current requirements, with required ancestor, conversation, constraint and shaped-decision context.
+A child's own spec remains its own; ancestor requirements its checks serve are context, not child checks selected as Spec members.
+Verification selects own checks and their results, every own requirement as context, other requirements those checks serve, and applicable descendant checks/results serving the requested issue's requirements.
+Unserved requirements are ordinary pageable walk entries with `role: context`, including on an issue with zero checks.
+They count toward both page bounds and `remaining`.
+Foreign evidence carries its owning `issue` and `read_only: true`.
+Many-to-many coverage retains one check identity and one result node per result.
+Requirement `checks` counts, including present zeros, reuse the existing coverage answer; check comparison, `pass_stands` and complete singular `result` payloads reuse the existing results reader.
+Decisions selects question asks, decisions and admitted readings, not approval-request asks.
+It preserves question/options/answer bytes, open/answered/declined distinctions, `decided_by` and actual stamped session titles; an unstamped title remains absent.
+
+Validation tests parameter presence, not only a nonempty value.
+Empty or unknown views, Plan, invalid kinds, `kind` beside `view` or `v`, missing-view or invalid `v`, and repeated singleton `view`, `v`, `version`, `cursor`, `comments_before` or `session` are `400 INVALID_QUERY` naming the parameter.
+Equal repeated singleton values are still refused.
+There is no `version` alias.
+Otherwise-valid historical `v` selection is explicitly refused: this route never returns current content as a historical version.
+
+The tree chooses each conversation node's parent itself, from the facts the existing loaders read.
+A message stands under the message it answers (`in_reply_to`), else under the issue; a direct message has no issue and is no node of a tree.
+A comment stands under the comment it answers (`answers`), else its `reply_to`, else its `ask_id`, else the node the existing comment loader gives it: its document, else the issue.
+A reply's `replies_to_block` is its `Re:` block, which the node answers as its `replies_to_block` pointer `{kind, id}`, never as its parent.
+The pointer is absent when the reply names no block, or when the reader cannot see that block or its item, or the block is gone.
+The shared comment and message loaders keep their order, so every other read answers as before.
+A hidden or removed parent is replaced by its nearest visible ancestor, without a hidden marker, count or position.
+A hidden typed block's Markdown is also cut out of the text of each visible block that holds it.
+Detached context nodes do not recursively import their own context.
+Compulsory requirement/evidence walk entries may retain visible parents already selected; their presence does not recursively select another context's dependencies.
+A comment answered as context on returned text names no parent and imports no context; it keeps only its tuples to the walk's nodes.
+Each context node stands on the first page that names it: as a node's parent, at a node's tuple's far end, or at the far end of the tuple of a context that page answers.
+It arrives there with its own tuples, beside the context whose tuple names it when that comes first.
+`tuples` holds current asserted stored relations between returned nodes, of every kind, with store identities at both ends; parent fields do not manufacture tuples.
+`document_nodes` lists non-role documents with unopened block counts, and their blocks remain available through the existing blocks read.
+A document block's `placement_seq`, when available, is its actual current `part_of` tuple's sequence.
+Legacy issue, ask, comment, message and context sources that store no placement sequence omit `placement_seq`; they do not answer `null`, zero, or a commit position.
+
+Each node page holds at most `contracts.TreePageMaxNodes` (12,000) nodes and `contracts.TreePageMaxBytes` (2,000,000) uncompressed JSON bytes.
+Both bounds include context; the byte bound includes tuples, the envelope, requested display trees and the trailing newline.
+A test process alone may reduce the node bound with `DISPATCH_TEST_TREE_PAGE_NODES` under `DISPATCH_TEST_HOOKS=1`; the byte bound never changes.
+The separate comment page holds the newest 200 by creation time and then id.
+A cursor also binds its issue, reader, canonical view/kind selection and visible legacy-source contents and order; a changed source returns `400 INVALID_QUERY`, asking the reader to restart instead of silently losing or repeating a moved node.
+The source digest covers each node as this build encodes it, so a cursor an earlier build answered for a tree holding a question ask or a decision, whose encoding this build extends, is refused the same way; the reader reads the first page again and loses nothing.
+`comments_before` names its oldest comment when older ones remain, otherwise `null`.
+Node cursors retain the same comment window and input `comments_before`.
+`remaining` is the exact positive count of the walk's nodes after a nonfinal node page, and of the context nodes the later pages answer; both it and the node cursor are `null` at the end.
+The count covers the complete continuation, including consecutive refusals and refusals beyond ordinary pages; refused walk nodes count, and contexts that no later page delivers do not.
+A nonempty page stops before a node that does not fit beside it, by bytes or by nodes, and points its cursor at that node.
+A page whose first node cannot fit within the byte bound answers `413 TREE_NODE_TOO_LARGE`: `{code, error, node: {kind, id}, encoded_bytes, bound, cursor}`.
+A page whose first node, with the context nodes it brings, holds more nodes than the page's node bound answers `413 TREE_NODE_CONTEXT_TOO_LARGE`: `{code, error, node: {kind, id}, node_count, bound, cursor}`, `bound` being the node bound in force.
+A node that fails both bounds answers `TREE_NODE_TOO_LARGE`.
+Each refusal's cursor continues after the node, or is `null` at the end.
+It owes each context the refused node would have brought that a later page still names, directly or through a context's tuple, and that later page answers it.
+No text is shortened, no write limit is lowered, and the existing document and version reads still return the stored text whole.
 
 ## Dispatch topics
 
@@ -7951,6 +8047,51 @@ Optional `DISPATCH_HARNESS_COMMIT` is only an expectation: it must equal this ch
 
 One `basebuild` test runs in CI: the `dispatch-two-builds` job runs `TestNoReadReachesTheDecisionsDocument` (`document_gone_test.go`) against the build of commit `62110c253b58ea2c852b60b85a7cd371f4951eac`, which it builds with `build-dispatch-build.sh` and links at `$TMPDIR/base-dispatch`, where `baseRelease` reads it.
 No other `basebuild` test runs in CI.
+
+`TestNodeReadTree` (`node_read_tree_test.go`), `TestNodeReadCoverage` (`node_read_coverage_test.go`) and `TestNodeReadRollout` (`node_read_rollout_test.go`) join the existing `basebuild` suite.
+They send real HTTP requests to Dispatch processes backed by Postgres.
+The named-build fixture records each build's identity and binary digest in its evidence manifest.
+
+Run each test in an external build Job, not in an issue pod.
+Follow the complete procedure in the opening comment of `cmd/dispatch/named_builds_test.go`, substituting each test name for `<Test>`.
+That procedure requires:
+
+- Full immutable `HEAD_SHA` and `BASELINE_SHA` commit ids, available in the checkout.
+
+- A clean checkout whose files match `HEAD_SHA`, from which the fixture builds the stamped head binary.
+
+- A baseline binary built from `BASELINE_SHA`'s own source, stamped with that id, at `$TMPDIR/base-dispatch`.
+
+- A writable `TMPDIR` outside the checkout.
+
+- A Postgres server named by `DISPATCH_TEST_DATABASE_URL`, set from `LEGION_TEST_PG_DSN` in the procedure.
+
+- A writable `EVIDENCE_DIR` outside the checkout, required by these native tests.
+
+These tests require neither `ROLLBACK_SHA` nor a rollback binary.
+A missing identity, stamped binary, database or evidence directory fails the test, never skips it.
+Accept a run only when `go test` exits 0, its log contains that test's own `--- PASS:` line, and no `--- SKIP`.
+Keep the pipeline's exit status as the authoritative procedure shows, including failures during `TestMain` teardown.
+
+`TestNodeReadTree/legacy-skeleton` compares node identities, parents, reply pointers, order and the exact set of context nodes with the independent shared fixture manifest.
+`legacy-paging` walks both cursors, checks exact remaining counts and the parent context of later comment pages, exercises byte-first and test-limit node-first pages with context-bearing tuples, and tests before, at and after a 1,000,100-quote oversized block plus its whole document and version reads.
+The oversized block is written through the document upload route, whose body bound carries a document up to the shared Markdown limit.
+The node-bound cases use a two-node test cap and a node that brings two context nodes: the page before it ends at it, its own read answers `TREE_NODE_CONTEXT_TOO_LARGE`, and the refusal's cursor continues after it.
+`legacy-views`, `legacy-kind` and `query-errors` exercise the view/filter contract through real processes and share independent source-fixture assertions with the four focused API tests.
+The view rows include zero-check requirement paging and a `drop-unserved-requirement` omission control of the named compulsory-context assertion.
+The kind rows cover one ask UUID, selected-text human threads, deduplicated filters and equivalent-filter cursors.
+Select native rows with Go subtest expressions, such as `-run '^TestNodeReadTree$/^(legacy-views|legacy-kind|query-errors)$'`.
+`TestNodeReadCoverage/legacy-count` compares baseline/head coverage and results with the tree and real CLI answers for no-check, no-result, failed, retracted, older and current-pass cases.
+It retains the wire word `older` and includes independent stale-pass and placement-derived-count assertion controls.
+This is the legacy/count subset, not a claim that node-mode, approval-digest, deferred-version or placement coverage is complete.
+`TestNodeReadRollout/legacy-response` runs baseline and head on one database, compares retained issue, document and comment answers byte for byte on routes both builds serve, writes through both builds, and reads the head's unswitched tree.
+It checks the baseline's named `404 NOT_FOUND` answer for the new route rather than skipping it.
+`TestNodeReadTreeDefaultMatchesRU1` (`node_read_tree_default_test.go`) runs separately with `BASELINE_SHA=47c4815299d1bc7a5828dbde03ce914e2ce0fe32` and a baseline binary built from that commit.
+It compares the default tree, with and without display trees, on one owned database containing the original fixture plus real own/descendant results, a child issue and a standing constraint.
+Membership, order, tuples and all retained fields must match; only the explicitly added optional node, decision and ask fields may be absent from the baseline.
+It also checks `kind=result` keeps each result under its check and `kind=constraint` selects the standing node.
+The ordinary tree and rollout tests keep their main baseline.
+The evidence directory holds each fixture manifest and request/response bytes, including failures.
 
 ### Standalone version readers
 

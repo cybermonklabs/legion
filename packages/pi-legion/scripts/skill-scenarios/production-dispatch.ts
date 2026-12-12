@@ -25,6 +25,11 @@ import { credentialDeadline, type RequestCredential } from "@legion/envoy-client
 import { type DispatchEnvironment, dispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { envoyConfigPath, readEnvoyConfig } from "@legion/envoy-client/envoy-config";
 import { messageFor } from "@legion/envoy-client/errors";
+import pkg from "../../package.json";
+
+/** The program and its package release, as `<program>/<release>` in envoy-client's dispatch-http.ts.
+ * Keep the served-client fixture in envoy/internal/dispatch/api/as_of_client_refusal_test.go in sync. */
+const SKILL_SCENARIOS_USER_AGENT = `legion-skill-scenarios/${pkg.version}`;
 
 /** The HTTP call this module and the tools make. The global `fetch` is one. */
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
@@ -111,12 +116,14 @@ export async function dispatchGet(
   timeoutMs = REQUEST_TIMEOUT_MS
 ): Promise<Response> {
   const deadline = AbortSignal.timeout(timeoutMs);
+  const headers = new Headers({
+    Accept: "application/json",
+    ...(await credential.headers("GET", url, undefined, credentialDeadline(deadline, timeoutMs))),
+  });
+  headers.set("User-Agent", SKILL_SCENARIOS_USER_AGENT);
   return fetchImpl(url, {
     method: "GET",
-    headers: {
-      Accept: "application/json",
-      ...(await credential.headers("GET", url, undefined, credentialDeadline(deadline, timeoutMs))),
-    },
+    headers,
     redirect: "manual",
     signal: deadline,
   });

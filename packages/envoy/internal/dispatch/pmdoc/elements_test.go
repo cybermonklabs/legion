@@ -406,7 +406,7 @@ func TestEveryNodeOfTheSchemaWeighsWhatItMakes(t *testing.T) {
 		"reading":             {repeated("::::decision{}\nd\n\n:::reading{}\nr\n:::\n::::\n\n")},
 	}
 	oneADocument := map[string]bool{"doc": true, "frontmatter": true}
-	types := typedBlockNames()
+	types := TypedBlockNames()
 	for typeName := range active.Load().nodes {
 		types = append(types, typeName)
 	}

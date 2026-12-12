@@ -35,9 +35,10 @@
  * - `POST /api/v1/artifacts/{id}/edits` (`dispatch doc-edit`): 200 `{applied, changed, version,
  *   token, written, unchanged_ops, lost_ops, advice}` (route_api_v1_artifacts_{id}_edits+post.go),
  *   its body read and its ops applied by Dispatch's own code (dispatch-blocks.ts `editOps`,
- *   `edit`), 400 NOT_DOCUMENT for a file or an image, 409 ISSUE_CLOSED on a closed issue
- *   (requireOpenOwnerStatus), 404 NOT_FOUND for an edit that changes a document with no version
- *   yet and carries no summary (docs SnapshotVersion).
+ *   `edit`), 404 REBUILD_NOT_CAPTURED where the capture holds no kind, 400 NOT_DOCUMENT for a
+ *   file or an image, 409 ISSUE_CLOSED on a closed issue (requireOpenOwnerStatus), 404 NOT_FOUND
+ *   for an edit that changes a document with no version yet and carries no summary (docs
+ *   SnapshotVersion).
  * - `POST /api/v1/artifacts/{id}/approval-requests` (`dispatch request-approval`):
  *   approval-request.ts `requestApproval`, which owns the request's refusals and its ask.
  *
@@ -47,12 +48,13 @@
  * not read, a table edit), answers 403 REBUILD_WRITE_RECORDED and is kept with `answered: false`
  * and its reason (`NotAnswered`). A write whose object neither the run filed or wrote nor a
  * captured read holds (the issue it writes to, a filing's parent, a comment or an ask it replies
- * to, the document it edits or asks approval of, or the text or the token of a captured document
- * it edits or uploads over) is answered as the stand-in answers a read the capture holds no answer
- * of, 404 REBUILD_NOT_CAPTURED, naming what no captured read holds (`notCapturedAnswer`). The
- * capture cannot tell such an object from one Dispatch held at the cut, so an answer that stored
- * the write would make up Dispatch's state; and a request whose answer stands on a read the
- * capture lacks gets the code and status of an uncaptured read, not the status Dispatch would
+ * to, the document it edits or asks approval of, the kind of a captured artifact its answer depends
+ * on, or the text or the token of a captured document it edits or uploads over) is answered as the
+ * stand-in answers a read the capture holds no answer of, 404 REBUILD_NOT_CAPTURED, naming what no
+ * captured read holds (`notCapturedAnswer`). The capture cannot tell such an object from one
+ * Dispatch held at the cut, so an answer that stored the write would make up Dispatch's state;
+ * and a request whose answer stands on a read the capture lacks gets the code and status of an
+ * uncaptured read, not the status Dispatch would
  * answer it with, which for some of these writes is 400 (a filing whose parent Dispatch does not
  * hold, 400 PARENT_INPUT; a comment whose `reply_to` or `ask_id` it does not hold, 400
  * INVALID_COMMENT). It stores nothing, and is kept with `captured: false` and its reason
@@ -156,6 +158,7 @@ import {
   Refused,
   refusal,
   refuseClosed,
+  requireCapturedKind,
   type WriteRequest,
 } from "./write-route";
 
@@ -574,7 +577,9 @@ export class ReplayWrites {
    *  403 DOCUMENT_WRITER_NOT_ARCHITECT; the check stands on the writer the request's credential
    *  proves, which no capture holds, and the stand-in does not make it. An upload with no content
    *  to a parser whose build makes no refusal of one (DispatchParser refusesBlankUploads) is not
-   *  answered: that build's upload route refuses it in its handler, by no function of its own. */
+   *  answered: that build's upload route refuses it in its handler, by no function of its own.
+   *  After the file-role check and before kind comparison, an artifact whose captured kind is
+   *  absent is answered as not captured, not as a change of kind. */
   async #upload(key: string, request: WriteRequest, met: MetPaths): Promise<Answer> {
     const issue = this.memory.known(key, "upload");
     // refuseUploadToAClosedIssue runs before the keyed layer reads the body.
@@ -635,6 +640,7 @@ export class ReplayWrites {
     const held = holder.artifact;
     // The file-role check reaches the writer check before kind comparison.
     refuseFileUnderRoleName(this.#parser, met, key, input.kind, name, held, "", rolePlayed(held));
+    requireCapturedKind(held, key);
     if (held.kind !== input.kind) {
       const role = convertedRole(this.#parser, key, name, held, input.kind, input.blank);
       return this.#seedUpload(
@@ -753,12 +759,13 @@ export class ReplayWrites {
 
   /** The edit `bytes`, a request's body, of document `id`, answered as Dispatch's edit route
    *  answers it (api/artifacts.go editArtifact, applyEdits): its body read, and refused, first, by
-   *  Dispatch's own read (dispatch-blocks.ts `editOps`); then the document, a file or an image
-   *  refused 400 NOT_DOCUMENT; then its issue, closed refused 409 ISSUE_CLOSED under the owner's
-   *  lock before the edit applies (requireOpenOwnerStatus), and one no read holds answered as not
-   *  captured, since whether it is closed decides the edit; then the edit, applied by Dispatch's
-   *  own edit (dispatch-blocks.ts `edit`), which checks its precondition as ApplyOps does against
-   *  the tokens the stand-in's reads give; then its version, which refuses an edit that changes a
+   *  Dispatch's own read (dispatch-blocks.ts `editOps`); then the document, a captured kind that is
+   *  absent answered as not captured, a file or an image refused 400 NOT_DOCUMENT; then its issue,
+   *  closed refused 409 ISSUE_CLOSED under the owner's lock before the edit applies
+   *  (requireOpenOwnerStatus), and one no read holds answered as not captured, since whether it is
+   *  closed decides the edit; then the edit, applied by Dispatch's own edit (dispatch-blocks.ts
+   *  `edit`), which checks its precondition as ApplyOps does against the tokens the stand-in's
+   *  reads give; then its version, which refuses an edit that changes a
    *  document with no version yet and carries no summary 404 NOT_FOUND. A table edit is not
    *  answered, since the stand-in holds none of the comment anchors on a table's rows and columns
    *  Dispatch refuses one by. Dispatch's check of who may write an issue's spec or Verification
@@ -770,6 +777,7 @@ export class ReplayWrites {
     if (untyped) reads.untyped = "POST /api/v1/artifacts/{id}/edits";
     if (isRefusal(ops)) throw parserRefused(ops);
     const doc = this.memory.knownDocument(id);
+    requireCapturedKind(doc.artifact, doc.issueKey);
     if (doc.artifact.kind !== "doc")
       throw refusal(400, "NOT_DOCUMENT", "artifact is not a document");
     refuseClosed(this.memory.known(doc.issueKey, "edit"));

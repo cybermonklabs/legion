@@ -6,6 +6,9 @@
     "id": {
       "type": "string"
     },
+    "issue": {
+      "type": "string"
+    },
     "kind": {
       "type": "string"
     },
