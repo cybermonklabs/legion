@@ -1,11 +1,29 @@
 name: CI job dispatch-memory
 
-# The steps of ci.yaml's dispatch-memory and dispatch-memory-group callers share this file.
-# Each caller passes its id as job. Each sub-job tests its caller and its unit's presence in the
-# configured plan (.github/ci/configurations.json).
-# The memory suite runs on arm64 off pull requests: in the merge queue and on main.
-# The memory-group proof runs on amd64 on ordinary pull requests when the plan reaches its unit.
-# why: .github/ci-notes/ci.md#the-memory-group-test
+# The steps of ci.yaml's dispatch-memory and dispatch-memory-group callers, in a file of their own.
+# Each caller keeps `needs: changes` and the whole `if:` that decides whether these steps run, and
+# passes its id as job, so each job of this file carries only the `if:` that reads its caller and
+# its own unit's presence in `bazel_units`, which skips a unit the tool reached no target of
+# (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
+#
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# On pull requests, a workflow edit requests its configured populations whole before measured
+# placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
+# An edit of ci.yaml requests every eligible configured population before that placement.
+# Merge groups request the full required eligible population; native fallbacks run whole.
+# (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+# That placement holds dispatch-memory back on a pull request. Two callers share this file, so
+# the placement reader takes only the guard that names its caller
+# (`.github/scripts/ci_ok_classes.py#guard`): dispatch-memory's `if:` opens with
+# `(inputs.job != 'dispatch-memory' || github.event_name != 'pull_request')`, which the clause
+# after it narrows, and is written so for that reader.
+#
+# The steps are in three jobs, each the runner of one unit:
+# dispatch-memory, the Dispatch server's memory tests, on Postgres (unit dispatch-memory), on
+# arm64 off pull requests: in the merge queue and on main;
+# dispatch-memory-cistore, the CI store's memory test (unit cistore), beside it; and
+# dispatch-memory-group, the memory-group proof (unit dispatch-memory-group), on amd64 on ordinary
+# pull requests when the plan reaches its unit (why: .github/ci-notes/ci.md#the-memory-group-test).
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of

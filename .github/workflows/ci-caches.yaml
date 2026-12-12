@@ -320,6 +320,8 @@ jobs:
         run: go build -o "$RUNNER_TEMP/envoy-bin/" ./cmd/listener ./internal/testnats/cmd/natsd
         working-directory: packages/envoy
 
+      # Build and start envoy's test binaries, running no test and needing no Postgres or image.
+      # The notes derive the host-Go readers and broad build; no reader makes a natslive host build.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         run: go test -count=1 -run '^$' ./...

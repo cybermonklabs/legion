@@ -232,9 +232,9 @@ Caches: no merge queue job saves an Actions cache entry, and a pull request's jo
 setup-bazel's per-job Bazel disk cache, on a pull request from this repository, into that pull
 request's scope (.github/ci-notes/ci-caches.md#the-bazel-caches).
 On dispatch or on a scheduled run, setup-bun can save one.
-The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the three
+The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the four
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
-ci-caches.yaml's dispatch-builds job fills all three on main (the two-build section below says why).
+ci-caches.yaml's dispatch-builds job fills all four on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
@@ -3017,10 +3017,10 @@ The `dispatch_memory_group` output has no lane-label term.
 The two callers pass their own names through the `job` input so the shared file selects the
 matching job for each caller.
 
-The unit is `dispatch-memory-group/dispatch-memory-group`.
-Its `BAZEL_TARGETS` name `//packages/envoy/cmd/dispatch:dispatch_test` and `//.github/ci/jobs:dispatch-memory-group_steps`.
+The unit is `dispatch-memory-group/dispatch-memory-group`, which the job names as its `CONFIGURED_GROUP`.
+Its patterns are the `dispatch-memory-group` configuration's in `.github/ci/configurations.json`: `//packages/envoy/cmd/dispatch:dispatch_test` and `//.github/ci/jobs:dispatch-memory-group_steps`, run natively on amd64 with a deadline of 20 minutes, the job's `timeout-minutes`.
 The step target declares the native command's sources, root workspace files, local actions and PostgreSQL settings helper.
-Bazel selects the unit. The admitted job runs the anchored Go command natively, outside the arm64 memory-tag suite:
+The configured plan selects the unit. The admitted job runs the anchored Go command natively, outside the arm64 memory-tag suite:
 
 ```sh
 gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-memory-group.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 15m -v -run '^TestTheServerEndsTheAgentBeforeTheKernel$' ./cmd/dispatch
@@ -3078,14 +3078,15 @@ it the same way. The going-runs row uses a third build, the release
 legion-envoy-v32.15.0, pinned by its commit (GOING_RELEASE_COMMIT) in the same way and for a
 reason of its own: that release's sweep deletes going_requests older than an hour, which the
 newest release need not do, so only a fixed release shows that a run of the head survives it.
-Each of the three builds is cached by its commit and the hash of the script that built it. The
+The basebuild unit's test reads a fourth, the base release, pinned by its commit (BASE_COMMIT).
+Each of the four builds is cached by its commit and the hash of the script that built it. The
 script removes the archive it built in (src/) once it has copied the parts out, since the test
 reads only those parts, so the entry holds the build alone. The `!<dir>/src` line the cache
 steps' path lists carried before left nothing out: actions/cache resolves its list with
 @actions/glob and `implicitDescendants: false`, so `<dir>` yields that one directory and tar
 archives it whole (a round trip of a `!` line under a listed directory kept every file it named:
 run 45722872215, job 139585272669). The job restores each and saves none:
-.github/workflows/ci-caches.yaml's dispatch-builds job builds all three on a push to main, and
+.github/workflows/ci-caches.yaml's dispatch-builds job builds all four on a push to main, and
 again when release-envoy-listener.yaml has tagged a release (it dispatches ci-caches.yaml with
 `only: dispatch-builds`), and saves them in main's scope, which every pull request and merge
 group reads; its dispatch-builds-superseded job then deletes main's older entries of each build
@@ -3111,15 +3112,16 @@ says why).
 
 ci-caches.yaml's dispatch-builds job keys each entry on the key dispatch-two-builds restores,
 from the same steps: the previous build's commit from build-dispatch-build.sh, and the
-first-rollout and going-runs commits from that job's own env (FIRST_ROLLOUT_COMMIT and
-GOING_RELEASE_COMMIT), each its one pin in CI, which this job reads rather than copies. It looks
-each key up first, so a run after which neither the newest release nor the script nor a pin
-changed builds nothing. Its run after a release's tag (the `only: dispatch-builds` dispatch
-above) fills that release within minutes of the tag, for the pull requests and merge groups that
-resolve it from then on. It runs on ubuntu-24.04, the runner dispatch-two-builds runs on.
+first-rollout, going-runs and base commits from that job's own env (FIRST_ROLLOUT_COMMIT,
+GOING_RELEASE_COMMIT and BASE_COMMIT), each its one pin in CI, which this job reads rather than
+copies. It looks each key up first, so a run after which neither the newest release nor the
+script nor a pin changed builds nothing. Its run after a release's tag (the
+`only: dispatch-builds` dispatch above) fills that release within minutes of the tag, for the
+pull requests and merge groups that resolve it from then on. It runs on ubuntu-24.04, the runner
+dispatch-two-builds runs on.
 
 Its dispatch-builds-superseded job deletes, on main and once dispatch-builds has looked its keys
-up, the entries of the three builds this repository keeps no more. For each build it keeps main's
+up, the entries of the four builds this repository keeps no more. For each build it keeps main's
 entry under the key dispatch-builds found or saved, and every main entry created after it, which
 a run that resolved a newer release beside this one saved (a release's dispatch-builds run can
 overlap a push's). It deletes the main entries created before it, of an older release or an older
