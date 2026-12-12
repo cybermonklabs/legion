@@ -1223,7 +1223,7 @@ while the page an earlier press of it reads is out, whose walk to the history's 
 hold keeps; `spec-form`'s rows of the Retry of an Approve a reload left unconfirmed, refused as
 the reader stays, in the Review group, whose walk focuses an element outside the chip and whose
 refusal gives the focus to Approve, and in the Dashboard's answer form, whose walk focuses an
-element that holds the form and whose refusal gives the focus to Answer;
+element that holds the form and whose refusal gives the focus to Reason;
 and `answers`' row of Change answer, whose walk focuses the page's main element,
 which holds the change card, and whose form takes that focus as the ask's thread lands. A
 hand-on that takes the walk's focus for the press's own must still leave where it is a focus

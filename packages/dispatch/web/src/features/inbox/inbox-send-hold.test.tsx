@@ -359,9 +359,9 @@ test("an Inbox Answer drawn again after its write landed and before the Inbox's 
     expect(send.textContent).toBe("Answer");
     act(() => setAnswerVisible(false));
     act(() => setAnswerVisible(true));
-    const { action: again } = answerBesideAskBack(view.container);
+    const again = answerBesideAskBack(view.container);
     expect(again).not.toBe(send);
-    expect(heldNotDisabled(again as HTMLButtonElement, "Answer")).toBe(true);
+    expect(heldNotDisabled(again, "Answer")).toBe(true);
     await act(async () => nextRead.resolve([]));
   } finally {
     view.unmount();

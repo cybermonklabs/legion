@@ -135,22 +135,24 @@ export function useAnswerFormFocus({
       handOffFocus(form);
     }
   });
-  // A refusal of the form is an answer the reader acts on in this form, so the focus is on the
-  // control they pressed once the refusal shows. The form holds its controls while the answer is
-  // out (`refusing`), and a held control keeps the focus, so a focus still inside the form stays
-  // where it is: on the pressed control, or where the reader moved it in the form. A control that
-  // disabled itself under the focus meanwhile gets the focus back once it is enabled again. A
-  // body drawn again after the press - the host took the card that wrote out of the page - holds
-  // no pressed control, and takes the focus the press owes onto Answer, the press the refusal's
-  // next step names; a pressed control no longer in the page stands for the same kind of control
-  // in the form: Answer, or the answer field. Either way the focus moves only while it is free
-  // for the form: inside it, or, while the reader has not moved it out of the form since the
-  // press, on the body, on an element that holds the form, or where the hand-off above put it
-  // (`takeFormRefusalFocus`). A reader who moved it elsewhere keeps it there, and so does a focus
-  // on the body once they had moved, which a live update that took away the control they moved
-  // to left there. Another card of the same ask on the page shows the refusal and takes no
-  // focus. An answer that lands leaves the focus where the hand-off put it, as every answered
-  // form does.
+  // Dispatch's refusal of the card's Approve for the form of The Spec (`formRefusal`) is an
+  // answer the reader acts on in this form, so the focus is on the control they pressed once the
+  // refusal shows. The form holds its controls while the answer is out (`refusing`), and a held
+  // control keeps the focus, so a focus still inside the form stays where it is: on the pressed
+  // control, or where the reader moved it in the form. A control that disabled itself under the
+  // focus meanwhile gets the focus back once it is enabled again. The refusal picks Request
+  // changes and fills the reason that pick requires (`reasonRequired`), so a body drawn again
+  // after the press - the host took the card that wrote out of the page - holds no pressed
+  // control and takes the focus the press owes onto that reason's box; so does a pressed control
+  // no longer in the page. Only the card the reader pressed gives that focus, once - or, where
+  // its host took that card out of the page, a card drawn in its place after the press - and
+  // only while the focus is free for the form: inside it, or, while the reader has not moved it
+  // out of the form since the press, on the body, on an element that holds the form, or where
+  // the hand-off above put it (`takeFormRefusalFocus`). A reader who moved it elsewhere keeps it
+  // there, and so does a focus on the body once they had moved, which a live update that took
+  // away the control they moved to left there. Another card of the same ask on the page shows
+  // the refusal and takes no focus. An answer that lands leaves the focus where the hand-off put
+  // it, as every answered form does.
   useEffect(() => {
     // The refusal's shared pick lands in a layout effect. Keep its one focus grant until the
     // next commit draws the required reason field, rather than spending it on the old controls.
@@ -173,13 +175,9 @@ export function useAnswerFormFocus({
       (form !== null && form.id !== ""
         ? document.querySelector<HTMLElement>(`${selector}[form="${form.id}"]`)
         : null);
-    // A form that asks for a reason was refused into that state, so its box is where the reader
-    // reads what Dispatch wrote and adds to it; a question's form stands for its Answer.
-    const wantsBox = reasonRequired || (pressed !== null && !pressed.matches('[type="submit"]'));
-    const control =
-      pressed?.isConnected === true
-        ? pressed
-        : named(wantsBox ? "[data-ask-answer]" : '[type="submit"]');
+    // The guard above leaves only a form refused into asking for a reason: its box is where the
+    // reader reads what Dispatch wrote and adds to it.
+    const control = pressed?.isConnected === true ? pressed : named("[data-ask-answer]");
     if (control?.matches(":disabled") === false) control.focus();
   }, [formRef, formRefusal, pending, reasonRequired, takeFormRefusalFocus]);
   return [formRef, trackForm];

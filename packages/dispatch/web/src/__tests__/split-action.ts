@@ -22,10 +22,10 @@ export function splitControl(scope: HTMLElement): HTMLElement {
 
 /** The primary action of the one split control in `scope`, found by the control's action mark
  *  (`data-ask-action`), whatever its words say. */
-export function splitAction(scope: HTMLElement): HTMLElement {
-  const actions = splitControl(scope).querySelectorAll<HTMLElement>("[data-ask-action]");
+export function splitAction(scope: HTMLElement): HTMLButtonElement {
+  const actions = splitControl(scope).querySelectorAll<HTMLButtonElement>("[data-ask-action]");
   expect(actions).toHaveLength(1);
-  return actions[0] as HTMLElement;
+  return actions[0] as HTMLButtonElement;
 }
 
 /** The buttons named Ask back in `scope` that stand outside the split control: the line's own Ask
@@ -36,22 +36,18 @@ export function lineAskBacks(scope: HTMLElement): HTMLElement[] {
     .filter((button) => button.closest(SPLIT_CONTROL) === null);
 }
 
-/** Holds `scope` to its split control's action reading Answer, and the line's one Ask back
- *  outside that control beside it, and answers both: the case asserts each one's hold. */
-export function answerBesideAskBack(scope: HTMLElement): {
-  readonly action: HTMLElement;
-  readonly askBack: HTMLElement;
-} {
+/** Holds `scope` to its split control's action reading Answer, with the line's one Ask back
+ *  outside that control beside it, and answers that action. */
+export function answerBesideAskBack(scope: HTMLElement): HTMLButtonElement {
   const action = splitAction(scope);
   expect(action.textContent).toBe(ASK_FORM_WORDS.answer);
-  const askBacks = lineAskBacks(scope);
-  expect(askBacks).toHaveLength(1);
-  return { action, askBack: askBacks[0] as HTMLElement };
+  expect(lineAskBacks(scope)).toHaveLength(1);
+  return action;
 }
 
 /** Holds `scope` to its split control's action asking back itself, with no second Ask back on
  *  the line, and answers that action. */
-export function actionAsksBack(scope: HTMLElement): HTMLElement {
+export function actionAsksBack(scope: HTMLElement): HTMLButtonElement {
   const action = splitAction(scope);
   expect(action.textContent).toBe(ASK_FORM_WORDS.ask_back);
   expect(lineAskBacks(scope)).toHaveLength(0);

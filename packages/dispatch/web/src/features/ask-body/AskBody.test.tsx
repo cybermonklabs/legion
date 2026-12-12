@@ -224,7 +224,7 @@ test("on a question that offers options the action reads Ask back until an optio
     expect(items).toContain("Hand this question to…");
     // Picking an option makes the action Answer, with the line's own Ask back beside it.
     await user.click(body.getByRole("radio", { name: "Hold" }));
-    const { action } = answerBesideAskBack(root);
+    const action = answerBesideAskBack(root);
     expect(action).not.toHaveAttribute("aria-disabled");
   } finally {
     view.unmount();
@@ -259,7 +259,7 @@ test("on a question that offers options the action reads Ask back until an optio
   try {
     const root = bodyOf(other.container);
     await user.click(await within(root).findByRole("radio", { name: "Other" }));
-    const { action } = answerBesideAskBack(root);
+    const action = answerBesideAskBack(root);
     expect(action).toHaveAttribute("aria-disabled", "true");
     expect(action).toHaveAccessibleDescription("Pick an option or write an answer.");
   } finally {
@@ -323,7 +323,7 @@ for (const [name, ask, pick] of [
       const root = bodyOf(view.container);
       const body = within(root);
       if (pick !== undefined) await user.click(await body.findByRole("radio", { name: pick }));
-      const { action } = await waitFor(() => answerBesideAskBack(root));
+      const action = await waitFor(() => answerBesideAskBack(root));
       // Over the empty box it refuses on the ask with no options, and takes the pick on the other.
       expect(action.getAttribute("aria-disabled")).toBe(pick === undefined ? "true" : null);
       const box = body.getByRole("textbox", { name: "Your answer" });

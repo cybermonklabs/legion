@@ -1655,7 +1655,7 @@ test("a card drawn again for an edit that dropped the picked option holds the ac
     const card = within(again.view.container);
     expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
     expect(card.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
-    const { action } = answerBesideAskBack(again.view.container);
+    const action = answerBesideAskBack(again.view.container);
     expect(action).toHaveAttribute("aria-disabled", "true");
     await userEvent.setup().click(action);
     expect(answerAsk).not.toHaveBeenCalled();
@@ -1831,7 +1831,7 @@ test("an answer refused because the question dropped its pick holds the action u
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
     expect(card.getByRole("radio", { name: ASK_FORM_WORDS.other })).not.toBeChecked();
-    const { action } = answerBesideAskBack(view.container);
+    const action = answerBesideAskBack(view.container);
     expect(action).toHaveAttribute("aria-disabled", "true");
     await user.click(action);
     expect(answerAsk).toHaveBeenCalledTimes(1);
@@ -1872,7 +1872,7 @@ async function heldAfterAnEdit() {
   await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
   const card = within(view.container);
   expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
-  expect(answerBesideAskBack(view.container).action).toHaveAttribute("aria-disabled", "true");
+  expect(answerBesideAskBack(view.container)).toHaveAttribute("aria-disabled", "true");
   return { answerAsk, card, client, open, posted, view };
 }
 
@@ -1891,7 +1891,7 @@ async function heldThroughWhitespace(
   await user.click(box);
   for (const key of [" ", "{Enter}"]) {
     await user.keyboard(key);
-    const { action } = answerBesideAskBack(container);
+    const action = answerBesideAskBack(container);
     expect(action).toHaveAttribute("aria-disabled", "true");
     await user.keyboard("{Control>}{Enter}{/Control}");
     expect(answerAsk).toHaveBeenCalledTimes(priorAnswers);
@@ -1939,7 +1939,7 @@ test("a held pick stays held when the same words are written back, and a press s
   const { answerAsk, client, open, posted, view } = await heldAfterAnEdit();
   try {
     act(() => setAnswerDraft(open.id, "Ship it today."));
-    const { action } = answerBesideAskBack(view.container);
+    const action = answerBesideAskBack(view.container);
     expect(action).toHaveAttribute("aria-disabled", "true");
     await userEvent.setup().click(action);
     expect(answerAsk).toHaveBeenCalledTimes(1);
@@ -2013,7 +2013,7 @@ test("an answer in words refused because the question gained options holds the a
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(await card.findByRole("radio", { name: "Ship" })).not.toBeChecked();
     expect(card.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
-    const { action } = answerBesideAskBack(view.container);
+    const action = answerBesideAskBack(view.container);
     expect(action).toHaveAttribute("aria-disabled", "true");
     await user.click(action);
     expect(answerAsk).toHaveBeenCalledTimes(1);
@@ -2161,7 +2161,7 @@ test("an answer draft an older build kept, with words and no pick, holds the act
     const user = userEvent.setup();
     const card = within(view.container);
     expect(await card.findByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
-    const { action } = answerBesideAskBack(view.container);
+    const action = answerBesideAskBack(view.container);
     expect(action).toHaveAttribute("aria-disabled", "true");
     await user.click(action);
     expect(answerAsk).not.toHaveBeenCalled();

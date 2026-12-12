@@ -1273,7 +1273,7 @@ test("an approval-kind ask names its kind in the card's head and has one reason 
     expect(within(card).queryByRole("radio", { name: "Approve" })).not.toBeInTheDocument();
     // The card's one box takes the note Approve sends: it is a reason only once Request changes
     // asks for one.
-    expect(view.getByLabelText("Note (optional)")).toBeInTheDocument();
+    expect(within(card).getAllByRole("textbox")).toHaveLength(1);
     expect(view.queryByLabelText(/^Reason/)).not.toBeInTheDocument();
   } finally {
     view.unmount();
