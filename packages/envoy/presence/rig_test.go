@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
@@ -28,6 +30,14 @@ var inbox = []string{natsgo.InboxPrefix + ">"}
 
 // presenceStream is the stream behind the presence bucket.
 const presenceStream = "KV_" + native.PresenceBucket
+
+// subjectsPerPage is the most subjects one page of a stream info answers, which the server linked
+// here sets on every page whatever the request asks.
+const subjectsPerPage = natsserver.JSMaxSubjectDetails
+
+// markerBatch is how many delete markers deleteMarkers publishes before it awaits their
+// acknowledgements, below the 4,000 nats.go's JetStream client keeps in flight by default.
+const markerBatch = 2000
 
 // rig is a three-server cluster in this process whose members enforce one authorization: an admin
 // that may publish and subscribe anything, the no_auth_user a client with no credential connects
@@ -65,6 +75,36 @@ func (r *rig) settle(t *testing.T) {
 	r.cluster.AwaitStreamStored(t, "$G", presenceStream, 3, stream.CachedInfo().State.LastSeq)
 }
 
+// deleteMarkers stores n delete markers in the presence bucket, one under each key(i) for i below
+// n, as nats.go's KV delete writes one: a header-only message under KV-Operation: DEL. It publishes
+// them through the admin asynchronously, markerBatch at a time, and awaits each batch's
+// acknowledgements before the next.
+func (r *rig) deleteMarkers(t *testing.T, n int, key func(int) string) {
+	t.Helper()
+	ctx := testnats.Context(t)
+	for start := 0; start < n; start += markerBatch {
+		futures := make([]jetstream.PubAckFuture, 0, markerBatch)
+		for i := start; i < min(start+markerBatch, n); i++ {
+			marker := &natsgo.Msg{Subject: "$KV." + native.PresenceBucket + "." + key(i), Header: natsgo.Header{"KV-Operation": []string{"DEL"}}}
+			future, err := r.js.PublishMsgAsync(marker)
+			require.NoError(t, err)
+			futures = append(futures, future)
+		}
+		select {
+		case <-r.js.PublishAsyncComplete():
+		case <-ctx.Done():
+			t.Fatalf("the acknowledgements of the delete markers from %d: %v", start, ctx.Err())
+		}
+		for _, future := range futures {
+			select {
+			case <-future.Ok():
+			case err := <-future.Err():
+				require.NoError(t, err, "a delete marker under %s", future.Msg().Subject)
+			}
+		}
+	}
+}
+
 // readGranted is ReadSession of sid on js, the connection whose asynchronous errors are errs, and
 // its answer. A permissions violation the read draws fails the test at once naming it, since a
 // refused request draws no answer and would otherwise end only as its context does.
@@ -93,6 +133,66 @@ func readGranted(t *testing.T, js jetstream.JetStream, errs <-chan error, sid st
 			}
 		}
 	}
+}
+
+// standInRead is ReadSession of sid against a stand-in of the presence stream's JetStream API on a
+// real NATS transport: a server in this process with no JetStream, on which the test's own
+// connection answers the i-th stream info request with pages[i] and serves no more, since its
+// subscription ends after len(pages) requests and the server then answers a request "no
+// responders", and answers every stream message get with a put of the subject it names. A cluster
+// cannot be made to drop one page's request, or to send a leaderless or short page, on demand; the
+// stand-in sends each exactly, and the read meets it through the same requests a cluster answers.
+func standInRead(t *testing.T, sid string, pages ...string) (presence.SessionPresence, error) {
+	t.Helper()
+	_, url := testnats.StartConfig(t, "", nil, true)
+	api, err := testnats.ConnectSeed(t, url, "")
+	require.NoError(t, err)
+	t.Cleanup(api.Close)
+	served := 0
+	info, err := api.Subscribe("$JS.API.STREAM.INFO."+presenceStream, func(m *natsgo.Msg) {
+		_ = m.Respond([]byte(pages[served]))
+		served++
+	})
+	require.NoError(t, err)
+	require.NoError(t, info.AutoUnsubscribe(len(pages)))
+	_, err = api.Subscribe("$JS.API.STREAM.MSG.GET."+presenceStream, func(m *natsgo.Msg) {
+		var request struct {
+			LastBySubject string `json:"last_by_subj"`
+		}
+		_ = json.Unmarshal(m.Data, &request)
+		answer, _ := json.Marshal(map[string]any{
+			"type":    "io.nats.jetstream.api.v1.stream_msg_get_response",
+			"message": map[string]any{"subject": request.LastBySubject, "seq": 7, "data": []byte(`{}`), "time": time.Now().UTC()},
+		})
+		_ = m.Respond(answer)
+	})
+	require.NoError(t, err)
+	require.NoError(t, api.FlushWithContext(testnats.Context(t)))
+	reader, err := testnats.ConnectSeed(t, url, "")
+	require.NoError(t, err)
+	t.Cleanup(reader.Close)
+	js, err := jetstream.New(reader, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	return presence.ReadSession(testnats.Context(t), js, sid)
+}
+
+// infoPage is one page of a stream info answer of the presence stream, as nats-server sets one for
+// a subjects filter: the total the filter matches, the offset and limit of the page, the leader the
+// page names ("" for none) and the subjects on it, each the key of keys under $KV.envoy_presence.
+func infoPage(total, offset, limit int, leader string, keys ...string) string {
+	subjects := make(map[string]uint64, len(keys))
+	for _, key := range keys {
+		subjects["$KV."+native.PresenceBucket+"."+key] = 1
+	}
+	page, _ := json.Marshal(map[string]any{
+		"type":    "io.nats.jetstream.api.v1.stream_info_response",
+		"total":   total,
+		"offset":  offset,
+		"limit":   limit,
+		"cluster": map[string]any{"leader": leader},
+		"state":   map[string]any{"subjects": subjects},
+	})
+	return string(page)
 }
 
 // connect connects to the rig as the nkey user whose seed is seed, and returns its JetStream

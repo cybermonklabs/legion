@@ -4,11 +4,13 @@ package presence_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -32,7 +34,10 @@ import (
 //     keeps its entry;
 //   - the control, a user holding the stream info alone, has its read refused naming the stream
 //     message get;
-//   - a read on a closed connection is an outage.
+//   - a read on a closed connection is an outage;
+//   - against a stand-in of the stream's JetStream API (standInRead), a later stream info page
+//     whose request fails, a page that names no leader, and pages that name fewer distinct
+//     subjects than the total they count each answer an outage, never a session with fewer keys.
 func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 	read := natsgrant.KVRead(native.PresenceBucket)
 	infoOnly := slices.DeleteFunc(slices.Clone(read), func(entry string) bool { return strings.Contains(entry, ".STREAM.MSG.GET.") })
@@ -131,6 +136,63 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		stopped, err := readGranted(t, reader, errs, sid)
 		require.NoError(t, err)
 		require.False(t, stopped.Present, "the stop's delete reads as an entry: %+v", stopped.Entries)
+	})
+
+	t.Run("a live key past a first page of delete markers is read", func(t *testing.T) {
+		const sid = "ses_paged"
+		first, _, _ := instanceVectors(t)
+		record := first.record(t)
+		record.SessionID = sid
+		record.ClientInstanceID = "zzzz"
+		live, err := record.Key()
+		require.NoError(t, err)
+		markerKey := func(i int) string { return fmt.Sprintf("%s.A%06d", sid, i) }
+		require.Greater(t, live, markerKey(subjectsPerPage-1), "the live key sorts past every marker")
+		started := time.Now()
+		r.deleteMarkers(t, subjectsPerPage, markerKey)
+		revision, err := presence.Write(ctx, r.kv, sid, record)
+		require.NoError(t, err)
+		t.Logf("%d delete markers and the live key %s written in %s", subjectsPerPage, live, time.Since(started))
+		read := time.Now()
+		session, err := readGranted(t, reader, errs, sid)
+		require.NoError(t, err)
+		t.Logf("read in %s", time.Since(read))
+		require.True(t, session.Present, "the live key past the first page of %d subjects reads as absent", subjectsPerPage)
+		require.Len(t, session.Entries, 1)
+		require.Equal(t, "zzzz", session.Entries[0].ClientInstanceID)
+		require.Equal(t, revision, session.Entries[0].Revision)
+	})
+
+	// Three failures of the enumeration that a cluster sends only when it is short of a leader or
+	// changing under the read, met through a stand-in of the stream's JetStream API
+	// (standInRead). Each answers an outage, never a session that holds fewer keys.
+	t.Run("a later page whose request fails is an outage", func(t *testing.T) {
+		first, _, _ := instanceVectors(t)
+		session, err := standInRead(t, "ses_a", infoPage(2, 0, 1, "n1", first.Key))
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage, "the read whose second page drew no responder answered %+v", session)
+		require.ErrorIs(t, err, natsgo.ErrNoResponders)
+	})
+
+	t.Run("a page that names no leader is an outage", func(t *testing.T) {
+		first, _, _ := instanceVectors(t)
+		session, err := standInRead(t, "ses_a", infoPage(1, 0, subjectsPerPage, "", first.Key))
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage, "the read of a page that names no leader answered %+v", session)
+		require.Contains(t, err.Error(), "names no leader")
+	})
+
+	t.Run("an enumeration short of its total is an outage", func(t *testing.T) {
+		first, second, _ := instanceVectors(t)
+		// The second page holds the one subject the rest of the total leaves, and it is a subject
+		// the first page named, so the pages name two distinct subjects of the three they count.
+		session, err := standInRead(t, "ses_a",
+			infoPage(3, 0, 2, "n1", first.Key, second.Key),
+			infoPage(3, 2, 2, "n1", first.Key),
+		)
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage, "the read of an enumeration short of its total answered %+v", session)
+		require.Contains(t, err.Error(), "named 2 distinct subjects of the 3")
 	})
 
 	t.Run("a key that is no presence key is refused", func(t *testing.T) {
