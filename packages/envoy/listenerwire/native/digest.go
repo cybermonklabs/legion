@@ -7,16 +7,18 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"strconv"
 	"unicode/utf8"
 )
 
 // Every native digest is SHA-256 over one byte string, written as 64 lowercase hexadecimal
 // characters. The string starts with the digest's domain tag, then holds each input in order: a
 // text input as its byte length (an unsigned 64-bit big-endian integer) followed by its UTF-8
-// bytes, and a sequence as an unsigned 64-bit big-endian integer. The tag is length-prefixed like
-// any text, so no input of one digest reads as an input of another, and the length prefixes keep
-// two tuples whose plain concatenations are equal apart. The TypeScript twin is
-// packages/contracts/src/envoy-native-digest.ts, and both run fixtures/envoy-native/digest.json.
+// bytes, a sequence as an unsigned 64-bit big-endian integer, and a kind as its one byte. The tag
+// is length-prefixed like any text, so no input of one digest reads as an input of another, and
+// the length prefixes keep two tuples whose plain concatenations are equal apart. The TypeScript
+// twin is packages/contracts/src/envoy-native-digest.ts, and both run
+// fixtures/envoy-native/digest.json.
 
 // errInvalidUTF8 refuses a text input that is not UTF-8: the TypeScript twin hashes the UTF-8 of
 // its strings, so a Go string holding other bytes has no digest both languages agree on.
@@ -35,9 +37,7 @@ func newDigestWriter(tag string) *digestWriter {
 }
 
 func (w *digestWriter) length(n int) {
-	var prefix [8]byte
-	binary.BigEndian.PutUint64(prefix[:], uint64(n))
-	w.hash.Write(prefix[:])
+	w.seq(uint64(n))
 }
 
 func (w *digestWriter) text(s string) {
@@ -59,6 +59,10 @@ func (w *digestWriter) seq(v uint64) {
 	w.hash.Write(encoded[:])
 }
 
+func (w *digestWriter) kind(k byte) {
+	w.hash.Write([]byte{k})
+}
+
 func (w *digestWriter) sum() ([32]byte, error) {
 	var out [32]byte
 	if w.err != nil {
@@ -68,19 +72,56 @@ func (w *digestWriter) sum() ([32]byte, error) {
 	return out, nil
 }
 
+// hexSum is the digest in lowercase hexadecimal.
+func (w *digestWriter) hexSum() (string, error) {
+	sum, err := w.sum()
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// PublicationID is a publication's id as its digest takes it: its kind and its text.
+type PublicationID struct {
+	Kind PublicationIDKind
+	Text string
+}
+
+// MsgIDPublicationID is the publication id of a source that carries a Nats-Msg-Id: that id.
+func MsgIDPublicationID(msgID string) PublicationID {
+	return PublicationID{Kind: PublicationIDKindMsgID, Text: msgID}
+}
+
+// PositionPublicationID is the publication id of a source that carries no Nats-Msg-Id: its stream
+// position, <source_stream_id>:<source_seq> with the sequence in decimal and no leading zero. A
+// message id and a position whose texts are equal name two publications, and the kind keeps
+// their digests apart.
+func PositionPublicationID(sourceStreamID string, sourceSeq uint64) PublicationID {
+	return PublicationID{
+		Kind: PublicationIDKindPosition,
+		Text: sourceStreamID + PublicationPositionSeparator + strconv.FormatUint(sourceSeq, 10),
+	}
+}
+
 // PublicationDigest names one logical publish: SHA-256 over PublicationDigestTag, the stated
-// sender, the publication id and the original destination subject. A retry at a new stream
-// sequence, a context change or a reused source sequence leaves it unchanged, and it is
-// independent of the copy id and of the origin event id. A copy carries it in
-// HeaderPublicationDigest as String writes it.
+// sender, the publication id's kind byte, the publication id's text and the original destination
+// subject. A retry at a new stream sequence, a context change or a reused source sequence leaves
+// it unchanged, and it is independent of the copy id and of the origin event id. A copy carries it
+// in HeaderPublicationDigest as String writes it.
 type PublicationDigest [32]byte
 
 // ComputePublicationDigest is the publication digest of sender, publicationID and
-// destinationSubject, each of which must be UTF-8.
-func ComputePublicationDigest(sender, publicationID, destinationSubject string) (PublicationDigest, error) {
+// destinationSubject, each text of which must be UTF-8. The stated sender is the envelope's
+// sender.session_id, empty where the envelope names no sender or the body is no envelope; the
+// caller reads it.
+func ComputePublicationDigest(sender string, publicationID PublicationID, destinationSubject string) (PublicationDigest, error) {
+	if publicationID.Kind != PublicationIDKindMsgID && publicationID.Kind != PublicationIDKindPosition {
+		return PublicationDigest{}, fmt.Errorf("native: %d is no publication id kind", publicationID.Kind)
+	}
 	w := newDigestWriter(PublicationDigestTag)
 	w.text(sender)
-	w.text(publicationID)
+	w.kind(byte(publicationID.Kind))
+	w.text(publicationID.Text)
 	w.text(destinationSubject)
 	sum, err := w.sum()
 	return PublicationDigest(sum), err
@@ -107,13 +148,13 @@ func ParsePublicationDigest(value string) (PublicationDigest, error) {
 // the form of every native digest, copy id and context id, and of a Cipher transition's link
 // digest.
 func isDigestHex(value string) bool {
-	return isLowerHex(value, 64)
+	return isLowerHex(value, digestHexLength)
 }
 
 // isRandomID reports whether value is 128 random bits as 32 lowercase hexadecimal characters: a
 // catch-up request id, a retry nonce or a transfer id.
 func isRandomID(value string) bool {
-	return isLowerHex(value, 32)
+	return isLowerHex(value, randomIDHexLength)
 }
 
 // isLowerHex reports whether value is exactly length lowercase hexadecimal characters.
@@ -136,9 +177,5 @@ func CopyID(digest PublicationDigest, mailboxSubject string) (string, error) {
 	w := newDigestWriter(CopyIDTag)
 	w.raw(digest[:])
 	w.text(mailboxSubject)
-	sum, err := w.sum()
-	if err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(sum[:]), nil
+	return w.hexSum()
 }

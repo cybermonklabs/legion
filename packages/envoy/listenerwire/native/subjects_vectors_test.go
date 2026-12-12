@@ -49,8 +49,8 @@ type builderVector struct {
 	Want string `json:"want"`
 }
 
-// text is args[i] as a string, and partition args[i] as a partition, each an error when the vector
-// holds another type, which the Go builder's own type then refuses.
+// text is args[i] as a string, an error when the vector holds another type, which the Go builder's
+// own type then refuses.
 func text(args []any, i int) (string, error) {
 	if s, ok := args[i].(string); ok {
 		return s, nil
@@ -58,6 +58,7 @@ func text(args []any, i int) (string, error) {
 	return "", fmt.Errorf("argument %d is %v, not a string", i, args[i])
 }
 
+// partition is args[0] as a partition, an error when the vector holds anything but a whole number.
 func partition(args []any) (uint64, error) {
 	n, ok := args[0].(float64)
 	if !ok || n < 0 || n != float64(uint64(n)) {
@@ -66,36 +67,47 @@ func partition(args []any) (uint64, error) {
 	return uint64(n), nil
 }
 
-// sessionAndContext calls build with a vector's two string arguments: a context's session and id,
-// or the two parts any other two-string builder takes.
-func sessionAndContext(build func(sid, ctx string) (string, error)) func([]any) (string, error) {
+// oneText calls build with a vector's one string argument.
+func oneText(build func(string) (string, error)) func([]any) (string, error) {
 	return func(args []any) (string, error) {
-		sid, err := text(args, 0)
+		value, err := text(args, 0)
 		if err != nil {
 			return "", err
 		}
-		ctx, err := text(args, 1)
+		return build(value)
+	}
+}
+
+// twoTexts calls build with a vector's two string arguments: a context's session and id, a role's
+// project and name, a repository's owner and name.
+func twoTexts(build func(first, second string) (string, error)) func([]any) (string, error) {
+	return func(args []any) (string, error) {
+		first, err := text(args, 0)
 		if err != nil {
 			return "", err
 		}
-		return build(sid, ctx)
+		second, err := text(args, 1)
+		if err != nil {
+			return "", err
+		}
+		return build(first, second)
 	}
 }
 
 var subjectBuilders = map[string]func(args []any) (string, error){
-	"sessionMailboxSubject":      sessionAndContext(native.SessionMailboxSubject),
-	"roleMailboxSubject":         sessionAndContext(native.RoleMailboxSubject),
-	"sessionLiveSubject":         sessionAndContext(native.SessionLiveSubject),
-	"repositoryAuthoritySubject": sessionAndContext(native.RepositoryAuthoritySubject),
-	"contextSubject":             sessionAndContext(native.ContextSubject),
-	"sessionReplyPrefix":         sessionAndContext(native.SessionReplyPrefix),
-	"deadLetterSubject":          sessionAndContext(native.DeadLetterSubject),
+	"sessionMailboxSubject":      twoTexts(native.SessionMailboxSubject),
+	"roleMailboxSubject":         twoTexts(native.RoleMailboxSubject),
+	"sessionLiveSubject":         twoTexts(native.SessionLiveSubject),
+	"repositoryAuthoritySubject": twoTexts(native.RepositoryAuthoritySubject),
+	"contextSubject":             twoTexts(native.ContextSubject),
+	"sessionReplyPrefix":         twoTexts(native.SessionReplyPrefix),
+	"deadLetterSubject":          twoTexts(native.DeadLetterSubject),
 	"sessionServiceSubject": func(args []any) (string, error) {
 		verb, err := text(args, 0)
 		if err != nil {
 			return "", err
 		}
-		return sessionAndContext(func(sid, ctx string) (string, error) { return native.SessionServiceSubject(verb, sid, ctx) })(args[1:])
+		return twoTexts(func(sid, ctx string) (string, error) { return native.SessionServiceSubject(verb, sid, ctx) })(args[1:])
 	},
 	"copyFenceSubject": func(args []any) (string, error) {
 		p, err := partition(args)
@@ -105,28 +117,10 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 		p, err := partition(args)
 		return native.MailboxFenceSubject(p), err
 	},
-	"transferKeySubject": func(args []any) (string, error) {
-		sid, err := text(args, 0)
-		if err != nil {
-			return "", err
-		}
-		return native.TransferKeySubject(sid)
-	},
-	"daemonReadSubject": func(args []any) (string, error) {
-		token, err := text(args, 0)
-		if err != nil {
-			return "", err
-		}
-		return native.DaemonReadSubject(token)
-	},
-	"daemonReplyPrefix": func(args []any) (string, error) {
-		token, err := text(args, 0)
-		if err != nil {
-			return "", err
-		}
-		return native.DaemonReplyPrefix(token)
-	},
-	"agentSubject":         sessionAndContext(func(project, sid string) (string, error) { return contracts.AgentSubject(project, sid), nil }),
+	"transferKeySubject":   oneText(native.TransferKeySubject),
+	"daemonReadSubject":    oneText(native.DaemonReadSubject),
+	"daemonReplyPrefix":    oneText(native.DaemonReplyPrefix),
+	"agentSubject":         twoTexts(func(project, sid string) (string, error) { return contracts.AgentSubject(project, sid), nil }),
 	"authorityPassSubject": func([]any) (string, error) { return native.AuthorityPassSubject, nil },
 	"agentInputCutSubject": func([]any) (string, error) { return native.AgentInputCutSubject, nil },
 }

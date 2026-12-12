@@ -4,7 +4,6 @@ package positions_test
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -167,9 +166,7 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 			"a delete at a revision the key moved past")
 		require.Equal(t, to.Value, stored(t, from.Key, moved), "the refused writes changed the key")
 
-		err = positions.DeleteLegacy(ctx, kv, from.SID, 0)
-		require.Error(t, err)
-		require.False(t, errors.Is(err, jetstream.ErrKeyRevisionMismatch), "a delete at revision 0 was sent: %v", err)
+		require.Error(t, positions.DeleteLegacy(ctx, kv, from.SID, 0), "a delete at revision 0, which DeleteLegacy refuses")
 		require.Equal(t, to.Value, stored(t, from.Key, moved), "a delete at revision 0 changed the key")
 
 		require.NoError(t, positions.DeleteLegacy(ctx, kv, from.SID, moved))

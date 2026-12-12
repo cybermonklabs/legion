@@ -109,24 +109,24 @@
       }
     },
     {
-      "name": "a session id holding a quote, a backslash, < and &, after a refusal",
-      "sid": "ses_\"<&\\",
+      "name": "a session id holding every punctuation a KV key token takes but the dot: -, /, _ and =",
+      "sid": "ses-a/b_c=d",
       "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
-      "key": "ses_\"<&\\.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
-      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_\\\"<&\\\\.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":17,\"registration_seq\":5,\"read_seq\":16,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":960,\"accounted_seq\":12,\"accounted_at\":\"2026-12-11T23:01:02.25Z\",\"outcome\":\"refused\",\"repeats\":1}",
+      "key": "ses-a/b_c=d.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses-a/b_c=d.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}",
       "record": {
         "protocol": 1,
         "mailbox_stream_id": "m4Hs8vBnYe2cXqRu",
-        "mailbox_subject": "notifications.envoy.mailbox.session.ses_\"<&\\.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
-        "mailbox_seq": 17,
-        "registration_seq": 5,
-        "read_seq": 16,
+        "mailbox_subject": "notifications.envoy.mailbox.session.ses-a/b_c=d.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+        "mailbox_seq": 41,
+        "registration_seq": 7,
+        "read_seq": 39,
         "source_stream_id": "n7Kd2pQwZr9xLmTa",
-        "source_seq": 960,
-        "accounted_seq": 12,
-        "accounted_at": "2026-12-11T23:01:02.25Z",
-        "outcome": "refused",
-        "repeats": 1
+        "source_seq": 1203,
+        "accounted_seq": 30,
+        "accounted_at": "2026-12-11T21:58:03.5Z",
+        "outcome": "handled",
+        "repeats": 2
       }
     }
   ],
@@ -260,6 +260,41 @@
       "kind": "native",
       "name": "a session id holding a backspace",
       "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_\\ba.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":17,\"registration_seq\":5,\"read_seq\":16,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":960,\"accounted_seq\":12,\"accounted_at\":\"2026-12-11T23:01:02.25Z\",\"outcome\":\"refused\",\"repeats\":1}"
+    },
+    {
+      "kind": "native",
+      "name": "a session id holding a quote, a backslash, < and &",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_\\\"<&\\\\.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":17,\"registration_seq\":5,\"read_seq\":16,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":960,\"accounted_seq\":12,\"accounted_at\":\"2026-12-11T23:01:02.25Z\",\"outcome\":\"refused\",\"repeats\":1}"
+    },
+    {
+      "kind": "native",
+      "name": "a session id holding a quote",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_\\\"a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a session id holding <",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_<a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a session id holding &",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_&a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a session id holding a backslash",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses_\\\\a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a session id holding a non-ASCII letter",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.séss_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
+    },
+    {
+      "kind": "native",
+      "name": "a session id holding +",
+      "value": "{\"protocol\":1,\"mailbox_stream_id\":\"m4Hs8vBnYe2cXqRu\",\"mailbox_subject\":\"notifications.envoy.mailbox.session.ses+a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace\",\"mailbox_seq\":41,\"registration_seq\":7,\"read_seq\":39,\"source_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"source_seq\":1203,\"accounted_seq\":30,\"accounted_at\":\"2026-12-11T21:58:03.5Z\",\"outcome\":\"handled\",\"repeats\":2}"
     }
   ]
 }

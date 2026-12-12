@@ -10,8 +10,9 @@ import {
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
+  legionTokenProject,
 } from "./envoy-native-subjects";
-import { DISPATCH_KEY_PATTERN, isLegionProjectToken } from "./legion-roles";
+import { DISPATCH_KEY_PATTERN } from "./legion-roles";
 import {
   AGENT_TOPIC_PREFIX,
   DISPATCH_ISSUE_TOPIC_PREFIX,
@@ -53,18 +54,15 @@ export function issueProject(key: string): string | undefined {
 // non-empty rest is (subject_project.go RoleProject): `.` matches no line terminator.
 const LEGION_ROLE_TOKEN = /^legion-([a-z0-9]+)-[\s\S]/;
 
-/** The project of a Legion deployment's token: its upper case when the token is one (lower-case
- * letters and digits, as `claim.ProjectToken` writes it) and that is a project key. The token is
- * checked before it is upper-cased, so a name whose upper case only a Unicode table makes a key
- * (`ßk`) reads as it does in the Go twin. */
-function legionTokenProject(token: string | undefined): string {
-  return token !== undefined && isLegionProjectToken(token)
-    ? projectOfToken(token.toUpperCase())
-    : NO_PROJECT;
+/** The project of a Legion deployment's token (`legionTokenProject`), `NO_PROJECT` for a token
+ * that names none. The token is checked before it is upper-cased, so a name whose upper case only
+ * a Unicode table makes a key (`ßk`) reads as it does in the Go twin. */
+function projectOfLegionToken(token: string | undefined): string {
+  return (token === undefined ? undefined : legionTokenProject(token)) ?? NO_PROJECT;
 }
 
 export function roleProject(role: string): string {
-  return legionTokenProject(LEGION_ROLE_TOKEN.exec(role)?.[1]);
+  return projectOfLegionToken(LEGION_ROLE_TOKEN.exec(role)?.[1]);
 }
 
 function roleLaneProject(rest: readonly string[]): string {
@@ -77,7 +75,7 @@ export interface SubjectProject {
   readonly project: string;
   /** A GitHub name's repository, `owner/name` as the name writes both (sanitized), else "". */
   readonly repo: string;
-  /** False only for a name that is no notification topic at all. */
+  /** False only for a name that does not begin `notifications.` and that no row names. */
   readonly ok: boolean;
 }
 
@@ -121,7 +119,7 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   // deployment's, and the one `wake` every deployment shares is none's.
   {
     family: "notifications.legion.>",
-    read: (rest) => ({ project: rest.length >= 2 ? legionTokenProject(rest[0]) : NO_PROJECT }),
+    read: (rest) => ({ project: rest.length >= 2 ? projectOfLegionToken(rest[0]) : NO_PROJECT }),
   },
   {
     family: "notifications.github.>",
@@ -180,7 +178,8 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
   { family: `$KV.${ENVOY_TRANSFERS_BUCKET}.>`, read: none },
 ];
 
-/** The families `subjectProject` has a row for, each as the pattern naming all of it. */
+/** The families `subjectProject` has a row for, each as the pattern naming all of it (a prefix
+ *  and `>`) or as the one literal subject it is. */
 export function subjectProjectFamilies(): string[] {
   return SUBJECT_PROJECT_ROWS.map((row) => row.family);
 }

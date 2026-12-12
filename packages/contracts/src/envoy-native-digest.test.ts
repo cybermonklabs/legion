@@ -5,22 +5,39 @@ import {
   copyId,
   decodePublicationDigestHeader,
   isPublicationDigestHeader,
+  msgIdPublicationId,
+  type PublicationId,
+  type PublicationIdKind,
+  positionPublicationId,
   publicationDigest,
 } from "./envoy-native-digest";
 import {
   buildFanoutCopyHeader,
   buildRoleCopyHeader,
-  COPY_HEADER_MAX_BYTES,
   copyHeaderFits,
+  FANOUT_COPY_HEADER_BASE_BYTES,
   FANOUT_COPY_TTL,
+  fanoutCopyHeaderMaxBytes,
   headerBlockBytes,
   NATS_TTL_HEADER,
   type NativeHeaders,
+  parseSessionContextsHeader,
+  ROLE_COPY_HEADER_MAX_BYTES,
+  SESSION_CONTEXTS_HEADER,
+  sessionContextsHeaderValue,
 } from "./envoy-native-frames";
 
 // fixtures/envoy-native/digest.json, which the Go twin runs too
 // (packages/envoy/listenerwire/native/digest_vectors_test.go and budgets_vectors_test.go), so the
-// two implementations of each digest and of the copy header cannot drift apart.
+// two implementations of each digest, of the copy header and of Envoy-Session-Contexts cannot
+// drift apart.
+type PublicationIdVector = {
+  readonly kind: PublicationIdKind;
+  readonly text: string;
+  readonly source_stream_id?: string;
+  readonly source_seq?: string;
+};
+
 type CopyHeaderVectorInput = {
   readonly source_subject?: string;
   readonly source_stream_id?: string;
@@ -28,10 +45,12 @@ type CopyHeaderVectorInput = {
   readonly source_headers?: [string, string][];
   readonly origin_subject?: string;
   readonly sender: string;
-  readonly publication_id: string;
+  readonly publication_id: PublicationIdVector;
   readonly origin_project: string;
   readonly mailbox_subject: string;
   readonly mailbox_stream_id: string;
+  readonly session_contexts?: string[];
+  readonly context_cap?: number;
   readonly fence_partition?: string;
   readonly fence_seq?: string;
   readonly nonce?: string;
@@ -44,31 +63,49 @@ const fixture = JSON.parse(
   publication_digests: {
     name: string;
     sender: string;
-    publication_id: string;
+    publication_id: PublicationIdVector;
     destination_subject: string;
     digest: string;
   }[];
   equal_concatenations: string[][];
+  kind_pairs: string[][];
   publication_digest_headers: { name: string; value: string; ok: boolean }[];
   copy_ids: { name: string; digest: string; mailbox_subject: string; copy_id: string }[];
   copy_headers: {
     name: string;
     writer: "fanout" | "role";
+    at_bound?: true;
     input: CopyHeaderVectorInput;
     headers: [string, string][];
     bytes: number;
   }[];
-  copy_header_max_bytes: number;
+  session_contexts_values: {
+    name: string;
+    contexts: string[];
+    context_cap: number;
+    value?: string;
+    refused?: true;
+  }[];
+  session_contexts_headers: {
+    name: string;
+    value: string;
+    context_cap: number;
+    contexts?: string[];
+    refused?: true;
+  }[];
 };
 
 // Each section held at least this many rows when this was written: a read that finds a handful,
 // or none, passes while covering nothing.
 const least = {
-  publication_digests: 10,
+  publication_digests: 14,
   equal_concatenations: 2,
+  kind_pairs: 1,
   publication_digest_headers: 8,
   copy_ids: 4,
-  copy_headers: 4,
+  copy_headers: 7,
+  session_contexts_values: 10,
+  session_contexts_headers: 14,
 } as const;
 
 for (const [section, count] of Object.entries(least)) {
@@ -77,19 +114,42 @@ for (const [section, count] of Object.entries(least)) {
   });
 }
 
+/** A vector's publication id, the position form built from its stream identity and sequence. */
+function publicationIdOf(vector: PublicationIdVector): PublicationId {
+  if (vector.kind === "msg_id") return msgIdPublicationId(vector.text);
+  const id = positionPublicationId(vector.source_stream_id ?? "", BigInt(vector.source_seq ?? ""));
+  expect(id.text).toBe(vector.text);
+  return id;
+}
+
+function digestOf(name: string): string {
+  const vector = fixture.publication_digests.find((candidate) => candidate.name === name);
+  if (vector === undefined) throw new Error(`no vector ${name}`);
+  return publicationDigest(
+    vector.sender,
+    publicationIdOf(vector.publication_id),
+    vector.destination_subject
+  );
+}
+
 function buildCopyHeader(vector: (typeof fixture.copy_headers)[number]): NativeHeaders {
   const input = vector.input;
+  const publicationId: PublicationId = {
+    kind: input.publication_id.kind,
+    text: input.publication_id.text,
+  };
   if (vector.writer === "fanout") {
     return buildFanoutCopyHeader({
       sourceSubject: input.source_subject as string,
       sourceStreamId: input.source_stream_id as string,
       sourceSeq: BigInt(input.source_seq as string),
-      sourceHeaders: input.source_headers ?? [],
-      sender: input.sender as string,
-      publicationId: input.publication_id as string,
-      originProject: input.origin_project as string,
-      mailboxSubject: input.mailbox_subject as string,
-      mailboxStreamId: input.mailbox_stream_id as string,
+      sender: input.sender,
+      publicationId,
+      originProject: input.origin_project,
+      mailboxSubject: input.mailbox_subject,
+      mailboxStreamId: input.mailbox_stream_id,
+      sessionContexts: input.session_contexts ?? [],
+      contextCap: input.context_cap as number,
       fencePartition: BigInt(input.fence_partition as string),
       fenceSeq: BigInt(input.fence_seq as string),
       ...(input.nonce === undefined ? {} : { nonce: input.nonce }),
@@ -97,38 +157,59 @@ function buildCopyHeader(vector: (typeof fixture.copy_headers)[number]): NativeH
   }
   return buildRoleCopyHeader({
     originSubject: input.origin_subject as string,
-    sender: input.sender as string,
-    publicationId: input.publication_id as string,
-    originProject: input.origin_project as string,
-    mailboxSubject: input.mailbox_subject as string,
-    mailboxStreamId: input.mailbox_stream_id as string,
+    sender: input.sender,
+    publicationId,
+    originProject: input.origin_project,
+    mailboxSubject: input.mailbox_subject,
+    mailboxStreamId: input.mailbox_stream_id,
     predecessor: BigInt(input.predecessor as string),
   });
+}
+
+/** Whether `read` refuses: it throws, or answers undefined. */
+function refuses(read: () => unknown): boolean {
+  try {
+    return read() === undefined;
+  } catch {
+    return true;
+  }
 }
 
 describe("publicationDigest", () => {
   for (const vector of fixture.publication_digests) {
     test(`${vector.name} has its committed digest`, () => {
-      expect(
-        publicationDigest(vector.sender, vector.publication_id, vector.destination_subject)
-      ).toBe(vector.digest);
+      expect(digestOf(vector.name)).toBe(vector.digest);
     });
   }
 
   // Each group's tuples concatenate to one string; the length prefixes keep their digests apart.
   for (const group of fixture.equal_concatenations) {
     test(`tuples whose concatenations are equal get different digests: ${group.join(", ")}`, () => {
-      const digests = group.map((name) => {
-        const vector = fixture.publication_digests.find((candidate) => candidate.name === name);
-        if (vector === undefined) throw new Error(`no vector ${name}`);
-        return publicationDigest(vector.sender, vector.publication_id, vector.destination_subject);
-      });
-      expect(new Set(digests).size).toBe(group.length);
+      expect(new Set(group.map(digestOf)).size).toBe(group.length);
+    });
+  }
+
+  // Each pair is one sender, one subject and one publication id text under the two kinds; the
+  // kind byte keeps their digests apart.
+  for (const pair of fixture.kind_pairs) {
+    test(`a message id and a position of one text get different digests: ${pair.join(", ")}`, () => {
+      const vectors = pair.map((name) =>
+        fixture.publication_digests.find((candidate) => candidate.name === name)
+      );
+      expect(new Set(vectors.map((vector) => vector?.publication_id.kind)).size).toBe(2);
+      expect(new Set(vectors.map((vector) => vector?.publication_id.text)).size).toBe(1);
+      expect(new Set(pair.map(digestOf)).size).toBe(2);
     });
   }
 
   test("a text with a lone surrogate, which has no UTF-8 encoding, is refused", () => {
-    expect(() => publicationDigest("\uD800", "", "")).toThrow(TypeError);
+    expect(() => publicationDigest("\uD800", msgIdPublicationId(""), "")).toThrow(TypeError);
+  });
+
+  test("a publication id of no kind is refused", () => {
+    expect(() =>
+      publicationDigest("", { kind: "other" as PublicationIdKind, text: "" }, "")
+    ).toThrow(TypeError);
   });
 });
 
@@ -153,13 +234,41 @@ describe("copyId", () => {
   }
 });
 
+describe("Envoy-Session-Contexts", () => {
+  for (const vector of fixture.session_contexts_values) {
+    test(`the value of ${vector.name} is ${vector.refused ? "refused" : "written in bytewise order"}`, () => {
+      const write = () => sessionContextsHeaderValue(vector.contexts, vector.context_cap);
+      if (vector.refused) {
+        expect(write).toThrow();
+      } else {
+        expect(write()).toBe(vector.value as string);
+      }
+    });
+  }
+
+  for (const vector of fixture.session_contexts_headers) {
+    test(`${vector.name} is ${vector.refused ? "refused" : "read"}`, () => {
+      const read = () => parseSessionContextsHeader(vector.value, vector.context_cap);
+      if (vector.refused) {
+        expect(refuses(read)).toBe(true);
+        return;
+      }
+      expect(read()).toEqual(vector.contexts as string[]);
+      // What is read is what the builder writes back.
+      expect(sessionContextsHeaderValue(vector.contexts as string[], vector.context_cap)).toBe(
+        vector.value
+      );
+    });
+  }
+});
+
 describe("the copy header", () => {
   for (const vector of fixture.copy_headers) {
     test(`${vector.name} is built byte for byte and keeps the bound`, () => {
       const headers = buildCopyHeader(vector);
       expect(headers).toEqual(vector.headers);
       expect(headerBlockBytes(headers)).toBe(vector.bytes);
-      expect(copyHeaderFits(vector.bytes)).toBe(true);
+      expect(copyHeaderFits(vector.bytes, vector.input.context_cap ?? 1)).toBe(true);
       // No header of the source's own block reaches the copy, whatever it held.
       for (const header of vector.input.source_headers ?? []) {
         expect(headers).not.toContainEqual(header);
@@ -167,26 +276,33 @@ describe("the copy header", () => {
     });
   }
 
-  test("the largest copy header block, Nats-TTL: 72h included, is exactly the stated bound", () => {
-    const largest = fixture.copy_headers[0];
-    if (largest === undefined) throw new Error("no copy header vector");
-    const headers = buildCopyHeader(largest);
-    expect(headers).toContainEqual([NATS_TTL_HEADER, FANOUT_COPY_TTL]);
-    expect(headerBlockBytes(headers)).toBe(COPY_HEADER_MAX_BYTES);
-    expect(COPY_HEADER_MAX_BYTES).toBe(fixture.copy_header_max_bytes);
-    expect(copyHeaderFits(COPY_HEADER_MAX_BYTES + 1)).toBe(false);
-  });
+  // The largest copy header at each context cap is exactly its bound: every line but
+  // Envoy-Session-Contexts at its longest, and that line's name, `: `, 64 hex characters for each
+  // id with a comma between two, and `\r\n`. One byte over fails.
+  for (const vector of fixture.copy_headers.filter((candidate) => candidate.at_bound)) {
+    test(`${vector.name} is exactly its writer's stated bound`, () => {
+      const headers = buildCopyHeader(vector);
+      const size = headerBlockBytes(headers);
+      if (vector.writer === "role") {
+        expect(size).toBe(ROLE_COPY_HEADER_MAX_BYTES);
+        return;
+      }
+      const cap = vector.input.context_cap as number;
+      expect(headers).toContainEqual([NATS_TTL_HEADER, FANOUT_COPY_TTL]);
+      expect(vector.input.session_contexts?.length).toBe(cap);
+      const formula =
+        FANOUT_COPY_HEADER_BASE_BYTES + SESSION_CONTEXTS_HEADER.length + 2 + (65 * cap - 1) + 2;
+      expect(size).toBe(formula);
+      expect(fanoutCopyHeaderMaxBytes(cap)).toBe(formula);
+      expect(copyHeaderFits(size, cap)).toBe(true);
+      expect(copyHeaderFits(size + 1, cap)).toBe(false);
+    });
+  }
 
-  test("a source header block of any size leaves the copy header unchanged", () => {
-    const largest = fixture.copy_headers[0];
-    if (largest === undefined) throw new Error("no copy header vector");
-    const bulky = {
-      ...largest,
-      input: {
-        ...largest.input,
-        source_headers: [["X-Source-Bulk", "b".repeat(60000)]] as [string, string][],
-      },
-    };
-    expect(buildCopyHeader(bulky)).toEqual(largest.headers);
+  test("the largest copy headers are at context caps of 1, 8 and 64", () => {
+    const caps = fixture.copy_headers.flatMap((vector) =>
+      vector.at_bound && vector.writer === "fanout" ? [vector.input.context_cap] : []
+    );
+    expect(caps).toEqual([1, 8, 64]);
   });
 });

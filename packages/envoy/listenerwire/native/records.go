@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -18,9 +17,6 @@ import (
 // packages/contracts' src/envoy-native-records.ts. A record is one JSON object; a field outside
 // the ones its record names, a missing field and a value past its bound are refused, and each
 // name is matched exactly, where encoding/json would match one in any case.
-
-// visibleASCII is a profile's name and version and a role-side cut's identity: visible ASCII alone.
-var visibleASCII = regexp.MustCompile(`^[\x21-\x7e]+$`)
 
 // recordReader reads one record's fields. The first refusal of the record or of any object nested
 // in it is kept in *err, which they share, so that a decoder reads every field in one pass and
@@ -146,11 +142,7 @@ func (r *recordReader) matching(key string, valid func(string) bool, what string
 
 // visibleText reads a string field of visible ASCII alone, of at most max bytes.
 func (r *recordReader) visibleText(key string, max int, what string) string {
-	var value string
-	if r.decode(key, &value, what) && (len(value) > max || !visibleASCII.MatchString(value)) {
-		r.fail("%s is not %s", key, what)
-	}
-	return value
+	return r.matching(key, func(value string) bool { return len(value) <= max && visibleASCII.MatchString(value) }, what)
 }
 
 func (r *recordReader) streamIdentity(key string) string {
@@ -194,9 +186,7 @@ func (r *recordReader) time(key string) time.Time {
 
 func (r *recordReader) array(key string) []json.RawMessage {
 	var values []json.RawMessage
-	if r.decode(key, &values, "a list") && values == nil {
-		r.fail("%s is not a list", key)
-	}
+	r.decode(key, &values, "a list")
 	return values
 }
 

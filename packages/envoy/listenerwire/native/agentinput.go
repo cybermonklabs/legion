@@ -39,8 +39,8 @@ func AgentInputSubject(token, sid, kind string) (string, error) {
 	if _, ok := legionTokenProject(token); !ok {
 		return "", fmt.Errorf("native: %q is not a token that names a project", token)
 	}
-	if !ValidSessionID(sid) {
-		return "", fmt.Errorf("native: %q is not a session id of the native path", sid)
+	if err := checkSessionID(sid); err != nil {
+		return "", err
 	}
 	if !slices.Contains(agentInputKinds, kind) {
 		return "", fmt.Errorf("native: %q is not an agent-input kind", kind)
@@ -55,8 +55,12 @@ func AgentInputSubject(token, sid, kind string) (string, error) {
 // first reason found, in the order of the AgentInputMalformed* constants. Every other subject is
 // outside the family, notifications.legion.infra.state among them.
 func ParseAgentInputSubject(subject string) AgentInputParse {
+	if !strings.HasPrefix(subject, legionTopicPrefix) {
+		return AgentInputParse{Class: AgentInputOutside}
+	}
+	// The prefix is two tokens, which hold no dot, so the split's first two are its own.
 	tokens := strings.Split(subject, ".")
-	if len(tokens) < 5 || tokens[0]+"."+tokens[1]+"." != legionTopicPrefix || tokens[3] != AgentInputSegment {
+	if len(tokens) < 5 || tokens[3] != AgentInputSegment {
 		return AgentInputParse{Class: AgentInputOutside}
 	}
 	malformed := func(reason string) AgentInputParse {

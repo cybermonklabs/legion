@@ -70,8 +70,8 @@ type nativePositionWire struct {
 
 // LegacyPositionKey is the key of a session's legacy position, <sid>.legacy.
 func LegacyPositionKey(sid string) (string, error) {
-	if !ValidSessionID(sid) {
-		return "", fmt.Errorf("native: %q is not a session id of the native path", sid)
+	if err := checkSessionID(sid); err != nil {
+		return "", err
 	}
 	return sid + "." + LegacyPositionToken, nil
 }
@@ -184,7 +184,7 @@ func DecodeNativePosition(raw []byte) (NativePosition, error) {
 	if r.has("accounted_at") {
 		p.AccountedAt = r.time("accounted_at")
 	}
-	if r.failed() == nil && p.AccountedSeq > 0 && p.AccountedAt.IsZero() {
+	if p.AccountedSeq > 0 && p.AccountedAt.IsZero() {
 		r.fail("accounted_seq is above 0 with no accounted_at")
 	}
 	if err := r.failed(); err != nil {

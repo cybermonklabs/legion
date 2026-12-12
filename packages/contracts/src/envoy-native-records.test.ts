@@ -65,8 +65,8 @@ test("the shared record vectors hold every section", () => {
   expect(presence.valid.length).toBeGreaterThanOrEqual(4);
   expect(presence.refused.length).toBeGreaterThanOrEqual(22);
   expect(position.legacy.length).toBeGreaterThanOrEqual(2);
-  expect(position.native.length).toBeGreaterThanOrEqual(4);
-  expect(position.refused.length).toBeGreaterThanOrEqual(24);
+  expect(position.native.length).toBeGreaterThanOrEqual(5);
+  expect(position.refused.length).toBeGreaterThanOrEqual(31);
   expect(transfer.valid.length).toBeGreaterThanOrEqual(7);
   expect(transfer.refused.length).toBeGreaterThanOrEqual(40);
   expect(transfer.reasons.length).toBeGreaterThanOrEqual(7);
@@ -111,8 +111,10 @@ test("each position decodes to its record, every sequence in its own field", () 
 
 // Go's encoding/json, with the HTML escaping its encodeRecord turns off, writes every string a
 // record can hold as JSON.stringify does but for U+2028 and U+2029, which it escapes. The valid
-// vectors hold both, a quote, a backslash, <, > and &, so an encoder that writes any of them
-// another way, or a field in another order, misses a vector.
+// presence vectors hold both, a quote, a backslash, <, > and &, so an encoder that writes any of
+// them another way, or a field in another order, misses a vector. A native position's strings
+// (stream identities, a mailbox subject of a session id and a context id, an outcome, a time) hold
+// none of them; its vectors hold the session id's punctuation, which JSON writes as it is.
 test("each presence and native position encodes back to the exact bytes Go's encoder writes", () => {
   for (const written of ["\\u2028", "\\u2029", '\\"', "\\\\", "<", ">", "&"]) {
     expect(
@@ -120,9 +122,9 @@ test("each presence and native position encodes back to the exact bytes Go's enc
       written
     ).toBe(true);
   }
-  for (const written of ['\\"', "\\\\", "<", "&"]) {
+  for (const written of ["-", "/", "_", "="]) {
     expect(
-      position.native.some((row) => row.value.includes(written)),
+      position.native.some((row) => row.sid?.includes(written) && row.value.includes(row.sid)),
       written
     ).toBe(true);
   }

@@ -17,9 +17,11 @@ import (
 // U+2028 and U+2029, so the array is written here by hand (appendJSONString). Text that is not
 // UTF-8 is refused. fixtures/envoy-native/context.json holds both languages to the same ids.
 func ContextID(sid, scope string, readOnly bool, projects []string) (string, error) {
-	for _, text := range append([]string{sid, scope}, projects...) {
-		if !utf8.ValidString(text) {
-			return "", fmt.Errorf("native: a context names text that is not UTF-8: %q", text)
+	for _, texts := range [2][]string{{sid, scope}, projects} {
+		for _, text := range texts {
+			if !utf8.ValidString(text) {
+				return "", fmt.Errorf("native: a context names text that is not UTF-8: %q", text)
+			}
 		}
 	}
 	unique := slices.Compact(slices.Sorted(slices.Values(projects)))

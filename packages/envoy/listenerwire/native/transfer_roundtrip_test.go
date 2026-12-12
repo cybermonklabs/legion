@@ -14,9 +14,9 @@ import (
 )
 
 // Each shared transfer vector, encoded through the Go type, is put under its key in an
-// envoy_transfers bucket on a three-server cluster and read back byte-equal to the vector, under
-// the subject $KV.envoy_transfers.<sid>, and decodes to the vector's record and to the transfer it
-// was encoded from. Each refusal vector, put as its bytes and read back, is refused by the decoder.
+// envoy_transfers bucket on a three-server cluster and read back byte-equal to the vector; the
+// vector test holds those bytes to the vector's record and the key to its subject. Each refusal
+// vector, put as its bytes and read back, is refused by the decoder.
 func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 	var vectors struct {
 		Valid   []recordVector  `json:"valid"`
@@ -58,15 +58,8 @@ func TestTransferVectorsRoundTripThroughEnvoyTransfers(t *testing.T) {
 			key, err := native.TransferKey(row.SID)
 			require.NoError(t, err)
 			require.Equal(t, row.Key, key)
-			subject, err := native.TransferKeySubject(row.SID)
-			require.NoError(t, err)
-			require.Equal(t, "$KV."+native.TransfersBucket+"."+key, subject)
 			entry := roundTrip(t, key, encoded)
 			require.Equal(t, row.Value, string(entry.Value()), "the bytes read back")
-			read, err := native.DecodeTransfer(entry.Value())
-			require.NoError(t, err)
-			require.Equal(t, fields(t, row.Record), transferFields(read))
-			require.Equal(t, transfer, read)
 		})
 	}
 	for _, row := range vectors.Refused {

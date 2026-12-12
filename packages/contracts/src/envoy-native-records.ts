@@ -1,18 +1,19 @@
 import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
+import { hasControlCharacter } from "./dispatch-href";
 import { utf8Bytes } from "./dispatch-text-rules";
 import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
 import { isContextId, isEnvoySessionId, parseSessionMailboxSubject } from "./envoy-native-subjects";
 import {
   BASE64URL_ALPHABET,
   base64,
-  CONTROL_CHARACTER,
+  GO_SPACE_CLASS,
   isDigestHex,
   isRandomId,
   isWellFormedText,
   isWholeNumber,
   readNativeJson,
+  textBytes,
 } from "./envoy-native-text";
-import { goBlankPattern } from "./go-blank";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 /**
@@ -114,10 +115,16 @@ export const ENVOY_TRANSFER_LIMITS = {
 export const ENVOY_TRANSFER_VALUE_MAX_BYTES = (1 << 20) - (1 << 10);
 
 /** A profile's name and version and a role-side cut's identity: visible ASCII alone. */
-const VISIBLE_ASCII = /^[\x21-\x7e]+$/;
-const CAPABILITY = /^[a-z][a-z0-9-]*$/;
+export const ENVOY_VISIBLE_ASCII_PATTERN = /^[\x21-\x7e]+$/;
+/** One capability word a session advertises (`aside`, `btw`, `steer`, `shell-input`). */
+export const ENVOY_CAPABILITY_PATTERN = /^[a-z][a-z0-9-]*$/;
 /** Go's zero time, which a Go record writes for no time at all. */
 const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
+/** A character no followed subject holds: a control character as Go's `unicode.IsControl` reads
+ *  one, or white space as its `unicode.IsSpace` does. */
+const BLANK_OR_CONTROL = new RegExp(`[\\p{Cc}${GO_SPACE_CLASS}]`, "u");
+/** The field every record names its protocol version in. */
+const PROTOCOL_FIELD = "protocol";
 
 type Fields = Record<string, unknown>;
 
@@ -142,9 +149,9 @@ function encodeRecord(wire: Fields): string {
 }
 
 class RecordReader {
-  constructor(
+  private constructor(
     readonly what: string,
-    readonly fields: Fields
+    private readonly fields: Fields
   ) {}
 
   static parse(what: string, text: string, maxBytes?: number): RecordReader {
@@ -187,16 +194,15 @@ class RecordReader {
   }
 
   protocol(version: number): void {
-    if (this.fields.protocol !== version) {
-      this.fail(`unknown protocol version ${JSON.stringify(this.fields.protocol)}`);
-    }
+    const value = this.fields[PROTOCOL_FIELD];
+    if (value !== version) this.fail(`unknown protocol version ${JSON.stringify(value)}`);
   }
 
   /** A text field: well-formed, with no control character, of at most max bytes. */
   text(key: string, max: number, nonEmpty = false): string {
     const value = this.fields[key];
     if (typeof value !== "string") this.fail(`${key} is not a string`);
-    if (!isWellFormedText(value) || CONTROL_CHARACTER.test(value)) {
+    if (!isWellFormedText(value) || hasControlCharacter(value)) {
       this.fail(`${key} holds a control character or no UTF-8 encoding`);
     }
     if (utf8Bytes(value) > max) this.fail(`${key} is longer than ${max} bytes`);
@@ -210,9 +216,22 @@ class RecordReader {
     return value;
   }
 
+  /** One word of `values`. */
+  oneOf<T extends string>(key: string, values: readonly T[]): T {
+    const value = this.fields[key];
+    if (!(values as readonly unknown[]).includes(value)) {
+      this.fail(`${key} ${JSON.stringify(value)} is none of ${values.join(", ")}`);
+    }
+    return value as T;
+  }
+
   /** A field of visible ASCII alone, of at most max bytes. */
   visibleText(key: string, max: number, what: string): string {
-    return this.matching(key, (value) => value.length <= max && VISIBLE_ASCII.test(value), what);
+    return this.matching(
+      key,
+      (value) => value.length <= max && ENVOY_VISIBLE_ASCII_PATTERN.test(value),
+      what
+    );
   }
 
   streamIdentity(key: string): string {
@@ -220,10 +239,7 @@ class RecordReader {
   }
 
   session(key: string): string {
-    const value = this.fields[key];
-    if (typeof value !== "string" || !isEnvoySessionId(value))
-      this.fail(`${key} is not a session id`);
-    return value;
+    return this.matching(key, isEnvoySessionId, "a session id");
   }
 
   /** A whole number from 0 to max. */
@@ -241,15 +257,11 @@ class RecordReader {
 
   /** A time's canonical text (`parseCanonicalTime`) other than Go's zero time. */
   time(key: string): string {
-    const value = this.fields[key];
-    if (
-      typeof value !== "string" ||
-      value === GO_ZERO_TIME ||
-      parseCanonicalTime(value) === undefined
-    ) {
-      this.fail(`${key} is not a canonical RFC 3339 time in UTC`);
-    }
-    return value;
+    return this.matching(
+      key,
+      (value) => value !== GO_ZERO_TIME && parseCanonicalTime(value) !== undefined,
+      "a canonical RFC 3339 time in UTC"
+    );
   }
 
   array(key: string): readonly unknown[] {
@@ -308,9 +320,11 @@ export interface EnvoyPresence {
 export function envoyPresenceKey(sid: string, clientInstanceId: string): string {
   sessionId(sid);
   if (clientInstanceId === "") return `${sid}.${ENVOY_PRESENCE_MISSING_INSTANCE}`;
-  const reader = new RecordReader("presence key", { client_instance_id: clientInstanceId });
-  reader.text("client_instance_id", ENVOY_PRESENCE_LIMITS.client_instance_id);
-  return `${sid}.${base64(new TextEncoder().encode(clientInstanceId), BASE64URL_ALPHABET, false)}`;
+  RecordReader.of("presence key", { client_instance_id: clientInstanceId }).text(
+    "client_instance_id",
+    ENVOY_PRESENCE_LIMITS.client_instance_id
+  );
+  return `${sid}.${base64(textBytes(clientInstanceId), BASE64URL_ALPHABET, false)}`;
 }
 
 function decodeTmuxPlace(reader: RecordReader): EnvoyTmuxPlace {
@@ -379,7 +393,7 @@ export function decodeEnvoyPresence(text: string): EnvoyPresence {
     if (
       typeof capability !== "string" ||
       capability.length > limits.capability ||
-      !CAPABILITY.test(capability)
+      !ENVOY_CAPABILITY_PATTERN.test(capability)
     ) {
       reader.fail(`capabilities holds ${JSON.stringify(capability)}, which is no capability word`);
     }
@@ -514,16 +528,12 @@ export function decodeEnvoyNativePosition(text: string): EnvoyNativePosition {
     ["accounted_at"]
   );
   reader.protocol(ENVOY_POSITION_PROTOCOL);
-  const mailbox = reader.fields.mailbox_subject;
-  if (typeof mailbox !== "string" || parseSessionMailboxSubject(mailbox) === undefined) {
-    reader.fail("mailbox_subject is not a session context's mailbox");
-  }
-  const outcome = reader.fields.outcome;
-  if (!(ENVOY_POSITION_OUTCOMES as readonly unknown[]).includes(outcome)) {
-    reader.fail(
-      `outcome ${JSON.stringify(outcome)} is none of ${ENVOY_POSITION_OUTCOMES.join(", ")}`
-    );
-  }
+  const mailbox = reader.matching(
+    "mailbox_subject",
+    (value) => parseSessionMailboxSubject(value) !== undefined,
+    "a session context's mailbox"
+  );
+  const outcome = reader.oneOf("outcome", ENVOY_POSITION_OUTCOMES);
   const accountedSeq = reader.integer("accounted_seq");
   const accountedAt = reader.has("accounted_at") ? reader.time("accounted_at") : undefined;
   if (accountedSeq > 0 && accountedAt === undefined) {
@@ -540,7 +550,7 @@ export function decodeEnvoyNativePosition(text: string): EnvoyNativePosition {
     source_seq: reader.integer("source_seq"),
     accounted_seq: accountedSeq,
     ...(accountedAt === undefined ? {} : { accounted_at: accountedAt }),
-    outcome: outcome as EnvoyPositionOutcome,
+    outcome,
     repeats: reader.integer("repeats"),
   };
 }
@@ -649,16 +659,10 @@ export function parseEnvoyTransitionReason(reason: string): string | undefined {
 
 /** Whether `subject` is a followed subject: a NATS subject under `notifications.`, whose tokens are
  *  non-empty, with `*` and `>` only as whole tokens and `>` only last, and no white space as Go's
- *  `unicode.IsSpace` reads it (`goBlankPattern`) or control character. */
+ *  `unicode.IsSpace` reads it or control character (`BLANK_OR_CONTROL`). */
 function isFollowedSubject(subject: string): boolean {
   if (!subject.startsWith("notifications.") || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return false;
-  if (
-    !isWellFormedText(subject) ||
-    CONTROL_CHARACTER.test(subject) ||
-    Array.from(subject).some((character) => goBlankPattern.test(character))
-  ) {
-    return false;
-  }
+  if (!isWellFormedText(subject) || BLANK_OR_CONTROL.test(subject)) return false;
   const tokens = subject.split(".");
   return tokens.every(
     (token, i) =>
@@ -675,10 +679,7 @@ function decodeFollowed(reader: RecordReader, start: number): EnvoyFollowedSubje
       "subject",
       "after",
     ]);
-    const subject = item.fields.subject;
-    if (typeof subject !== "string" || !isFollowedSubject(subject)) {
-      item.fail("subject is not a subject under notifications.");
-    }
+    const subject = item.matching("subject", isFollowedSubject, "a subject under notifications.");
     if (seen.has(subject)) item.fail(`subject ${subject} is followed twice`);
     seen.add(subject);
     const after = item.integer("after");
@@ -720,15 +721,12 @@ const TRANSFER_COMMIT_FIELDS = ["start", "floor_unknown", "followed", "transitio
 export function decodeEnvoyTransfer(text: string): EnvoyTransfer {
   const reader = RecordReader.parse("transfer", text, ENVOY_TRANSFER_VALUE_MAX_BYTES);
   reader.protocol(ENVOY_TRANSFER_PROTOCOL);
-  const state = reader.fields.state;
-  if (!(ENVOY_TRANSFER_STATES as readonly unknown[]).includes(state)) {
-    reader.fail(`state ${JSON.stringify(state)} is none of ${ENVOY_TRANSFER_STATES.join(", ")}`);
-  }
+  const state = reader.oneOf("state", ENVOY_TRANSFER_STATES);
   const committed = state !== "prepared" && state !== "aborted";
   const opened = state === "open" || state === "activated";
   for (const key of [...TRANSFER_COMMIT_FIELDS, "floor_unknown_reason", "role_cut"]) {
     const allowed = key === "role_cut" ? opened : committed;
-    if (!allowed && reader.has(key)) reader.fail(`a ${String(state)} state carries ${key}`);
+    if (!allowed && reader.has(key)) reader.fail(`a ${state} state carries ${key}`);
   }
   reader.keys(
     [
@@ -751,7 +749,7 @@ export function decodeEnvoyTransfer(text: string): EnvoyTransfer {
       "a profile version"
     ),
   };
-  if (!committed) return { ...base, state: state as "prepared" | "aborted" };
+  if (!committed) return { ...base, state };
   const start = reader.integer("start");
   const floorUnknown = reader.boolean("floor_unknown");
   if (floorUnknown !== reader.has("floor_unknown_reason")) {
@@ -776,7 +774,7 @@ export function decodeEnvoyTransfer(text: string): EnvoyTransfer {
   if (!opened) return { ...commit, state: "committed" };
   return {
     ...commit,
-    state: state as "open" | "activated",
+    state,
     role_cut: reader.visibleText("role_cut", limits.role_cut, "a role-side cut's identity"),
   };
 }
