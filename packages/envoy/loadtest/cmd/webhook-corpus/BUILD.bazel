@@ -19,6 +19,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/verify",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@org_golang_x_net//publicsuffix",
     ],
 )
 

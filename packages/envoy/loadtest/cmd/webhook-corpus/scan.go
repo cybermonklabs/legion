@@ -4,12 +4,15 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"golang.org/x/net/publicsuffix"
 )
 
 // The scan of an input payload. The corpus holds only scrubbed payloads and padding, so a
 // payload holding a host other than example.invalid, a string shaped as a credential or a login
 // the scrub did not write is refused, naming the file and the field (scripts/scrub-github-fixture
-// says what the scrub writes).
+// says what the scrub writes). The scrub runs this scan too, through the scan command, on each
+// body it would write, so one rule refuses a host in both programs.
 var (
 	// The scheme and authority of a URL whose userinfo the scan already read as git@: an IPv6
 	// literal in brackets with an optional :<port>, or every character up to the path, query or
@@ -54,13 +57,13 @@ var (
 	userinfoRE = regexp.MustCompile(`([A-Za-z][A-Za-z0-9+.-]*://)[^/?#\s"<>]*@`)
 	// An email address, and the user@host of a git address.
 	emailRE = regexp.MustCompile(`([A-Za-z0-9._%+-]+(?:\[bot\])?)@([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)`)
-	// A host outside a URL or an email: a name ending in a suffix the scrub refuses, wherever it
-	// starts in what is left after the scan blanks URLs and emails, so a name right after a `.`,
-	// a `\.` or a bare @, as in <name>@github.com, is found too. Its labels are joined by `.` or
-	// by `\.`, as a name in an escaped pattern is. Emails and git addresses are blanked out of
-	// the string before this check, so an @ left in it belongs to none.
-	bareHostRE = regexp.MustCompile(`(?i)((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.|\\\.))+(?:com|net|org|io|dev|app|ai|co|cloud|me|us|info|biz|edu|gov|xyz|tech|internal|local))(?:$|[^A-Za-z0-9-])`)
-	ipv4RE     = regexp.MustCompile(`(?:^|[^0-9.])([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?:$|[^0-9.])`)
+	// A dotted name outside a URL or an email, wherever it starts in what is left after the scan
+	// blanks URLs and emails, so a name right after a `.`, a `\.` or a bare @, as in
+	// <name>@github.com, is found too. Its labels are joined by `.` or by `\.`, as a name in an
+	// escaped pattern is. Emails and git addresses are blanked out of the string before this
+	// check, so an @ left in it belongs to none. bareHost says which host the name holds, if any.
+	dottedNameRE = regexp.MustCompile(`(?i)((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.|\\\.))+[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)(?:$|[^A-Za-z0-9-])`)
+	ipv4RE       = regexp.MustCompile(`(?:^|[^0-9.])([0-9]{1,3}(?:\.[0-9]{1,3}){3})(?:$|[^0-9.])`)
 	// A mention, @login; one followed by a dot and a letter or digit is a host's.
 	mentionRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9_.@/-])@([A-Za-z0-9][A-Za-z0-9-]*)(\.[A-Za-z0-9])?`)
 	// The logins the scrub writes: scrubbed-login-<n>, a [bot] suffix kept.
@@ -89,11 +92,72 @@ var tokenShapes = []struct {
 
 const testHost = "example.invalid"
 
-// scan answers each finding in the payload named name, one line each.
+// hostExemptions are the file-name tokens that the bare-host rule would read as a host, each with
+// the committed payloads under scripts/fixtures/github/recorded/ that hold it and the field. A
+// file name whose extension is a country code, as README.md's .md is Moldova's, names no host.
+// A dotted name is exempt only when the whole of it equals a token here, as written and in its
+// letter case, so README.MD, docs.md and notes.md stay hosts; a new token takes a reviewed
+// change to this list.
+var hostExemptions = map[string][]string{
+	"README.md": {
+		"check_suite-completed.json .check_suite.head_commit.message",
+		"merge_group-checks_requested.json .merge_group.head_commit.message",
+		"pull_request_review_comment-created.json .comment.path",
+	},
+}
+
+// bareHost answers the host that a name dottedNameRE matched holds, or "" when it holds none: the
+// name through its last label but its first that is a top-level domain (topLevelDomain), so a
+// name that runs on past a top-level domain, such as github.com.x, is still read up to it. A name
+// that equals a token of hostExemptions holds none.
+func bareHost(name string) string {
+	if _, ok := hostExemptions[name]; ok {
+		return ""
+	}
+	end := len(name)
+	for {
+		dot := strings.LastIndexByte(name[:end], '.')
+		if dot < 0 {
+			return ""
+		}
+		if topLevelDomain(name[dot+1 : end]) {
+			return name[:end]
+		}
+		end = len(strings.TrimSuffix(name[:dot], `\`))
+	}
+}
+
+// topLevelDomain reports whether label, in any letter case, is a top-level domain in the public
+// suffix list's ICANN section, or internal or local, which name private networks and which the
+// list does not hold. It looks up "x.<label>" because eight ccTLDs are listed only as a
+// "*.<tld>" rule, which a bare label does not match, and it looks up the label alone, so a
+// private-section suffix cannot decide (internal/weborigin's tldOnPublicSuffixList reads a
+// top-level domain the same way).
+func topLevelDomain(label string) bool {
+	label = strings.ToLower(label)
+	if label == "internal" || label == "local" {
+		return true
+	}
+	_, icann := publicsuffix.PublicSuffix("x." + label)
+	return icann
+}
+
+// scan answers each finding in the payload named name, one line each, as
+// <name>: <field>: <what>.
 func scan(name string, doc any) []string {
+	findings := scanFields(doc)
+	for i, f := range findings {
+		findings[i] = name + ": " + f
+	}
+	return findings
+}
+
+// scanFields answers each finding in a JSON value, one line each, as <field>: <what>, the field
+// its jq path: the lines the scan command prints.
+func scanFields(doc any) []string {
 	var findings []string
 	found := func(path, what string) {
-		findings = append(findings, fmt.Sprintf("%s: %s: %s", name, path, what))
+		findings = append(findings, path+": "+what)
 	}
 	// shown is " (value)" for a finding that names its value, or nothing where the value is
 	// shaped as a credential or holds URL userinfo: its own finding already names its kind.
@@ -152,8 +216,10 @@ func scan(name string, doc any) []string {
 			}
 		}
 		rest = emailRE.ReplaceAllString(rest, " ")
-		for _, m := range bareHostRE.FindAllStringSubmatch(rest, -1) {
-			found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(m[1])))
+		for _, m := range dottedNameRE.FindAllStringSubmatch(rest, -1) {
+			if host := bareHost(m[1]); host != "" {
+				found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(host)))
+			}
 		}
 		for _, m := range ipv4RE.FindAllStringSubmatch(rest, -1) {
 			found(path, fmt.Sprintf("a host other than %s%s", testHost, shown(m[1])))

@@ -66,15 +66,22 @@
 #     too, and its `git@` is refused, since the host rewrite leaves a glued URL's host as it is;
 #   - an IP address anywhere, a URL's host included;
 #   - a `<user>@<host>:<path>` address whose user is neither `git` nor `org-<digits>`;
-#   - a host outside a URL or an email: a name ending in a public suffix (.com, .net, .org, .io,
-#     .dev, .app, .ai, .co, .cloud, .me, .us, .info, .biz, .edu, .gov, .xyz, .tech) or in
-#     .internal or .local that is left in a string once its URLs, git addresses and emails are
-#     rewritten, such as `github.com/octocat` in a text, or the `github.com` of
-#     `<name>@github.com`, after an `@` that begins no email.
-#     Such a name is found wherever it starts, after a `.`, a backtick or a `]` too, and its
-#     labels may be parted by `\.` (a backslash, then a period) as well as by `.`, so the rest of
-#     a host that a URL's rewritten host leaves (``https://example.invalid`.corp.mycompany.com``,
-#     `https://example.invalid\.corp-internal\.mycompany\.com`) is refused;
+#   - what the generator's scan finds in the body the scrub would write: the scrub writes that
+#     body to its work directory, runs the generator's `scan` command on it, and refuses each
+#     finding, named by its field as the scan names it: a host other than `example.invalid` by the
+#     scan's rule, a string shaped as a credential, or a login it did not write. The scan's host
+#     rule reads a dotted name left outside a URL, an email or a git address as a host when its
+#     last label is a top-level domain in the public suffix list's ICANN section, or .internal or
+#     .local, so `github.com/octocat`, `mycompany.de` and `notes.md` in a text are refused, as is
+#     the `github.com` of `<name>@github.com`, after an `@` that begins no email. Such a name is
+#     found wherever it starts, after a `.`, a backtick or a `]` too, and its labels may be parted
+#     by `\.` (a backslash, then a period) as well as by `.`, so the rest of a host that a URL's
+#     rewritten host leaves (``https://example.invalid`.corp.mycompany.com``,
+#     `https://example.invalid\.corp-internal\.mycompany\.com`) is refused. A name that equals a
+#     file-name token of the scan's exemption list, whole and as written (`README.md`), is no
+#     host. The rule and the list live in packages/envoy/loadtest/cmd/webhook-corpus/scan.go, so
+#     one rule refuses a host in the scrub and in the generator. The scan reads only a body that
+#     passes every other rule here;
 #   - a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), or an
 #     email in a text whose user, as the email rewrite reads it (less a `<digits>+` prefix and a
 #     `[bot]` suffix), is made only of digits: the scrub cannot tell its word from a number.
@@ -89,8 +96,11 @@
 # to its last `@`, as `git@`, so a user or password before `@<host>:<port>` is not taken for an
 # address.
 #
-# It exits 0 with the scrubbed body, 1 on a refusal or on an input that is not exactly one JSON
-# value, and 2 on a usage error. It needs jq 1.7 or later.
+# It exits 0 with the scrubbed body, 1 on a refusal, on an input that is not exactly one JSON
+# value or when it could not run the generator's scan, writing nothing then too, and 2 on a usage
+# error. It needs jq 1.7 or later, and the generator's scan: the built generator binary that
+# WEBHOOK_CORPUS names when it is set (its Bazel test target sets it from data), or else Go, to
+# `go run ./loadtest/cmd/webhook-corpus scan` from packages/envoy, this script's directory's parent.
 set -euo pipefail
 
 me=scrub-github-fixture
@@ -143,9 +153,6 @@ def scp_re: "(?<![A-Za-z0-9._%+-])(?<u>[A-Za-z0-9._%+-]+)@(?<h>[A-Za-z0-9](?:[A-
 # a login's word. The id pass keeps it, and the host rewrite writes the host after it.
 def git_user_re: "(?<![A-Za-z0-9._%+-])(?<git_user>git@)(?=[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?:[A-Za-z0-9~/])";
 def email_re: "(?<![A-Za-z0-9._%+-])(?<!://)(?<e>[A-Za-z0-9._%+-]+(?:\\[bot\\])?@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)(?![A-Za-z0-9-]|\\.[A-Za-z0-9]|:[A-Za-z0-9~/])";
-# No lookbehind bounds where a name starts: a URL's host rewrite can leave the rest of a host after
-# a `.`, and a `\.` parts the labels of an escaped host as a `.` does.
-def bare_host_re: "(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\\\?\\.)+(?:com|net|org|io|dev|app|ai|co|cloud|me|us|info|biz|edu|gov|xyz|tech|internal|local)(?![A-Za-z0-9-]|\\\\?\\.[A-Za-z0-9])";
 def whole_url_re: "(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"<>]*";
 def url_authority_re: "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*";
 def token_re: "(?<![A-Za-z0-9])[0-9]+(?![A-Za-z0-9])";
@@ -297,7 +304,6 @@ def refusals_of($p; $numbers; $logins; $mails; $login_re):
       (if test(ipv6_url_re) then "an IP address as a URL's host" else empty end),
       (userinfo_masked | match(ipv4_re; "g") | "an IP address (\(.string))"),
       (userinfo_masked | match(scp_re; "g") | select(.captures[0].string | . != "git" and (test("^org-[0-9]+$") | not)) | "an address \(.captures[0].string)@<host>: whose user is not git"),
-      ($s | userinfo_masked | hosts_rewritten | gsub(email_re; "e@example.invalid") | match(bare_host_re; "gi") | "a host outside a URL or an email (\(.string))"),
       (if $s | text_ids($numbers; $logins; $p; $login_re) | hosts_rewritten | unmapped_email($mails) then "an email the scrub did not map" else empty end),
       (if any(match(email_re; "g"); .string | email_local | test("^[0-9]+$")) then "an email whose user is made only of digits, which the scrub cannot tell from a number" else empty end),
       ($s | unknown_url_ids($numbers; $p; $login_re)) ]
@@ -362,4 +368,29 @@ if jq -e 'has("refusals")' "$work/result.json" >/dev/null; then
   printf '%s: wrote nothing\n' "$me" >&2
   exit 1
 fi
-jq '.body' "$work/result.json"
+jq '.body' "$work/result.json" >"$work/body.json"
+
+# The generator's scan of the body this scrub would write (packages/envoy/loadtest/cmd/webhook-corpus/scan.go)
+# prints each finding as <field>: <what> and exits 1 when it found any. go run answers 1 for a
+# build error and for every exit of the program but 0, so exit 1 is a finding only when the scan
+# printed one; any other answer refuses the body as a scan that could not run.
+status=0
+if [[ -n ${WEBHOOK_CORPUS:-} ]]; then
+  "$WEBHOOK_CORPUS" scan "$work/body.json" >"$work/scan.out" 2>"$work/scan.err" || status=$?
+else
+  go -C "$(dirname "${BASH_SOURCE[0]}")/.." run ./loadtest/cmd/webhook-corpus scan "$work/body.json" >"$work/scan.out" 2>"$work/scan.err" || status=$?
+fi
+if ((status == 0)); then
+  cat "$work/body.json"
+  exit 0
+fi
+if ((status == 1)) && [[ -s $work/scan.out ]]; then
+  while IFS= read -r finding; do
+    printf '%s: refused: %s\n' "$me" "$finding" >&2
+  done <"$work/scan.out"
+  printf '%s: wrote nothing\n' "$me" >&2
+  exit 1
+fi
+reason=$(head -n 1 "$work/scan.err")
+printf "%s: could not run the generator's scan: %s\n" "$me" "${reason:-it exited $status and printed no error}" >&2
+exit 1

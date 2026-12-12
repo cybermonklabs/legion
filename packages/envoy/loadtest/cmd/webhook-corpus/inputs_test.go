@@ -93,7 +93,8 @@ func refuses(t *testing.T, rows []plant) {
 // the field and the host. A URL's host is its authority as the scan reads it. A URL, email or git
 // address whose host reads as example.invalid is refused when anything follows that host but what
 // followRE lists, naming the text that runs on from the host. A name right after a bare @, a `.`
-// or a `\.` is a host too.
+// or a `\.` is a host too. A bare dotted name is a host when its last label is a top-level domain
+// or internal or local, and a file name is one unless the exemption list holds it as written.
 func TestTheGeneratorRefusesARealHost(t *testing.T) {
 	t.Parallel()
 	refuses(t, []plant{
@@ -129,6 +130,10 @@ func TestTheGeneratorRefusesARealHost(t *testing.T) {
 		{name: "a scheme-relative URL's host under a country suffix", file: "issue_comment-created.json", old: "You are totally right!", new: "//evil.de/x", names: []string{".comment.body", "evil.de"}},
 		{name: "a host under a country suffix after a URL and a newline", file: "issue_comment-created.json", old: "You are totally right!", new: `see https://example.invalid/x\n.corp.mycompany.de`, names: []string{".comment.body", "corp.mycompany.de"}},
 		{name: "a file name under a public suffix that no exemption names", file: "issue_comment-created.json", old: "You are totally right!", new: "see notes.md", names: []string{".comment.body", "notes.md"}},
+		{name: "an exempt file name in other letters", file: "issue_comment-created.json", old: "You are totally right!", new: "see README.MD", names: []string{".comment.body", "(README.MD)"}},
+		{name: "a file name under an exempt one's suffix", file: "issue_comment-created.json", old: "You are totally right!", new: "see docs.md", names: []string{".comment.body", "(docs.md)"}},
+		{name: "a bare host under .internal", file: "issue_comment-created.json", old: "You are totally right!", new: "see build.corp.internal now", names: []string{".comment.body", "(build.corp.internal)"}},
+		{name: "a bare host under .local", file: "issue_comment-created.json", old: "You are totally right!", new: "see printer.local now", names: []string{".comment.body", "(printer.local)"}},
 	})
 }
 
@@ -174,7 +179,8 @@ func TestTheGeneratorRefusesAURLThatCarriesUserinfo(t *testing.T) {
 // The scrub's URLs in text pass the scan: in parentheses, brackets, angle brackets, quotes or
 // backticks, as a markdown autolink, in upper case, with a path, a port or both, or followed by a
 // comma, a semicolon, an exclamation mark, a question mark or a sentence's period, a closing
-// parenthesis before the period included. So do its SSH URLs and git addresses.
+// parenthesis before the period included. So do its SSH URLs and git addresses, and README.md,
+// the file name the exemption list holds.
 func TestTheScanPassesTheScrubsURLsInText(t *testing.T) {
 	t.Parallel()
 	doc, err := decodeJSON([]byte(`{"text":"See (https://example.invalid), then https://example.invalid; and https://example.invalid, too",` +
@@ -185,12 +191,40 @@ func TestTheScanPassesTheScrubsURLsInText(t *testing.T) {
 		`"autolink":"[https://example.invalid](https://example.invalid)",` +
 		`"angled":"<https://example.invalid>","quoted":"\"https://example.invalid\"","asked":"https://example.invalid?",` +
 		`"closed":"(https://example.invalid).","ported":"https://example.invalid:8443/x",` +
-		`"org":"org-1000001@example.invalid:o/r.git","mailto":"see https://example.invalid/o/r/commits?author=scrubbed-login-1@example.invalid."}`))
+		`"org":"org-1000001@example.invalid:o/r.git","mailto":"see https://example.invalid/o/r/commits?author=scrubbed-login-1@example.invalid.",` +
+		`"file":"Update README.md, then README.md."}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if findings := scan("scrubbed.json", doc); len(findings) != 0 {
 		t.Fatalf("the scrub's URLs fail their safety scan: %v", findings)
+	}
+}
+
+// The scan command prints each finding of one body as <field>: <what>, with no file name in
+// front, and exits 0 when it finds nothing, 1 when it finds something and 2 on a body that is
+// not JSON.
+func TestTheScanCommandPrintsTheFindingsOfOneBody(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body string
+		code       int
+		stdout     string
+	}{
+		{name: "a clean body", body: `{"comment":{"body":"see https://example.invalid/x"}}`, code: 0, stdout: ""},
+		{name: "a bare host", body: `{"comment":{"body":"see mycompany.de"}}`, code: 1, stdout: ".comment.body: a host other than example.invalid (mycompany.de)\n"},
+		{name: "a body that is not JSON", body: `not json`, code: 2, stdout: ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "body.json")
+			if err := os.WriteFile(path, []byte(row.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			if code := run([]string{"scan", path}, &stdout, &stderr); code != row.code || stdout.String() != row.stdout {
+				t.Errorf("exit %d, stdout %q, want exit %d, stdout %q; stderr:\n%s", code, stdout.String(), row.code, row.stdout, stderr.String())
+			}
+		})
 	}
 }
 

@@ -2,7 +2,11 @@
 # packages/envoy/scripts/scrub-github-fixture.test.sh
 #
 # Tests scrub-github-fixture, the scrub of a recorded GitHub webhook body for the load corpus,
-# with jq alone (no network, no Go build):
+# with jq and the corpus generator's scan, which each scrub runs on the body it would write (no
+# network). With WEBHOOK_CORPUS set, as the Bazel target sets it to the generator binary in its
+# data, each scrub runs that binary; with it unset, the test builds nothing and each scrub takes
+# its own `go run` of the generator, so a run under Bazel exercises the one route and a run by
+# hand the other:
 #
 #   1. a recorded body in, the expected body out, byte for byte: a `check_suite` `completed`
 #      delivery from octokit/webhooks' payload-examples (api.github.com/check_suite/completed.payload.json
@@ -21,14 +25,18 @@
 #   4. a body it cannot scrub whole is refused with exit 1, writing nothing to standard output and
 #      naming the field on standard error: a host outside a URL in a text, also after an `@` that
 #      begins no email, and the rest of a host after a URL's host that ends at a backtick, a `]`
-#      or an escaped period (`\.`), a URL that carries userinfo (whose password the refusal does
-#      not print), also with an upper-case scheme or with punctuation in its password, a URL whose
+#      or an escaped period (`\.`), each refused by the generator's scan, as is a bare host under
+#      any public suffix outside a URL, an email or a git address (`mycompany.de`, `notes.md`), a
+#      URL that carries userinfo (whose password the refusal does not print), also with an
+#      upper-case scheme or with punctuation in its password, a URL whose
 #      user is an email or whose password holds an `@` (no part of either printed), a URL glued to
 #      the character before it that carries userinfo, an `ssh://git@` URL glued that way, an email
 #      the host rewrite makes, an `ssh://` URL of another user than git, an `ssh://git@` URL whose
 #      host is an IP address, an IP address, a git address of another user than git, and the
 #      recorded body of 1 with one field changed to hold a bare host; while a URL in a code span,
-#      in brackets or before a sentence's full stop is scrubbed, not refused;
+#      in brackets or before a sentence's full stop, and `README.md`, the file name the scan's
+#      exemption list holds, are scrubbed, not refused; and a scan that cannot run refuses the
+#      body, writing nothing;
 #   5. an input that is not one JSON object fails with exit 1, and a usage error with exit 2;
 #   6. git addresses: an `ssh://git@<host>` URL, with a port and without, keeps its `git@` and
 #      takes `example.invalid` for its host; GitHub's SSH address for an organization,
@@ -52,7 +60,7 @@
 #
 # Usage: packages/envoy/scripts/scrub-github-fixture.test.sh
 #
-# Needs jq 1.7 or later.
+# Needs jq 1.7 or later, and Go when WEBHOOK_CORPUS is unset.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -416,23 +424,23 @@ judge "$([ "$(refused email-only-digits '.t: an email whose user is made only of
 echo "scrub-github-fixture.test.sh: 4, bodies it cannot scrub whole" >&2
 printf '%s\n' '{"pull_request":{"number":2,"body":"mirrored at github.com/Codertocat/Hello-World"}}' >"$WORK/bare-host.in"
 scrub bare-host
-judge "$(refused bare-host '.pull_request.body: a host outside a URL or an email (github.com)')" \
+judge "$(refused bare-host '.pull_request.body: a host other than example.invalid (github.com)')" \
   "4: a host outside a URL in a text is refused, naming its field" "$(seen bare-host)"
 # An `@` that begins no email does not hide the host after it.
 printf '%s\n' '{"body":"write to <name>@github.com or @api.github.com"}' >"$WORK/bare-host-at.in"
 scrub bare-host-at
-judge "$([ "$(refused bare-host-at '.body: a host outside a URL or an email (github.com)')" = 0 ] && [ "$(refused bare-host-at '.body: a host outside a URL or an email (api.github.com)')" = 0 ] && echo 0 || echo 1)" \
+judge "$([ "$(refused bare-host-at '.body: a host other than example.invalid (github.com)')" = 0 ] && [ "$(refused bare-host-at '.body: a host other than example.invalid (api.github.com)')" = 0 ] && echo 0 || echo 1)" \
   "4: a host after an @ that begins no email is refused, naming its field" "$(seen bare-host-at)"
-# A listed-suffix name is found wherever it starts: the rest of a host after a URL's host that
-# ends at a backtick, a `]` or an escaped period (`\.`) is refused.
+# A name under a public suffix is found wherever it starts: the rest of a host after a URL's host
+# that ends at a backtick, a `]` or an escaped period (`\.`) is refused.
 cat >"$WORK/bare-host-after-url.in" <<'EOF'
 {"body":"use `https://api.github.com`.corp.mycompany.com/x and [https://github.com].internal.mycorp.io/y and ^https://hooks\\.corp-internal\\.mycompany\\.com/"}
 EOF
 scrub bare-host-after-url
-judge "$([ "$(refused bare-host-after-url '.body: a host outside a URL or an email (corp.mycompany.com)')" = 0 ] && [ "$(refused bare-host-after-url '.body: a host outside a URL or an email (internal.mycorp.io)')" = 0 ] && [ "$(refused bare-host-after-url '.body: a host outside a URL or an email (example.invalid\.corp-internal\.mycompany\.com)')" = 0 ] && echo 0 || echo 1)" \
+judge "$([ "$(refused bare-host-after-url '.body: a host other than example.invalid (corp.mycompany.com)')" = 0 ] && [ "$(refused bare-host-after-url '.body: a host other than example.invalid (internal.mycorp.io)')" = 0 ] && [ "$(refused bare-host-after-url '.body: a host other than example.invalid (example.invalid\.corp-internal\.mycompany\.com)')" = 0 ] && echo 0 || echo 1)" \
   "4: the rest of a host after a URL's host that ends at a backtick, a ] or an escaped period is refused, naming its field" "$(seen bare-host-after-url)"
-# A host outside a URL, an email or a git address is refused under any public suffix, not only
-# under the ones the scrub's own list names.
+# A host outside a URL, an email or a git address is refused under any public suffix, through
+# the generator's scan, and so is a file name that its exemption list does not hold.
 for row in 'cc-host see mycompany.de for details|mycompany.de' 'cc-www see https://github.com/x then www.evil.de|evil.de' 'cc-scheme-relative //evil.de/x|evil.de' 'cc-newline see https://github.com/x\n.corp.mycompany.de|corp.mycompany.de' 'cc-file see notes.md|notes.md'; do
   name=${row%% *} rest=${row#* } text=${rest%|*} host=${rest##*|}
   printf '{"body":"%s"}\n' "$text" >"$WORK/$name.in"
@@ -440,6 +448,25 @@ for row in 'cc-host see mycompany.de for details|mycompany.de' 'cc-www see https
   judge "$([ "$(cat "$WORK/$name.exit")" = 1 ] && [ ! -s "$WORK/$name.out" ] && grep '^scrub-github-fixture: refused: \.body: ' "$WORK/$name.err" | grep -qF "$host" && echo 0 || echo 1)" \
     "4: a host under any public suffix outside a URL, an email or a git address is refused, naming its field and host ($host in: $text)" "$(seen "$name")"
 done
+# A file name that the scan's exemption list holds, as written, names no host: the body is written.
+printf '%s\n' '{"body":"see README.md"}' >"$WORK/readme.in"
+cat >"$WORK/readme.expected" <<'EOF'
+{
+  "body": "see README.md"
+}
+EOF
+scrub readme
+judge "$([ "$(cat "$WORK/readme.exit")" = 0 ] && cmp -s "$WORK/readme.out" "$WORK/readme.expected" && echo 0 || echo 1)" \
+  "4: README.md in a text, the file name the scan's exemption list holds, is written, not refused" \
+  "$(seen readme); diff: $(diff "$WORK/readme.expected" "$WORK/readme.out" | tr '\n' '|')"
+# A scan that cannot run refuses the body: the scrub fails closed and writes nothing.
+cp "$WORK/readme.in" "$WORK/no-scan.in"
+(
+  export WEBHOOK_CORPUS="$WORK/no-such-generator"
+  scrub no-scan
+)
+judge "$([ "$(cat "$WORK/no-scan.exit")" = 1 ] && [ ! -s "$WORK/no-scan.out" ] && grep -q "^scrub-github-fixture: could not run the generator's scan: " "$WORK/no-scan.err" && echo 0 || echo 1)" \
+  "4: a scan that cannot run refuses the body, writing nothing" "$(seen no-scan)"
 # A URL in a code span, in brackets or before a sentence's full stop leaves no host behind.
 cat >"$WORK/url-closing.in" <<'EOF'
 {"t":"see `https://github.com/x`, [https://github.com] and https://github.com."}
@@ -508,7 +535,7 @@ judge "$(refused scp '.repository.ssh_url: an address deploy@<host>: whose user 
   "4: a git address of another user than git is refused, naming its field" "$(seen scp)"
 jq '.repository.homepage = "see octocoders.io"' "$WORK/recorded.json" >"$WORK/recorded-bare-host.in"
 scrub recorded-bare-host
-judge "$([ "$(refused recorded-bare-host '.repository.homepage: a host outside a URL or an email (octocoders.io)')" = 0 ] && [ "$(grep -c '^scrub-github-fixture: refused: ' "$WORK/recorded-bare-host.err")" = 1 ] && echo 0 || echo 1)" \
+judge "$([ "$(refused recorded-bare-host '.repository.homepage: a host other than example.invalid (octocoders.io)')" = 0 ] && [ "$(grep -c '^scrub-github-fixture: refused: ' "$WORK/recorded-bare-host.err")" = 1 ] && echo 0 || echo 1)" \
   "4: the recorded body with one bare host is refused whole, naming that field alone" \
   "$(seen recorded-bare-host)"
 
