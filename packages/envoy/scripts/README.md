@@ -2616,3 +2616,100 @@ a minute, and what it proves is that a reader gets an answer on a real deploymen
 thing a person reads rather than a status a job reports. Run it by hand, or as the role proving a
 change to `going/`, to the answerer settings in `cmd/dispatch`, or to the three `going` routes, and
 paste its output: the frame lines are the evidence.
+
+## bus-split
+
+`scripts/bus-split` (Go) splits `internal/bus/nats.go` into files of package `bus` by reason to
+change, carries that split onto a branch that changed `nats.go` before it, and checks a change that
+holds it. Run it from `packages/envoy`:
+
+```bash
+go run ./scripts/bus-split split <repository root>
+go run ./scripts/bus-split check <before> <after>
+go run ./scripts/bus-split replay --base <B> --head <H> [--onto <U>]
+go run ./scripts/bus-split added <base> <head>
+```
+
+`split` reads `internal/bus/nats.go` and moves each top-level declaration, with its doc comment and
+the comment lines above it, byte for byte to the file `split.json` names for it: a function by its
+name, a method by `Receiver.Name`, and a `const`, `var` or `type` group by its first name. Each file
+gets the imports its declarations name, aliases kept, and is gofmt'ed, and the `srcs` of
+`internal/bus/BUILD.bazel` are written as Gazelle writes them. A declaration `split.json` names no
+file for, a new or a renamed one, stays in `nats.go` and prints `unassigned <key>`; a key `nats.go`
+lacks prints `absent <key>` and is no error, so a branch that replaced `untilStopped` with
+`serviceboot.FromStop` splits as it is and gets no `untilStopped` back. `split` writes into no file
+that exists but `nats.go` and `BUILD.bazel`. The table is built into the program, so a split is the
+one of the commit the program was built from.
+
+`check`, `replay` and `added` read revisions of the git repository the working directory is in,
+and change no checkout. `check` prints `move only` where the two revisions hold the same top-level
+declarations of package `bus`'s sources, each with the same text, and the same file at every other
+path but `internal/bus/BUILD.bazel`, the package's tests included; otherwise it prints each
+difference. The move-only commit's record is `go run ./scripts/bus-split check <its parent> <it>`.
+
+`added` prints each exported declaration of `internal/bus` and of `envoybus` that `<head>` has and
+`<base>` lacks and, for each of `bus`'s, the files of `packages/envoy` outside `internal/bus` that
+use it at `<head>`, tests left out. It fails an `envoybus` addition and a `bus` addition that no
+such file uses, and prints `each added operation has a caller` otherwise. A use is a name that a
+type check of the caller's package against `bus`'s own declarations resolves to the declaration, a
+method called on a value of `bus`'s type included, and, for a type, an expression that holds a
+value of it, as the result of an operation the file calls does; a call through an interface the
+caller declares is not one. `<base>` is the head's merge base with `main`, so what `main` already
+holds is not an addition.
+
+It exits 0 on success; 1 where `check` finds a difference, `replay` a change not kept, or `added` an
+addition without a caller; 2 where `replay --onto` meets a conflict; and 3 where it cannot run.
+`go run` reports each of those but 0 as exit 1, after the line `exit status <code>`: read that line,
+or build the program (`go build -o bus-split ./scripts/bus-split`) where a caller branches on the
+code. Its tests (`main_test.go`, on fixtures under `testdata/` and git repositories each test
+makes) run in the fifth leg of `envoy-go`.
+
+### Carrying the split onto an open branch
+
+A branch that changed `nats.go` before the split carries it with `replay`, in a checkout that holds
+the branch and `main`, with the program built from a commit that holds the split (the commit it is
+built from sets the table), here `main`:
+
+```bash
+git fetch origin main <branch>
+cd packages/envoy
+go run ./scripts/bus-split replay --base "$(git merge-base origin/main origin/<branch>)" \
+  --head origin/<branch> --onto origin/main
+```
+
+`replay` splits the branch's base B and head H, each in a directory of its own under `$TMPDIR` that
+holds package `bus`'s files, commits T(B), the split of B, on B and T(H), the split of H, on T(B),
+and prints both, each with its split's `unassigned` and `absent` lines. It compares the change from
+B to H with the change from T(B) to T(H), each top-level declaration and each file's imports (the
+split's files taken together as `nats.go`), and prints `feature: kept`, or each difference and
+exits 1. With `--onto U` it merges T(H) and U over T(B)
+(`git merge-tree --write-tree --merge-base T(B) U T(H)`). A clean merge becomes a commit with
+parents T(H) and U, printed `merge <commit>`, which the branch takes as its head
+(`git push --force-with-lease origin <commit>:<branch>`). A conflict prints `conflict <path>` for
+each path, writes no commit and exits 2.
+
+It resolves nothing: a conflict is a change the branch and U both made, which the branch's owner
+resolves by hand in the same merge, over the same three trees:
+
+```bash
+git checkout --detach <U>
+git cherry-pick --no-commit <T(H)>   # T(H)'s parent, T(B), is the merge's base
+# resolve each path replay printed, and git add it
+git commit-tree "$(git write-tree)" -p <T(H)> -p <U> -m "Merge <U> into the split of <H>"
+```
+
+A declaration the branch added that `split.json` names no file for stands in T(H)'s `nats.go` (its
+`unassigned` line); a commit after the merge moves it to the file of its reason to change.
+
+### Taking `main` forward after the split
+
+Where `main` changed `nats.go` since the branch that holds the split took it, `main` comes forward
+the same way, with `main`'s old and new heads as B and H and the branch's head as U:
+
+```bash
+go run ./scripts/bus-split replay --base <the old main> --head <the new main> --onto <this branch's head>
+```
+
+The old main is the split commit's parent, or the new main of the last such merge, since T(H)
+stands in the merge for the new main. Every conflict it prints is resolved by hand in that merge,
+as above, and the pull request body names each such merge.
