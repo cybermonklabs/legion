@@ -4,6 +4,7 @@ import {
   type InfiniteQueryObserverResult,
   infiniteQueryOptions,
   type NotifyOnChangeProps,
+  notifyManager,
   type QueryClient,
   QueryObserver,
   type QueryObserverResult,
@@ -179,6 +180,12 @@ function prepareHistoryReads(queryClient: QueryClient, issueKey: string): Histor
     current = snapshot(unreadFrom);
     for (const listener of listeners) listener();
   };
+  // An answer publishes in TanStack's notification task, as it tells every `useQuery` reader
+  // (`notifyManager`), not inside the task that parses it. Answers parsed in one run of tasks
+  // then draw the history once, after every task scheduled before the first of them, such as
+  // the next stage of a press's opening (`DETAILS_STAGES`). Activation and `update` publish at
+  // once.
+  const notified = notifyManager.batchCalls(publish);
   const configure = () => {
     log.setOptions(options.log);
     unreadBoundary.setOptions(options.unreadBoundary);
@@ -193,10 +200,10 @@ function prepareHistoryReads(queryClient: QueryClient, issueKey: string): Histor
       // applies the normal mount policy, rather than enabling a disabled fetching observer.
       configure();
       subscriptions = [
-        log.subscribe(publish),
-        unreadBoundary.subscribe(publish),
-        runs.subscribe(publish),
-        handoffs.subscribe(publish),
+        log.subscribe(notified),
+        unreadBoundary.subscribe(notified),
+        runs.subscribe(notified),
+        handoffs.subscribe(notified),
       ];
       publish();
     }

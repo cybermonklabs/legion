@@ -4,8 +4,10 @@ import { flushSync } from "react-dom";
 import type { HistoryDay, HistoryEntry } from "./history-model";
 
 /** How many entries the first slice of a draw across tasks draws (`useHistoryPaint`), in the task
- *  that draws the list: about a phone's screen of Details, the first the reader sees of it. */
-const FIRST_SLICE = 6;
+ *  that draws the list: more than a phone's screen of Details, so a history of that length is
+ *  drawn in that one commit, with no timer round trip behind Details' other tasks for its last
+ *  entries; a longer first page still draws the rest across tasks. */
+export const FIRST_SLICE = 16;
 
 /** How long each later slice of a draw across tasks works for (`useHistoryPaint`): it draws as
  *  many entries as fit in this long at the pace of the slice before it, at least one. The bound is

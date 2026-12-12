@@ -72,6 +72,7 @@ import { type AddressedTurn, HISTORY_HEADING_LANDED_EVENT } from "./history-land
 import { historyLogKey } from "./history-log";
 import { arriveInHistoryLog } from "./history-log-fixture";
 import { HISTORY_EXCLUDED_TYPES } from "./history-model";
+import { FIRST_SLICE } from "./history-paint";
 import { FOOT_BOX_ATTRIBUTE, FOOT_BOX_TEST_ID } from "./identity-block";
 import { presetPath } from "./issue-address";
 import { type MarginDrawer, useMarginDrawer } from "./margin-slot";
@@ -484,7 +485,8 @@ test("a history drawn across tasks lands on its heading once with its first entr
   }
 });
 
-test.each([4, 6, 12])(
+// The newer entries end before the first slice ends, exactly where it ends, and after it.
+test.each([4, FIRST_SLICE, FIRST_SLICE + 2])(
   "a sliced history keeps a day-ending unread divider exactly when the entry under it is drawn: %s newer entries",
   async (newer) => {
     const events = Array.from({ length: PAGE_SIZE + 5 }, (_, index) => ({
@@ -528,7 +530,7 @@ test.each([4, 6, 12])(
     );
     try {
       await waitFor(() => expect(drawnEntries()).toHaveLength(PAGE_SIZE));
-      expect(slices[0]?.entries).toBe(6);
+      expect(slices[0]?.entries).toBe(FIRST_SLICE);
       expect(new Set(slices.map((slice) => slice.entries)).size).toBeGreaterThan(1);
       const divider = slices.find((slice) => slice.entries > newer)?.divider ?? null;
       expect(divider).not.toBeNull();
