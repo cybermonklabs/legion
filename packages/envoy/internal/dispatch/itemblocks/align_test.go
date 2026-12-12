@@ -98,14 +98,16 @@ func TestAlignKeepsIdsAcrossASwitchToTheFallback(t *testing.T) {
 	ids, _ = Align(stored, next, counter, nil)
 	assertIDs(ids, "b1", "b2", "b4", "b3")
 
+	// A refused body splits at the parser's top-level blocks, so a loose list stays one block
+	// across the switch and keeps its id; only the HTML block is new.
 	stored, ids, counter = align(nil, "First.\n\n- a\n\n- b\n\nLast.", 1)
 	assertIDs(ids, "b1", "b2", "b3")
 	stored, ids, counter = align(stored, "First.\n\n- a\n\n- b\n\n<div>x</div>\n\nLast.", counter)
-	assertIDs(ids, "b1", "b4", "b5", "b6", "b3")
+	assertIDs(ids, "b1", "b2", "b4", "b3")
 	_, ids, counter = align(stored, "First.\n\n- a\n\n- b\n\nLast.", counter)
 	assertIDs(ids, "b1", "b2", "b3")
-	if counter != 7 {
-		t.Errorf("counter = %d, want 7", counter)
+	if counter != 5 {
+		t.Errorf("counter = %d, want 5", counter)
 	}
 }
 

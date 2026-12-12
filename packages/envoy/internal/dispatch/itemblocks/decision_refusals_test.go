@@ -288,13 +288,11 @@ var decisionRefusalRows = []struct {
 		reason:  "unsupportedDirective: malformedDirectiveReason (an unknown :::note container)",
 		trigger: "an unknown :::note container, the ask block standing inside it",
 		body:    "Some **bold** text\n\n:::note\n:::ask{urgency=\"med\"}\nWhich transport should we expose?\n\n- REST: the platform's own\n- gRPC: streaming\n:::\n:::\n",
-		// The `:::note` line carries no attributes, so this parser opens no container on it and
-		// the ask block is a top-level block of its own, the third: the browser's parser
-		// opens its note container there and draws the card inside it, at the body's second block.
-		// Both draw the one card, which is what the body is refused for; the place they name it at
-		// is the place each of them reads the body to hold it.
-		position:  3,
-		blockType: "ask",
+		// The editor's parser, which reads the body, opens its note container on the `:::note`
+		// line, so the ask block stands inside it and the card is drawn in the body's second
+		// block, the note. The body is refused for that card, at the place the parser reads it.
+		position:  2,
+		blockType: "note",
 	},
 	{
 		reason:    "unsupportedDirective: malformedDirectiveReason (an opening line carrying no attributes)",
