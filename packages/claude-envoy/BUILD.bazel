@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
 
 _PACKAGE = glob(
     ["**"],
@@ -89,25 +89,57 @@ bun_script_test(
     script = "verify-build",
 )
 
-# Job claude-envoy (unit claude-envoy/claude-envoy): the test script (`bun run test`), after the
-# build its tests read (_BUILT), with LEGION_E2E on, which runs
-# tests/agent-stream-reply-grant.test.ts's NATS image
-# under the runner's Docker. tests/answers-claude.test.ts runs the pinned Claude Code
+# Each command of the package's test script has its own target, so Bazel's JUnit flags reach both.
+_SAME_TEST_SCRIPT = same_test_script(
+    "packages/claude-envoy",
+    "bun run test:main && bun run test:open-asks",
+)
+
+# Job claude-envoy (unit claude-envoy/claude-envoy): the test script's first command
+# (`bun run test:main`): four workers after the build its tests read (_BUILT). With LEGION_E2E on,
+# tests/agent-stream-reply-grant.test.ts runs the NATS image under the runner's Docker.
+# tests/answers-claude.test.ts runs the pinned Claude Code
 # (LEGION_TEST_CLAUDE, which --config=ci passes) and tests/send-arguments.test.ts a row under
-# zsh, each refusing on GitHub Actions without it. The script runs every test file, so
-# tests/build-inputs.test.ts too, which holds the bundles' reads to paths inside the repository's
-# root: the store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard
-# links and the runner's Docker daemon are outside the sandbox's mounts, so the target runs
-# outside it.
+# zsh, each refusing on GitHub Actions without it. This command excludes open-asks-hook.test.ts;
+# bun_test_open_asks runs that file alone. The file stays in this copy because
+# tests/transpiler-cache.test.ts reads every test file's child processes. Both targets reserve all
+# four CPUs (cpu:4), so Bazel cannot run their tests beside each other on the job's four-CPU runner.
+# tests/build-inputs.test.ts holds the bundles' reads to paths inside the repository's root: the
+# store is inside the copy (store_in_copy), as in bun_test_build_inputs below. Its hard links and
+# the runner's Docker daemon are outside the sandbox's mounts, so the target runs outside it.
 bun_test(
     name = "bun_test",
     timeout = "long",
-    srcs = glob(["**/*.test.ts"]),
-    before = _BUILT,
-    data = _TEST_DATA,
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = ["tests/open-asks-hook.test.ts"],
+    ),
+    before = _SAME_TEST_SCRIPT + _BUILT,
+    data = _TEST_DATA + ["tests/open-asks-hook.test.ts"],
     env = {"LEGION_E2E": "1"},
+    script = "test:main",
     store_in_copy = True,
     tags = [
+        "cpu:4",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The test script's second command: the open-asks hook's broker-route and large-summary rows have
+# a calibrated load ceiling because the production Dispatch read ends at 3 s, before a starved
+# credential trade may finish (the file's BROKER_ROUTES and large-summary comments). Run the file
+# alone, without changing any bound. Reserving all four CPUs keeps the parallel lane off the
+# runner while this target runs. It executes hooks from source and needs no _BUILT.
+bun_test(
+    name = "bun_test_open_asks",
+    timeout = "long",
+    srcs = ["tests/open-asks-hook.test.ts"],
+    before = _SAME_TEST_SCRIPT,
+    data = _TEST_DATA,
+    script = "test:open-asks",
+    tags = [
+        "cpu:4",
         "no-sandbox",
         "requires-network",
     ],
