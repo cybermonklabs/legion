@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type GateReset struct {
@@ -59,6 +60,9 @@ const projectIssues = `issue in (select key from issues where project = $1)`
 // the time each seed is due.
 func ResetGatesAfterEarlierRelease(ctx context.Context, tx pgx.Tx, store Store, project string, steps []DesignStep,
 	now time.Time) (GateReset, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return GateReset{}, err
+	}
 	var reset GateReset
 	var marked bool
 	err := tx.QueryRow(ctx, `select id, exists (select 1 from design_gate_verdict_boots where boot = daemon_boot.id)

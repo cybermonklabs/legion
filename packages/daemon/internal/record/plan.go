@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The plan of an issue is three tables (store migration 20261117034837_issue_plans): the versions
@@ -1044,6 +1045,9 @@ func (s *Postgres) KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]Key
 // database is shared by every project's daemon. The state's projection reads it once for every
 // issue it serves.
 func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
 		join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
 		where issues.project = $1

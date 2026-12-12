@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // RankLess compares Dispatch board ranks as bytes, then breaks ties by issue key.
@@ -1154,6 +1155,9 @@ func gatesOf(ctx context.Context, tx pgx.Tx, store Store, roots []string, steps 
 // word. Read over both, one issue reads one word wherever it is read (C1 of
 // dispatch://INFRA-3107). It costs no further read: the keys join one Gates call.
 func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep) (LineFacts, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return LineFacts{}, err
+	}
 	lifecycles, err := ReadLifecycles(ctx, tx, store, project, issues)
 	if err != nil {
 		return LineFacts{}, err
@@ -1215,6 +1219,9 @@ func ReadLineFacts(ctx context.Context, tx pgx.Tx, store Store, project string, 
 func ReadLineFactsUnder(ctx context.Context, tx pgx.Tx, store Store, project string, issues []Issue, steps []DesignStep,
 	rule SlotRule,
 ) (LineFacts, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return LineFacts{}, err
+	}
 	facts, err := ReadLineFacts(ctx, tx, store, project, issues, steps)
 	if err != nil {
 		return LineFacts{}, err

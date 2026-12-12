@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PauseStopEnd is how a pause's stop of one role ended (project_pause_stops.ended_as).
@@ -219,6 +220,9 @@ func RecordPauseStopTx(ctx context.Context, tx pgx.Tx, rec PauseStopRecord) (boo
 // OpenPauseStopsTx are pause's open stops through tx's snapshot, oldest first: the claims whose
 // stop the pause still waits on, which the state names (decision 25).
 func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+pauseStopColumns+` from project_pause_stops
 		where pause_id = $1 and ended_at is null order by id`, pause)
 	if err != nil {
@@ -243,6 +247,9 @@ func OpenPauseStopsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseStop,
 // that runs again, is not the resume's to launch. held's project is its Dispatch key, as the stops
 // and the issues table hold it.
 func (s *Store) OwedLaunchesWithNoIssueRecord(ctx context.Context, held Pause) ([]claim.Token, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	var tokens []string
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select distinct s.claim from project_pause_stops s
