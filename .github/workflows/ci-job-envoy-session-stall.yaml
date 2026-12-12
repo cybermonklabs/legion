@@ -46,28 +46,12 @@ jobs:
     name: envoy-session-stall-share
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
-    services:
-      postgres:
-        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
-        env:
-          POSTGRES_PASSWORD: ci
-        ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
-        options: >-
-          --shm-size=1g
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-start-period 60s
-          --health-start-interval 1s
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
+      GOFLAGS: -trimpath
       LEGION_E2E_ENVOY_STACK: "1"
       LEGION_E2E_DISPATCH_STACK: "1"
-      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: envoy-session-stall/envoy-session-stall
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,8 +66,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # go-envoy: the listener and natsd build below uses the same cache as envoy-e2e-local's
-      # e2e-local.sh.
+      # Restore the host-Go action cache before the prebuilds.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -92,34 +75,20 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      # The settings the service's command: line asks for, read back from the server; why each one
-      # is .github/scripts/postgres-service-settings.sh's header.
-      - name: Read the service's settings back
-        timeout-minutes: 2
-        env:
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      - name: Check the service allows this lane's Dispatch processes
-        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
-      # The Go commands of packages/envoy the suites below build that the go-envoy entry does not
-      # hold: the Dispatch server (the Dispatch suites), the NATS auth service (the broker
-      # credential tests), the secrets broker, the cluster token issuer, the airlock's authority
-      # and fronts and agent-secrets (the three CI-result suites), and ci-report and spec-check (the
-      # fixture CI job's suite). It compiles each once, before any suite starts, so that no suite compiles one
-      # beside rows that read real clocks; each suite then links what it builds from this run's
-      # build cache. A go build of more than one main package links each and writes no binary.
+      # Warm eight commands before the suites start: seven with the job's flags, calloutd without.
+      # The multi-package build writes no binary; calloutd's single-package link goes to /dev/null.
       - name: Build once the Go commands the suites below build
-        run: go build ./cmd/dispatch ./internal/testnats/cmd/calloutd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
+        run: |
+          go build ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/cipher ./cmd/ci-report ./cmd/spec-check
+          GOFLAGS='' go build -o /dev/null ./internal/testnats/cmd/calloutd
         working-directory: packages/envoy
-      # Link natsd and the listener once before the suites start. The four Envoy-stack suites, the
-      # newer-subject delivery suite, the role topics suite and the role takeover smoke start both
-      # binaries from the same directory.
-      # Without `LEGION_ENVOY_STACK_BIN`, each stack builds its own binaries, which takes longer
-      # and uses CPU beside rows that read real clocks (packages/envoy-client/test/envoy-stack.ts).
+      # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
+      # Link the two binaries once into the directory the Envoy stacks reuse.
       - name: Build natsd and the listener the Envoy stacks start
         env:
+          # Reuse the untrimmed objects restored by go-envoy.
+          GOFLAGS: ''
           LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         run: go build -o "$LEGION_ENVOY_STACK_BIN/" ./internal/testnats/cmd/natsd ./cmd/listener
         working-directory: packages/envoy
@@ -131,8 +100,9 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
-      # Runs the reached session-stall Bun suites and role takeover smoke through Bazel (each
-      # no-sandbox target reads the warmed Go build cache and this job's Postgres service).
+      # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
+      # Runs the reached session-stall Bun suites and role takeover smoke through Bazel.
+      # Dispatch-stack targets own PostgreSQL; their inner Bun runner activates go_workspace.
       # LEGION_ENVOY_STACK_BIN (--test_env) names the directory the step "Build natsd and the
       # listener the Envoy stacks start" linked the two into, so the four stall suites, the
       # newer-subject delivery suite, the role topics suite and the smoke start them and build

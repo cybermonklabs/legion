@@ -75,7 +75,7 @@ Without either opt-in, `tests3` keeps its container route.
 ## Declared tools and service inputs
 
 `//bazel/tools:defs.bzl` exports `tool_attributes(names)`, returning `data` and `env` for a target.
-Merge those fields into the target and put `--run_under=//bazel/tools:with_tools` in that suite's Bazel flags.
+Merge those fields into the target and activate the wrapper through the suite or runner routes below.
 The wrapper is not a global setting.
 The Go `go_test` and `go_test_part`, shell `harness_test` and `step_test`, and Bun `bun_test` and `bun_script_test` macros accept `tools = [...]` and merge those fields for the caller.
 When `data` is omitted, a Go part with no `tools` drops only data added solely for its base target's tools and keeps caller-owned data.
@@ -83,8 +83,16 @@ A part naming tools keeps the base data.
 Explicit `data` replaces inherited data, with the package's `all_files`, `//:bazel_pins` and the part's own tool data added.
 Tool activation is never inherited; each part activates only the tools it names.
 Service-wrapped Go bases keep the same part-data rules and service wrapper; inherited attributes come from the inner Go test, except tags from the public target.
-Declaring `tools` supplies runfiles and environment metadata; the suite must still pass `--run_under=//bazel/tools:with_tools` to activate them, or a checkout harness passes `--with-declared-tools` immediately after its script.
-That `bazel/sh/checkout.sh` option runs the declared `//bazel/tools:with-tools.sh` runfile around the unchanged native command; the database-skips, callout-check and Stage 1 targets use it so the job's outer Go CPU recorder remains in place.
+Declaring `tools` supplies runfiles and environment metadata; a suite normally passes `--run_under=//bazel/tools:with_tools` to activate them, or a checkout harness passes `--with-declared-tools` immediately after its script.
+That `bazel/sh/checkout.sh` option runs the declared `//bazel/tools:with-tools.sh` wrapper around the unchanged native command; the database-skips, callout-check and Stage 1 targets use it so the job's outer Go CPU recorder remains in place.
+For a service-wrapped Bun target with tools, the macro declares that same wrapper and passes `--with-declared-tools` as the first runner option, after the Bun, install and directory arguments.
+The runner consumes the option and executes the wrapper around itself with the option removed, after `svcinit` has supplied tool metadata and before the copy, `before` script or Bun command starts.
+An outer `--run_under` alone cannot activate those tools because it runs before `svcinit` supplies the inner environment.
+
+`//bazel/bun:service_tools_test` exercises this boundary with core-only NATS and real Go builds from both its `before` script and its Bun command.
+Both consumers compile against the declared offline proxy, publish and receive a message through the owned server, and check a refusing ambient-host-Go control.
+The test retains their compiler, proxy, module-cache and service results in `service-tools-receipts.json`.
+
 The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`, `omp_release` and `postgresql`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
@@ -118,11 +126,11 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
   Downloads occur only during repository materialization; no second version or URL lock table is maintained.
   Targets still declare their own source and overlay inputs.
 
-  With `--run_under=//bazel/tools:with_tools`, `LEGION_TOOL_DIRS` resolves `LEGION_GO_WORKSPACE_PROXY` from the proxy's `ROOT` runfile to its directory.
+  `with-tools.sh` resolves `LEGION_GO_WORKSPACE_PROXY` from the proxy's `ROOT` runfile to its directory through `LEGION_TOOL_DIRS`.
   The wrapper selects only that `file://` proxy, sets `GOTOOLCHAIN=local`, `GOENV=off` and `GOSUMDB=off`, and clears private/direct-proxy exemptions.
   Each invocation gets a fresh writable `GOMODCACHE` and `GOPATH` under `TEST_TMPDIR`, outside the real checkout.
   An existing writable `GOCACHE` remains a derived action cache; otherwise the wrapper gives it a directory under the same temporary root.
-  The wrapper leaves overlay flags intact and lets Go discover the command's own workspace, including a copied checkout or worktree.
+  The wrapper leaves overlay flags and caller `GOFLAGS` intact and lets Go discover the command's own workspace, including a copied checkout or worktree.
   Missing modules fail against the file proxy without network or direct fallback.
   The existing `go` tool does not enable this policy.
 
@@ -171,6 +179,8 @@ Service connection addresses remain ordinary connection settings, never proof th
 
 `LEGION_RUNNER_TOOLS` also covers native shell utilities (including `env`, `id`, `timeout`, `realpath`, `cat` and `tail`), `jj`, Node, tmux, the `LEGION_TEST_OMP` executable and dedicated install payload, Python and libpq, and stable Docker engine settings including its build commit.
 The runner inventory includes shell pipeline producers such as `yes`, which Pi Envoy's typed-shell suite runs for real endless output.
+CI-results' `placeholderOf` runs the actual `printenv` command to read `DISPATCH_RESULTS_TOKEN`.
+The selected executable's bytes and its loader-resolved library bytes enter the same Runner identity.
 Python payloads include the selected interpreter's complete stdlib and extension trees plus the optional PyYAML package tree; the stdlib walk excludes site-package trees and derived bytecode caches.
 Native C inputs include compiler-selected helpers, startup objects, linker-script dependencies and ordered system header search payloads, including precompiled headers.
 Each header entry retains the compiler-reported root's order and spelling separately from its fully resolved directory.
@@ -222,6 +232,12 @@ It leaves the directory and any other process's claims intact for their owner to
 With no `--nats-claim-dir`, native developer runs keep the shared `/tmp/legion-loopback-hosts-<uid>` registry and its restart exclusion; their claims remain for a later run to sweep after the owning script exits.
 The option does not relocate the stack's `WORK_DIR`, whose Unix sockets still use its existing short-path temporary directory.
 Stage 1 receives its password-authenticated TCP URL through `{"LEGION_E2E_PG_DSN": "postgres"}` and still builds and checks the actual checkout.
+
+The Dispatch-stack targets in `packages/envoy-client/BUILD.bazel` (`bun_test_ci_results`, `bun_test_ci_report` and the generated `bun_test_<lane>` rows) each own PostgreSQL and export only `DISPATCH_TEST_DATABASE_URL`.
+Their native helpers still create and drop their own databases, stop their Dispatch and broker processes, and build the real Go commands from each target's source inputs.
+Each target declares `go_workspace`; its service-wrapped Bun runner activates `//bazel/tools:with-tools.sh` after receiving tool metadata, so the `before` script and every native Go build inherit the declared SDK and offline workspace proxy.
+Caller Go flags are target-scoped inputs: declare `env_inherit = ["GOFLAGS"]` only on targets that consume them.
+Do not set a global `--test_env=GOFLAGS` for unrelated tests.
 
 Owned PostgreSQL defaults to `pg_textsearch.compress_segments=off`.
 PostgreSQL readiness reads `server_encoding`, the database's collation and ctype, `max_connections`, `shared_preload_libraries`, `pg_textsearch.compress_segments`, ICU collation availability, and the available `vector` and `pg_textsearch` extension versions.
@@ -278,7 +294,7 @@ The target also declares `LEGION_E2E_DISPATCH_STACK=1`, so controller-start-omp.
 A partially configured dedicated pair fails instead of mixing in the core server or falling back to Docker.
 Outside that dedicated mode, native developer runs retain their complete `LEGION_TEST_*` pair or the rig's own service containers.
 The OMP suites keep core-only NATS, including their real JetStream probe and its two intentional skips.
-Main activates `go_workspace`, `postgresql` and `omp_release` before Bun imports; selected-checkout, label and overlay builds remain real Go commands.
+The main lane's service-wrapped Bun runner activates `go_workspace`, `postgresql` and `omp_release` before Bun imports; selected-checkout, label and overlay builds remain real Go commands.
 The existing `pi-legion/pi-legion` job preloads the real Docker judge image and prepares image/settings JSON; the configured action does not yet consume those outputs.
 Its preparation script reads `rig.sh judge-inputs`, whose argument templates use the same builder as real judge execution and identify generated paths, prompt/key contents, connection coordinates and row parameters as runtime-input roles.
 Main and score run once through the configured catalog; scheduled daily comparison registration remains pending.
@@ -293,7 +309,7 @@ Without services, `sh_test` expands Make variables, so the Bun macro doubles scr
 
 Service ownership and tool activation are separate.
 For example, `services = ["postgres"]` starts a server, while `tools = ["postgresql"]` declares the client programs a test may run.
-A suite using those tools activates the shared helper through `checkout.sh --with-declared-tools` or passes:
+A service-wrapped Bun target with tools activates `with-tools.sh` in its inner runner; a checkout harness uses `checkout.sh --with-declared-tools`, and other suites pass:
 
 ```sh
 bazel test --run_under=//bazel/tools:with_tools //path/to/package:test_target

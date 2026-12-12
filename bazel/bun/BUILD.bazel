@@ -1,3 +1,32 @@
+load(":defs.bzl", "bun_test")
+
+# Exercise svcinit's actual child environment, not only the declaration's tool metadata.
+bun_test(
+    name = "service_tools_test",
+    timeout = "long",
+    srcs = ["service-tools.test.ts"],
+    before = "bun bazel/bun/service-tools-fixture.ts \"before:$BUN_SERVICE_TOOL_SENTINEL\"",
+    bun_args = [
+        "--timeout",
+        "120000",
+        "service-tools.test.ts",
+    ],
+    data = ["service-tools-fixture.ts"],
+    env = {
+        "BUN_SERVICE_TOOL_SENTINEL": "service $ value",
+        "GOROOT": "/undeclared-host-go-sdk",
+    },
+    install = False,
+    output_files = ["service-tools-receipts.json"],
+    script = None,
+    services = ["nats_core"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+    tools = ["go_workspace"],
+)
+
 exports_files(
     [
         "finalize-cyclic-bins.mjs",

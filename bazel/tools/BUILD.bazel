@@ -2,7 +2,7 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/sh:defs.bzl", "harness_test")
 load(":defs.bzl", "go_sdk_tool")
 
-# Selected only by a suite's own --run_under flag.
+# Suite --run_under entry; checkout and service-wrapped Bun runners call with-tools.sh below.
 sh_binary(
     name = "with_tools",
     srcs = ["with-tools.sh"],

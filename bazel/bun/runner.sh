@@ -7,10 +7,12 @@
 # sandbox holds nothing. The copy's real paths stay in $TEST_TMPDIR/ws.
 #
 # Usage (the macros write it):
-#   runner.sh <bun> <@bun_deps package.json, or -> <directory> [option...] -- <command...>
+#   runner.sh <bun> <@bun_deps package.json, or -> <directory> [--with-declared-tools] [option...] -- <command...>
 # The first two are runfiles paths; `-` runs with no install (no node_modules). The directory is
 # the one, from the root, the command runs in. A command whose first word is `bun` runs the
 # pinned Bun. Options:
+#   --with-declared-tools first after <directory>: activate the declared helper after svcinit has
+#                         supplied tool metadata, before copying files or running `before`
 #   --junit               append Bun's JUnit reporter, writing Bazel's $XML_OUTPUT_FILE, to the
 #                         command (one `bun test`, or a `bun run` of a script that is one `bun
 #                         test`: Bun gives the flags to the script's last command), as
@@ -32,6 +34,15 @@
 # $BUN_RUNNER_BEFORE, when set, is a bash script that runs from the copy's root before the
 # command, with the same environment: a step a target's tests need first (a build in the copy).
 set -euo pipefail
+
+if [ "${4:-}" = --with-declared-tools ]; then
+  helper=$TEST_SRCDIR/_main/bazel/tools/with-tools.sh
+  if [ ! -f "$helper" ]; then
+    echo "runner.sh: --with-declared-tools requires //bazel/tools:with-tools.sh in data" >&2
+    exit 2
+  fi
+  exec bash "$helper" bash "$0" "$1" "$2" "$3" "${@:5}"
+fi
 
 bun="$TEST_SRCDIR/$1"
 deps_manifest=$2

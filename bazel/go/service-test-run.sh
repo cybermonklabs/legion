@@ -4,9 +4,9 @@
 # binary `<name>_inner` with the arguments and the environment svcinit hands it, which are the
 # service_test's, each server's URL among them.
 #
-# Where GO_CPU_DIR is set (.github/actions/bazel-test's go-cpu-exec input) it runs the binary
+# Where GO_CPU_DIR is set (the unit's run_under in .github/ci/configurations.json), it runs the binary
 # through .github/scripts/go-cpu-exec.py --bazel, so the CPU record holds a row of the Go binary
-# alone: the job's --run_under wraps svcinit, which the wrapper runs with no row, since it is no
+# alone: the unit's --run_under wraps svcinit, which the wrapper runs with no row, since it is no
 # rules_go test, and the servers are svcinit's children, not the binary's. Otherwise it execs the
 # binary. Both paths are runfiles of the target (SERVICE_TEST_INNER, SERVICE_TEST_GO_CPU_EXEC).
 set -euo pipefail
