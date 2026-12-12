@@ -1745,6 +1745,50 @@ async function expectTurnLine(
   await expectHandOnInMenu(page, card, named, check);
 }
 
+/** Checks the answer line of an open question that offers options while no option is picked:
+ *  the card's split action asks back until an option is picked, so the card draws no Answer,
+ *  one Ask back (that action, with no second one beside it) and one Decline to answer
+ *  (`useAskCardMenu`'s `asksBack`; `AskBody.test.tsx`, "on a question that offers options the
+ *  action reads Ask back until an option is picked"). */
+async function expectNoAnswerBeforePick(
+  card: Locator,
+  named: string,
+  check: typeof expect = expect
+): Promise<void> {
+  for (const [name, count] of [
+    [ASK_FORM_WORDS.answer, 0],
+    [ASK_FORM_WORDS.ask_back, 1],
+    [ASK_DECLINE_WORDS.decline, 1],
+  ] as const) {
+    await check(
+      card.getByRole("button", { exact: true, name }),
+      `${named}: ${count === 0 ? "no" : "one"} ${name} before a pick`
+    ).toHaveCount(count);
+  }
+}
+
+/** Picks the first option of the open question `askId` in `card` with a press on its radio, as
+ *  the reader picks it, and checks that the pick sends no answer: it makes the card's action
+ *  Answer, and the answer goes only when the reader presses it. */
+async function pickFirstOption(
+  page: Page,
+  card: Locator,
+  askId: string,
+  named: string,
+  check: typeof expect = expect
+): Promise<void> {
+  const sent = watchWrites(page, "POST", `/api/v1/asks/${askId}/answer`);
+  const option = card.locator("[data-ask-option]").first();
+  await check(option, `${named}: the first option`).toBeVisible();
+  // A soft read above waited for the option; this says whether that wait held.
+  if (!(await option.isVisible())) return;
+  await option.click();
+  await check(option, `${named}: the first option, picked`).toBeChecked();
+  // One frame and one task after the pick, a write the press started has gone out.
+  await frameAndTask(page);
+  check(sent, `${named}: the pick sends no answer`).toEqual([]);
+}
+
 /** The card the Inbox's reading column draws for `askId`. */
 function inboxCard(page: Page, askId: string): Locator {
   return page.locator(`[data-ask-card="${askId}"]`).filter({ visible: true }).first();
@@ -2061,9 +2105,11 @@ test("row 12: the card draws the question, its options, the thread and then the 
   page,
 }) => {
   // Open questions on the five places, each in both orders - the one handed to bob on four,
-  // and absent from her Dashboard - plus a hand-on held in each place. Each Inbox layout also
-  // reads and replies to its own settled question, then reads that reply in Threads; each issue
-  // page place reads a settled question of its own; and the approval request is read everywhere.
+  // and absent from her Dashboard - plus a hand-on held in each place. Each open question offers
+  // options, so its card draws no Answer until the reader picks one (`readCard`). Each Inbox
+  // layout also reads and replies to its own settled question, then reads that reply in Threads;
+  // each issue page place reads a settled question of its own; and the approval request is read
+  // everywhere.
   test.slow();
   const open = await seedOpenAsk({ replies: 3 });
   const turns = await seedTurnLines();
@@ -2075,10 +2121,20 @@ test("row 12: the card draws the question, its options, the thread and then the 
     [turns.handedBack, { handedOnBy: "bob", label: null }],
     [turns.othersTurn, { handedOnBy: "alice", label: `${ASK_LINE_WORDS.waiting_on} bob` }],
   ];
+  /** The open questions whose first option the row has picked in this tab (`readCard`). */
+  const picked = new Set<string>();
   /** Reads one card whole, in both thread orders: the open question's parts, with the turn line
    *  `turn` names, or the settled question's record and its reply box. `disclosure` is a place
    *  that draws a settled question's reply box behind its own Write a reply, opened already,
-   *  whose box is that control and its composer (`expectDisclosureBesideNewest`). */
+   *  whose box is that control and its composer (`expectDisclosureBesideNewest`).
+   *
+   *  An open question is read in both orders before a pick: no Answer, one Ask back and one
+   *  Decline to answer (`expectNoAnswerBeforePick`). Its first option is then picked, which sends
+   *  nothing (`pickFirstOption`), and its parts are read in both orders after the pick. A pick is
+   *  the ask's draft, which the tab keeps for every card of the ask, on every page and through a
+   *  reload (`inbox/answer-drafts.ts`), and no press takes back the pick of a single choice. So
+   *  the reading before a pick runs at the first place that reads the question (`picked`), and
+   *  every later place draws the pick made there. */
   const readCard = async (
     askId: string,
     where: string,
@@ -2087,6 +2143,17 @@ test("row 12: the card draws the question, its options, the thread and then the 
     disclosure = false
   ): Promise<void> => {
     const card = inboxCard(page, askId);
+    if (!settledHere) {
+      if (!picked.has(askId)) {
+        for (const order of ["oldest", "newest"] as const) {
+          const named = `${where}, the open question, ${order} first`;
+          await readInOrder(card, order, named);
+          await expectNoAnswerBeforePick(card, named);
+        }
+      }
+      await pickFirstOption(page, card, askId, `${where}, the open question`);
+      picked.add(askId);
+    }
     for (const order of ["oldest", "newest"] as const) {
       const named = `${where}, ${settledHere ? "the settled question" : "the open question"}, ${order} first`;
       await readInOrder(card, order, named);
@@ -5433,16 +5500,34 @@ const CARD_FIELDS: readonly CardField[] = [
     shapes: SHAPES,
   },
   {
-    // The source line: the asker's name, "for ‹owner›" where there is one (no seeded session
-    // acts for anybody), and "asked ‹age›".
-    check: ({ named, page, scope }) =>
-      soft(
-        scope
-          .locator(":is(p, div)")
-          .filter({ has: page.locator("time"), hasText: /\S.*\basked\b/ })
-          .first(),
-        named
-      ).toBeVisible(),
+    // The byline, read part by part in its own marks: the asker's name in `[data-byline-asker]`,
+    // the word "asked" alone in `[data-byline-asked]` (after the dot it draws hidden from a
+    // screen reader), and in `[data-byline-time]` a `time` whose `datetime` is a date. Each seed
+    // is asked by a session with no title, which acts for nobody, so the name is the word for
+    // an agent nothing names: the card's own in the Inbox (`AskAgent`'s `unnamedAs`), the page's
+    // inside the new page's `NoTooltips` (`drawnSessionName`). The marks are read, and not the
+    // line's text, because they stand side by side with no space between them: the line's text
+    // runs "An agent·askedjust now", where a pattern for the word "asked" finds no word.
+    check: async ({ host, named, page, scope }) => {
+      const asker =
+        host === "dashboard" ? CONTROL_LABELS.unnamed_author : ASK_CARD_WORDS.unnamed_agent;
+      const byline = scope
+        .locator("[data-ask-byline]")
+        .filter({ visible: true })
+        .filter({ has: page.locator("[data-byline-asker]").getByText(asker, { exact: true }) })
+        .filter({
+          has: page.locator("[data-byline-asked]", {
+            hasText: new RegExp(`^\\W*${ASK_LINE_WORDS.asked}$`),
+          }),
+        })
+        .filter({ has: page.locator('[data-byline-time] time[datetime]:not([datetime=""])') })
+        .first();
+      await soft(byline, named).toBeVisible();
+      // The soft read above waited for the byline; this says whether that wait held.
+      if (!(await byline.isVisible())) return;
+      const at = await byline.locator("[data-byline-time] time").first().getAttribute("datetime");
+      expect.soft(Date.parse(at ?? ""), `${named}: its time's datetime, a date`).not.toBeNaN();
+    },
     name: "who asked, for whom, and when",
     shapes: SHAPES,
   },
@@ -5526,7 +5611,15 @@ const CARD_FIELDS: readonly CardField[] = [
     shapes: OPEN_SHAPES,
   },
   {
-    check: async ({ named, scope, shape }) => {
+    // An approval request's Approve and Request changes, with no Other. A question's options,
+    // Other and the box, and its answer line on each side of a pick: the split action asks back
+    // until an option is picked, so before the pick the card draws no Answer, one Ask back and
+    // one Decline to answer, and after a pick of its first option, which sends nothing, Answer,
+    // Ask back and Decline to answer. A pick is the ask's draft, which the tab keeps for every
+    // card of the ask (`inbox/answer-drafts.ts`), and no press takes back the pick of a single
+    // choice: the first host a case opens each ask in (`CARD_HOSTS`) reads the card before the
+    // pick, and the host read after it draws the pick made there.
+    check: async ({ host, named, page, scope, seed, shape }) => {
       const button = (name: string) => scope.getByRole("button", { exact: true, name }).first();
       if (shape === "approval") {
         for (const name of ["Approve", "Request changes"]) {
@@ -5543,6 +5636,8 @@ const CARD_FIELDS: readonly CardField[] = [
           `${named}: Other`
         ).toBeVisible();
         await soft(scope.locator("[data-ask-answer]").first(), `${named}: the box`).toBeVisible();
+        if (host === CARD_HOSTS[0]) await expectNoAnswerBeforePick(scope, named, soft);
+        await pickFirstOption(page, scope, seed.askId, named, soft);
         for (const name of [
           ASK_FORM_WORDS.answer,
           ASK_FORM_WORDS.ask_back,
@@ -7319,11 +7414,13 @@ async function expectKindOnce(pane: Locator, named: string): Promise<void> {
 
 /** Reads that the card's own "⋯" in the phone's reading view does not hold what answers the
  *  approval, opened and closed in turn (PreviewSmoke's smoke-inbox-approval-more-menu-390-png,
- *  where Approve and Request changes stand behind "⋯"). */
+ *  where Approve and Request changes stand behind "⋯"). The card draws its "⋯" at every width:
+ *  its frame head holds it whenever the menu has an item (`AskFrameHead.tsx`'s `AskMoreMenu`),
+ *  and an approval a session asked always has one, the session's Copy ID. So the row asserts
+ *  that the "⋯" is drawn before it opens it, and fails where it is not. */
 async function expectNotBehindAMenu(page: Page, named: string): Promise<void> {
   const opener = page.locator("[data-ask-more]").filter({ visible: true }).first();
-  // A page that draws the item with no "⋯" hides nothing behind one.
-  if ((await opener.count()) === 0) return;
+  await expect(opener, `${named}: the card's ⋯ is drawn`).toBeVisible();
   await opener.click();
   const menu = page.locator("[data-ask-more-menu]").first();
   await expect(menu, `${named}: the card's ⋯ opens`).toBeVisible();
