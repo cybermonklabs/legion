@@ -4,10 +4,11 @@
 # (README.md).
 #
 #   bash run.sh --base <rev> [--head <rev|dir>] [--stage 1|2] [--counts-only] [--out <dir>]
-#       [--sets corpus,splices,inventories,generated,tests] [--inputs <file.jsonl>]
+#       [--sets corpus,splices,inventories,generated,tests,operations] [--inputs <file.jsonl>]
 #       [--shards <n>] [--engine auto|host|headless] [--negative-control]
 #   bash run.sh --production --base <rev> [--head <rev|dir>] [--stage 1|2]
-#       [--scratch <dir>] [--budget <seconds>]
+#       [--scratch <dir>] [--budget <seconds>] [--workers <n>] [--job]
+#   bash run.sh --sizes [--scratch <dir>] [--budget <seconds>] [--job] [--explain]
 #
 # --base and --head are git revisions of this repository (a jj commit id is one), or for --head a
 # directory holding a checkout with `bun install` done; --head defaults to this checkout. Stage 1
@@ -25,18 +26,28 @@
 # and reads. It exits 0 with the totals once every text is read, and removes the scratch
 # directory then. However an invocation ends, the files that hold texts go first. It prints counts
 # only, every name from the closed vocabulary of closed.ts. It needs the read-only login of
-# Dispatch's database, which only INFRA's pods hold (README.md, "Production").
+# Dispatch's database, which only INFRA's pods hold (README.md, "Production"). --workers runs
+# that many pipelines at once, where the measured memory allows (1 by default; a count above 1
+# only as INFRA approved it). --job lifts the 170-second cap on --budget, for a Job whose
+# whole-run limit INFRA approved; without it, a budget above 170 seconds is for a scratch
+# database alone.
 #
-# Needs go, bun, jq, git and split. Where clang is on PATH (or CC names a compiler), the head's
-# dump builds with CGO_ENABLED=1, CC and CXX, as a head whose pmdoc runs the engine through cgo
-# needs; ENGINE_PARITY_HEAD_PREBUILD, where set, is a command run in the archive's tree before the
-# build (for example, copying the engine bundle built from the full head tree into the archive).
+# --sizes reads, with the same login and the same bounds, each source class's texts and bytes and
+# its distinct texts and bytes by MD5, and prints those counts alone (sizes.ts); --explain prints
+# its statements' plans instead.
+#
+# Needs go, bun, jq, git and split (--sizes: bun and psql). Where clang is on PATH (or CC names a
+# compiler), the head's dump builds with CGO_ENABLED=1, CC and CXX, as a head whose pmdoc runs the
+# engine through cgo needs; ENGINE_PARITY_HEAD_PREBUILD, where set, is a command run in the
+# archive's tree before the build (for example, copying the engine bundle built from the full
+# head tree into the archive).
 set -euo pipefail
 
 tool=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$tool" rev-parse --show-toplevel)
 base="" head="" stage="" counts_only=0 out="" sets="corpus,splices,inventories,generated,tests,operations"
 inputs="" shards="" engine=auto negative=0 production=0 scratch="" budget=170
+workers=1 job=0 sizes=0 explain=0
 original_args=("$@")
 while [ $# -gt 0 ]; do
   case $1 in
@@ -53,36 +64,21 @@ while [ $# -gt 0 ]; do
     --production) production=1; shift ;;
     --scratch) scratch=$2; shift 2 ;;
     --budget) budget=$2; shift 2 ;;
+    --workers) workers=$2; shift 2 ;;
+    --job) job=1; shift ;;
+    --sizes) sizes=1; shift ;;
+    --explain) explain=1; shift ;;
     *) echo "run.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$base" ] || { echo "run.sh: --base <rev> is required" >&2; exit 2; }
-if [ -z "$stage" ]; then
-  if [ "$production" = 1 ]; then stage=2; else stage=1; fi
-fi
-case $stage in 1 | 2) ;; *) echo "run.sh: --stage is 1 or 2" >&2; exit 2 ;; esac
-for command in go bun jq git split; do
-  command -v "$command" > /dev/null || { echo "run.sh: $command is not on PATH" >&2; exit 2; }
-done
-shards=${shards:-$(nproc)}
-worktrees=()
-# The steps shared with attention.sh: checkout, build_dump, go_dump and engine_dump.
-source "$tool/lib.sh"
 
-if [ "$production" = 1 ]; then
-  # A production run prints aggregate counts alone; no directory, input file or control of the
-  # caller's.
-  if [ -n "$out" ] || [ -n "$inputs" ] || [ "$negative" = 1 ]; then
-    echo "run.sh: --production takes no --out, --inputs or --negative-control" >&2
-    exit 2
-  fi
-  command -v psql > /dev/null || { echo "run.sh: psql is not on PATH" >&2; exit 2; }
-  # The whole invocation, builds, checkpoint and cleanup included, runs under timeout(1), which
-  # signals its own process group at the budget; the inner run's trap removes the files that hold
-  # texts first. A build cut short is built again by the next invocation, from Go's cache. A
-  # budget above 170 seconds is for a scratch database alone.
-  if [ -z "${ENGINE_PARITY_DATABASE_URL:-}" ] && [ "$budget" -gt 170 ]; then
-    echo "production: refuses an invocation budget above 170 seconds" >&2
+# A read of production's stored texts: the whole invocation, builds, checkpoint and cleanup
+# included, runs under timeout(1), which signals its own process group at the budget; the inner
+# run's trap removes the files that hold texts first. A build cut short is built again by the next
+# invocation, from Go's cache. Returns in the timed run; the caller's shell exits with its status.
+bounded_invocation() { # <name>
+  if [ -z "${ENGINE_PARITY_DATABASE_URL:-}" ] && [ "$job" != 1 ] && [ "$budget" -gt 170 ]; then
+    echo "$1: refuses an invocation budget above 170 seconds without --job" >&2
     exit 2
   fi
   if [ "${ENGINE_PARITY_TIMED:-0}" != 1 ]; then
@@ -95,27 +91,76 @@ if [ "$production" = 1 ]; then
     wait "$timed" || status=$?
     while kill -0 "$timed" 2> /dev/null; do wait "$timed" || status=$?; done
     case $status in
-      124 | 137 | 143) echo "production: resumable: the invocation reached its time limit" >&2; exit 3 ;;
+      124 | 137 | 143) echo "$1: resumable: the invocation reached its time limit" >&2; exit 3 ;;
       *) exit "$status" ;;
     esac
   fi
   started=$SECONDS
-  scratch=${scratch:-${TMPDIR:-/tmp}/engine-parity-production}
+  scratch=${scratch:-${TMPDIR:-/tmp}/engine-parity-$1}
   mkdir -p "$scratch"
   scratch=$(cd "$scratch" && pwd)
-  exec {production_lock}>"$scratch/lock"
-  if ! flock -n "$production_lock"; then
-    echo "production: refuses another simultaneous invocation" >&2
+  exec {scratch_lock}>"$scratch/lock"
+  if ! flock -n "$scratch_lock"; then
+    echo "$1: refuses another simultaneous invocation" >&2
     exit 2
   fi
+}
+
+if [ "$sizes" = 1 ]; then
+  if [ -n "$base$head$out$inputs" ] || [ "$production" = 1 ] || [ "$negative" = 1 ]; then
+    echo "run.sh: --sizes takes no --base, --head, --out, --inputs, --production or --negative-control" >&2
+    exit 2
+  fi
+  for command in bun psql; do
+    command -v "$command" > /dev/null || { echo "run.sh: $command is not on PATH" >&2; exit 2; }
+  done
+  bounded_invocation sizes
+  worker=""
+  # The one answer file holds keys and hashes, never a text; it goes however the run ends.
+  trap 'rm -f "$scratch/page.tsv"' EXIT
+  trap 'if [ -n "$worker" ]; then kill -KILL "$worker" 2> /dev/null || true; fi; rm -f "$scratch/page.tsv"; exit 143' TERM INT HUP
+  explain_option=()
+  [ "$explain" = 1 ] && explain_option=(--explain)
+  # In the background, so that a signal reaches the trap while it runs.
+  bun "$tool/sizes.ts" --scratch "$scratch" --budget "$((budget - (SECONDS - started)))" "${explain_option[@]}" &
+  worker=$!
+  status=0
+  wait "$worker" || status=$?
+  worker=""
+  if [ "$status" = 0 ] && [ "$explain" != 1 ]; then rm -rf "$scratch"; fi
+  exit "$status"
+fi
+
+[ -n "$base" ] || { echo "run.sh: --base <rev> is required" >&2; exit 2; }
+if [ -z "$stage" ]; then
+  if [ "$production" = 1 ]; then stage=2; else stage=1; fi
+fi
+case $stage in 1 | 2) ;; *) echo "run.sh: --stage is 1 or 2" >&2; exit 2 ;; esac
+for command in go bun jq git split; do
+  command -v "$command" > /dev/null || { echo "run.sh: $command is not on PATH" >&2; exit 2; }
+done
+shards=${shards:-$(nproc)}
+worktrees=()
+# The steps: checkout, build_dump, go_dump and engine_dump.
+source "$tool/lib.sh"
+
+if [ "$production" = 1 ]; then
+  # A production run prints aggregate counts alone; no directory, input file or control of the
+  # caller's.
+  if [ -n "$out" ] || [ -n "$inputs" ] || [ "$negative" = 1 ]; then
+    echo "run.sh: --production takes no --out, --inputs or --negative-control" >&2
+    exit 2
+  fi
+  command -v psql > /dev/null || { echo "run.sh: psql is not on PATH" >&2; exit 2; }
+  bounded_invocation production
   out=$scratch/build
   mkdir -p "$out"
   shards=1
   worker=""
-  # The chunk's files that hold texts (the database's answers, the inputs) go first, then its
+  # The chunks' files that hold texts (the database's answers, the inputs) go first, then their
   # dumps, which hold trees; the builds and the checkpoint, which hold none, stay for a resume.
   remove_texts() {
-    rm -f "$scratch/work/page.tsv" "$scratch/work/inputs.jsonl" "$scratch/work/dump-inputs.jsonl"
+    rm -f "$scratch/work/page.tsv" "$scratch"/work/chunk-*/dump-inputs.jsonl
     rm -rf "$scratch/work"
   }
   on_signal() {
@@ -165,7 +210,7 @@ if [ "$production" = 1 ]; then
   # In the background, so that a signal reaches the trap while it runs.
   bun "$tool/production.ts" --scratch "$scratch" --stage "$stage" --root "$head_tree" \
     --base-test "$out/base.test" "${head_test[@]}" --browser-root "$out/base-worktree" \
-    --engine "$engine" --budget "$left" &
+    --engine "$engine" --budget "$left" --workers "$workers" &
   worker=$!
   status=0
   wait "$worker" || status=$?
@@ -207,7 +252,18 @@ if [ -n "$inputs" ]; then
   cp "$inputs" "$out/inputs.jsonl"
 else
   mkdir -p "$out/sets"
-  bun "$tool/collect-inputs.ts" --root "$repo" --out "$out/sets" --sets "$sets"
+  base_tests=()
+  if [[ ",$sets," == *,tests,* ]]; then
+    # The tests set reads its files at the base too, so a test the change deletes or rewrites
+    # keeps its inputs: each path of test-sources.txt up to its first pattern, from the base.
+    mkdir -p "$out/tests-base-tree"
+    while read -r pattern; do
+      path=$(sed -E 's#/[^/]*[][*?].*$##' <<< "$pattern")
+      { git -C "$repo" archive "$base" -- "$path" 2> /dev/null | tar -x -C "$out/tests-base-tree" 2> /dev/null; } || true
+    done < <(grep -vE '^[[:space:]]*(#|$)' "$tool/test-sources.txt")
+    base_tests=(--base-root "$out/tests-base-tree")
+  fi
+  bun "$tool/collect-inputs.ts" --root "$repo" "${base_tests[@]}" --out "$out/sets" --sets "$sets"
   : > "$out/inputs.jsonl"
   for set in ${sets//,/ }; do
     if [ "$set" = operations ]; then

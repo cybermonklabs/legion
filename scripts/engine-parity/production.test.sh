@@ -130,11 +130,16 @@ else
   fail "deduplication" "every occurrence was computed"
 fi
 grep -q '^distinct texts:' "$root/chunked.out" && ok "the totals give the distinct-text counts apart" || fail "distinct counts" "no distinct section"
+pipelines_started=$(grep -c '^production: started pipeline' "$root/chunked.err")
+if [ "$pipelines_started" = 1 ] && [ "$chunks" -ge 3 ]; then
+  ok "one pipeline's processes, started once, answer all $chunks chunks"
+else
+  fail "process reuse" "$pipelines_started pipelines started for $chunks chunks"
+fi
 
 # 3. The space refusal: before any text is read, and leaving nothing.
 space=$(scratch_for space)
-# A ratio no volume's free space meets, gVisor's reported 9.2e18 bytes of an emptyDir included.
-invoke space "$space" ENGINE_PARITY_PEAK_RATIO=1000000000000000 -- --budget 3000
+invoke space "$space" ENGINE_PARITY_SPACE_BYTES=1000 -- --budget 3000
 status=$?
 if [ "$status" = 1 ] && grep -q 'refuses to start' "$root/space.err" && ! grep -q '^production: chunk [0-9]' "$root/space.err" \
   && [ ! -e "$space/state" ] && [ -z "$(texts_left "$space")" ]; then
@@ -203,11 +208,12 @@ term=$(scratch_for term)
 setsid env ENGINE_PARITY_CHUNK_BYTES=150000 ENGINE_PARITY_CHUNK_PAUSE=30 \
   bash "$tool/run.sh" --production --base "$base" --scratch "$term" --budget 3000 > "$root/term.out" 2> "$root/term.err" &
 leader=$!
+inputs_of() { find "$1/work" -name dump-inputs.jsonl -print 2> /dev/null | head -n 1; }
 for _ in $(seq 1 600); do
-  [ -e "$term/work/dump-inputs.jsonl" ] && break
+  [ -n "$(inputs_of "$term")" ] && break
   sleep 0.5
 done
-held=$([ -e "$term/work/dump-inputs.jsonl" ] && echo yes || echo no)
+held=$([ -n "$(inputs_of "$term")" ] && echo yes || echo no)
 # The signals go to run.sh's process group where setsid gave it one, else to run.sh alone.
 if [ "$(ps -o pgid= -p "$leader" | tr -d ' ')" = "$leader" ]; then target=(-- "-$leader"); else target=("$leader"); fi
 kill -TERM "${target[@]}" 2> /dev/null
@@ -250,13 +256,88 @@ while [ "$status" = 3 ] && [ "$invocations" -lt 300 ]; do
   status=$?
   [ $((SECONDS - begun)) -gt "$longest" ] && longest=$((SECONDS - begun))
 done
-if [ "$status" = 0 ] && [ "$invocations" -gt 2 ] && [ "$longest" -le 40 ] && cmp -s "$root/whole.out" "$root/bounded.out"; then
+if [ "$status" = 0 ] && [ "$invocations" -ge 2 ] && [ "$longest" -le 40 ] && cmp -s "$root/whole.out" "$root/bounded.out"; then
   ok "$invocations invocations of a 20 s budget, the longest $longest s, give the whole run's totals"
 else
   fail "invocation bound" "exit $status after $invocations invocations, the longest $longest s"
 fi
 
-# 10. A text edited after the plan is counted as changed, and no complete run is claimed. Last,
+# 11. Pipelines side by side: the same totals, the commits in chunk order whatever order the chunks
+# finish in, each finished chunk's files gone at once, and still one database connection. Chunk 1
+# waits 20 s, so later chunks finish first while its files are on disk.
+parallel=$(scratch_for parallel)
+printf '0\n' > "$root/psql.running"
+printf '0\n' > "$root/psql.max"
+invoke parallel "$parallel" PATH="$shim:$PATH" ENGINE_PARITY_CHUNK_BYTES=150000 ENGINE_PARITY_CHUNK_DELAY=1:20 \
+  ENGINE_PARITY_FILES_LOG="$root/parallel.files" -- --budget 3000 --workers 3
+status=$?
+pipelines_started=$(grep -c '^production: started pipeline' "$root/parallel.err")
+if [ "$status" = 0 ] && cmp -s "$root/whole.out" "$root/parallel.out" && [ "$pipelines_started" -ge 2 ] \
+  && [ "$pipelines_started" -le 3 ]; then
+  ok "3 workers ($pipelines_started pipelines) give the whole run's totals"
+else
+  fail "parallel run" "exit $status, $pipelines_started pipelines"
+fi
+first_finished=$(grep -m 1 -oE '^production: finished chunk [0-9]+' "$root/parallel.err" | grep -oE '[0-9]+$')
+commits=$(grep -oE '^production: chunk [0-9]+' "$root/parallel.err" | grep -oE '[0-9]+$' | tr '\n' ' ')
+expected=$(seq 1 "$(grep -c '^production: chunk [0-9]' "$root/parallel.err")" | tr '\n' ' ')
+if [ -n "$first_finished" ] && [ "$first_finished" != 1 ] && [ "$commits" = "$expected" ]; then
+  ok "chunk $first_finished finished first, and the commits went in chunk order"
+else
+  fail "commit order" "first finished: ${first_finished:-none}; commits: $commits"
+fi
+if awk -F'\t' '$2 != 0 { bad = 1 } $3 > 0 { other = 1 } END { exit bad || !other }' "$root/parallel.files"; then
+  ok "each chunk's files are gone when it finishes, while another chunk's are on disk"
+else
+  fail "finished files" "a finished chunk's files stayed, or no two chunks were on disk at once"
+fi
+if [ "$(cat "$root/psql.max")" = 1 ]; then
+  ok "3 workers hold one database connection at a time"
+else
+  fail "parallel connections" "$(cat "$root/psql.max") statements ran at once"
+fi
+
+# 12. A kill at chunk 1's commit after later chunks finished: the resume reads those again and
+# counts each once.
+parallel_kill=$(scratch_for parallel-kill)
+invoke pkill1 "$parallel_kill" ENGINE_PARITY_CHUNK_BYTES=150000 ENGINE_PARITY_CHUNK_DELAY=1:20 \
+  ENGINE_PARITY_KILL_BEFORE_COMMIT=1 -- --budget 3000 --workers 3
+first=$?
+left=$(texts_left "$parallel_kill")
+finished=$(grep -c '^production: finished chunk' "$root/pkill1.err")
+invoke pkill2 "$parallel_kill" ENGINE_PARITY_CHUNK_BYTES=150000 -- --budget 3000 --workers 3
+second=$?
+if [ "$first" != 0 ] && [ -z "$left" ] && [ "$finished" -ge 2 ] && [ "$second" = 0 ] \
+  && grep -q 'resumes after chunk 0' "$root/pkill2.err" && cmp -s "$root/whole.out" "$root/pkill2.out"; then
+  ok "$finished finished chunks lost to a kill at chunk 1's commit are read again and counted once"
+else
+  fail "parallel kill" "exits $first and $second, $finished finished, texts left: ${left:-none}"
+fi
+
+# 13. The measured memory bounds the pipelines, and the measured space the chunks on disk.
+memory=$(scratch_for memory)
+invoke memory "$memory" ENGINE_PARITY_CHUNK_BYTES=150000 ENGINE_PARITY_MEMORY_BYTES=1 -- --budget 3000 --workers 3
+status=$?
+if [ "$status" = 0 ] && cmp -s "$root/whole.out" "$root/memory.out" \
+  && [ "$(grep -c '^production: started pipeline' "$root/memory.err")" = 1 ] \
+  && grep -q 'pipelines: at most 1 at once' "$root/memory.err"; then
+  ok "a memory limit that holds one pipeline runs one, with the whole run's totals"
+else
+  fail "memory bound" "exit $status"
+fi
+needed=$(sed -nE 's/^production: space: [0-9]+ bytes free, ([0-9]+) needed.*/\1/p' "$root/chunked.err")
+bounded_space=$(scratch_for space-bound)
+invoke space-bound "$bounded_space" ENGINE_PARITY_CHUNK_BYTES=150000 ENGINE_PARITY_SPACE_BYTES=$((needed + 1000)) \
+  ENGINE_PARITY_FILES_LOG="$root/space-bound.files" -- --budget 3000 --workers 3
+status=$?
+if [ "$status" = 0 ] && cmp -s "$root/whole.out" "$root/space-bound.out" \
+  && awk -F'\t' '$3 > 0 { other = 1 } END { exit other || NR == 0 }' "$root/space-bound.files"; then
+  ok "space for one chunk keeps one chunk's files on disk at a time, with the whole run's totals"
+else
+  fail "space bound" "exit $status"
+fi
+
+# 14. A text edited after the plan is counted as changed, and no complete run is claimed. Last,
 # since it edits the database.
 edited=$(scratch_for edited)
 invoke edited1 "$edited" ENGINE_PARITY_CHUNK_BYTES=150000 ENGINE_PARITY_STOP_AFTER_CHUNKS=1 -- --budget 3000
@@ -271,7 +352,7 @@ else
   fail "content revision" "exit $status"
 fi
 
-for name in chunked space resume2 kill2 cpu-pause bounded edited2; do
+for name in chunked space resume2 kill2 cpu-pause bounded parallel pkill2 memory space-bound edited2; do
   clean "$name" || fail "output of $name" "a line names a text, key or hash"
 done
 rm -rf "$root"
