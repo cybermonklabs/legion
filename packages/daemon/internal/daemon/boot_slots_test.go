@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -117,7 +118,7 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -237,7 +238,7 @@ func preReleaseStore(t *testing.T) *store.Store {
 func storeWithholding(t *testing.T, database string, versions ...int) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, database)
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store of %s: %v", database, err)
 	}

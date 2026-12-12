@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The tests of the next change (D7 of the done-by-checks plan): a reason after the
@@ -1807,7 +1808,7 @@ func TestTheEchoOfANextChangesTodoReentersNothing(t *testing.T) {
 // openStore is the daemon's store over the rig's pool, for the reads of a tree's fences.
 func openStore(t *testing.T, rig *waitRig) *store.Store {
 	t.Helper()
-	st, err := store.Open(t.Context(), rig.pool.Config().ConnString())
+	st, err := testpg.OpenStore(t.Context(), rig.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}

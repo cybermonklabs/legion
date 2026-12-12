@@ -32,6 +32,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/poolguard"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -46,6 +47,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -204,7 +206,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		}, claims...)
 	}
 
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -371,7 +373,7 @@ func (r *fleetRig) podless(issue string) {
 func (r *fleetRig) restart() *fleetRig {
 	r.t.Helper()
 	r.sup.stop()
-	st, err := store.Open(r.ctx, r.pool.Config().ConnString())
+	st, err := testpg.OpenStore(r.ctx, r.pool.Config().ConnString())
 	if err != nil {
 		r.t.Fatalf("open the store again: %v", err)
 	}

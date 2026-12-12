@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // While the reviewer's step runs, the reviewer's phases row names the claim that works it, here
@@ -309,7 +310,7 @@ func TestTheStoredIdleViewGivesEachClaimOfARoleItsOwnServingRun(t *testing.T) {
 		}
 	}
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: worker, StepTask: "a", StepPlace: 3, Entry: 1})
-	st, err := store.Open(ctx, rig.pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, rig.pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store over the test pool: %v", err)
 	}

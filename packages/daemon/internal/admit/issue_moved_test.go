@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -159,7 +159,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// further down, carrying a time of its own that stands ahead of the record's, which is the
 	// only shape in which it could fail.
 	seedArchitectClaim(t, pool, movedIssue, true)
-	records, err := store.Open(ctx, pool.Config().ConnString())
+	records, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

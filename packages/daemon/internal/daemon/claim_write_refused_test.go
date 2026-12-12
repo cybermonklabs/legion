@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -133,7 +134,7 @@ func TestARefusedClaimWriteIsToldOnce(t *testing.T) {
 			// A controller notice is published only to a registered controller session that holds
 			// the controller's role live (the outbox's controllerHolds), as in
 			// TestAProviderErrorsNoticeReachesTheIssuesArchitectAndTheController.
-			st, err := store.Open(ctx, pool.Config().ConnString())
+			st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 			if err != nil {
 				t.Fatalf("open the store: %v", err)
 			}

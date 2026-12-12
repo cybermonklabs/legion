@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -315,7 +316,7 @@ func storeBeforeThePlans(t *testing.T) (*store.Store, string) {
 func storeBefore(t *testing.T, suffix string) (*store.Store, string) {
 	t.Helper()
 	dsn := testdb.Database(t, "legion_in_flight")
-	st, err := store.Open(context.Background(), dsn)
+	st, err := testpg.OpenStore(context.Background(), dsn)
 	if err != nil {
 		t.Fatalf("open the store the release before leaves: %v", err)
 	}

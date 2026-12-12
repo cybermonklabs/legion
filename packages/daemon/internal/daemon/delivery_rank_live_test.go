@@ -310,7 +310,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	if at == phase.Admitted {
 		r.approve(issue.PrimaryArtifactID)
 	}
-	st, err := store.Open(t.Context(), r.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(t.Context(), r.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatal(err)
 	}

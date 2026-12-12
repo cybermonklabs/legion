@@ -63,6 +63,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -240,7 +241,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if r.st, err = store.Open(ctx, r.cfg.PostgresDSN); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.cfg.PostgresDSN); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)

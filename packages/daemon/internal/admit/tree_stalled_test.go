@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -197,7 +198,7 @@ func seedPullRequest(t *testing.T, pool *pgxpool.Pool, issue string, number int,
 // measure reads are written through the daemon's own store, as the supervisor writes them.
 func claimStore(t *testing.T, pool *pgxpool.Pool) *store.Store {
 	t.Helper()
-	records, err := store.Open(context.Background(), pool.Config().ConnString())
+	records, err := testpg.OpenStore(context.Background(), pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

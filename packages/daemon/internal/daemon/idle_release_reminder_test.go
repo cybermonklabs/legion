@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -136,7 +137,7 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodForAPastDueReminder(t *testing.T) 
 		rig.awaitReported(rig.token(issue), "")
 
 		ctx := context.Background()
-		st, err := store.Open(ctx, rig.cfg.PostgresDSN)
+		st, err := testpg.OpenStore(ctx, rig.cfg.PostgresDSN)
 		if err != nil {
 			t.Fatalf("open the store to read the release records: %v", err)
 		}
