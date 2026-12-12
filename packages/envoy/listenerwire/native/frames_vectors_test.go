@@ -40,6 +40,7 @@ type frameVectors struct {
 			ReadStreamID     string `json:"read_stream_id"`
 			RequestID        string `json:"request_id"`
 			LastSequence     uint64 `json:"last_sequence,string"`
+			RetentionGap     bool   `json:"retention_gap"`
 			Holder           string `json:"holder"`
 			HolderGeneration uint64 `json:"holder_generation,string"`
 			HolderEpoch      uint64 `json:"holder_epoch,string"`
@@ -156,17 +157,20 @@ func contextIDsOf(headers native.Headers) int {
 // in turn, a live role frame without Envoy-Role-Predecessor, a service frame stamped with the read
 // stream's identity rather than the stored copy's, a catch-up frame carrying its session copy's
 // Envoy-Session-Contexts, role frames carrying the expired, lost and retention gaps (scalar and
-// range), Nats-TTL on a republished and on a service frame, and the catch-up answer's gap kinds.
-// Each output is byte-equal to the TypeScript twin's, and each built frame keeps the bound of the
-// cap its copy's contexts were written under.
+// range), Nats-TTL on a republished and on a service frame, the catch-up answer's gap kinds, and a
+// session catch-up frame carrying the read's retention gap, which it gives before its copy, with
+// a refusal of each header alone and of a first sequence other than its own. Each output is
+// byte-equal to the TypeScript twin's, in its field order, and each built frame keeps the bound of
+// the cap its copy's contexts were written under; the largest session frame with no contexts,
+// which carries the retention gap, is exactly SessionServiceFrameHeaderBaseBytes.
 func TestFrameVectors(t *testing.T) {
 	var vectors frameVectors
 	readVectors(t, "frames", &vectors)
-	atLeast(t, "builds", len(vectors.Builds), 18)
-	atLeast(t, "decodes", len(vectors.Decodes), 80)
+	atLeast(t, "builds", len(vectors.Builds), 23)
+	atLeast(t, "decodes", len(vectors.Decodes), 90)
 	atLeast(t, "catch-up gaps", len(vectors.CatchupGaps), 17)
 	atLeast(t, "service frame header bounds", len(vectors.ServiceFrameHeaderBounds), 4)
-	largestRole, largestSession := 0, 0
+	largestRole, largestSession, largestSessionBase := 0, 0, 0
 	for _, vector := range vectors.Builds {
 		t.Run("build: "+vector.Name, func(t *testing.T) {
 			in := vector.Input
@@ -181,6 +185,7 @@ func TestFrameVectors(t *testing.T) {
 				ReadStreamID:     in.ReadStreamID,
 				RequestID:        in.RequestID,
 				LastSequence:     in.LastSequence,
+				RetentionGap:     in.RetentionGap,
 				Holder:           in.Holder,
 				HolderGeneration: in.HolderGeneration,
 				HolderEpoch:      in.HolderEpoch,
@@ -203,6 +208,9 @@ func TestFrameVectors(t *testing.T) {
 			switch ids {
 			case 0:
 				largestRole = max(largestRole, size)
+				if strings.HasPrefix(in.Stored.Subject, native.SessionMailboxPrefix) {
+					largestSessionBase = max(largestSessionBase, size)
+				}
 			case 64:
 				largestSession = max(largestSession, size)
 			}
@@ -212,6 +220,14 @@ func TestFrameVectors(t *testing.T) {
 			}
 			if frame.MailboxStreamID != in.ReadStreamID {
 				t.Fatalf("Envoy-Mailbox-Stream-Id = %s, want the read stream's %s", frame.MailboxStreamID, in.ReadStreamID)
+			}
+			if in.RetentionGap {
+				if frame.GapBefore == nil || frame.GapBefore.Kind != native.GapKindRetention || frame.GapBefore.FirstSeq == nil || *frame.GapBefore.FirstSeq != in.Stored.Sequence || frame.Item.Type != native.ItemTypeCopy {
+					t.Fatalf("the frame gives the gap %+v before its %s item, want retention at its own sequence %d before a copy", frame.GapBefore, frame.Item.Type, in.Stored.Sequence)
+				}
+				if got := pairsOf(headers[len(headers)-2:]); !slices.Equal(got, [][2]string{{native.HeaderGapKind, native.GapKindRetention}, {native.HeaderGapFirstSeq, strconv.FormatUint(in.Stored.Sequence, 10)}}) {
+					t.Fatalf("the frame ends with %q, want the retention gap's two headers", got)
+				}
 			}
 			if in.Kind == native.FrameKindRole {
 				stored := headersOf(in.Stored.Headers).Map()[native.HeaderRolePredecessor]
@@ -225,6 +241,9 @@ func TestFrameVectors(t *testing.T) {
 		t.Errorf("the largest built frame of no contexts is %d bytes, want RoleServiceFrameHeaderMaxBytes %d (committed %d)", largestRole, native.RoleServiceFrameHeaderMaxBytes, vectors.RoleServiceFrameHeaderMaxBytes)
 	}
 	formula := native.SessionServiceFrameHeaderBaseBytes + len(native.HeaderSessionContexts) + len(": ") + 65*64 - 1 + len("\r\n")
+	if largestSessionBase != native.SessionServiceFrameHeaderBaseBytes {
+		t.Errorf("the largest built session frame of no contexts is %d bytes, want SessionServiceFrameHeaderBaseBytes %d", largestSessionBase, native.SessionServiceFrameHeaderBaseBytes)
+	}
 	if bound, err := native.ServiceFrameHeaderMaxBytes(64); err != nil || largestSession != formula || bound != formula || native.SessionServiceFrameHeaderBaseBytes != vectors.SessionServiceFrameHeaderBaseBytes {
 		t.Errorf("the largest built frame of 64 contexts is %d bytes, its bound %d (%v); want both %d", largestSession, bound, err, formula)
 	}
