@@ -3475,15 +3475,32 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 			t.Errorf("stored refs to nonexistent bare key %s = %d (%v), want 0", nonexistent, missingCount, err)
 		}
 
+		// Each write has its own events, so only the values of write_recipients.event_ids differ:
+		// each id is named by its place, and the array's presence and length stay compared, so an
+		// extra event the hidden citation caused still fails the row.
 		normalize := func(body, id, key string) *httptest.ResponseRecorder {
 			s := strings.ReplaceAll(body, id, "COMMENT-ID")
 			s = strings.ReplaceAll(s, key, "CITED-KEY")
-			return &httptest.ResponseRecorder{Code: http.StatusOK, Body: bytes.NewBufferString(s)}
+			var answer map[string]any
+			if err := json.Unmarshal([]byte(s), &answer); err != nil {
+				t.Fatalf("decode bob's write answer: %v: %s", err, cutBody(s))
+			}
+			if recipients, ok := answer["write_recipients"].(map[string]any); ok {
+				if ids, ok := recipients["event_ids"].([]any); ok {
+					for place := range ids {
+						ids[place] = fmt.Sprintf("EVENT-%d", place)
+					}
+				}
+			}
+			encoded, err := json.Marshal(answer)
+			if err != nil {
+				t.Fatalf("encode bob's write answer: %v", err)
+			}
+			return &httptest.ResponseRecorder{Code: http.StatusOK, Body: bytes.NewBuffer(encoded)}
 		}
 		commentVolatile := []volatileMember{
 			{"created_at", "distinct write times"},
 			{"updated_at", "distinct write times"},
-			{"write_recipients.event_ids", "each write's own events"},
 		}
 		if diff := allPublicDifference(
 			normalize(bareWrite.Body.String(), bareID, hush.issue),
