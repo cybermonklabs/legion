@@ -3529,62 +3529,71 @@ var claudeSessionForm = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3
 // one its start script has just removed.
 func TestAClaudePodsAgentCommandIsClaudeCodeUnderTheBridge(t *testing.T) {
 	t.Parallel()
-	opts := goldenOptions()
-	r, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec := workerSpec(t)
-	omp := launchOf(t, r, spec)
-	spec.Backend = runtime.BackendClaude
-	l := launchOf(t, r, spec)
-	argv := l.agentArgv(r.agent)
-	_, ompPrompt := systemPromptOf(t, spec.Role, launcherCommand(omp, r))
-	if _, claudePrompt := systemPromptOf(t, spec.Role, launcherCommand(l, r)); claudePrompt != ompPrompt {
-		t.Fatalf("the Claude launch's system prompt is %q, want the Oh My Pi launch's %q", claudePrompt, ompPrompt)
-	}
-	session := ""
-	if at := slices.Index(argv, "--session-id"); at < 0 || at+1 == len(argv) {
-		t.Fatalf("the agent command %q names no --session-id", argv)
-	} else if session = argv[at+1]; !claudeSessionForm.MatchString(session) {
-		t.Errorf("the session is %q, want a version 4 uuid", session)
-	}
-	claude := func(generation uint64) string {
-		return "/legion/scratch/state/" + string(spec.Role) + "/legion-claude-code/g" + strconv.FormatUint(generation, 10) +
-			"/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
-	}
-	want := []string{
-		"/opt/legion/bin/legion", "claude-bridge", "--", claude(spec.Generation),
-		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--replay-user-messages",
-		"--thinking-display", "summarized",
-		"--permission-mode", "bypassPermissions",
-		"--strict-mcp-config", "--mcp-config", generationDir(spec.Generation) + "/claude-mcp.json",
-		"--plugin-dir", "/opt/legion/claude-envoy",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/legion",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/superpowers",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/" + string(spec.Role) + "/compound-engineering",
-		"--session-id", session,
-		"--append-system-prompt-file", generationDir(spec.Generation) + "/system-prompt.md",
-	}
-	if !slices.Equal(argv, want) {
-		t.Errorf("the Claude pod's agent command is %q, want %q", argv, want)
-	}
-	later := spec
-	later.Generation, later.BootToken = spec.Generation+1, "boot-later"
-	if got := launchOf(t, r, later).agentArgv(r.agent); !slices.Contains(got, claude(later.Generation)) || slices.Contains(got, claude(spec.Generation)) {
-		t.Errorf("generation %d's agent command is %q, want it to name %s and not generation %d's install", later.Generation, got, claude(later.Generation), spec.Generation)
-	}
-	// Options.Agent is the Oh My Pi override and nothing else: a Claude role's command is the
-	// runtime's.
-	opts.Agent = []string{"/opt/omp/bin/omp", "--operator"}
-	overriding, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	overridden := launchOf(t, overriding, spec).agentArgv(overriding.agent)
-	if slices.Contains(overridden, "--operator") {
-		t.Errorf("with Options.Agent set the Claude pod's command is %q, want the generation's Claude Code alone", overridden)
+	for _, layout := range []string{"current", "legacy"} {
+		t.Run(layout, func(t *testing.T) {
+			recorder := newClaudeLayoutRecorder(t, layout == "legacy")
+			opts := goldenOptions()
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := workerSpec(t)
+			omp := launchOf(t, r, spec)
+			spec.Backend = runtime.BackendClaude
+			l := launchOf(t, r, spec)
+			argv := recorder.agentArgv(t, l, r.agent)
+			_, ompPrompt := systemPromptOf(t, spec.Role, launcherCommand(omp, r))
+			if _, claudePrompt := systemPromptOf(t, spec.Role, launcherCommand(l, r)); claudePrompt != ompPrompt {
+				t.Fatalf("the Claude launch's system prompt is %q, want the Oh My Pi launch's %q", claudePrompt, ompPrompt)
+			}
+			session := ""
+			if at := slices.Index(argv, "--session-id"); at < 0 || at+1 == len(argv) {
+				t.Fatalf("the agent command %q names no --session-id", argv)
+			} else if session = argv[at+1]; !claudeSessionForm.MatchString(session) {
+				t.Errorf("the session is %q, want a version 4 uuid", session)
+			}
+			claude := func(generation uint64) string {
+				return "/legion/scratch/state/" + string(spec.Role) + "/legion-claude-code/g" + strconv.FormatUint(generation, 10) +
+					"/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
+			}
+			want := []string{
+				recorder.path, "claude-bridge", "--", claude(spec.Generation),
+				"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+				"--replay-user-messages",
+				"--thinking-display", "summarized",
+				"--permission-mode", "bypassPermissions",
+				"--strict-mcp-config", "--mcp-config", generationDir(spec.Generation) + "/claude-mcp.json",
+				"--plugin-dir", recorder.root,
+			}
+			if layout == "legacy" {
+				want = append(want, "--plugin-dir", filepath.Join(recorder.root, "legion"))
+			} else {
+				for _, plugin := range []string{"legion", "superpowers", "compound-engineering"} {
+					want = append(want, "--plugin-dir", filepath.Join(recorder.root, "legion", "roles", string(spec.Role), plugin))
+				}
+			}
+			want = append(want, "--session-id", session,
+				"--append-system-prompt-file", generationDir(spec.Generation)+"/system-prompt.md")
+			if !slices.Equal(argv, want) {
+				t.Errorf("the Claude pod's agent command is %q, want %q", argv, want)
+			}
+			later := spec
+			later.Generation, later.BootToken = spec.Generation+1, "boot-later"
+			if got := recorder.agentArgv(t, launchOf(t, r, later), r.agent); !slices.Contains(got, claude(later.Generation)) || slices.Contains(got, claude(spec.Generation)) {
+				t.Errorf("generation %d's agent command is %q, want it to name %s and not generation %d's install", later.Generation, got, claude(later.Generation), spec.Generation)
+			}
+			// Options.Agent is the Oh My Pi override and nothing else: a Claude role's command is the
+			// runtime's.
+			opts.Agent = []string{"/opt/omp/bin/omp", "--operator"}
+			overriding, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			overridden := recorder.agentArgv(t, launchOf(t, overriding, spec), overriding.agent)
+			if slices.Contains(overridden, "--operator") {
+				t.Errorf("with Options.Agent set the Claude pod's command is %q, want the generation's Claude Code alone", overridden)
+			}
+		})
 	}
 }
 
@@ -3630,18 +3639,23 @@ func TestAResumingClaudePodContinuesItsTranscriptByItsID(t *testing.T) {
 	}
 	spec := claudeResumeSpec(t)
 	l := launchOf(t, r, spec)
-	argv := l.agentArgv(r.agent)
-	want := []string{"--resume", claudeTranscriptID, "--append-system-prompt-file", systemPromptPath(spec.Generation)}
-	if got := argv[max(len(argv)-4, 0):]; !slices.Equal(got, want) {
-		t.Errorf("the resuming Claude command ends %q, want %q", got, want)
-	}
-	if slices.Contains(argv, "--session-id") {
-		t.Errorf("the resuming Claude command %q names --session-id, want the recorded session continued", argv)
-	}
-	for _, arg := range argv {
-		if strings.Contains(arg, spec.ResumeSessionFile) {
-			t.Errorf("the resuming Claude command carries the recorded path in %q, want its session id alone", arg)
-		}
+	for _, layout := range []string{"current", "legacy"} {
+		t.Run(layout, func(t *testing.T) {
+			recorder := newClaudeLayoutRecorder(t, layout == "legacy")
+			argv := recorder.agentArgv(t, l, r.agent)
+			want := []string{"--resume", claudeTranscriptID, "--append-system-prompt-file", systemPromptPath(spec.Generation)}
+			if got := argv[max(len(argv)-4, 0):]; !slices.Equal(got, want) {
+				t.Errorf("the resuming Claude command ends %q, want %q", got, want)
+			}
+			if slices.Contains(argv, "--session-id") {
+				t.Errorf("the resuming Claude command %q names --session-id, want the recorded session continued", argv)
+			}
+			for _, arg := range argv {
+				if strings.Contains(arg, spec.ResumeSessionFile) {
+					t.Errorf("the resuming Claude command carries the recorded path in %q, want its session id alone", arg)
+				}
+			}
+		})
 	}
 	if start := launcherCommand(l, r); start.ResumeFile != spec.ResumeSessionFile {
 		t.Errorf("the start command resumes %q, want the recorded transcript %s", start.ResumeFile, spec.ResumeSessionFile)
