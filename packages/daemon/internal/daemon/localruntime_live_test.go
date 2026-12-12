@@ -771,7 +771,23 @@ func (r *localRuntime) Observe(ctx context.Context) (<-chan runtime.Observation,
 			}
 		}
 	}()
-	return r.obs, nil
+	out := make(chan runtime.Observation)
+	go func() {
+		defer close(out)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case o := <-r.obs:
+				select {
+				case out <- o:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return out, nil
 }
 
 // report puts one observation on the channel, dropping it when nothing is reading: an observation
