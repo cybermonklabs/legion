@@ -156,29 +156,24 @@ says) and builds from nothing.
 
 ## What the go-daemon fill builds on each leg
 
-go-daemon keys on packages/daemon/go.mod's Go: ci.yaml's typecheck, daemon-go, plugin-pack,
-step-models-chain and pi-legion set Go up from it. One leg per runner, because typecheck runs on
-ubuntu-24.04-arm and the other four on ubuntu-24.04, and the key carries the runner's
-architecture. Each leg builds what its runner's readers build: typecheck's vet on both, and the
-test and race builds on the x86_64 leg alone, since no job that reads the arm64 entry runs them.
-Each push fills it again from its newest
+go-daemon keys on packages/daemon/go.mod's Go, which its readers set Go up from: the test-arm64 legs
+of .github/workflows/ci.yaml, for the targets that run the host go, and the legion_build job of
+.github/workflows/release.yaml on ubuntu-24.04. One leg per runner, because the key carries the
+runner's architecture. Each push fills it again from its newest
 entry (.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family).
 
-What typecheck builds is the vet behind the e2e tag. It is the one build of this family an arm64 job
-makes (.github/workflows/ci-job-typecheck.yaml), so both legs run it. typecheck's darwin vet is the
-one build left out: its darwin objects, about 1.65 GB of build cache on a devbox, would ride in an
-entry every job that restores go-daemon downloads, and the step builds them in about two minutes
-(run 43990864191).
+Both legs build the vet behind the e2e tag (`go vet -tags e2e ./...`), the build the arm64
+readers' host-go tests load the daemon module against. The darwin vet is left out: its darwin
+objects, about 1.65 GB of build cache on a devbox, would ride in an entry every reader downloads.
 
-The fill's x86_64 leg builds the test binary of every package (`go test -c -o /dev/null ./...`)
-and the race build of five packages, whose objects are cache entries of their own. Those five are
-the packages of the `daemon-go/race` unit (internal/intake, internal/launcher,
-internal/sessionproxy and internal/shimwire) and of the
-`daemon-go/race-daemon` unit (internal/daemon). Those units are Bazel runs under `--config=race`,
-whose objects Bazel's own caches hold, so the race build's one host-go reader is daemon-go's
-forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`, in its
-`legs` unit): forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the
-daemon module, in a copy of go.work with absolute `use` paths and nats-server replaced by a hooked
+The fill's x86_64 leg also builds the test binary of every package (`go test -c -o /dev/null ./...`)
+and the race build of five packages, whose objects are cache entries of their own: internal/daemon,
+internal/intake, internal/launcher, internal/sessionproxy and internal/shimwire. They were the
+builds of the daemon-go job, which the graph-only CI deleted: the daemon's tests are Bazel targets
+now, whose objects Bazel's own caches hold. The race build's one host-go reader was that job's
+forced-order targets (`forced_order_daemon_test` and `forced_order_daemon_v2_15_3_test`):
+forced-order.sh runs `go test -tags odatrace -race ./internal/testnats/` in the daemon module, in a
+copy of go.work with absolute `use` paths and nats-server replaced by a hooked
 copy in a new temporary directory. Go keys a compile on the package's directory
 (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
 one cannot share an entry with a build of the checkout: they compile in each run, whatever the
@@ -191,10 +186,7 @@ are in the five packages' race build (`go list -race -deps -test` of both). That
 race build compiles 1,474 packages outside the standard library, so most of it is read by no host
 go. The test binaries are compiled and never run (`go test -c -o /dev/null` links each one and
 writes nothing): running them would want tmux, jj, Oh My Pi, uv, container images and a Postgres
-service, and the build cache this entry holds is what a compile leaves. The x86_64 leg alone:
-daemon-go, plugin-pack, step-models-chain and pi-legion run on ubuntu-24.04; their tests are
-Bazel runs, and the host go they run (the Bazel tests that call it through setup-bazel's
-`export-go-env`, and Stage 1's `go build ./cmd/legion`) reads these objects.
+service, and the build cache this entry holds is what a compile leaves.
 
 Why the race build stays this broad. A fill of only what the reader shares, `go build -race -tags
 odatrace -o /dev/null` of the 268 packages (231 of the standard library and 37 outside it) that
@@ -214,25 +206,6 @@ the `v2.15.3` target, which raises four modules to the releases nats-server v2.1
 requires, 11 of the 37 packages (those in or importing the raised modules) compile again in that
 run whichever fill.
 
-## What the go-notices fill builds
-
-go-notices is filled in a job of its own on ubuntu-24.04-arm, the runner of lint, whose notices step
-the family belongs to. It keys on packages/daemon/go.mod's Go, which lint installs, though that step
-also builds the envoy and infra modules' commands, and on the runner's architecture before the OS,
-as lint's restore does: the entry holds the go-licenses that step runs, and an `<os>-<arch>` key
-would start with the `go-notices-<os>-` prefix of a run of a workflow file older than the
-architecture in the key, which then restores this arm64 program on x86_64.
-
-The job runs the very script lint's notices step runs, .github/scripts/go-release-notices.sh: the
-same loops over .github/go-release-targets.json, .github/agent-secrets-client-targets.json and
-.github/envoy-infra-targets.json, with the same GOOS, GOARCH and CGO_ENABLED per target, so the
-modules it downloads, the go-licenses it builds under ~/.cache/legion and the objects it leaves are
-the ones lint restores. go-licenses sits there in a directory that names this runner's OS and CPU
-(scripts/go-third-party-notices.sh), so a lint on another CPU that restores this entry finds no
-go-licenses at its own path and builds one rather than run this one. One script and not a copy of
-those loops, because a copy stops warming a target the day lint gains one, and nothing fails: lint
-just builds those objects cold on every run.
-
 ## What the go-envoy fill builds, and why it runs no vet
 
 go-envoy keys on packages/envoy/go.mod's Go, the module every job that restores it sets Go up from.
@@ -245,10 +218,6 @@ The envoy job builds the two binaries envoy-e2e-local's scripts/e2e-local.sh and
 envoy-session-stall's test/envoy-stack.ts build, and whose packages listener-server-change compiles
 too: the listener and the in-process NATS server's natsd. An -o ending in a separator names a
 directory, as envoy-stack.ts's build does, so both main packages build in one command.
-
-On x64, the fill also builds the architecture-check and spec-check commands through `.github/scripts/build-envoy-command.sh` inside the working-set window (the step "Warm the paired architecture-check and spec-check build").
-That step warmed the envoy-go-build job's paired build of those two checks; the job is gone and its checks are Bazel targets (.github/ci-notes/ci-job-envoy-go-build.md), and no workflow step but this one runs `build-envoy-command.sh` now.
-That helper builds with `GOWORK=off`: the module versions the commands build with can differ from the workspace's, so the listener and natsd workspace build does not warm them.
 
 On x64 only, the fill also lists the dependencies of every darwin tagged-test set, which extracts the module sources the listener and natsd closure does not reach.
 The darwin vet's readers restore this entry for their module cache, and the vet downloads each tagged-test module source the entry lacks.
@@ -373,67 +342,6 @@ an entry holds waits for a measurement on a runner, so the fill stays the lane's
 the `v2.15.3` target, 35 of the 638 packages (those in or importing the four modules v2.15.3
 raises) compile again in that run whichever fill.
 
-## The envoy-smoke family
-
-go-envoy-smoke holds what ci.yaml's envoy-smoke compiles with the host go, and no more: the static
-systemroots probe (`CGO_ENABLED=0 go build -buildvcs=false ./internal/smoke/systemroots`, as
-`rdsbundle_test.go` builds it through `cmdtest`) and envoy-infra's provider plugin
-(`go build ./cmd/pulumi-resource-envoy-infra`, built by `pulumitest.Plugin` and the schema check
-step), built in the root `go.work` workspace. `smoke_test` and `host_test` themselves are Bazel
-`go_test` targets, which Bazel's disk cache holds.
-
-Why a family of its own. No other family holds the build of these three packages. go-notices
-builds envoy-infra's commands too (ci-caches.yaml's notices job runs
-`.github/scripts/go-release-notices.sh`, which cross-builds every envoy-infra command for each of
-its release targets), but what it holds is the release commands' objects, not these. What
-decides it is the measurement. go-envoy-test restored in
-14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: when
-that was measured, before packages/envoy/go.mod took golang.org/x/sys v0.50.0, the infra workspace
-chose other versions of the modules the two share (golang.org/x/sys 0.49 there, 0.50 in the root
-workspace), and it holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
-x86_64 entry holds the infra build, and took the live compile to 12 s, but restored in 32 to 56 s:
-its 1,114 MB unpack to 1,565 MB of modules and 6,938 MB of build cache, since its fill also builds
-the darwin vets and every package's test binary (ci-caches.yaml's envoy-infra job), and this job reads
-about 3 GB of it. The restore's time is the unpacking: 42 of its 49 s in job 140490649374, the
-download 7. Two
-restores into one module cache do not both land
-(.github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names).
-The job's own entry, built from nothing with its three go commands, is 592 MB: 1,095 MB of modules
-and 3,088 MB of build cache.
-
-Measured on CI's runner, ubuntu-24.04, in scratch runs 45994580307 and 45998597537 (branch
-probe/envoy-smoke-time, never merged). Each job ran envoy-smoke's own steps with one restore step
-or none, and its time below leaves out the probe's own steps:
-
-| restored | jobs | job, s | restore, s | live step, s (compile) | smoke step, s (compile) |
-| --- | --- | --- | --- | --- | --- |
-| nothing | 6 | 681.5 | - | 324.2 (191.6) | 112.8 (35.5) |
-| go-envoy-test | 2 | 681.5 | 18.0 | 333.0 (200.8) | 76.5 (0.9) |
-| go-envoy-infra | 6 | 522.7 | 49.3 | 138.2 (12.1) | 90.2 (13.7) |
-| the job's own entry | 3 | 479.0 | 24.3 | 132.3 (6.0) | 76.7 (0.8) |
-
-Run 45998597537 ran the first, third and fourth at once: 702.3, 526.3 and 479.0 s. Before the go
-steps, `go list -deps -test -f '{{.Stale}}'` read 480 of the smoke test's 482 packages, 1,004 of
-the live test's 1,005 and 947 of the plugin's 948 stale with nothing restored, and 1 of each on the
-job's own entry. The tests themselves took the same time in every row (the live package 126 to
-132 s, the smoke package 76 to 78 s), and all 17 jobs passed the same 8 smoke and 58 live tests
-and subtests, none failed or skipped: the entry removes compile, not test. What the job has left
-is mostly waits: once compiled, the live package ran at 19 to 25% of the VM's CPU.
-
-The fill is go-envoy-test's: it restores the newest entry, marks it unused, builds and starts the
-two test binaries as the job's go test does (`-run '^$'`, so no image or Docker is needed) and
-builds the plugin, deletes what those builds did not use and the module zips, and saves under the
-readers' key and the commit; refill-superseded deletes the entry it replaced. It runs on
-ubuntu-24.04 alone, envoy-smoke's runner. Its key holds no module-file hash, as go-envoy-test's
-holds none: the fill runs on every push, and Go's build cache is content-addressed. The scratch
-fill built the two test binaries with `go test -c`, which leaves out the compile of each test main
-(the section below): the one stale package of each test on that entry was its test main
-(`internal/smoke.test` and `host.test`, `build ID mismatch`, read again with `go list -f
-'{{.StaleReason}}'` on a cache built the same way), and the fill's `-run '^$'` start compiles it
-too. The plugin's one stale package is the command itself, which no build installs. This host-Go
-entry holds no test result for a job to report as cached: the fill's `-count=1` records none, and
-native Go test readers also use `-count=1`.
-
 ## Why the go-envoy-test fill starts each test binary
 
 The fill builds and starts each test binary of the envoy module with `go test -count=1 -run '^$' ./...`.
@@ -544,22 +452,6 @@ fill made those builds, the test took 22.79 s of envoy-go leg 2, and its tagged 
 (aws), 1.65 s (gcp) and 2.15 s (memory) (merge-group run 46515898707, job 142201218176): the
 untagged build in the parent test compiled the closure, and each tagged build after it compiled
 the registry and main again.
-
-## What the go-envoy-darwin-vet fill builds
-
-go-envoy-darwin-vet holds what envoy-go-build's "Vet envoy for darwin, its tagged tests included"
-compiles, the standard library and every package the envoy module builds for darwin/arm64, in a
-build cache directory of its own, the GOCACHE that step's env names, so neither this entry nor
-go-envoy's carries the other's objects. Restored from nothing, that vet compiled all of it on every
-run: 137.9 s of envoy-go-checks job 137308591036 (the vet was envoy-go-checks' step then), 172 s at
-the median of 550 pull request runs; on a devbox, 803 s cold against 82 s on a warm cache of 1.7 GB.
-Each push fills it again from its newest entry
-(.github/ci-notes/ci-caches.md#why-each-fill-builds-on-the-newest-entry-of-its-family). The
-envoy-darwin-vet job restores go-envoy first, as envoy-go-build does, for the module cache the vet
-reads: the x64 go-envoy fill extracts the vet's tagged-test module sources into that cache. The job
-runs on ubuntu-24.04 alone, the runner envoy-go-build runs on, and its key carries that runner's
-architecture as every family's does. A job of its own, so neither this fill nor the
-envoy jobs' can stop the other.
 
 ## Why the fills delete the module zips
 

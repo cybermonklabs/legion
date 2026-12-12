@@ -3,8 +3,8 @@
 # - packages/envoy/scripts/dispatch-build-prepare.sh, which the two-build targets run
 #   (//packages/envoy/cmd/dispatch:dispatch_twobuild_*_test, :dispatch_basebuild_test, the
 #   cross-build pair of //packages/dispatch and the two builders of this package);
-# - .github/scripts/dispatch-build-pin.sh, which .github/workflows/ci-caches.yaml's dispatch-builds
-#   job reads to key the cache entry of each build it fills on main.
+# - the steps with id `builds` of .github/workflows/ci.yaml and of .github/workflows/ci-caches.yaml's
+#   dispatch-builds job, which run `dispatch-build-prepare.sh resolve` to key each build's cache entry.
 #
 # FIRST_ROLLOUT_COMMIT: the first-rollout build, the release tagged FIRST_ROLLOUT_TAG, the newest
 # release before the first that registers its schema numbers. That tag is lightweight and no

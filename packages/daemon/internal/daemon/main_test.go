@@ -44,7 +44,7 @@ var processDSN string
 // a workspace, remote or credential not their own (fixtureenv.MustGuard), keeping the three the
 // kept-decision property test reads: LEGION_KEPT_PROPERTY_SEED, which replays one run, and
 // LEGION_KEPT_PROPERTY_RUNS and LEGION_KEPT_PROPERTY_STEPS, its two counts. CI's pull-request
-// lane reduces the runs (.github/workflows/ci-job-daemon-go.yaml) and leaves the steps at the
+// legs reduce the runs (the test jobs of .github/workflows/ci.yaml) and leave the steps at the
 // test's own default; the guard keeps all three, so a developer may set any of them by hand. It
 // keeps the news record's model test's four the same way (TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold):
 // LEGION_NEWS_MODEL_SEED, LEGION_NEWS_MODEL_RUNS, LEGION_NEWS_MODEL_STEPS and

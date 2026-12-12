@@ -1,7 +1,8 @@
 """Shared GitHub expression, matrix and caller-input reader.
 
-The configured planner owns CI selection. This module evaluates literal workflow contexts for
-the retained inventory, image, cache and measured-placement readers; it has no router CLI.
+The Bazel graph owns CI selection (.github/scripts/ci-targets/targets.py). This module evaluates
+literal workflow contexts for the readers that import it, ci-route.test.sh's reading of every
+job's `if:` among them; it decides no route.
 """
 
 import json

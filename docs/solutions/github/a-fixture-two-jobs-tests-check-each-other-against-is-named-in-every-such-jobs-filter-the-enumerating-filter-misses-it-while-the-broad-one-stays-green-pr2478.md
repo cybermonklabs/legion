@@ -13,7 +13,7 @@ module: .github/workflows
 
 # A fixture two jobs' tests check each other against is named in every such job's filter: the enumerating filter misses it while the broad one stays green
 
-Extends docs/solutions/github/join-a-job-to-the-ci-router.md.
+Extended the router guide that docs/solutions/github/join-a-job-to-the-ci-router.md held before the Bazel graph chose CI's work.
 
 - When tests in two jobs exist to agree with each other through one fixture (a Go port and the
   code it ports, each reading the same file), declare the read in every test file that reads it,

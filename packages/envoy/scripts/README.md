@@ -1920,9 +1920,9 @@ and `:dispatch_first_rollout_build`. All three need `origin/main` and the releas
 and run from the checkout, never a runfiles copy.
 
 `dispatch-build-pins.txt` holds the first-rollout and base commits. The two-build targets and
-`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through
-`.github/scripts/dispatch-build-pin.sh`) both read it, so the fill keys each entry by the commit
-the targets look for.
+the steps with id `builds` of `.github/workflows/ci.yaml` and of `.github/workflows/ci-caches.yaml`'s
+`dispatch-builds` fill (through `dispatch-build-prepare.sh resolve`) all read it, so the fill keys
+each entry by the commit the targets look for.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
 `dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then
