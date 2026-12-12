@@ -2019,7 +2019,7 @@ unchanged_heartbeats_window() {
   local before start=$evidence/answers/$check.start.json end=$evidence/answers/$check.end.json
   local writes=$evidence/answers/$check.entry-writes.jsonl tally=$evidence/answers/$check.entry-writes.json
   local full_start full_end unchanged_start unchanged_end want host session record was now
-  local seen seen_at age joined settle_note watching= delta=null puts total straddle failed=()
+  local seen seen_at age joined settle_note watching='' delta=null puts total straddle failed=()
   # Each session's first registration takes the full path, so the full count before either session
   # starts is what tells the wait below that both have made theirs. A listener that has registered
   # nothing yet has no series, which is none made.
@@ -2292,15 +2292,15 @@ stop_entry_writes() {
 # cannot read, leaves every count null and refuses the check naming it: no line read is no count
 # of 0.
 entry_writes_tally() {
-  local writes=$1 start=$2 end=$3 delta=$4 out=$5 from to sessions= missing=
+  local writes=$1 start=$2 end=$3 delta=$4 out=$5 from to sessions='' missing_observation=''
   from=$(jq -r .registrations.read_at_ms "$start" 2>/dev/null) || from=
   to=$(jq -r .registrations.read_at_ms "$end" 2>/dev/null) || to=
   counted "$from" || from=null
   counted "$to" || to=null
   if [ "$from" = null ] || [ "$to" = null ]; then
-    missing="the window's bounds, the start read's read_at_ms ($from) and the end read's ($to)"
+    missing_observation="the window's bounds, the start read's read_at_ms ($from) and the end read's ($to)"
   elif [ ! -f "$writes" ]; then
-    missing="the watcher's file $writes, which is not there"
+    missing_observation="the watcher's file $writes, which is not there"
   elif ! sessions=$(jq -cn --arg omp "$omp_session" --arg claude "$claude_session" \
     --argjson from "$from" --argjson to "$to" '
       [inputs] as $lines
@@ -2308,7 +2308,7 @@ entry_writes_tally() {
       | map(. as $s | . + {entry_puts: ([$lines[] | select(.key == $s.session_id
           and .operation == "PUT" and .received_at_ms >= $from and .received_at_ms <= $to)] | length)})' \
     "$writes" 2>&1); then
-    missing="a count of the watcher's file $writes, which jq could not read: $(head -c 200 <<<"$sessions")"
+    missing_observation="a count of the watcher's file $writes, which jq could not read: $(head -c 200 <<<"$sessions")"
     sessions=
   fi
   [ -n "$sessions" ] || sessions=$(jq -cn --arg omp "$omp_session" --arg claude "$claude_session" \
@@ -2319,7 +2319,7 @@ entry_writes_tally() {
      | {file:$file,window:{from_ms:$from,to_ms:$to},sessions:$sessions,
         entry_puts_total:(if ($puts | map(select(. == null)) | length) > 0 then null else ($puts | add) end),
         unchanged_delta:$delta}' >"$out"
-  [ -z "$missing" ] || refuse "the entry-write tally is missing $missing; see $out" || return 1
+  [ -z "$missing_observation" ] || refuse "the entry-write tally is missing $missing_observation; see $out" || return 1
 }
 
 # hold_quiet_window SECONDS is check 9's one wait: a single sleep, under which the script starts,
