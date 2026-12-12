@@ -16,11 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withOwedTrigger is censusBase plus a pending 0002 that adds a row trigger to things: a function and
+// withOwedTrigger is thingsBase plus a pending 0002 that adds a row trigger to things: a function and
 // a create trigger, which takes SHARE ROW EXCLUSIVE on things and so waits behind an open write.
 func withOwedTrigger() fstest.MapFS {
 	return fstest.MapFS{
-		"migrations/0001_things.up.sql": censusBase["migrations/0001_things.up.sql"],
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
 		"migrations/0002_things_owed.up.sql": {Data: []byte(
 			"create function owe() returns trigger language plpgsql as $$ begin return null; end $$;\n" +
 				"create trigger things_owed after insert on things for each row execute function owe();")},

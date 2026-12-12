@@ -1,9 +1,29 @@
 module(name = "legion")
 
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
+
+# The real-hub topology test runs the upstream server, not the version linked into Go tests: the
+# release tarball of each nats-server row of .github/ci-tools.yaml, from its GitHub release or
+# else its copy, held to the row's digest (bazel/ci_tools.bzl).
+ci_tools_archive = use_repo_rule("//bazel:ci_tools.bzl", "ci_tools_archive")
+
+ci_tools_archive(
+    name = "nats_server_linux_amd64",
+    build_file_content = 'exports_files(["nats-server"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "nats-server",
+)
+
+ci_tools_archive(
+    name = "nats_server_linux_arm64",
+    build_file_content = 'exports_files(["nats-server"])',
+    ci_tools = "//:.github/ci-tools.yaml",
+    row = "nats-server-aarch64",
+)
 
 # Go: the SDK of go.work's go line, and one version of each Go module for the four modules of the
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).

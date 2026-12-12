@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -248,6 +249,9 @@ type tickDispatch struct {
 	keys      []string
 	lists     int
 	err       error
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 func (d *tickDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
@@ -342,6 +346,12 @@ func (d *tickDispatch) MessageBodiesSince(context.Context, string, time.Time) ([
 func (d *tickDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
 }
+func (d *tickDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "tickDispatch", key, id)
+}
+func (d *tickDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "tickDispatch", project, id)
+}
 func (d *tickDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
 }
@@ -352,8 +362,8 @@ func (d *tickDispatch) WebhookAppInstalled(context.Context, string) (bool, error
 func (d *tickDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *tickDispatch) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *tickDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *tickDispatch) PutGatedSteps(context.Context, string, []string) error             { return nil }
 func (d *tickDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error { return nil }

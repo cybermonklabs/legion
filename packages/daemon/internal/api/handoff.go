@@ -105,8 +105,9 @@ type HandoffCompleteResponse struct{}
 // handoffComplete is the completion route: it answers the call (answerCompletion) and writes one
 // line in the daemon's log for that answer, `api: handoff completion answered`, naming the issue,
 // the role and the claim of the grant the call redeemed (empty for a call refused before it
-// redeemed one), the record and the commit the call named, and the status and the refusal code
-// it was answered with. Every return of answerCompletion writes its answer through the one
+// redeemed one), the record and the commit the call named, the status and the refusal code
+// it was answered with, took from arrival to answer, and the next-step worker it queued (started).
+// Every return of answerCompletion writes its answer through the one
 // completionAnswer, so every answer is one line and one call is one line: a client's retry is a
 // line of its own, which is how a reader of the log counts the requests one tool call made. The
 // status is the first one the answer's WriteHeader named, or net/http's 200 when it named none.
@@ -114,11 +115,12 @@ type HandoffCompleteResponse struct{}
 // writer as it writes the refusal (refusalNoter); it is "" for a success and for a refusal that
 // carries none, an undecodable body's (refuseBadBody). Nothing reads the answer's body back.
 func (s *server) handoffComplete(w http.ResponseWriter, r *http.Request) {
+	began := time.Now()
 	answer := &completionAnswer{ResponseWriter: w}
-	grant, req := s.answerCompletion(answer, r)
+	grant, req, started := s.answerCompletion(answer, r)
 	s.log.Info("api: handoff completion answered", "issue", grant.Issue, "role", grant.Role, "claim", grant.Claim,
 		"handoffId", req.HandoffID, "handoffVersion", req.HandoffVersion, "commit", req.Commit,
-		"status", answer.answered(), "code", answer.code)
+		"status", answer.answered(), "code", answer.code, "took", time.Since(began), "started", started)
 }
 
 // completionAnswer is the writer answerCompletion answers through: it keeps the first status
@@ -173,7 +175,7 @@ func (a *completionAnswer) answered() int {
 // serves none. A completion of a done issue, which runs no phase, that names no check and is no
 // retro's report is none of the three: CHECK_LOOK_NOT_SERVED, naming whose report the issue
 // takes (doneNotServed).
-func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest) {
+func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest, started claim.Role) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
 		return
 	}
@@ -193,12 +195,15 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACTS_UNAVAILABLE", "fact intake is unavailable")
 		return
 	}
-	machine, running := s.supervisor.Machine(grant.Claim)
+	_, running := s.supervisor.Machine(grant.Claim)
 	if !running {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt)
+	// c is the stored claim of grant.Claim, which handoffPosition reads through its transaction
+	// only where no check is named. The check route returns below before any read of c.
+	var c supervise.Claim
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt, &c)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -230,8 +235,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// two reads could straddle a delivery's confirmation. The retro the claim serves chooses the
 	// retro's route (the doc above), but for a completion that carries no rating, by the test
 	// planRatingOf and checkReport read, once that retro's report is recorded.
-	c := machine.Claim()
-	run := servedRetroRun(c, grant.Claim, position.retro)
+	of, run := selectCompletion(grant.Role, issue.Phase, &c, grant.Claim, position.retro)
 	unratedAfterReport := run > 0 && req.PlanRating == nil && req.PlanReason == nil && retroReportRecorded(position.retro, run)
 	if run > 0 && !unratedAfterReport {
 		s.retroReport(w, r, grant, *issue, position.retro, run, req)
@@ -377,18 +381,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// The phase this completion is of is phase.Of's, and the issue's for the architect, which
-	// leaves none. The record a phase with a handoff ends with is read back and held to the
-	// completion before anything is recorded: always when the role works the issue's phase, and
-	// for a phase it left only when the completion names one. A completion of a left phase that
-	// names none is the engine's to decide (workflow's leftItsPhase), which answers
-	// HANDOFF_NOT_CURRENT_PHASE when the role's completion of that phase already stands or no role
-	// works the issue's phase. A phase that writes none takes no record, and a completion of such a
-	// phase that names one is refused.
-	of := phase.Of(grant.Role, issue.Phase)
-	if of == "" {
-		of = issue.Phase
-	}
+	// The record a phase with a handoff ends
+	// with is read back and held to the completion before anything is recorded: always when the
+	// role works the issue's phase, and for a phase it left only when the completion names one. A
+	// completion of a left phase that names none is the engine's to decide (workflow's
+	// leftItsPhase), which answers HANDOFF_NOT_CURRENT_PHASE when the role's completion of that
+	// phase already stands or no role works the issue's phase. A phase that writes none takes no
+	// record, and a completion of such a phase that names one is refused.
+	//
 	// The rating of the plan is held here to its form alone (planRatingOf), which no state of the
 	// issue changes; which completion ends the retro, and so carries a rating or must, is the
 	// workflow's to judge where it ends the retro, on the issue its transaction reads under the
@@ -529,6 +529,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, result.Refusal.Status, result.Refusal.Code, result.Refusal.Message)
 		return
 	}
+	started = result.Started
 	// The completion is recorded and its transaction committed, so the daemon's read of the pull
 	// request of the task whose step completed judges what this phase left; the hook only queues
 	// that read, which runs on the daemon's own goroutine, so this answer waits for no GitHub call.

@@ -15,7 +15,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -250,10 +250,13 @@ const cutReadsBound = 1.5
 // reads the vectors of those alone.
 //
 // It sends the phrase search, keywords only, through the server at the present and at the cut,
-// records the statement each run sent (the keyword statement at the present, searchAsOfQuery bound
-// to the cut at the cut), runs each as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) with the
-// arguments it was sent with, once to warm the buffers and once to count them, and reads each
-// keyword leg (phraseLegBlocks) for the shared buffers its subtree hit and read.
+// and records the statement each run sent (the keyword statement at the present, searchAsOfQuery
+// bound to the cut at the cut). At the cut it explains that statement; at the present, the
+// weighted statement over the same keyword legs with the arguments the present search sent (a
+// search of the present reads search_items by BM25 and runs no keyword legs). Each runs as
+// EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON), once to warm the buffers and then several
+// times to count them, and each keyword leg (phraseLegBlocks) is read, in the count whose plan
+// read the fewest, for the shared buffers its subtree hit and read.
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -296,8 +299,17 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	if err != nil {
 		t.Fatalf("bind searchAsOfQuery to the cut: %v", err)
 	}
-	present := phraseKeywordStatement(t, statements, w.handler, target, "", searchKinds(0).statements().keyword, needles)
+	sent := phraseKeywordStatement(t, statements, w.handler, target, "", searchKinds(0).statements().keyword, needles)
 	then := phraseKeywordStatement(t, statements, w.handler, withAsOf(t, target, cut), cut.String(), atTheCut, needles)
+	// A search of the present ranks its keyword half by BM25 over search_items and runs no keyword
+	// legs of its own. The legs the cut's are held to are the weighted
+	// statement's at the present, which a search at a cut is built on (searchQueryBody over
+	// searchKeywordLegsSQL), bound to the search's own arguments through the viewer,
+	// before the bm25 read's.
+	present := explaintest.Statement{
+		SQL:  searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam),
+		Args: sent.Args[:searchSeenParam+1],
+	}
 
 	presentLegs, _ := phraseLegBlocks(t, w.database, present)
 	cutLegs, cutPlan := phraseLegBlocks(t, w.database, then)
@@ -368,7 +380,7 @@ func phraseKeywordStatement(t *testing.T, statements *statementCounter, handler 
 	t.Helper()
 	return searchStatementSent(t, statements, handler, target, cut, "statements of the text the read path picks",
 		func(sql string) bool { return sql == want },
-		func(response model.SearchResponse) string {
+		func(response displaymodel.SearchResponse) string {
 			answer := searchAnswer{SearchResponse: response}
 			for id, needle := range needles {
 				if found := answer.hit("comment", id) != nil; found != needle {
@@ -393,15 +405,37 @@ const (
 var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLegDocumentAfter, "comment", "ask", "message", phraseLegBelow}
 
 // phraseLegBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON) under the
-// keyword scan's settings, twice (explainSearch), and answers the shared buffers each keyword leg
-// of the second run's plan hit and read, by the leg's name (phraseLegNames), and the plan. A leg
-// is a child of the first Append under the plan named `CTE legs`, with its whole subtree, as
-// kindsArms takes a meaning statement's arms: the select of one arm, the visibility test Postgres
-// pushes into it (searchSplitPlanOf), and, for the first arm to scan a CTE, that CTE's plan, which
-// runs as the scan pulls its rows (explaintest's Node).
+// keyword scan's settings, once to warm the buffers and then countedRuns times to count them
+// (explainSearchSamples), and answers, by the leg's name (phraseLegNames), the shared buffers each
+// keyword leg hit and read in the counted run whose plan hit and read the fewest, and that run's
+// plan. A leg is a child of the first Append under the plan named `CTE legs`, with its whole
+// subtree, as kindsArms takes a meaning statement's arms: the select of one arm, the visibility
+// test Postgres pushes into it (searchSplitPlanOf), and, for the first arm to scan a CTE, that
+// CTE's plan, which runs as the scan pulls its rows (explaintest's Node).
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
 	t.Helper()
-	plan := explainSearch(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", 2)
+	// The legs are counted as the fewest of countedRuns counted runs after one warm-up, as
+	// cutReadsArmBlocks counts a meaning statement's arms, and explainSearchSamples fails unless
+	// every counted run has the same plan and the same rows at each node. One count alone is not
+	// what the legs read while other databases on the server change their catalogs. Each value a
+	// leg detoasts opens its TOAST table and that table's index and closes both with
+	// AccessShareLock, which gives the locks back (toast_fetch_datum, detoast.c;
+	// heap_fetch_toast_slice, heaptoast.c), so the next value takes both locks again, and each of
+	// those calls AcceptInvalidationMessages (LockRelationOid, lmgr.c). The catalog changes of
+	// every database go through the server's one queue of 4,096 messages, and a backend that falls
+	// too far behind it takes a reset there (SICleanupQueue, sinvaladt.c;
+	// ReceiveSharedInvalidMessages, sinval.c). The reset builds again, at once, every relcache
+	// entry the statement holds open (RelationCacheInvalidate, relcache.c), and EXPLAIN counts
+	// those catalog reads in the node that was detoasting: hundreds of blocks, at the cut in
+	// text_matched's join filter and at the present in the comment leg. A reset costs only the run
+	// it lands in (outbox/order_test.go, claimReads), so the fewest of several counted runs is the
+	// count of a run no reset reached (search_as_of_reads_test.go, cutReadsArmBlocks). Two runs
+	// that agree would not do: a reset costs the same blocks in each run it lands in, so two runs
+	// it reached agree as well. Under eight sessions that each committed 400 CREATE TABLEs and
+	// then 400 DROP TABLEs in a loop, a reset reached at most 4 of 9 counted runs of the cut, so
+	// the chance that it reaches all of countedRuns is at most (4/9)^8, about 0.15%.
+	const warmups, countedRuns = 1, 8
+	plan := explainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)
 	union := -1
 	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {

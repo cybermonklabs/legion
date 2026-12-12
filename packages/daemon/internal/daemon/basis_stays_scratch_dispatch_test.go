@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -761,13 +760,21 @@ func (r *personHandoverRig) applyAsTheDaemon(source, id string, fact intake.Fact
 }
 
 // moveRecord writes key's record in phase to, as close_scratch_dispatch_test.go writes a record in
-// merging, once every write the daemon queued on key has run: a phase the rig runs no agent to
-// reach. Its task is moved with it (recordTaskAt).
+// merging, once every write the daemon queued on key has run and every admission pass it owes has
+// been paid: a phase the rig runs no agent to reach. Its task is moved with it (recordTaskAt).
 func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 	t := r.t
 	t.Helper()
 	r.dispatchRowsDone(key)
 	r.quiet(key)
+	passes := r.owedPasses
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
+		passes.mu.Lock()
+		defer passes.mu.Unlock()
+		return passes.owed <= passes.paid
+	}) {
+		t.Fatalf("the daemon still owes an admission pass before moving %s to %s", key, to)
+	}
 	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		issue, err := records.Issue(ctx, tx, key)
@@ -1309,27 +1316,7 @@ func TestPendingBasisWaitsOnTheAncestorRequest(t *testing.T) {
 			r.patch(run.parent.Key, asPerson, map[string]any{"labels": []string{"waves"}})
 		}},
 		{"P in Dispatch's retro after the daemon refused its sign-off", []string{"Recycling bin sensor", "Citywide waste reduction"}, "", func(run pendingRun) {
-			r.moveRecord(run.parent.Key, phase.Accepting)
-			// The sign-off names P's architect, P's generation and the run of the step P stands
-			// in, as the route reads them (api's signOff).
-			var entry record.StepEntry
-			if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				entry, err = record.NewStore().OpenStep(ctx, tx, run.parent.Key)
-				return err
-			}); err != nil {
-				t.Fatalf("read the run of the step %s stands in: %v", run.parent.Key, err)
-			}
-			refused := r.applyAsTheDaemon("api", "sign-off-"+run.parent.Key, intake.SignOff{Issue: run.parent.Key,
-				By: r.architectToken(run.parent.Key), Generation: r.record(run.parent.Key).Generation, Entry: entry})
-			if refused.Refusal == nil || refused.Refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refused.Refusal.Message, run.root.Key) {
-				t.Fatalf("the sign-off of %s while %s waits on its request = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming %s", run.parent.Key, run.root.Key, refused.Refusal, run.root.Key)
-			}
-			if standing := r.record(run.parent.Key).Phase; standing != phase.Accepting {
-				t.Fatalf("%s stands at %s after its refused sign-off, want accepting: the daemon does not record it in retro", run.parent.Key, standing)
-			}
-			r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
-			t.Logf("the sign-off of %s was refused while %s waits on its request: %s", run.parent.Key, run.root.Key, refused.Refusal.Message)
+			r.refuseSignOff(run)
 			r.setStatus(run.parent.Key, "retro")
 		}},
 		{"the daemon's move of P into merging", []string{"Fountain pump controller", "Public square renewal"}, "", func(run pendingRun) {

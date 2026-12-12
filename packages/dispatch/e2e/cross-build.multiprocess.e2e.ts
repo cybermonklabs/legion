@@ -1,6 +1,6 @@
 /** @stack real a page one build of Dispatch served talks to the other build's server, two processes
- *  behind the round-robin proxy, and each direction's comment, answer, document edit and Delivery
- *  socket is read back from the other build */
+ *  behind the round-robin proxy. Each direction reads back its comment, answer and document edit;
+ *  Delivery receives a snapshot or no live frames after the historical page's backend refusal. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,7 @@ import {
   listComments,
   rotateLiveSockets,
 } from "./api";
+import { expectBuildlessPageRefused } from "./cross-build-live";
 import { seedDeliveryFixture } from "./delivery-seed";
 import { connectedDot, documentEditor, typeAtEnd } from "./editor";
 import { expectTimeout } from "./expect-timeout";
@@ -60,7 +61,13 @@ import {
   watchWrites,
   watchWritesUnder,
 } from "./keyed-writes";
-import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
+import {
+  connect,
+  isLiveSocketUrl,
+  type LiveSocketHandshakes,
+  watchLiveSocketHandshakes,
+  watchLiveSockets,
+} from "./live-socket-watch";
 import { startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
@@ -91,11 +98,13 @@ import { signIn } from "./users";
  * a comment, answers an ask, opens the issue's document - where that server admits the page
  * writable it types and sees the edit saved and shown in a context of the other build's page, and
  * where it admits the page read-only the page says so and the stored document is untouched
- * (`pageWritable`) - and opens the Delivery page, whose live socket subscribes to the timeline and
- * is answered a snapshot. Every selector is one both builds' own browser suites use. Each
- * direction then reads the entry chunk its page loaded and holds it to the one that build's own
- * `index.html` names (`entryChunkOf`), so a direction whose server is the previous release but
- * whose page this tree served is a failure here rather than a row that passes unnoticed.
+ * (`pageWritable`) - and opens the Delivery page. A page that names its build on `/ws/live`
+ * subscribes to the timeline and receives a snapshot. A historical page that names no build
+ * receives no live frames from this tree's server. The proxy eagerly accepts browser upgrades;
+ * a direct backend probe of the browser's URL proves HTTP 400 `WEB_BUILD_REQUIRED` before upgrade.
+ * Every selector is one both builds' own browser suites use. Each direction then reads the entry
+ * chunk its page loaded and holds it to the one that build's own `index.html` names (`entryChunkOf`),
+ * so serving either direction the wrong build's page fails here.
  *
  * With `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` set (CI's second run of this spec;
  * e2e/first-rollout.ts), Dispatch B is the first-rollout build, the newest release before the
@@ -126,8 +135,9 @@ import { signIn } from "./users";
  * otherwise shows the edit beside the body, the record standing byte for byte as the older page
  * wrote it, so that page finds it again once the tab is rolled back to it. A save this tree's
  * page kept, held to the ETag its editor read, the previous build's page reloaded in the same tab
- * lists in its Pending changes, whose Retry sends it with no If-Match and is refused 400, and this
- * tree's page reloaded after that sends it held to that ETag again.
+ * lists in its Pending changes, whose Retry sends it with no If-Match and is refused 400, and
+ * this tree's page reloaded after that sends it held to that ETag again. That row runs only where
+ * the previous build's page keeps a kept request's headers.
  *
  * Each seed call names the process it runs on (`process` in e2e/api.ts, which pins its sign-in
  * there too), so the build that wrote a row and the build that reads it back are both known.
@@ -402,9 +412,11 @@ for (const pageProcess of dispatchProcesses) {
     await seedDeliveryFixture();
 
     const context = await splitContext(browser, pageProcess, server);
+    let handshakes: LiveSocketHandshakes | undefined;
     try {
       const page = await context.newPage();
       const live = watchLiveSocket(page);
+      handshakes = await watchLiveSocketHandshakes(page);
 
       // The project's issue list, and the issue from it. Each build's list renders exactly one
       // link carrying `data-issue-link` per issue, and that is what this names: a list row of a
@@ -476,28 +488,34 @@ for (const pageProcess of dispatchProcesses) {
         }
       }
 
-      // The Delivery page on the fixture's day: the page's live socket subscribes to the timeline
-      // view, and the other build's server answers that subscription with a snapshot.
+      // A build-aware page receives a Delivery snapshot. A historical buildless page on Dispatch A
+      // is refused before its live socket upgrades and receives no live frames
+      // (`expectBuildlessPageRefused`).
+      const namesItsBuild = assetsContain(webDistOf(pageProcess), LIVE_SOCKET_WEB_BUILD_PARAM);
       await page.goto(`/delivery?${deliveryWindow}`);
       await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
-      await expect
-        .poll(() =>
-          live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
-        )
-        .toContain("timeline");
-      await expect
-        .poll(() => {
-          const timeline = live.sent.flatMap((frame) =>
-            frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
-          );
-          return live.received.some(
-            (frame) => frame.type === "snapshot" && timeline.includes(frame.sub)
-          );
-        })
-        .toBe(true);
+      if (server === "a" && !namesItsBuild) {
+        await expectBuildlessPageRefused(context, handshakes, live.received);
+      } else {
+        await expect
+          .poll(() =>
+            live.sent.flatMap((frame) => (frame.type === "subscribe" ? [frame.view.kind] : []))
+          )
+          .toContain("timeline");
+        await expect
+          .poll(() => {
+            const timeline = live.sent.flatMap((frame) =>
+              frame.type === "subscribe" && frame.view.kind === "timeline" ? [frame.sub] : []
+            );
+            return live.received.some(
+              (frame) => frame.type === "snapshot" && timeline.includes(frame.sub)
+            );
+          })
+          .toBe(true);
+      }
 
       // The split held: every asset came from the page's process, and the document and live
-      // sockets went to the other. Read before the other build's context opens a page of its own.
+      // socket attempts went to the other. Read before the other build's context opens its page.
       const assets = (await proxiedRequests()).filter((request) =>
         request.path.startsWith("/assets/")
       );
@@ -507,9 +525,9 @@ for (const pageProcess of dispatchProcesses) {
         await fetch(new URL("/_proxy/sockets", baseUrl))
       ).json()) as ProxiedSocket[];
       for (const path of ["/ws/doc/", "/ws/live"]) {
-        const opened = sockets.filter((socket) => socket.path.startsWith(path));
-        expect(opened.length, `a ${path} socket opened`).toBeGreaterThan(0);
-        expect(opened.filter((socket) => socket.upstream !== server)).toEqual([]);
+        const attempted = sockets.filter((socket) => socket.path.startsWith(path));
+        expect(attempted.length, `a ${path} socket was attempted`).toBeGreaterThan(0);
+        expect(attempted.filter((socket) => socket.upstream !== server)).toEqual([]);
       }
 
       // And the page this whole row ran on is that process's own build's: the entry chunk the
@@ -543,6 +561,7 @@ for (const pageProcess of dispatchProcesses) {
         await otherBuild.close();
       }
     } finally {
+      await handshakes?.stop();
       await context.close();
     }
   });
@@ -796,7 +815,9 @@ test("a tab of a retired build keeps its refused write and its drafts through th
       });
     });
     const conversation = page.getByRole("region", { name: "Conversation" });
-    const answerBox = conversation.getByTestId(`ask-${ask.id}`).getByLabel("Your answer");
+    // The box by its own mark: build B names it for the answer and this build for the question
+    // back it holds while no option is picked, and the row reads it on both.
+    const answerBox = conversation.getByTestId(`ask-${ask.id}`).locator("[data-ask-answer]");
     const composer = page
       .getByRole("form", { name: "Comment composer" })
       .getByRole("textbox", { name: "Comment" });
@@ -1015,6 +1036,22 @@ const noPreviousBuild =
       ? "Dispatch B already carries the comment body routes and takes a kept body save back to its " +
         "editor. The comment edit rows need a build before those routes."
       : undefined;
+
+/** Why row (d) cannot run with the B this run was given beside `noPreviousBuild`, or undefined
+ *  where it can. B's page reads a kept write back from the tab whole and writes its record back
+ *  through its own `keptRequest` (web/src/features/writes/write-storage.ts). A page that keeps
+ *  only a kept request's body, method and path there drops the If-Match this tree's page kept with
+ *  a save; a page that keeps every field beside the body keeps it. The build that made a page send
+ *  a write's message source as the header "Dispatch-Message-Source" made it keep every field, so a
+ *  page of B before the comment body routes holds that header's name exactly when it keeps the
+ *  If-Match. */
+const dropsKeptHeaders =
+  noPreviousBuild === undefined && !assetsContain(webDistOf("b"), "Dispatch-Message-Source")
+    ? "Dispatch B's page keeps only a kept request's body, method and path when it rewrites the " +
+      "record, so it drops the If-Match this tree's page kept with the save, and this tree's " +
+      "page then never sends the save. Row (d) needs a previous build whose page keeps a kept " +
+      "request's headers."
+    : undefined;
 
 /** Project XB, an issue in it called `title`, and alice's comment on the issue as she first wrote
  *  it, each written through the server of `process`. */
@@ -1496,13 +1533,16 @@ async function keptBodySaves(page: Page, path: string): Promise<unknown[]> {
 // rollback and a roll back to this tree. Every attempt of the save fails at the connection, so it
 // reaches Dispatch nowhere, until the reader stops it once it is late. The tab's page then comes
 // from the previous build, its API from this tree's server, reloaded: its Pending changes lists
-// the save with Retry and Discard, and sends nothing of it. That build keeps no request headers,
-// so its Retry sends the kept PUT with no If-Match, which this tree's server refuses 400
-// PRECONDITION_REQUIRED: the body stays, and the save stays listed with Discard. Another session
-// then changes the body, and the tab's page comes from this tree again, reloaded: it takes the
-// save up and sends it held to the ETag the edit was made against, which the save kept through
-// the previous build's rewrite of its record. Dispatch refuses it 409 PRECONDITION_FAILED, the
-// other session's body stays, and the editor shows the edit beside it.
+// the save with Retry and Discard, and sends nothing of it. That build's client knows no If-Match,
+// so its Retry sends the kept PUT without one, which this tree's server refuses 400
+// PRECONDITION_REQUIRED: the body stays, and the save stays listed with Discard. The save keeps
+// its ETag through that build's rewrite of its record only where that build's page keeps a kept
+// request's headers: it reads the request back whole and writes back every field beside its body.
+// A build that keeps only the body, method and path drops the ETag, and the row skips there
+// (`dropsKeptHeaders`). Another session then changes the body, and the tab's page comes from this
+// tree again, reloaded: it takes the save up and sends it held to the ETag the edit was made
+// against. Dispatch refuses it 409 PRECONDITION_FAILED, the other session's body stays, and the
+// editor shows the edit beside it.
 // SLOW(>=2s): three page loads in one tab, and the save's deadline (`SEND_DEADLINE_MS`, 30 s) of
 // real time, tried again and again, before the reader's Stop trying.
 test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in the Pending changes of a page of ${builds.b} reloaded in the same tab, whose Retry is refused for want of If-Match, and a page of ${builds.a} reloaded after it sends the save held to the ETag the edit was made against`, async ({
@@ -1517,6 +1557,8 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
     "Row (d) checks the previous release.";
   if (firstRolloutCommit !== undefined) console.log(firstRolloutReason);
   test.skip(firstRolloutCommit !== undefined, firstRolloutReason);
+  if (dropsKeptHeaders !== undefined) console.log(dropsKeptHeaders);
+  test.skip(dropsKeptHeaders !== undefined, dropsKeptHeaders);
   const { comment, issue } = await seedCommentEdit("a", "A comment edit kept through a rollback");
   const bodyPath = `/api/v2/comments/${comment.id}/body`;
   const proxiedSaves = async () =>
@@ -1617,7 +1659,7 @@ test(`a comment edit (d): a save a page of ${builds.a} kept unsent is listed in 
       `${builds.b}'s page sent nothing of the save before its Retry`
     ).toEqual([]);
 
-    // That build keeps no request headers, so its Retry sends the kept PUT with no If-Match, and
+    // That build's client knows no If-Match, so its Retry sends the kept PUT without one, and
     // this tree's server refuses it.
     const retried = answerTo(page, "PUT", bodyPath);
     await retry.click();

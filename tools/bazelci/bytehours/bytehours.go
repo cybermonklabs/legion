@@ -54,8 +54,8 @@ type listedObject struct {
 
 // ParseListing reads a listing: `{"Contents": [...]}`, each entry with Key, LastModified, Size and
 // TagSet ([] for an object with no tag). It refuses an entry with no TagSet, since a listing read
-// without tags would make every object one that no rule expires, and an object of another storage
-// class than Standard, which the meter does not price.
+// without tags would make every index row one that no rule expires, and an object of another
+// storage class than Standard, which the meter does not price.
 func ParseListing(data []byte) ([]Object, error) {
 	var l struct {
 		Contents []listedObject `json:"Contents"`

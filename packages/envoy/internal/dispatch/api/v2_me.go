@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -248,7 +249,7 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[myAnswersV2Query](r).pageQuery
 	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
 	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
-		var first model.MyAnswersResponse
+		var first displaymodel.MyAnswersResponse
 		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
 		answers.Total = first.Total
 	}
@@ -256,7 +257,7 @@ func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	items := make([]model.MyAnswerItem, len(answers.Rows))
+	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
 	for index, row := range answers.Rows {
 		items[index] = row.MyAnswerItem
 	}
@@ -1090,6 +1091,9 @@ func (s *server) planMarkWrite(w http.ResponseWriter, r *http.Request, actor mod
 		if err := lastReadSeqRefusal(input.LastReadSeq); err != nil {
 			s.writeHandlerError(w, r, err)
 			return nil, false
+		}
+		if input.PinnedItems != nil {
+			warnOfALoneCR(r, "pinned_items", (*input.PinnedItems)...)
 		}
 		state := userIssueStateInput{Pinned: input.Pinned, LastReadSeq: input.LastReadSeq, Dismissed: input.PinnedItems, Seq: input.Seq}
 		return func(ctx context.Context, tx pgx.Tx, _ markHeld) (int, []model.Event, error) {

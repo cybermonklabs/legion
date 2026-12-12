@@ -18,7 +18,7 @@ Never rebase the branch or make another branch or bookmark.
 Retro writes no handoff.
 In the workspace it changes nothing; outside it, it writes only step 4's `mktemp -d` directory, the PR body, the Dispatch comment and message, and, with no reviewer step, the review-thread replies and resolutions of step 1.
 It sets no GitHub or Dispatch label: Legion keeps phase state in the daemon.
-What the work taught is a `dispatch comment` for the skill librarian; no role writes to `docs/solutions/`.
+What the work taught is a `dispatch comment` for the daily learnings reader; no role writes to `docs/solutions/`.
 
 ## What the retro finds
 

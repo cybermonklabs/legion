@@ -50,6 +50,9 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # never through a process's arguments (exec_with_env, broker_env_of, with_broker_env).
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$SCRIPT_DIR/lib/exec-env.sh"
+# The stack's banners are read from their own blocks of its log alone (lib/rig-banner.sh).
+# shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
+. "$SCRIPT_DIR/lib/rig-banner.sh"
 # The stack helpers this script and judge-check.sh share: await, stack_start, broker_env,
 # start_extra_broker, log_records and logged_addr.
 CHECK_NAME=proxy-chain-check

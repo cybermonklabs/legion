@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -301,11 +302,11 @@ type issueHandoffsV2Query struct {
 // caller that sent `Dispatch-Trees: 1`, as the read of one handoff gives them (handoffRead).
 type handoffV2 struct {
 	model.HandoffSummary
-	// Body is the handoff's body, the exact text written, with include=body.
+	// Body is the handoff's body, the text as stored, with include=body.
 	Body *string `json:"body,omitempty"`
 	// FieldTrees is handoffRead's FieldTrees of Body: the tree of each string the card draws from
 	// it, keyed by that string's JSON Pointer into it, only with include=body and the header.
-	FieldTrees map[string]model.DisplayTree `json:"field_trees,omitempty"`
+	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
 }
 
 // createHandoffV2Input is POST /api/v2/issues/{key}/handoffs's body: createHandoffInput's

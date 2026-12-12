@@ -800,11 +800,12 @@ type OperatorGrant struct {
 	Enrollment OperatorGrantEnrollment `json:"enrollment"`
 	Names      []string                `json:"names"`
 	Approver   *string                 `json:"approver"`
-	// DecidedBy is who decided the request this grant rests on: the approving person's own
-	// login, or "judge:<model id>" where the model judge approved it in that person's stead.
-	// Null for an automatic grant, which nobody decided. It differs from Approver for a judged
-	// grant alone, which records the record's own approver — the secret's owner, or anyone —
-	// and that is what makes the two worth printing side by side.
+	// DecidedBy names who decided the request: the approving person's login, or
+	// "judge:<model id>" for the model judge. For a human group approval, Approver is
+	// the group and DecidedBy is the deciding member. For a judged grant, Approver
+	// remains the record's approver (the secret's owner, or anyone for a shared
+	// secret), while DecidedBy names the judge. Both are null for an automatic grant,
+	// which nobody decided.
 	DecidedBy *string    `json:"decided_by"`
 	ExpiresAt *time.Time `json:"expires_at"`
 	CreatedAt time.Time  `json:"created_at"`
@@ -815,8 +816,10 @@ type OperatorGrants struct {
 	Grants []OperatorGrant `json:"grants"`
 }
 
-// OperatorGrants lists the live grants of the calling machine login's operator's sessions and those
-// the operator approved, as Dispatch's Live grants page lists them, with the raw body for --json.
+// OperatorGrants lists the calling machine login's operator's grants as Dispatch's Live grants page
+// lists them: each live grant whose recorded approver is the operator or a group that lists the
+// operator, and each live grant of a session that acts for the operator now. It also returns the
+// raw body for --json.
 func (c *client) OperatorGrants(ctx context.Context, signer proofSigner) (OperatorGrants, []byte, error) {
 	raw, err := c.doProof(ctx, signer, http.MethodGet, "/v1/operator/grants", nil)
 	if err != nil {

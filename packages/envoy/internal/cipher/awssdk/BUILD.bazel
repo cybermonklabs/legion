@@ -18,6 +18,7 @@ go_test(
     srcs = ["awssdk_test.go"],
     deps = [
         ":awssdk",
+        "//packages/envoy/internal/logtest",
         "@com_github_aws_smithy_go//logging",
     ],
 )

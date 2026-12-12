@@ -1,5 +1,3 @@
-// Command dispatch serves the Dispatch dashboard and API, signs people in through a Cognito
-// sign-in pool or with Google directly, and reads GitHub for the web app as the GitHub App.
 package main
 
 func main() {

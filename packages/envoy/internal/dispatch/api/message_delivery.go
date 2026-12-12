@@ -13,15 +13,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/roleholder"
 )
 
 // createDeliveryInput is the body of POST /api/v1/messages/{id}/deliveries and of POST
@@ -1068,7 +1069,7 @@ func (s *server) holdMessageDeliveryClaim(
 
 // roleHolderWait bounds retries after a refused send to a role with no live holder. It uses
 // the same hour as a kept role copy, from the attempt's creation rather than a stream write.
-const roleHolderWait = bus.KeptRoleWindow
+const roleHolderWait = roleholder.KeptRoleWindow
 
 // awaitRoleHolder keeps an attempt pending whose last try the listener refused because the role
 // the message is for has no live holder and no Legion daemon took it, and the send named no source
@@ -1226,6 +1227,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Body != nil {
+		body := pmdoc.LineFeeds(*input.Body)
+		input.Body = &body
 		if strings.TrimSpace(*input.Body) == "" {
 			writeError(w, r, apicode.MessageInput, "message body is required")
 			return
@@ -1236,6 +1239,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			return
 		}
 	}
+	// The error the session met is stored on its attempt with line feeds alone (pmdoc.LineFeeds),
+	// as every text a write stores is.
+	input.Error = lineFeedsOf(input.Error)
 	if input.InReplyToBlock != nil && input.Body == nil {
 		writeError(w, r, apicode.InvalidMessage, "in_reply_to_block names the block a reply's body answers; an error report has none")
 		return

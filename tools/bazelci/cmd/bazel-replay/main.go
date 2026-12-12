@@ -44,8 +44,8 @@
 // or after the action completes under per-action writes. Forks use no remote cache.
 // Cancellation charges work until the recorded cut and writes only completed actions.
 // Build durations come from executed compact-log SpawnMetrics, never cache-hit lookup times.
-// Missing test/build durations, logs and later-invocation setup intervals are listed; numeric
-// predictions exclude unmeasured work and are not complete evidence while any input is missing.
+// Missing run trees, test/build durations, logs and later-invocation setup intervals are listed;
+// numeric predictions exclude unmeasured work and are not complete evidence while any input is missing.
 // The cache's cost (cost.go, sim.go): each entry lookup is one request of the job's bazel-remote,
 // which starts empty. A group first looks up the build spawns its requested targets need and no
 // earlier group of its job needed (from the compact execution logs, logs.go), each keyed by the
@@ -68,7 +68,8 @@
 //	               upload seconds; analysis_seconds is accepted but ignored (plan.go, FixedCosts)
 //	--held-back    the held-back slow suites' labels, one a line
 //
-// and the runs: gh api (or --runs with pages --save-runs wrote), mapped through --git-dir.
+// and the runs: gh api, or --runs with a raw single-query `gh api --paginate` capture or a
+// --save-runs file, mapped through --git-dir.
 // --prototype-run names the change's own full ci.yaml run and is required for a full replay.
 // Its artifact list comes from gh api too, or from --prototype-artifacts, a file of the pages
 // --save-prototype-artifacts wrote or that
@@ -194,8 +195,8 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	f.StringVar(&o.workflow, "workflow", "ci.yaml", "the workflow whose runs are replayed")
 	f.StringVar(&o.since, "since", "", "the window's start, RFC 3339 (default: --until less 7 days)")
 	f.StringVar(&o.until, "until", "", "the window's end, RFC 3339 (default: now, to the hour)")
-	f.StringArrayVar(&o.runs, "runs", nil, "a file of saved `gh api --paginate` pages of the workflow's runs, in place of reading GitHub (repeatable)")
-	f.StringVar(&o.saveRuns, "save-runs", "", "write each page gh api reads to this file, which --runs reads back")
+	f.StringArrayVar(&o.runs, "runs", nil, "a raw single-query `gh api --paginate` capture or a --save-runs file, in place of reading GitHub (repeatable)")
+	f.StringVar(&o.saveRuns, "save-runs", "", "publish each query's metadata and unchanged pages to this file after successful fetch and close, before Git mapping (an incomplete replay may still save valid history). Requires a writable destination directory for a same-directory regular temporary file (0600 before umask); rename replaces an existing non-directory path, without writing through symlinks or streaming to FIFOs/devices")
 	f.StringVar(&o.gitDir, "git-dir", "", "the blobless bare clone to read trees from, made where absent (default: $TMPDIR/bazel-replay/<owner>-<repo>.git)")
 	f.BoolVar(&o.dryRun, "dry-run", false, "read and map the runs only, and print how many it could map")
 	f.StringVar(&o.graph, "graph", "", "bazel query 'deps(<targets listed by the shard plan>)' --output=streamed_jsonproto at the change's head")
@@ -263,12 +264,16 @@ func (o *options) run(ctx context.Context, stdout, stderr io.Writer) error {
 		all, err = ReadRunFiles(o.runs)
 	case o.saveRuns != "":
 		var f *os.File
-		if f, err = os.Create(o.saveRuns); err != nil {
+		if f, err = os.CreateTemp(filepath.Dir(o.saveRuns), "."+filepath.Base(o.saveRuns)+"-*"); err != nil {
 			return err
 		}
+		defer os.Remove(f.Name())
 		all, err = FetchRuns(ctx, o.repo, o.workflow, since, until, f, stderr)
 		if cerr := f.Close(); err == nil {
 			err = cerr
+		}
+		if err == nil {
+			err = os.Rename(f.Name(), o.saveRuns)
 		}
 	default:
 		all, err = FetchRuns(ctx, o.repo, o.workflow, since, until, nil, stderr)

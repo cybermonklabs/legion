@@ -8,7 +8,6 @@
 //.github/ci/jobs:tool-fallback_steps
 //.github/scripts:actionlint
 //.github/scripts:check_workflow_files
-//.github/scripts:ci_citations_test
 //.github/scripts:ci_router_carry_test
 //.github/scripts:ci_router_outputs_test
 //.github/scripts:go_test_step_expansion_test

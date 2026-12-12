@@ -189,7 +189,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 		return askRewriteAnswer{}, project, true, err
 	}
 	s.publish(ctx, event)
-	s.detached.goDetached(func() { s.runAskRewrite(s.postContext(), run) })
+	s.detached.Go(func() { s.runAskRewrite(s.postContext(), run) })
 	return askRewriteAnswer{AskID: ask.ID, Started: true, Rewrite: rewrite}, project, true, nil
 }
 
@@ -346,12 +346,14 @@ type reviewerCall struct {
 	Fault            string `json:"fault,omitempty"`
 }
 
-// callsOf is calls as a record keeps them (reviewerCall).
+// callsOf is calls as a record keeps them (reviewerCall). The served model is the provider's
+// text, so it is kept with line feeds alone (pmdoc.LineFeeds), as every text a write stores is;
+// the deployment is the configured one and is kept as it is.
 func callsOf(calls []reviewer.Call) []reviewerCall {
 	read := make([]reviewerCall, len(calls))
 	for i, call := range calls {
 		read[i] = reviewerCall{
-			Purpose: call.Purpose, Deployment: call.Deployment, Served: call.Served,
+			Purpose: call.Purpose, Deployment: call.Deployment, Served: pmdoc.LineFeeds(call.Served),
 			InputTokens: call.Usage.Input, OutputTokens: call.Usage.Output,
 			CacheWriteTokens: call.Usage.CacheWrite, CacheReadTokens: call.Usage.CacheRead,
 			Fault: string(call.Fault),
@@ -382,7 +384,7 @@ func modelFailure(failed *reviewer.ModelError) string {
 // thread. It answers the answer, the zero Answer where none came, and the question's message id,
 // "" where none was sent.
 func (s *server) askRewriteSideQuestion(ctx context.Context, run askRewriteRun, subject reviewer.Subject) (reviewer.Answer, string) {
-	deadline := time.Now().Add(sideQuestionWait)
+	deadline := s.clock().Now().Add(sideQuestionWait)
 	if !s.sideQuestionSession(ctx, subject.Writer, false) {
 		return reviewer.Answer{}, ""
 	}
@@ -434,14 +436,12 @@ func (s *server) awaitSideAnswer(ctx context.Context, id, session string, deadli
 		case failed:
 			return ""
 		}
-		wait := time.Until(deadline)
+		wait := deadline.Sub(s.clock().Now())
 		if wait <= 0 {
 			return ""
 		}
-		select {
-		case <-ctx.Done():
+		if err := s.clock().Sleep(ctx, min(wait, sideQuestionPoll)); err != nil {
 			return ""
-		case <-time.After(min(wait, sideQuestionPoll)):
 		}
 	}
 }

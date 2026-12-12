@@ -1,5 +1,6 @@
-import { type ReactNode, type RefCallback, type RefObject, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type RefCallback, type RefObject, useLayoutEffect } from "react";
 
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { focusVisibleRing, linkHoverText, linkText } from "../../theme/shell-classes";
 import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { closestMatching } from "../shell/roving";
@@ -65,6 +66,11 @@ function landingIn(view: HTMLElement, askId: string, target: ReadingViewTarget):
  * pick lands nowhere: the reader stays in the list. A target the view keeps out of sight (a
  * phone's More holds the head's Snooze and Copy reference) is reached through `reach`, which
  * shows it before the landing acts on it.
+ *
+ * A focus on the body as the target draws is the pick's own doing, its hiding of the list, only
+ * while the reader has not moved the focus since the pick (`useLeavingWatch`): a focus that comes
+ * into anything but a row, or a press there, drops the landing, as a focus found there does, and
+ * the reader keeps where they went even once a live update has taken it away.
  */
 export function useReadingViewLanding({
   columns,
@@ -83,29 +89,33 @@ export function useReadingViewLanding({
   /** The reading view, or the column beside the list: where the target is looked up. */
   viewRef: RefObject<HTMLElement | null>;
 }): (id: string, target?: ReadingViewTarget) => void {
-  const pending = useRef<{ id: string; target: ReadingViewTarget } | null>(null);
+  /** The landing the pick waits to make, held until it lands or the reader moves the focus out of
+   *  the rows. */
+  const pending = useLeavingWatch<{ id: string; target: ReadingViewTarget }>();
   useLayoutEffect(() => {
-    const want = pending.current;
+    const want = pending.held();
     const view = viewRef.current;
-    if (want === null) return;
+    if (want === undefined) return;
     if (want.id !== openId) {
-      pending.current = null;
+      pending.take();
       return;
     }
     if (view === null) return;
     const land = (): boolean => {
+      // The watch dropped the landing: the reader moved on while the view drew.
+      if (pending.held() !== want) return true;
       const active = document.activeElement;
       if (
         active !== null &&
         active !== document.body &&
         closestMatching(active, ROW_SELECTOR) === null
       ) {
-        pending.current = null;
+        pending.take();
         return true;
       }
       const landing = landingIn(view, want.id, want.target);
       if (landing === null) return false;
-      pending.current = null;
+      pending.take();
       if ("press" in landing) reach(landing.press, (control) => control.click());
       else reach(landing.focus, (stop) => stop.focus({ preventScroll: true }));
       return true;
@@ -118,7 +128,13 @@ export function useReadingViewLanding({
     return () => observer.disconnect();
   });
   return (id, target = READING_VIEW_SCROLLER) => {
-    if (!columns) pending.current = { id, target };
+    if (!columns) {
+      // A row is no place the reader moved to: the pick is made from one, and the list hides it.
+      pending.start(
+        { id, target },
+        (node) => node instanceof Element && closestMatching(node, ROW_SELECTOR) !== null
+      );
+    }
     open(id);
   };
 }

@@ -49,8 +49,8 @@ type routeAnswer struct {
 // model.ArtifactReview while the GET beside them names []artifactReviewRead - the handlers write
 // what docs.QueueReview returned, and the dashboard draws the read rather than the write's answer
 // (ApprovalChip.tsx invalidates and refetches); and a model that carries its own tree field needs
-// no shaped read at all, which is why model.MyAnswersResponse, model.MyRepliesResponse and
-// model.SearchResponse stand as they are.
+// no shaped read at all, which is why displaymodel.MyAnswersResponse, displaymodel.MyRepliesResponse and
+// displaymodel.SearchResponse stand as they are.
 type routeShape struct {
 	// Status is the status the route answers when it succeeds.
 	Status int
@@ -466,8 +466,9 @@ type myRepliesQuery struct {
 	Artifact string `query:"artifact"`
 }
 
-// searchRouteQuery is GET /api/v1/search's query. The name carries `route` because search.go
-// already has a searchQuery of its own, the parsed query a search runs on. It names the four
+// searchRouteQuery is GET /api/v1/search's query. The name carries `route` because
+// search_request.go already has a searchReading of its own (readSearchQuery), the parsed query a
+// search runs on. It names the four
 // members every build of the server has served. The handler still reads the other five on this
 // route, for a page served by a release before this one, and those five are declared on
 // GET /api/v1/search/results (searchResultsRouteQuery), the path a caller asks them of. It does

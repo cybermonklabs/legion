@@ -25,10 +25,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -93,13 +95,19 @@ func (m *memoryController) RegisterController(_ context.Context, _ string, gener
 // set, as `<issue>=<status>`, and in sequences the sequence of the reading each of those writes
 // was fenced on, in the same order. An issue standsAt placed at a last_seq refuses a write fenced
 // on any other sequence with ISSUE_CHANGED and keeps none of it, as Dispatch does. Any other
-// Dispatch call is a test failure (the embedded nil Client panics).
+// Dispatch call is a test failure: a read-back fails t (IssueEvent), and every other call panics
+// on the embedded nil Client.
 type statusWrites struct {
 	dispatch.Client
 	mu        sync.Mutex
 	writes    []string
 	sequences []int64
 	lastSeq   map[string]int64
+	t         testing.TB
+}
+
+func (s *statusWrites) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(s.t, "statusWrites", key, id)
 }
 
 // standsAt has Dispatch hold issue at lastSeq from here on.
@@ -262,12 +270,17 @@ func (fixedStateSource) ObservedState(context.Context, pgx.Tx) (api.State, []sup
 	return api.State{}, nil, nil
 }
 
+// Claim answers no claim: the state this source answers holds none.
+func (fixedStateSource) Claim(context.Context, pgx.Tx, legionclaim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
+
 // newControllerDaemonWithOptions is the daemon's HTTP surface as `legion controller start` and
 // `legion issue status` reach it: the real api.NewServer over an in-memory controller record, grants,
 // and Dispatch, on a loopback port, with every request that reached it recorded.
 func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) *controllerDaemon {
 	t.Helper()
-	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: &statusWrites{}}
+	d := &controllerDaemon{t: t, controller: &memoryController{}, dispatch: &statusWrites{t: t}}
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
 		Steps: opts.steps, WatchedWorkflows: opts.watched, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),

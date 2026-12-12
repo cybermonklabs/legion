@@ -233,6 +233,12 @@ type workflowRuntime struct {
 	// admission pass.
 	lingerWake *lingerWake
 	rankWake   chan struct{}
+	// owedPasses carries each owe and each committed pass admission reports (admit's pass rule,
+	// Admission.Apply) to the daemon's one timer for the owed admission pass (wakeForOwedPasses);
+	// openWorkflow registers it with the admission. owedRest is the floor of the rest that timer
+	// keeps after the last pass (overrides.owedRest), zero being owedPassRest; a test lowers it.
+	owedPasses *owedPassTimer
+	owedRest   time.Duration
 	// outboxSweep is how often the outbox sweeps its lanes (overrides.outboxSweep), which attach
 	// hands the outbox (outbox.sweepEvery); zero is outboxLease.
 	outboxSweep time.Duration
@@ -971,6 +977,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	// pass reports only with the state events on, which the boot turns on after this.
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
+	// Every fact that owes an admission pass, every catch-up release and every committed pass tell
+	// the daemon's one timer for the owed pass, which applies it once the rest after the last pass
+	// has passed (wakeForOwedPasses, which run starts). It is registered before any fact applies,
+	// so it hears the boot's own passes.
+	w.owedPasses = newOwedPassTimer()
+	w.admission.UseOwedPassTimer(w.owedPasses)
 	w.useRankWake()
 	// The chain and why its order is load-bearing are admit.Handlers'. Neither decider could write
 	// the mirror row itself: the engine returns early on an event whose sequence or status it has
@@ -1212,7 +1224,7 @@ func (w *workflowRuntime) queueRecordedGatesPublish(ctx context.Context) error {
 		for key, issue := range issues {
 			generations[key] = issue.Generation
 		}
-		if queued, err = w.queueBasisSeeds(ctx, tx, pending, generations, now); err != nil {
+		if queued, err = queueBasisSeeds(ctx, w.records, tx, pending, generations, now); err != nil {
 			return err
 		}
 		seeded, err = record.EnqueueGateSeeds(ctx, tx, w.records, w.gatedSteps, closed, issues, now)
@@ -1229,18 +1241,20 @@ func (w *workflowRuntime) queueRecordedGatesPublish(ctx context.Context) error {
 	return nil
 }
 
-// queueBasisSeeds queues, in tx, the seed that reads Dispatch again for each of gates that rests
-// on an ancestor's document: a pending-basis seed (record.PendingBasisSeedOf) for a step that waits,
-// closed, on the ancestor's open approval request, which the person's approval opens and a changes
-// request, a newer version or the request's close ends; and a gate seed (record.GateSeed) at the
-// step's latest version for a step that stands open on the ancestor's approval, which reads the
-// root's own document as ever and the ancestor's reviews of the version the basis names, so a
-// changes request on it reaches the root's architect and the step stays open. Each seed carries
-// its root's generation (generations); a gate whose issue has none
+// queueBasisSeeds queues, in tx through records, the seed that reads Dispatch again for each of
+// gates that rests on an ancestor's document: a pending-basis seed (record.PendingBasisSeedOf) for a
+// step that waits, closed, on the ancestor's open approval request, which the person's approval
+// opens and a changes request, a newer version, the request's close or the ancestor's leave ends;
+// and a gate seed (record.GateSeed) at the step's latest version for a step that stands open on the
+// ancestor's approval, which reads the root's own document as ever and the ancestor's reviews of
+// the version the basis names, so a changes request on it reaches the root's architect and the step
+// stays open. Each seed carries its root's generation (generations); a gate whose issue has none
 // there, or that rests on nothing, is left out. It answers how many seeds it queued. The boot
-// hands it the steps that wait on a request (queueRecordedGatesPublish), and the controller tick
-// every step that rests on an issue of another project (queueBasisSeedsOfOtherProjects).
-func (w *workflowRuntime) queueBasisSeeds(ctx context.Context, tx pgx.Tx, gates []record.DesignGate, generations map[string]uint64, now time.Time) (int, error) {
+// hands it the steps that wait on a request (queueRecordedGatesPublish), the controller tick every
+// step that rests on an issue of another project (queueBasisSeedsOfOtherProjects), and the outbox
+// the steps waiting on the issue of a set-back it finishes without writing under a person's
+// accepting move (the outbox's finishUnwritten).
+func queueBasisSeeds(ctx context.Context, records record.Store, tx pgx.Tx, gates []record.DesignGate, generations map[string]uint64, now time.Time) (int, error) {
 	queued := 0
 	for _, gate := range gates {
 		generation, recorded := generations[gate.Issue]
@@ -1255,7 +1269,7 @@ func (w *workflowRuntime) queueBasisSeeds(ctx context.Context, tx pgx.Tx, gates 
 		if err != nil {
 			return queued, err
 		}
-		if err := w.records.Enqueue(ctx, tx, row); err != nil {
+		if err := records.Enqueue(ctx, tx, row); err != nil {
 			return queued, err
 		}
 		queued++
@@ -1324,7 +1338,7 @@ func (w *workflowRuntime) queueBasisSeedsOfOtherProjects(ctx context.Context) {
 			_, seeded := seeding[record.SeedStep{Issue: gate.Issue, Kind: seed.OutboxKind(), Step: gate.Step.OrSpec()}]
 			return seeded
 		})
-		queued, err = w.queueBasisSeeds(ctx, tx, gates, generations, now)
+		queued, err = queueBasisSeeds(ctx, w.records, tx, gates, generations, now)
 		return err
 	}); err != nil {
 		w.log.Warn("the controller tick could not queue the seeds of the steps resting on an issue of another project; the next tick reads them again", "error", err)
@@ -1665,41 +1679,31 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	return admission
 }
 
-// engineWorkspaceDir is the directory the runtime cfg names starts an issue's role process in,
+// engineWorkspaceDir is the issue workspace the runtime cfg names tells every role process of an
+// issue as LEGION_WORKSPACE, and the directory every role process but the reviewer's starts in,
 // which every task the engine composes names (workflow.Config.WorkspaceDir) and every send of a
-// worker's task names again (workingCopy): for every role but the reviewer, each runtime's own
-// function that places the workspace, sandbox.WorkspaceDir under Kubernetes and tmux.WorkspaceDir
-// under the state directory under tmux; for the reviewer, its own clone of the issue
-// (workspace.ReviewLocation) under the root each runtime keeps it under, sandbox.TreeRoot on the
-// issue's volume and the state directory on the daemon's host, since the reviewer works there and
-// no other role does. It is asked for the issue key, the repository it is handed and the role: at
-// a composing the repository the issue's record holds and the phase's worker
-// (workflow.WorkingCopy), and at a send the one the claim's process works
-// (supervise.Claim.WorkingRepository), the zero Repository for a launch that named none, and the
-// claim's role. A task on a branch of its own asks it for the name of its working copy,
-// <KEY>.<part>, in place of the key: every role, the reviewer included, gets that name's directory
-// beside the issue's workspace, in the same directory of workspaces (workspace.Location), because
-// the reviewer's adoption of a task's branch takes that task's working copy in the issue's clone
-// and nothing is built on the reviewer's own clone. A record that holds no repository, or one that
+// worker's task names again (workingCopy): each runtime's own function that places the workspace,
+// sandbox.WorkspaceDir under Kubernetes and tmux.WorkspaceDir under the state directory under
+// tmux. It is asked for the issue key and the repository it is handed: at a composing the
+// repository the issue's record holds (workflow.WorkingCopy), and at a send the one the claim's
+// process works (supervise.Claim.WorkingRepository), the zero Repository for a launch that named
+// none. A task on a branch of its own asks it for the name of its working copy, <KEY>.<part>, in
+// place of the key, and gets that name's directory beside the issue's workspace, in the same
+// directory of workspaces (workspace.Location). A record that holds no repository, or one that
 // does not parse, is not asked of the runtime: no launch of it reaches the runtime
 // (specs.workerSpawnSpec refuses it), so its task names the branch alone. The runtime answers the
 // zero Repository as its launch does: tmux places such a pane in `<state_dir>/workspaces/<issue>`,
 // and the Sandbox runtime refuses it (workspace.Location). A repository the runtime refuses names
 // no directory, and the task names the branch alone.
 func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
-	root := cfg.StateDir
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
 	}
 	if cfg.Runtime.Name == "kubernetes" {
-		root, place = sandbox.TreeRoot, sandbox.WorkspaceDir
+		place = sandbox.WorkspaceDir
 	}
-	return func(key string, repo ghrepo.Repository, role claim.Role) string {
+	return func(key string, repo ghrepo.Repository) string {
 		dir, err := place(repo, key)
-		_, part, ok := claim.BranchTask(claim.IssueBranch(key))
-		if err == nil && role == claim.RoleReviewer && !repo.IsZero() && (!ok || part == "") {
-			dir, err = workspace.ReviewLocation(root, repo, key)
-		}
 		if err != nil {
 			return ""
 		}
@@ -1781,14 +1785,22 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	servesNone := len(w.repositories.liveNames()) == 0
 	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
 	// notice wakes its outbox lane through the records' own lane wake once it commits.
-	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
+	spec := intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		AckWait: cfg.WorkerRPCTimeout, NakDelay: time.Second, Logger: w.log,
 		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
 		RankWatch:  w.admission.RankWatch,
-	})
+	}
+	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
+	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent). A workflow with no
+	// client sets neither reader. OpenConsumers refuses it, naming the missing field.
+	if w.dispatch != nil {
+		spec.ReadDispatchEvent = w.dispatch.IssueEvent
+		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
+	}
+	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, spec)
 	if err != nil {
 		conn.Close()
 		w.conn.Store(nil)
@@ -2344,7 +2356,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if c.WorkingRepository == nil {
 		return d.Task, d.News, nil
 	}
-	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository, c.Role)
+	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository)
 	if len(d.News) == 0 {
 		return task, d.News, nil
 	}
@@ -2352,7 +2364,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if err != nil {
 		return "", nil, err
 	}
-	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository, c.Role)
+	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository)
 	if own == carried.Task {
 		return task, d.News, nil
 	}
@@ -2575,6 +2587,13 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	// takes the lock every fact applies under: a read of the live records for the repository
 	// caches (refreshLive) never publishes over an issue it is recording. It settles the runs its
 	// writes end as a fact does (intake.OpenSettlers), before it commits.
+	// Keep the fact turn until the listing's pass report reaches the owed-pass timer, before
+	// another fact takes its turn.
+	turn, err := w.pool.FactTurn(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("wait for the reconcile's fact turn: %w", err)
+	}
+	defer turn()
 	var refused []string
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
@@ -2737,15 +2756,14 @@ func (w *workflowRuntime) ensureWorkspace(ctx context.Context, issue string, rep
 	return w.outbox.ensureWorkspace(ctx, issue, repo, defaultBranch)
 }
 
-// ensureReviewClone makes the reviewer's own clone of an issue on the daemon's host, or brings the
-// one there to head, the head the launch gives the reviewer, at every reviewer launch
-// (outbox.ensureReviewClone), through the outbox, which orders it with every other provision of
-// the shared clone it is made from.
-func (w *workflowRuntime) ensureReviewClone(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch, head string) error {
+// ensureReviewObjects fills an issue workspace's shared object store with a tmux reviewer launch's
+// two commits through the outbox (outbox.ensureReviewObjects), which orders it with every other
+// provision of the shared clone, as ensureWorkspace does.
+func (w *workflowRuntime) ensureReviewObjects(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error {
 	if w.outbox == nil {
-		return fmt.Errorf("provision the review clone of %s: the workflow's outbox is not attached yet", issue)
+		return fmt.Errorf("prepare review of %s: the workflow's outbox is not attached", issue)
 	}
-	return w.outbox.ensureReviewClone(ctx, issue, repo, defaultBranch, head)
+	return w.outbox.ensureReviewObjects(ctx, issue, repo, git, base, head)
 }
 
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
@@ -3492,6 +3510,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
+		w.wakeForOwedPasses(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
 		w.readDeliveryRank(store.ForConcurrentWorker(running))
 		return nil
 	})
@@ -3655,11 +3677,19 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 			w.log.Warn("admission: a hold has not released", "waiting", waiting.Round(time.Second),
 				"target", w.admission.Target(), "ack_floor", position.AckFloorStream)
 		}
-		hold := w.admission.Holds()
+		hold, target := w.admission.Holds(), w.admission.Target()
+		// A position short of the target releases nothing, yet admission's release runs a whole pass
+		// on it (Admission.release). The ack floor moves at almost every tick while a backlog drains,
+		// so applying each such reading would run one pass after another for the whole hold and
+		// starve the consumer the hold waits for. Only a reached position is applied; the passes the
+		// line owes meanwhile run as every other fact's do.
+		if !position.Reached(target) {
+			continue
+		}
 		if haveLast && position == last && hold == lastHold {
 			continue
 		}
-		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, w.admission.Target(), position.AckFloorStream, position.Idle)
+		eventID := fmt.Sprintf("dispatch-position:%s:%s:%d:%d:%d:%t", w.dispatchProject, w.bootID, hold, target, position.AckFloorStream, position.Idle)
 		if _, err := intake.ApplyFact(ctx, w.pool, "dispatch", eventID, position, w.handlers...); err != nil {
 			w.log.Warn("apply Dispatch consumer position failed", "error", err)
 			continue

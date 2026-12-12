@@ -37,6 +37,8 @@ import {
   LegionPhaseRetryRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
+  LegionPodReleaseConfirmationRequest,
+  LegionPodReleaseRecordsResponse,
   LegionPodUpdateRequest,
   LegionPodUpdateResponse,
   LegionProjectP0BoundClearRequest,
@@ -150,19 +152,14 @@ export interface LegionDaemonClient {
   readonly ready: (input: ReadyInput, options?: { readonly signal?: AbortSignal }) => Promise<void>;
   readonly readyForUpdate: (input: ReadyForUpdateInput) => Promise<void>;
   readonly exit: (input: ExitInput) => Promise<void>;
-  /** `claim.TurnOutcomeRequest`: how one of the claim's turns ended, under the sequence the
-   * reporting plugin counted itself (`packages/pi-legion/src/turn-outcome.ts`). The answer is the
-   * trailing run of refused turns the daemon derived (`LegionTurnOutcomeResponse` says what its
-   * `failed` holds). */
+  /** The turn's outcome and the run of refused turns the daemon derived, or undefined when the
+   * claim retired before it could record the report. */
   readonly turnOutcome: (
     input: z.input<typeof LegionTurnOutcomeRequest>
-  ) => Promise<z.output<typeof LegionTurnOutcomeResponse>>;
-  /** The session's report of what it is doing, after each of its turns and whenever the report's
-   * content changes. It is authenticated by the claim, as `ready` is, and answers 204. `signal`
-   * aborts the request, its answer's body included: both hosts send a turn-end report under
-   * `ACTIVITY_REPORT_BOUND_MS` (`reportActivityWithin` in `src/session-activity.ts`) and a report
-   * between turns under `ACTIVITY_BETWEEN_TURNS_BOUND_MS` (`reportActivityBetweenTurns`), and
-   * abort it at its bound rather than leave it open. */
+  ) => Promise<z.output<typeof LegionTurnOutcomeResponse> | undefined>;
+  /** The session's activity, reported after each turn and on changes. The route answers 204
+   * when it records the report and 409 CLAIM_RETIRED when the claim has retired; both are normal.
+   * `signal` aborts the request and its body at the host's turn-end or between-turns bound. */
   readonly activity: (
     input: ActivityInput,
     options?: { readonly signal?: AbortSignal }
@@ -282,6 +279,17 @@ export interface LegionDaemonClient {
   readonly issuePodUpdate: (
     input: z.input<typeof LegionPodUpdateRequest>
   ) => Promise<z.output<typeof LegionPodUpdateResponse>>;
+  /** The controller's `confirm_pod_release` (the workspace-release-confirmation entry): the daemon
+   * records that the person `confirmedBy` confirmed, by the answer `source` names, that the
+   * workspace of `issue`'s pod `podUid` may go, for `reason`. The daemon keeps such a pod because no
+   * path can read its workspace, and refuses a pod that is not the issue's pod now, or that it does
+   * not keep for that cause. The answer is the issue's records: each observation of a pod that no
+   * path could read with its two notices, and each confirmation, the one this request recorded or
+   * the one on file for the same pod and fence among them. A daemon before the entry answers 404
+   * with no code. */
+  readonly podReleaseConfirmation: (
+    input: z.input<typeof LegionPodReleaseConfirmationRequest>
+  ) => Promise<z.output<typeof LegionPodReleaseRecordsResponse>>;
   /** The controller's `pause`: the daemon pauses its own project for `reason`, the effect
    * `legion project pause` runs for an operator. Every role but the controller stops, one in a
    * turn when that turn ends, and every start waits for the resume. The answer is the pause it
@@ -398,6 +406,13 @@ export class LegionDaemonApiError extends Error {
     );
     this.name = "LegionDaemonApiError";
   }
+}
+
+/** The claim ended before the daemon could record this report. */
+function retiredClaimRefusal(error: unknown): boolean {
+  return (
+    error instanceof LegionDaemonApiError && error.status === 409 && error.code === "CLAIM_RETIRED"
+  );
 }
 
 /** Which of the two builds is behind, for the refusals of an answer this build cannot read (the
@@ -922,14 +937,27 @@ export function createLegionDaemonClient(
     ready: (input, options) => acknowledge("/legion/v1/claims/ready", input, options?.signal),
     readyForUpdate: (input) => acknowledge("/legion/v1/claims/ready-for-update", input),
     exit: (input) => acknowledge("/legion/v1/claims/exit", input),
-    turnOutcome: (input) =>
-      post(
-        "/legion/v1/claims/turn-outcome",
-        LegionTurnOutcomeRequest,
-        LegionTurnOutcomeResponse,
-        input
-      ),
-    activity: (input, options) => acknowledge("/legion/v1/claims/activity", input, options?.signal),
+    turnOutcome: async (input) => {
+      try {
+        return await post(
+          "/legion/v1/claims/turn-outcome",
+          LegionTurnOutcomeRequest,
+          LegionTurnOutcomeResponse,
+          input
+        );
+      } catch (error) {
+        if (retiredClaimRefusal(error)) return undefined;
+        throw error;
+      }
+    },
+    activity: async (input, options) => {
+      try {
+        await acknowledge("/legion/v1/claims/activity", input, options?.signal);
+      } catch (error) {
+        if (retiredClaimRefusal(error)) return;
+        throw error;
+      }
+    },
     // async, so a request the contract refuses comes back as a rejected promise, not a throw.
     owed: async (input, options) =>
       post("/legion/v1/claims/owed", LegionOwedRequest, LegionOwedResponse, input, options?.signal),
@@ -971,6 +999,13 @@ export function createLegionDaemonClient(
       post("/legion/v1/agents/resume", LegionClaimRequest, LegionAgentActionResponse, input),
     issuePodUpdate: (input) =>
       post("/legion/v1/issues/pod-update", LegionPodUpdateRequest, LegionPodUpdateResponse, input),
+    podReleaseConfirmation: (input) =>
+      post(
+        "/legion/v1/issues/pod-release-confirmation",
+        LegionPodReleaseConfirmationRequest,
+        LegionPodReleaseRecordsResponse,
+        input
+      ),
     projectPause: (input) =>
       post(
         "/legion/v1/project/pause",

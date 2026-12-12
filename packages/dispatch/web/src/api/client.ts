@@ -902,6 +902,20 @@ export function inboxDismissRequest(body: Body<"/api/v1/me/inbox/dismiss", "post
   return writeRequest("post", "/api/v1/me/inbox/dismiss", {}, body);
 }
 
+/** `POST /api/v1/me/inbox/read-by-type`: **Mark all read** under a Type filter that narrows the
+ *  threads, which names the types it shows in `type` in place of `kind`. A server that serves no
+ *  such route answers 404, and the press is refused rather than marking every thread. */
+export function markInboxReadByTypeRequest(body: Body<"/api/v1/me/inbox/read-by-type", "post">) {
+  return writeRequest("post", "/api/v1/me/inbox/read-by-type", {}, body);
+}
+
+/** `POST /api/v1/me/inbox/dismiss-by-type`: the dismissal, and the **Move to Inbox**, under the
+ *  list's narrowing where its Type filter narrows the threads, named by `type`. It names no rows:
+ *  a press over rows it holds names them by id on the dismiss route, whatever their type. */
+export function inboxDismissByTypeRequest(body: Body<"/api/v1/me/inbox/dismiss-by-type", "post">) {
+  return writeRequest("post", "/api/v1/me/inbox/dismiss-by-type", {}, body);
+}
+
 /** `PUT /api/v1/me/documents/{id}/read`: the person's last read version of a document
  *  (`putDocumentRead`). */
 export function documentReadRequest(id: string, version: number) {
@@ -1100,26 +1114,40 @@ export function xhrUpload(
   };
 }
 
-/** `response` with its body watched: `arrived` runs as each piece of it does, for a reader that
- *  bounds the silence between them (`exchange`'s idle deadline) rather than the download. A
- *  response with no body - a 204, a 304 - is handed back as it is: Chromium and WebKit give one
- *  an empty stream all the same, and refuse a new 204 Response built around it. */
-function watchBody(response: Response, arrived: () => void): Response {
+/** Watches body progress for `exchange`. With `quiet`, each pending pull owns the clock and
+ *  releases it when it settles or is cancelled (`response`); otherwise each piece restarts the
+ *  exchange's clock. Null bodies and null-body statuses pass through: Chromium and WebKit can
+ *  expose an empty stream for a 204, but refuse a new 204 Response built around it. */
+function watchBody(response: Response, arrived: () => void, quiet?: () => void): Response {
   const body = response.body;
   if (body === null || NULL_BODY_STATUSES.has(response.status)) return response;
   const pieces = body.getReader();
-  const watched = new ReadableStream<Uint8Array>({
-    async pull(toReader) {
-      const piece = await pieces.read();
-      if (piece.done) {
-        toReader.close();
-        return;
-      }
-      arrived();
-      toReader.enqueue(piece.value);
+  let cancelled = false;
+  const watched = new ReadableStream<Uint8Array>(
+    {
+      async pull(toReader) {
+        if (quiet !== undefined) arrived();
+        try {
+          const piece = await pieces.read();
+          if (cancelled) return;
+          if (piece.done) {
+            toReader.close();
+            return;
+          }
+          if (quiet === undefined) arrived();
+          toReader.enqueue(piece.value);
+        } finally {
+          quiet?.();
+        }
+      },
+      cancel(reason) {
+        cancelled = true;
+        quiet?.();
+        return pieces.cancel(reason);
+      },
     },
-    cancel: (reason) => pieces.cancel(reason),
-  });
+    quiet === undefined ? undefined : { highWaterMark: 0 }
+  );
   return new Response(watched, {
     headers: response.headers,
     status: response.status,
@@ -1140,17 +1168,19 @@ export class DispatchApiClient {
   /** One request to Dispatch, answered with what `read` makes of its response. It is held to a
    *  deadline on Dispatch's silence - `deadlineMs`, or `REQUEST_DEADLINE_MS` for a GET that names
    *  none, and none for any other method that names none - that starts over as the request's body
-   *  goes up (an upload's), as the response's headers arrive and as each piece of its body does,
-   *  `read` included: a transfer that keeps moving goes on however slowly, either way, and one
-   *  that stops fails as headers that never come do. A caller's `init.signal` still aborts the
-   *  request, as itself. */
+   *  goes up (an upload's) and as the response's headers arrive. For a body this method reads -
+   *  `read`'s, and a refusal's reason - it starts over as each piece arrives too: a transfer that
+   *  keeps moving goes on however slowly, and one that stops fails as headers that never come do.
+   *  A body the caller reads (`bodyRead` "caller") owns the clock as `response` says. A caller's
+   *  `init.signal` still aborts the request, as itself. */
   private async exchange<T>(
     path: string,
     init: RequestInit,
     deadlineMs: number | null | undefined,
     read: (response: Response) => Promise<T>,
     timing?: BrowserRequestTiming,
-    uploaded?: (loaded: number, total: number) => void
+    uploaded?: (loaded: number, total: number) => void,
+    bodyRead: "exchange" | "caller" = "exchange"
   ): Promise<T> {
     const limit =
       deadlineMs !== undefined
@@ -1177,15 +1207,25 @@ export class DispatchApiClient {
     const deadline = new AbortController();
     let timer = setTimeout(() => deadline.abort(), limit);
     const caller = init.signal ?? undefined;
+    const quiet = () => clearTimeout(timer);
     const arrived = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => deadline.abort(), limit);
+      quiet();
+      if (!deadline.signal.aborted && caller?.aborted !== true) {
+        timer = setTimeout(() => deadline.abort(), limit);
+      }
     };
     try {
       const signal =
         caller === undefined ? deadline.signal : AbortSignal.any([caller, deadline.signal]);
       return await readAnswer(
-        await this.answered(path, { ...init, signal }, arrived, timing, uploaded)
+        await this.answered(
+          path,
+          { ...init, signal },
+          arrived,
+          timing,
+          uploaded,
+          bodyRead === "caller" ? quiet : undefined
+        )
       );
     } catch (error) {
       timing?.failed();
@@ -1198,18 +1238,19 @@ export class DispatchApiClient {
       }
       throw error;
     } finally {
-      clearTimeout(timer);
+      quiet();
     }
   }
 
   /** Dispatch's response to one request, or its refusal as an `ApiError`; a connection that
    *  failed is a `NetworkError`, and says Dispatch cannot be reached on its route - its method
    *  and path (`unreachable`). `arrived`, for a request held to a deadline, runs as the request's
-   *  body goes up (an upload's), as the response's headers arrive and as each piece of its body
-   *  does, the body of a refusal included; `uploaded` is told how much of an upload's body has gone
-   *  up. Any answer of Dispatch's own - one below 500, which no gateway gives for a Dispatch that
-   *  is down - says it can be reached on that route (`reachable`), which matters only once it
-   *  could not be.
+   *  body goes up (an upload's), as the response's headers arrive and as each piece arrives of a
+   *  body `exchange` reads, a refusal's included; with `quiet`, a successful body is the caller's
+   *  to read, and `response` says how its clock runs. `uploaded` is told how much of an upload's
+   *  body has gone up. Any answer of Dispatch's own - one below 500, which no gateway gives for a
+   *  Dispatch that is down - says it can be reached on that route (`reachable`), which matters
+   *  only once it could not be.
    *
    *  A no-route answer is sent again after each of `NO_ROUTE_RETRY_DELAYS_MS`, with the same
    *  `init`, so the same body: while a release rolls out, the next attempt may reach the build
@@ -1222,7 +1263,8 @@ export class DispatchApiClient {
     init: RequestInit,
     arrived?: () => void,
     timing?: BrowserRequestTiming,
-    uploaded?: (loaded: number, total: number) => void
+    uploaded?: (loaded: number, total: number) => void,
+    quiet?: () => void
   ): Promise<Response> {
     // Every read and write of the page funnels through here, so this one line asks Dispatch for
     // the display tree of every stored text it answers with (`Dispatch-Trees`); no other client
@@ -1262,7 +1304,8 @@ export class DispatchApiClient {
       timing?.received(answer);
       if (answer.status < 500) reachable("answer", routeOf(init.method, path));
       arrived?.();
-      const response = arrived === undefined ? answer : watchBody(answer, arrived);
+      const response =
+        arrived === undefined ? answer : watchBody(answer, arrived, answer.ok ? quiet : undefined);
       if (!response.ok) throw await errorFrom(response);
       return response;
     };
@@ -1273,14 +1316,25 @@ export class DispatchApiClient {
     });
   }
 
-  /** The response itself, for a caller that reads its body: the deadline holds until the
-   *  response arrives, and the caller reads the body on its own time. */
+  /** The response itself, read on the caller's own time: no body timer runs until a read waits
+   *  for Dispatch, and each pending read gets the full idle deadline. Pauses between reads are
+   *  unbounded. EOF, cancellation and stream errors release the clock; a body deadline aborts
+   *  with the transport's AbortError, not exchange's RequestTimeoutError. A null deadline leaves
+   *  the response and the caller's signal alone, including artifact downloads. */
   private response(
     path: string,
     init: RequestInit = {},
     deadlineMs?: number | null
   ): Promise<Response> {
-    return this.exchange(path, init, deadlineMs, async (response) => response);
+    return this.exchange(
+      path,
+      init,
+      deadlineMs,
+      async (response) => response,
+      undefined,
+      undefined,
+      "caller"
+    );
   }
 
   private json<T>(path: string, init: RequestInit = {}, deadlineMs?: number | null): Promise<T> {
@@ -1593,11 +1647,13 @@ export class DispatchApiClient {
    *  makes no embedding call, whatever embedder the deployment configured, which is what the
    *  bar sends behind a keystroke; a request leaving it out searches by meaning too wherever an
    *  embedder is configured, except that until comments and documents have vector indexes of
-   *  their own a search of the present finds them by keyword only, and one whose `kind` names
-   *  only those kinds runs the keyword leg alone; a search at a past time is unchanged. The
-   *  route refuses a value it cannot read under its own code (`INVALID_QUERY`, `INVALID_PROJECT`,
-   *  `INVALID_NUMBER_PROJECT`, `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`,
-   *  `INVALID_KEYWORDS_ONLY`). The
+   *  their own a search of the present finds them by keyword only, ranking the matched ones in
+   *  keyword order, while their windows fit in its window budget, with the meaning of their own
+   *  windows, whatever `offset` and `limit` are, and one whose `kind` names only those kinds
+   *  answers by keywords alone while every meaning slot is held; a search at a past time is
+   *  unchanged. The route refuses a value it cannot read under
+   *  its own code (`INVALID_QUERY`, `INVALID_PROJECT`, `INVALID_NUMBER_PROJECT`,
+   *  `INVALID_STATUS`, `INVALID_AUTHOR`, `INVALID_UPDATED_SINCE`, `INVALID_KEYWORDS_ONLY`). The
    *  bar searches while a person types,
    *  so it passes the `signal` of the search it is still interested in: an aborted request ends
    *  the route's own work with it, the embedding a search by meaning had asked for included.
@@ -2618,8 +2674,8 @@ export class DispatchApiClient {
     return this.post("/api/v1/credential-requests/machine-lookup", {}, { code }, bounds);
   }
 
-  /** `GET /api/v1/credential-grants?approver=me`: every live grant of the viewer's sessions,
-   *  automatic or approved, and every grant the viewer approved. */
+  /** `GET /api/v1/credential-grants?approver=me`: the live grants whose recorded approver is the
+   *  viewer or a group that lists them, and those of the sessions that act for the viewer now. */
   getCredentialGrants() {
     return this.read("/api/v1/credential-grants", {}, { approver: "me" });
   }

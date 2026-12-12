@@ -49,7 +49,7 @@ const BODY = exclusions(
     "keys, selectors or scope codes",
   ],
   [
-    "components.mode delivery kind kind.[] phase priority.[] role route state status type urgency urgency.[] visibility",
+    "components.mode delivery kind kind.[] phase priority.[] role route state status type type.[] urgency urgency.[] visibility",
     "state or routing tags",
   ],
   ["command_outcome", "terminal-outcome enum metadata, not person-written prose"],
@@ -174,7 +174,10 @@ const SCOPED_BODY = [
     fields: exclusions(["prevented_by.[].checks.[]", "references to other records"]),
   },
   {
-    match: routes([["POST", "/api/v1/issues/{key}/lenses"]]),
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/lenses"],
+      ["POST", "/api/v2/issues/{key}/lenses"],
+    ]),
     fields: exclusions(["on triggered_by", "references to other records"]),
   },
   {

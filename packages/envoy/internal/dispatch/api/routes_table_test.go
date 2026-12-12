@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,6 +25,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestWholeDurationUnits(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name      string
+		duration  time.Duration
+		want      int
+		wantPanic bool
+	}{
+		{name: "whole minutes", duration: 2 * time.Minute, want: 2},
+		{name: "fractional minutes", duration: 90 * time.Second, wantPanic: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if tt.wantPanic {
+				defer func() {
+					if recover() == nil {
+						t.Error("wholeDurationUnits did not panic for a fractional unit")
+					}
+				}()
+			}
+			if got := wholeDurationUnits(tt.duration, time.Minute); !tt.wantPanic && got != tt.want {
+				t.Errorf("wholeDurationUnits(%s, %s) = %d, want %d", tt.duration, time.Minute, got, tt.want)
+			}
+		})
+	}
+}
 
 func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 	t.Parallel()
@@ -884,6 +912,10 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"POST /api/v1/me/inbox/read",
 		// The Dismiss beside it writes the person's own dismissal marks, so it is theirs too.
 		"POST /api/v1/me/inbox/dismiss",
+		// The two by type are those two presses under the Inbox's Type filter, so they are the
+		// person's as those two are.
+		"POST /api/v1/me/inbox/read-by-type",
+		"POST /api/v1/me/inbox/dismiss-by-type",
 		"GET /api/v1/agents/{session_id}/messages",
 		// Which sessions Dispatch holds a record of is this change's own row: it answers only
 		// what the conversation read above already tells a caller, so it admits the callers

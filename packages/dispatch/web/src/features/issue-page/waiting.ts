@@ -1,10 +1,10 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
+import { abortOnReaderAct } from "../../components/reader-acts";
 import { parseIssuePath } from "../refs/page-routes";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
-import { abortOnReaderAct } from "./reader-acts";
 
 /**
  * The presses of the header's count of what waits on the reader (dispatch://INFRA-3940 R5, the

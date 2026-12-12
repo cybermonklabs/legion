@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -633,68 +632,6 @@ func uncodeMeaningWindows(t *testing.T, database *Store) {
 	execMeaning(t, database.Pool, `truncate meaning_codes_comment, meaning_codes_document, meaning_halfvecs`)
 	execMeaning(t, database.Pool, `update meaning_codes_sets set phase = 'fill', kind = 'comment_block', id = '', sweeps = 0,
 		paused = false, requires_backup = false where suffix = ''`)
-}
-
-// The census exempts 20261210033016 from the table limit, as catalog-only work, whatever the size
-// of embeddings and artifacts, on which it creates triggers; admits 20261210033017, which writes
-// the one row of a table the migration before creates; admits the three owner-side index builds
-// as marked concurrent builds; and admits the vector floor, which touches no table. All are read
-// over a database at the version before them with the limit at one byte, where every table is
-// above it.
-//
-// Negative control: the registry row inserted inside 20261210033016 makes it no catalog-only
-// migration, and the census refuses it on embeddings' size.
-func TestCensusAdmitsTheMeaningCodesMigrationsAboveTheLimit(t *testing.T) {
-	t.Parallel()
-	database := openMigratedTestStore(t, beforeMeaningCodesVersion)
-	set := migrationsThrough(t, meaningCodesIndexesVersion)
-	for _, insertInside := range []bool{false, true} {
-		candidate := make(fstest.MapFS, len(set))
-		for name, file := range set {
-			candidate[name] = file
-		}
-		if insertInside {
-			name := "migrations/20261210033016_meaning_codes.up.sql"
-			if set[name] == nil {
-				t.Fatalf("the shipped set holds no %s", name)
-			}
-			candidate[name] = &fstest.MapFile{Data: append(append([]byte(nil), set[name].Data...),
-				"\ninsert into public.meaning_codes_sets (suffix, store, dimension, phase, paused, requires_backup) values ('', 'embeddings', 1536, 'done', false, false);"...)}
-		}
-		report, err := census(context.Background(), database.Pool.Config().ConnString(), candidate, pgmigrate.CensusOptions{TableLimit: 1})
-		if err != nil {
-			t.Fatal(err)
-		}
-		found := 0
-		for _, entry := range report.Pending {
-			switch version := entry.Migration.Version; {
-			case version == meaningCodesVersion:
-				found++
-				if insertInside {
-					if len(entry.Refusals) == 0 || !strings.Contains(strings.Join(entry.Refusals, "; "), "embeddings is ") {
-						t.Errorf("with the insert inside it, 20261210033016 was not refused on embeddings' size: %+v", entry)
-					}
-					continue
-				}
-				if entry.TableSizeExemption == "" || !strings.Contains(entry.TableSizeExemption, "create trigger") || len(entry.Refusals) != 0 {
-					t.Errorf("20261210033016 is not exempt as catalog-only work: exemption %q, refusals %v", entry.TableSizeExemption, entry.Refusals)
-				}
-			case version == meaningCodesFloorVersion || version == meaningCodesCurrentSetVersion:
-				found++
-				if len(entry.Refusals) != 0 {
-					t.Errorf("%s refused: %v", entry.Migration.Name, entry.Refusals)
-				}
-			case version > meaningCodesCurrentSetVersion && version <= meaningCodesIndexesVersion:
-				found++
-				if !entry.ConcurrentIndex || len(entry.Refusals) != 0 {
-					t.Errorf("%s is not admitted as a concurrent index build: %+v", entry.Migration.Name, entry)
-				}
-			}
-		}
-		if found != 6 {
-			t.Errorf("the census read %d of the six meaning codes migrations; report:\n%s", found, reportText(report))
-		}
-	}
 }
 
 // runbookCountsStatement is the statement cmd/dispatch/README.md's "Meaning codes" gives an

@@ -71,6 +71,8 @@ func split(body string) ([]Block, *pmdoc.Node) {
 // its line: every top-level block begins a line, and the parser counts a tab before a block as the
 // columns it spans, so its start can land inside the line. It reports false unless every start is
 // known, the starts strictly increase, and every block holds text.
+// Both a lone CR and an LF end a line; a CR LF stays two bytes. The cuts still index body itself,
+// not the parser's copy with lone CRs read as LFs.
 func bySourceStarts(body string, doc *pmdoc.Node, starts []int) ([]Block, bool) {
 	if len(starts) != len(doc.Children) {
 		return nil, false
@@ -80,7 +82,7 @@ func bySourceStarts(body string, doc *pmdoc.Node, starts []int) ([]Block, bool) 
 		if start < 0 || start > len(body) {
 			return nil, false
 		}
-		start = strings.LastIndexByte(body[:start], '\n') + 1
+		start = strings.LastIndexAny(body[:start], "\r\n") + 1
 		if index > 0 && start <= blocks[index-1].From {
 			return nil, false
 		}
@@ -106,13 +108,13 @@ func byBlankLines(body string) []Block {
 	from := -1 // the start of the block being read, -1 between blocks
 	to := 0    // the end of its last line that is not blank
 	for start := 0; start < len(body); {
-		end := strings.IndexByte(body[start:], '\n')
+		end := strings.IndexAny(body[start:], "\r\n")
 		if end < 0 {
 			end = len(body)
 		} else {
 			end += start
 		}
-		if strings.Trim(body[start:end], " \t\r") == "" {
+		if strings.Trim(body[start:end], " \t") == "" {
 			blocks = appendText(blocks, body, from, to)
 			from = -1
 		} else {
@@ -122,21 +124,15 @@ func byBlankLines(body string) []Block {
 			to = end
 		}
 		start = end + 1
+		if end+1 < len(body) && body[end] == '\r' && body[end+1] == '\n' {
+			start++
+		}
 	}
 	return appendText(blocks, body, from, to)
 }
 
 func appendText(blocks []Block, body string, from, to int) []Block {
 	if from < 0 {
-		return blocks
-	}
-	for from < to && (body[from] == '\r' || body[from] == '\n') {
-		from++
-	}
-	for to > from && (body[to-1] == '\r' || body[to-1] == '\n') {
-		to--
-	}
-	if from == to {
 		return blocks
 	}
 	return append(blocks, Block{Type: "text", Text: body[from:to], From: from, To: to})

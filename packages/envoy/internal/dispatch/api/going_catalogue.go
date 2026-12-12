@@ -7,10 +7,10 @@ package api
 // The catalogue is the dispatch tools that write, all but the ones goingToolsLeftOut names: the
 // specs in packages/contracts/src/dispatch-tools.ts that agents already operate Dispatch with all
 // day, each carried whole through contracts.DispatchTools — its own curated description, which is
-// what a model chooses on, and its own argument schema. That many actions is under the count
-// where a model's choice measurably falls apart, so the list is read whole: nothing searches it,
-// and no second schema is authored per route. goingToolsLeftOut holds each tool it leaves out on
-// purpose with its reason, and both versions' descriptions build their sentence from it.
+// what a model chooses on, and its own argument schema. The list is read whole: nothing searches
+// it, and no second schema is authored per route. How a model's choice among the actions holds up
+// as the list grows is unmeasured. goingToolsLeftOut holds each tool it leaves out on purpose with
+// its reason, and both versions' descriptions build their sentence from it.
 //
 // Which tools write is not a field a tool spec carries. goingToolRoutes names the rows of the
 // server's own table each tool writes, and buildGoingCatalogue holds every one of them to the
@@ -594,10 +594,12 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/handoffs",
 		Path: map[string]string{"key": "issue"},
 	}},
-	// The reasoning writes await their /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so
-	// they hold no /api/v2 row yet, and the /api/v2 catalogue serves no action for them
-	// (buildGoingCatalogue).
-	"dispatch_lens":       nil,
+	"dispatch_lens": {{
+		Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/lenses",
+		Path:      map[string]string{"key": "issue"},
+		Relations: []string{"part_of", "has_kind", "triggered_by", "authored_by"},
+	}},
+	// The remaining reasoning writes await their /api/v2 routes.
 	"dispatch_finding":    nil,
 	"dispatch_risk":       nil,
 	"dispatch_constraint": nil,

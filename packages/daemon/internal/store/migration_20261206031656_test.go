@@ -12,8 +12,7 @@ import (
 
 // nextChangeFollowsRepoVersion is the version of the migration that adds the repository of the
 // merge an issue's newest next change follows (issues.next_change_follows_repo), so a test can
-// migrate through everything before it whatever lands beside it, and apply it before a seed that
-// goes through this release's PutIssue (putIssueVersions).
+// migrate through everything before it whatever lands beside it.
 const nextChangeFollowsRepoVersion = 20261206031656
 
 // nextChangeFollowsRepoRelease names the migration whose way back the header of

@@ -15,11 +15,12 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useStat
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
-import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
   liveTextQueryOptions,
@@ -61,7 +62,7 @@ function blockElement(root: ParentNode, blockId: string): HTMLElement | null {
  * before any heading has no section, and the column then scrolls to the top and draws no bar.
  */
 function sectionHeadingId(content: HTMLElement, blockId: string): string | undefined {
-  const blocks = [...content.querySelectorAll<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}]`)];
+  const blocks = [...content.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)];
   const at = blocks.findIndex((block) => block.dataset.blockId === blockId);
   for (let index = at - 1; index >= 0; index -= 1) {
     const block = blocks[index];
@@ -145,7 +146,10 @@ export function useSettledOnDocument(artifactId: string): boolean {
 
 /** The column's frame: the head above the one scroller every flow draws in, with the section
  *  bar beside the drawn content. The refs are the flow's, which measures and scrolls what it
- *  drew; the card flow measures nothing and passes none. */
+ *  drew; the card flow measures nothing and passes none. A press in the frame - in its head, in
+ *  its body, or in a list either of them opens - arms the page's hand-off at the frame
+ *  (`armOnPress`), so the Inbox's own hand-off for a question that goes reads it as the reader's
+ *  (`Inbox.tsx`, below `paneScroller`). */
 export function PaneFrame({
   children,
   content,
@@ -168,6 +172,7 @@ export function PaneFrame({
       className="flex h-full min-h-0 flex-col gap-3"
       data-testid="inbox-pane"
       id="inbox-pane"
+      {...ARM_ON_PRESS}
     >
       {head}
       {/* The one scroller every flow draws in is a focus stop of its own, so a reader who has

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -19,7 +20,7 @@ import (
 
 // personNodeTitleRunes is how much of a row's text the page shows: its first line, cut here so
 // the answer carries a title and not a whole comment, by refs.FirstLineWithin, which moves the cut
-// back before a reference that crosses it, except where text.HeadRefs says the cut by length
+// back before a reference that crosses it, except where mentions.HeadRefs says the cut by length
 // stands.
 const personNodeTitleRunes = 240
 
@@ -39,8 +40,8 @@ type personNode struct {
 	// author deleted keeps its row with the title "", the body the delete cleared. TitleTree is
 	// that title as the tree a reader is shown, for a caller that sent `Dispatch-Trees: 1`
 	// (personNodeTitleTrees), and absent otherwise and for an empty title.
-	Title     string            `json:"title"`
-	TitleTree model.DisplayTree `json:"title_tree,omitempty"`
+	Title     string                   `json:"title"`
+	TitleTree displaymodel.DisplayTree `json:"title_tree,omitempty"`
 	// CreatedAt is when the node was written, which is the order the page reads in.
 	CreatedAt time.Time `json:"created_at"`
 	// Href is the dashboard path the row opens, as askItemRefExpression answers one for an ask:

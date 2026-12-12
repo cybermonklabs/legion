@@ -84,7 +84,7 @@ const (
 
 const podUser = 1000
 
-// runtimeOwned are the variables the runtime sets itself, which a launch spec and the operator's
+// runtimeOwned are the variables reserved for the runtime, which a launch spec and the operator's
 // pod may not set. DISPATCH_TOKEN_FILE stays owned under dispatch_token_broker, since a launch into
 // a kept pod without an exchange identity carries the transition token behind it. Claude Code's
 // configuration-directory and cron variables and claudelaunch.SessionVariable are owned in every
@@ -113,11 +113,21 @@ var runtimeOwned = func() map[string]bool {
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
 	}
-	for _, entry := range slices.Concat(GitConfigEnv(), gitConfigEnvFor(claim.RoleReviewer)) {
+	// Keep the published Git environment names reserved even when a launch no longer emits them.
+	// The shared configuration and the optional recorded-object reader own their inputs.
+	for _, name := range []string{
+		"GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
+		"GIT_CONFIG_KEY_9", "GIT_CONFIG_VALUE_9", "GIT_CONFIG_KEY_10", "GIT_CONFIG_VALUE_10",
+		"GIT_CONFIG_KEY_11", "GIT_CONFIG_VALUE_11", "GIT_CONFIG_KEY_12", "GIT_CONFIG_VALUE_12",
+	} {
+		owned[name] = true
+	}
+	for _, entry := range GitConfigEnv() {
 		owned[entry.Name] = true
 	}
-	owned["LEGION_DEFAULT_BRANCH"] = true
 	owned[workspace.ReviewHeadEnv] = true
+	owned[workspace.ReviewBaseEnv] = true
+	owned[workspace.ReviewGitExecEnv] = true
 	return owned
 }()
 
@@ -293,14 +303,24 @@ type launch struct {
 	// The role of each plan agent that gets a slot, by its name: it picks the App the slot holds
 	// until a claim of that agent runs there.
 	agentRoles map[claim.Agent]claim.Role
-	// Launcher working directory: the issue workspace, or TreeRoot for the controller.
+	// workspace is the launchers' working directory (podKind.prepare): an issue pod's workspace,
+	// which workspace-init provisions on the issue's volume (WorkspaceDir) and which every role of
+	// the pod is told as LEGION_WORKSPACE, or the root of the controller's own volume, TreeRoot.
 	workspace string
-	// LEGION_WORKSPACE: the issue workspace, but the reviewer's own clone for the reviewer and
-	// empty for the controller.
-	roleWorkspace string
-	secrets       map[string]string
-	// Delivered to the agent as a file in the start command's Files, never as an argv string.
-	prompt   string
+	// secrets are the claim's launch credentials, each reaching the agent as a `<NAME>_FILE`
+	// pointer into its generation's private directory: the boot token, the spec's but the providers
+	// Secret's own (Options.ProvidersSecrets, which the runtime points at the providers mount
+	// whatever the spec carries), and the Dispatch bearer when Dispatch is configured with one
+	// (DispatchCredential.Bearer) — or, under dispatch_token_broker, the transition token for a
+	// launch that keeps a pod with no exchange identity (relaunch's dispatchCredential), and no
+	// Dispatch token at all for every other launch.
+	secrets map[string]string
+	// prompt is the launch's composed system prompt (runtime.ComposePrompt), which reaches the agent
+	// as a file and never as an argv string: launcherCommand carries it in the start command's Files
+	// (systemPromptPath says where the launcher writes it and who can read it).
+	prompt string
+	// cacheURL is the address of the issue's repository's cache (cacheURL, set by prepare for every
+	// pod but the controller's), which workspace-init is told.
 	cacheURL string
 	// Sorted owner directories of the pod's gh bundle; gitHubDefault is the owner whose directory
 	// is every agent's GH_CONFIG_DIR.
@@ -666,18 +686,46 @@ func SessionFromVolume(file, root string) (string, error) {
 	return filepath.Join(ompSessionsDir, relative), nil
 }
 
+// agentArgv is the command the shim runs, the launch's own harness: the Claude Code command for a
+// Claude role (claudeArgv), and otherwise the image's Oh My Pi with its two explicit extensions,
+// the Envoy plugin first, `--model` on the spec's model (runtime.SpawnSpec.OhMyPiModel, which says
+// why every launch names one), the session, then RPC mode and `--append-system-prompt` naming the
+// file the launcher writes the launch's system prompt to (systemPromptPath), never the text.
+//
+// The session: a launch that resumes a claim's session that records no file names the session's
+// id as one `--resume=<id>` (ResumeSession), which the launcher replaces with the file it looks up
+// where it was told the id (launcherCommand) and which Oh My Pi resolves itself where the launch
+// has the agent resolve it (ResumeByAgent); a launch that trades runs under that same id
+// (ompSessionOf). Otherwise the session is the one prepare chose where the launch trades an
+// exchange identity (ompInputs, which is zero for a launch that trades nothing): `--session-id
+// <id>` for a launch that starts a session and `--resume <id>` for one that resumes, and no path,
+// while the start command still names the recorded file (launcherCommand's ResumeFile), by which
+// the launcher looks the session up. A launch that trades nothing names no chosen id:
+// `--resume=<file>` on the recorded session when it resumes, and nothing when it starts one.
+//
+// Each of the three resume forms is followed by `--resume-in-cwd`, so the resumed session runs in
+// the directory the launcher starts it in, an issue pod role's issue workspace, and not in the
+// directory it was saved in while that directory still exists: Oh My Pi enters a resumed
+// session's saved directory otherwise, by file and by id alike. Nothing reaches this argv for a
+// resume into a pod whose Oh My Pi is not known to take the flag (relaunch's
+// resumeDirectoryUnknown): the pod a launch makes runs the image the boot probe held to the flag.
+// `--session-id <id>` starts a session under an id prepare chose just now (ompSessionOf), which no
+// stored session holds, so it resumes nothing and carries no such flag. The flag picks the
+// directory alone, and grants or withholds nothing.
+//
 // Oh My Pi 18.16.0 reads an `--append-system-prompt` value with no newline as a path and appends
 // that file's contents, so the prompt meets no argv bound however long the deployment's
-// instructions grow. Were the file missing, Oh My Pi would silently take the path itself as the
-// prompt's text, which is why the launcher writes every Files entry before it starts the child.
-//
-// Extension discovery stays on: a pod runs the repository's extensions as a tmux pane does.
-// Repository code runs in the agent's process, which holds the role's credential grant file, the
-// credential helper and the Envoy seed, and may register a provider; the operator's overlay still
-// outranks the repository's settings by Oh My Pi's own order, and the operator route's
-// `enabledModels` still bounds the session's model. The two plugins are roots the worker image
-// leaves unlinked from its profile: Oh My Pi loads a plugin that is both installed and named by
-// --extension twice.
+// instructions grow (TestOhMyPiAppendsTheWholePromptFileItIsNamed). Were the file missing, Oh My
+// Pi would silently take the path itself as the prompt's text, which is why the launcher writes
+// every Files entry before it starts the child (launcherCommand). For a plain
+// launch the two roots are the image's own (envoyPlugin, legionPlugin); for an installing launch
+// (l.spec.Plugins set) they are the pair launcherCommand's install wrapper lands under
+// this generation's own directory (pluginRoots), installed before Oh My Pi starts rather than the
+// image's. Extension discovery stays on. Roles start in the issue workspace and use its project
+// configuration. The operator overlay outranks project settings, and the operator route's
+// `enabledModels` bounds the session's model. The two plugins are roots the worker
+// image leaves unlinked from its profile: Oh My Pi loads a plugin that is both installed and named
+// by --extension twice, which the boot gate's pod lane refuses an image for.
 func (l launch) agentArgv(agent []string) []string {
 	if l.runsClaude() {
 		return l.claudeArgv()
@@ -688,6 +736,7 @@ func (l launch) agentArgv(agent []string) []string {
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
 	}
 	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
+	resumed := true
 	switch {
 	case l.spec.ResumeSession != "":
 		argv = append(argv, "--resume="+l.spec.ResumeSession)
@@ -695,8 +744,14 @@ func (l launch) agentArgv(agent []string) []string {
 		argv = append(argv, "--resume", l.omp.session)
 	case l.omp.session != "":
 		argv = append(argv, "--session-id", l.omp.session)
+		resumed = false
 	case l.spec.ResumeSessionFile != "":
 		argv = append(argv, "--resume="+l.spec.ResumeSessionFile)
+	default:
+		resumed = false
+	}
+	if resumed {
+		argv = append(argv, "--resume-in-cwd")
 	}
 	return append(argv, "--mode", "rpc", "--append-system-prompt", systemPromptPath(l.spec.Generation))
 }
@@ -862,14 +917,17 @@ func kubeletEscape(text string) string {
 
 // The gh volumes come from the same Secret as the launcher token, so the refresher's one Update
 // reaches the role's gh directory. A projection's items are fixed for the pod's life, so a pod
-// holds the directories of its creation. A launch with no directory gets an empty directory
-// instead, the pairs file included: a Secret projection with no items would project every key of
-// the Secret, the launcher token among them.
+// holds the directories of its creation. Beside the directories every projection holds the
+// bundle's pairs file and the deployment's trusted list in its root (ghconfig.PairsFile,
+// ghconfig.PrepushRepositoriesFile), at the volume's mode 0440, like every file of it. A launch
+// with no directory gets an empty directory instead, the pairs file and the list included: a
+// Secret projection with no items would project every key of the Secret, the launcher token
+// among them.
 func (r *Runtime) volumes(l launch) []corev1.Volume {
 	providers, _ := r.providers()
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
 	roleVolumes := make([]corev1.Volume, 0, len(l.roles)*4)
-	ghItems := make([]corev1.KeyToPath, 0, 2*len(l.gitHubDirs)+1)
+	ghItems := make([]corev1.KeyToPath, 0, 2*len(l.gitHubDirs)+2)
 	for _, dir := range l.gitHubDirs {
 		ghItems = append(ghItems,
 			corev1.KeyToPath{Key: GitHubHostsKey(dir), Path: dir + "/" + ghconfig.HostsFile},
@@ -877,7 +935,8 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 		)
 	}
 	if len(ghItems) > 0 {
-		ghItems = append(ghItems, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile})
+		ghItems = append(ghItems, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
+			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
 	}
 	for _, role := range l.roles {
 		roleVolumes = append(roleVolumes,
@@ -1360,7 +1419,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	add("PATH", podPath(legionDir))
 	add("PI_SHELL_PREFIX", shellprefix.For(legionDir))
 	add("GIT_TERMINAL_PROMPT", "0")
-	env = append(env, gitConfigEnvFor(spec.Role)...)
+	env = append(env, GitConfigEnv()...)
 	// The check is not in the image: the daemon pushes it to the pod's launcher, which installs it
 	// once for the pod before any role starts, so what is named here is the installed copy. The
 	// path is the installer's own constant, so the path a role is told and the path the install
@@ -1462,8 +1521,7 @@ var gitConfigPairs = slices.Concat(workspace.GitHubCredentialPairs(), [][2]strin
 }, workspace.PackWindowConfig())
 
 // GitConfigPairs is the git settings every role process of a pod gets, for `legion gh`, which hands
-// the git gh runs a caller's GIT_CONFIG pair only where it is one of these or of
-// workspace.ReviewGitConfig, key and value alike.
+// the git gh runs a caller's GIT_CONFIG pair only where it is one of these, key and value alike.
 func GitConfigPairs() [][2]string { return slices.Clone(gitConfigPairs) }
 
 // GitConfigEnv is gitConfigPairs as git's GIT_CONFIG_* environment, which git reads after every
@@ -1477,23 +1535,6 @@ func GitConfigEnv() []corev1.EnvVar {
 		env = append(env,
 			corev1.EnvVar{Name: "GIT_CONFIG_KEY_" + strconv.Itoa(i), Value: pair[0]},
 			corev1.EnvVar{Name: "GIT_CONFIG_VALUE_" + strconv.Itoa(i), Value: pair[1]})
-	}
-	return env
-}
-
-// The reviewer keeps gitConfigPairs and reads workspace.ReviewGitConfig after them, which git
-// takes since it reads them last: the fsmonitor off, the hooks at /dev/null and no automatic
-// maintenance in its own clone, which neither the shared clone's configuration nor provisioning's
-// pins reach. `legion gh` hands the git gh runs only a caller's pairs that are one of either list,
-// so that git, which runs in the reviewer's clone, reads both too.
-func gitConfigEnvFor(role claim.Role) []corev1.EnvVar {
-	if role != claim.RoleReviewer {
-		return GitConfigEnv()
-	}
-	var env []corev1.EnvVar
-	for _, entry := range workspace.ReviewGitEnv(slices.Concat(gitConfigPairs, workspace.ReviewGitConfig())) {
-		name, value, _ := strings.Cut(entry, "=")
-		env = append(env, corev1.EnvVar{Name: name, Value: value})
 	}
 	return env
 }

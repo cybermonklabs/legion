@@ -28,7 +28,7 @@ export type RunEnd = "republished" | "own" | "no-reply";
  * ends it goes on from, including waits on background jobs and taken `session_stop` continuations
  * (`AgentSession.#settleContinuingAgentEnd` and `#emitSessionStopEvent`). Each publication
  * keeps the same message objects in a new array (`#settleAgentEnd`). A new `agent_start`
- * clears the saved end (`agent-session.ts:7096-7102`).
+ * clears the saved end (`agent-session.ts:7086-7092`).
  *
  * A stop pass precedes the `willContinue` end if the host takes its continuation. The hidden
  * prompt carries a new `session-stop-continuation` message (`AgentSession.#emitSessionStopEvent`
@@ -42,7 +42,7 @@ export type RunEnd = "republished" | "own" | "no-reply";
  * (`AgentSession.#settleAgentEnd`). The cost cap or a deadline can stop the run before it sends
  * a request (`AgentSession.#refuseOverCostCap`, `agent-loop.ts:1665-1670, 2119-2165`).
  * On the `no-assistant-message` route, the host emits `session_stop` with no
- * `last_assistant_message` before `agent_end` (`agent-session.ts:7520-7565, 9097-9112`).
+ * `last_assistant_message` before `agent_end` (`agent-session.ts:7510-7555, 9087-9102`).
  * The pass distinguishes such an end (`stopPassed`), even if the retry's start arrived first.
  *
  * The host publishes an end it defers on a background job before that run's pass
@@ -82,7 +82,7 @@ export function createRunEnds() {
   let passHadNoReply = false;
 
   return {
-    /** `agent_start` drops the saved end, as the host does (`agent-session.ts:7096-7102`).
+    /** `agent_start` drops the saved end, as the host does (`agent-session.ts:7086-7092`).
      * A job's result can start a run after an async-wait end. If the cost cap stops the run
      * before its model call, the pass has no reply and the end can carry the same last message.
      * Without the clear, that end reads as a republication. A start also clears any pass that

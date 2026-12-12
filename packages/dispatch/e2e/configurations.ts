@@ -214,7 +214,7 @@ export function duplicateRows<Row extends ListedRow>(
  *  (`e2e/stub/`). They are named here rather than in the config so that the config, a bun test
  *  and a tool all read one list: a project added to the layer and missed in the budget test
  *  would leave that test measuring a lane the shard job does not run. */
-export const stubProjectNames: readonly string[] = ["stub", "stub-phone"];
+export const stubProjectNames: readonly string[] = ["stub", "stub-phone", "stub-layout"];
 
 /** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
  *  check e9277b51), and the variable the config writes for every worker where the command
@@ -243,7 +243,7 @@ export const multiprocessSpecs = /\.multiprocess\.e2e\.ts$/;
 
 /** The projects the pull-request lane runs, which is what
  *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these four and the `@pr` tag; every other project, and every row without the tag,
+ *  lane is these five and the `@pr` tag; every other project, and every row without the tag,
  *  runs on the full lane at the merge queue and on the nightly. */
 export const pullRequestLaneProjects: readonly string[] = [
   "chromium",
@@ -306,11 +306,14 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
 }
 
 /** The projects whose rows are read from the wall clock: that a card's draw holds the main thread
- *  for less than a second, measured through `e2e/main-thread-hold.ts`, and the timings in
- *  `agent-workspace-timing.e2e.ts`, `agent-workspace-budget.e2e.ts` and
- *  `inbox-dismissed-timing.e2e.ts`. They run one row at a time so that a reading measures the
- *  page's own work. They are named here for the reason `stubProjectNames` above gives:
- *  the config selects its projects with this list, a bun test holds each of them to the fields
+ *  for less than a second, measured through `e2e/main-thread-hold.ts`, what the agent surfaces
+ *  cost in time, measured by `agent-workspace-timing.e2e.ts` and `agent-workspace-budget.e2e.ts`,
+ *  what another reader's typing costs a reader who holds a selection, measured by
+ *  `selection-in-view-cost.e2e.ts`, what publishing its block and mark placements costs,
+ *  profiled by `block-places.e2e.ts`, and how long the Inbox's Dismissed view takes to draw its
+ *  first row, measured by `inbox-dismissed-timing.e2e.ts`. They run one row at a time so that
+ *  a reading measures the page's own work. They are named here for the reason `stubProjectNames`
+ *  above gives: the config selects its projects with this list, a bun test holds each of them to the fields
  *  that keep them out of the default selection and at one row at a time, and the three modules
  *  that account for the whole suite list these projects beside the default ones, since a listing
  *  that names no project holds no row of theirs once they are out of the default selection. A
@@ -328,11 +331,13 @@ export const clockProjectNames: readonly string[] = [
 export const clockSpecNames: readonly string[] = [
   "agent-workspace-budget",
   "agent-workspace-timing",
+  "block-places",
   "conversation-large",
   "heavy-bodies",
   "inbox-dismissed-timing",
   "nested-directive",
   "priority-page-lab",
+  "selection-in-view-cost",
 ];
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in

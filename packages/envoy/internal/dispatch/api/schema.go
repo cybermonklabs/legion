@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -92,21 +93,21 @@ type storeAttributeRead struct {
 // tree beside them for a caller that sent `Dispatch-Trees: 1`; every tree field is omitempty, so
 // an answer without the header keeps its bytes.
 type lensKindRead struct {
-	ID        string               `json:"id"`
-	Ref       string               `json:"ref"`
-	Words     string               `json:"words"`
-	WordsTree model.DisplayTree    `json:"words_tree,omitempty"`
-	Sources   []lensKindSourceRead `json:"sources"`
+	ID        string                   `json:"id"`
+	Ref       string                   `json:"ref"`
+	Words     string                   `json:"words"`
+	WordsTree displaymodel.DisplayTree `json:"words_tree,omitempty"`
+	Sources   []lensKindSourceRead     `json:"sources"`
 }
 
 // lensKindSourceRead is one constraint a lens kind is held to.
 type lensKindSourceRead struct {
-	ID            string            `json:"id"`
-	Ref           string            `json:"ref"`
-	Standard      string            `json:"standard"`
-	StandardTree  model.DisplayTree `json:"standard_tree,omitempty"`
-	Reference     string            `json:"reference"`
-	ReferenceTree model.DisplayTree `json:"reference_tree,omitempty"`
+	ID            string                   `json:"id"`
+	Ref           string                   `json:"ref"`
+	Standard      string                   `json:"standard"`
+	StandardTree  displaymodel.DisplayTree `json:"standard_tree,omitempty"`
+	Reference     string                   `json:"reference"`
+	ReferenceTree displaymodel.DisplayTree `json:"reference_tree,omitempty"`
 }
 
 // getBlockSchema answers the installed block schema and, read from the store on this request, the
@@ -152,9 +153,20 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 	// Each kind's words and each source's texts are registered with the request's reader against
 	// the fields of the answer itself, whose lists nothing appends to afterwards.
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
-	answer.LensKinds = make([]lensKindRead, len(catalogue))
+	answer.LensKinds = readLensKinds(catalogue, reader)
+	// The reader reads the table and stores what it did not hold on connections of its own, which
+	// the pool refuses a caller still holding the transaction's, so the read ends here, ahead of
+	// the deferred rollback.
+	_ = tx.Rollback(ctx)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+// readLensKinds builds both catalogue answers from the same recorded kinds and source fields.
+func readLensKinds(catalogue []refs.CatalogueKind, reader *displayTreeReader) []lensKindRead {
+	answer := make([]lensKindRead, len(catalogue))
 	for index, kind := range catalogue {
-		read := &answer.LensKinds[index]
+		read := &answer[index]
 		*read = lensKindRead{
 			ID: kind.ID, Ref: refs.StoreRef(graphstore.KindLensKind, kind.ID), Words: kind.Words,
 			Sources: make([]lensKindSourceRead, len(kind.Sources)),
@@ -170,12 +182,7 @@ func (s *server) getBlockSchema(w http.ResponseWriter, r *http.Request) {
 			reader.text(&held.ReferenceTree, held.Reference)
 		}
 	}
-	// The reader reads the table and stores what it did not hold on connections of its own, which
-	// the pool refuses a caller still holding the transaction's, so the read ends here, ahead of
-	// the deferred rollback.
-	_ = tx.Rollback(ctx)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, answer)
+	return answer
 }
 
 // getBlockSchemaBytes answers GET /api/v2/block-schema: the block schema this process installed,

@@ -22,7 +22,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -80,7 +80,7 @@ func TestPriorityPatchExpected(t *testing.T) {
 	}
 	// lands reads a write that is written: 200 with the priority as it now stands, one act in
 	// the history for each attribute it names, and one priority.updated.
-	lands := func(t *testing.T, what string, body map[string]any, attributes int, login string) model.Priority {
+	lands := func(t *testing.T, what string, body map[string]any, attributes int, login string) displaymodel.Priority {
 		t.Helper()
 		acts, events := len(readPriorityHistory(t, handler, id)), priorityUpdates(t)
 		written := patchTestPriority(t, handler, id, body, login)

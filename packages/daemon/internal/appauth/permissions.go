@@ -36,6 +36,11 @@ import (
 // the implement App declares. No role of either App posts a commit status: a tester's verdict is a
 // check run and a comment (docs/solutions/legion/one-role-keyed-table-decides-which-github-app-acts.md).
 //
+// workflows:write is in both sets because a role of either App may push a commit that touches
+// `.github/workflows`, and the review App's architect queues pull requests (GraphQL
+// `enqueuePullRequest`), which GitHub refuses from an App token without it when the pull
+// request's diff changes a file there, whichever App pushed that file.
+//
 // attestations:read is in both sets, because a role reads the attestations of an artifact, such
 // as to check that an image was built from the default branch, and no role makes one: a release
 // workflow does. Neither set asks for more than read of it (readPermissions says where a token
@@ -78,7 +83,7 @@ import (
 // docs/deployment.md gives name this set (deployment_doc_test.go holds them to it).
 var writePermissions = map[AppRole]map[string]string{
 	Implement: {"actions": "write", "attestations": "read", "checks": "read", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "read", "statuses": "write", "workflows": "write"},
-	Review:    {"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read"},
+	Review:    {"actions": "write", "attestations": "read", "checks": "write", "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write", "security_events": "write", "statuses": "read", "workflows": "write"},
 }
 
 // readPermissions is the read set: what a read lease asks GitHub for, each permission at read. It

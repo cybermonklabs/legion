@@ -83,7 +83,7 @@ func TestAChunkedWriteBegunDuringAHeldHandshakeAnswersAtItsBoundAndWritesNothing
 		return kvchunk.Write(ctx, kv, key, record, nil, kvchunk.Layout{}, func(head []byte) (uint64, error) {
 			heads.Add(1)
 			return kv.Put(key, head)
-		}, time.Now, slog.Default(), "record")
+		}, time.Now, slog.Default(), "record", nil)
 	}
 	stores := func(t *testing.T, key, when string, want []string) []string {
 		t.Helper()

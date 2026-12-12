@@ -183,12 +183,13 @@ func newVolumeTrimDeleteCommand(stdout, stderr io.Writer) *cobra.Command {
 
 const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--microvm] [--all-heads] [--merged-head <id>]... [--issue <key>] --workspace <dir> --budget-ms <n> (the launcher's own read of the issue's workspace, which the launcher starts: run by hand, it refuses unless it is the init of a PID namespace of its own, or with --microvm unless it runs in the one-uid user namespace the launcher's clone makes)"
 
-// The read runs in a namespace of its own where the roles directory, with every role's launcher
-// token, and the volume's reviews directory beside the workspace are each an empty filesystem of
-// its own, and each jj runs in the role's own user namespace nested in it, where those covers are
-// locked, so no program a configuration names that jj runs reads what no role may or writes the
-// reviewer's clone. Its own lines pass the URL rule; stdout carries its answer to the launcher as
-// written.
+// newWorkspaceReadCommand is `legion launcher workspace-read`, the launcher's third hidden
+// subcommand. It reads the issue workspace in its own user, mount, PID and IPC namespaces, or
+// in its own user, mount and IPC namespaces in a microVM pod. Empty filesystems cover the
+// roles directory, which holds the launch tokens, and the volume's reviews directory. Each jj
+// runs in the role's nested user namespace, where those mounts are locked. A program named by
+// workspace configuration cannot read the covered paths. Its own lines pass the URL rule; stdout
+// carries its answer to the launcher as written, one JSON object (launcher.WorkspaceRead).
 func newWorkspaceReadCommand(stdout, stderr io.Writer) *cobra.Command {
 	stderr = redact.Writer(stderr)
 	cmd := &cobra.Command{
@@ -224,7 +225,7 @@ const packRefsUsage = "usage: legion launcher pack-refs --roles-dir <dir> [--hom
 // directory with every role's credentials among them, and the pod's shared config home — and the
 // volume's reviews directory (--reviews-dir) are each an empty filesystem of its own, and git runs
 // in the role's own unprivileged user namespace nested in it, so a link a role planted in the
-// clone reaches no file the role could not read itself and writes no reviewer's clone, and git can
+// clone reaches no file the role could not read itself and writes no retired reviewer's clone, and git can
 // neither unmount nor remount a cover (launcher.PackRefs). It starts git, the argv after --, as
 // its child in the clone, passes the stop's signals on to it, and reports git's own wait status on
 // the launcher's pipe, --status-fd. git's output is stdout and stderr as this process was given
