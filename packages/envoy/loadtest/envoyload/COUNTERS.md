@@ -235,7 +235,8 @@ The reader cases' identity, reset, erasure and freshness properties are exact; n
 Each record is one INFO line whose `msg` is `session relay record`, with an `event` field, the logger's `machine_id`, and `process_id` after `event`.
 A relay's records carry `session_id`, `relay_id` and `run_id`; a bind record carries `bind_id`.
 The driver sets `ENVOY_RELAY_LOG=1` for every listener of a build with `before_counters: false` and keeps each listener's output as a file of its own (README, "Process output").
-`listener_log.go` reads the records from the head capture's `captured/head-<sha>/listener-relay-events/` first, and binds to the names in the code at its head.
+`listener_log.go` reads the records, the missing-consumer line and the observation control's address (`observation control listening`, its `addr`) from each listener generation's whole output, and binds to the names in the code at its head.
+Its tests read every listener log of the head capture, `captured/head-<sha>/processes/`, `listener-relay-events/` and `binding-never-relayed/`: the relay-events steps ran on the listeners under `processes/`, and only the unarmed run of `binding-never-relayed/` holds a `relay_start` of cause `cache`.
 
 | `event` | Written when | Fields side B reads |
 | --- | --- | --- |

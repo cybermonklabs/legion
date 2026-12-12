@@ -78,9 +78,12 @@ type makerWorld struct {
 	holds        map[string]*makerHold
 	strayReach   string
 	censusHolder string
-	startHolds   map[string]*listenertest.StartHoldReport
-	ackFault     map[string]string
-	neverEngage  bool
+	// censusIdle has every listener but censusHolder reach census-before-fetch too, with no nonce,
+	// as a listener whose census holds no count does.
+	censusIdle  bool
+	startHolds  map[string]*listenertest.StartHoldReport
+	ackFault    map[string]string
+	neverEngage bool
 
 	fences     KillFences
 	scrapeFail map[string]bool
@@ -698,8 +701,9 @@ func (w *makerWorld) Seq(context.Context, string) (uint64, error) {
 	return w.seq, nil
 }
 
-// Arm arms a hold; the census holder reaches census-before-fetch at once, and strayReach is
-// reported reached at registration-before-confirm on the new hold before any registration.
+// Arm arms a hold; the census holder reaches census-before-fetch at once with its record's nonce,
+// and with censusIdle every other listener reaches it with none; strayReach is reported reached at
+// registration-before-confirm on the new hold before any registration.
 func (w *makerWorld) Arm(_ context.Context, instance, barrier string, selector listenertest.Selector) (listenertest.Hold, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -711,7 +715,9 @@ func (w *makerWorld) Arm(_ context.Context, instance, barrier string, selector l
 		w.event(instance, listenertest.Event{Kind: listenertest.EventReached, Barrier: barrier, Hold: id, Point: listenertest.Point{SessionID: w.strayReach}})
 	}
 	if barrier == listenertest.BarrierCensusBeforeFetch && instance == w.censusHolder {
-		w.event(instance, listenertest.Event{Kind: listenertest.EventReached, Barrier: barrier, Hold: id})
+		w.event(instance, listenertest.Event{Kind: listenertest.EventReached, Barrier: barrier, Hold: id, Census: &listenertest.CensusReport{Nonce: "census-nonce"}})
+	} else if barrier == listenertest.BarrierCensusBeforeFetch && w.censusIdle {
+		w.event(instance, listenertest.Event{Kind: listenertest.EventReached, Barrier: barrier, Hold: id, Census: &listenertest.CensusReport{}})
 	}
 	return listenertest.Hold{ID: id, Barrier: barrier, Selector: selector}, nil
 }
@@ -1602,6 +1608,7 @@ func TestTheUncountedWindowHoldsTheCensusBeforeAFetch(t *testing.T) {
 		wants string
 	}{
 		{"the messages go after the holder's report and the purge before the release", nil, ""},
+		{"a reach with no nonce, of a listener that holds no count, comes first and is not the holder", func(w *makerWorld, _ *EventContext) { w.censusIdle = true }, ""},
 		{"a hold that reaches the pin's length fails", func(w *makerWorld, _ *EventContext) { w.publishDelay = 21 * time.Second }, "pin"},
 		{"a hold that reaches the settle bound fails", func(w *makerWorld, e *EventContext) {
 			w.pinTTL, e.SettleBound, w.purgeDelay = time.Hour, 10*time.Second, 11*time.Second

@@ -137,23 +137,43 @@ type MissingConsumerLine struct {
 	Line      string    `json:"line"`
 }
 
-// RelayRecord is one relay log record (COUNTERS.md, "The relay log records"): its event, the
-// logger's machine id and the process id, the relay's session, relay and run, a bind's id and
-// branch, and the cause, last sequence, forgotten sequences and open receipts its event carries.
+// RelayRecord is one relay log record (COUNTERS.md, "The relay log records"; listener_log.go reads
+// it): its event, the logger's machine id and instance and the process id, the relay's session,
+// relay and run, and what its event carries, each field named as the listener writes it. A bind
+// carries its id and branch, its own deliver subject, the holder evidence of the durable's info
+// answer that judged it where that answer named it, the process's start, and the judging read's
+// time and source; a relay start its cause, the stream's last sequence it read and its move kind,
+// and for a start a gain made the bind's id and the consumer's creation time, delivered count and
+// whether it counted a move; a run replacement its cause; a recreation the last sequence it read
+// and the boundary after it; a forget its cause and the forgotten frames' stored sequences; a relay
+// end its cause and the open receipts it counted. A field its event does not carry is empty.
 type RelayRecord struct {
-	At           time.Time `json:"at"`
-	Event        string    `json:"event"`
-	MachineID    string    `json:"machine_id"`
-	ProcessID    string    `json:"process_id"`
-	SessionID    string    `json:"session_id"`
-	RelayID      string    `json:"relay_id"`
-	RunID        string    `json:"run_id"`
-	BindID       string    `json:"bind_id"`
-	Branch       string    `json:"branch"`
-	Cause        string    `json:"cause"`
-	LastSeq      uint64    `json:"last_seq"`
-	StreamSeqs   []uint64  `json:"stream_seqs"`
-	OpenReceipts int       `json:"open_receipts"`
+	At                   time.Time  `json:"at"`
+	Event                string     `json:"event"`
+	MachineID            string     `json:"machine_id"`
+	Instance             string     `json:"instance"`
+	ProcessID            string     `json:"process_id"`
+	SessionID            string     `json:"session_id"`
+	RelayID              string     `json:"relay_id"`
+	RunID                string     `json:"run_id"`
+	BindID               string     `json:"bind_id"`
+	Branch               string     `json:"branch"`
+	DeliverSubject       string     `json:"deliver_subject"`
+	HolderPushBound      *bool      `json:"holder_push_bound"`
+	HolderDeliverSubject string     `json:"holder_deliver_subject"`
+	HolderCreated        *time.Time `json:"holder_created"`
+	ProcessStart         *time.Time `json:"process_start"`
+	ReadAt               *time.Time `json:"read_at"`
+	ReadAtSource         string     `json:"read_at_source"`
+	Cause                string     `json:"cause"`
+	LastSeq              uint64     `json:"last_seq"`
+	MoveKind             string     `json:"move_kind"`
+	ConsumerCreated      *time.Time `json:"consumer_created"`
+	ConsumerDelivered    *uint64    `json:"consumer_delivered"`
+	MoveCounted          *bool      `json:"move_counted"`
+	Boundary             uint64     `json:"boundary"`
+	StreamSeqs           []uint64   `json:"stream_seqs"`
+	OpenReceipts         int        `json:"open_receipts"`
 }
 
 // ListenerScrape is one read of a listener generation's /metrics: when, its status and its body.
@@ -1844,10 +1864,11 @@ type heldBarrier struct {
 
 // makeUncountedWindow is the maker of uncounted_window, on listeners built with
 // envoy_observation_test: it arms census-before-fetch on every live listener, waits for the
-// holder's report that it holds before a fetch, publishes messages messages on a subject of its
-// own and purges them, then releases every hold, all within a hold shorter than the census
-// durable's pin and the settle bound. No listener stops and no batch is held unrecorded, so the
-// purged messages enter uncounted once.
+// holder's report that it holds before a fetch, the one reach that names its census record's nonce
+// (censusHolderReach: a listener that holds no count reaches the barrier too, with none),
+// publishes messages messages on a subject of its own and purges them, then releases every hold,
+// all within a hold shorter than the census durable's pin and the settle bound. No listener stops
+// and no batch is held unrecorded, so the purged messages enter uncounted once.
 func makeUncountedWindow(ctx context.Context, e *EventContext, event ScheduledEvent) (record EventRecord, err error) {
 	record = beginEvent(e, event)
 	var holds []*heldBarrier
@@ -1902,7 +1923,7 @@ func makeUncountedWindow(ctx context.Context, e *EventContext, event ScheduledEv
 		holds = append(holds, &heldBarrier{Instance: replica.InstanceID, HoldID: hold.ID, after: after})
 	}
 	var holder string
-	if err := awaitMaker(ctx, e, e.bound(), fmt.Sprintf("uncounted_window: no listener reached %s", listenertest.BarrierCensusBeforeFetch), func() (bool, error) {
+	if err := awaitMaker(ctx, e, e.bound(), fmt.Sprintf("uncounted_window: no census holder reached %s naming its record's nonce", listenertest.BarrierCensusBeforeFetch), func() (bool, error) {
 		for _, h := range holds {
 			events, err := control.Events(ctx, h.Instance, h.after)
 			if err != nil {
@@ -1910,7 +1931,7 @@ func makeUncountedWindow(ctx context.Context, e *EventContext, event ScheduledEv
 			}
 			for _, event := range events {
 				h.after = event.Seq
-				if event.Kind == listenertest.EventReached && event.Hold == h.HoldID {
+				if censusHolderReach(event, h.HoldID) {
 					holder = h.Instance
 					return true, nil
 				}

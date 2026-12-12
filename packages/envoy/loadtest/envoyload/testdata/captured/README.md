@@ -151,6 +151,20 @@ The `head` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-head.ya
 - Storage: `artifacts/head.tgz` (`1,904,002` bytes, generation `1797064774920322`, SHA-256 `3ac6950e417a2bce894138fe3b4051a3b2d9488ef1efa9d563bedb4c7f1a4df3`), read back by the issue pod
 - Scrubbed with the command below and the private rules file, at `a2b24afe8c7c5cbb1f2d4ef7ba60fbeeae0ce135`: `2611` credentials removed and no other replacement
 
+The capture holds every relay record kind, bind branch, `read_at_source` value, `move_kind` and listed cause, but two kinds of cause.
+The first is `other` of `relay_start`, `run_replaced` and `relay_end`: it is the fallback of `listedCause` in `cmd/listener/relay_log.go`, which no input reaches.
+The second is `forget` with cause `other`.
+A run names that cause when it ends for one of three reasons, and each reason needs a fault the observation build does not have:
+
+- the stream's identity was not read, which needs a fault in the stream read;
+
+- a frame could not be published, which needs a fault in the publish;
+
+- a message too large to relay could not be acknowledged, which needs a fault in the size check and in the acknowledgement.
+
+A silent session gives `pause`, the cause of step `04-receipt-pause`.
+The comparison applies one rule to a `forget` of every cause, so `forget` with cause `other` stays uncaptured, and a unit row checks it on the captured `forget` of that step with only its cause changed.
+
 ## Side B's contract capture (`contract-2999a369/`)
 
 The `contract` case of `loadtest/envoyload/capture.sh`, run by `runs/capture-contract.yaml` through side A's external-test executor at the harness commit `2999a36956be97c70950027fa4d2560259b30ea6`: the inherited J1 to J10 test with its API proof sink, the producer's capture helpers and `TestCaptureConsumerContractShapes`, each against the Job's own Postgres and NATS.
