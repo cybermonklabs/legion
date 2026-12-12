@@ -73,13 +73,16 @@ func judgeConsumerLagSample(t *testing.T, project string, lags []ConsumerLag) st
 	}
 	at := time.Now().UTC()
 	stamp := at.Format(time.RFC3339Nano)
+	// The daemon this test opens has given nothing up: its state's intakeGiveUps.consumers is an empty
+	// list, which the sampler records as one.
 	sample := struct {
-		At        string  `json:"at"`
-		Project   string  `json:"project"`
-		StartedAt string  `json:"startedAt"`
-		Boots     int     `json:"boots"`
-		Consumers []entry `json:"consumers"`
-	}{At: stamp, Project: project, StartedAt: stamp, Boots: 1}
+		At            string     `json:"at"`
+		Project       string     `json:"project"`
+		StartedAt     string     `json:"startedAt"`
+		Boots         int        `json:"boots"`
+		Consumers     []entry    `json:"consumers"`
+		IntakeGiveUps []struct{} `json:"intakeGiveUps"`
+	}{At: stamp, Project: project, StartedAt: stamp, Boots: 1, IntakeGiveUps: []struct{}{}}
 	for _, lag := range lags {
 		e := entry{Name: lag.Name, Waiting: lag.Waiting, Stalled: lag.Stalled}
 		if !lag.LastHandledAt.IsZero() {

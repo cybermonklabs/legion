@@ -29,7 +29,7 @@
       "omp": false,
       "evidence_variable": "",
       "timeout_minutes": 5,
-      "why_hosted": "A Linux runner with bash and jq runs this proof. It runs scripts/e2e/consumer-lag-judge.sh over the committed fixtures of scripts/e2e/testdata/consumer-lag/, and scripts/e2e/consumer-lag-sample.sh against a stand-in legion for four seconds, and reaches no service.",
+      "why_hosted": "A Linux runner with bash, jq and coreutils' timeout runs this proof. It runs scripts/e2e/consumer-lag-judge.sh over the committed fixtures of scripts/e2e/testdata/consumer-lag/, and scripts/e2e/consumer-lag-sample.sh against a stand-in legion for seven seconds and against one that answers after 90 s, which the sampler ends at 60 s, and reaches no service.",
       "jj": false
     },
     {

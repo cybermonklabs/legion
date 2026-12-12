@@ -15,8 +15,11 @@
 # from S to the first counted sample and from the last one to E included, and the counted samples
 # must cover at least 1,380 distinct minutes. Each of the three consumers must handle a message in
 # every whole hour [S + k h, S + (k + 1) h) of the window: some sample reads its lastHandledAt within
-# that hour. stalled is not judged. An empty input is UNKNOWN. It prints one verdict line and exits 0
-# for PASS, 1 otherwise.
+# that hour. Every readable sample must carry a give-up list (intakeGiveUps, the state's
+# intakeGiveUps.consumers; a consumer it does not list has 0 open), and between any two samples less
+# than 60 minutes apart no consumer's open give-ups may rise by more than 10. No consumer's
+# lastHandledAt may be later than its sample's at plus 120 s. stalled is not judged. An empty input
+# is UNKNOWN. It prints one verdict line and exits 0 for PASS, 1 otherwise.
 set -euo pipefail
 project= from= to= started=
 while [ "$#" -gt 0 ]; do
@@ -51,9 +54,10 @@ result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg star
     (.oldestAgeSeconds == null or (.oldestAgeSeconds | nonnegative)) and (.stalled | type == "boolean") and
     (.unavailable == null or (.unavailable | type == "string")) and (.lastHandledAt == null or (.lastHandledAt | instant));
   def readable: has("error") | not;
+  def give_ups: type == "array" and all(.[]; type == "object" and (.name | type == "string") and (.open | nonnegative and floor == .));
   def valid: type == "object" and (.at | type == "string" and test("Z$")) and (try (.at | micros | true) catch false) and
     (if readable then (.project | type == "string") and (.startedAt | type == "string") and (.boots | type == "number") and
-      (.consumers | type == "array" and all(.[]; consumer))
+      (.consumers | type == "array" and all(.[]; consumer)) and (.intakeGiveUps == null or (.intakeGiveUps | give_ups))
      else .error | type == "string" end);
   # An entry whose numbers the daemon read: not unavailable, and an age wherever messages wait.
   def read_entry: (.unavailable // "") == "" and (.oldestAgeSeconds != null or .waiting == 0);
@@ -76,6 +80,27 @@ result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg star
       {name, k: ((((.lastHandledAt | micros) - $from_us) / 3600000000) | floor)}] | unique) as $handled |
     first(range(0; ((($to_us - $from_us) / 3600000000) | floor)) as $k | expected[] as $n |
       select($handled | index({name: $n, k: $k}) | not) | {name: $n, k: $k}) // null;
+  # The first readable sample that carries no give-up list (the state left intakeGiveUps.consumers
+  # off, as it does for a reader below contract 228): its at, or null.
+  def no_give_up_list: [.[] | select(readable and (.intakeGiveUps | type) != "array") | .at] | first;
+  # The first consumer entry whose lastHandledAt is more than 120 s after its sample'"'"'s at:
+  # {name, at}, or null.
+  def handled_late: [.[] | select(readable) | .at as $at | ($at | micros) as $t | .consumers[] |
+    select(.lastHandledAt != null and (.lastHandledAt | micros) > $t + 120000000) | {name, at: $at}] | first;
+  # The first rise of more than 10 in a consumer'"'"'s open give-ups between two samples less than 60
+  # minutes apart, by the later sample'"'"'s time: {name, from, to, earlier, later}, or null. Each
+  # sample is held against the lowest count of the samples in the 60 minutes before it.
+  def give_up_rise: [.[] | select(readable) | {t: (.at | micros), at, intakeGiveUps}] | sort_by(.t) as $samples |
+    ($samples | map(.t)) as $times |
+    [$samples[] | .intakeGiveUps[]? | .name] | unique |
+    [.[] as $name | ($samples | map({t, at, open: (first(.intakeGiveUps[]? | select(.name == $name) | .open) // 0)})) as $series |
+      range(1; $series | length) as $j | $series[$j] as $later |
+      ($times | bsearch($later.t - 3600000000)) as $found |
+      (if $found >= 0 then $found + 1 else -1 - $found end) as $low |
+      select($low < $j) | ($series[$low:$j] | min_by(.open)) as $earlier |
+      select($later.open - $earlier.open > 10) |
+      {name: $name, from: $earlier.open, to: $later.open, earlier: $earlier.at, later: $later.at, t: $later.t}] |
+    min_by(.t) // null;
   if length == 0 then "UNKNOWN: no samples"
   elif any(.[]; valid | not) then "FAIL: invalid sample"
   else [.[] | (.at | micros) as $at | select($at >= $from_us and $at < $to_us) | . + {minute: (($at / 60000000) | floor)}] |
@@ -87,10 +112,13 @@ result=$(jq -sr --argjson from_us "$from_us" --argjson to_us "$to_us" --arg star
       elif $first != null and any(.[]; readable and (.startedAt != $started or .boots != $first.boots)) then "FAIL: a sample from another boot"
       elif ([.[] | select(readable) | lacking | select(. != null)] | first) as $l | $l != null
         then "FAIL: a sample lacks \([.[] | select(readable) | lacking | select(. != null)] | first)"
+      elif no_give_up_list != null then "FAIL: the sample at \(no_give_up_list) carries no give-up list"
+      elif handled_late != null then "FAIL: \(handled_late.name)'"'"'s lastHandledAt is more than 120 s after its sample at \(handled_late.at)"
       elif missing != null then "FAIL: NATS did not find \(missing)"
       elif over != null then "FAIL: \(over)'"'"'s oldest message is over 300 s old"
       elif longest_gap.length > 5 then "FAIL: \(longest_gap.length) minutes in a row with no counted sample, from \(longest_gap.start * 60 | todate)"
       elif silent_hour != null then "FAIL: \(silent_hour.name) handled no message in hour \(silent_hour.k) of the window, from \((($from_us / 1000000) | floor) + silent_hour.k * 3600 | todate)"
+      elif give_up_rise != null then "FAIL: \(give_up_rise.name)'"'"'s open give-ups rose from \(give_up_rise.from) to \(give_up_rise.to) between the samples at \(give_up_rise.earlier) and \(give_up_rise.later)"
       elif ([.[] | select(counted) | .minute] | unique | length) < 1380 then "FAIL: fewer than 1380 distinct minutes"
       else "PASS: \([.[] | select(counted) | .minute] | unique | length) distinct minutes" end
     end

@@ -4,7 +4,7 @@ def handled($i): 1767225600 + $i * 60 + 20 | strftime("%Y-%m-%dT%H:%M:%SZ");
 
 # One sample of scripts/e2e/consumer-lag-sample.sh, 30 s into minute $i of 2026-01-01 (UTC): project
 # ACME's daemon booted at the day's start, its third boot, and its three consumers are caught up,
-# each having handled a message 10 s before.
+# each having handled a message 10 s before, and none has an open give-up.
 def sample($i): {
   at: (1767225600 + $i * 60 + 30 | strftime("%Y-%m-%dT%H:%M:%SZ")),
   project: "ACME",
@@ -14,7 +14,8 @@ def sample($i): {
     {name: "legion-go-ACME-dispatch", waiting: 0, oldestAgeSeconds: null, lastHandledAt: handled($i), stalled: false, unavailable: null},
     {name: "legion-go-ACME-github", waiting: 0, oldestAgeSeconds: null, lastHandledAt: handled($i), stalled: false, unavailable: null},
     {name: "legion-go-ACME-wake", waiting: 0, oldestAgeSeconds: null, lastHandledAt: handled($i), stalled: false, unavailable: null}
-  ]
+  ],
+  intakeGiveUps: []
 };
 
 # Every sample of that day, oldest first.
@@ -36,3 +37,12 @@ def uncounted($n): spread($n) as $at | day | to_entries | map(
 
 # The unavailable text of a consumer or stream NATS does not find, as nats.go's APIError prints it.
 def not_found($code; $what): "read the consumer's info: nats: API error: code=404 err_code=\($code) description=\($what) not found";
+
+# The day with the GitHub consumer's open give-ups at the count open gives for each minute (its input
+# is the minute), where the sample lists the consumer only when the count is above 0, as the state
+# does.
+def github_give_ups(open): day | to_entries | map(.key as $n | .value |
+  ($n | open) as $count | if $count > 0 then .intakeGiveUps = [{name: "legion-go-ACME-github", open: $count}] else . end);
+
+# How many of the minutes in steps are at or before minute $n: a count of one give-up at each step.
+def steps_by($n; steps): [steps[] | select(. <= $n)] | length;

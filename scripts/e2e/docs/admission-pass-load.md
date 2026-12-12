@@ -282,10 +282,13 @@ The minute lines cannot see a consumer that stops fetching: its `prefixLagSecond
 nothing is delivered. JetStream's view can. From the deploy, run
 `bash scripts/e2e/consumer-lag-sample.sh --until <start + 24h> --out <file> -- <legion state arguments>`,
 which appends one line a minute with `legion state --json`'s `daemon.project`, `daemon.startedAt`,
-`daemon.boots` and each consumer's `name`, `waiting`, `oldestAgeSeconds`, `lastHandledAt`,
-`stalled` and `unavailable`, or `{at, error}` when the read failed or answered a body that is no
-state. It parses only the command's standard output; `error` holds the failed read's standard error,
-jq's reason the body could not be read, or `the state could not be read: empty body`. Judge it with
+`daemon.boots`, each consumer's `name`, `waiting`, `oldestAgeSeconds`, `lastHandledAt`, `stalled`
+and `unavailable`, and `intakeGiveUps`: each entry of the state's `intakeGiveUps.consumers` as its
+`name` and `open`, or null when the body has no such list (never an empty list in its place). It ends
+the whole `legion state` command after 60 s, process start included. A read that failed, ran longer
+or answered a body that is no state appends `{at, error}`. It parses only the command's standard
+output; `error` holds the failed read's standard error, `legion state ran longer than 60 s`, jq's
+reason the body could not be read, or `the state could not be read: empty body`. Judge it with
 `bash scripts/e2e/consumer-lag-judge.sh --project <project> --from <start> --to <end> --started <the first sample's startedAt> < <file>`.
 `<end>` must be `<start>` plus exactly 24 hours, else the judge refuses the window (exit 2). It
 refuses a `--started` before `<start>`, a sample of another project or another boot, and a sample
@@ -302,7 +305,12 @@ message in every whole hour `[<start> + k h, <start> + (k + 1) h)` of the window
 read its `lastHandledAt` within that hour, else the judge fails naming the consumer and the hour.
 This sees a consumer that hears almost nothing, such as a GitHub consumer left on the filter that
 hears no repository, where nothing waits and every age is null. A silence must cover a whole hour to
-fail. Run
+fail. Every readable sample must carry a give-up list: a null list, as the state gives a reader below
+contract 228, fails. Between any two samples less than 60 minutes apart, no consumer's open give-ups
+may rise by more than 10, else the judge fails naming the consumer and the two samples; a consumer
+the list leaves out has 0. No consumer's `lastHandledAt` may be more than 120 s after its sample's
+`at`, else the judge fails naming the sample: more means the sampler host's clock and the daemon's
+node disagree. Run
 `bash scripts/e2e/consumer-lag-judge-fixtures.sh` to exercise its fixtures and the sampler.
 
 ## Hot-tree controls
