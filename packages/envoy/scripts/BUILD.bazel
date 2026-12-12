@@ -74,6 +74,14 @@ harness_test(
     ],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the audit harness's parser and
+# verdict tests (captured test2json events; no broker, database or build).
+harness_test(
+    name = "audit_check_test",
+    src = "audit-check.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the count test for backend-count.sh
 # (a stub go; no Go test runs). It reads the backends the counter names from the secret store's
 # backend list.

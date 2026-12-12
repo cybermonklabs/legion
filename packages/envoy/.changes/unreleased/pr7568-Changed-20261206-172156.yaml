@@ -1,0 +1,18 @@
+kind: Changed
+body: |-
+    The broker now has a database-only `envoy-broker migrate` command for ordered
+    transactional and concurrent-index migrations, timestamp identifiers after the
+    unchanged numbered migrations, and bigint version storage. Serving boot
+    applies only the transactional prefix before a pending concurrent index.
+    Concurrent builds do not hold the serving boot's advisory key. Explicit migration
+    commands serialize on the canonical `migration-runner` session class before any
+    version write, retry idle without a PostgreSQL waiter, and discard a backend whose
+    acquisition or unlock answer is uncertain. All eight existing advisory classes,
+    including storetest's template lock, retain their deployed keys and lock scopes.
+    Grant-log reads use one Store-owned four-connection work pool, without borrowing
+    request capacity. Both pools retain connection hooks and a 30-second
+    idle-in-transaction timeout unless the database URL overrides it. The existing
+    metrics endpoint reports each pool's configured maximum.
+time: 2026-12-06T17:21:56Z
+custom:
+    Issue: pr7568

@@ -1431,9 +1431,9 @@ A local run with no node_modules does not fail on that: Bun installs typescript 
 ## A lane label turns on one slow suite on a pull request
 
 A pull request label `lane:<output>` turns on that one slow suite. `<output>` is one of the
-sixteen outputs the lane terms gate.
+seventeen outputs the lane terms gate.
 A modelled output also requires the selector to reach its job; native fallback outputs do not.
-The sixteen are `daemon_go_tests`, `dispatch_browser`,
+The seventeen are `broker_multiprocess`, `daemon_go_tests`, `dispatch_browser`,
 `dispatch_memory`, `dispatch_multiprocess`, `dispatch_two_builds`, `envoy_go`,
 `envoy_go_checks`, `envoy_go_claim_model`, `envoy_go_race`, `envoy_go_race_api`,
 `envoy_go_race_docs`, `envoy_infra_go`, `envoy_smoke`, `pi_legion`, `step_models_chain` and
@@ -3645,20 +3645,84 @@ processes, migrate one empty database with both at once, prove a retag read by o
 enforced by the other through the reread fan-out, and signal a process to watch it fail
 readiness while it serves a request out past the old shutdown budget.
 
-They build only under the `multiprocess` tag, so envoy-go's unit run leaves them out, and
-they could not run there in any case: that step runs under go test's default ten-minute
-package deadline, which the memory tests already took red at 600 s (run 37116639565), and the
-rows here wait out a migration race, a ten-second fan-out window and a twelve-second drain,
-tens of seconds each. A job of their own rather than a step in dispatch-multiprocess, whose
-Postgres service and shape this copies, so that each runs only on what it reads: the broker's
-closure (broker_multiprocess) shares little with the Dispatch server's
-(dispatch_multiprocess). They need no NATS and no test-container pull - the broker starts
-nothing in a container - so neither step is here. The step runs only the tests the tag adds:
-`-tags multiprocess ./cmd/cipherd` would run the package's untagged tests a second time,
-envoy-go's unit step having run them already, so the -run comes from
-.github/scripts/go-tagged-tests.sh, which reads the names off the source at run time. The
-assignment is a line of its own: under bash -e it carries the script's exit status, so an
-empty or refused list fails the step instead of running -run "", which matches every test.
+They build only under the `multiprocess` tag, so envoy-go's unit run leaves them out.
+The `broker-multiprocess/broker-multiprocess` Bazel unit runs
+`//packages/envoy/cmd/cipherd:cipherd_test` and `//.github/ci/jobs:broker-multiprocess_steps`.
+The latter holds the job's actions and scripts, plus the native audit build's source inputs,
+including test-only imports and the module files.
+The job runs `maintenance`, `locks` and `schema` in one tagged run.
+It takes longer than the 10-minute slow-suite threshold.
+On a pull-request run, the slow-suite rule requires `lane:broker_multiprocess` and Bazel reach.
+Merge-group and approval runs select the job on Bazel reach without the label; every-job runs select it without graph selection.
+`//.github/ci/jobs:broker-multiprocess_steps` includes `//packages/envoy:tree`, so any change under `packages/envoy` reaches the job on a merge-group or approval run.
+The job needs no NATS or test-container pull: the broker starts nothing in a container.
+It sets up Bazel through `.github/actions/setup-bazel` with `export-go-env: 'true'` and calls
+`.github/actions/bazel-test` with `--config=multiprocess`.
+The step runs only the tests the tag adds, not the untagged tests envoy-go already ran:
+its `--test_filter` comes from `.github/scripts/go-tagged-tests.sh`, which reads the names
+off the source at run time.
+The assignment is a line of its own, so the shell keeps the script's exit status and an
+empty or refused list fails instead of matching every test.
+
+The lock/schema compatibility rows use one `BASELINE_SHA`, selected by
+`.github/scripts/edited-migrations-base.sh`, with `migration-base` passed from `ci.yaml`.
+A dispatch on main must name that input; otherwise selection fails with exit 2.
+`releases_multiprocess_test.go` reads the selected commit through `internal/testbaseline.Commit`,
+exports it with `git archive`, and builds its broker once per test process with `GOWORK=off`.
+Head uses the supplied broker; only cross-release lock cases build the two storetest bootstraps.
+Its binaries and source live until `cmdtest.Main` ends, not until the first caller's test ends.
+The eight-class table drives real HTTP/boot flows in both releases; storetest-template runs
+each release's actual bootstrap in a test executable on `postgres` under a fresh login.
+The maintenance rows run two actual `migrate` commands and keep a real concurrent build
+active for more than 300 seconds while the previous serving broker boots and serves authenticated
+requests within its unchanged startup bound. That broker is the one production runs during the
+roll, extracted from the pinned image by `audit-check.sh build`, not the merge-base build.
+It starts once the builder's progress row shows the scan phase, and a monitor samples the
+build's locks every 20 ms from the builder's start until the concurrent statement ends, at its
+version record or by an error, a deadlock or the end of the builder's backend.
+The serving-boot and failed-build controls run real-PostgreSQL store tests and short real
+boots and builds, not the long race.
+These are CI-only runtime proofs, not results of the short local database tests.
+The merge-base identity proves lock/schema compatibility; it does not replace the audit
+harness's separately pinned previous-serving image.
+
+Before the tagged run, this job checks the shared parser and calls `audit-check.sh build`
+once for the head broker, client, driver and each literal maintenance and advisory-registry control.
+The normal tagged discovery still chooses the tests.
+`maintenance`, `locks` and `schema` use the same event/property/control runner and retain
+each mutant's own source and binary identity through `AUDIT_SOURCE_ROOT`.
+The result-writer target observes uncertain-unlock backend disposal before the command's
+deferred `Store.Close`; the relay suppresses rows without closing its transport.
+The same result writer holds two-command runner A after its acknowledged unlock, so the row reads
+A's builder backend still alive without the runner class before its connection closes.
+An always-run upload keeps safe evidence.
+An explicit named terminal-event check reads `.github/actions/bazel-test`'s
+`bazel-test/broker-multiprocess-broker-multiprocess-1/test-results.jsonl` and
+`go-test-events/bazel/broker-multiprocess-broker-multiprocess-1/executed.jsonl`.
+It selects the exact `//packages/envoy/cmd/cipherd:cipherd_test` label (also with Bazel's `@@` main-repository prefix), reports each result's cache provenance and joins only rows marked `executed` to the event ledger by the complete BEP id.
+Each executed result must have exactly one mapped event file, and that file must exist and be nonempty.
+The complete-id join keeps configuration, run, shard and attempt distinct; no missing result borrows another result's event file or top-level log.
+A cache-only result cannot satisfy the check, even if the ledger holds another result's passing events.
+The check requires `TestAuditRuntimeMaintenancePrerequisite`,
+`TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass` and
+`TestTheMergeBaseBrokerServesOnTheHeadSchema` each to emit `Action == "pass"` in
+`github.com/sjawhar/envoy/cmd/cipherd`.
+A missing or skipped runtime entry point fails that check.
+The target's `no-sandbox` and `requires-network` tags pass through `bazel/go/defs.bzl#go_test` and `bazel/sh/defs.bzl#test_tags`, which adds `external`, so this target executes on every invocation.
+The check therefore requires current execution events, not a replayed result; it changes no cache policy.
+The test step forwards `BASELINE_SHA`, `AUDIT_BINARIES`, `AUDIT_DRIVER`,
+`AUDIT_PREVIOUS_BROKER`, `AUDIT_CONTROLS` and `AUDIT_EVIDENCE` through `--test_env`;
+exporting workflow variables alone does not make them Bazel test inputs.
+The job's bound is 60 minutes and the tagged step uses `--test_timeout=2700` (45 minutes):
+the maintenance scenario alone waits on concurrent builds of more than 300 seconds, once for the head and
+once for the old-boot control, and runs the scenario again for each of its controls.
+The head broker, client, control brokers, copied maintenance brokers, archived baseline broker,
+storetest bootstraps and copied-source test targets use `-trimpath`.
+With matching Go toolchain, flags and environment, those builds reuse unchanged packages across source paths.
+The audit driver is built by `audit-check.sh build` with `go test -c -tags multiprocess`,
+without `-trimpath`; `.github/actions/bazel-test` runs the Bazel-built tagged test target.
+The native build step sets `CGO_ENABLED=0`; the tagged target uses its Bazel configuration.
+Those builds can differ, so cache reuse between the two steps is not guaranteed.
 
 ## The formal models and the code they cover
 

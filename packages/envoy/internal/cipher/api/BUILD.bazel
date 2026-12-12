@@ -96,6 +96,7 @@ go_test(
         "expired_requests_test.go",
         "github_app_field_test.go",
         "grantlog_test.go",
+        "grantlog_workpool_test.go",
         "handlers_operator_test.go",
         "handlers_secrets_test.go",
         "health_cache_test.go",

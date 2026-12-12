@@ -33,6 +33,9 @@ var (
 // TestMain sets the package's default parallelism, then removes built binaries and closes the
 // process-owned HTTP pool after all tests return.
 func TestMain(m *testing.M) {
+	if code, target := migrationDisposalRole(); target {
+		os.Exit(code)
+	}
 	if err := flag.Set("test.parallel", strconv.Itoa(cipherdTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}

@@ -1,0 +1,13 @@
+# check: c-maintenance-prerequisite
+# must fail: failed-concurrent-unrecorded
+--- a/packages/envoy/internal/cipher/store/migrate.go
++++ b/packages/envoy/internal/cipher/store/migrate.go
+@@ -207,7 +207,7 @@
+ // index before the next attempt. run is migrateAll's run, whose budget each
+ // attempt spends.
+ func (s *Store) applyNonTransactional(ctx context.Context, run pgmigrate.Locking, conn *pgx.Conn, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+-	applied, err := s.recordNonTransactional(ctx, run, conn, migrations, migration, false)
++	applied, err := s.recordNonTransactional(ctx, run, conn, migrations, migration, true)
+ 	if err != nil || applied {
+ 		return err
+ 	}

@@ -1,0 +1,14 @@
+# check: c-maintenance-prerequisite
+# must fail: migration-runner-exclusion
+--- a/packages/envoy/internal/cipher/store/migrate.go
++++ b/packages/envoy/internal/cipher/store/migrate.go
+@@ -167,6 +167,9 @@
+ 		if err != nil {
+ 			return runner, nil, fmt.Errorf("lock the migration runner: %w", err)
+ 		}
++		if !acquired {
++			return runner, func(context.Context) error { return nil }, nil
++		}
+ 		if acquired {
+ 			return runner, release, nil
+ 		}
