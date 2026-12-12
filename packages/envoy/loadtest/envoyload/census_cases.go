@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -28,7 +29,9 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/store"
 )
@@ -165,6 +168,162 @@ func C1Fixtures(controllerLane string) []EligibilityFixture {
 		{SessionID: "ses_c1_team_literal", RegisterTopic: eligibilityTeamSubject, Subject: eligibilityTeamSubject, Expected: 1},
 		{SessionID: "ses_c1_exception_literal", RegisterTopic: eligibilityExceptionSubject, Subject: eligibilityExceptionSubject, Expected: 1},
 	}
+}
+
+const (
+	// censusCaseSubject is the stream subject of the census cases' own messages: a team topic,
+	// which the stream captures and no session follows, as the makers' subjects are
+	// (events_counters.go, plantGapSubject).
+	censusCaseSubject = "notifications.team.envoyload-census-case"
+	// censusCaseLaneProject is the project of the controller lane C1 excludes: a project of the
+	// case's own, whose controller role no session of the run holds or claims, so the lane's one
+	// message reaches no session the case did not declare.
+	censusCaseLaneProject = "envoyload-c1"
+)
+
+// C1ControllerLane is the controller notice lane C1 excludes for a session without its role: the
+// lane of the case's own project, as bus.ControllerNoticeLane builds it from that project's
+// controller role (contracts.ControllerRoleToken), the one pair of names the listener reads.
+func C1ControllerLane() string {
+	lane, _ := bus.ControllerNoticeLane(contracts.ControllerRoleToken(censusCaseLaneProject))
+	return lane
+}
+
+// ReadCensusPinnedTTL reads the census durable's pin TTL (bus.CensusDurable's PinnedTTL), within
+// which a case's census-before-fetch holds must end, with one consumer-info read through conn, a
+// connection whose user may read a consumer's info. A durable that does not read, or that has no
+// pin, is an error naming the durable.
+func ReadCensusPinnedTTL(ctx context.Context, conn *nats.Conn) (time.Duration, error) {
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return 0, err
+	}
+	consumer, err := js.Consumer(ctx, bus.Stream, bus.CensusDurable)
+	if err != nil {
+		return 0, fmt.Errorf("the census durable %s: %w", bus.CensusDurable, err)
+	}
+	pin := consumer.CachedInfo().Config.PinnedTTL
+	if pin <= 0 {
+		return 0, fmt.Errorf("the census durable %s has no pin", bus.CensusDurable)
+	}
+	return pin, nil
+}
+
+// ObserverCensusStream is a census case's stream on the run's observer connection, Conn, whose user
+// reads the JetStream API and changes nothing (NewObserverUser): the committed record
+// (NATSCensusCommitted), the stream's bounds and the census durable, each timed on Now. It is the
+// whole stream of C0, the stable profile, whose scope makes no change and which reads nothing else;
+// every change, and every read only another case makes, is refused, naming it.
+type ObserverCensusStream struct {
+	Conn *nats.Conn
+	Now  func() time.Time
+}
+
+var _ CensusCaseStream = ObserverCensusStream{}
+
+// refused is the error of a call the observer's census stream does not make.
+func (s ObserverCensusStream) refused(call string) error {
+	return fmt.Errorf("the observer connection's census stream makes no %s: it reads only what %s reads", call, CensusCaseStableProfile)
+}
+
+func (s ObserverCensusStream) Publish(context.Context, string, []byte) (uint64, error) {
+	return 0, s.refused("publish")
+}
+
+func (s ObserverCensusStream) DeleteMessage(context.Context, uint64) error {
+	return s.refused("delete of a message")
+}
+
+func (s ObserverCensusStream) PurgeBelow(context.Context, uint64) error {
+	return s.refused("purge")
+}
+
+func (s ObserverCensusStream) HasMessage(context.Context, uint64) (bool, []byte, error) {
+	return false, nil, s.refused("read of a removed message")
+}
+
+func (s ObserverCensusStream) DeleteCensusBucket(context.Context) error {
+	return s.refused("delete of the census bucket")
+}
+
+func (s ObserverCensusStream) DeleteCensusConsumer(context.Context) error {
+	return s.refused("delete of the census durable")
+}
+
+func (s ObserverCensusStream) InterestRow(context.Context, string) (store.Interest, bool, error) {
+	return store.Interest{}, false, s.refused("read of an interest row")
+}
+
+func (s ObserverCensusStream) PutInterestRow(context.Context, store.Interest) ([]byte, error) {
+	return nil, s.refused("put of an interest row")
+}
+
+func (s ObserverCensusStream) PrivateStream(context.Context) (PrivateStreamConfig, error) {
+	return PrivateStreamConfig{}, s.refused("read of the private test stream")
+}
+
+func (s ObserverCensusStream) AddPrivateSubject(context.Context, string) error {
+	return s.refused("change of the private test stream")
+}
+
+// ReadCommitted is the observer's read of census/frontier (NATSCensusCommitted).
+func (s ObserverCensusStream) ReadCommitted(ctx context.Context) (CensusCommitted, error) {
+	js, err := s.Conn.JetStream()
+	if err != nil {
+		return CensusCommitted{}, err
+	}
+	return NATSCensusCommitted(js, s.Now)(ctx)
+}
+
+// Bounds is the notification stream's first and last sequence and its creation time, from one
+// stream info request, whose answer it keeps as the server sent it.
+func (s ObserverCensusStream) Bounds(ctx context.Context) (StreamBounds, error) {
+	msg, err := s.Conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+bus.Stream, nil)
+	if err != nil {
+		return StreamBounds{}, fmt.Errorf("the stream %s's info: %w", bus.Stream, err)
+	}
+	var answer struct {
+		Created time.Time `json:"created"`
+		State   struct {
+			FirstSeq uint64 `json:"first_seq"`
+			LastSeq  uint64 `json:"last_seq"`
+		} `json:"state"`
+		Error *struct {
+			Description string `json:"description"`
+		} `json:"error"`
+	}
+	switch err := json.Unmarshal(msg.Data, &answer); {
+	case err != nil:
+		return StreamBounds{}, fmt.Errorf("the stream %s's info answered %q: %w", bus.Stream, msg.Data, err)
+	case answer.Error != nil:
+		return StreamBounds{}, fmt.Errorf("the stream %s's info: %s", bus.Stream, answer.Error.Description)
+	}
+	return StreamBounds{ReadAt: s.Now(), FirstSeq: answer.State.FirstSeq, LastSeq: answer.State.LastSeq, Created: answer.Created, Raw: msg.Data}, nil
+}
+
+// CensusConsumer is the census durable as its consumer info reads it: when it was made, its
+// acknowledgement floor and the client its priority group pins; a durable the stream does not hold
+// is one not found.
+func (s ObserverCensusStream) CensusConsumer(ctx context.Context) (CensusPin, error) {
+	js, err := jetstream.New(s.Conn)
+	if err != nil {
+		return CensusPin{}, err
+	}
+	consumer, err := js.Consumer(ctx, bus.Stream, bus.CensusDurable)
+	switch {
+	case errors.Is(err, jetstream.ErrConsumerNotFound):
+		return CensusPin{ReadAt: s.Now()}, nil
+	case err != nil:
+		return CensusPin{}, fmt.Errorf("the census durable %s: %w", bus.CensusDurable, err)
+	}
+	info := consumer.CachedInfo()
+	pin := CensusPin{ReadAt: s.Now(), Found: true, Created: info.Created, AckFloorStream: info.AckFloor.Stream}
+	for _, g := range info.PriorityGroups {
+		if g.Group == bus.CensusPriorityGroup {
+			pin.PinnedClient = g.PinnedClientID
+		}
+	}
+	return pin, nil
 }
 
 // CensusCaseRun is one run of a reader case: its listeners, their control, processes, scrapes and

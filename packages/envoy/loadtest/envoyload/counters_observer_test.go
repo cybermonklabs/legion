@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -393,10 +395,9 @@ while :; do sleep 0.05; done`
 // listener wrote none after the workload cut the record holds; and the comparison writer, which
 // returns a record comparison-v1 takes as the end record's comparison, with the captured listener's
 // relays, its process from the record's program map and its own relay records, and its served
-// series, the baseline build's from side A's record. It lacks no input of the run but the one side
-// A's record gives no source of that h-v-events reads, the records each caused event must cause;
-// and with no served-series list of the listener's build, its oldest owed age compares no sample of
-// any round.
+// series, the baseline build's from side A's record. It lacks no input h-v-events reads: the run
+// made no event, so no record each caused event must cause is missing; and with no served-series
+// list of the listener's build, its oldest owed age compares no sample of any round.
 func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	t.Parallel()
 	v := &countersTestView{metrics: capturedListenerMetrics(t), record: DriverRecord{BaselineSeries: map[string][]string{"m0a": baselineListenerServed(t)}}}
@@ -427,8 +428,8 @@ func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	}
 	f := byName[comparisonFinalizerName]
 	missing, _ := f.Record["missing"].([]string)
-	if f.Verdict != VerdictIncomplete || len(missing) != 1 || !strings.Contains(missing[0], inputExpected) {
-		t.Fatalf("the comparison writer: %s, missing %v, want only the records each caused event must cause named", f.Verdict, missing)
+	if f.Verdict != VerdictPass || len(missing) != 0 {
+		t.Fatalf("the comparison writer: %s, missing %v, want a pass with no input missing", f.Verdict, missing)
 	}
 	notExercised, _ := f.Record["relay_refusals_not_exercised"].([]relayRefusalNotExercised)
 	if len(notExercised) == 0 || len(notExercised) != len(RelayRefusalsNotExercised()) || notExercised[0].Cause == "" {
@@ -699,6 +700,8 @@ func TestTheCountersObserverRunsTheCaseItsKnobNamesOnceTheProducersStop(t *testi
 			t.Errorf("the binding freshness case of a run whose parts lack its control: %s %s with %d steps", a.gauge.Case, a.gauge.Verdict, len(a.gauge.Steps))
 		case !named(a.gauge.Problems, "GaugeCaseRun.Control", "GaugeCaseRun.Relaying", "GaugeCaseRun.HoldBindingReplies") || named(a.gauge.Problems, "replaces A"):
 			t.Errorf("the binding freshness case's problems %v, want its control, ownership lines and reply hold named, and A2, m0a-next, not", a.gauge.Problems)
+		case !named(a.gauge.Problems, "DriverGeneration.Spool", "ReaderCaseDriver.HoldBindingReplies", "DriverRecord.Ledger"):
+			t.Errorf("the binding freshness case's problems %v, want each with the side A interface that would give it", a.gauge.Problems)
 		}
 	})
 	t.Run("no reader-case parts", func(t *testing.T) {
@@ -719,6 +722,125 @@ func TestTheCountersObserverRunsTheCaseItsKnobNamesOnceTheProducersStop(t *testi
 			t.Errorf("a stop's phase with no probe: %v", err)
 		}
 	})
+}
+
+// A census case takes its own subject, the C1 controller lane and the census durable's pin TTL
+// from side B and the cluster: the subject and the lane from side B's own design, the pin from the
+// census durable's info read on the observer connection. Only the stream and the control, which
+// side A's driver gives no source of, are named missing; a durable that cannot be read names its
+// pin with the read's error.
+func TestTheCensusCaseTakesItsSubjectLaneAndPinFromSideBAndTheCluster(t *testing.T) {
+	t.Parallel()
+	run := func(t *testing.T, durable bool) []string {
+		t.Helper()
+		_, v := countersTestCluster(t)
+		if durable {
+			js, err := jetstream.New(v.conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := js.CreateConsumer(testwait.Context(t), bus.Stream, jetstream.ConsumerConfig{Durable: bus.CensusDurable, AckPolicy: jetstream.AckExplicitPolicy,
+				PriorityPolicy: jetstream.PriorityPolicyPinned, PinnedTTL: 7 * time.Second, PriorityGroups: []string{bus.CensusPriorityGroup}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		v.readerCases = &ReaderCaseDriver{NextInstance: func(r ReplicaProcess) string { return r.InstanceID + "-next" }}
+		rec := startedRecorder(t, newMemoryStore(), "counters-census-inputs", "pod-1", time.Now().UTC(), ExecutorLoad)
+		a, _ := countersPrepare(t, &countersObserver{clock: clock.Real()}, countersTestRun([]string{censusCheck}, map[string]any{censusCaseKnob: CensusCaseRecordOnlyLoss}), rec)
+		v.run(t, testwait.Context(t), a, "producers")
+		if a.census == nil || a.census.Verdict != VerdictIncomplete || len(a.census.Steps) != 0 {
+			t.Fatalf("the census case ran %+v, want an incomplete record of no step", a.census)
+		}
+		return a.census.Problems
+	}
+	has := func(problems []string, part string) bool {
+		return slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, part) })
+	}
+	t.Run("a census durable with a pin", func(t *testing.T) {
+		t.Parallel()
+		problems := run(t, true)
+		if len(problems) != 2 || !has(problems, "CensusCaseRun.Stream") || !has(problems, "CensusCaseRun.Control") ||
+			!has(problems, "ReaderCaseDriver.HarnessConn") || !has(problems, "DriverGeneration.Spool") {
+			t.Errorf("the census case's problems %q, want its stream and its control alone, each with the side A interface it needs", problems)
+		}
+	})
+	t.Run("no census durable", func(t *testing.T) {
+		t.Parallel()
+		problems := run(t, false)
+		if len(problems) != 3 || !has(problems, "pin TTL") || !has(problems, bus.CensusDurable) {
+			t.Errorf("the census case's problems %q, want its stream, its control and the failed read of %s's pin", problems, bus.CensusDurable)
+		}
+	})
+}
+
+// C0, the stable profile, starts once the first generations answer: its reads of the committed
+// record, the census durable and each listener come before it waits for the profile
+// (ReaderCaseDriver.Profile), and that wait begins before the profile's first phase. It reads on
+// the observer connection, since it changes nothing, and the act once the producers stop waits for
+// it and keeps its record.
+func TestTheStableProfileReadsBeforeTheProfileStarts(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	_, v := countersTestCluster(t)
+	js, err := v.conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.UpdateStream(&nats.StreamConfig{Name: bus.Stream, Subjects: bus.StreamCarriedSubjects(), Metadata: map[string]string{bus.StreamIDMetadataKey: "stream-a"}}); err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.CensusBucket})
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontier := fmt.Appendf(nil, `{"version":1,"key":"census/frontier","stream":"stream-a","nonce":"ABCDEFGHIJKLMNOPQRSTUVWXYZ","baseline_sequence":1,"baseline_written_at":%q,"frontier":0,"awaited":[],"uncounted":0}`,
+		time.Now().UTC().Format(time.RFC3339Nano))
+	if _, err := kv.Put("census/frontier", frontier); err != nil {
+		t.Fatal(err)
+	}
+	rec := startedRecorder(t, newMemoryStore(), "counters-stable-profile", "pod-1", time.Now().UTC(), ExecutorLoad)
+	var mu sync.Mutex
+	phaseStarted, waited := false, make(chan string, 1)
+	release := make(chan struct{})
+	v.metrics = capturedListenerMetrics(t)
+	v.readerCases = &ReaderCaseDriver{NextInstance: func(r ReplicaProcess) string { return r.InstanceID + "-next" }, Profile: func(ctx context.Context) error {
+		mu.Lock()
+		started := phaseStarted
+		mu.Unlock()
+		_, err := rec.Store.(ObjectReader).ReadObject(ctx, "census-cases/"+CensusCaseStableProfile+"/committed-0.json", "")
+		waited <- fmt.Sprintf("a phase started %t, the committed record read before it: %v", started, err)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	run := countersTestRun([]string{censusCheck}, map[string]any{censusCaseKnob: CensusCaseStableProfile})
+	run.Settle = time.Second
+	a, _ := countersPrepare(t, &countersObserver{clock: clock.Real()}, run, rec)
+	t.Cleanup(a.stop)
+	v.run(t, ctx, a, "before", "after")
+	select {
+	case got := <-waited:
+		if want := "a phase started false, the committed record read before it: <nil>"; got != want {
+			t.Errorf("C0's wait for the profile: %s; want %s", got, want)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("C0 did not wait for the profile once the first generations answered")
+	}
+	mu.Lock()
+	phaseStarted = true
+	mu.Unlock()
+	v.run(t, ctx, a, "phase one", "phase two")
+	close(release)
+	v.run(t, ctx, a, "producers")
+	switch {
+	case a.census == nil:
+		t.Fatal("the act once the producers stop kept no record of C0")
+	case a.census.Case != CensusCaseStableProfile || len(a.census.Committed) == 0 || !slices.ContainsFunc(a.census.Steps, func(s CaseStep) bool { return s.Op == "profile" }):
+		t.Errorf("C0's record %+v, want its committed reads and its profile step", a.census)
+	}
 }
 
 // countersTestProbeControl is the run's probe control (ProbeControl) over generations the test
@@ -1355,6 +1477,162 @@ func TestSideAsRecordIsReadAsTheComparisonReadsIt(t *testing.T) {
 	case len(got.absent) != len(recordGaps) || !strings.Contains(got.gap(inputStored), "OfferedTracker"):
 		t.Errorf("the inputs side A's record gives no source of %v", got.absent)
 	}
+}
+
+// The records each caused event must cause are read from the run (COUNTERS.md, "The records each
+// caused event must cause"): from the event's own record, the run's registrations and its relay
+// log records. A kill makes a relay start of cause registration at the listener that accepted each
+// session it moved, from the kill's start to the run's end; the end stop ends each relay still
+// running at a listener's SIGTERM there, of cause listener_stopping or binding_lost, by the end
+// stop's end; an event whose row asks for none makes none. An event no row reads, and a kill whose
+// record names fewer sessions than it moved, leave the input missing, each named.
+func TestTheRecordsEachCausedEventMustCauseAreReadFromTheRun(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	raw := func(v any) json.RawMessage {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	run := countersTestRun([]string{"h-v-events"}, nil)
+	moved := raw([]RegistrationTranscript{{SessionID: "ses_a", ListenerInstance: "m0b", At: at(9), Status: 503},
+		{SessionID: "ses_a", ListenerInstance: "m0b", At: at(15), Status: 200}, {SessionID: "ses_b", ListenerInstance: "m0b", At: at(12), Status: 200}})
+	events := func(movedSessions int, extra map[string][]EventRecord) *LoadSections {
+		all := map[string][]EventRecord{
+			"kill_delivering_replica": {{StartedAt: at(10), EndedAt: new(at(20)), Evidence: []EventEvidence{{Kind: "moved_registration_transcripts", Detail: string(moved)}},
+				Fields: map[string]any{"instance_id": "m0a", "moved_sessions": movedSessions}}},
+			"kill_nats_server": {{StartedAt: at(30), EndedAt: new(at(35)), Fields: map[string]any{"server": "nats-2"}}},
+			"run_end_stop":     {{StartedAt: at(60), EndedAt: new(at(62)), Fields: map[string]any{"listeners": []map[string]any{{"instance_id": "m0b", "sigterm_at": at(60)}}}}},
+		}
+		maps.Copy(all, extra)
+		return &LoadSections{Events: raw(all)}
+	}
+	relay := []LocatedRecord{
+		{RelayRecord: RelayRecord{At: at(13), Event: relayEventStart, Instance: "m0b", SessionID: "ses_b", RelayID: "r2", Cause: "registration"}},
+		{RelayRecord: RelayRecord{At: at(16), Event: relayEventStart, Instance: "m0b", SessionID: "ses_a", RelayID: "r1", Cause: "registration"}},
+		{RelayRecord: RelayRecord{At: at(40), Event: relayEventEnd, Instance: "m0b", SessionID: "ses_b", RelayID: "r2", Cause: "session_gone"}},
+	}
+	t.Run("each row's records", func(t *testing.T) {
+		t.Parallel()
+		got, problems := countersRecordOf(run, DriverRecord{}, events(2, nil), relay)
+		if len(problems) != 0 {
+			t.Fatalf("problems %v", problems)
+		}
+		want := []ExpectedRecord{
+			{Event: "kill_delivering_replica#1", Instance: "m0b", SessionID: "ses_a", Kind: relayEventStart, Causes: []string{"registration"}, From: at(10), To: at(62)},
+			{Event: "kill_delivering_replica#1", Instance: "m0b", SessionID: "ses_b", Kind: relayEventStart, Causes: []string{"registration"}, From: at(10), To: at(62)},
+			{Event: "run_end_stop#1", Instance: "m0b", SessionID: "ses_a", Kind: relayEventEnd, Causes: []string{"listener_stopping", "binding_lost"}, From: at(60), To: at(62)},
+		}
+		stripped := make([]ExpectedRecord, 0, len(got.Expected))
+		for _, e := range got.Expected {
+			if len(e.Evidence) == 0 {
+				t.Errorf("the expected %s of %s names no evidence outside the records", e.Kind, e.Event)
+			}
+			e.Evidence = nil
+			stripped = append(stripped, e)
+		}
+		if !reflect.DeepEqual(stripped, want) {
+			t.Errorf("the expected records\n%+v\nwant\n%+v", stripped, want)
+		}
+		if why := got.gap(inputExpected); why != "" {
+			t.Errorf("the records each caused event must cause are named missing: %s", why)
+		}
+	})
+	t.Run("an event no row reads", func(t *testing.T) {
+		t.Parallel()
+		got, _ := countersRecordOf(run, DriverRecord{}, events(2, map[string][]EventRecord{"role_holder_kill": {{StartedAt: at(50)}}}), relay)
+		if why := got.gap(inputExpected); !strings.Contains(why, "role_holder_kill") {
+			t.Errorf("an event of no row: the input's gap %q, want role_holder_kill named", why)
+		}
+	})
+	t.Run("a kill that names fewer sessions than it moved", func(t *testing.T) {
+		t.Parallel()
+		got, _ := countersRecordOf(run, DriverRecord{}, events(3, nil), relay)
+		if why := got.gap(inputExpected); !strings.Contains(why, "kill_delivering_replica#1") {
+			t.Errorf("a kill of 3 sessions whose record names 2: the input's gap %q, want the kill named", why)
+		}
+	})
+}
+
+// A listener generation's process id is the process id of its relay log records, and where it
+// wrote none, the lifetime id its /metrics serves (envoy_jetstream_api_lifetime_id, the relay
+// log's process_id): its four parts, each eight hexadecimal digits, in order. A generation whose
+// served lifetime is not its relay records' process id is named.
+func TestEachListenerGenerationsProcessIDComesFromItsRecordsOrItsLifetime(t *testing.T) {
+	t.Parallel()
+	run := countersTestRun([]string{"h-v-events"}, nil)
+	run.Run.Programs[0].Generations = append(run.Run.Programs[0].Generations, RunGeneration{InstanceID: "m0b"})
+	lifetime := func(parts ...uint32) []byte {
+		body := "# TYPE envoy_jetstream_api_lifetime_id gauge\n"
+		for i, p := range parts {
+			body += fmt.Sprintf("envoy_jetstream_api_lifetime_id{part=\"%d\"} %d\n", i, p)
+		}
+		return []byte(body)
+	}
+	programs, err := json.Marshal([]map[string]any{{"program": programListener, "instance_id": "m0a"}, {"program": programListener, "instance_id": "m0b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := newCountersAttempt(run, clock.Real())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.baseline = []ProgramMetrics{
+		{Program: programListener, InstanceID: "m0a", Body: lifetime(1, 2, 3, 4)},
+		{Program: programListener, InstanceID: "m0b", Body: lifetime(0x12345678, 0x9abcdef0, 0x0fedcba9, 0x87654321)},
+	}
+	relay := []LocatedRecord{{RelayRecord: RelayRecord{Instance: "m0a", ProcessID: "0000000a0000000b0000000c0000000d"}}}
+	got, problems := a.recordOf(&countersTestView{record: DriverRecord{Programs: programs}}, nil, relay)
+	byInstance := map[string]string{}
+	for _, p := range got.Processes {
+		byInstance[p.InstanceID] = p.ProcessID
+	}
+	switch {
+	case byInstance["m0a"] != "0000000a0000000b0000000c0000000d" || byInstance["m0b"] != "123456789abcdef00fedcba987654321":
+		t.Errorf("the process ids %v, want m0a's from its relay records and m0b's from its served lifetime", byInstance)
+	case !slices.ContainsFunc(problems, func(p string) bool {
+		return strings.Contains(p, "m0a") && strings.Contains(p, "00000001000000020000000300000004")
+	}):
+		t.Errorf("the problems %v, want m0a's served lifetime against its relay records named", problems)
+	}
+}
+
+// The finalizers read side A's record as the run left it at its end stop: the observer keeps the
+// record it read just before the end stop, since the run abandons its sessions at the workload cut
+// and a read after the cut answers no frame. A finalization of an attempt that reached no end stop
+// names that record missing.
+func TestTheFinalizersReadSideAsRecordAsTheEndStopLeftIt(t *testing.T) {
+	t.Parallel()
+	frame := FrameTranscript{SessionID: "ses_a", ReplySubject: "_INBOX.m0a.1", StreamSeq: 7, ReceivedAt: time.Now(), AnswerWord: "done", AnsweredAt: time.Now()}
+	attempt := func(t *testing.T, moments ...string) (*countersAttempt, *countersTestView, *FinalizationInput) {
+		t.Helper()
+		_, v := countersTestCluster(t)
+		v.metrics, v.record = capturedListenerMetrics(t), DriverRecord{Frames: []FrameTranscript{frame}}
+		rec := startedRecorder(t, newMemoryStore(), "counters-end-record", "pod-1", time.Now().UTC(), ExecutorLoad)
+		a, _ := countersPrepare(t, &countersObserver{clock: clock.Real()}, countersTestRun([]string{"h-v-events"}, nil), rec)
+		t.Cleanup(a.stop)
+		v.run(t, testwait.Context(t), a, moments...)
+		v.record = DriverRecord{Frames: []FrameTranscript{}}
+		return a, v, &FinalizationInput{RunID: rec.RunID, PodUID: rec.PodUID, Store: rec.Store, WorkloadCutAt: time.Now()}
+	}
+	t.Run("an attempt that reached its end stop", func(t *testing.T) {
+		t.Parallel()
+		a, v, fin := attempt(t, "before", "after", "end")
+		got, problems := a.recordOf(v, fin, nil)
+		if len(problems) != 0 || len(got.Frames) != 1 || got.Frames[0].StreamSeq != 7 {
+			t.Errorf("the finalization's record: frames %+v, problems %v, want the frame the record held before the end stop", got.Frames, problems)
+		}
+	})
+	t.Run("an attempt that reached no end stop", func(t *testing.T) {
+		t.Parallel()
+		a, v, fin := attempt(t, "before", "after")
+		if _, problems := a.recordOf(v, fin, nil); !slices.ContainsFunc(problems, func(p string) bool { return strings.Contains(p, "end stop") }) {
+			t.Errorf("the finalization of an attempt cut short: problems %v, want the record at the end stop named", problems)
+		}
+	})
 }
 
 // The role-send log holds each role send of the driver's ledger to the role-send lines of every

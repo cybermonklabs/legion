@@ -13,10 +13,11 @@ package envoyload
 //
 // It acts at the moments of side A's driver (ObserverContext.Driver, LoadDriver.On) and reads the
 // run through the driver's view (DriverView): the observer connection, the servers' monitors, each
-// generation's /metrics, the settle, the record so far, the reader cases' parts, the probe, the
-// results folder and the servers' logs. Invalid or missing evidence is incomplete in the record,
-// never dropped or read as zero, and so is each input side A's record gives no source of
-// (recordGaps).
+// generation's /metrics, the settle, the record so far, which it keeps as the end stop finds it for
+// its finalizers, the reader cases' parts, the probe, the results folder and the servers' logs.
+// Invalid or missing evidence is incomplete in the record, never dropped or read as zero, and so is
+// each input that has no source (recordGaps), each named with the interface of side A that would
+// give it where only side A can.
 
 import (
 	"bytes"
@@ -27,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"slices"
@@ -41,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/alertrules"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
@@ -98,12 +101,15 @@ type ProgramMetrics struct {
 //   - Frames and Replies: the frames the run's sessions read and their answers, each step's in its
 //     phase's recipient_transcripts and the current step's in DriverRecord.Frames;
 //   - Processes: each listener generation the program map lists, its machine from the run file,
-//     its process id from its own relay log records and its kill from kill_delivering_replica's
+//     its process id from its own relay log records, or where it wrote none from the lifetime id
+//     its /metrics served (countersAttempt.recordOf), and its kill from kill_delivering_replica's
 //     record;
 //   - Events: every event, fault and drive record;
 //   - Moves: each session a move event moved, to the listener that answered its next registration
 //     (kill_delivering_replica's and rolling_restart's moved_registration_transcripts,
 //     reconnect_all's registration_transcripts), from the event's start;
+//   - Expected: the records each caused event must cause, from each event's record, the run's
+//     registrations and its relay log records (expectedRecordsOf);
 //   - Consumers: each consumer of the last consumer read, at its end;
 //   - Phases: each phase's live_sessions axis;
 //   - ForgetCaseSession: forget_then_complete's session;
@@ -113,8 +119,8 @@ type ProgramMetrics struct {
 //   - ListenerBuild: the commit the run builds its listener from;
 //   - Stopping: when the run sent each listener generation SIGTERM (rolling_restart, run_end_stop).
 //
-// The other inputs have no source in side A's record (recordGaps): absent names each, and each part
-// of the comparison that reads one is left incomplete, never compared with an empty input.
+// The other inputs have no source (recordGaps): absent names each, and each part of the comparison
+// that reads one is left incomplete, never compared with an empty input.
 type runRecord struct {
 	Frames            []ReceiptFrame
 	Replies           []ReceiptReply
@@ -159,7 +165,7 @@ type countersPhase struct {
 	Offered      []CardinalityOffered
 }
 
-// The inputs of the comparison side A's record gives no source of (runRecord.absent).
+// The inputs of the comparison that may have no source (runRecord.absent).
 const (
 	inputExpected   = "the records each caused event must cause"
 	inputStates     = "each session's registry state"
@@ -171,28 +177,37 @@ const (
 	inputOffered    = "each phase's offered label values"
 )
 
-// recordGaps is why side A's record gives no source of each input it lacks, and the clauses whose
-// evidence reads that input.
+// recordGaps is why each input has no source, with the interface of side A that would give it
+// where only side A can, and the clauses whose evidence reads that input. The records each caused
+// event must cause are read from the run (expectedRecordsOf): they are absent only where an event
+// of the run has no row to read, or its record does not name what its row needs, and their gap
+// then names each such event.
 var recordGaps = map[string]struct {
 	why     string
 	clauses []string
 }{
-	inputExpected: {"no reader derives them from the event records (COUNTERS.md, \"The records each caused event must cause\")", []string{"events.records"}},
-	inputStates:   {"the record holds no span of a session's registration hold, silence or reap", []string{"counters.owed-age"}},
-	inputServed: {"the builder removes its worktree after the build, and neither the build's result nor the record holds " +
-		"cmd/listener/testdata/served-series.txt at the build's commit", []string{"counters.owed-age"}},
-	inputStored: {"the workload's own ordered consumer (OfferedTracker) reads them, and the record holds none", []string{"counters.minute-stored",
-		"recipients.completion", "recipients.committed-uncounted", "recipients.record-loss", "recipients.full-erasure", "recipients.baseline-clock"}},
-	inputRoleSends:  {"the record holds the sessions' sends only as spilled request answers, with no path or caller class", []string{"traffic.role-sends", "traffic.role-caller-log"}},
-	inputLedger:     {"the record holds no plugin, plugin version or role of a session", []string{"traffic.live-sessions", "traffic.roles"}},
-	inputOperations: {"no event record holds an operation's native result and settled report", []string{"traffic.operation-outcomes"}},
-	inputOffered:    {"the phase records hold no value the script offered of a label kept whole", []string{"traffic.cardinality"}},
+	inputExpected: {"side B cannot read the records an event of the run must cause", []string{"events.records"}},
+	inputStates: {"side A's driver gives none: its session driver keeps no span of a session's registry state, live, unresponsive or gone " +
+		"(DriverRecord.SessionStates)", []string{"counters.owed-age"}},
+	inputServed: {"side A's driver gives none: the builder removes its worktree after the build, and no build result holds " +
+		"cmd/listener/testdata/served-series.txt at the build's commit (BuildResult.ServedSeries)", []string{"counters.owed-age"}},
+	inputStored: {"side A's driver gives none: the workload's own ordered consumer (OfferedTracker) reads them, and no driver read gives them " +
+		"(DriverView.StoredThrough)", []string{"counters.minute-stored", "recipients.completion", "recipients.committed-uncounted", "recipients.record-loss",
+		"recipients.full-erasure", "recipients.baseline-clock"}},
+	inputRoleSends: {"side A's driver gives none: the record holds the sessions' sends only as spilled request answers, with no path or caller class " +
+		"(DriverRecord.RoleSends)", []string{"traffic.role-sends", "traffic.role-caller-log"}},
+	inputLedger: {"side A's driver gives none: the record holds no plugin, plugin version or role of a session, and no session's listener over time " +
+		"(DriverRecord.Ledger)", []string{"traffic.live-sessions", "traffic.roles"}},
+	inputOperations: {"no event of the run is a scripted one-operation event: no maker runs one operation through a listener's observation control " +
+		"(POST /test/jsapi) and keeps its native result and its api-operation-settled report", []string{"traffic.operation-outcomes"}},
+	inputOffered: {"side A's driver gives none: the phase records hold no value the driver offered of a label kept whole (each phase record's offered_labels)",
+		[]string{"traffic.cardinality"}},
 }
 
 // gap is why the record has no source of input, "" where it has one.
 func (r *runRecord) gap(input string) string {
 	if why, ok := r.absent[input]; ok {
-		return input + ": side A's record gives none: " + why
+		return input + ": " + why
 	}
 	return ""
 }
@@ -215,7 +230,8 @@ func (r *runRecord) missingFor(checks []string) []string {
 
 // countersRecordOf decodes side A's record of run, rec, with the record's load sections load where
 // the finalization gives them, which stand for rec's parts of the same name, and every listener's
-// relay log records, which name each generation's process. It names each part that does not read.
+// relay log records, which name each generation's process and the relays each caused event must
+// end. It names each part that does not read.
 func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, relay []LocatedRecord) (runRecord, []string) {
 	if load != nil {
 		rec.Programs, rec.Processes, rec.Events, rec.Faults, rec.Drives = load.Programs, load.Processes, load.Events, load.Faults, load.Drives
@@ -251,10 +267,14 @@ func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, r
 	var phases []jvPhase
 	section("phases", rec.Phases, &phases)
 	frames := slices.Clone(rec.Frames)
+	registrations := slices.Clone(rec.Registrations)
 	for _, p := range phases {
 		var step []FrameTranscript
 		section("phase "+p.Name+"'s recipient_transcripts", p.Frames, &step)
 		frames = append(frames, step...)
+		var answers []RegistrationTranscript
+		section("phase "+p.Name+"'s registration_transcripts", p.Registrations, &answers)
+		registrations = append(registrations, answers...)
 		c := countersPhase{Name: p.Name}
 		if v, ok := p.Profile.Axes["live_sessions"]; ok {
 			c.LiveSessions = new(v)
@@ -262,6 +282,13 @@ func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, r
 		out.Phases = append(out.Phases, c)
 	}
 	out.Frames, out.Replies = receiptTranscripts(frames)
+	expected, unread := expectedRecordsOf(out.Events, registrations, relay, run.Settle)
+	out.Expected = expected
+	if len(unread) == 0 {
+		delete(out.absent, inputExpected)
+	} else {
+		out.absent[inputExpected] = recordGaps[inputExpected].why + ": " + strings.Join(unread, "; ")
+	}
 
 	var programs []jvProgram
 	section("programs", rec.Programs, &programs)
@@ -366,7 +393,8 @@ func receiptTranscripts(frames []FrameTranscript) ([]ReceiptFrame, []ReceiptRepl
 
 // relayProcesses is each listener generation programs lists: its machine from run's file, its
 // process id from its own relay log records (the program map's r7_process_id is null), and when
-// kill_delivering_replica killed it.
+// kill_delivering_replica killed it. A generation that wrote no relay log record has no process id
+// here; fillServedProcessIDs gives it the one its scrapes served.
 func relayProcesses(run *EffectiveRun, programs []jvProgram, events []EventRecord, relay []LocatedRecord) []RelayProcess {
 	machines := map[string]string{}
 	for _, p := range run.Run.Programs {
@@ -405,6 +433,72 @@ func relayProcesses(run *EffectiveRun, programs []jvProgram, events []EventRecor
 		out = append(out, process)
 	}
 	return out
+}
+
+// fillServedProcessIDs gives each listener generation of processes whose relay log records name no
+// process id the lifetime id it served in any of scrapes (servedLifetimeID), which is the relay
+// log's process_id (metrics.ProcessIdentity), and names each generation whose served lifetime is
+// not its records' process id, and each that served two lifetimes.
+func fillServedProcessIDs(processes []RelayProcess, scrapes [][]ProgramMetrics) []string {
+	served := map[string]string{}
+	twice := map[string]bool{}
+	var problems []string
+	for _, scrape := range scrapes {
+		for _, m := range scrape {
+			if m.Program != programListener || m.Error != "" {
+				continue
+			}
+			id, ok := servedLifetimeID(m.Body)
+			if !ok {
+				continue
+			}
+			switch prev, seen := served[m.InstanceID]; {
+			case !seen:
+				served[m.InstanceID] = id
+			case prev != id && !twice[m.InstanceID]:
+				twice[m.InstanceID] = true
+				problems = append(problems, fmt.Sprintf("listener generation %s served two lifetimes, %s and %s, where one process serves one", m.InstanceID, prev, id))
+			}
+		}
+	}
+	for i := range processes {
+		p := &processes[i]
+		switch id, ok := served[p.InstanceID]; {
+		case !ok:
+		case p.ProcessID == "":
+			p.ProcessID = id
+		case p.ProcessID != id:
+			problems = append(problems, fmt.Sprintf("listener generation %s served the lifetime %s, and its relay log records name the process %s", p.InstanceID, id, p.ProcessID))
+		}
+	}
+	return problems
+}
+
+// servedLifetimeID is the lifetime id body, a /metrics answer, serves: its four
+// envoy_jetstream_api_lifetime_id parts (metrics.LifetimeParts), each once and each an unsigned
+// 32-bit whole number, as ServedLifetime.ID writes them; false where body serves no such four.
+func servedLifetimeID(body []byte) (string, bool) {
+	exp, err := parseExposition(body)
+	if err != nil {
+		return "", false
+	}
+	var lifetime ServedLifetime
+	seen := map[string]bool{}
+	for _, s := range exp.samples {
+		if s.name != metrics.LifetimeIDMetric {
+			continue
+		}
+		part := s.labels["part"]
+		i := slices.Index(metrics.LifetimeParts, part)
+		if i < 0 || len(s.labels) != 1 || seen[part] || s.value < 0 || s.value > math.MaxUint32 || s.value != math.Trunc(s.value) {
+			return "", false
+		}
+		seen[part], lifetime.Parts[i] = true, uint32(s.value)
+	}
+	if len(seen) != len(metrics.LifetimeParts) {
+		return "", false
+	}
+	return lifetime.ID(), true
 }
 
 // moveRegistrations is, for each event that moves sessions, its evidence that holds the
@@ -468,6 +562,404 @@ func listenerStops(events []EventRecord) map[string]time.Time {
 		}
 	}
 	return out
+}
+
+// stopEndCauses are the causes a relay end that a listener's stop makes may name: listener_stopping,
+// or binding_lost where the stop's drain cleared the binding first (COUNTERS.md, "The records each
+// caused event must cause", rolling_restart and run_end_stop).
+var stopEndCauses = []string{"listener_stopping", "binding_lost"}
+
+// noRecordEvents are the events and makers whose row of COUNTERS.md's table "The records each
+// caused event must cause" asks for no record: a record one of them causes is held to the id rules
+// alone.
+var noRecordEvents = append([]string{"reconnect", "kill_nats_server", "revoke_credential", "nojs_requests", restartLostEvent, repairAtConfirmEvent,
+	resumeSessionEvent, uncountedWindowEvent, registrationRefusalEvent, sendsUnresponsiveEvent, fanoutUnresponsiveEvent, reapSessionsEvent,
+	nakRecipientEvent, expireKeptCopiesEvent, deadLettersEvent}, plantedFaultNames...)
+
+// expectations is a reading of the records each caused event must cause: each session's accepted
+// registrations in time order, every relay log record, the run's end, the run's settle bound, the
+// records read so far and each event whose records cannot be read, named.
+type expectations struct {
+	accepted map[string][]RegistrationTranscript
+	relay    []RelayRecord
+	end      time.Time
+	settle   time.Duration
+	out      []ExpectedRecord
+	unread   []string
+}
+
+// expectedRecordsOf is the records each event of events must cause (COUNTERS.md, "The records each
+// caused event must cause"), read from the event's own record, from registrations, every
+// registration answer the run's record holds, and from relay, every listener's relay log records,
+// with settle the run's settle bound; and each event whose records cannot be read, named: one no
+// row of the table reads, and one whose record does not name what its row needs. Each record must
+// lie from its event's start, or from the SIGTERM that makes it, to the run's end, the end of
+// run_end_stop or the last relay log record, whichever is later; rolling_restart's gain starts lie
+// within the settle bound of its end, and a pause's records before the session's next accepted
+// registration at another listener.
+func expectedRecordsOf(events []EventRecord, registrations []RegistrationTranscript, relay []LocatedRecord, settle time.Duration) ([]ExpectedRecord, []string) {
+	x := &expectations{accepted: map[string][]RegistrationTranscript{}, settle: settle}
+	accept := func(answers []RegistrationTranscript) {
+		for _, g := range answers {
+			if g.Status == http.StatusOK && g.SessionID != "" && g.ListenerInstance != "" {
+				x.accepted[g.SessionID] = append(x.accepted[g.SessionID], g)
+			}
+		}
+	}
+	accept(registrations)
+	for _, r := range events {
+		accept(evidenceRegistrations(r, "registration_transcripts"))
+		accept(evidenceRegistrations(r, "moved_registration_transcripts"))
+		if r.Name == "run_end_stop" && r.EndedAt != nil && r.EndedAt.After(x.end) {
+			x.end = *r.EndedAt
+		}
+	}
+	for session := range x.accepted {
+		slices.SortStableFunc(x.accepted[session], func(a, b RegistrationTranscript) int { return a.At.Compare(b.At) })
+	}
+	for _, r := range relay {
+		x.relay = append(x.relay, r.RelayRecord)
+		if r.At.After(x.end) {
+			x.end = r.At
+		}
+	}
+	seen := map[string]int{}
+	for _, r := range events {
+		seen[r.Name]++
+		x.event(r, fmt.Sprintf("%s#%d", r.Name, seen[r.Name]))
+	}
+	return x.out, x.unread
+}
+
+// event reads the records r, labelled label, must cause, by its row of the table.
+func (x *expectations) event(r EventRecord, label string) {
+	from := r.StartedAt
+	switch r.Name {
+	case "register":
+		started := acceptedFrom(r, "registration_transcripts", nil)
+		x.counted(label, "sessions", fieldInt(r, "sessions"), len(started))
+		for _, g := range started {
+			x.expect(label, g.ListenerInstance, g.SessionID, relayEventStart, []string{"registration"}, from, x.end, "the registration's answer, from that listener")
+		}
+	case "clean_stop", "new_delivery_epoch":
+		deleted := deletedSessions(r)
+		x.counted(label, "sessions", fieldInt(r, "sessions"), len(deleted))
+		for _, session := range deleted {
+			if r.Name == "new_delivery_epoch" {
+				g, ok := x.firstAccepted(session, from)
+				if !ok {
+					x.cannot(label, "no registration of session %s accepted from its start names the listener of its new epoch", session)
+					continue
+				}
+				x.expect(label, g.ListenerInstance, session, relayEventRunReplaced, []string{"new_epoch"}, from, x.end, "the registration's answer")
+				continue
+			}
+			instance, ok := x.listenerAt(session, from, false)
+			if !ok {
+				x.cannot(label, "no registration of session %s accepted by its start names the listener whose relay it ends", session)
+				continue
+			}
+			x.expect(label, instance, session, relayEventEnd, nil, from, x.end, "the delete's answer")
+		}
+	case "reconnect_all":
+		moved := acceptedFrom(r, "registration_transcripts", nil)
+		x.counted(label, "sessions", fieldInt(r, "sessions"), len(moved))
+		for _, g := range moved {
+			x.expect(label, g.ListenerInstance, g.SessionID, relayEventStart, []string{"registration"}, from, x.end, "each registration's answer; frames from the new listener's reply inbox")
+			old, ok := x.listenerAt(g.SessionID, from, true)
+			switch {
+			case !ok:
+				x.cannot(label, "no registration of session %s accepted before its start names the listener it moved from", g.SessionID)
+			case old != g.ListenerInstance:
+				x.expect(label, old, g.SessionID, relayEventEnd, nil, from, x.end, "each registration's answer")
+			}
+		}
+	case "slow_recipients", "absent_recipients":
+		own := ownSessions(r)
+		x.counted(label, "sessions", fieldInt(r, "sessions"), len(own))
+		for _, session := range own {
+			x.paused(label, session, "", from)
+		}
+	case pauseRelaysEvent:
+		var sessions []string
+		decodeField(r.Fields, "session_ids", &sessions)
+		x.counted(label, "sessions", fieldInt(r, "sessions"), len(sessions))
+		for _, session := range sessions {
+			x.paused(label, session, "", from)
+		}
+	case keepOwedRecipientEvent:
+		session, instance := fieldString(r, "session_id"), fieldString(r, "listener")
+		if session == "" || instance == "" {
+			x.cannot(label, "its record names no kept recipient and its listener")
+			return
+		}
+		x.paused(label, session, instance, from)
+	case "kill_delivering_replica":
+		killed := fieldString(r, "instance_id")
+		moved := acceptedFrom(r, "moved_registration_transcripts", func(g RegistrationTranscript) bool { return g.ListenerInstance != killed })
+		x.counted(label, "moved_sessions", fieldInt(r, "moved_sessions"), len(moved))
+		for _, g := range moved {
+			x.expect(label, g.ListenerInstance, g.SessionID, relayEventStart, []string{"registration"}, from, x.end,
+				"the process's Wait result; registration answers at the survivors; frames from their reply inboxes")
+		}
+	case "rolling_restart":
+		old, replacement := fieldString(r, "old_instance_id"), fieldString(r, "new_instance_id")
+		if old == "" || replacement == "" {
+			x.cannot(label, "its record names no old generation and no replacement")
+			return
+		}
+		x.expect(label, replacement, "", relayEventBind, nil, from, x.end, "both processes' starts and Wait results; the new process's /v1 answer")
+		moved := acceptedFrom(r, "moved_registration_transcripts", func(g RegistrationTranscript) bool { return g.ListenerInstance == replacement })
+		x.counted(label, "moved_sessions", fieldInt(r, "moved_sessions"), len(moved))
+		ended := from
+		if r.EndedAt != nil {
+			ended = *r.EndedAt
+		}
+		for _, g := range moved {
+			x.expect(label, replacement, g.SessionID, relayEventStart, []string{"binding"}, from, ended.Add(x.settle), "registration answers at the new address")
+		}
+		for _, session := range x.running(old, from) {
+			x.expect(label, old, session, relayEventEnd, stopEndCauses, from, x.end, "both processes' starts and Wait results")
+		}
+	case "run_end_stop":
+		var listeners []struct {
+			InstanceID string    `json:"instance_id"`
+			SIGTERMAt  time.Time `json:"sigterm_at"`
+		}
+		decodeField(r.Fields, "listeners", &listeners)
+		for _, l := range listeners {
+			for _, session := range x.running(l.InstanceID, l.SIGTERMAt) {
+				x.expect(label, l.InstanceID, session, relayEventEnd, stopEndCauses, l.SIGTERMAt, x.end, "each child's Wait result and both output EOFs")
+			}
+		}
+	case plantGapEvent:
+		var answer *RegistrationTranscript
+		decodeField(r.Fields, "answer", &answer)
+		session := fieldString(r, "session_id")
+		if session == "" || answer == nil || answer.ListenerInstance == "" {
+			x.cannot(label, "its record names no session and no listener that answered its registration")
+			return
+		}
+		x.expect(label, answer.ListenerInstance, session, relayEventStart, []string{"registration"}, from, x.end, "side B's catalogue")
+	case forgetThenCompleteEvent:
+		session, instance := fieldString(r, "session_id"), fieldString(r, "listener")
+		if session == "" || instance == "" {
+			x.cannot(label, "its record names no session and no listener")
+			return
+		}
+		x.expect(label, instance, session, relayEventStart, nil, from, x.end, "side B's catalogue")
+		x.expect(label, instance, session, relayEventForget, []string{"pause"}, from, x.end, "side B's catalogue")
+		x.expect(label, instance, session, relayEventEnd, nil, from, x.end, "side B's catalogue")
+	case plantUnrelayedAtBindEvent:
+		replacement := fieldString(r, "new_instance_id")
+		var planted []string
+		decodeField(r.Fields, "planted", &planted)
+		if replacement == "" {
+			x.cannot(label, "its record names no replacement")
+			return
+		}
+		x.expect(label, replacement, "", relayEventBind, nil, from, x.end, "side B's catalogue")
+		for _, session := range planted {
+			x.expect(label, replacement, session, relayEventStart, nil, from, x.end, "side B's catalogue")
+		}
+	case relayRefusalEvent:
+		if _, notExercised := r.Fields["not_exercised"]; notExercised {
+			return
+		}
+		session, instance := fieldString(r, "session_id"), fieldString(r, "listener")
+		if session == "" || instance == "" {
+			x.cannot(label, "its record names no session and no listener")
+			return
+		}
+		x.expect(label, instance, session, relayEventStart, []string{"registration"}, from, x.end,
+			"each stored message as the stream reader holds it; the session consumer's acknowledgement floor; the session's transcript")
+	default:
+		if !slices.Contains(noRecordEvents, r.Name) {
+			x.cannot(label, "no row of COUNTERS.md's table \"The records each caused event must cause\" reads its records")
+		}
+	}
+}
+
+// expect adds one record label's event must cause: of kind, with one of causes (none for any), at
+// instance, of session ("" for any), from from to to, and the event's evidence outside the records.
+func (x *expectations) expect(label, instance, session, kind string, causes []string, from, to time.Time, evidence string) {
+	x.out = append(x.out, ExpectedRecord{Event: label, Instance: instance, SessionID: session, Kind: kind, Causes: causes, From: from, To: to, Evidence: []string{evidence}})
+}
+
+// cannot names label's event as one whose records cannot be read, and why.
+func (x *expectations) cannot(label, format string, args ...any) {
+	x.unread = append(x.unread, label+": "+fmt.Sprintf(format, args...))
+}
+
+// counted names label's event as unread where its record names fewer sessions than its field
+// field counts.
+func (x *expectations) counted(label, field string, want, named int) {
+	if named < want {
+		x.cannot(label, "its record names %d of the %d sessions its %s counts", named, want, field)
+	}
+}
+
+// paused adds the forget of cause pause and the recreation of the consumer that a pause of
+// session's relay makes, at instance, or where instance is "" at the listener that accepted the
+// session's latest registration by from, between from and its next accepted registration at
+// another listener.
+func (x *expectations) paused(label, session, instance string, from time.Time) {
+	if instance == "" {
+		var ok bool
+		if instance, ok = x.listenerAt(session, from, false); !ok {
+			x.cannot(label, "no registration of session %s accepted by its start names the listener of its relay", session)
+			return
+		}
+	}
+	to := x.stays(session, instance, from)
+	x.expect(label, instance, session, relayEventForget, []string{"pause"}, from, to, "the transcripts; the consumer advisories")
+	x.expect(label, instance, session, relayEventConsumerRecreated, nil, from, to, "the transcripts; the consumer advisories")
+}
+
+// listenerAt is the listener that accepted session's latest registration at or before t, before t
+// where strict.
+func (x *expectations) listenerAt(session string, t time.Time, strict bool) (string, bool) {
+	instance := ""
+	for _, g := range x.accepted[session] {
+		if g.At.After(t) || strict && g.At.Equal(t) {
+			break
+		}
+		instance = g.ListenerInstance
+	}
+	return instance, instance != ""
+}
+
+// firstAccepted is session's first accepted registration at or after t.
+func (x *expectations) firstAccepted(session string, t time.Time) (RegistrationTranscript, bool) {
+	for _, g := range x.accepted[session] {
+		if !g.At.Before(t) {
+			return g, true
+		}
+	}
+	return RegistrationTranscript{}, false
+}
+
+// stays is when session leaves instance after from: its first registration a listener other than
+// instance accepted after from, else the run's end.
+func (x *expectations) stays(session, instance string, from time.Time) time.Time {
+	for _, g := range x.accepted[session] {
+		if g.At.After(from) && g.ListenerInstance != instance {
+			return g.At
+		}
+	}
+	return x.end
+}
+
+// running is the session of each relay at instance that the relay log records show started and
+// not ended at at, sorted.
+func (x *expectations) running(instance string, at time.Time) []string {
+	type span struct {
+		session    string
+		start, end *time.Time
+	}
+	relays := map[string]*span{}
+	for _, r := range x.relay {
+		if r.Instance != instance || r.RelayID == "" {
+			continue
+		}
+		s := relays[r.RelayID]
+		if s == nil {
+			s = &span{session: r.SessionID}
+			relays[r.RelayID] = s
+		}
+		switch {
+		case r.Event == relayEventStart && (s.start == nil || r.At.Before(*s.start)):
+			s.start = new(r.At)
+		case r.Event == relayEventEnd && (s.end == nil || r.At.Before(*s.end)):
+			s.end = new(r.At)
+		}
+	}
+	var sessions []string
+	for _, s := range relays {
+		if s.start != nil && !s.start.After(at) && (s.end == nil || s.end.After(at)) && !slices.Contains(sessions, s.session) {
+			sessions = append(sessions, s.session)
+		}
+	}
+	slices.Sort(sessions)
+	return sessions
+}
+
+// evidenceRegistrations is every registration answer r's evidence of kind holds.
+func evidenceRegistrations(r EventRecord, kind string) []RegistrationTranscript {
+	var out []RegistrationTranscript
+	for _, e := range r.Evidence {
+		var answers []RegistrationTranscript
+		if e.Kind == kind && json.Unmarshal([]byte(e.Detail), &answers) == nil {
+			out = append(out, answers...)
+		}
+	}
+	return out
+}
+
+// acceptedFrom is each session's first registration that r's evidence of kind holds accepted at or
+// after r's start, of those keep keeps (all where keep is nil), by session.
+func acceptedFrom(r EventRecord, kind string, keep func(RegistrationTranscript) bool) []RegistrationTranscript {
+	first := map[string]RegistrationTranscript{}
+	for _, g := range evidenceRegistrations(r, kind) {
+		if g.Status != http.StatusOK || g.At.Before(r.StartedAt) || keep != nil && !keep(g) {
+			continue
+		}
+		if prev, ok := first[g.SessionID]; !ok || g.At.Before(prev.At) {
+			first[g.SessionID] = g
+		}
+	}
+	out := make([]RegistrationTranscript, 0, len(first))
+	for _, session := range slices.Sorted(maps.Keys(first)) {
+		out = append(out, first[session])
+	}
+	return out
+}
+
+// deletedSessions is each session whose delete answer r's evidence holds (session_delete_answer).
+func deletedSessions(r EventRecord) []string {
+	var out []string
+	for _, e := range r.Evidence {
+		var answer struct {
+			SessionID string `json:"session_id"`
+		}
+		if e.Kind == "session_delete_answer" && json.Unmarshal([]byte(e.Detail), &answer) == nil && answer.SessionID != "" {
+			out = append(out, answer.SessionID)
+		}
+	}
+	return out
+}
+
+// ownSessions is each session r's evidence holds a registration answer or a frame of, the sessions
+// side A's event acted on (EventContext.ownRegistrations and ownFrames), sorted.
+func ownSessions(r EventRecord) []string {
+	var out []string
+	for _, e := range r.Evidence {
+		var items []struct{ SessionID string }
+		if e.Kind != "registration_transcripts" && e.Kind != "recipient_transcripts" || json.Unmarshal([]byte(e.Detail), &items) != nil {
+			continue
+		}
+		for _, item := range items {
+			if item.SessionID != "" && !slices.Contains(out, item.SessionID) {
+				out = append(out, item.SessionID)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// fieldInt is r's field name as a whole number, 0 where it is absent.
+func fieldInt(r EventRecord, name string) int {
+	var n int
+	decodeField(r.Fields, name, &n)
+	return n
+}
+
+// fieldString is r's field name as a string, "" where it is absent.
+func fieldString(r EventRecord, name string) string {
+	var s string
+	decodeField(r.Fields, name, &s)
+	return s
 }
 
 // consumerReadsOf is each consumer read lists (each a jetstream.ConsumerInfo of its consumer-list
@@ -796,6 +1288,13 @@ type countersAttempt struct {
 	settle        *SettleResult
 	lastScrape    []ProgramMetrics
 	neverRelayed  *NeverRelayed
+	// endRecord is side A's record as the attempt read it before the end stop, once the settle
+	// returned: the run abandons its sessions at the workload cut, so a read after the cut holds no
+	// frame, registration or live session, and the finalizers read this one.
+	endRecord *DriverRecord
+	// stableProfileDone closes once C0, which startStableProfile starts once the first generations
+	// answer, has kept its record; nil where the run's census case is another or C0 did not start.
+	stableProfileDone chan struct{}
 }
 
 // tapHealthAt is what a tap had lost by a moment (TapHealth), read at it.
@@ -1067,8 +1566,9 @@ func (a *countersAttempt) endRounds() {
 }
 
 // afterPrograms takes the baseline scrape, after the programs start and before any load, starts
-// the scrape rounds, and starts the stops' paced probe on the run's probe control (v.Probe) where
-// the run makes the probe stops: its first process is the generation the run started
+// the scrape rounds, starts C0 where the run's census case is the stable profile
+// (startStableProfile), and starts the stops' paced probe on the run's probe control (v.Probe)
+// where the run makes the probe stops: its first process is the generation the run started
 // (ProbeStarterOf), and P5 times its restarts by the evaluator's scrapes of each generation
 // (v.LastScrapes). A failed scrape is kept as missing evidence; a probe that does not start fails
 // the run, whose stops it was for.
@@ -1081,6 +1581,11 @@ func (a *countersAttempt) afterPrograms(ctx context.Context, v driverReads) erro
 	}
 	a.mu.Unlock()
 	a.startRounds(ctx)
+	if a.censusCase == CensusCaseStableProfile {
+		if err := a.startStableProfile(ctx, v); err != nil {
+			return err
+		}
+	}
 	if len(a.stopsByPhase) == 0 {
 		return nil
 	}
@@ -1185,26 +1690,32 @@ func (a *countersAttempt) runStop(ctx context.Context, stop string, from LineMar
 
 // afterProducers runs the census case or the binding freshness case the knobs name, now that the
 // profile's producers have stopped, through census_cases.go's and binding_gauge_cases.go's runs,
-// built from the reader-case parts side A's driver gives (v.ReaderCases). A case whose run lacks
-// a part no source gives does not run: its record is incomplete and names each part.
+// built from the reader-case parts side A's driver gives (v.ReaderCases); C0, which started once
+// the first generations answered, it waits for instead. A case whose run lacks a part no source
+// gives does not run: its record is incomplete and names each part.
 func (a *countersAttempt) afterProducers(ctx context.Context, v driverReads) error {
 	stopped := a.clock.Now()
 	parts := v.ReaderCases()
 	if parts == nil {
 		return errors.New("counters: the run names a reader case, and the driver gives no reader-case parts, which it gives only in a run whose check's manifest names one")
 	}
-	if a.censusCase != "" {
-		run, missing := a.censusCaseRun(v, parts, stopped)
-		c := newCensusCase(run)
-		record := c.rec
-		if len(missing) > 0 {
-			record.Verdict, record.Problems = VerdictIncomplete, missing
-		} else {
-			record = run.Run(ctx)
-		}
+	switch a.censusCase {
+	case "":
+	case CensusCaseStableProfile:
 		a.mu.Lock()
-		a.census = &record
+		done := a.stableProfileDone
 		a.mu.Unlock()
+		if done == nil {
+			return errors.New("counters: C0 did not start once the first generations answered")
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return fmt.Errorf("counters: C0 had not ended by the work deadline: %w", ctx.Err())
+		}
+	default:
+		run, missing := a.censusCaseRun(ctx, v, parts, stopped)
+		a.keepCensus(run, missing, func() CensusCaseRecord { return run.Run(ctx) })
 	}
 	if a.gaugeCase != "" {
 		run, missing := a.gaugeCaseRun(v, parts)
@@ -1219,6 +1730,43 @@ func (a *countersAttempt) afterProducers(ctx context.Context, v driverReads) err
 	return nil
 }
 
+// startStableProfile starts C0, the stable profile, on a goroutine of its own, once the first
+// generations answer and before the profile's first phase: its reads before it calls
+// ReaderCaseDriver.Profile, which waits until the last phase settled, come before the run offers
+// any load, and its reads after come once the profile ran, while the act once the producers stop
+// waits for it (stableProfileDone). A C0 whose run lacks a part keeps its incomplete record at once.
+func (a *countersAttempt) startStableProfile(ctx context.Context, v driverReads) error {
+	parts := v.ReaderCases()
+	if parts == nil {
+		return errors.New("counters: the run names C0, and the driver gives no reader-case parts, which it gives only in a run whose check's manifest names one")
+	}
+	run, missing := a.censusCaseRun(ctx, v, parts, time.Time{})
+	done := make(chan struct{})
+	a.mu.Lock()
+	a.stableProfileDone = done
+	a.mu.Unlock()
+	life := context.WithoutCancel(ctx)
+	go func() {
+		defer close(done)
+		a.keepCensus(run, missing, func() CensusCaseRecord { return run.Run(life) })
+	}()
+	return nil
+}
+
+// keepCensus keeps the census case's record: run's incomplete record naming missing where a part
+// is missing, else the record runCase answers.
+func (a *countersAttempt) keepCensus(run *CensusCaseRun, missing []string, runCase func() CensusCaseRecord) {
+	record := newCensusCase(run).rec
+	if len(missing) > 0 {
+		record.Verdict, record.Problems = VerdictIncomplete, missing
+	} else {
+		record = runCase()
+	}
+	a.mu.Lock()
+	a.census = &record
+	a.mu.Unlock()
+}
+
 // readerCaseListeners is each listener generation v's driver runs now, as the reader cases name
 // a replica.
 func readerCaseListeners(v driverReads) []ReplicaProcess {
@@ -1231,15 +1779,32 @@ func readerCaseListeners(v driverReads) []ReplicaProcess {
 	return out
 }
 
+// The parts of the reader cases side A's driver gives no source of, each named with the interface
+// of side A that would give it.
+const (
+	// listenerControlGap is each listener's observation control: no listener of a load run serves
+	// one, since the driver sets no ENVOY_OBSERVATION_ADDR on a listener's observation build, and
+	// no driver read gives the generation's output, whose "observation control listening" line
+	// names the control's address (listener_log.go).
+	listenerControlGap = "each listener's observation control: side A's driver sets no ENVOY_OBSERVATION_ADDR on the listener's observation build " +
+		"and gives no listener generation's output (DriverGeneration.Spool), whose line \"observation control listening\" names the control's address"
+	// ledgerGap is the registration and role ledger of the run's sessions over time.
+	ledgerGap = "side A's driver gives no ledger of the sessions each listener generation holds and the roles they hold (DriverRecord.Ledger)"
+)
+
 // censusCaseRun is census_case's run of the knob's case: the listeners v's driver runs, the
 // replica controller, the next generation's name, the registrations and the profile's wait of side
-// A's reader-case parts, each listener's census scrape through v, the build's kind, the run's
-// settle bound, when the producers stopped, the attempt's store and the host clock. It names each
-// part of the run no source gives: side A's parts hold no harness read or change of the stream, the
-// census bucket and durable, the interest bucket or the private test stream (Stream), and no
-// listener's observation control (Control); and no source gives the case's own subject, the
-// controller lane C1 excludes, or the census durable's pin TTL.
-func (a *countersAttempt) censusCaseRun(v driverReads, parts *ReaderCaseDriver, stopped time.Time) (*CensusCaseRun, []string) {
+// A's reader-case parts, each listener's census scrape through v, the build's kind, the case's own
+// subject and the controller lane C1 excludes (census_cases.go, censusCaseSubject and
+// C1ControllerLane), for a case that holds the census durable's pin TTL as the observer
+// connection reads it (ReadCensusPinnedTTL), the run's settle bound, when the producers stopped,
+// the attempt's store and the host clock. C0 changes nothing, so its stream is the observer
+// connection's reads (ObserverCensusStream). It names each part of the run that has no source:
+// side A's parts hold no harness connection for any other case's reads and changes of the stream,
+// the census bucket and durable, the interest bucket and the private test stream (Stream), and,
+// where the case uses it, no listener serves its observation control (Control); and an observer
+// connection or a pin TTL that does not read is named with its error.
+func (a *countersAttempt) censusCaseRun(ctx context.Context, v driverReads, parts *ReaderCaseDriver, stopped time.Time) (*CensusCaseRun, []string) {
 	run := &CensusCaseRun{Case: a.censusCase, Listeners: readerCaseListeners(v), NextInstance: parts.NextInstance, Processes: parts.Replicas,
 		Scrape: func(ctx context.Context, instance string) (CensusScrape, error) {
 			started := a.clock.Now()
@@ -1252,21 +1817,30 @@ func (a *countersAttempt) censusCaseRun(v driverReads, parts *ReaderCaseDriver, 
 		Register: func(ctx context.Context, instance string, r CaseRegistration) error {
 			return parts.Register(ctx, instance, r.SessionID, r.SelfSubscribed, r.Topics)
 		},
-		Profile: parts.Profile, Build: censusBuildOf(a.run), Bound: a.run.Settle, ProducersStopped: stopped, StoreObject: a.storeObject,
-		Now: a.clock.Now, Sleep: a.clock.Sleep}
+		Profile: parts.Profile, Build: censusBuildOf(a.run), Subject: censusCaseSubject, ControllerLane: C1ControllerLane(),
+		Bound: a.run.Settle, ProducersStopped: stopped, StoreObject: a.storeObject, Now: a.clock.Now, Sleep: a.clock.Sleep}
 	var missing []string
-	for _, part := range []struct {
-		absent bool
-		name   string
-	}{
-		{run.Stream == nil, "the harness's reads and changes of the stream, the census bucket and durable, the interest bucket and the private test stream (CensusCaseRun.Stream)"},
-		{run.Control == nil, "each listener's observation control (CensusCaseRun.Control)"},
-		{run.Subject == "", "the stream subject of the case's own messages"},
-		{run.ControllerLane == "", "the controller lane C1 excludes"},
-		{run.PinnedTTL == 0, "the census durable's pin TTL"},
-	} {
-		if part.absent {
-			missing = append(missing, "census case "+a.censusCase+": no source gives "+part.name)
+	name := func(part string) { missing = append(missing, "census case "+a.censusCase+": "+part) }
+	conn, connErr := v.ObserverConn(ctx)
+	switch {
+	case a.censusCase != CensusCaseStableProfile:
+		name("side A's driver gives no harness connection for the case's reads and changes of the stream, the census bucket and durable, " +
+			"the interest bucket and the private test stream (CensusCaseRun.Stream; ReaderCaseDriver.HarnessConn)")
+	case connErr != nil:
+		name("the observer connection, which C0 reads on (CensusCaseRun.Stream): " + connErr.Error())
+	default:
+		run.Stream = ObserverCensusStream{Conn: conn, Now: a.clock.Now}
+	}
+	if run.Control == nil && (run.Build == CensusTagged || len(censusCaseScopes[a.censusCase]) > 0) {
+		name(listenerControlGap + " (CensusCaseRun.Control)")
+	}
+	if slices.Contains(censusCaseScopes[a.censusCase], MutationHold) {
+		err := connErr
+		if err == nil {
+			run.PinnedTTL, err = ReadCensusPinnedTTL(ctx, conn)
+		}
+		if err != nil {
+			name("the census durable's pin TTL does not read: " + err.Error())
 		}
 	}
 	return run, missing
@@ -1287,10 +1861,12 @@ func censusBuildOf(run *EffectiveRun) CensusBuildKind {
 // runs, and the generation that replaces it; the replica controller and the recreation of A's
 // machine's binding durable of side A's reader-case parts; each process's scrape through v; the
 // run's settle bound, the attempt's store and the host clock. It names each part of the run no
-// source gives: side A's parts hold no listener's observation control (GaugeCaseRun.Control), no
-// ownership line a process logged (Relaying), no hold of A's binding consumer-info replies
-// (HoldBindingReplies, RepliesHeld), and no session, role or count of the case's setup and role
-// delivery (Setup, DeliverRole, Sessions, Roles).
+// source gives, with the interface of side A that would give it: no listener serves its
+// observation control (GaugeCaseRun.Control); side A's driver gives no generation's output, which
+// holds the ownership lines each process logged (Relaying); it starts no listener through a
+// response-hold relay, which a hold of A's binding consumer-info replies needs (HoldBindingReplies,
+// RepliesHeld); and it gives no ledger of the sessions and roles A holds, which the case's setup,
+// its stated counts and the role its delivery sends to need (Setup, Sessions, Roles, DeliverRole).
 func (a *countersAttempt) gaugeCaseRun(v driverReads, parts *ReaderCaseDriver) (*GaugeCaseRun, []string) {
 	run := &GaugeCaseRun{Case: a.gaugeCase, Processes: parts.Replicas,
 		Scrape: func(ctx context.Context, instance string) (GaugeScrape, error) {
@@ -1313,15 +1889,17 @@ func (a *countersAttempt) gaugeCaseRun(v driverReads, parts *ReaderCaseDriver) (
 		absent bool
 		name   string
 	}{
-		{run.A.InstanceID == "", "a listener generation the driver runs, the case's A"},
-		{run.A2Instance == "", "the run file's generation that replaces A"},
-		{run.Control == nil, "each process's observation control (GaugeCaseRun.Control)"},
-		{run.Relaying == nil, "the ownership lines each process logged (GaugeCaseRun.Relaying)"},
-		{run.HoldBindingReplies == nil || run.RepliesHeld == nil, "a hold of A's binding consumer-info replies (GaugeCaseRun.HoldBindingReplies)"},
-		{run.Setup == nil || run.DeliverRole == nil || run.Sessions == 0 || run.Roles == 0, "the sessions, roles and counts of the case's setup and role delivery"},
+		{run.A.InstanceID == "", "no source gives a listener generation the driver runs, the case's A"},
+		{run.A2Instance == "", "no source gives the run file's generation that replaces A"},
+		{run.Control == nil, listenerControlGap + " (GaugeCaseRun.Control)"},
+		{run.Relaying == nil, "the ownership lines each process logged: side A's driver gives no listener generation's output (GaugeCaseRun.Relaying; DriverGeneration.Spool)"},
+		{run.HoldBindingReplies == nil || run.RepliesHeld == nil, "a hold of A's binding consumer-info replies: side A's driver starts no listener generation through a response-hold relay " +
+			"(GaugeCaseRun.HoldBindingReplies; ReaderCaseDriver.HoldBindingReplies and RepliesHeld)"},
+		{run.Setup == nil || run.DeliverRole == nil || run.Sessions == 0 || run.Roles == 0, "the sessions and roles A holds, their counts, and a role a session of the run holds for the role delivery: " +
+			ledgerGap + " (GaugeCaseRun.Setup, Sessions, Roles and DeliverRole)"},
 	} {
 		if part.absent {
-			missing = append(missing, "binding freshness case "+a.gaugeCase+": no source gives "+part.name)
+			missing = append(missing, "binding freshness case "+a.gaugeCase+": "+part.name)
 		}
 	}
 	return run, missing
@@ -1333,9 +1911,10 @@ func (a *countersAttempt) storeObject(ctx context.Context, name string, data []b
 	return a.store.InsertOnce(ctx, name, "application/json", data)
 }
 
-// beforeEndStop ends the scrape rounds, waits for the probe stops, and settles the comparison on
-// the run's own settle (v.Settle) within the run's settle bound; side A records the workload cut
-// once it returns. A settle that fails is kept with its reason: the comparison is then incomplete.
+// beforeEndStop ends the scrape rounds, waits for the probe stops, settles the comparison on the
+// run's own settle (v.Settle) within the run's settle bound, and then keeps side A's record as v
+// reads it (endRecord), which the finalizers read; side A records the workload cut once it
+// returns. A settle that fails is kept with its reason: the comparison is then incomplete.
 func (a *countersAttempt) beforeEndStop(ctx context.Context, v driverReads) error {
 	a.endRounds()
 	waited := make(chan struct{})
@@ -1355,8 +1934,9 @@ func (a *countersAttempt) beforeEndStop(ctx context.Context, v driverReads) erro
 	}
 	s := Settle{Bound: a.run.Settle, Now: a.clock.Now, Sleep: a.clock.Sleep, Source: source, Census: census}
 	result := s.Run(ctx)
+	record := v.Record()
 	a.mu.Lock()
-	a.settle = &result
+	a.settle, a.endRecord = &result, &record
 	a.mu.Unlock()
 	return nil
 }
@@ -1364,8 +1944,11 @@ func (a *countersAttempt) beforeEndStop(ctx context.Context, v driverReads) erro
 // settleCensus is the census part of the settle on v: the build's kind, and the committed record
 // the run's own settle read as the harness's reading user (DriverSettle.Census), with the
 // notification stream's identity and the census bucket's incarnation the observer connection
-// reads. Side A's driver gives no read of the stored sequences through the fence (Identities) and
-// no listener's observation control (Control), so a census settle fails, naming each.
+// reads. Side A's driver gives no read of the stored sequences through the fence (Identities),
+// which its run's ordered stream consumer holds (DriverView.StoredThrough would give it), and on a
+// tagged build no listener serves its observation control (Control), which needs the driver to set
+// ENVOY_OBSERVATION_ADDR and give each generation's output (DriverGeneration.Spool); so a census
+// settle fails, naming each read it lacks (Settle.missingReads).
 func (a *countersAttempt) settleCensus(v driverReads) *SettleCensus {
 	return &SettleCensus{Build: censusBuildOf(a.run), ReadCommitted: func(ctx context.Context) (CensusCommitted, error) {
 		settle, err := v.Settle(ctx)
@@ -1671,20 +2254,36 @@ func (a *countersAttempt) evidence(ctx context.Context, fin *FinalizationInput) 
 	return ev, missing
 }
 
-// recordOf is side A's record of the run as v reads it now (countersRecordOf), with fin's load
-// sections where the finalization gives them and the listeners' relay log records relay, and the
-// commit the run builds its listener from. It names each part that does not read.
+// recordOf is side A's record of the run (countersRecordOf): as v reads it now, or in the
+// finalization, fin set, as the attempt read it before the end stop (endRecord), with fin's load
+// sections; with the listeners' relay log records relay; with each listener generation's process
+// id, where its records name none, from the lifetime id its scrapes served
+// (fillServedProcessIDs); and with the commit the run builds its listener from. It names each part
+// that does not read, and the record at the end stop of an attempt that reached none.
 func (a *countersAttempt) recordOf(v driverReads, fin *FinalizationInput, relay []LocatedRecord) (runRecord, []string) {
 	if v == nil {
 		return runRecord{}, []string{"side A's record: the taps and readers did not start, so the observer holds no view of the run's driver"}
 	}
 	var load *LoadSections
-	if fin != nil {
+	var problems []string
+	var rec DriverRecord
+	if fin == nil {
+		rec = v.Record()
+	} else {
 		load = fin.Load
+		a.mu.Lock()
+		kept := a.endRecord
+		a.mu.Unlock()
+		if kept != nil {
+			rec = *kept
+		} else {
+			problems = append(problems, "side A's record at the end stop: the attempt reached no end stop, and a read after the workload cut holds no frame, registration or live session")
+		}
 	}
-	rec, problems := countersRecordOf(a.run, v.Record(), load, relay)
-	rec.ListenerBuild = &OwedAgeBuild{Commit: a.listenerCommit(), ServedSeriesError: rec.gap(inputServed)}
-	return rec, problems
+	out, more := countersRecordOf(a.run, rec, load, relay)
+	problems = append(append(problems, more...), fillServedProcessIDs(out.Processes, a.allScrapes())...)
+	out.ListenerBuild = &OwedAgeBuild{Commit: a.listenerCommit(), ServedSeriesError: out.gap(inputServed)}
+	return out, problems
 }
 
 // allScrapes is every scrape the observer took: the baseline, each phase's, each round's and the
