@@ -539,7 +539,10 @@ function tracedProof(
     ]) {
       mkdirSync(join(proofRoot, path), { recursive: true });
     }
-    copyFileSync(join(root, "scripts/e2e", proof.script), join(proofRoot, "scripts/e2e", proof.script));
+    copyFileSync(
+      join(root, "scripts/e2e", proof.script),
+      join(proofRoot, "scripts/e2e", proof.script)
+    );
     symlinkSync(join(root, "scripts/e2e/lib"), join(proofRoot, "scripts/e2e/lib"));
     copyFileSync(join(root, "packages/envoy/go.mod"), join(proofRoot, "packages/envoy/go.mod"));
     copyFileSync(

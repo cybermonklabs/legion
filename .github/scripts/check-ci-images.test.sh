@@ -1164,6 +1164,86 @@ check "rejects the expression line as an unreadable image" \
 check "names the unused step input, its source, and what to delete" \
   "$(contains "$out" "ci-job-envoy-smoke\.yaml${colon}1: IMAGE_FROM names steps\.base-images\.outputs\.images here,.*step input uses it .*packages/envoy/docker/Dockerfile.*Delete the entry\.")"
 
+echo "case: COPY --from names a published image or an existing build stage"
+root=$(fixture copy-from-image)
+cat >> "$root/packages/envoy/docker/Dockerfile" <<YAML
+COPY --from=build /source /named-stage
+COPY --from=0 /source /numbered-stage
+COPY --from=$REGISTRY@$NATS /source /external-image
+YAML
+run_check tree "$root"
+check "named stages, numbered stages and a published image pass" "$(is "$status" 0)"
+
+root=$(fixture copy-from-unknown-digest)
+printf 'COPY --from=%s@%s /source /dest\n' "$REGISTRY" "$UNKNOWN" \
+  >> "$root/packages/envoy/docker/Dockerfile"
+run_check tree "$root"
+check "a COPY from a digest outside the rows fails" "$(is "$status" 1)"
+check "names the COPY and its line" \
+  "$(contains "$out" "packages/envoy/docker/Dockerfile${colon}4: this COPY --from names a digest no row")"
+
+root=$(fixture copy-from-other-registry)
+printf 'COPY --from=docker.io/library/debian@%s /source /dest\n' "$NATS" \
+  >> "$root/packages/envoy/docker/Dockerfile"
+run_check tree "$root"
+check "a COPY from another registry fails" "$(is "$status" 1)"
+check "names the external registry" \
+  "$(contains "$out" 'this COPY --from names docker.io/library/debian')"
+
+root=$(fixture copy-from-tag)
+printf 'COPY --from=%s:nats /source /dest\n' "$REGISTRY" \
+  >> "$root/packages/envoy/docker/Dockerfile"
+run_check tree "$root"
+check "a COPY from a tag fails" "$(is "$status" 1)"
+check "says the tag can move" "$(contains "$out" 'a name the registry can move')"
+
+root=$(fixture copy-from-unknown-stage)
+printf 'COPY --from=2 /source /dest\n' >> "$root/packages/envoy/docker/Dockerfile"
+run_check tree "$root"
+check "an index that names no existing stage is read as an external image" "$(is "$status" 1)"
+check "names the COPY source" "$(contains "$out" 'this COPY --from names 2')"
+
+echo "case: workflow, job and step env values that name images"
+root=$(fixture env-image-control)
+cat >> "$root/.github/workflows/ci.yaml" <<YAML
+      - run: echo starts the harness
+        env:
+          DISPATCH_E2E_PG_IMAGE: $REGISTRY@$NATS
+          DISPATCH_E2E_PG_CONNECTIONS: \${{ steps.connections.outputs.connections }}
+          GOPROXY: https://proxy.golang.org|direct
+YAML
+run_check tree "$root"
+check "a row digest, an expression and a value that is no image pass" "$(is "$status" 0)"
+
+root=$(fixture env-image-step-unknown)
+cat >> "$root/.github/workflows/ci.yaml" <<YAML
+      - run: echo starts the harness
+        env:
+          DISPATCH_E2E_PG_IMAGE: $REGISTRY@$UNKNOWN
+YAML
+run_check tree "$root"
+check "a step env image on a digest outside the rows fails" "$(is "$status" 1)"
+check "names the variable, its scope and its line" \
+  "$(contains "$out" "ci.yaml${colon}14: the DISPATCH_E2E_PG_IMAGE variable of this step's env names a digest no row")"
+
+root=$(fixture env-image-job-registry)
+sed -i "/runs-on: ubuntu-24.04/a\\    env:\\n      PG_IMAGE: docker.io/library/postgres@$NATS" \
+  "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "a job env image on another registry fails" "$(is "$status" 1)"
+check "names the job variable and the registry" \
+  "$(contains "$out" "the PG_IMAGE variable of this job's env names docker.io/library/postgres")"
+
+root=$(fixture env-image-workflow-tag)
+cat >> "$root/.github/workflows/ci.yaml" <<YAML
+env:
+  SERVICE_IMAGE: $REGISTRY:nats-2.10-0a1b2c3d
+YAML
+run_check tree "$root"
+check "a workflow env image named by tag fails" "$(is "$status" 1)"
+check "names the workflow variable and says the tag can move" \
+  "$(contains "$out" "the SERVICE_IMAGE variable of this workflow's env is .*a name the registry can move")"
+
 echo "case: a FROM that is neither a stage nor an ARG"
 root=$(fixture from-undeclared)
 cat > "$root/packages/envoy/docker/Dockerfile" <<'YAML'
