@@ -16,6 +16,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -146,8 +147,8 @@ func leaderUnknown(err error) bool {
 	return errors.As(err, &answer) && answer.APIError() != nil && answer.APIError().ErrorCode == clusterNotAvailable
 }
 
-// readLost reports whether a read of the stream came to nothing UpdateStream can use: no answer
-// within its wait, or the server's 503 with no leader (leaderUnknown).
+// readLost reports whether a request came to nothing a sender can use, so it can be sent again:
+// no answer within its wait, or the server's 503 with no leader (leaderUnknown).
 func readLost(err error) bool {
 	return errors.Is(err, natsgo.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || leaderUnknown(err)
 }
@@ -357,6 +358,21 @@ func UpdateStream(t testing.TB, js natsgo.JetStreamContext, config natsgo.Stream
 		}
 		return read, false
 	}).info
+}
+
+// SealStream seals name so it no longer takes writes. It returns errors to tests that call it
+// from callbacks, where they can report a failure but cannot stop the test goroutine.
+func SealStream(ctx context.Context, js jetstream.JetStream, name string) error {
+	stream, err := js.Stream(ctx, name)
+	if err != nil {
+		return fmt.Errorf("read stream %s before sealing it: %w", name, err)
+	}
+	config := stream.CachedInfo().Config
+	config.Sealed = true
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		return fmt.Errorf("seal stream %s: %w", name, err)
+	}
+	return nil
 }
 
 // updateRead is what UpdateStream's tries have seen: whether the stream held every setting of
@@ -708,6 +724,21 @@ type infoRead[T any] struct {
 
 func (r infoRead[T]) String() string { return fmt.Sprintf("%s (%v)", r.describe(r.info), r.err) }
 
+// AwaitReply sends a fixture's request until it is answered, and returns the answer's error, nil
+// for a success. send makes one send, each request of it bounded by the wait it is given
+// (readWait), also where one send makes several requests, as nats.go's AddConsumer reads the
+// consumer before it creates it. A send that drew no answer within that wait, or the 503 with error
+// code 10008 a member answers while it knows no leader of the meta group or of the stream's or
+// consumer's own group (readLost), is sent again. Every other answer, a refusal among them, ends the
+// wait and is returned as it came. The wait's one bound is the test's deadline (until).
+func AwaitReply(t testing.TB, what string, send func(time.Duration) error) error {
+	t.Helper()
+	return until(t, boundOf(t), what+" to be answered", func() (error, bool) {
+		err := send(readWait)
+		return err, !readLost(err)
+	})
+}
+
 // awaitInfo reads an info, until the end of a wait on a server's own fact (until, testDeadline),
 // until a read succeeds and done holds for it, and returns that info. Each caller bounds its read
 // by readWait, whatever the wait of the context it was given, so a read sent across a leader change
@@ -723,9 +754,8 @@ func awaitInfo[T any](t testing.TB, what string, read func() (*T, error), done f
 	}).info
 }
 
-// StreamWrites records every stream create and update a JetStream account's clients ask for: a
-// request on the account's $JS.API.STREAM.CREATE or $JS.API.STREAM.UPDATE subject, a bucket's
-// stream (KV_<bucket>) among them, reaches its subscriber as it reaches the server.
+// StreamWrites records every stream create, update and delete a JetStream account's clients ask
+// for. Requests for a bucket's stream (KV_<bucket>) reach the subscriber too.
 type StreamWrites struct {
 	conn *natsgo.Conn
 	sub  *natsgo.Subscription
@@ -747,9 +777,9 @@ func WatchStreamWrites(t testing.TB, uri string) *StreamWrites {
 	return &StreamWrites{conn: conn, sub: sub}
 }
 
-// Take returns the subjects of the creates and updates asked since the last Take. Each request
-// reached the subscription before the server answered it, so the flush, a round trip after the
-// writer's answer, leaves every one queued here.
+// Take returns the subjects of the creates, updates and deletes asked since the last Take.
+// Each request reached the subscription before the server answered it, so the flush, a round
+// trip after the writer's answer, leaves every one queued here.
 func (w *StreamWrites) Take(t testing.TB) []string {
 	t.Helper()
 	if err := w.conn.FlushWithContext(Context(t)); err != nil {
@@ -761,7 +791,9 @@ func (w *StreamWrites) Take(t testing.TB) []string {
 		if err != nil {
 			return subjects
 		}
-		if strings.HasPrefix(msg.Subject, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(msg.Subject, "$JS.API.STREAM.UPDATE.") {
+		if strings.HasPrefix(msg.Subject, "$JS.API.STREAM.CREATE.") ||
+			strings.HasPrefix(msg.Subject, "$JS.API.STREAM.UPDATE.") ||
+			strings.HasPrefix(msg.Subject, "$JS.API.STREAM.DELETE.") {
 			subjects = append(subjects, msg.Subject)
 		}
 	}

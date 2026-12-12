@@ -12,8 +12,8 @@ import (
 // ClaimRequest is what every action of the agent door names (agentDoor): the agent on Role of
 // Issue, under the caller's controller grant. Role is a workflow role or `architect`; the
 // project controller is no role here, so the controller's own agent cannot be named at all
-// (claim.IsBuiltin, whose six roles the controller is not one of). The six actions take the same
-// members, so they take one type.
+// (claim.IsRole, which refuses the controller). The six actions take the same members, so they
+// take one type.
 //
 // Claim, from the agent-door-claim contract entry, names the agent by its claim token: two claims
 // of one issue can hold one role (record.WorkerClaim), and the issue and the role reach the one
@@ -160,7 +160,7 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		return claimTarget{}, false
 	}
 	role := claim.Role(req.Role)
-	if !claim.IsBuiltin(role) {
+	if !claim.IsRole(role) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ROLE", fmt.Sprintf(
 			"role must be one of %s; the project's controller is none of them, and %s",
 			roleList(), op.invalidRole))
@@ -222,12 +222,14 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by, request: request}, true
 }
 
-// roleList names Legion's six roles, in claim.Roles' order: the roles this door and the operator's
-// spawn route take (claim.IsBuiltin).
+// roleList is the roles a claim can be on as a refusal names them: Legion's six, in claim.Roles'
+// order, then ", or a role of this deployment", which stands for each role the deployment
+// defines, the role a claim of an issue's step is on. Those are the roles this door and the
+// operator's spawn route take (claim.IsRole); the list names none of the deployment's roles.
 func roleList() string {
 	names := make([]string, 0, len(claim.Roles))
 	for _, role := range claim.Roles {
 		names = append(names, string(role))
 	}
-	return strings.Join(names, ", ")
+	return strings.Join(names, ", ") + ", or a role of this deployment"
 }

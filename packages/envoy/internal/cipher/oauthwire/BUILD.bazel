@@ -16,6 +16,7 @@ go_test(
     srcs = [
         "oauthwire_test.go",
         "projects_test.go",
+        "valid_for_test.go",
     ],
     deps = [":oauthwire"],
 )
