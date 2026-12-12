@@ -1,0 +1,188 @@
+diff --git a/packages/envoy/cmd/listener/api.go b/packages/envoy/cmd/listener/api.go
+index 35b65ed43..76ea4541f 100644
+--- a/packages/envoy/cmd/listener/api.go
++++ b/packages/envoy/cmd/listener/api.go
+@@ -1139,6 +1139,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
+ 		// entry within the gone horizon is not gone to this route while the known-session store
+ 		// holds its record, which it answers from memory: only a session neither store knows is
+ 		// the 404 a sender routes around the pane on.
++		ctx, i8446Release := i8446Hold(ctx, item)
++		defer i8446Release()
+ 		target, recipientState, err := liveSessionEntry(ctx, d.clk(), d.sessions, targetSession, sendRequestBound(sendSessionReadTimeout), notGone, d.sessions.Refresh)
+ 		// At the edge a target is one only while the token that registered it lists one of the
+ 		// sender's projects and the stream's leader confirms that record is a writer's
+@@ -1890,6 +1892,8 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
+ 		// moment of the publish, read from memory alone but for a controller notice lane's role
+ 		// claim, read once, so they cost any other publish below no JetStream request. Only this
+ 		// branch counts: a role send names its holder, and a refused topic reaches nobody.
++		ctx, i8446Release := i8446Hold(ctx, item)
++		defer i8446Release()
+ 		jetStream := d.client.PublishTakesJetStream(ctx, item.Topic)
+ 		recipients, connected := recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
+ 		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
+diff --git a/packages/envoy/cmd/listener/i8446_forced_hold.go b/packages/envoy/cmd/listener/i8446_forced_hold.go
+new file mode 100644
+index 000000000..c4b51a88a
+--- /dev/null
++++ b/packages/envoy/cmd/listener/i8446_forced_hold.go
+@@ -0,0 +1,19 @@
++package main
++
++import (
++	"context"
++
++	"github.com/sjawhar/envoy/internal/contracts"
++)
++
++// i8446Hold is the route hold of the forced control of found-rows-md lines 957 and 1011, an
++// overlay that is never committed. Each route calls it right before its first bus read that takes
++// the route's context once the sender is charged, which is after the early size check where a
++// build has one: the send route before its target read (liveSessionEntry), the publish route
++// before its transport read (bus.Client.PublishTakesJetStream). The route goes on under the
++// context it returns, and calls the function it returns once the route has answered (a defer).
++// It returns ctx and a function that does nothing in every binary but that control's test binary,
++// whose test file replaces it.
++var i8446Hold = func(ctx context.Context, _ contracts.Envelope) (context.Context, func()) {
++	return ctx, func() {}
++}
+diff --git a/packages/envoy/cmd/listener/i8446_forced_hold_test.go b/packages/envoy/cmd/listener/i8446_forced_hold_test.go
+new file mode 100644
+index 000000000..07c39f44a
+--- /dev/null
++++ b/packages/envoy/cmd/listener/i8446_forced_hold_test.go
+@@ -0,0 +1,63 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"sync/atomic"
++
++	"github.com/sjawhar/envoy/internal/bus"
++	"github.com/sjawhar/envoy/internal/contracts"
++)
++
++// The forced control of found-rows-md lines 957 and 1011, never committed. It makes both halves
++// of the recorded state for a route of an envelope past the test server's max payload (1,048,576
++// bytes), once the sender is charged:
++//   - The route hold (i8446Hold) waits until the route's context ends, which its budget does, and
++//     then lets the route's bus work run with that ended context.
++//   - The lock hold (bus.I8446HoldLateRead) keeps each read of the late size check
++//     (checkEnvelopePayload's read of the connection's advertised max payload) from answering
++//     until the route has answered, as a lock nats.go holds would. readWithin waits for such a
++//     read past ConnLockWait, as for any read, and production code then finds the limit unknown.
++//
++// Both holds wait on events: the route context's Done, and the close the route makes once it has
++// answered. Neither sleeps, and neither answers anything for the route. A build that refuses the
++// envelope before it charges the sender reaches neither hold, so its route answers 413 with its
++// budget whole.
++//
++// It prints one line when the binary starts, "I8446-FORCING armed", and for each route it holds
++// "I8446-HELD" when the route hold begins, "I8446-RELEASED" with the context's error when it ends,
++// and "I8446-ANSWERED" with how many late reads the lock hold kept once the route has answered.
++
++type i8446RouteKey struct{}
++
++type i8446Route struct {
++	answered  chan struct{}
++	heldReads atomic.Int32
++}
++
++func init() {
++	fmt.Println("I8446-FORCING armed")
++	i8446Hold = func(ctx context.Context, item contracts.Envelope) (context.Context, func()) {
++		encoded, err := json.Marshal(item)
++		if err != nil || len(encoded) <= 1<<20 {
++			return ctx, func() {}
++		}
++		fmt.Printf("I8446-HELD topic=%s\n", item.Topic)
++		<-ctx.Done()
++		fmt.Printf("I8446-RELEASED topic=%s err=%v\n", item.Topic, ctx.Err())
++		route := &i8446Route{answered: make(chan struct{})}
++		return context.WithValue(ctx, i8446RouteKey{}, route), func() {
++			fmt.Printf("I8446-ANSWERED topic=%s held_reads=%d\n", item.Topic, route.heldReads.Load())
++			close(route.answered)
++		}
++	}
++	bus.I8446HoldLateRead = func(ctx context.Context) {
++		route, ok := ctx.Value(i8446RouteKey{}).(*i8446Route)
++		if !ok {
++			return
++		}
++		route.heldReads.Add(1)
++		<-route.answered
++	}
++}
+diff --git a/packages/envoy/internal/bus/i8446_forced_hold.go b/packages/envoy/internal/bus/i8446_forced_hold.go
+new file mode 100644
+index 000000000..2c2862f24
+--- /dev/null
++++ b/packages/envoy/internal/bus/i8446_forced_hold.go
+@@ -0,0 +1,28 @@
++package bus
++
++import "context"
++
++// I8446HoldLateRead is the lock hold of the forced control of found-rows-md lines 957 and 1011,
++// an overlay that is never committed. readWithin calls it on the goroutine of a read made under
++// the late size check's context (i8446LateCheck), before the read itself, so a hold keeps the read
++// from answering as a lock nats.go holds would, and readWithin waits for it as it waits for any
++// read. It is nil in every binary but that control's test binary of cmd/listener, whose test file
++// sets it.
++var I8446HoldLateRead func(ctx context.Context)
++
++type i8446LateCheckKey struct{}
++
++// i8446LateCheck marks ctx as the late size check's (checkEnvelopePayload's) where the hold is set.
++func i8446LateCheck(ctx context.Context) context.Context {
++	if I8446HoldLateRead == nil {
++		return ctx
++	}
++	return context.WithValue(ctx, i8446LateCheckKey{}, true)
++}
++
++// i8446HoldRead holds a read made under a context i8446LateCheck marked, where the hold is set.
++func i8446HoldRead(ctx context.Context) {
++	if I8446HoldLateRead != nil && ctx.Value(i8446LateCheckKey{}) != nil {
++		I8446HoldLateRead(ctx)
++	}
++}
+diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+index 11aa564e3..814141287 100644
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -3849,7 +3849,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
+ 	// events keep (ConnectedConn): that flag still reads down for a connection nats.go has
+ 	// reconnected while the reconnect's event waits behind an earlier callback. The send's options
+ 	// add no header, so the check weighs every header the send writes.
+-	if err := checkEnvelopePayload(ctx, c.Connection(), msg); err != nil {
++	if err := checkEnvelopePayload(i8446LateCheck(ctx), c.Connection(), msg); err != nil {
+ 		return StoredAck{}, err
+ 	}
+ 	return c.sendStored(ctx, msg, nats.Context(ctx))
+@@ -4233,7 +4233,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
+ 	}
+ 	conn := c.Connection()
+ 	msg := &nats.Msg{Subject: subject, Data: data}
+-	if err := checkEnvelopePayload(ctx, conn, msg); err != nil {
++	if err := checkEnvelopePayload(i8446LateCheck(ctx), conn, msg); err != nil {
+ 		return err
+ 	}
+ 	return c.publishConfirmed(ctx, conn, msg, conn.PublishMsg)
+diff --git a/packages/envoy/internal/bus/reconnecting.go b/packages/envoy/internal/bus/reconnecting.go
+index 67db69295..6192a5c80 100644
+--- a/packages/envoy/internal/bus/reconnecting.go
++++ b/packages/envoy/internal/bus/reconnecting.go
+@@ -436,7 +436,10 @@ func readWithin[T any](ctx context.Context, read func() T) (value T, answered bo
+ 	}
+ 	began := time.Now()
+ 	answer := make(chan T, 1)
+-	go func() { answer <- read() }()
++	go func() {
++		i8446HoldRead(ctx)
++		answer <- read()
++	}()
+ 	select {
+ 	case value = <-answer:
+ 		return value, true
