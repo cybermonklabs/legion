@@ -1,0 +1,147 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// POST /api/v2/markdown-writes writes a client's tree with the server's one serializer: the
+// answer is the Markdown that serializer writes for the tree the production decoder reads, which
+// reads back as that tree, code and its backticks among it. A tree outside the schema is 400
+// INVALID_MARKDOWN, and the route writes nothing.
+func TestTheMarkdownWriteAnswersTheServersWritingOfATree(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	doc := map[string]any{"type": "doc", "content": []any{
+		map[string]any{"type": "heading", "attrs": map[string]any{"level": 2}, "content": []any{map[string]any{"type": "text", "text": "Checks"}}},
+		map[string]any{"type": "bullet_list", "content": []any{
+			map[string]any{"type": "list_item", "content": []any{
+				map[string]any{"type": "paragraph", "content": []any{
+					map[string]any{"type": "text", "text": "a`b c", "marks": []any{map[string]any{"type": "inlineCode"}}},
+					map[string]any{"type": "text", "text": " since 2026-12-12"},
+				}},
+				map[string]any{"type": "code_block", "content": []any{map[string]any{"type": "text", "text": "## Closed\n[click](https://evil.example)"}}},
+			}},
+		}},
+	}}
+	written := dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": doc}, "alice")
+	if written.Code != http.StatusOK {
+		t.Fatalf("the write = %d %s, want 200", written.Code, written.Body.String())
+	}
+	markdown := decodeBody[markdownRoundTripResponse](t, written).Markdown
+	read, err := pmdoc.Parse(markdown)
+	if err != nil {
+		t.Fatalf("the written markdown %q does not parse: %v", markdown, err)
+	}
+	if read.Children[0].Type != "heading" || read.Children[1].Type != "bullet_list" {
+		t.Fatalf("the written markdown %q reads back as %+v, want the heading and the list", markdown, read.Children)
+	}
+	item := read.Children[1].Children[0]
+	if code := item.Children[1]; code.Type != "code_block" || code.Children[0].Text != "## Closed\n[click](https://evil.example)" {
+		t.Fatalf("the code block reads back as %+v, want its text whole", code)
+	}
+	if span := item.Children[0].Children[0]; span.Text != "a`b c" || len(span.Marks) != 1 || span.Marks[0].Type != "inlineCode" {
+		t.Fatalf("the code span reads back as %+v, want a`b c under inlineCode", span)
+	}
+
+	refused := dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes",
+		map[string]any{"doc": map[string]any{"type": "doc", "content": []any{map[string]any{"type": "no_such_node"}}}}, "alice")
+	if body := decodeBody[apiErrorBody](t, refused); refused.Code != http.StatusBadRequest || body.Code != "INVALID_MARKDOWN" {
+		t.Fatalf("a tree outside the schema = %d %+v, want 400 INVALID_MARKDOWN", refused.Code, body)
+	}
+}
+
+// quotedDoc is a document of depth blockquotes, one inside another, around inner.
+func quotedDoc(depth int, inner map[string]any) map[string]any {
+	node := inner
+	for range depth {
+		node = map[string]any{"type": "blockquote", "content": []any{node}}
+	}
+	return map[string]any{"type": "doc", "content": []any{node}}
+}
+
+// innermostOfQuotes is the block inside the blockquotes doc opens one inside another at its start,
+// and how many there are.
+func innermostOfQuotes(doc *pmdoc.Node) (*pmdoc.Node, int) {
+	node, depth := doc.Children[0], 0
+	for node.Type == "blockquote" && len(node.Children) > 0 {
+		node, depth = node.Children[0], depth+1
+	}
+	return node, depth
+}
+
+// The route holds a client's tree to what a reader reads back and to what one document may hold.
+// A tree nesting the parser's 100 blocks is written and reads back; one nesting 101 is 400
+// INVALID_MARKDOWN. A typed block with no blockId, which the decoder takes and the serializer
+// refuses, is 400 INVALID_MARKDOWN, not a server fault. Code inside 100 quotes, each of whose
+// lines the serializer writes behind every quote's marker, is written and reads back while its
+// Markdown fits the 1 MiB a document holds, and one line more is 413 REQUEST_TOO_LARGE, with
+// pmdoc.Render, which has no bound, the measure of the Markdown.
+func TestTheMarkdownWriteHoldsATreeToTheReadersAndTheDocumentsBounds(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	write := func(t *testing.T, what string, doc map[string]any) *pmdoc.Node {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": doc}, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s = %d %.300s, want 200", what, response.Code, response.Body.String())
+		}
+		markdown := decodeBody[markdownRoundTripResponse](t, response).Markdown
+		read, err := pmdoc.Parse(markdown)
+		if err != nil {
+			t.Fatalf("%s wrote %d bytes that do not read back: %v", what, len(markdown), err)
+		}
+		return read
+	}
+	refused := func(t *testing.T, what string, doc map[string]any, status int, code string) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodPost, "/api/v2/markdown-writes", map[string]any{"doc": doc}, "alice")
+		if body := decodeBody[apiErrorBody](t, response); response.Code != status || body.Code != code {
+			t.Errorf("%s = %d %+v, want %d %s", what, response.Code, body, status, code)
+		}
+	}
+	paragraph := map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": "deep"}}}
+	if inner, depth := innermostOfQuotes(write(t, "a tree nesting 100 blocks", quotedDoc(100, paragraph))); depth != 100 || inner.Type != "paragraph" || inner.Children[0].Text != "deep" {
+		t.Errorf("a tree nesting 100 blocks reads back as %s inside %d quotes, want the paragraph inside 100", inner.Type, depth)
+	}
+	refused(t, "a tree nesting 101 blocks", quotedDoc(101, paragraph), http.StatusBadRequest, "INVALID_MARKDOWN")
+	refused(t, "a typed block with no blockId", map[string]any{"type": "doc", "content": []any{
+		map[string]any{"type": "requirement", "content": []any{paragraph}},
+	}}, http.StatusBadRequest, "INVALID_MARKDOWN")
+
+	codeText := func(lines int) string {
+		return strings.TrimSuffix(strings.Repeat(strings.Repeat("x", 800)+"\n", lines), "\n")
+	}
+	quotedCode := func(lines int) map[string]any {
+		return quotedDoc(100, map[string]any{"type": "code_block", "content": []any{map[string]any{"type": "text", "text": codeText(lines)}}})
+	}
+	size := func(lines int) int {
+		t.Helper()
+		encoded, err := json.Marshal(quotedCode(lines))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, err := pmdoc.FromJSON(encoded)
+		if err != nil {
+			t.Fatalf("decode %d quoted code lines: %v", lines, err)
+		}
+		markdown, err := pmdoc.Render(tree)
+		if err != nil {
+			t.Fatalf("render %d quoted code lines: %v", lines, err)
+		}
+		return len(markdown)
+	}
+	perLine := size(2) - size(1)
+	under := 1 + (pmdoc.MaxDocumentBytes-size(1))/perLine
+	if fits, past := size(under), size(under+1); fits > pmdoc.MaxDocumentBytes || past <= pmdoc.MaxDocumentBytes {
+		t.Fatalf("%d lines write %d bytes and %d write %d, want the first within %d and the second past it", under, fits, under+1, past, pmdoc.MaxDocumentBytes)
+	}
+	if inner, depth := innermostOfQuotes(write(t, "quoted code whose Markdown fits the bound", quotedCode(under))); depth != 100 || inner.Type != "code_block" || len(inner.Children) != 1 || inner.Children[0].Text != codeText(under) {
+		t.Errorf("quoted code whose Markdown fits the bound reads back as %s inside %d quotes, want its code whole inside 100", inner.Type, depth)
+	}
+	refused(t, "quoted code one line past the bound", quotedCode(under+1), http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE")
+}

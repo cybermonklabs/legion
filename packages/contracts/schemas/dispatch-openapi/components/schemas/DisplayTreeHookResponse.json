@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "tree": {
+      "additionalProperties": true,
+      "description": "The display tree the server's reader makes of markdown as a body, with soft breaks read as soft_breaks says (an empty text is a document of one empty paragraph): a ProseMirror node named by its type, with whatever that node type carries beside it. Always present.",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "tree"
+  ],
+  "type": "object"
+}

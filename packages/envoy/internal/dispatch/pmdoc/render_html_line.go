@@ -209,7 +209,7 @@ func (r *renderer) indentHTMLLine() {
 	if !refusesBlockHTML(append(append(probe, before...), line...)) {
 		return
 	}
-	r.b.WriteString(pastAnyBlock)
+	r.append(pastAnyBlock)
 	written := r.b.Bytes()
 	copy(written[at+len(pastAnyBlock):], written[at:len(written)-len(pastAnyBlock)])
 	copy(written[at:], pastAnyBlock)

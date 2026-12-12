@@ -125,7 +125,7 @@ const (
 // U+0000 is neither punctuation nor a symbol and U+FFFD is both, so the replacement ends a
 // directive's name where the raw character would have stood inside it (displayDirectiveName).
 func ReadForDisplay(markdown string, mode DisplayMode) *Node {
-	return displayModeSteps(readForDisplay(markdown, mode, unvisitedDisplay{}), mode)
+	return displayModeSteps(readForDisplay(markdown, mode, unvisitedDisplay{}, false), mode)
 }
 
 // displayModeSteps is doc, a tree the display read drew in mode (readForDisplay), rewritten in
@@ -146,11 +146,12 @@ func displayModeSteps(doc *Node, mode DisplayMode) *Node {
 
 // readForDisplay is ReadForDisplay's read of markdown in mode, handing visit where what it draws
 // stands in the text it reads (displayVisitor), up to the steps that rewrite the tree it draws for
-// the mode (displayModeSteps), which its callers take. It is the display read's one driver: the
-// read of where a text draws code (readDisplayPlaces) goes through it too, in the mode of the tree
-// its reader is shown, so that read is of the trees ReadForDisplay draws.
-func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor) *Node {
-	return displayDocument(nulAsReplacement(LineFeeds(markdown)), mode, visit)
+// the mode (displayModeSteps), which its callers take. lines reads each soft break as a line break
+// (DisplayJSONWithSoftBreaks) where every other caller reads it as a space. It is the display
+// read's one driver: the read of where a text draws code (readDisplayPlaces) goes through it too,
+// in the mode of the tree its reader is shown, so that read is of the trees ReadForDisplay draws.
+func readForDisplay(markdown string, mode DisplayMode, visit displayVisitor, lines bool) *Node {
+	return displayDocument(nulAsReplacement(LineFeeds(markdown)), mode, visit, lines)
 }
 
 // displayVisitor is handed, by the display read (displayDocument), where what it draws stands in
@@ -200,8 +201,9 @@ var displayReader = markdownReader{display: true, md: goldmark.New(
 // displayDocument is markdown's display tree in mode, with the fallbacks that keep the read from
 // refusing (ReadForDisplay), handing visit each step that places what it draws in markdown. A
 // panic anywhere in it is logged and answered with the document's literal text, as recoverPanic
-// answers one for a caller that may be refused.
-func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (doc *Node) {
+// answers one for a caller that may be refused. lines carries DisplayJSONWithSoftBreaks' reading
+// into every root the read parses, the per-block fallback's included.
+func displayDocument(markdown string, mode DisplayMode, visit displayVisitor, lines bool) (doc *Node) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			slog.Error("pmdoc: the display read panicked", "panic", recovered, "stack", string(debug.Stack()))
@@ -212,7 +214,7 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	source := []byte(markdown)
 	front, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	body := source[rest:]
-	root, context, err := displayRoot(body, unclosedFrontmatter, NewWriteBudget())
+	root, context, err := displayRoot(body, unclosedFrontmatter, NewWriteBudget(), lines)
 	if err != nil {
 		visit.literal()
 		return literalDocument(markdown)
@@ -223,7 +225,7 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	if err == nil {
 		visit.drawn(root, body, 0)
 	} else {
-		children = displayBlockByBlock(body, spans, mode, visit)
+		children = displayBlockByBlock(body, spans, mode, visit, lines)
 	}
 	if front != nil {
 		children = append([]*Node{front}, children...)
@@ -234,10 +236,13 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	return &Node{Type: "doc", Children: children}
 }
 
-func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (ast.Node, parser.Context, error) {
+func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget, lines bool) (ast.Node, parser.Context, error) {
 	root, count, context, err := displayReader.read(body, unclosedFrontmatter, budget, 0)
 	if err != nil {
 		return nil, nil, err
+	}
+	if lines {
+		root.SetAttribute(softBreakLinesAttr, true)
 	}
 	count.weigh(root, body)
 	if refusal := count.refusal(body, 1); refusal != nil {
@@ -317,11 +322,11 @@ func displaySpans(body []byte, root ast.Node) []textRange {
 // The spans share one budget, so the whole document still makes at most MaxDocumentElements
 // elements and its tables at most one write's padding cells, as the whole read would have. visit
 // is handed each span's tree that is drawn.
-func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit displayVisitor) []*Node {
+func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit displayVisitor, lines bool) []*Node {
 	budget := NewWriteBudget()
 	children := make([]*Node, 0, len(spans))
 	for _, span := range spans {
-		children = append(children, displaySpanNodes(body[span.start:span.stop], span.start, budget, mode, visit)...)
+		children = append(children, displaySpanNodes(body[span.start:span.stop], span.start, budget, mode, visit, lines)...)
 	}
 	return children
 }
@@ -331,8 +336,8 @@ func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit
 // handed its tree where it is drawn. A span is read with no front matter: a `---` line opens front
 // matter only where the document does, and the document's own front matter was read before the
 // body (displayDocument).
-func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode DisplayMode, visit displayVisitor) []*Node {
-	if root, context, err := displayRoot(part, false, budget); err == nil {
+func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode DisplayMode, visit displayVisitor, lines bool) []*Node {
+	if root, context, err := displayRoot(part, false, budget, lines); err == nil {
 		if children, err := displayChildren(part, root, context, mode); err == nil {
 			visit.drawn(root, part, offset)
 			return children

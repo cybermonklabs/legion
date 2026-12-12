@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "connections": {
+      "type": "integer"
+    },
+    "resident": {
+      "type": "boolean"
+    },
+    "source": {
+      "type": "string"
+    },
+    "tree": {}
+  },
+  "required": [
+    "tree",
+    "connections",
+    "resident",
+    "source"
+  ],
+  "type": "object"
+}

@@ -165,7 +165,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 		return
 	}
 	r.b.Truncate(from)
-	r.b.WriteString(written)
+	r.append(written)
 }
 
 // runNeeds is what a run's first writing and its text call for beyond the escape rules, each a
