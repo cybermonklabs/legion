@@ -239,6 +239,9 @@ type searchStages struct {
 	// Each property's unpatched rows as each stage decides them, which a planted fault and the
 	// exhaustive checks that a simulated trace can settle read.
 	base *baselines
+	// faultTLC, where the run searches the faults with TLC alone (selection.Model.FaultsInTLC),
+	// searches each Quint fault at the depth's exhaustive bounds with no baseline of its property.
+	faultTLC *search
 }
 
 // baselines are each searched property's unpatched rows, published by each stage as soon as it
@@ -347,6 +350,14 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 		sim.backed = backed
 	}
 	st := &searchStages{model: m, props: props, sim: sim, tlc: tlc, backed: backed, base: newBaselines(props)}
+	if m.FaultsInTLC(s.options.Depth) {
+		st.faultTLC = tlc
+		if tlc == nil { // The faults leg runs no exhaustive stage, so its fault searches have their own.
+			if st.faultTLC, err = s.newSearch(ctx, m.Model, "exhaustive", *d.Exhaustive); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if sim == nil && tlc == nil {
 		return st, nil
 	}
@@ -398,6 +409,9 @@ func (st *searchStages) simulate(ctx context.Context, c *session) error {
 func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 	defer st.base.finish("exhaustive")
 	if st.tlc == nil {
+		if st.model.FaultsLeg {
+			return nil // The faults leg checks none of its properties: another leg decides them.
+		}
 		for _, p := range st.props {
 			if err := interruptErr(ctx); err != nil {
 				return err
@@ -430,13 +444,23 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 // its task, and when the rows it reads are decided: its property's at each stage that checks it. A
 // task reads those rows when it starts.
 // A check a passing simulation decided reads the simulated row in place of TLC's, as TLC ran none.
+// Where the run searches the faults with TLC alone, a fault reads no row and is ready at once.
 func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}) {
+	now := make(chan struct{})
+	close(now)
 	for _, f := range st.model.Faults {
 		i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == f.Violates })
 		if i < 0 || st.sim != nil && st.sim.faultModule.decides(f) {
 			continue
 		}
 		p := st.props[i]
+		if st.faultTLC != nil {
+			ready[f.Name] = now
+			tasks[f.Name] = func(ctx context.Context) []faultCheck {
+				return s.quintFault(ctx, st.model.Model, p, f, []faultSearch{{st.faultTLC.forProperty(p), unbaselined}}, false)
+			}
+			continue
+		}
 		if stage := cmp.Or(f.Stage, p.Stage); stage != "" && !slices.Contains(st.model.Stages, stage) {
 			continue
 		}
@@ -457,3 +481,8 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 		}
 	}
 }
+
+// unbaselined is what a fault search reads in place of its property's unpatched row where the run
+// searches the faults with TLC alone: another leg decides the property, so the fault runs as if it
+// had passed.
+var unbaselined = verdict.Verdict{Status: verdict.Pass}
