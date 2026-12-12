@@ -97,6 +97,10 @@ type DispatchArgs struct {
 	DatabaseTls string `pulumi:"databaseTls,optional"`
 	// DatabaseMasterSecretProtection selects key-and-policy (default), policy, or none.
 	DatabaseMasterSecretProtection string `pulumi:"databaseMasterSecretProtection,optional"`
+	// DatabaseClientImage is the PostgreSQL client the database bootstrap and restore run.
+	// The restore runs apk add, so the image must be Alpine-based. Unset, postgresImage, by digest;
+	// postgres:16.11-alpine keeps the tag earlier versions ran.
+	DatabaseClientImage string `pulumi:"databaseClientImage,optional"`
 
 	// The way in: exactly one.
 	Listener *DispatchListenerArgs `pulumi:"listener,optional"`
@@ -115,7 +119,15 @@ type DispatchArgs struct {
 	SignIn                *DispatchSignInArgs `pulumi:"signIn,optional"`
 	Broker                *DispatchBrokerArgs `pulumi:"broker,optional"`
 	AlarmTopicArn         pulumi.StringInput  `pulumi:"alarmTopicArn,optional"`
-	BackupSchedule        string              `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)
+	// AlarmTopicEncryption is how the topic the component makes is encrypted: key (unset) under
+	// <N>-alarms-key, which the component makes and lets CloudWatch alarms of the account publish
+	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
+	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
+	// RunningTaskAlarm (unset: true) registers <N>-no-running-task on a tailnet, where nothing else
+	// watches Dispatch's one task. False keeps the earlier alarms; behind a listener,
+	// no-healthy-targets watches it.
+	RunningTaskAlarm *bool  `pulumi:"runningTaskAlarm,optional"`
+	BackupSchedule   string `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)
 	// The description of the backup schedule's boundary policy; unset, a Legion sentence. IAM
 	// replaces a policy whose description changes, so an adopted deployment passes its own.
 	BackupScheduleBoundaryDescription string `pulumi:"backupScheduleBoundaryDescription,optional"`
@@ -259,6 +271,7 @@ type dispatchSettings struct {
 	backupBucket                           string // the backup bucket's name, "" for the derived one
 	metricNamespace, backupMetricNamespace string
 	databaseName, databaseUser, schedule   string
+	databaseClientImage                    string // the bootstrap's and the restore's PostgreSQL client
 	protect, scheduleBoundary, disposable  bool
 	startService                           bool
 	scheduleBoundaryDescription            string
@@ -301,6 +314,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	}
 	if args.ExistingDatabaseServer != nil && args.DatabaseMasterSecretProtection != "" {
 		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection applies only to a database the component makes")
+	}
+	if err := checkAlarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil); err != nil {
+		return dispatchSettings{}, err
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
 		return dispatchSettings{}, core.InputErrorf("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move under a running Dispatch", args.Image)
@@ -416,6 +432,7 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		databaseName:          cmp.Or(args.DatabaseName, "dispatch"),
 		databaseUser:          cmp.Or(args.DatabaseUser, "dispatch"),
 		schedule:              cmp.Or(args.BackupSchedule, "cron(0 0 * * ? *)"),
+		databaseClientImage:   cmp.Or(args.DatabaseClientImage, postgresImage),
 		protect:               args.DeletionProtection == nil || *args.DeletionProtection,
 		scheduleBoundary:      args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:            args.Disposable,

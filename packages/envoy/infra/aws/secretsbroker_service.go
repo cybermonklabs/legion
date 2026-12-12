@@ -172,7 +172,10 @@ func (b *brokerBuild) build() error {
 	}
 	if b.args.AlarmTopicArn != nil {
 		b.alarmTopic = b.args.AlarmTopicArn.ToStringOutput()
-	} else if b.alarmTopic, err = newAlarmTopic(b.ctx, b.s.name, b.tags(""), b.child); err != nil {
+	} else if b.alarmTopic, err = newAlarmTopic(b.ctx, alarmTopicSettings{
+		name: b.s.name, encryption: b.args.AlarmTopicEncryption, tags: b.tags(""), ids: b.ids,
+		protect: b.s.protect, retain: !b.s.disposable, deletionWindow: keyDeletionWindow(b.s.disposable),
+	}, b.child); err != nil {
 		return err
 	}
 	if err := b.newKeys(); err != nil {
@@ -571,6 +574,12 @@ func (b *brokerBuild) newAlarms() error {
 	}, true); err != nil {
 		return err
 	}
+	if args := b.args; args.Tailnet != nil && (args.RunningTaskAlarm == nil || *args.RunningTaskAlarm) {
+		if err := b.alarmOn(s.logical("no-running-task"), "", noRunningTaskAlarm(s.physical("no-running-task"),
+			runningTaskAlarmDescription("The "+s.name+" broker's service", logGroup), b.cluster, b.service.Name), true); err != nil {
+			return err
+		}
+	}
 	l := b.lb
 	if l == nil {
 		return nil
@@ -671,7 +680,7 @@ func (b *brokerBuild) newBackup() error {
 		signIn := []core.Object{environment("PGHOST", host), environment("PGPORT", "5432"), environment("PGUSER", brokerBackupDatabaseUser)}
 		return core.PyJSON([]core.Object{
 			container(token, awsCliImage, brokerTokenScript, append([]core.Object{environment("AWS_REGION", region)}, signIn...), false, "", false),
-			container(dump, brokerPostgresDumpImage, brokerDumpHead+bundle+brokerDumpTail, append(slices.Clone(signIn),
+			container(dump, brokerPostgresImage, brokerDumpHead+bundle+brokerDumpTail, append(slices.Clone(signIn),
 				environment("PGDATABASE", brokerDatabaseName), environment("PGSSLMODE", "verify-full"), environment("PGSSLROOTCERT", rdsCABundleFile)),
 				false, token, false),
 			container(upload, awsCliImage, brokerUploadScript, []core.Object{

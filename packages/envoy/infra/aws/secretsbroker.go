@@ -102,6 +102,10 @@ type SecretsBrokerArgs struct {
 	DatabaseStorageAwsManagedKey bool                       `pulumi:"databaseStorageAwsManagedKey,optional"`
 	// The whole SQL the bootstrap runs as the master; a change to it reruns the bootstrap.
 	BootstrapSql string `pulumi:"bootstrapSql,optional"`
+	// DatabaseClientImage is the PostgreSQL client the bootstrap runs; unset, brokerPostgresImage,
+	// by digest. A tag is taken too: postgres:17.11-alpine keeps the image earlier versions ran,
+	// whatever the tag names when the task starts.
+	DatabaseClientImage string `pulumi:"databaseClientImage,optional"`
 	// The descriptions of the task's and the database's security groups and of the backup
 	// schedule's boundary policy, each of which replaces its resource when it changes; unset, the
 	// component's own words.
@@ -142,8 +146,16 @@ type SecretsBrokerArgs struct {
 	SignInDomain          string             `pulumi:"signInDomain,optional"`
 	SignInIssuer          string             `pulumi:"signInIssuer,optional"`
 
-	AlarmTopicArn  pulumi.StringInput `pulumi:"alarmTopicArn,optional"`
-	BackupSchedule string             `pulumi:"backupSchedule,optional"` // unset: cron(30 0 * * ? *)
+	AlarmTopicArn pulumi.StringInput `pulumi:"alarmTopicArn,optional"`
+	// AlarmTopicEncryption is how the topic the component makes is encrypted: key (unset) under
+	// <N>-alarms-key, which the component makes and lets CloudWatch alarms of the account publish
+	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
+	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
+	// RunningTaskAlarm (unset: true) registers <N>-no-running-task on a tailnet, where nothing else
+	// watches the broker's one task. False keeps the earlier alarms; behind the load balancer,
+	// broker-no-healthy-targets watches it.
+	RunningTaskAlarm *bool  `pulumi:"runningTaskAlarm,optional"`
+	BackupSchedule   string `pulumi:"backupSchedule,optional"` // unset: cron(30 0 * * ? *)
 }
 
 // SecretsBrokerAccessTagArgs is the session tag a key user's role must carry.
@@ -230,6 +242,7 @@ type brokerSettings struct {
 	name, iamPath, base, secretsPrefix, environment  string
 	metricNamespace, backupMetricNamespace, schedule string
 	metadataSid, bootstrapSQL, albDescription        string
+	databaseClientImage                              string // the bootstrap's PostgreSQL client
 	taskGroupDescription, dbGroupDescription         string
 	scheduleBoundaryDescription                      string
 	storageAwsManagedKey                             bool
@@ -266,6 +279,9 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
 		return fail("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move under a running broker", args.Image)
+	}
+	if err := checkAlarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil); err != nil {
+		return brokerSettings{}, err
 	}
 	switch {
 	case args.CertificateArn == nil && args.Tailnet == nil:
@@ -439,6 +455,7 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		schedule:              cmp.Or(args.BackupSchedule, "cron(30 0 * * ? *)"),
 		metadataSid:           cmp.Or(args.KmsMetadataReadsSid, "MetadataReads"),
 		bootstrapSQL:          cmp.Or(args.BootstrapSql, defaultBrokerBootstrapSQL),
+		databaseClientImage:   cmp.Or(args.DatabaseClientImage, brokerPostgresImage),
 		albDescription:        cmp.Or(args.AlbSecurityGroupDescription, "Internal load balancer of the secrets broker "+base),
 		taskGroupDescription:  cmp.Or(args.TaskSecurityGroupDescription, "The task of the secrets broker "+base),
 		dbGroupDescription:    cmp.Or(args.DatabaseSecurityGroupDescription, "The database of the secrets broker "+base+": admits its task alone"),

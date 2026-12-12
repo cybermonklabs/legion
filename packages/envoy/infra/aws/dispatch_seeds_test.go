@@ -96,6 +96,7 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 			a.ExistingDatabaseServer = nil
 			a.DatabaseMasterSecretProtection = v
 		}, testSeed, "policy"),
+		str("databaseClientImage", func(a *A, v string) { a.DatabaseClientImage = v }, "example.registry/"+lowerSeed+":16", "postgres:16.11-alpine"),
 		str("listener.listenerArn", func(a *A, v string) { a.Listener.ListenerArn = pulumi.String(v) },
 			"arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/"+testSeed, "arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/other"),
 		str("listener.loadBalancerArnSuffix", func(a *A, v string) { a.Listener.LoadBalancerArnSuffix = pulumi.String(v) }, "app/"+lowerSeed+"/1", "app/other/1"),
@@ -130,6 +131,10 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 		str("broker.eksClusterEndpoint", func(a *A, v string) { a.Broker.EksClusterEndpoint = pulumi.String(v) }, "https://"+lowerSeed+".internal.example", "https://other-eks.internal.example"),
 		str("broker.eksClusterCaData", func(a *A, v string) { a.Broker.EksClusterCaData = pulumi.String(v) }, testSeed, "other-ca-data"),
 		str("alarmTopicArn", func(a *A, v string) { a.AlarmTopicArn = pulumi.String(v) }, alarmTopicArn+"-"+testSeed, alarmTopicArn+"-other"),
+		{input: "alarmTopicEncryption", selects: true, set: func(a *A, s bool) string {
+			a.AlarmTopicEncryption = pick(s, testSeed, "none")
+			return a.AlarmTopicEncryption
+		}},
 		str("backupSchedule", func(a *A, v string) { a.BackupSchedule = v }, "cron("+testSeed+")", "cron(0 1 * * ? *)"),
 		str("taskSecurityGroupDescription", func(a *A, v string) { a.TaskSecurityGroupDescription = v }, "tasks "+testSeed, "other task group text"),
 		str("backupScheduleBoundaryDescription", func(a *A, v string) { a.BackupScheduleBoundaryDescription = v }, "boundary "+testSeed, "other boundary text"),
@@ -155,7 +160,7 @@ func TestDispatchRefusesASeedInAnyInput(t *testing.T) {
 			clean := row.set(args, false)
 			m, resp, err = constructDispatch(t, name, args)
 			require.NoError(t, err)
-			if !row.orders {
+			if !row.orders && !row.selects {
 				require.True(t, slices.ContainsFunc(carried(m, resp.State), func(s string) bool { return strings.Contains(s, clean) }),
 					"the clean value %q reaches the run", clean)
 			}

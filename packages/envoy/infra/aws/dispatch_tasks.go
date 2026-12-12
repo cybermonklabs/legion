@@ -12,12 +12,10 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// The images Dispatch's helper containers run besides Dispatch's own: the AWS CLI every container
-// that calls AWS runs, and the Postgres client the nightly dump runs, both by digest so nothing that
-// reads the whole database moves under it.
+// The image Dispatch's helper containers that call AWS run besides Dispatch's own, the AWS CLI, by
+// digest, as postgresImage, the client the nightly dump runs, is.
 const (
-	awsCliImage       = "public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
-	postgresDumpImage = "postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
+	awsCliImage = "public.ecr.aws/aws-cli/aws-cli@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4"
 	// defaultWebDist is the web app folder the asset copy reads when webDist is unset: the one the
 	// image serves by default.
 	defaultWebDist = "/srv/dispatch-web"
@@ -115,7 +113,7 @@ func (b *dispatchBuild) newRestore() error {
 		}
 		return core.PyJSON([]core.Object{{
 			{Key: "name", Value: container},
-			{Key: "image", Value: postgresImage},
+			{Key: "image", Value: b.s.databaseClientImage},
 			{Key: "essential", Value: true},
 			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
 			{Key: "command", Value: []string{script}},
@@ -295,7 +293,7 @@ func (b *dispatchBuild) newBackup() error {
 		return core.PyJSON([]core.Object{
 			{
 				{Key: "name", Value: dump},
-				{Key: "image", Value: postgresDumpImage},
+				{Key: "image", Value: postgresImage},
 				{Key: "essential", Value: false},
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
 				{Key: "command", Value: []string{script}},

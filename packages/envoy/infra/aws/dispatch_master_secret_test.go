@@ -2,8 +2,10 @@ package aws_test
 
 import (
 	"encoding/json"
+	"sync/atomic"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -18,6 +20,20 @@ func masterChildren(t *testing.T, mode string) map[string]pulumitest.Registratio
 	children, err := runDefaultDispatch(t, args)
 	require.NoError(t, err)
 	return children
+}
+
+func TestDispatchReadsApplyingIdentityOnce(t *testing.T) {
+	m := defaultDispatchMocks(t)
+	call := m.CallResult
+	var count atomic.Int32
+	m.CallResult = func(args pulumi.MockCallArgs) (resource.PropertyMap, error) {
+		if args.Token == "aws:index/getCallerIdentity:getCallerIdentity" {
+			count.Add(1)
+		}
+		return call(args)
+	}
+	require.NoError(t, runDispatch(t, m, minimalDispatchArgs(), false))
+	require.Equal(t, int32(1), count.Load())
 }
 
 func TestDispatchMasterSecretHasOneReader(t *testing.T) {
