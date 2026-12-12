@@ -120,22 +120,7 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionBound := !human && credentialProvesSession(caller)
-	bodyPresent := r.Body != nil && r.Body != http.NoBody && r.ContentLength != 0
-	legacyBody := bodyPresent
-	if human && bodyPresent && r.ContentLength < 0 {
-		var first [1]byte
-		n, readErr := io.ReadFull(r.Body, first[:])
-		legacyBody = n > 0 || (readErr != nil && !errors.Is(readErr, io.EOF))
-	}
-	if sessionBound && r.Body != nil && r.Body != http.NoBody {
-		body, readErr := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
-		legacyBody = len(body) > 0 || readErr != nil
-		var supplied actorInput
-		if readErr == nil && len(body) <= int(maxJSONRequestBytes) && json.Unmarshal(body, &supplied) == nil &&
-			supplied.Actor != nil && supplied.Actor.SameAs(caller) {
-			legacyBody = false
-		}
-	}
+	legacyBody := legacyDaemonDeleteBody(r, caller, human)
 	var input actorInput
 	if !human && !sessionBound && !s.decodeOptionalJSON(w, r, &input) {
 		return
@@ -165,6 +150,34 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("dispatch: announce a Legion setting removal", "project", project, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// legacyDaemonDeleteBody classifies ignored bodies without using them for attribution. A bearer
+// that proves no session still needs the body for its actor, so this function leaves it unread.
+func legacyDaemonDeleteBody(r *http.Request, caller model.Actor, human bool) bool {
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+		return false
+	}
+	if human {
+		if r.ContentLength > 0 {
+			return true
+		}
+		var first [1]byte
+		n, err := io.ReadFull(r.Body, first[:])
+		return n > 0 || (err != nil && !errors.Is(err, io.EOF))
+	}
+	if !credentialProvesSession(caller) {
+		return true
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxJSONRequestBytes+1))
+	if err != nil || len(body) > int(maxJSONRequestBytes) {
+		return true
+	}
+	if len(body) == 0 {
+		return false
+	}
+	var supplied actorInput
+	return json.Unmarshal(body, &supplied) != nil || supplied.Actor == nil || !supplied.Actor.SameAs(caller)
 }
 
 // legionProject is the {key} of the path, once it is a project key and a project of that key
