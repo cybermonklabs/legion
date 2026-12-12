@@ -90,8 +90,10 @@ func refuses(t *testing.T, rows []plant) {
 }
 
 // A host other than example.invalid, in a URL, an email or a text, is refused, naming the file,
-// the field and the host. A URL's host is its authority as a URL parser reads it, and a host
-// right after a bare @ is a host too.
+// the field and the host. A URL's host is its authority as the scan reads it. A URL whose host
+// reads as example.invalid is refused when anything follows that host but what hostEndRE lists,
+// naming the text that runs on from the host. A name right after a bare @, a `.` or a `\.` is a
+// host too.
 func TestTheGeneratorRefusesARealHost(t *testing.T) {
 	t.Parallel()
 	refuses(t, []plant{
@@ -114,6 +116,11 @@ func TestTheGeneratorRefusesARealHost(t *testing.T) {
 		{name: "a host after a URL's colon", file: "issue_comment-created.json", old: "You are totally right!", new: "see https://example.invalid:evil.com/x", names: []string{".comment.body", "(evil.com)", "(example.invalid:evil.com)"}},
 		{name: "a host after a URL's port", file: "issue_comment-created.json", old: "You are totally right!", new: "see https://example.invalid:8443.evil.com/x", names: []string{".comment.body", "(example.invalid:8443.evil.com)"}},
 		{name: "a host after a bare @", file: "issue_comment-created.json", old: "You are totally right!", new: "write to <name>@github.com or @api.github.com", names: []string{".comment.body", "(github.com)", "(api.github.com)"}},
+		{name: "a host after a URL's host and a backtick", file: "issue_comment-created.json", old: "You are totally right!", new: "use `https://example.invalid`.corp.mycompany.com/x", names: []string{".comment.body", "(example.invalid`.corp.mycompany.com)", "(corp.mycompany.com)"}},
+		{name: "a host after a URL's host and a ]", file: "issue_comment-created.json", old: "You are totally right!", new: "[https://example.invalid].internal.mycorp.io/y", names: []string{".comment.body", "(example.invalid].internal.mycorp.io)", "(internal.mycorp.io)"}},
+		{name: "a host after a URL's host and an escaped dot", file: "issue_comment-created.json", old: "You are totally right!", new: `^https://example.invalid\\.corp-internal\\.mycompany\\.com/`, names: []string{".comment.body", `(example.invalid\.corp-internal\.mycompany\.com)`, `(corp-internal\.mycompany\.com)`}},
+		{name: "a host after a URL's host and a |", file: "issue_comment-created.json", old: "You are totally right!", new: "https://example.invalid|corp.example.com/x", names: []string{".comment.body", "(example.invalid|corp.example.com)", "(corp.example.com)"}},
+		{name: "a host after a URL's host and a quote", file: "issue_comment-created.json", old: "You are totally right!", new: `https://example.invalid\"s-site.example.com/x`, names: []string{".comment.body", `(example.invalid"s-site.example.com)`, "(s-site.example.com)"}},
 	})
 }
 
@@ -156,9 +163,10 @@ func TestTheGeneratorRefusesAURLThatCarriesUserinfo(t *testing.T) {
 	})
 }
 
-// The scrub's URLs in text pass the scan: in parentheses, brackets or backticks, as a markdown
-// autolink, in upper case, with a path or a port, or followed by a comma, a semicolon, an
-// exclamation mark or a sentence's period. So do its SSH URLs and git addresses.
+// The scrub's URLs in text pass the scan: in parentheses, brackets, angle brackets, quotes or
+// backticks, as a markdown autolink, in upper case, with a path, a port or both, or followed by a
+// comma, a semicolon, an exclamation mark, a question mark or a sentence's period, a closing
+// parenthesis before the period included. So do its SSH URLs and git addresses.
 func TestTheScanPassesTheScrubsURLsInText(t *testing.T) {
 	t.Parallel()
 	doc, err := decodeJSON([]byte(`{"text":"See (https://example.invalid), then https://example.invalid; and https://example.invalid, too",` +
@@ -166,7 +174,9 @@ func TestTheScanPassesTheScrubsURLsInText(t *testing.T) {
 		`"ssh":"ssh://git@example.invalid:22/o/r.git","git":"git@example.invalid:o/r",` +
 		`"cased":"See (https://example.invalid), then https://EXAMPLE.INVALID/x; and https://example.invalid, too.",` +
 		`"exclaimed":"Done: https://example.invalid! ok? https://example.invalid:8443.","path":"(https://example.invalid/x)",` +
-		`"autolink":"[https://example.invalid](https://example.invalid)"}`))
+		`"autolink":"[https://example.invalid](https://example.invalid)",` +
+		`"angled":"<https://example.invalid>","quoted":"\"https://example.invalid\"","asked":"https://example.invalid?",` +
+		`"closed":"(https://example.invalid).","ported":"https://example.invalid:8443/x"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
