@@ -10,7 +10,6 @@ package testpg
 import (
 	"context"
 	"net/url"
-	"os"
 	"testing"
 
 	"github.com/docker/docker/api/types/container"
@@ -49,9 +48,6 @@ const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // a server needs no runtime.
 func URL(t testing.TB) string {
 	t.Helper()
-	if server := os.Getenv(databaseURLEnv); server != "" {
-		return databaseOn(t, server)
-	}
 	return containerURL(t)
 }
 
