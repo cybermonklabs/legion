@@ -1703,6 +1703,12 @@ An issue is embedded whole, through its own `embeddings` row, and a document, an
 So the seed gives a vector to every other issue in plan order and, for every other document, ask, comment and message in plan order, to its first window by id, which it reads back after writing the windows (`refs.WriteDocumentWindows`, `refs.WriteItemWindows`); an owner with no window gets none.
 That is about 285,000 vectors at `--scale 1`, the count the rule before windows gave (a vector for half the rows of each kind), and every window arm of meaning search has rows to read.
 
+The largest project also holds Legion history: observations, plans, runs, titled session events, stored facts and filings.
+At `--scale 1`, its admission page covers 2,240 issues, 940,800 observations, 26,880 runs and 1,494 plan nodes.
+`TestTheLargestProjectsAdmissionPageAtScaleOneIsAtLeastProductions` checks these counts against the layout the writer uses.
+The initial `issue_facts` values are stand-ins, not facts computed by the consumer.
+Before timing an admission move, run an untimed settling pass and preserve its resulting rows as the starting state for each timed pass.
+
 ```sh
 cd packages/envoy
 go run ./cmd/dispatch-seed --database-url <url> [--profile expert-press] [--scale <f>] [--no-migrate]
@@ -1721,7 +1727,7 @@ it writes fixed keys, so a second run over the same rows would fail halfway thro
 
 It calls the server's own indexers over what it writes
 — `refs.PlanBlocks` for each document's latest version, `refs.IndexItem` for each comment's and message's blocks, `refs.PlanAskParts` for each ask's parts (its question, its options and the answer it holds), the two plans run by the seed's own transaction as a batch of their own (`store.RunWrite`), since it joins no write phase of the server's
-— and then settles the state those writes leave owed, so a Dispatch server started on the seeded database rewrites none of it:
+— and then settles the document and delivery state those writes leave owed:
 the block index, the item blocks, the task counts, the reference excerpts, the event publication, the `document_search` fill's record (`store.Store.FillDocumentSearch`, the server's own pass) and the search table are all already done (the seed drains `search_items_queue` with the worker's own batch, `store.Store.DrainSearchItemsQueue`, where the schema holds that queue), and the per-owner `last_seq` counters match the seeded events, so the first comment, ask, message, upload or title edit written to a seeded issue does not fail the unique `(issue_key, seq)`.
 A server's first boot still runs, from their start, the boot passes the seed does not settle, and none of them writes a `document_search` or search table row: among them the `session_titles` fill, the embeddings `project_key` fill, the text tree fill, the refs forms index and the coverage counts fill.
 Every ask is written with its `ask.opened` event, in the ask's own transaction as the create route writes it, because every read of an ask resolves that event and fails the whole request when the ask has none, which would answer 500 on the ask lists, the ask read, the Inbox and an issue's `open_asks`.
@@ -2190,16 +2196,14 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Leased work includes the sixteen loops above, CI reconcile among them, and CI verify (`ci-verify`), taken only by a pass with a request to answer.
-  Each delivery or Legion state durable has its own take-over lease.
-  The two fills, the boot's one-time parent status fix (`parent-status-fix`, `api.RunParentStatusFixAtBoot`), merge window reconcile (`merge-window-reconcile`) and evaluator (`merge-window`) also take leases.
-  The [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) reserves one connection per leased caller, two more per held durable, and two for the keyword fill's hold.
-  Each caller reserves its connection by name at boot, and `store.LeaseCallers.Complete` refuses startup unless the reservations equal `store.LeasePoolSize`.
-  `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's size and lists its callers.
-  The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
-  the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
-  the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
-  the comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) says which loop is which and why.
+  The [store package](../../internal/dispatch/store/) defines the lease pool and its boot-time connection reservations.
+  Startup refuses to serve unless `store.LeaseCallers.Complete` finds that the reservations match the lease pool's size.
+  The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the pool sizes.
+  The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below).
+  The task progress reconciliation claims its own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below).
+  The [embedding queue package](../../internal/dispatch/embedqueue/) defines how embedding and coverage workers coordinate across processes.
+  The search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below).
+  The comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) says which loop is which and why.
 
 - The parent status fix runs once per database, at boot, before the server listens.
   With `DISPATCH_PARENT_STATUS_RULE=on`, the boot runs it after every caller of the lease pool has reserved its connection, and before it starts the events outbox, any background loop or the HTTP listener (`api.RunParentStatusFixAtBoot`, `cmd/dispatch/startup_application.go`).
@@ -2402,11 +2406,13 @@ During the roll that releases this behaviour, processes of the earlier build beh
 
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
-**Each process holds its own connections, so a second process doubles them.**
-The code fixes each pool's size (`internal/dispatch/store/pool.go`) and defines `store.ConnectionsPerProcess` as the most connections a process opens, as shown in the [pool sizes and total](https://cybermonklabs.github.io/legion/dispatch/reference/limits/).
+**Each process holds its own database connections.**
+The [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) give the pool sizes and maximum connections per process.
 
-Before the second process starts, size `max_connections` for the [connection limit for two processes (`2 * ConnectionsPerProcess`)](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) plus the connections of everything else that uses the database.
-The default Postgres limit of 100 is below the limit for both processes.
+Before scaling or rolling, size `max_connections` for every process that can hold connections at the same time.
+Include surge pods, terminating pods, PostgreSQL's reserved slots and other database clients.
+The [deployment component](../../infra/README.md#gcpdispatch) defines the rollout and shutdown controls.
+Increase database capacity before starting processes whose combined connection demand would exceed it.
 
 Those sizes are every deployment's.
 Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which is refused without `DISPATCH_TEST_HOOKS=1`, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
@@ -2702,20 +2708,16 @@ So turn on the file store, or change the embedder, no sooner than the release af
 
 ## Background loops
 
-Dispatch's background loops come in three shapes, so that a database nobody writes costs them nothing except where GitHub gives them no change to wake on.
-The comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) states the classes.
+Dispatch's background loops use notifications and due times to avoid unnecessary scans.
+The classes below describe when passes run.
+Each worker's package documents periodic coordination and other idle database work.
 
 **Woken loops** run a pass at start and then only when a Postgres notification says their work may have changed, or when a due time their last pass asked for comes round.
-With nothing written and nothing due they hold no timer and send no statement.
+These wakes avoid polling for new work.
 The loops that run passes (`duty.RunWoken`) start two passes no closer together than a gap of their own: for the four that replaced a ticker (the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes) the period of that ticker, so under load each runs no more often than it did; the Legion facts consumer, which replaced none, states its own below and in its package.
 
-- The embedding queue (`embedqueue.Run`) scans when a write enqueues a row:
-  the issue trigger's `embeddings_enqueue` (migration `0151`) and each indexer's `embeddings_enqueue_window` (migration `20261102233625`) notify `dispatch_embeddings` for a new row or a text whose hash changed, and a write that leaves the text as it was notifies nothing.
-  The `embeddings` rows the coverage pass writes wake it in process.
-  Scans start at least 5 s apart.
-  After each scan it reads when the earliest pending row falls due (a failed row's retry, or another process's claim lapsing after its two minutes) and arms one timer for it, never sooner than 5 s away.
-  A throttled batch waits 5 s plus its backoff before the next.
-  It takes no lease: its claim keeps two processes' scans off each other's rows, and only a process whose embedder has the one active identity claims or embeds anything (Search, below).
+- Embedding work wakes when text is queued or retry work falls due.
+  The [embedding queue package](../../internal/dispatch/embedqueue/) defines its pacing, coordination and idle database work.
 
 - The reference excerpt reconciliation (`docs.Service.RunReferenceExcerptReconciliation`, lease `reference-excerpts`) is woken by a row trigger on `refs` (`0153`) that notifies `dispatch_excerpts_owed` for each document mention left owed an excerpt, whichever build or command wrote it (`rebuild-refs` included).
   Batches of 20 documents start at least 2 s apart, the next as soon as that allows while a full batch leaves documents it can still record.
@@ -2764,7 +2766,7 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   An event or suggestion less than 60 s old waits for a later pass, which the pass asks for as its due time, so an agent's writes within a minute are judged together.
   The first pass on a database, whose cursor is null, judges every pending suggestion once, as every pass of the release before it did.
   A failed pass is retried a minute later.
-  Like the embedding queue, it takes no lease:
+  It takes no lease:
   the cursor row each page holds is what serialises two processes woken by one commit, the first pass included, since the row is there from `0154` with a null `event_id`.
   The second process's page waits on the row and then reads the cursor the first advanced, so it judges what the first did not rather than the same page twice, and no wake is given up to another process's pass.
 
@@ -2786,7 +2788,19 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   No gap holds a pass a change woke: a change that commits while a pass runs earns the one pass after it, which starts as soon as the running one ends, so a row stands at most the pass running when the event that moved it committed, a lease retry (`legionfacts.PassRetry`) and its own pass behind that event, from the moment the safe horizon can pass it.
   A row holds its issue's facts closed at the newest input they read and how fast each grows after it (`as_of`, `growth`), so a pass that computes an issue whose inputs did not move writes nothing, and a read closes each open part at its own clock (`legionfacts.Row.At`).
   A project the running build has not read whole is read whole once (`issue_facts_computed`).
-  A pass writes its rows and its cursors in one transaction, and their triggers record each changed row's change in the change log's outbox (`delivery_changes_pending`, `20261117100001`), taking no lock; the pass moves every pending change into `delivery_changes` right after its commit (`delivery.DrainPending`), a batch of at most 250 rows a transaction.
+  Each page writes its rows and its cursors in one transaction.
+  Their triggers record each changed row in the change log's outbox (`delivery_changes_pending`, `20261117100001`), taking no lock.
+  After the commit, the page moves every pending change into `delivery_changes` (`delivery.DrainPending`), at most 250 rows per transaction.
+
+  - Before it reads the horizon, each pass logs `dispatch: Legion facts pass started` at Info level with `started`.
+    When it returns, it logs `dispatch: Legion facts pass` with the same `started`, including when it fails.
+    `took` measures start to return, including the drain of pending changes.
+    `failed` states whether the pass returned an error.
+    `events` counts events in committed pages.
+    `max_event_age` is the largest interval from a committed page's oldest event's `created_at` to that page's commit.
+    `events_cursor` is the events cursor after the last committed page, or the initial cursor if no page committed.
+    It is 0 if a failure prevents the first cursor read.
+    A pass with no committed events reports `events=0` and `max_event_age=0s`.
 
   - The consumer reads an issue's plans and its runs with no cursor: a plan write (`workflowstore.PutPlan`) appends no event and sends `dispatch_workflow_plans` with its issue's key at its commit, where it appended a tuple, a run write (`workflowstore.PutStep`) does the same on `dispatch_workflow_runs`, and the next pass computes that issue as it computes an event's issue, with the issues above and below it (`legionfacts.WorkflowSignals`).
     A run moves the row where its step is of a role the deployment defines: the run starts that step, and a run that failed and returned its task sends the issue back (`sent_back`).
@@ -2835,12 +2849,9 @@ A process that finds it held tries again
   This drain is that boot's: it moves what such a write left while no process was alive, logs `dispatch: moved the delivery changes left pending into the change log` with `moved=<n>` when it moved any, and its own notification wakes every hub listening by then.
   A drain that fails is logged and the boot goes on, since the hub and the Legion facts passes drain again.
 
-- The embedding coverage pass (`embedqueue.Cover`, Search below) runs at start, with no lease, on a process with an embedder.
-  A coverage pass that fails runs again whole every `identityRecheckInterval`, plus up to a tenth again, until it succeeds.
-  After a coverage pass that succeeds, only its identity steps and the step that records issues' inputs (`recordIssueSources`) run again:
-  at once when this process's queue first embeds successfully after the pass skipped the identity steps for a canary the embedder did not answer, and every `identityRecheckInterval` (10 minutes, plus up to a tenth again) for as long as the process runs, so a vector an old-configuration process commits during a roll is dropped, and the inputs of an issue edited since the run before are recorded, so the refresh of its state row stops building and hashing its text.
-  Only the process whose embedder has the active identity drops or re-admits anything;
-  a process whose identity is not active sends no canary and looks again on the timer, since the identity it is configured with becomes active once no live process carries the one before it.
+- With an embedder configured, Dispatch repairs embedding coverage automatically after the process registers.
+  No manual backfill is required.
+  The [embedding queue package](../../internal/dispatch/embedqueue/) defines repair timing, identity checks and coordination.
 
 - The task progress reconciliation (`docs.Service.RunTaskProgressReconciliation`) counts every issue whose stored task count is not its latest version's.
   Every version write records its count in its own transaction, so nothing makes new drift while the process runs but a row another writer held during the pass:
@@ -2982,18 +2993,16 @@ A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass siz
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
 
-**The coverage counts loop** (`embedqueue.RunCounts`, Search below) has none of the three shapes above.
-Every process runs it, with an embedder or with none, from the moment the server listens and the registry admits the process, so no start waits for it:
-it fills the coverage counts where no fill has ended, then folds the writes' delta rows into them every 10 s, plus up to 1 s, and recounts them, each recount starting 11 minutes less `coverageRecountTimeout` after the one before started (with a jitter while that bound is under a minute), so a write the triggers missed is counted within 11 minutes.
-Each fill, fold and recount takes one advisory lock inside its own transaction, so two processes' runs take turns rather than lease the work.
+**Coverage maintenance** starts after the server listens and the registry admits the process, with an embedder or with none.
+No startup waits for a coverage count.
+The [embedding queue package](../../internal/dispatch/embedqueue/) describes reconciliation and failure handling, and the [store documentation](../../internal/dispatch/store/README.md) describes the schema.
 
 **The keyword fill** (`textversions.Run`) is a held duty, not a loop woken per pass, and it has none of the three shapes above.
 It writes `search_text_versions`, the keyword table of each past version of the searchable text, from the event log (Search, below).
 One process at a time holds its `duty.Hold`, named `search-text-versions-fill`, and fills the table for as long as it serves.
-A lease taken per pass would move the fill from one process to another at each pass, and the pause below reads only the answers reads of the process that writes.
+The hold keeps one process responsible for the fill across passes.
 The fill starts only after the server listens and the registry of live server processes admits this process (Running more than one process, above).
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.
-A process that the registry has not admitted serves no answers read, so the pause below would read nothing.
 `DISPATCH_SEARCH_FILL=off`, read once at boot, defers the fill: the process starts no fill, takes no hold, writes no row of the table or its cursor, and logs `dispatch: the keyword fill is deferred; this process fills no keyword table` once (`setting=DISPATCH_SEARCH_FILL value=off`).
 The same line says whether each table holds a row: `search_text_versions_rows` and `search_text_versions_fill_rows`, each `none` or `some`, read by `select exists(select 1 from public.<table>)`.
 The read reads no column and stops at the first visible row, but it may scan dead rows before that one; the statement timeout below bounds that.
@@ -3031,11 +3040,10 @@ A search at a past time reads the table only at a cut the fill has reached ("A s
   An event write that rolls back ends with no notification, so nothing else wakes the fill for the events that wait behind it.
   A fill that is caught up holds no timer and sends no statement except the renewal of its hold.
 
-- Before each batch the fill asks `sessionanswers.Latency`, which times the answers reads (`GET /api/v1/agents/{session_id}/answers`) that this process serves.
-  The route times each read from the moment it enters the route's handler chain, as the access-log line times it.
-  The fill pauses while a read that took longer than 800 ms ended within the last 10 s, and while a read has run longer than 800 ms and has not ended.
-  It asks again each second, and it continues when neither condition has held for 10 s.
-  A batch that runs while a read becomes slow commits, and the pause holds back the next batch.
+- The fill pauses between batches to protect requests under load.
+  The pause never interrupts a running batch.
+  The [text version package](../../internal/dispatch/textversions/) defines the pause signal and when the fill continues.
+  The [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) lists the fill's controls.
 
 - The cursor row is the one row of `search_text_versions_fill`: every event at or below its `event_id` has its rows.
   The fill creates the row when it finds none.
@@ -4127,6 +4135,9 @@ A failed pass is logged at ERROR and runs again about 30 s later; a progress row
 Once both fills' records read `done`, a listing of the present that names an `advances` key (`GET /api/v1/issues` and `GET /api/v2/issues`, unpaged or paged, pinned or not) sends the resolved text, which takes each row's repository, priority and component owner from `issue_resolved` and climbs no listed row's chain; only the priority filter keeps its own walk from its candidates (`issuePriorityFilterTerms`), as in every text (`listingResolved` in `internal/dispatch/api/issue_queries.go`).
 Until then it sends what the release before sends: the stored text once `priority_members`' fill is done, which walks each row's chain for its other values, else the walking text; a listing that names no `advances` key, and a listing at a cut (`as_of`), keep the walking texts, since the table holds the present alone.
 The texts answer the same bytes (`TestAPriorityListAnswersAsTheMergeBaseAnswers`, `TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheResolvedFill`, `TestAPriorityListAnswersAlikeWhileTheResolvedFillRuns`).
+The general resolved listing and indexed pages materialize one narrow, statement-local `listed_resolved` term for their subjects: issue key, resolved priority and its source, repository and depth flag, and component owner.
+Both the component-owner terms and the priority/repository join read it, so they share one read of `issue_resolved` under the statement's snapshot, not a cross-request cache.
+The complete indexed single-priority listing instead attaches those columns directly from `issue_resolved` to its `priority_page` term (`priorityPageAllQuery`), which its component-owner terms and final select read.
 A process reads the record at its first such listing, again at most once a second while it reads not done, and keeps a done answer for its life.
 `graphcensus.CensusIssueResolved` compares the table with the listing's walks (`refs.IssueChainTerm` and the terms over it) in one repeatable-read transaction: it prints `census: issue_resolved table=N walk=N table_md5=… walk_md5=… only_in_table=N only_in_walk=N`, up to 20 rows of each kind of difference, and then `census: issue_resolved ok` or `census: issue_resolved REFUSED (N difference(s))`.
 The tests run it; the `census` subcommand does not.
@@ -4194,7 +4205,21 @@ There a status outside the lifecycle, which only a direct write of the database 
 Once the fills of the membership, of the fields and of the order read `done`, a page of one priority's issues and nothing else (`GET /api/v1/issues?advances=<id>` with no key but `open`, `limit`, `offset` and `after`) reads that priority's entries of the index in the listing's order with no sort, from the first entry at an offset or from the row after its cursor, stops once it holds `limit` and one more, joins `issues` for the page's keys alone, and counts its `total` as an index-only scan of the same entries (`priorityPageQuery` in `internal/dispatch/api/priority_page.go`).
 At an offset it still reads the entries before the page, and a page of open issues reads the closed entries it skips, so a page near the end of a priority's open issues can read every closed entry after them.
 On the corpus of production's counts, the first and the next page of 200 of the largest priority's open issues each read 201 rows of the index with no sort, under a custom and a generic plan alike, and the count fetched no row of the table's heap (`TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex`).
-It answers what the listing's text answers, which every other listing still sends (`TestAPriorityPageAnswersAsTheGeneralListing`), and until the server has read the three fills done the page sends the listing's text too.
+It answers what the general listing's text answers (`TestAPriorityPageAnswersAsTheGeneralListing`).
+The indexed single-priority listing and its pages use the same resolution terms and statement builder (`priorityPageQuery`).
+With no page requested, `/api/v1/issues?advances=<id>` and its `open` form read every matching member in the stored order, without a limit and with the same columns and resolution joins.
+The builder also serves `/api/v2/issues`' corresponding offset pages, keeping that version's envelope and default limit.
+It filters by the one priority and `open` alone, so unrelated filter arms do not reduce the generic plan's membership estimate.
+The complete listing compares issue, primary-artifact and component-owner keys in byte order (`collate "C"`), as the component-member set read already does.
+The database's collation is deterministic, so these comparisons keep the same equality.
+They cannot use default-collation key indexes for repeated probes when the generic plan underestimates the complete list.
+Pages keep their default-collation joins and can use indexed lookups for their few rows.
+The scanner reuses one request-local row and scan-target list, clearing the row between scans while each returned summary keeps independently owned data.
+It reserves result capacity from the complete count, capped by the page's limit and remaining count when paged.
+It sorts summaries in place by their statement-assigned positions, with comparisons that read only those positions.
+The primary-artifact join keeps `is_primary` and its unique index, but does not repeat a subject-membership test: its join to each listed issue already restricts it to that issue.
+An issue with no primary artifact still answers an empty artifact id, and a missing resolution row keeps the left joins' nulls and the project's repository fallback.
+Other filters and every historical read keep the general text, and until the server has read the membership, fields and ordering fills done these listings send the general text too.
 Only the page's own statement answers `next_after`, so until then a page that more rows follow carries none, and a caller pages it by `total`, `limit` and `offset` (`GET /api/v1/issues`).
 A page read from a cursor answers `offset` 0: its issues are the rows after the cursor's row, not those at `[offset, offset+limit)`.
 `graphcensus.CensusPriorityMembers` compares the two values of each row with its issue's beside the seven.
@@ -4552,13 +4577,21 @@ A failure stops the boot (`slog.Error`, then exit 1): this release reads titles 
 The operator follow-up is the wait for the migrations and the fill on the first boot of this release:
 `packages/envoy/scripts/session-titles-scale.sh` times the four migrations and the fill together on 1.5 million titled session events, more than 1.25 times production's newest event id on 2026-11-24, and they end inside the 60 s that leaves the compose deployer's 90 s room for the rest of the boot.
 
-Migration `20261126203311_delivery_run_jobs_failed` builds `delivery_run_jobs_failed` on `delivery_run_jobs (repo, run_id) where conclusion = 'failure'`, the failed jobs alone.
-The Delivery reads of a deploy run's jobs name the jobs they read (`delivery.ListRunJobsForRuns`, `name = any($3)`, a descent of the primary key for each run and name), where the read with no name read every job of each run, 660 ms a call at ten times the stated run rate.
-The timeline lists each deploy run with its failed jobs and the job that failed first, which can be any job the run holds, so it reads each run's production jobs by name and its failed jobs through this index (`delivery.listRunJobsFailedForRuns`), whose read grows with the runs' failures and not with every job they ran.
-The predicate is the read's own `conclusion = 'failure'`, written into its statement rather than bound, so the planner proves the index under a generic plan too.
-The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because the intake and the reconcile write `delivery_run_jobs` on every job listing: a concurrent build takes `SHARE UPDATE EXCLUSIVE`, which no read or write of a job waits for.
-A failed build leaves an INVALID index of that name, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
-An ordinary index refuses and rewrites no row.
+Migration `20261211100639_delivery_run_jobs_failing` builds `delivery_run_jobs_failing` on `delivery_run_jobs (repo, run_id) where conclusion in ('failure', 'timed_out')`.
+It holds the stored job conclusions in `cievidence.ClassFail`, including timed-out jobs in the timeline's failed-job list and root-cause selection.
+`delivery.runJobsFailedForRunsQuery` derives the literal set once from `DeliveryJobConclusions` through `cievidence.Conclusion.Class`, so a generic PostgreSQL plan can prove the partial index's predicate without knowing the request's bound values.
+The named-job read still uses `delivery_run_jobs_named`; the separate failed-job read grows with the runs' failures, not with every job they ran.
+`TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan` checks the migration predicate's membership against the class table and the SQL read for every stored conclusion, and requires the new index in a forced generic plan.
+
+Migration `20261211125128_drop_delivery_run_jobs_failed` drops the superseded `delivery_run_jobs_failed` index in the same release, after the replacement builds.
+The earlier release's literal `conclusion = 'failure'` implies the replacement predicate, so its unchanged read can use `delivery_run_jobs_failing` and still answer failures alone.
+`TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale` checks that earlier statement's exact answers and indexed custom and generic plans over 20,000 runs and 100,000 jobs.
+The drop runs `concurrently`, outside a transaction, taking `SHARE UPDATE EXCLUSIVE` on `delivery_run_jobs` and `ACCESS EXCLUSIVE` on the index alone, so ordinary reads and writes can continue while it waits for older transactions.
+`IF EXISTS` makes a retry after a failed version record drop nothing; if an interrupted drop leaves the old index INVALID, the next attempt finishes dropping it.
+The new index builds `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), under `SHARE UPDATE EXCLUSIVE`, so ordinary reads and writes can continue.
+The build reads the table twice and waits for older transactions; the runner bounds its lock waits (`pgmigrate.IndexBuildLockTimeout`).
+If a failed build leaves an INVALID index of the new name, the runner drops it with `DROP INDEX CONCURRENTLY` before building it again on the next attempt or boot.
+This non-unique index refuses and rewrites no row.
 
 Migration `20261117100023_delivery_run_jobs_named` builds `delivery_run_jobs_named` on `delivery_run_jobs (repo, name, run_id)` with `include (started_at, completed_at, conclusion, apply_step, apply_step_conclusion)`.
 `delivery.ListRunJobsForRuns` reads deploy jobs by name through this index in an index-only scan, which skips heap pages that the visibility map marks all-visible.
@@ -5351,16 +5384,10 @@ The two orders give a different text only where text the ask-block pattern match
 Where the parser reads the joined run as words, as it reads `a_a_…`, both texts give the same vector; where it reads the run as one host name, email address, path or URL, the vector differs in that run's lexemes and in the positions of the words after it, and such a row keeps its vector until its document's next version.
 While the release before this one still serves, its related-item check and duplicate check build that text in the old order, so for such a text they compare with a vector built in the other order.
 
-Migration `20261124011834_search_coverage_counts` creates the counts `GET /api/v1/search/coverage` reads and the triggers that keep them in each write's own transaction ([Search](#search)).
-`search_coverage_counts` is the folded base, one row per class (`kind`, `model`, `matched`, `dead`) with how many items it holds;
-`search_coverage_deltas` holds one row per class a write statement moved, which the counts loop folds into the base, with `autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 10000`, since each fold leaves every row it folds dead while the table's live rows stay near zero;
-`search_coverage_issues` holds each issue's row of the report, with two partial indexes the route reads the oldest lacking issue from;
-and `search_coverage_filled` holds the one row a fill inserts when it ends, which the migration does not insert, so the counts are not filled until a fill of this release has ended.
-The triggers are ordinary ones, so a write under `session_replication_role = replica` fires none of them and the next recount follows it.
-On `embeddings` three statement triggers, after insert, update and delete, write one delta row per window class a statement moved and refresh the state row of each issue whose row the statement wrote, an update only where it changed `embedding is null`, `embedded_hash`, `model`, `dead` or `pending_since`, so the queue's claims, which move `next_attempt_at` alone, refresh nothing;
-`components`, `artifact_versions`, `check_results` and `handoffs` each carry two statement triggers, after insert and after delete;
-row triggers on `issues`, `artifacts` and `artifact_versions` refresh the state row of the issue a write concerns, and one on `search_coverage_issues` writes the delta rows of an issue's class;
-and each of the seven counted tables carries one trigger after truncate.
+Migration `20261124011834_search_coverage_counts` introduced the base, delta, issue-state and fill-marker tables for search coverage, with triggers that maintained them in each write's transaction.
+The migration's `embeddings` triggers ignored updates of `next_attempt_at` alone.
+The triggers are ordinary ones, so writes under `session_replication_role = replica` need later reconciliation.
+The [store documentation](../../internal/dispatch/store/README.md) and [embedding queue package](../../internal/dispatch/embedqueue/) describe the current storage and maintenance.
 `create trigger` takes `SHARE ROW EXCLUSIVE` on its table, and the migration holds each lock to its commit
 — reads are not held, writes of that table wait for the commit
 — for as long as its catalog writes take, since it reads no row.
@@ -5377,8 +5404,8 @@ The release before it neither reads nor writes the new tables, and the triggers 
 rolled back past it, the triggers stay and write delta rows that no process folds, a few for each write statement, until a release with the counts loop runs again.
 
 Migrations `20261124011835_embeddings_window_unembedded_since` and `20261124011836_embeddings_window_embedded_since` create `embeddings_window_unembedded_since` on `embeddings (kind, dead, pending_since)` and `embeddings_window_embedded_since` on `embeddings (kind, dead, model, pending_since)`, and `20261124011837_drop_embeddings_window_embedded` and `20261124011838_drop_embeddings_window_unembedded` drop `20261118011208`'s `embeddings_window_embedded` and `20261118011258`'s `embeddings_window_unembedded` behind them.
-The coverage route reads kept counts (`20261124011834`), and its oldest lacking age is no count:
-it is the earliest `pending_since` of a window item neither current nor dead, which the route reads for each window kind as the first entry of `kind = k and not dead` in the unembedded half, and in the embedded half of `kind = k and not dead and model is null` and of `kind = k and not dead and model = m` for each model other than the identity's that the kind's counts name, one probe each, whatever the corpus holds.
+These indexes were introduced to read the oldest lacking window age from `embeddings`.
+The [embedding queue package](../../internal/dispatch/embedqueue/) defines the current coverage read paths.
 Each new index's predicate is the old one's word for word, so the release before this one, whose coverage statement ORs the two predicates, reads the window rows through a BitmapOr of the two new indexes, and the drops land in the same release.
 Each build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`):
 it takes `SHARE UPDATE EXCLUSIVE` on `embeddings`, which no read or write of the table waits on, for two passes over the table and a wait for every older snapshot between them.
@@ -6202,7 +6229,9 @@ A personal token reads what its own list lets it read, and that list names no pr
 Search covers issue titles, the latest settled document text, comments, asks (questions, option labels and descriptions, free-text answers and the options an answer chose), and messages.
 An issue's own vector carries its key and its title at weight `A`, as `0088` left them, and the markdown of the latest version of its primary document at weight `C` (`20261105145242`), so an issue whose title holds none of its spec's words is still found by them, and below every issue whose key or title holds them:
 `ts_rank_cd`, which ranks every keyword arm, scores `A` at 1.0 and `C` at 0.2.
-The spec is read as the document arm reads that same document, through `search_document_text`, and a new version of it re-indexes its issue through `20261105145243`'s trigger on `artifact_versions`, as `0140`'s queues the issue's embedding.
+The spec is read as the document arm reads that same document, through `search_document_text`.
+A new spec version refreshes the issue's keyword index and schedules embedding work.
+The [store](../../internal/dispatch/store/README.md) and [embedding queue](../../internal/dispatch/embedqueue/) packages define enqueueing.
 An ask hit's excerpt is cut from that same indexed text (the question, then `ask_search_suffix`), never from the options' raw JSON, and the hit carries `ask`, where the ask stands when the search ran:
 `open`, `answered` with its latest answer, or `resolved` with its resolution and, when anyone answered it, the last answer it had, which for an ask that document settlement retracted while it was answered is read from its `ask.answered` events, since its row keeps none.
 Live document text takes up to the 2 s settle delay to appear in search results.
@@ -6288,94 +6317,46 @@ then, and whenever the query's embedding fails, a search answers by keyword alon
 A local harness embeds without a model service:
 `DISPATCH_DEV_EMBEDDER=1`, which the server reads only beside `DISPATCH_DEV_SIGNIN=1`, hashes a text's words into a vector in the process (`embed/dev.go`), so two texts rank near each other by the words they share and nothing else.
 Each vector records its embedder's identity in `embeddings.model`, `us.cohere.embed-v4:0` on Bedrock and `azure:<endpoint host>/<deployment>` on Azure, and search compares a query vector only with stored vectors of its own identity.
-An issue's write enqueues its text through its table's trigger (0073, as 0140 replaced it) in the same transaction.
-Every other kind is embedded in windows of its blocks, written through `embeddings_enqueue_window`, which also deletes the owner's windows the new set does not name.
+An issue's embedding text joins its title with its latest primary document version, or uses its title alone while the document is blank.
+The [store documentation](../../internal/dispatch/store/README.md) and [embedding queue package](../../internal/dispatch/embedqueue/) define enqueueing.
+Other embedded content uses windows of its blocks.
 No write writes them: a document's version write and a comment's, a message's or an ask's own write record the blocks and mark their owner owed its windows in the same transaction, and the block-index tick's window arm writes them within a tick, in a transaction of its own.
 So a write holds its owner's lock for its own rows alone, and a comment's and a document's windows appear one reconciliation tick after the write rather than within it.
 A search at a past time reads those windows by meaning; until comments and documents have vector indexes of their own, a search of the present reads only the windows of the comments and documents its keyword arms find, within a window budget (**A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows**, above).
 A window holds at most 1,200 characters of block text, a heading starts a new one, and its text is the context that gives those blocks their meaning - the document's title and the heading above, the issue's title for a comment or a message, the question for an ask's part - and then the blocks themselves, so a passage at the end of a long document carries a vector of its own.
 The block-index tick (Background loops, above) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
-An issue's text is its title and its spec, the latest version of its primary document (its title alone while that is blank), and a new version of the spec queues the issue again through `0140`'s trigger on `artifact_versions`, so meaning search, and the related-item check below, find an issue with a terse title by what its spec says.
-A server with an embedder also runs a coverage pass (`embedqueue.Cover`) when it starts, once its process has registered (below), so a deployment runs nothing by hand to embed what it already holds:
-the pass adds a row for every searchable issue that has none (one written before the trigger existed, or with it off, as a restore or a replication writes), points a row whose issue's text changed with the trigger off at the current text, records, for every issue whose row then holds its current text, the inputs that text was built from (`recordIssueSources`), takes every vector another identity made out of the index and queues its item again, gives a row that died under another identity this identity's attempts once, and settles a dead row whose text has nothing to embed (empty or only white space) with no vector, as the queue settles a pending one.
-The window kinds take those last three steps alone:
-which windows exist is the block index's to say, so a row the pass invented would be embedded for ever at a text no reader can reach.
+A new spec version schedules embedding work again.
+This lets meaning search and the related-item check below find an issue with a terse title by what its spec says.
+With an embedder configured, Dispatch repairs embedding coverage automatically, so a deployment needs no manual backfill.
+The [embedding queue package](../../internal/dispatch/embedqueue/) defines repair timing, identity checks and coordination.
+Only the block index decides which windows exist.
+A repair that invented a window could embed text no reader can reach.
 A server with no embedder runs no pass.
-The two steps that act on another identity's rows wait until the configured embedder has answered:
+Before repair drops another identity's vectors or re-admits its dead rows, the configured embedder must answer successfully:
 an embedding this process's queue made has succeeded, or, when none has yet and such rows exist, the pass embeds a short fixed canary text and it succeeds.
 Until then the pass leaves those vectors and dead rows as they are and logs one WARN naming the identity, the canary's error and how many of each it left, so a misnamed Azure deployment (which answers `404 DeploymentNotFound`) or a refused credential drops nothing, and a throttled canary waits too;
 a pass with no such rows calls the embedder not at all.
-After the boot pass succeeds, those two steps run again, and so does the step that records issues' inputs (Background loops, above):
-at once when this process's queue first embeds successfully after the pass skipped the two, and every `identityRecheckInterval` (10 minutes, plus up to a tenth again) for as long as the process runs, a canary first when the queue has not proved the embedder.
-A boot pass that fails runs again whole every `identityRecheckInterval`, plus up to a tenth again, until it succeeds.
-Otherwise the rest of the pass runs again only at the next start:
-a live write enqueues its own text through its trigger or through the block-index tick that windows its blocks, and what is written with the trigger off waits for that start.
-Each step is a statement of at most 500 rows in its own short transaction, repeated until it changes nothing, and is safe beside a live write and beside another process's pass, so the pass takes no lease.
-`GET /api/v1/search/coverage` reports what that leaves:
-the identity, its place and model (all three null with no embedder), and in total and per kind the searchable items, how many carry a current vector of that identity, how many lack one, how many failed for good, and how long the oldest lacking item has waited.
-The same report names, under `not_indexed`, every kind of node neither leg of search holds a row of — a component, a session, a document version, a result and a handoff — each with how many of it the database holds, read from the table that holds it.
-A kind nothing indexes is named rather than left out, so a reader cannot read it as a kind that is covered with nothing left to embed; it carries no current, lacking or failed count, and it is in no total.
+Repair continues to check for identity changes while the process runs.
+The [embedding queue package](../../internal/dispatch/embedqueue/) defines the retry schedule and how repairs coordinate with live writes and other processes.
+The search coverage report describes embedding freshness, failures and the oldest wait for work.
+It distinguishes kinds that search does not index from covered kinds with nothing left to embed.
 The report counts the items of every project, so it answers only a caller that may read every project, and `404 NOT_FOUND` to any other, before reading any count.
 This includes a restricted member or a login with no `people` row that cannot see every public project, even while no project is private.
-The report reads counts the writes keep, never the rows it counts, so what one call reads does not grow with the corpus (migration `20261124011834_search_coverage_counts`, `embedqueue`'s `coverageRead`).
-A count is kept for each class, a kind with a model, whether its items are matched (embedded at their current text) and whether they are dead.
-The coverage report reads a folded base and a delta table.
-Count-changing inserts, updates and deletes on `embeddings`, `issues`, `artifacts`, `artifact_versions`, `components`, `check_results` or `handoffs` insert delta rows through their tables' triggers, in their own transactions.
-These writes record changed count classes rather than update a shared counter row.
-An issue's class is read from its state row in `search_coverage_issues`, which the triggers refresh when a write changes the issue's title or `created_at`, its primary document, its spec or what its embeddings row says of a vector;
-a queue claim, which moves `next_attempt_at` alone, refreshes nothing.
-The report sums the base and the delta rows not yet folded in one statement, so every number reads one snapshot, and reads each covered kind's oldest lacking age as the first entry of an index:
-for a window kind, of `embeddings_window_unembedded_since` (a row with no vector of its current text) and of `embeddings_window_embedded_since` (a row embedded at its current text, under each model other than the identity's that the kind's counts name, and under none);
-for the issue, of the state rows' two partial indexes.
-The session count comes from `route_roster` rows visible to the caller, counting only session entries the caller may read.
-It reads at most 100,001 delta rows: with more than 100,000 not yet folded it answers `503 SEARCH_COVERAGE_FOLD_BEHIND` rather than read more.
+The coverage report includes a session count from `route_roster`.
+The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) defines the report and its retryable refusals.
+The [embedding queue package](../../internal/dispatch/embedqueue/) defines coverage storage, readiness and read bounds.
 
-The counts loop (`embedqueue.RunCounts`) keeps the base.
-The server starts it at every start, with an embedder or with none, since the counts follow every write whatever embeds, and it takes and writes nothing until the server listens, so no start waits for a count.
-Where the coverage counts have no completed-fill record, the counts loop's first run is the fill (`embedqueue`'s `countsFilled`):
-the recount over counts that hold nothing yet, which records that it ended in the transaction of its last group's count, so a fill that a stop cuts off leaves the counts not filled and the next start fills again.
-Until a fill ends, the route answers `503 SEARCH_COVERAGE_NOT_FILLED` ("the search coverage counts are not filled yet; try again later").
-A fill that fails, or that runs past its own timeout (`coverageFillTimeout`), is logged at ERROR (`dispatch embedqueue: coverage counts fill failed; it runs again later`) and runs again after a capped exponential backoff with full jitter:
-each wait is a random time between 0 and its bound, the first bound 10 s, each later one twice the one before, none past 10 minutes.
-A start whose counts were filled already recounts at once instead.
-Then the fold runs every 10 s, plus a jitter of up to 1 s:
-one statement deletes every delta row its snapshot sees and adds their sums to the base, so a delta row of a write that has not committed at that snapshot stays for the next fold.
-The recount counts every class from its rows again, so a write that fired no trigger, one made with its table's triggers disabled or under `session_replication_role = replica`, is in the counts after the next recount, within 11 minutes of the write.
-It counts group by group, the issue (after it refreshes each issue's state row whose inputs changed), the window kinds, and each not-indexed kind a count keeps, each in one statement that counts the group's rows, replaces the group's base and deletes the group's delta rows it saw, all at one snapshot;
-so a write that commits while it runs keeps its delta row for the next fold, and the recount loses and doubles nothing.
-The whole recount runs under one deadline, `coverageRecountTimeout`, and starts at most 11 minutes less one recount after the one before.
-The fold and the recount take turns on one advisory lock, which each takes inside its own transaction.
-A failed fold is logged at ERROR and runs again at the next period;
-a failed recount is logged at ERROR and runs again after the fill's backoff.
-The log names the fill's start and its end with its length (`coverage counts fill started`, `coverage counts filled`, `elapsed_ms`), and each recount's (`coverage counts recount started`, `coverage counts recounted`).
-
-The recount's window statement (`embedqueue`'s `windowClasses`), the one statement of the counts that reads every window row, tests no window's text:
-it reads the window rows through the two window indexes, whose predicates hold the test that leaves out a text with nothing to embed, so Postgres runs that test at each write of a row rather than at each read.
-Both predicates test the kind by a regex that matches the window kinds alone (`kind ~ '^(document_block|comment_block|message_block|ask_part)$'`), not by `kind in (...)`:
-a list of kinds is a condition that other indexes of `embeddings` read (`embeddings_pkey`, `embeddings_kind_project`, `embeddings_window_owner`), and no btree index reads that regex.
-The statement's condition is the two predicates joined by OR, which no single window index answers, so Postgres reads the pair by one bitmap heap scan over a BitmapOr of both indexes:
-it reads each heap page that holds a window once, whatever the visibility map holds, and runs the blank test on no window.
-It groups its rows by the kind's position in the list of window kinds rather than by `kind`, so no index's order is of use to it either.
-The recount's transaction for the window kinds, and the report's, set `enable_seqscan = off`, `enable_sort = off`, `max_parallel_workers_per_gather = 0`, `jit = off` and `work_mem = '128MB'` before the statement (`embedqueue`'s `planCoverage`), and read no statistics to decide anything:
-with sequential scans off, that bitmap is the only way left to read the window rows, so the plan does not rest on the planner's estimates, which are wrong for this table (both predicates compare `embedded_hash` with `content_hash`, which the planner cannot estimate);
-its cost is every entry of both indexes and each heap page that holds a window once, whatever the visibility map holds, whatever the statistics record and whatever share of the windows is embedded, as after an embedder change drops every vector;
-the larger `work_mem` keeps the bitmap exact, so no page is checked against the predicates' regex again;
-and the other three settings take the planner's remaining choices by estimate, a sort, parallel workers and JIT, away from it.
-Index scans stay on: they are the report's probes, each of which reads the first entry of the one index whose predicate and keys its condition names.
-`packages/envoy/scripts/coverage-scale.sh` times the fill and the recount at production's size and a larger scale, the recount in six states of `embeddings`: freshly vacuumed, a third of its pages written since and analyzed, every page written since and analyzed, every page written since while the statistics still record about half of them all-visible, and after an embedder change has dropped every vector, first with those statistics and then analyzed.
-The refresh of an issue's state row judges its vector against the inputs the pass last recorded for it in `embedding_issue_sources` (the id and row version of the latest version of its primary document, its row's `content_hash` and its title):
-where they are still the issue's own, its text is the one its row's `content_hash` is the hash of, and only an issue whose inputs changed since they were recorded, or that has none recorded, has its text built and hashed, as the pass builds it (an issue whose title is empty, or starts with white space or with anything but printable ASCII, also builds its text, to test whether it has anything to embed).
-So an issue edited since the record step last ran costs its refresh time, not a wrong count (`embedqueue`'s `issueSource` names the one theoretical exception).
-The record step writes `embedding_issue_sources` alone, never a row of `embeddings`, and records an issue only where its row holds the hash of its current text, so an issue whose row is stale is hashed by its refresh until a boot pass repairs the row and, after the repair, records it.
+Coverage reconciliation checks source rows, including writes made with triggers disabled or under `session_replication_role = replica`.
+The [embedding queue package](../../internal/dispatch/embedqueue/) documents the reconciliation schedule, bounds and diagnostics.
 
 The report's statement runs in a read-only transaction under a `statement_timeout` of 10 s:
 past it the statement counts nothing and the route answers `503 SEARCH_COVERAGE_TIMEOUT`, to be asked again later.
 The bound is the database's own so that it ends the statement while its caller still waits (the coverage probe gives up at 30 s), which then gets that answer rather than a cut connection and a `500`;
 and it holds where the caller's own cancel cannot arrive: pgx answers a caller's context that ends mid-statement by sending Postgres a CancelRequest, which needs a connection of its own, and a saturated server may refuse one.
-The boot pass reads the same report, under the same bound, for its closing log line;
-a report that finds the counts not filled yet while the process still runs, as the first start after their migration does since the fill starts only once the server listens, is logged at INFO (`dispatch embedqueue: coverage pass; the search coverage counts are not filled yet, so it reports no coverage`, with what the pass changed),
-and one that fails there for any other reason, past its bound among them, is logged at WARN (`dispatch embedqueue: coverage pass report failed`, with what the pass changed);
-either way the pass returns, since every step before it is done, rather than failing and running again whole every `identityRecheckInterval`.
+Embedding repair logs coverage when the report is available.
+Unfilled counts are logged at INFO, and other report failures at WARN.
+A report failure alone does not repeat completed repair work.
+The [embedding queue package](../../internal/dispatch/embedqueue/) defines repair reporting.
 The `backfill-embeddings` subcommand, which did the pass's first job by hand, is gone, with its checkpoint table (0119).
 
 One embedder identity is active at a time, the one row of `embedder_active` (migration `20261101030538_embedder_active`, `internal/dispatch/embedqueue/active.go`).
@@ -6386,9 +6367,11 @@ A process's embedding queue, and so its coverage pass, starts only once the proc
 When an embedder is configured, the boot goroutine logs `dispatch: starting embedding queue` immediately before launching the queue.
 Its order against `dispatch: registered this server process` is therefore observable even if the queue goroutine runs later.
 A process that looked before it registered would be in no live row, so two of them starting at once with different embedders, while no live process carried an identity, would each find its own active and drop the other's vectors.
-Only a process whose identity is active drops other identities' vectors, re-admits rows dead under another identity, embeds queue rows and reserves tokens;
-any other process leaves every row as it is, and its coverage pass logs `identityStepsSkipped=true` with the `activeIdentity`.
-Its meaning search embeds the query with its own identity and finds no vector of it, so it answers with its text matches only, not degraded and not an error, and its coverage route counts for its own identity.
+Background embedding and identity repair act only for the active embedder identity.
+A process with another identity defers that background work, but still embeds search queries with its own identity.
+It finds only vectors of that identity, so it can answer by keyword alone without degradation or an error.
+Its coverage report also uses its own identity.
+The [embedding queue package](../../internal/dispatch/embedqueue/) defines identity handover.
 Two processes reserving with different token ceilings take no more than one process with the larger ceiling would.
 
 Moving a deployment to another place or Azure deployment is a release like any other.
@@ -7102,12 +7085,12 @@ Each item below names a field of the line, then what it holds.
 
   How many Inbox threads the request dismissed, on a signed-in person's successful (`2xx`) request whose handler set it.
   The five `inbox_` fields come after every field above, in the order listed here; a failed, refused, aborted or client-closed (`499`) request names none of them.
-  `POST /api/v1/me/inbox/dismiss` carries it, and so does `PATCH /api/v2/me/marks` (its named items and its filter form) and `PATCH /api/v2/me/marks/{kind}/{id}` where the request dismisses or restores a thread.
-  So does a write that dismisses its writer's own thread: an answer to an ask, an approval review that answers an approval request, a comment reply or an answer comment, an issue message reply, and a reply under an Agent row.
-  One of those own writes that dismissed none names `0`: its thread was not in the Inbox, or the writer had already dismissed it, as a reply sent from the Dismissed view has.
+  `POST /api/v1/me/inbox/dismiss` and `POST /api/v1/me/inbox/dismiss-by-type` carry it, and so do `PATCH /api/v2/me/marks` (its named items and its filter form) and `PATCH /api/v2/me/marks/{kind}/{id}` where the request dismisses or restores a thread.
+  So does a write that dismisses its writer's own thread: an answer to an ask, an approval review that answers an approval request, and a decline of an ask; no comment or message write does, since a person's own reply dismisses nothing.
+  One of those own writes that dismissed none names `0`: its thread was not in the Inbox, the writer had already dismissed it (as an answer sent from the Dismissed view has), or somebody else wrote in the thread later than both the write's own time and the writer's read mark, which keeps the thread in the Inbox.
   An own write that waited for a restore of its thread to commit, and then dismissed the thread that restore put back, names `1`.
   A dismissal or a marks request that dismissed none names `0`, and so does a restore, which dismisses none whatever it put back; a marks request that only moves read marks or snoozes names none.
-  A dismissal or a marks request that only moved the mark of a thread already dismissed, for example by the person's own reply that committed first, names `0`, though its answer counts that thread as changed.
+  A dismissal or a marks request that only moved the mark of a thread already dismissed, for example by another dismissal of it that committed first, names `0`, though its answer counts that thread as changed.
   A keyed replay names none: it runs no handler.
 
 - `inbox_state`
@@ -7754,18 +7737,7 @@ Each item below names a status and code, then its meaning.
 
 - `400 INVALID_CI_CHECK`
 
-  A document write leaves a check block carrying `ci_check` that breaks one of the four rules of a check CI proves (`docs.CICheckRuleIn`), and the message names the block, its `ci_check` and the rule: `check <id> (ci_check "<name>"): <rule>`.
-  The rules, in the order they are read: `a check proved by CI carries no run`; `ci_check takes when of before_merge`; `a check proved by CI names its negative control`;
-  and, read in the write's transaction, `this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one`.
-  A write that leaves a check block carrying `ci_repo` that breaks one of the two rules of `ci_repo` (`docs`' `ciRepoRule`) is refused the same way, and the message names the block, its `ci_repo` and the rule: `check <id> (ci_repo "<value>"): <rule>`.
-  Those rules, in the order they are read: `ci_repo names the repository whose CI runs ci_check, so a check carrying ci_repo carries ci_check`;
-  and `ci_repo names one GitHub repository as owner/repo`, an owner and a name GitHub allows (`refs.SplitGitHubRepo`), so `acme`, `acme/widgets/extra` and `acme/..` each break it.
-  A block is held to the three rules of `ci_check` that read the block alone, then to the two of `ci_repo`, and last to the recorded result.
-  Every route that writes a document refuses it - an issue's create, an upload of a document or a version, `POST /edits` and its attribute operations (never wrapped into `INVALID_OP`), and a rebuild from supplied markdown - for each check block the write adds and each one whose `ci_check`, `ci_repo`, `run`, `when` or `negative_control` it changes, compared by block id with the document before the write;
-  an edit elsewhere in a document never meets another writer's block.
-  A blank `ci_check` names no run, and a blank `ci_repo` names no repository.
-  This build creates no `ci_repo`, which block schema version 17 creates, so it holds the rules of `ci_repo` in a document that already holds one.
-  A browser's edit is never refused: settlement removes the `ci_check` and the `ci_repo` of a block whose `ci_check` breaks a rule, and the `ci_repo` alone of a block whose `ci_repo` breaks one, and posts one `block.invalid` naming the block, the rule as `reason` and `block_type: "check"`.
+  See `internal/dispatch/api/apicode/codes.go` (`InvalidCICheck`) and `internal/dispatch/docs/ci_check.go` for the check-block rules, write refusals, and browser settlement behavior.
 
 - `403 DOCUMENT_WRITER_NOT_ARCHITECT`
 
@@ -7984,19 +7956,17 @@ The real upload route writes `data.json`, and the create and edit routes write t
 Before a reader runs, the test checks each version's content headers and exact stored bytes or Markdown.
 Database-clock boundaries and version events visible on the global and per-issue feeds define the replay and count windows; no fixed sleep defines them.
 
-Each of the six arms, `head`, `census`, `replay`, `approval`, `export` and `count`, runs these same 29 named cases:
+Each of the five arms, `head`, `census`, `replay`, `export` and `count`, runs these same 23 named cases:
 
 | Reader | Original case names | Cases that lose their refusal in that reader's control |
 | --- | --- | --- |
 | `census` | `json-file`, `json-empty`, `bytes`, `empty-markdown`, `version-2`, `guard` | `json-file`, `json-empty`, `bytes`, `guard` (4) |
 | `replay` | `json-file`, `json-empty`, `bytes`, `empty-markdown`, `version-2` | `json-file`, `json-empty`, `bytes` (3) |
-| `approval` | `json-file`, `json-empty`, `bytes`, `data-json`, `empty-markdown`, `version-2` | `json-file`, `json-empty`, `bytes`, `data-json` (4) |
 | `export` | `json-file`, `json-empty`, `bytes`, `data-json`, `empty-markdown`, `version-2`, `near-copy`, `near-copy-empty` | `json-file`, `json-empty`, `bytes`, `data-json`, `near-copy` (5) |
 | `count` | `json-file`, `json-empty`, `bytes`, `empty-markdown` | `json-file`, `json-empty`, `bytes` (3) |
 
 `version-2` checks all four projects, rather than a representative one.
-The readers are the production census with `--fetch-only` and `--check-no-stored-text`, compiled `loadgen replay-fetch`, approval `replayCase` through `readVersion`, the export library's `markdown` and `near-copy-replay.sh`, and a copy of coordination `count.py` beside its `window.json`.
-The approval probe lives under `cmd/dispatch/testdata/standalone-version-readers/`; it reports values and errors, while Go owns every assertion.
+The readers are the production census with `--fetch-only` and `--check-no-stored-text`, compiled `loadgen replay-fetch`, the export library's `markdown` and `near-copy-replay.sh`, and a copy of coordination `count.py` beside its `window.json`.
 Every reader gets a private HOME and temporary directory, this server's URL and a run-generated bearer file, with none of the caller's Dispatch configuration or other credentials.
 
 Each control removes only its reader's original attachment branch in an isolated source copy.

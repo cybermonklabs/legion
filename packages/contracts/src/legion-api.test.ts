@@ -25,6 +25,8 @@ import {
   LegionCompactResponse,
   LegionControllerCredentialResponse,
   LegionControllerGrantRequest,
+  LegionControllerNoticeRequest,
+  LegionControllerNoticeResponse,
   LegionControllerRegisterResponse,
   LegionControllerSecretResponse,
   LegionDefectReportRequest,
@@ -79,6 +81,7 @@ import {
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
+  LegionStallStoppedRequest,
   LegionStateResponse,
   LegionTaskStopRequest,
   LegionTurnOutcomeResponse,
@@ -248,6 +251,7 @@ const schemas: Record<string, z.ZodType> = {
   // the reminder renders the `work` phrase and names no work of its own.
   "owed.json": LegionOwedResponse,
   "register-controller.json": LegionControllerRegisterResponse,
+  "controller-notice.json": LegionControllerNoticeResponse,
   "controller-secret.json": LegionControllerSecretResponse,
   "controller-github-credential.json": LegionControllerCredentialResponse,
   "error.json": LegionErrorResponse,
@@ -711,6 +715,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   ...Object.fromEntries(Object.entries(ANSWER_SCHEMAS).map(([id, schema]) => [id, [schema]])),
   health: [LegionHealthResponse],
   "register-controller": [LegionControllerRegisterResponse],
+  "controller-notice": [LegionControllerNoticeResponse],
   "release-records": [LegionReleaseRecordsResponse],
   grant: [LegionGrantResponse],
   "handoff-complete": [LegionHandoffCompleteResponse],
@@ -2592,6 +2597,11 @@ test("every request the plugin sends parses and names its required fields", () =
     ],
     ["pod update", LegionPodUpdateRequest, { grantId: "grant-208", issue: "LEGION-209" }],
     [
+      "controller notice",
+      LegionControllerNoticeRequest,
+      { grantId: "controller-grant-1", key: "legion-outbox:41" },
+    ],
+    [
       "claim recovery of a deployment role",
       LegionClaimRequest,
       { grantId: "grant-208", issue: "LEGION-209", role: "checker" },
@@ -2620,7 +2630,16 @@ test("every request the plugin sends parses and names its required fields", () =
     [
       "escalate",
       LegionEscalateRequest,
-      { grantId: "grant-208", issue: "LEGION-208", reason: "needs controller triage" },
+      {
+        grantId: "grant-208",
+        requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
+        reason: "needs controller triage",
+      },
+    ],
+    [
+      "stall stopped",
+      LegionStallStoppedRequest,
+      { grantId: "grant-208", toolCallId: "toolu_01ABC", tool: "bash", stop: "exit-cap", exits: 3 },
     ],
     ["signoff", LegionSignOffRequest, { grantId: "grant-208", issue: "LEGION-208" }],
     [
@@ -2717,11 +2736,19 @@ test("every request the plugin sends parses and names its required fields", () =
   }
 });
 
-test("an escalation rejects empty required fields", () => {
-  const request = { grantId: "grant-208", issue: "LEGION-208", reason: "needs controller triage" };
-  for (const field of ["grantId", "issue", "reason"] as const) {
+test("an escalation rejects empty required fields and a request id that is no UUID", () => {
+  const request = {
+    grantId: "grant-208",
+    requestId: "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e",
+    reason: "needs controller triage",
+  };
+  for (const field of ["grantId", "requestId", "reason"] as const) {
     expect(LegionEscalateRequest.safeParse({ ...request, [field]: "" }).success).toBeFalse();
   }
+  expect(
+    LegionEscalateRequest.safeParse({ ...request, requestId: "escalation-1" }).success
+  ).toBeFalse();
+  expect(LegionEscalateRequest.safeParse({ ...request, issue: "LEGION-208" }).success).toBeFalse();
 });
 
 // The defect routes (the defect-calls entry): a report names the issue, the defect's text and
@@ -4098,7 +4125,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`withoutPodHold`); contract 250's, which takes `priority` off each issue and off its
   // `waitingLine`; contract 256's, which takes `lastDeathAt` and `lastStartFailureAt` off each
   // claim view; and contract 275's, which takes `dispatchCredential` off the state. Above them
-  // stand ten entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
+  // stand eleven entries' bands: the gate-basis entry's, which takes every root's `treeRuns` and
   // the `gatedSteps` of each issue with a step on an ancestor's basis (`api`'s `withoutGateBasis`);
   // the state-seq entry's, entry 20261125174131's (dispatch://INFRA-3931), which takes `stateSeq`,
   // `stateId` and `stateRun` off the daemon block; the P0 start's, entry 20261125181047's, which
@@ -4115,10 +4142,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // (`startWaitTokenContract`), which serves each issue's `startWaitsForPod` as the roles of its
   // starts (`withoutStartWaitTokens`), a list the start-waits-for-pod entry's band already leaves off
   // below this caller; the slots-reading entry's, which takes off `admission.slots`, `rank`,
-  // `rootRank`, and each slot's `state` and `since`; and the pull-requests entry's
+  // `rootRank`, and each slot's `state` and `since`; the pull-requests entry's
   // (dispatch://INFRA-5910), entry 20261204221307's, which serves each issue without its
   // `pullRequests` (`withoutPullRequests`) and leaves `pullRequest`, the task's own, else the
-  // newest open one, as it is.
+  // newest open one, as it is; and the launch-profile entry's, entry 20261205232616's, which
+  // serves each claim view without its `launchProfile` (`withoutLaunchProfile`).
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of
@@ -4160,15 +4188,18 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       delete issue.gatedSteps;
     }
   }
-  // Each claim view below 202 also lacks the three registration-view keys, which a much later
-  // entry added (the daemon's `withoutRegistrationView`).
-  const withoutCauseTimes = (view: unknown): unknown => {
+  // The caller is served each claim view without the two cause times contract 256 added (the
+  // daemon's `withoutCauseTimes`), without the `launchProfile` the launch-profile entry added
+  // (the daemon's `withoutLaunchProfile`), and without the three registration-view keys, which a
+  // much later entry added (the daemon's `withoutRegistrationView`).
+  const narrowedClaimView = (view: unknown): unknown => {
     if (!isJsonObject(view)) {
       return view;
     }
     const {
       lastDeathAt: _deathAt,
       lastStartFailureAt: _startFailureAt,
+      launchProfile: _launchProfile,
       registrationDeadline: _registrationDeadline,
       launchFailures: _launchFailures,
       launchFailureLimit: _launchFailureLimit,
@@ -4215,14 +4246,14 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         );
       }
       if (kept.architect !== undefined) {
-        narrowed.architect = withoutCauseTimes(kept.architect);
+        narrowed.architect = narrowedClaimView(kept.architect);
       }
       if (isJsonObject(kept.workers)) {
         narrowed.workers = Object.fromEntries(
           Object.entries(kept.workers).map(([role, worker]) => [
             role,
             isJsonObject(worker) && worker.claim !== undefined
-              ? { ...worker, claim: withoutCauseTimes(worker.claim) }
+              ? { ...worker, claim: narrowedClaimView(worker.claim) }
               : worker,
           ])
         );
@@ -5495,14 +5526,10 @@ test("a claim's registration and the controller's name the session they replace,
   }
 });
 
-// Contract entry 20261127193422: the controller's registration names the project's watched
-// workflows, each with its owner, repository, workflow file and events, from which the
-// controller's plugin builds one default-branch topic per event. The golden carries one workflow
-// watching two events. A daemon before the entry, and a project that watches none, write no key,
-// which reads as none; an entry without one of its four fields, or with no event, is refused,
-// since the plugin builds each topic from all four. The secret's answer carries the same list and
-// always writes it.
-test("LegionControllerRegisterResponse reads watchedWorkflows, and an answer without it as none", () => {
+// Current registrations omit the workflow list and secret answers carry [], while the declared
+// schemas still accept lists from a daemon that supplies them. Registration entries are unused
+// by the plugin, so a missing part must not refuse the registration.
+test("controller workflow schemas read current empty answers and retained entry shapes", () => {
   const golden = fixture("register-controller.json") as Record<string, unknown>;
   const entry = {
     owner: "acme",
@@ -5510,28 +5537,66 @@ test("LegionControllerRegisterResponse reads watchedWorkflows, and an answer wit
     workflow: "nightly.yaml",
     events: ["schedule", "workflow_dispatch"],
   };
-  expect(LegionControllerRegisterResponse.parse(golden).watchedWorkflows).toEqual([entry]);
-
-  const { watchedWorkflows: _watched, ...before } = golden;
-  expect(LegionControllerRegisterResponse.parse(before).watchedWorkflows).toBeUndefined();
+  expect(golden).not.toHaveProperty("watchedWorkflows");
+  expect(LegionControllerRegisterResponse.parse(golden).watchedWorkflows).toBeUndefined();
+  expect(
+    LegionControllerRegisterResponse.parse({ ...golden, watchedWorkflows: [entry] })
+      .watchedWorkflows
+  ).toEqual([entry]);
 
   for (const field of ["owner", "repo", "workflow", "events"] as const) {
     const { [field]: _dropped, ...partial } = entry;
     expect(
-      LegionControllerRegisterResponse.safeParse({ ...golden, watchedWorkflows: [partial] }).success
-    ).toBeFalse();
+      LegionControllerRegisterResponse.parse({ ...golden, watchedWorkflows: [partial] })
+        .watchedWorkflows
+    ).toEqual([partial]);
   }
-  expect(
-    LegionControllerRegisterResponse.safeParse({
-      ...golden,
-      watchedWorkflows: [{ ...entry, events: [] }],
-    }).success
-  ).toBeFalse();
 
   const secret = fixture("controller-secret.json") as Record<string, unknown>;
-  expect(LegionControllerSecretResponse.parse(secret).watchedWorkflows).toEqual([entry]);
+  expect(LegionControllerSecretResponse.parse(secret).watchedWorkflows).toEqual([]);
+  expect(
+    LegionControllerSecretResponse.parse({ ...secret, watchedWorkflows: [entry] }).watchedWorkflows
+  ).toEqual([entry]);
   const { watchedWorkflows: _secretWatched, ...secretBefore } = secret;
   expect(LegionControllerSecretResponse.safeParse(secretBefore).success).toBeFalse();
+});
+// Contract entry 20261205222410: the secret's answer carries the controller's repository role
+// file, as the golden does. An answer without it, which a project with
+// no such file and a daemon before the entry write, reads as no file.
+test("LegionControllerSecretResponse reads repositoryRole, and an answer without it as none", () => {
+  const secret = fixture("controller-secret.json") as Record<string, unknown>;
+  const read = LegionControllerSecretResponse.parse(secret);
+  expect(typeof read.repositoryRole).toBe("string");
+  expect(read.repositoryRole).not.toBe("");
+  const { repositoryRole: _role, ...before } = secret;
+  expect(LegionControllerSecretResponse.parse(before).repositoryRole).toBeUndefined();
+});
+// Contract entry 20261205222410: the secret's answer carries the skill files of the controller's
+// default repository beside its role file, as the golden does, and so may the registration of the
+// daemon's own controller. Each file names its path and its base64 content, and may say it is
+// executable; one without a path is refused, since the plugin writes each file at its path. An
+// answer without the key, which a repository with no skill and a daemon before the entry write,
+// reads as none.
+test("both controller answers read repositorySkills, and an answer without it as none", () => {
+  const secret = fixture("controller-secret.json") as Record<string, unknown>;
+  const skills = LegionControllerSecretResponse.parse(secret).repositorySkills;
+  expect(skills?.length).toBeGreaterThan(0);
+  expect(skills?.some((file) => file.executable === true)).toBeTrue();
+  const { repositorySkills: _skills, ...before } = secret;
+  expect(LegionControllerSecretResponse.parse(before).repositorySkills).toBeUndefined();
+
+  const registration = fixture("register-controller.json") as Record<string, unknown>;
+  expect(LegionControllerRegisterResponse.parse(registration).repositorySkills).toBeUndefined();
+  expect(
+    LegionControllerRegisterResponse.parse({ ...registration, repositorySkills: skills })
+      .repositorySkills
+  ).toEqual(skills);
+  const [first] = skills ?? [];
+  const { path: _path, ...pathless } = first ?? { path: "", content: "" };
+  expect(
+    LegionControllerRegisterResponse.safeParse({ ...registration, repositorySkills: [pathless] })
+      .success
+  ).toBeFalse();
 });
 // The owner-acts-task contract entry: sign_off, retry_or_escalate and request_backward_move take
 // an optional non-empty `task` naming the task of the issue's plan the act is of; a request with

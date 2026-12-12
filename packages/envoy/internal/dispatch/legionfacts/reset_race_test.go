@@ -109,9 +109,9 @@ func (c *consumer) requireTheNewLogsPairs(t *testing.T, old []sessionPair) {
 	}
 }
 
-// read is the first half of the pass's one page (readPage), over the horizon the pass reads, as
-// the pass reads it: what a page that has read the feeds and computed its rows holds before its
-// write begins. The test puts a reset between the two halves.
+// read is the first half of the pass's one page (passPage's read of the cursors and readPage),
+// over the horizon the pass reads, as the pass reads it: what a page that has read the feeds and
+// computed its rows holds before its write begins. The test puts a reset between the two halves.
 func (c *consumer) read(t *testing.T) pageRead {
 	t.Helper()
 	if _, err := c.deps.Horizon.Await(t.Context()); err != nil {
@@ -121,7 +121,11 @@ func (c *consumer) read(t *testing.T) pageRead {
 	if err != nil {
 		t.Fatalf("read the event log's safe horizon: %v", err)
 	}
-	page, err := readPage(t.Context(), c.deps, c.sched, safe, c.sched.now(), true)
+	cursors, committed, err := readCursors(t.Context(), c.deps.Pool)
+	if err != nil {
+		t.Fatalf("read the Legion facts' cursors: %v", err)
+	}
+	page, err := readPage(t.Context(), c.deps, c.sched, cursors, committed, safe, c.sched.now(), true)
 	if err != nil {
 		t.Fatalf("read a page of the feeds: %v", err)
 	}

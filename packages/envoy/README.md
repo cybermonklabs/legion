@@ -384,6 +384,21 @@ every other name keeps its bare role name as its key.
 `POST /v1/roles/set` refuses with `400`, naming both projects, a Legion role under any project but the one its own name gives, and the edge's role and publish rules read a role's project by that function too.
 A role message on a lane in the form that names a project, for a Legion role of another project (`notifications.role.PRIV.legion-infra-reviewer`), reaches no holder: the role lane drops it with the delivery exception `no_holder` on the lane's exception twin, as for any role message that reaches no holder, and `POST /v1/messages/publish` refuses it with `400` naming the role's own project (`roleLaneProjectError`).
 
+`POST /v1/roles/set-if-holder` claims a role only when it is unheld, held by `session_id`,
+or held by the caller's `previous_session_id`.
+It accepts `if_holder_session_id` when that value matches `session_id` after whitespace is trimmed.
+It cannot be combined with `if_claim_revision`.
+A third holder is refused with status 409 and, where the caller may see it, the holder's session ID.
+The listener does not authenticate the caller-named predecessor against the worker's registration.
+The worker keeps that predecessor fixed across retries. The condition prevents an accidental
+takeover of a third session; a caller can already make an unconditional `POST /v1/roles/set`.
+`POST /v1/roles/set` refuses `if_holder_session_id`; the separate route lets a client identify an older listener that cannot enforce the condition.
+The starting gate and a claim refused for contention or an unrecorded takeover answer 503 with
+`code: role_claim_not_written`: that request wrote no claim. `handover_unrecorded` instead means
+the claim landed but its replaced-session handover was not recorded. Other 503s do not establish
+whether the claim landed.
+An unreadable role claim returns 500 rather than a retryable 503, and the stored record is unchanged.
+
 ## The relay socket
 
 `GET /v1/sessions/{session}/relay` is a WebSocket that only the edge listener serves (`cmd/listener/relay_socket.go`).

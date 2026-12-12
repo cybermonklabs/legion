@@ -131,3 +131,18 @@ func TestAFailedRunReadsTheSameInEveryListingOrder(t *testing.T) {
 		})
 	})
 }
+
+func TestFailedJobsKeepsATimedOutJob(t *testing.T) {
+	t.Parallel()
+	jobs := []DeliveryRunJob{
+		{Name: "compile", Conclusion: new(DeliveryJobConclusionTimedOut)},
+		{Name: "test", Conclusion: new(DeliveryJobConclusionFailure)},
+		{Name: "upload", Conclusion: new(DeliveryJobConclusionSuccess)},
+	}
+	if got, want := jobNames(FailedJobs(jobs)), []string{"compile", "test"}; !slices.Equal(got, want) {
+		t.Errorf("failed jobs = %q, want %q: timed_out is in the contract's failure class", got, want)
+	}
+	if got := RootFailingJob(jobs[:1]); got == nil || got.Name != "compile" {
+		t.Errorf("root failing job of a timed-out compile = %+v, want compile", got)
+	}
+}

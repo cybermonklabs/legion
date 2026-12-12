@@ -1401,7 +1401,9 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // without `lastDeathAt` and `lastStartFailureAt` (withoutCauseTimes), a caller below
 // p0BoundContract the admission without `p0Holders` and `p0Bound` (withoutP0Start), and a caller
 // below pullRequestsContract each issue without `pullRequests` (withoutPullRequests): every row of
-// those tables but the three served this daemon's own body is below both. A caller below the
+// those tables but the three served this daemon's own body is below both. A caller below
+// launchProfileContract is served each claim view without `launchProfile` (withoutLaunchProfile),
+// which is every row of those tables but the ones served this daemon's own body. A caller below the
 // production-checks entry is served no `productionChecks` on an issue and none in its close wait
 // (withoutProductionChecks). Every other key of the settings block is
 // served as this contract writes it, since no reader types it (answers.go's typedSettings). One
@@ -1468,6 +1470,9 @@ func servedShape(want map[string]any, contract int) {
 			}
 			if contract < stateMachineContract {
 				deleteTurnRecord(view)
+			}
+			if contract < entryNumber(launchProfileContract) {
+				delete(view, "launchProfile")
 			}
 		}
 		if contract >= stateMachineContract {
