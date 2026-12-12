@@ -40,9 +40,10 @@ type PlanRegisterResponse struct {
 // version, [] for a version that changes or keeps each task it gives, never null; a task it
 // removes is in no list of the answer. The route reads it from the store once the fact is taken
 // (takenAt, record.Store.PlanAdded), so a registration of the version in force given again, which
-// the workflow answers as taken and writes nothing of, is answered what its first take recorded;
-// a version below it is refused (intake.PlanVersionOld). Added arrived at severalTasksContract,
-// and a caller below it is served none (shaping.go's withoutNeedsOrAdded).
+// the workflow answers as taken, writing no version and only adding its giver (workflow's
+// addGiver), is answered what its first take recorded; a version below it is refused
+// (intake.PlanVersionOld). Added arrived at severalTasksContract, and a caller below it is served
+// none (shaping.go's withoutNeedsOrAdded).
 type RegisteredPlan struct {
 	Version int              `json:"version"`
 	Added   *[]string        `json:"added,omitempty"`
