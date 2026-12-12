@@ -822,6 +822,18 @@ jobs:
         MODEL_PATCH: tests/models/merge-window/faults/code-board-order-reversed.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-board-order-reversed.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
         go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/boardOrderInProject kind=verdict reach=1 pr=4 head=4 model=held code=free'
+    - id: check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-creation-key-swapped
+      if: ${{ !cancelled() && matrix.part == 'merge-window-ci-verdict-agrees-with-the-model-id57ac7084' }}
+      name: fault-code-creation-key-swapped
+      env:
+        MODEL_STEP_ID: check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-creation-key-swapped
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-creation-key-swapped.json
+        MODEL_ROW: merge-window-ci-verdict-agrees-with-the-model-id57ac7084
+        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-verdict-agrees-with-the-model.json"]'
+        MODEL_FAULT: code-creation-key-swapped
+        MODEL_PATCH: tests/models/merge-window/faults/code-creation-key-swapped.patch
+      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-creation-key-swapped.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/creationBeforeKey kind=verdict reach=1 pr=2 head=2 model=free code=held'
     - id: check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-approval-alone
       if: ${{ !cancelled() && matrix.part == 'merge-window-ci-verdict-agrees-with-the-model-id57ac7084' }}
       name: fault-code-approval-alone
@@ -2538,6 +2550,18 @@ jobs:
         MODEL_PATCH: tests/models/merge-window/faults/code-board-order-reversed.patch
       run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-board-order-reversed.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
         go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/boardOrderInProject kind=verdict reach=1 pr=4 head=4 model=held code=free'
+    - id: check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-creation-key-swapped
+      if: ${{ !cancelled() && matrix.part == 'merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26' }}
+      name: fault-code-creation-key-swapped
+      env:
+        MODEL_STEP_ID: check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-creation-key-swapped
+        MODEL_RESULT: ${{ runner.temp }}/model-results/check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-creation-key-swapped.json
+        MODEL_ROW: merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26
+        MODEL_BASELINES: '["$RUNNER_TEMP/model-results/check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-verdict-agrees-with-the-model.json"]'
+        MODEL_FAULT: code-creation-key-swapped
+        MODEL_PATCH: tests/models/merge-window/faults/code-creation-key-swapped.patch
+      run: python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-creation-key-swapped.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py
+        go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/creationBeforeKey kind=verdict reach=1 pr=2 head=2 model=free code=held'
     - id: check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-approval-alone
       if: ${{ !cancelled() && matrix.part == 'merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26' }}
       name: fault-code-approval-alone

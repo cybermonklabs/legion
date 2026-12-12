@@ -1313,6 +1313,29 @@ failing_example:
   - The code fault code board order reversed escapes, so the comparison named verdict agrees with the model still passes.
 ---
 type: check
+id: merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-creation-key-swapped
+serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: merge-window merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-creation-key-swapped
+  job: model-merge-window / model-merge-window
+claim: With the code fault code creation key swapped planted, the comparison named verdict agrees with the model fails against the changed code
+procedure_text:
+  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
+  - It runs the complete comparison named verdict agrees with the model through Bazel with no cached test result.
+  - The script compares mutually conflicting requests of one project at one priority and board place, with creation and key order opposed.
+  - Pull request 2's issue was created first, but its key sorts after pull request 3's issue key.
+  - At reach 1, the model frees pull request 2 at head 2. The faulty code holds it by request 3.
+  - Only that verdict disagreement detects the fault. A different assertion failure or a known rank failure does not.
+  - The complete unpatched comparison of the same row must pass first. The patch is reverted after the run.
+  - A missing baseline, timeout, missing result or unfinished run gives no pass.
+  - The whole matrix leg, with its install, cache restore, compile and run, has a five-minute deadline.
+failing_example:
+  - The code fault code creation key swapped escapes, so the comparison named verdict agrees with the model still passes.
+---
+type: check
 id: merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-approval-alone
 serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
 subject: code
@@ -2596,6 +2619,29 @@ procedure_text:
   - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
 failing_example:
   - The code fault code board order reversed escapes, so the comparison named verdict agrees with the model still passes.
+---
+type: check
+id: merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-creation-key-swapped
+serves: merge-window-native-checks-preserve-the-rule-and-its-code-comparisons
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: merge-window merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-creation-key-swapped
+  job: formal-models-deep / formal-models-deep
+claim: With the code fault code creation key swapped planted, the comparison named verdict agrees with the model fails against the changed code
+procedure_text:
+  - The program runs this literal native step through the shared native executor, with the selectors, bounds and resources that the native check map of the merge-window model gives it.
+  - It runs the complete comparison named verdict agrees with the model through Bazel with no cached test result.
+  - The script compares mutually conflicting requests of one project at one priority and board place, with creation and key order opposed.
+  - Pull request 2's issue was created first, but its key sorts after pull request 3's issue key.
+  - At reach 1, the model frees pull request 2 at head 2. The faulty code holds it by request 3.
+  - Only that verdict disagreement detects the fault. A different assertion failure or a known rank failure does not.
+  - The complete unpatched comparison of the same row must pass first. The patch is reverted after the run.
+  - A missing baseline, timeout, missing result or unfinished run gives no pass.
+  - The deep leg runs on a hosted runner within 350 minutes and never holds a merge.
+failing_example:
+  - The code fault code creation key swapped escapes, so the comparison named verdict agrees with the model still passes.
 ---
 type: check
 id: merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-approval-alone

@@ -43,6 +43,9 @@ body: |-
   base just before a merge and just after it); `commits` lists the commits of both
   families, `answer` answers both, an older file without `Listing` still reads, and
   `sample` and `bound` read the entry-base family alone.
+  Verdict replays isolate their unchanged model scripts in sibling files, add a
+  creation/key-order pair and require its production swap fault after full baselines.
+  A manual control removes only inherited effective-rank holds, keeping the comparator canonical.
 time: 2026-12-08T21:39:59Z
 custom:
     Issue: pr7359

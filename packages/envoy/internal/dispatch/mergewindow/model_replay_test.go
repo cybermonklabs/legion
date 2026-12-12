@@ -28,11 +28,44 @@ import (
 // modelreplay.RunOptions takes them; the race is read from this package's directory. modelStartModule is the
 // scripted run of the model's start alone, whose rank control the saved race takes (modelStartControl).
 const (
-	modelScenarioFile = "packages/envoy/internal/dispatch/mergewindow/testdata/model_scenarios.qnt"
-	modelChecksFile   = "tests/models/merge-window/merge_window_checks.qnt"
-	modelRacePath     = "../../../../../tests/models/merge-window/traces/accepted-race.itf.json"
-	modelStartModule  = "modelStart"
+	modelScenarioDir = "packages/envoy/internal/dispatch/mergewindow/testdata/"
+	modelChecksFile  = "tests/models/merge-window/merge_window_checks.qnt"
+	modelRacePath    = "../../../../../tests/models/merge-window/traces/accepted-race.itf.json"
+	modelStartModule = "modelStart"
 )
+
+// Each replay module has its own source file, so Quint parses only the instance it runs.
+var modelScenarioFiles = map[string]string{
+	"conflictOnlyWindow":           modelScenarioDir + "conflict_only_window.qnt",
+	"modelStart":                   modelScenarioDir + "model_start.qnt",
+	"staleStackRead":               modelScenarioDir + "stale_stack_read.qnt",
+	"tiedTopsAtSharedHead":         modelScenarioDir + "tied_tops_at_shared_head.qnt",
+	"sharedHeadStackJoin":          modelScenarioDir + "shared_head_stack_join.qnt",
+	"tiedTopsInAStack":             modelScenarioDir + "tied_tops_in_a_stack.qnt",
+	"creationBeforeKey":            modelScenarioDir + "creation_before_key.qnt",
+	"failedHolderCheck":            modelScenarioDir + "failed_holder_check.qnt",
+	"queuedEntry":                  modelScenarioDir + "queued_entry.qnt",
+	"queuedAliasHeld":              modelScenarioDir + "queued_alias_held.qnt",
+	"issueReadRefused":             modelScenarioDir + "issue_read_refused.qnt",
+	"checksReadRefused":            modelScenarioDir + "checks_read_refused.qnt",
+	"reviewsReadRefused":           modelScenarioDir + "reviews_read_refused.qnt",
+	"conflictAnswerRefused":        modelScenarioDir + "conflict_answer_refused.qnt",
+	"sharedHeadOwnUnreadChecks":    modelScenarioDir + "shared_head_own_unread_checks.qnt",
+	"sharedHeadOwnUnreadRank":      modelScenarioDir + "shared_head_own_unread_rank.qnt",
+	"boardBeforePriority":          modelScenarioDir + "board_before_priority.qnt",
+	"boardOrderInProject":          modelScenarioDir + "board_order_in_project.qnt",
+	"crossProjectRankGap":          modelScenarioDir + "cross_project_rank_gap.qnt",
+	"blockedByRaised":              modelScenarioDir + "blocked_by_raised.qnt",
+	"readGapRecovery":              modelScenarioDir + "read_gap_recovery.qnt",
+	"neverReadRecovery":            modelScenarioDir + "never_read_recovery.qnt",
+	"capLayerWait":                 modelScenarioDir + "cap_layer_wait.qnt",
+	"baseConflictHolderCleared":    modelScenarioDir + "base_conflict_holder_cleared.qnt",
+	"baseConflictQueuedHolder":     modelScenarioDir + "base_conflict_queued_holder.qnt",
+	"baseConflictLostObservation":  modelScenarioDir + "base_conflict_lost_observation.qnt",
+	"baseConflictSettlesReadiness": modelScenarioDir + "base_conflict_settles_readiness.qnt",
+	"pushedHeadChecksUnread":       modelScenarioDir + "pushed_head_checks_unread.qnt",
+	"optionalCapThenRequired":      modelScenarioDir + "optional_cap_then_required.qnt",
+}
 
 // modelSampled is the replay sample of the model's full step (conflictOnlyWindow): the seed of
 // tests/models/merge-window's ci simulate stage, 64 behaviours, and that stage's 30 steps.
@@ -40,7 +73,7 @@ const (
 // denominator of the actions the replay sample must take.
 var (
 	modelSampled = modelreplay.RunOptions{
-		Main: modelScenarioFile, Module: "conflictOnlyWindow", Seed: "6540", Traces: 64, Samples: 64, Steps: 30,
+		Main: modelScenarioFiles["conflictOnlyWindow"], Module: "conflictOnlyWindow", Seed: "6540", Traces: 64, Samples: 64, Steps: 30,
 	}
 	modelFullSampled = modelreplay.RunOptions{
 		Main: modelChecksFile, Module: "merge_window_full", Seed: "6540", Traces: 64, Samples: 64, Steps: 30,
@@ -54,7 +87,7 @@ type modelReach struct {
 	reached func(modelPost) bool
 }
 
-// modelScenario is one scripted module of testdata/model_scenarios.qnt: the steps it takes, and the
+// modelScenario is one scripted module beside this test: the steps it takes, and the
 // states it exists to reach. Sampled traces need not reach these states.
 //
 // sharedHeadStackJoin reaches the shared-head stack-mate exclusion (window.go joinsStack, the model's
@@ -87,6 +120,25 @@ var modelStackJoinScenario = modelScenario{"sharedHeadStackJoin", 3, []modelReac
 			p.members[4].kind == "held" && slices.Equal(p.members[4].holders, []int{2})
 	}},
 }}
+
+// creationBeforeKeyFacts checks the scripted pair's facts, not its model-computed verdicts.
+func creationBeforeKeyFacts(f modelFacts) bool {
+	first, later := f.prs[2], f.prs[3]
+	firstCreated, firstErr := modelCreatedAt(first.rank.issueKey)
+	laterCreated, laterErr := modelCreatedAt(later.rank.issueKey)
+	return firstErr == nil && laterErr == nil && firstCreated.Before(laterCreated) &&
+		strings.Compare(first.rank.issueKey, later.rank.issueKey) > 0 &&
+		first.rank.issueKey == "ACME-2" && later.rank.issueKey == "ACME-10" &&
+		first.rank.known && later.rank.known && first.rank.hasIssue && later.rank.hasIssue &&
+		first.rank.project == later.rank.project && first.rank.priority == later.rank.priority && first.rank.boardRank == later.rank.boardRank &&
+		first.head == 2 && later.head == 3 && first.status == "open" && later.status == "open" &&
+		!first.draft && !later.draft && !first.queued && !later.queued && !first.baseConflict && !later.baseConflict &&
+		first.factsHead == first.head && later.factsHead == later.head && len(first.unread) == 0 && len(later.unread) == 0 &&
+		first.checksHead == first.head && later.checksHead == later.head &&
+		first.checkResult(modelRequired) == modelPassed && later.checkResult(modelRequired) == modelPassed &&
+		slices.Contains(first.approvals, first.head) && slices.Contains(later.approvals, later.head) &&
+		f.conflicts[[2]int{first.head, later.head}] && f.conflicts[[2]int{later.head, first.head}]
+}
 
 var modelScenarios = []modelScenario{
 	{"staleStackRead", 3, []modelReach{{"head 2 Not judged while #2's stack read is refused", func(p modelPost) bool {
@@ -164,6 +216,16 @@ var modelScenarios = []modelScenario{
 		return p.head == 4 && holder.rank.project == held.rank.project && holder.rank.priority == held.rank.priority &&
 			holder.rank.boardRank < held.rank.boardRank && p.members[4].kind == "held" && slices.Equal(p.members[4].holders, []int{2})
 	}}}},
+	{"creationBeforeKey", 1, []modelReach{
+		{"head 2 free while #2's issue was created before #3's despite its later key, at equal project, priority and board rank, with current approvals and conflicts in both directions", func(p modelPost) bool {
+			return p.head == 2 && creationBeforeKeyFacts(p.facts) && len(p.members) == 1 &&
+				p.passes && p.members[2].kind == "free" && len(p.members[2].holders) == 0
+		}},
+		{"head 3 held by #2, created first despite its later key, at equal project, priority and board rank, with current approvals and conflicts in both directions", func(p modelPost) bool {
+			return p.head == 3 && creationBeforeKeyFacts(p.facts) && len(p.members) == 1 &&
+				!p.passes && p.members[3].kind == "held" && slices.Equal(p.members[3].holders, []int{2})
+		}},
+	}},
 	{"crossProjectRankGap", 4, []modelReach{
 		{"#3 held by ready #2, of another project at its priority and an earlier board place (R1, one board order)", func(p modelPost) bool {
 			holder, held := p.facts.prs[2], p.facts.prs[3]
@@ -320,7 +382,7 @@ var modelScenarios = []modelScenario{
 // computed from, with the conflict worker's answers taken from those facts, and the two must agree:
 // the same heads, the same pull requests at each, each one's kind, conflict holders, unread facts,
 // wait for the queue cap and lower layer waited for, and the conclusion. The traces are the scripted
-// runs of testdata/model_scenarios.qnt, the model's saved race, and a seeded sample of the model's step
+// runs in testdata (modelScenarioFiles), the model's saved race, and a seeded sample of the model's step
 // (conflictOnlyWindow), which TestConflictOnlySampleTakesEveryNonOrderEvent holds to the model.
 //
 // Verification v33, c-conformance: every comparison of every state runs. A difference the window's code gives
@@ -406,7 +468,7 @@ func TestStackJoinAgreesWithTheModel(t *testing.T) {
 // replayModelScenario compares every state of s and requires each state the script exists to reach.
 func replayModelScenario(t *testing.T, quint modelreplay.QuintRunner, s modelScenario, count *modelReplayCount) {
 	t.Helper()
-	trace := scriptedTrace(t, quint, modelScenarioFile, s.module, s.steps)
+	trace := scriptedTrace(t, quint, modelScenarioFiles[s.module], s.module, s.steps)
 	reached := make([]bool, len(s.reach))
 	replayModelVerdicts(t, trace, count, func(p modelPost) {
 		for k, r := range s.reach {
@@ -630,7 +692,7 @@ func modelVarsOf(t *testing.T, trace modelreplay.Trace) modelVars {
 // facts, and the replay reads this control for them (rankControls.of holds it to those facts).
 func modelStartControl(t *testing.T, quint modelreplay.QuintRunner) *modelControl {
 	t.Helper()
-	trace := scriptedTrace(t, quint, modelScenarioFile, modelStartModule, 1)
+	trace := scriptedTrace(t, quint, modelScenarioFiles[modelStartModule], modelStartModule, 1)
 	vars := modelVarsOf(t, trace)
 	if vars.control == "" {
 		t.Fatalf("the scripted run %s records no rankControl among its variables %v", modelStartModule, trace.Vars)
@@ -1570,20 +1632,24 @@ func (p modelPull) checkResult(name string) string {
 // (modelSnapshot).
 var modelNow = time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 
-// modelIssueKeys is every issue key of the model, in the order its issues were created (merge_window.qnt, CREATED),
-// which is the keys' byte order: each issue's creation time follows its key's.
-var modelIssueKeys = []string{"", "A", "ACME-1", "ACME-2", "ACME-3", "B", "EXAMPLE-1"}
+// modelCreationOrigin fixes CREATED's zero at the original seven-key mapping's origin.
+// Appending keys leaves every existing creation timestamp unchanged.
+var modelCreationOrigin = modelNow.Add(-7 * time.Hour)
 
-// modelCreatedAt is when the model's issue key was created: an hour apart, in modelIssueKeys' order, before
-// modelNow. Two issues at one board place rank by creation time, then key, wherever the code's snapshot
-// holds a creation time. Their keys never decide because each creation time is distinct.
+// modelIssueKeys is every issue key of the model, in creation order (merge_window.qnt, CREATED).
+// ACME-10 was created last despite sorting before ACME-2 in byte order.
+var modelIssueKeys = []string{"", "A", "ACME-1", "ACME-2", "ACME-3", "B", "EXAMPLE-1", "ACME-10"}
+
+// modelCreatedAt is when the model's issue key was created: an hour apart from modelCreationOrigin,
+// in modelIssueKeys' order, at or before modelNow. Two issues at one board place rank by creation time, then key.
+// Their keys never decide because each creation time is distinct.
 // A key the model's CREATED does not order has none.
 func modelCreatedAt(key string) (time.Time, error) {
 	i := slices.Index(modelIssueKeys, key)
 	if i < 0 {
 		return time.Time{}, fmt.Errorf("the model names the issue key %q, which merge_window.qnt's CREATED does not order", key)
 	}
-	return modelNow.Add(-time.Duration(len(modelIssueKeys)-i) * time.Hour), nil
+	return modelCreationOrigin.Add(time.Duration(i) * time.Hour), nil
 }
 
 // modelCommitPrefix begins the SHA the replay gives each model commit: heads, approved commits and

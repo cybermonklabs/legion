@@ -3,7 +3,7 @@
 The source inventory is the merge-window entry at first parent `7a5900ba2aaa9948614aa5a87c5716f77db4e2f0`.
 The native contract is second parent `de2d84054ad16773eff1d16566fd12b01e85d0df`.
 Property and fault array indexes below refer to that immutable inventory, not a new runtime manifest.
-The two carry code-fault bindings have no array index in that inventory.
+The two carry code-fault bindings and the additional `code-creation-key-swapped` fault have no array index in that inventory.
 The added `merge_window_five_test` regression also has no array index in that inventory.
 The literal executable steps and build-row resources are in `.github/ci/model-checks.yaml`.
 `ci-job-models.yaml` runs each hosted matrix part through the shared native step executor.
@@ -23,9 +23,16 @@ An ordinary assertion failure or a disagreement in another scenario or at anothe
 Each leg's executor gives its Go steps one trace directory of that leg alone, through `LEGION_TEST_MODEL_TRACE_CACHE` and a writable sandbox path, so the baseline and the faults of the leg decode one set of traces.
 No test result is cached, and every baseline and fault comparison still runs.
 No prebuild occurs outside the job bound.
-Every Go comparison and all twelve registered Go faults remain required.
+Every Go comparison and all thirteen registered Go faults remain required.
 The two carry code faults run in the existing carry leg after its full unpatched comparison, at both depths.
 The directed traces require carry across a real conflict-resolving base merge without a resolution read, refusal across an own commit and an own edit in a clean two-parent merge, current-head required checks and dismissals.
+The additional `code-creation-key-swapped` fault runs in the existing verdict leg after its complete unpatched comparison, at both depths.
+Its `creationBeforeKey` script requires pull request 2 at head 2 free in the model and held by the faulty code at reach 1.
+Only this added scripted pair opposes issue-key and creation order.
+Native search universes and previous instances stay unchanged.
+Distinct `CREATED` values still leave equal-creation key fallback to the separate comparator probe.
+The verdict replay's 29 modules live in separate sibling `.qnt` files beside the Go test.
+`modelScenarioFiles` routes the 27 scripts, the conflict-only sample and the saved race's start control without changing their bodies, imports, options or reach requirements.
 The placement leg runs `model-jobs.py placement --model merge-window` over the native steps, caller workflow, Bazel inputs and spec declarations.
 It refuses a missing model directory or model file, README, affected-code Bazel target, bound, property step or planted fault step, and a step or check without its census partner.
 It reads `job_steps_test.data` from `.github/ci/jobs/BUILD.bazel`, rather than accepting an unrelated code label in the caller.
@@ -201,6 +208,7 @@ A completed sample that finds no trace shows nothing about whether one exists, a
 | `properties[50] someGaveWayAtCi` | ci/simulate | `merge-window-ci-some-gave-way-at-ci-idfe74c148` | `check-merge-window-ci-some-gave-way-at-ci-idfe74c148-some-gave-way-at-ci` | `main=merge_window_checks.qnt, module=merge_window_checks, init=init, step=step, backend=rust, samples=2000, max-steps=15, seed=6540` | heap=-, workers=1, 600s |  |
 | `properties[51] verdictAgreesWithTheModel` | ci/go-tests | `merge-window-ci-verdict-agrees-with-the-model-id57ac7084` | `check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-verdict-agrees-with-the-model` | `aggregate or named Go comparison` | heap=-, workers=1, 600s |  |
 | `faults[13] code-board-order-reversed -> properties[51] verdictAgreesWithTheModel` | ci/go-tests | `merge-window-ci-verdict-agrees-with-the-model-id57ac7084` | `check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-board-order-reversed` | `aggregate or named Go comparison; intended disagreement test=TestVerdictAgreesWithTheModel/boardOrderInProject kind=verdict reach=1 pr=4 head=4 model=held code=free` | heap=-, workers=1, 600s | `check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-verdict-agrees-with-the-model` |
+| `additional fault code-creation-key-swapped -> properties[51] verdictAgreesWithTheModel` | ci/go-tests | `merge-window-ci-verdict-agrees-with-the-model-id57ac7084` | `check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-creation-key-swapped` | `aggregate or named Go comparison; intended disagreement test=TestVerdictAgreesWithTheModel/creationBeforeKey kind=verdict reach=1 pr=2 head=2 model=free code=held` | heap=-, workers=1, 600s | `check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-verdict-agrees-with-the-model` |
 | `faults[14] code-approval-alone -> properties[51] verdictAgreesWithTheModel` | ci/go-tests | `merge-window-ci-verdict-agrees-with-the-model-id57ac7084` | `check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-approval-alone` | `aggregate or named Go comparison; intended disagreement test=TestVerdictAgreesWithTheModel/failedHolderCheck kind=verdict reach=1 pr=4 head=4 model=free code=held` | heap=-, workers=1, 600s | `check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-verdict-agrees-with-the-model` |
 | `faults[15] code-base-conflict-ready -> properties[51] verdictAgreesWithTheModel` | ci/go-tests | `merge-window-ci-verdict-agrees-with-the-model-id57ac7084` | `check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-base-conflict-ready` | `aggregate or named Go comparison; intended disagreement test=TestVerdictAgreesWithTheModel/baseConflictHolderCleared kind=verdict reach=1 pr=4 head=4 model=free code=held` | heap=-, workers=1, 600s | `check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-verdict-agrees-with-the-model` |
 | `properties[52] windowSequenceAgreesWithTheModel` | ci/go-tests | `merge-window-ci-window-sequence-agrees-with-the-model-id2437a59a` | `check-merge-window-ci-window-sequence-agrees-with-the-model-id2437a59a-window-sequence-agrees-with-the-model` | `aggregate or named Go comparison` | heap=-, workers=1, 600s |  |
@@ -271,6 +279,7 @@ A completed sample that finds no trace shows nothing about whether one exists, a
 | `properties[29] someGaveWay` | deep/simulate | `merge-window-deep-some-gave-way-id28c5f9c6` | `check-merge-window-deep-some-gave-way-id28c5f9c6-some-gave-way` | `main=merge_window_checks.qnt, module=merge_window_full, init=init, step=step, backend=rust, samples=50000, max-steps=30, seed=new, printed` | heap=-, workers=1, 6300s |  |
 | `properties[51] verdictAgreesWithTheModel` | deep/go-tests | `merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26` | `check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-verdict-agrees-with-the-model` | `aggregate or named Go comparison` | heap=-, workers=1, 600s |  |
 | `faults[13] code-board-order-reversed -> properties[51] verdictAgreesWithTheModel` | deep/go-tests | `merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26` | `check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-board-order-reversed` | `aggregate or named Go comparison; intended disagreement test=TestVerdictAgreesWithTheModel/boardOrderInProject kind=verdict reach=1 pr=4 head=4 model=held code=free` | heap=-, workers=1, 600s | `check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-verdict-agrees-with-the-model` |
+| `additional fault code-creation-key-swapped -> properties[51] verdictAgreesWithTheModel` | deep/go-tests | `merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26` | `check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-creation-key-swapped` | `aggregate or named Go comparison; intended disagreement test=TestVerdictAgreesWithTheModel/creationBeforeKey kind=verdict reach=1 pr=2 head=2 model=free code=held` | heap=-, workers=1, 600s | `check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-verdict-agrees-with-the-model` |
 | `faults[14] code-approval-alone -> properties[51] verdictAgreesWithTheModel` | deep/go-tests | `merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26` | `check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-approval-alone` | `aggregate or named Go comparison; intended disagreement test=TestVerdictAgreesWithTheModel/failedHolderCheck kind=verdict reach=1 pr=4 head=4 model=free code=held` | heap=-, workers=1, 600s | `check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-verdict-agrees-with-the-model` |
 | `faults[15] code-base-conflict-ready -> properties[51] verdictAgreesWithTheModel` | deep/go-tests | `merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26` | `check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-base-conflict-ready` | `aggregate or named Go comparison; intended disagreement test=TestVerdictAgreesWithTheModel/baseConflictHolderCleared kind=verdict reach=1 pr=4 head=4 model=free code=held` | heap=-, workers=1, 600s | `check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-verdict-agrees-with-the-model` |
 | `properties[52] windowSequenceAgreesWithTheModel` | deep/go-tests | `merge-window-deep-window-sequence-agrees-with-the-model-id26ad8f32` | `check-merge-window-deep-window-sequence-agrees-with-the-model-id26ad8f32-window-sequence-agrees-with-the-model` | `aggregate or named Go comparison` | heap=-, workers=1, 600s |  |
@@ -1047,6 +1056,12 @@ python3 .github/scripts/model-results.py go hold //packages/envoy/internal/dispa
 python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-board-order-reversed.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/boardOrderInProject kind=verdict reach=1 pr=4 head=4 model=held code=free'
 ```
 
+### check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-creation-key-swapped
+
+```bash
+python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-creation-key-swapped.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/creationBeforeKey kind=verdict reach=1 pr=2 head=2 model=free code=held'
+```
+
 ### check-merge-window-ci-verdict-agrees-with-the-model-id57ac7084-fault-code-approval-alone
 
 ```bash
@@ -1457,6 +1472,12 @@ python3 .github/scripts/model-results.py go hold //packages/envoy/internal/dispa
 
 ```bash
 python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-board-order-reversed.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/boardOrderInProject kind=verdict reach=1 pr=4 head=4 model=held code=free'
+```
+
+### check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-creation-key-swapped
+
+```bash
+python3 .github/scripts/model-results.py patched tests/models/merge-window/faults/code-creation-key-swapped.patch -- bash -e -o pipefail -c 'python3 .github/scripts/model-results.py go violation //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test TestVerdictAgreesWithTheModel 0 test=TestVerdictAgreesWithTheModel/creationBeforeKey kind=verdict reach=1 pr=2 head=2 model=free code=held'
 ```
 
 ### check-merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26-fault-code-approval-alone

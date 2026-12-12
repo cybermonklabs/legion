@@ -1,11 +1,11 @@
---- a/packages/envoy/internal/dispatch/mergewindow/rank.go
-+++ b/packages/envoy/internal/dispatch/mergewindow/rank.go
-@@ -40,7 +40,7 @@
- 	switch {
- 	case a.Project != b.Project, a.BoardRank == b.BoardRank:
- 		return Equal
--	case a.BoardRank < b.BoardRank:
-+	case a.BoardRank > b.BoardRank:
- 		return Above
+--- a/packages/envoy/internal/dispatch/deliveryrank/rank.go
++++ b/packages/envoy/internal/dispatch/deliveryrank/rank.go
+@@ -45,7 +45,7 @@
+ // Compare orders two own ranks by board rank in byte order, then by creation time, earlier is
+ // higher, then by issue key in byte order. It answers Same only for one key.
+ func Compare(a, b Base) Order {
+-	if order := strings.Compare(a.Board, b.Board); order != 0 {
++	if order := strings.Compare(b.Board, a.Board); order != 0 {
+ 		return Order(order)
  	}
- 	return Below
+ 	if order := a.CreatedAt.Compare(b.CreatedAt); order != 0 {

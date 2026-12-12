@@ -116,12 +116,12 @@ module merge_window {
   pure val noIssue = { ...noPriority, hasIssue: false, issueKey: "", project: "", boardRank: "" }
   // These finite strings retain the production byte order, including B before a.
   pure val BOARD = Map("" -> 0, "B" -> 1, "U" -> 2, "V" -> 3, "a" -> 4)
-  // Each issue key's place in the order the issues were created, the earliest first. Each issue's creation time is
-  // fixed and follows its key's byte order (strings.Compare in deliveryrank.Compare), so
-  // the model keeps no creation time and no state variable for it: this one order is both the creation order and the
-  // key order, and the key after the creation time never decides. It holds every issue key of the instance
-  // (merge_window_deep.qnt, ISSUE_KEYS), "" among them for a rank with no issue.
-  pure val CREATED = Map("" -> 0, "A" -> 1, "ACME-1" -> 2, "ACME-2" -> 3, "ACME-3" -> 4, "B" -> 5, "EXAMPLE-1" -> 6)
+  // Each issue key's fixed place in creation order, the earliest first. Distinct creation times give a total
+  // order, so the key after creation time never decides and the model needs no creation-time state variable.
+  // ACME-10 was created after ACME-2 though its key sorts before it; the scripted creationBeforeKey run
+  // distinguishes creation-first from key-first ordering. The table holds every key of the native instance
+  // (merge_window_deep.qnt, ISSUE_KEYS), "" for no issue, and the scripted-only key ACME-10.
+  pure val CREATED = Map("" -> 0, "A" -> 1, "ACME-1" -> 2, "ACME-2" -> 3, "ACME-3" -> 4, "B" -> 5, "EXAMPLE-1" -> 6, "ACME-10" -> 7)
   // How rank a stands against rank b under the rank rule: -1 above, 1 below, 0 equal. A pull request with no issue
   // ranks lowest under every rule (R1). RANK_RULE (R1 and R19 at version 41): the issue's own rank, one order across
   // all projects: its board rank, then at one board place its creation time, the earlier above, then its key, so only
@@ -337,8 +337,7 @@ module merge_window {
   // unfinished issues its issue blocks; and so on transitively. A cyclic issue closure supplies only an unread rank,
   // not the raw known ranks inside it. Native lenders still supply their independent ranks, unread ones included.
   // ownOnly reads no native inheritance (perLayerRank, noInheritance). No stored fact or action is changed.
-  pure def effectiveRanksWith(f: Facts, cs: int -> Chain, ownOnly: bool, rule: RankRule): int -> Set[DeliveryRank] = {
-    val cyclic = blockedByCycles(f, rule)
+  pure def effectiveRanksWith(f: Facts, cs: int -> Chain, ownOnly: bool, rule: RankRule, cyclic: Set[int]): int -> Set[DeliveryRank] = {
     val lends = PRS.mapBy(x => (if (ownOnly) Set() else lendersOf(f, cs, x))
       .union(if (rule.blockedBy and not(cyclic.contains(x))) blockedByLendersOf(f, x) else Set()))
     val sources = PRS.fold(PRS.mapBy(x => Set(x)), (acc, _) =>
@@ -351,7 +350,10 @@ module merge_window {
       maximalRanks(rule, rs)
     })
   }
-  pure def effectiveRanks(f: Facts, cs: int -> Chain): int -> Set[DeliveryRank] = effectiveRanksWith(f, cs, false, RANK_RULE)
+  pure def effectiveRanks(f: Facts, cs: int -> Chain): int -> Set[DeliveryRank] = {
+    val cyclic = blockedByCycles(f, RANK_RULE)
+    effectiveRanksWith(f, cs, false, RANK_RULE, cyclic)
+  }
   // One pass's derived facts: landing runs, effective ranks, dependency-only own rank uncertainty, the requests whose
   // issue closures are cyclic, and the rule every comparison reads: RANK_RULE, but for the Go replays' rank control
   // (verdictsUnder). ownRankUnread and cyclic are derived, not stored state.
@@ -359,11 +361,12 @@ module merge_window {
     cs: int -> Chain, er: int -> Set[DeliveryRank], ownRankUnread: int -> Set[str], cyclic: Set[int], rule: RankRule,
   }
   pure def ctxUnder(f: Facts, cs: int -> Chain, faults: Faults, rule: RankRule): Ctx = {
-    val ownRanks = effectiveRanksWith(f, cs, true, rule)
+    val cyclic = blockedByCycles(f, rule)
+    val ownRanks = effectiveRanksWith(f, cs, true, rule, cyclic)
     {
-      cs: cs, er: if (faults.perLayerRank or faults.noInheritance) ownRanks else effectiveRanksWith(f, cs, false, rule),
+      cs: cs, er: if (faults.perLayerRank or faults.noInheritance) ownRanks else effectiveRanksWith(f, cs, false, rule, cyclic),
       ownRankUnread: PRS.mapBy(n => unreadRanks(ownRanks.get(n))),
-      cyclic: blockedByCycles(f, rule), rule: rule,
+      cyclic: cyclic, rule: rule,
     }
   }
   pure def ctxFrom(f: Facts, cs: int -> Chain, faults: Faults): Ctx = ctxUnder(f, cs, faults, RANK_RULE)

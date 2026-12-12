@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/rank.go
++++ b/packages/envoy/internal/dispatch/mergewindow/rank.go
+@@ -34,5 +34,5 @@
+ func compareEffective(a, b DeliveryRank) Order {
+ 	return compareBy(a, b, func(a, b deliveryrank.Ranked) deliveryrank.Order {
+-		return deliveryrank.Compare(a.Effective, b.Effective)
++		return deliveryrank.Compare(a.Own, b.Own)
+ 	})
+ }
