@@ -256,9 +256,9 @@ declare
 	copy_source boolean;
 	keys_sql text := '';
 begin
-	for t in select distinct c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
-		where n.nspname = 'public' and cardinality(public.dispatch_rule_project_columns(c.relname)) > 0
-		and c.relname not in ('dashboard_builds', 'server_processes', 'priority_nodes') order by c.relname loop
+	for t in select distinct relation.relname from pg_class relation join pg_namespace n on n.oid = relation.relnamespace
+		where n.nspname = 'public' and cardinality(public.dispatch_rule_project_columns(relation.relname)) > 0
+		and relation.relname not in ('dashboard_builds', 'server_processes', 'priority_nodes') order by relation.relname loop
 		select array_agg(a.attname::text order by k.n) into walk_keys
 		from pg_index i cross join lateral unnest(i.indkey) with ordinality k(attnum, n)
 		join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.attnum
