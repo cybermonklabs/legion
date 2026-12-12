@@ -617,7 +617,7 @@ const MOUNTS: readonly Mount[] = [
       });
       if (requestChanges === undefined) throw new Error("no Request changes");
       await user.click(requestChanges);
-      await within(view.container).findByRole("dialog", { name: "Request changes" });
+      await within(document.body).findByRole("dialog", { name: "Request changes" });
     },
   },
   {
@@ -630,7 +630,7 @@ const MOUNTS: readonly Mount[] = [
     outside: markdownBodies,
     settle: async (view, user) => {
       await user.click(within(view.container).getByRole("button", { name: "Changes requested" }));
-      const dialog = await within(view.container).findByRole("dialog", { name: "Reviews" });
+      const dialog = await within(document.body).findByRole("dialog", { name: "Reviews" });
       await within(dialog).findByText("Please tighten the intro.");
       await settleReads();
     },
@@ -3528,13 +3528,26 @@ test("inside NoTooltips a stale chip draws its latest version", async () => {
     expect(titlesOf(elements)).toEqual([]);
   });
 
-  await readDrawn(stale, "outside", (view) => {
-    expect(chips(view).map((chip) => [chip.textContent, chip.getAttribute("title")])).toEqual([
-      ["Approved v3 · changed since", "Approved at version 3; the latest version is 5"],
-      ["Approved v3 · changed since", "Approved at version 3; the latest version is 5"],
+  const user = userEvent.setup();
+  const { view } = await drawMount(stale, "outside");
+  try {
+    expect(chips(view).map((chip) => chip.textContent)).toEqual([
+      "Approved v3 · changed since",
+      "Approved v3 · changed since",
     ]);
+    for (const chip of chips(view)) {
+      expect(chip).not.toHaveAttribute("title");
+      await user.hover(chip);
+      expect((await within(document.body).findByRole("tooltip")).textContent).toBe(
+        "Approved at version 3; the latest version is 5"
+      );
+      await user.unhover(chip);
+      await waitFor(() => expect(within(document.body).queryByRole("tooltip")).toBeNull());
+    }
     expect(within(view.container).queryAllByText(/latest v5/)).toHaveLength(0);
-  });
+  } finally {
+    undraw(view);
+  }
 });
 
 // Inside `NoTooltips` every colour a shared control draws is one of the page's colours in

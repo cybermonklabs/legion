@@ -1119,7 +1119,7 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
       test: "the open-decision link reads its question's plain-text projection",
     },
     reach: "/projects/<PROJECT>/documents/<SLUG>, the open decision named above the document",
-    reason: `The bar above a document names its open decision in a link and in that link's \`title\`. ${PLAIN_WORDS_REASON}`,
+    reason: `The bar above a document names its open decision in a link and in that link's tooltip. ${PLAIN_WORDS_REASON}`,
     record: true,
     rendered: false,
     surface: "document-open-decision",

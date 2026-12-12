@@ -1,19 +1,10 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { Button, Tooltip } from "@legion/design";
 import { useTooltips } from "@legion/design/components/surface";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import { copyText } from "@legion/design/lib/clipboard";
 import { keyTokens, useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
-import { badgeMed } from "@legion/design/theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textSecondaryOnCanvas,
-} from "@legion/design/theme/shell-classes";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
@@ -47,8 +38,6 @@ import type {
   RequirementCoverage,
   Version,
 } from "../../api/types";
-import { pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
-import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
@@ -227,19 +216,21 @@ export interface DocumentToolbar {
 }
 
 export interface ProofDocumentProps {
-  /** A thread drawn inside the document column, directly below the block it is anchored to, and
-   *  the document mark whose quote is highlighted while it is shown: what the Inbox's reading
-   *  pane does with the comment thread it selected (`surface="pane"`). The thread reaches the
-   *  block through a node view's slot, never injected DOM (`installTypedBlocks`), so it is drawn
-   *  only once the editor has drawn that block; a `blockId` the document does not hold draws
-   *  nothing, which is what the pane falls back from. Changing the block reopens the editor, so a
-   *  host that follows a selection settles it first, as the pane does. */
+  /** The block a thread is drawn directly below, inside the document column, and the document
+   *  mark whose quote is highlighted while it is shown: what the Inbox's reading pane does with
+   *  the comment thread it selected (`surface="pane"`). The thread is `children`, which reaches
+   *  the block through a node view's slot, never injected DOM (`installTypedBlocks`), so it is
+   *  drawn only once the editor has drawn that block; a `blockId` the document does not hold
+   *  draws nothing, which is what the pane falls back from. Changing the block reopens the
+   *  editor, so a host that follows a selection settles it first, as the pane does. */
   anchoredThread?: {
     readonly blockId: string;
-    readonly children: ReactNode;
     readonly markId: string | null;
   };
   artifact: Artifact;
+  /** The thread drawn below `anchoredThread`'s block, portalled into that block's slot; nothing
+   *  is drawn of it without `anchoredThread`. */
+  children?: ReactNode;
   highlight: Highlight | undefined;
   highlightTerm?: string;
   /** Enables the insert and table menus, and uploads files into this document. */
@@ -361,6 +352,7 @@ function setSearchHighlights(root: HTMLElement, query: string): boolean {
 export function ProofDocument({
   anchoredThread,
   artifact,
+  children,
   highlight,
   highlightTerm = "",
   insertMenus = false,
@@ -448,14 +440,6 @@ export function ProofDocument({
   const { hash: routedHash } = useLocation();
   const documentRef = buildDispatchReference(documentRoute(artifact));
   const tooltips = useTooltips();
-  // Inside `NoTooltips` each colour the document's own lines and controls draw is one of the new
-  // issue page's: a refusal is its failed red, a reading of the document its muted words, a
-  // count its label chip, the open decision a link in the ink, and a control its header
-  // control's rule and muted words on the paper. What the editor, the decision blocks and the
-  // references draw is theirs.
-  const failedText = tooltips ? dangerText : pageFailedText;
-  const countChip = tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip;
-  const controlOnPage = `${pageLineBorder} ${pagePaperBg} ${pageMutedText}`;
   const artifactQuery = useQuery({
     queryKey: ["artifact", artifact.id],
     queryFn: () => api.getArtifact(artifact.id),
@@ -1393,7 +1377,7 @@ export function ProofDocument({
         : createPortal(refusal, actionBarHost)}
       {repairError === undefined ? null : (
         <div className="space-y-3" role="alert">
-          <p className={failedText}>{repairError.message}</p>
+          <p className="text-danger">{repairError.message}</p>
           <p>Upload markdown to replace and repair this document.</p>
           <ArtifactDropZone upload={repairUpload}>
             <ArtifactUploadRow upload={repairUpload} />
@@ -1402,19 +1386,17 @@ export function ProofDocument({
       )}
       {rebuildError === undefined ? null : (
         <div className="space-y-3" role="alert">
-          <p className={failedText}>{rebuildError.message}</p>
+          <p className="text-danger">{rebuildError.message}</p>
           <p>
             Rebuilding discards the unreadable document history and restores its latest saved
             version.
           </p>
-          <button
-            // Inside `NoTooltips` the button keeps its focus while it rebuilds: it is
-            // `aria-disabled` then, in place of `disabled`, and a press does nothing. Outside it
-            // is `disabled` while it rebuilds, as on `main`.
-            aria-disabled={(!tooltips && rebuild.isPending) || undefined}
-            className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}` : controlOnPage}`}
+          <Button
+            // Keep the existing native disabled state outside NoTooltips; inside it, a held
+            // button retains focus while the rebuild is out.
+            held={!tooltips && rebuild.isPending}
             disabled={tooltips && rebuild.isPending}
-            onClick={() => {
+            onPress={() => {
               if (rebuild.isPending) return;
               if (
                 window.confirm(
@@ -1424,12 +1406,11 @@ export function ProofDocument({
                 rebuild.mutate();
               }
             }}
-            type="button"
           >
             {rebuild.isPending ? "Rebuilding…" : "Rebuild from the latest version"}
-          </button>
+          </Button>
           {rebuild.isError ? (
-            <p className={failedText}>
+            <p className="text-danger">
               {/* A rebuild the reader stopped may have been made, and the button above is a
                   press of its own, under a key of its own. */}
               {rebuild.error instanceof SendStoppedError
@@ -1459,13 +1440,13 @@ export function ProofDocument({
           className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
         >
           <span
-            className={`inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${countChip}`}
+            className="inline-flex h-6 shrink-0 items-center rounded-full border border-border bg-surface px-2 type-meta font-semibold text-text-muted"
           >
             {openBlockAsks.length === 1
               ? "1 open decision"
               : `${openBlockAsks.length} open decisions`}
           </span>
-          {/* A link's words and its `title` hold no markup, so the question is read as its plain
+          {/* A link's words and tooltip hold no markup, so the question is read as its plain
               words: the reading list's `document-open-decision` (`DISPATCH_READING_SURFACES`).
               The question is an ask block of this document, so a `#id` in it names a question
               of this document. */}
@@ -1476,8 +1457,9 @@ export function ProofDocument({
             tree={openDecision.question_tree}
           >
             {(question) => (
+              <Tooltip content={question ?? openDecision.question}>
               <a
-                className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+                className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "[overflow-wrap:anywhere]"} type-body font-medium underline text-accent`}
                 href={blockFragment(openDecision.block_id ?? "")}
                 onClick={(event) => {
                   event.preventDefault();
@@ -1490,7 +1472,6 @@ export function ProofDocument({
                 }}
                 // Until the engine has answered, the question as written, so the link is never
                 // left with no words: the reading list's `document-open-decision`.
-                title={tooltips ? (question ?? openDecision.question) : undefined}
               >
                 {tooltips ? (
                   // The same load state: the reading list's `document-open-decision`.
@@ -1500,31 +1481,32 @@ export function ProofDocument({
                   (question ?? openDecision.question)
                 )}
               </a>
+              </Tooltip>
             )}
           </PlainText>
           {openBlockAsks.length > 1 ? (
-            <button
+            <Button
               aria-label="Next open decision"
-              className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
-              onClick={() =>
+              className="ml-auto rounded-full"
+              iconOnly
+              onPress={() =>
                 setOpenDecisionIndex((current) => (current + 1) % openBlockAsks.length)
               }
-              type="button"
             >
               <svg aria-hidden="true" className="h-3 w-3" fill="none" viewBox="0 0 16 16">
                 <path d="m6 3 5 5-5 5" stroke="currentColor" strokeWidth="1.5" />
               </svg>
-            </button>
+            </Button>
           ) : null}
         </nav>
       ) : null}
       {specMarks.changed === undefined ? null : (
-        <p className={`text-sm ${tooltips ? textSecondaryOnCanvas : pageMutedText}`} role="status">
+        <p className="type-body text-text-muted" role="status">
           {readLineText(specMarks.changed)}
         </p>
       )}
       {shownLoadError === undefined || admissionHidesEditor ? null : (
-        <p className={failedText} role="alert">
+        <p className="text-danger" role="alert">
           This document could not load: {shownLoadError}
         </p>
       )}
@@ -1539,7 +1521,7 @@ export function ProofDocument({
       editor already handles keyboard activation of its own links. */}
       <article
         aria-label="Document"
-        className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
+        className={`dispatch-doc relative${hasBlockReferences ? " pr-[calc(var(--size-control-coarse)+var(--space-1))]" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
         data-read-only={isClosed || schemaReadOnly}
         hidden={version !== undefined || admissionHidesEditor}
@@ -1549,7 +1531,7 @@ export function ProofDocument({
         <div ref={root} />
         {anchoredThread === undefined || anchoredHost === undefined
           ? null
-          : createPortal(anchoredThread.children, anchoredHost.slot, String(anchoredHost.key))}
+          : createPortal(children, anchoredHost.slot, String(anchoredHost.key))}
         {version === undefined && requirementCoverage !== undefined ? (
           <RequirementMarks
             hosts={requirementHosts}
@@ -1585,7 +1567,7 @@ export function ProofDocument({
         {hasBlockReferences && blockReferencesQuery.data !== undefined ? (
           <aside
             aria-label="Block references"
-            className="pointer-events-none absolute top-0 right-0 z-10 w-8"
+            className="pointer-events-none absolute top-0 right-0 z-popup w-8"
           >
             {/* One item per block, each button placed against the aside at its block's height:
                 the items are static, so the aside stays the box each button is placed in. */}
@@ -1596,9 +1578,10 @@ export function ProofDocument({
                   const count = block.references.comments + block.references.asks;
                   return (
                     <li key={block.id}>
-                      <button
+                      <Button
                         aria-label={`${count} references on block`}
-                        className={`pointer-events-auto absolute right-0 flex min-h-11 min-w-11 items-center justify-center rounded-full text-xs font-semibold ${countChip}${tooltips ? "" : " border"}`}
+                        iconOnly
+                        className="pointer-events-auto absolute right-0 rounded-full type-meta font-semibold"
                         data-block-references={block.id}
                         onClick={() => {
                           marginRef.current.filterToBlock(block.id);
@@ -1610,7 +1593,7 @@ export function ProofDocument({
                         type="button"
                       >
                         {count}
-                      </button>
+                      </Button>
                     </li>
                   );
                 })}

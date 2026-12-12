@@ -2,10 +2,11 @@
  * The frame the Inbox's reading column draws in, and the live document it opens at one block.
  *
  * Every flow of the column - a question's (`ReadingPane.tsx`) and a thread's (`ThreadPane.tsx`)
- * - draws under `PaneFrame` with only its own reads and its own effects, and the two that show
- * a document beside the list are one `DocumentPane` over `useDocumentAtBlock`: a question
- * written as a decision block and a comment thread anchored to text of a document are the same
- * placement problem, and the same pane.
+ * - draws under `PaneFrame` with only its own reads and its own effects, and each that shows a
+ * document beside the list places it with `useDocumentAtBlock`: a question written as a
+ * decision block and a comment thread anchored to text of a document are the same placement
+ * problem. A question and a decision block's ask draw `DocumentPane`; a comment thread draws
+ * its own frame around `PaneDocument`, the thread being that document's children.
  */
 
 import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
@@ -247,7 +248,7 @@ interface DocumentAtBlock {
  * to text of a document, are the same placement problem, and this is the one answer to it. A
  * comment's own mark is brought into view after the section is placed, never in its place.
  */
-function useDocumentAtBlock({
+export function useDocumentAtBlock({
   artifactId,
   blockId,
   issueKey,
@@ -437,16 +438,19 @@ function useDocumentAtBlock({
   };
 }
 
-/** The live document in the column, with whatever its host draws under one of its blocks. */
-function PaneDocument({
+/** The live document in the column, with the thread its host draws under the anchored block as
+ *  its children (`ProofDocumentProps.children`). */
+export function PaneDocument({
   anchoredThread,
   artifact,
+  children,
   document,
   onAskAnswered,
   user,
 }: {
-  anchoredThread: ProofDocumentProps["anchoredThread"];
+  anchoredThread?: ProofDocumentProps["anchoredThread"];
   artifact: Artifact;
+  children?: ReactNode;
   document: DocumentAtBlock;
   onAskAnswered?: AskAnswered;
   user: AuthenticatedUser;
@@ -474,7 +478,9 @@ function PaneDocument({
       showDiff={false}
       surface="pane"
       user={user}
-    />
+    >
+      {children}
+    </ProofDocument>
   );
 }
 
@@ -483,17 +489,16 @@ function PaneDocument({
 function noVersionChange(): void {}
 
 /**
- * The body the column draws in a document: the live document opened at one block, under the
- * host's own head, with what it falls back to where the document cannot be opened or the block
- * cannot be placed.
+ * The body the column draws in a document for a question written as a decision block: the live
+ * document opened at that block, under the host's own head, with what it falls back to where the
+ * document cannot be opened.
  *
- * The two hosts draw the same pane - a question written as a decision block
- * (`ReadingPane.tsx`) and a thread in its own document (`ThreadPane.tsx`) - and differ only in
- * what they put in it: the head, what the frame is of, what it falls back to, the name the
- * skeleton opens, and whose slot the document carries, the ask's answer or the thread.
+ * Two hosts draw it - a question (`ReadingPane.tsx`) and a decision block's ask in the thread
+ * column (`ThreadPane.tsx`) - and differ only in what they put in it: the head, what the frame
+ * is of, what it falls back to, and the name the skeleton opens. The block draws its own
+ * question, answer and thread, so nothing is drawn under it.
  */
 export function DocumentPane({
-  anchoredThread,
   artifactId,
   blockId,
   children,
@@ -504,11 +509,6 @@ export function DocumentPane({
   onAskAnswered,
   paneBody,
 }: {
-  /** The thread drawn under its own block, for a comment thread anchored in the document; a
-   *  decision block's ask needs none, because the block draws its own question and thread. A
-   *  host that passes one falls back where the document holds no such block: an anchor the
-   *  column cannot place leaves the thread nowhere to be drawn. */
-  anchoredThread: ProofDocumentProps["anchoredThread"];
   artifactId: string;
   blockId: string;
   /** The host draws the head and fallback from the document's current placement. */
@@ -527,20 +527,14 @@ export function DocumentPane({
   onAskAnswered?: AskAnswered;
   /** The `data-inbox-pane-body` mark the thread column puts on what it drew
    *  (`ThreadPane.tsx`); a question's body carries none. */
-  paneBody?: "ask" | "document";
+  paneBody?: "ask";
 }): ReactNode {
-  const document = useDocumentAtBlock({
-    artifactId,
-    blockId,
-    issueKey,
-    item,
-    markId: anchoredThread?.markId ?? null,
-  });
-  const { artifact, blockFound, failed, user } = document;
+  const document = useDocumentAtBlock({ artifactId, blockId, issueKey, item, markId: null });
+  const { artifact, failed, user } = document;
   const [head, fallback] = children(document);
 
   const body = (): ReactNode => {
-    if (failed || (anchoredThread !== undefined && blockFound === false)) {
+    if (failed) {
       return fallback;
     }
     const drawn =
@@ -548,7 +542,6 @@ export function DocumentPane({
         <LoadingSkeleton label={`Opening ${loadingName}`} />
       ) : (
         <PaneDocument
-          anchoredThread={anchoredThread}
           artifact={artifact}
           document={document}
           onAskAnswered={onAskAnswered}

@@ -556,7 +556,6 @@ function DecisionBody({
 }: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
   return (
     <DocumentPane
-      anchoredThread={undefined}
       artifactId={artifactId}
       blockId={blockId}
       issueKey={ask.issue_key}

@@ -1,17 +1,5 @@
+import { Button, Dialog, DialogPopup, DialogTitle, Field } from "@legion/design";
 import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
-import { useDialog } from "@legion/design/shell/useDialog";
-import { backdrop40, primaryButtonDisabled } from "@legion/design/theme/classes";
-import {
-  card,
-  dangerText,
-  inputClasses,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textSecondaryOnSurface,
-} from "@legion/design/theme/shell-classes";
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
@@ -24,12 +12,8 @@ export interface NameVersionDialogProps {
   saving: boolean;
 }
 
-/**
- * The "Name version" toolbar action's confirmation dialog — an in-app dialog rather than
- * `window.prompt`, matching the app's own focus-trap/Escape/backdrop dialog convention
- * (`useDialog`). Unmounts entirely while closed so `useDialog`'s `open` effect (focus trap,
- * Escape, scroll lock) only ever runs while a caller actually wants it showing.
- */
+/** The "Name version" toolbar action's dialog. The foundation owns focus, Escape, the backdrop
+ *  and scroll locking; the summary stays here across closes until this document unmounts. */
 export function NameVersionDialog({
   error,
   onClose,
@@ -39,7 +23,6 @@ export function NameVersionDialog({
 }: NameVersionDialogProps): ReactNode {
   const [summary, setSummary] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open });
 
   if (!open) {
     return null;
@@ -63,59 +46,41 @@ export function NameVersionDialog({
   };
 
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop40}`} onClick={onClose} />
-      <div className="pointer-events-none fixed inset-0 z-40 flex items-start justify-center p-4 pt-20">
-        <div
-          aria-label="Name this version"
-          aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${card}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <h2 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Name this version</h2>
-          <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
-            What changed?
-            <input
-              className={`mt-1 block w-full rounded-lg border px-2 py-1.5 text-sm font-normal outline-none ${inputClasses(false)}`}
-              disabled={saving}
-              onChange={(event) => setSummary(event.target.value)}
-              onKeyDown={handleInputKeyDown}
-              ref={inputRef}
-              type="text"
-              value={summary}
-            />
-          </label>
-          {error === null ? null : (
-            <p className={`text-sm ${dangerText}`} role="alert">
-              {/* A version the reader stopped may have been named, and Save is a press of its
-                  own, under a key of its own. */}
-              {error instanceof SendStoppedError
-                ? stoppedWriteNote("the new version", "made", {
-                    anew: "Saving it again names a new version.",
-                  })
-                : "Could not name this version. Try again."}
-            </p>
-          )}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              className={`rounded-lg border px-3 py-1.5 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-              onClick={onClose}
-              type="button"
-            >
-              Cancel
-            </button>
-            <button
-              className={`rounded-lg px-3 py-1.5 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-              disabled={trimmed === "" || saving}
-              onClick={commit}
-              type="button"
-            >
-              {saving ? "Saving…" : "Save"}
-            </button>
-          </div>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) onClose();
+      }}
+    >
+      <DialogPopup aria-label="Name this version" className="w-full max-w-sm" initialFocus={inputRef}>
+        <DialogTitle>Name this version</DialogTitle>
+        <Field
+          label="What changed?"
+          disabled={saving}
+          onChange={(event) => setSummary(event.target.value)}
+          onKeyDown={handleInputKeyDown}
+          ref={inputRef}
+          type="text"
+          value={summary}
+        />
+        {error === null ? null : (
+          <p className="type-body text-danger" role="alert">
+            {/* A version the reader stopped may have been named, and Save is a press of its
+                own, under a key of its own. */}
+            {error instanceof SendStoppedError
+              ? stoppedWriteNote("the new version", "made", {
+                  anew: "Saving it again names a new version.",
+                })
+              : "Could not name this version. Try again."}
+          </p>
+        )}
+        <div className="flex items-center justify-end gap-2">
+          <Button onPress={onClose}>Cancel</Button>
+          <Button disabled={trimmed === "" || saving} onPress={commit} variant="primary">
+            {saving ? "Saving…" : "Save"}
+          </Button>
         </div>
-      </div>
-    </>
+      </DialogPopup>
+    </Dialog>
   );
 }

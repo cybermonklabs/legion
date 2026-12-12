@@ -132,7 +132,7 @@ export function DocumentRefPicker({
     // Fixed, by the caret the editor reported: the list belongs to where the reader is typing,
     // which in a document of any length is nowhere near its foot.
     <div
-      className="fixed z-50 w-80"
+      className="fixed z-popup w-80"
       style={{ left: `${caret.left}px`, top: `${caret.bottom + LIST_GAP_PX}px` }}
     >
       <RefPickerList
