@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,9 +29,9 @@ import (
 )
 
 // The service creates no store. Started on a cluster that holds none, it stays starting and names
-// a store that does not exist, the queue's durable among them, until each of them does; meanwhile
-// /healthz answers 200 and /readyz 503, each with the one health body. Once the last store exists
-// it serves its endpoints, and both answer 200.
+// a store that does not exist, the queue's durable and catchup-retirements among them, until each
+// of them does; meanwhile /healthz answers 200 and /readyz 503, each with the one health body. Once
+// the last store exists it serves its endpoints, and both answer 200.
 func TestTheServiceStaysStartingUntilEachStoreExists(t *testing.T) {
 	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
 	service := catchuptest.New(t, cluster)
@@ -102,6 +103,124 @@ func TestStartRefusesADurableWhoseAckWaitIsLongerThan10Seconds(t *testing.T) {
 		t.Fatalf("the refused service reports %+v, want unhealthy with its refusal", health)
 	}
 	requireHealthAnswers(t, service, health, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
+}
+
+// The service never creates the durable catchup-retirements of ENVOY_NOTIFICATIONS, which storage
+// provisions beside the queue's durable. Started where every other store exists and that durable
+// does not, it reads the durable and stays starting, naming it, while /healthz answers 200 and
+// /readyz 503; its two connections, which reach the cluster through a proxy that records every
+// subject they publish on, send no consumer create. Once the durable is made as topology declares
+// it, the service starts, still having sent none.
+func TestTheServiceWaitsForCatchupRetirementsAndNeverCreatesIt(t *testing.T) {
+	cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+	for _, store := range catchuptest.Stores() {
+		if store.Name() == bus.Stream {
+			store.Consumers = nil
+		}
+		catchuptest.Create(t, cluster, store)
+	}
+	proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+	service := catchuptest.New(t, cluster, catchup.NATSURLsSetting+"="+proxy.URL())
+	started := make(chan error, 1)
+	go func() { started <- service.Start(testnats.Context(t)) }()
+
+	// A service that made the durable would start rather than wait, so the test waits for either.
+	waiting := "durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream
+	health := testwait.Until(t, "the service to name the durable "+topology.CatchupRetirementsDurable+" it waits for, or to start", func() (listenerwire.Health, bool) {
+		health := service.Health()
+		return health, health.Status != listenerwire.HealthStarting || strings.Contains(health.Error, waiting)
+	})
+	subjects := proxy.TakeSubjects(t)
+	requireNoConsumerCreate(t, "the service started without "+topology.CatchupRetirementsDurable, subjects)
+	if read := "$JS.API.CONSUMER.INFO." + bus.Stream + "." + topology.CatchupRetirementsDurable; !slices.Contains(subjects, read) {
+		t.Errorf("the service sent %v, want the read of the durable %s", subjects, read)
+	}
+	if health.Status != listenerwire.HealthStarting {
+		t.Fatalf("the service started without the durable %s reports %+v, want it starting, naming the durable", topology.CatchupRetirementsDurable, health)
+	}
+	requireHealthAnswers(t, service, health, http.StatusOK, http.StatusServiceUnavailable)
+
+	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the operator's JetStream: %v", err)
+	}
+	config := topology.CatchupRetirementsFixedSettings().Config
+	if _, err := admin.AddConsumer(bus.Stream, &config, natsgo.Context(testnats.Context(t))); err != nil {
+		t.Fatalf("make the durable %s: %v", config.Durable, err)
+	}
+	if err := testwait.Receive(t, "the service's start once "+topology.CatchupRetirementsDurable+" exists", started); err != nil {
+		t.Fatalf("the service did not start once %s existed: %v", topology.CatchupRetirementsDurable, err)
+	}
+	if health := service.Health(); health.Status != listenerwire.HealthHealthy {
+		t.Fatalf("the started service reports %+v, want healthy", health)
+	}
+	requireNoConsumerCreate(t, "the service started on "+topology.CatchupRetirementsDurable, proxy.TakeSubjects(t))
+}
+
+// The service refuses to start on a durable catchup-retirements that is not the one it takes the
+// partition owners' retirement requests through, a pull durable that takes an explicit
+// acknowledgement of each and filters on notifications.envoy.retire.* alone: one whose filter is
+// another, one with a second filter, a push durable and one that takes an acknowledgement of all.
+// Each refusal names the durable, and the service is then unhealthy, /healthz and /readyz each
+// answering 503; its connections, which reach the cluster through a proxy that records every
+// subject they publish on, send no consumer create or update, and the durable is left as it was.
+func TestStartRefusesACatchupRetirementsDurableThatDiffers(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		change func(config *natsgo.ConsumerConfig)
+	}{
+		{"a filter other than " + topology.CatchupRetirementsSubjects, func(config *natsgo.ConsumerConfig) {
+			config.FilterSubject = "notifications.envoy.retire.>"
+		}},
+		{"a second filter", func(config *natsgo.ConsumerConfig) {
+			config.FilterSubject = ""
+			config.FilterSubjects = []string{topology.CatchupRetirementsSubjects, native.ContextPrefix + ">"}
+		}},
+		{"a push durable", func(config *natsgo.ConsumerConfig) {
+			config.DeliverSubject = "envoy.catchup-retirements.deliver"
+		}},
+		{"an acknowledgement of all", func(config *natsgo.ConsumerConfig) {
+			config.AckPolicy = natsgo.AckAllPolicy
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cluster := testnats.StartCatchupCluster(t, testnats.CatchupClusterConfig{ResponseThreshold: responseThreshold})
+			var differing natsgo.ConsumerConfig
+			for _, store := range catchuptest.Stores() {
+				if store.Name() == bus.Stream {
+					row.change(&store.Consumers[0].Config)
+					differing = store.Consumers[0].Config
+				}
+				catchuptest.Create(t, cluster, store)
+			}
+			proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+			service := catchuptest.New(t, cluster, catchup.NATSURLsSetting+"="+proxy.URL())
+			err := service.Start(testnats.Context(t))
+			if err == nil || !strings.Contains(err.Error(), "durable "+topology.CatchupRetirementsDurable+" of stream "+bus.Stream) {
+				t.Fatalf("the start on a durable %s with %s returned %v, want a refusal naming the durable", topology.CatchupRetirementsDurable, row.name, err)
+			}
+			health := service.Health()
+			if health.Status != listenerwire.HealthUnhealthy || health.Error != err.Error() {
+				t.Fatalf("the refused service reports %+v, want unhealthy with its refusal", health)
+			}
+			requireHealthAnswers(t, service, health, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
+			requireNoConsumerCreate(t, "the refused service", proxy.TakeSubjects(t))
+			admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open the operator's JetStream: %v", err)
+			}
+			info, err := admin.ConsumerInfo(bus.Stream, topology.CatchupRetirementsDurable, natsgo.Context(testnats.Context(t)))
+			if err != nil {
+				t.Fatalf("read the durable %s: %v", topology.CatchupRetirementsDurable, err)
+			}
+			if got := info.Config; got.FilterSubject != differing.FilterSubject || !slices.Equal(got.FilterSubjects, differing.FilterSubjects) ||
+				got.DeliverSubject != differing.DeliverSubject || got.AckPolicy != differing.AckPolicy {
+				t.Errorf("after the refused start the durable %s filters on %q %q, delivers to %q and takes acknowledgement %v; want it as made, %q %q, %q and %v",
+					topology.CatchupRetirementsDurable, got.FilterSubject, got.FilterSubjects, got.DeliverSubject, got.AckPolicy,
+					differing.FilterSubject, differing.FilterSubjects, differing.DeliverSubject, differing.AckPolicy)
+			}
+		})
+	}
 }
 
 // The service refuses to start on a sender-budget store that allows no per-message TTL, naming the
@@ -245,6 +364,18 @@ func requireHealthAnswers(t *testing.T, service *catchup.Service, want listenerw
 		}
 		if recorder.Code != route.status || got.Status != want.Status || got.Error != want.Error {
 			t.Errorf("%s answered %d %+v, want %d %+v", route.path, recorder.Code, got, route.status, want)
+		}
+	}
+}
+
+// requireNoConsumerCreate fails the test for each consumer create among subjects, the subjects a
+// service's connections published on, which what names: a create and an update of a consumer each
+// go to $JS.API.CONSUMER.CREATE., or in the older form $JS.API.CONSUMER.DURABLE.CREATE..
+func requireNoConsumerCreate(t *testing.T, what string, subjects []string) {
+	t.Helper()
+	for _, subject := range subjects {
+		if strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE.") || strings.HasPrefix(subject, "$JS.API.CONSUMER.DURABLE.CREATE.") {
+			t.Errorf("%s sent the consumer create %s", what, subject)
 		}
 	}
 }

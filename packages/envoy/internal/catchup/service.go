@@ -15,6 +15,7 @@
 package catchup
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -107,6 +109,11 @@ type Service struct {
 	// retentionTTL is a session copy's TTL as the retention rule reads it: native.FanoutCopyTTL,
 	// or a test's shorter one (hooks.retentionTTL).
 	retentionTTL time.Duration
+	// visibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS the pass
+	// record naming a project's visibility may have been stored for that visibility to decide a
+	// scope (originVisibility): visibilityFreshness, or a test's window
+	// (hooks.visibilityFreshness).
+	visibilityFreshness time.Duration
 	// readers holds one token for each request this replica runs, and for the one pull that waits
 	// for a request while a reader is free: at most maxReaders. The queue's consumption puts one in
 	// before each pull (bus.WithSlots) and takes it back once that request's outcome is sent, and a
@@ -179,17 +186,18 @@ func New(cfg Config) (*Service, error) {
 		retentionTTL = ttl
 	}
 	s := &Service{
-		settings:     cfg.Settings,
-		now:          now,
-		logger:       logger,
-		registry:     metrics.New(),
-		stop:         make(chan struct{}),
-		startDone:    make(chan struct{}),
-		hooks:        cfg.hooks,
-		history:      cfg.ProfileHistory,
-		retentionTTL: retentionTTL,
-		readers:      make(chan struct{}, maxReaders),
-		health:       listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
+		settings:            cfg.Settings,
+		now:                 now,
+		logger:              logger,
+		registry:            metrics.New(),
+		stop:                make(chan struct{}),
+		startDone:           make(chan struct{}),
+		hooks:               cfg.hooks,
+		history:             cfg.ProfileHistory,
+		retentionTTL:        retentionTTL,
+		visibilityFreshness: cmp.Or(cfg.hooks.visibilityFreshness, visibilityFreshness),
+		readers:             make(chan struct{}, maxReaders),
+		health:              listenerwire.Health{Status: listenerwire.HealthStarting, Error: "the catch-up service has not started"},
 	}
 	s.registry.NewGaugeFunc("envoy_catchup_requests_in_flight", "Catch-up requests whose handler runs now.", s.inFlight.Load)
 	s.registry.NewGaugeFunc("envoy_catchup_active_readers", "Catch-up requests this replica runs now, at most 32.", s.activeReaders.Load)
@@ -218,6 +226,7 @@ func (r *startRefusal) Unwrap() error { return r.err }
 // for: a connection, or a store that does not exist yet or whose read failed, which it reads again
 // every second. No wait gives up, since the stores are their owners' to make. It refuses to start,
 // with an error naming what it refused, a queue durable whose AckWait is longer than 10 seconds, a
+// durable catchup-retirements that is not the one it takes retirement requests through, a
 // Settings.PageBytes below the page budget of one source at the deployed source limit, and a
 // sender-budget bucket that allows no per-message TTL; Health is unhealthy after a refusal. ctx
 // bounds the start, and so does Stop. A service starts once.
@@ -338,11 +347,12 @@ type storeRead struct {
 // awaitStores reads each store the service uses through store, the storage client, in order,
 // waiting for each until it exists (awaitStore): ENVOY_MAILBOXES, whose identity and tail every
 // capture reads; ENVOY_NOTIFICATIONS, whose source limit sets the stored-read page bound
-// (takePageBytes), with the server's max_payload as the source limit of a stream that sets none;
-// ENVOY_CATCHUP_REQUESTS and its durable, which the queue's consumption pulls and whose AckWait,
-// at most maxAckWait, paces each run's in-progress acknowledgements; and the buckets
-// envoy_transfers, envoy_session_positions and envoy_sender_budget, whose stream must allow the
-// per-message TTL every write of a sender's budget record carries.
+// (takePageBytes), with the server's max_payload as the source limit of a stream that sets none,
+// and its durable catchup-retirements (retirementsDurable); ENVOY_CATCHUP_REQUESTS and its durable,
+// which the queue's consumption pulls and whose AckWait, at most maxAckWait, paces each run's
+// in-progress acknowledgements; and the buckets envoy_transfers, envoy_session_positions and
+// envoy_sender_budget, whose stream must allow the per-message TTL every write of a sender's budget
+// record carries.
 func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 	exists := func(stream string) func(context.Context) error {
 		return func(ctx context.Context) error {
@@ -358,6 +368,9 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 				return err
 			}
 			return s.takePageBytes(notifications.MaxMessageSize, store.MaxPayload())
+		}},
+		{"durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream, func(ctx context.Context) error {
+			return retirementsDurable(ctx, store)
 		}},
 		{"stream " + topology.CatchupRequestsStream, exists(topology.CatchupRequestsStream)},
 		{"durable " + topology.CatchupRequestsDurable + " of stream " + topology.CatchupRequestsStream, func(ctx context.Context) error {
@@ -389,6 +402,25 @@ func (s *Service) awaitStores(ctx context.Context, store *bus.Client) error {
 		if err := s.awaitStore(ctx, read); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// retirementsDurable reads the durable catchup-retirements of ENVOY_NOTIFICATIONS through store, the
+// storage client: one read of the durable's info (bus.Client.ConsumerState), and never a create or
+// an update, since storage provisions the durable beside the queue's. A durable that does not exist
+// is bus.ErrNoConsumer, which the start waits out as it waits for every store. One that exists but
+// is not what the service takes the partition owners' retirement requests through, a pull durable
+// that takes an explicit acknowledgement of each and filters on topology.CatchupRetirementsSubjects
+// alone, refuses the start, naming the durable and what it is.
+func retirementsDurable(ctx context.Context, store *bus.Client) error {
+	durable, err := store.ConsumerState(ctx, bus.Stream, topology.CatchupRetirementsDurable)
+	if err != nil {
+		return err
+	}
+	if !durable.Pull || !durable.AckExplicit || !slices.Equal(durable.FilterSubjects, []string{topology.CatchupRetirementsSubjects}) {
+		return &startRefusal{fmt.Errorf("the durable %s of stream %s is pulled %t, takes an explicit acknowledgement %t and filters on %q: the service takes the partition owners' retirement requests only through a pull durable that takes an explicit acknowledgement of each and filters on %s alone, which storage provisions and the service never creates or changes",
+			topology.CatchupRetirementsDurable, bus.Stream, durable.Pull, durable.AckExplicit, durable.FilterSubjects, topology.CatchupRetirementsSubjects)}
 	}
 	return nil
 }

@@ -1,8 +1,8 @@
 // What a service reads of a stream or a durable it names, from the stream's leader: StreamStatus
 // (its identity, its sequences, its limits and the message count of each subject under a filter)
-// and ConsumerState (a durable's acknowledgement wait and how far it has delivered and been
-// acknowledged). The catch-up service reads them at its start, to check the stores it needs, and
-// on each read, for the identity and the tail of the stream it reads.
+// and ConsumerState (a durable's acknowledgement wait, how far it has delivered and been
+// acknowledged, and how it delivers). The catch-up service reads them at its start, to check the
+// stores it needs, and on each read, for the identity and the tail of the stream it reads.
 
 package bus
 
@@ -157,14 +157,20 @@ func (page *streamStatusPage) status() StreamStatus {
 }
 
 // ConsumerState is what one durable's leader answers of it: its acknowledgement wait, the count of
-// messages under its filter it has yet to deliver (Pending), and the stream sequences of the last
+// messages under its filter it has yet to deliver (Pending), the stream sequences of the last
 // message it delivered (Delivered) and of the last below which every message is acknowledged
-// (AckFloor).
+// (AckFloor), and how it delivers: whether its readers pull from it (Pull), which they do from a
+// durable that names no deliver subject; whether it takes an explicit acknowledgement of each
+// message (AckExplicit); and its filters (FilterSubjects), its one filter_subject or each of its
+// filter_subjects in the order its configuration lists them, none for a durable of no filter.
 type ConsumerState struct {
-	AckWait   time.Duration
-	Pending   uint64
-	Delivered uint64
-	AckFloor  uint64
+	AckWait        time.Duration
+	Pending        uint64
+	Delivered      uint64
+	AckFloor       uint64
+	Pull           bool
+	AckExplicit    bool
+	FilterSubjects []string
 }
 
 // ConsumerState reads the durable named durable of stream: one CONSUMER.INFO, which the durable's
@@ -206,10 +212,17 @@ func (c *Client) ConsumerState(ctx context.Context, stream, durable string) (Con
 	if info.ConsumerInfo == nil {
 		return ConsumerState{}, named(errors.New("the durable's answer holds no state"))
 	}
+	filters := info.Config.FilterSubjects
+	if info.Config.FilterSubject != "" {
+		filters = []string{info.Config.FilterSubject}
+	}
 	return ConsumerState{
-		AckWait:   info.Config.AckWait,
-		Pending:   info.NumPending,
-		Delivered: info.Delivered.Stream,
-		AckFloor:  info.AckFloor.Stream,
+		AckWait:        info.Config.AckWait,
+		Pending:        info.NumPending,
+		Delivered:      info.Delivered.Stream,
+		AckFloor:       info.AckFloor.Stream,
+		Pull:           info.Config.DeliverSubject == "",
+		AckExplicit:    info.Config.AckPolicy == jetstream.AckExplicitPolicy,
+		FilterSubjects: filters,
 	}, nil
 }

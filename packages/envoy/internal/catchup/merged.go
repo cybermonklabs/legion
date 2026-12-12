@@ -17,11 +17,11 @@ import (
 // mergedView is what a merged read of a context N admits from the other mailboxes of N's session,
 // by the merged-view rule of the parent design ("Context admission and eligibility"): a copy of
 // another mailbox X is in the view only when its mailbox sequence is above X's floor, N's scope
-// permits it (native.ScopePermits), and it is direct mail of N's session, or its source is before the cut
-// of N's registration in force with its topic in that registration's accepted set, or its
-// Envoy-Session-Contexts stamp names N. N's own items are always in the view. No eligibility
-// interval and no follow history enters it, so a follow or an unfollow after the registration
-// moves no copy into or out of it.
+// permits it (native.ScopePermits, given its origin project's visibility), and it is direct mail of
+// N's session, or its source is before the cut of N's registration in force with its topic in that
+// registration's accepted set, or its Envoy-Session-Contexts stamp names N. N's own items are
+// always in the view. No eligibility interval and no follow history enters it, so a follow or an
+// unfollow after the registration moves no copy into or out of it.
 type mergedView struct {
 	// sid is N's session, ctx N and mailbox N's own mailbox subject.
 	sid, ctx, mailbox string
@@ -34,6 +34,9 @@ type mergedView struct {
 	accepted []string
 	// floors is each other mailbox's floor, by its context, read once for the read.
 	floors map[string]uint64
+	// visibilities is what the read reads of its copies' origin projects' visibility, each project
+	// once for the read.
+	visibilities visibilities
 }
 
 // mergedView reads the view of context cid of session sid under the captured identity: its
@@ -68,13 +71,13 @@ func viewOf(sid, cid, identity string, registration listenerwire.CatchupContextR
 
 // admits reports whether frame, the frame built of an item of a session mailbox of v's session, is
 // in v's view. An item of N's own mailbox is. An item of another mailbox X is only when it is a
-// data copy above X's floor (floor) that N's scope permits by its origin project and subject
-// (contextScope.permits), and one of three holds: it is direct mail of N's session (directTo), a
-// copy of the daemon's agent-input family addressed to N's session among them; its source is
-// before N's cut and its origin subject matches a topic N's registration in force accepted; or its
-// Envoy-Session-Contexts stamp names N. A family copy addressed to another session is in no view,
-// and a family copy never matches a topic. Every other item of X, a marker or gap of X's among
-// them, is excluded.
+// data copy above X's floor (floor) that N's scope permits by its origin project, that project's
+// visibility (originVisibility) and its subject (contextScope.permits), and one of three holds: it
+// is direct mail of N's session (directTo), a copy of the daemon's agent-input family addressed to
+// N's session among them; its source is before N's cut and its origin subject matches a topic N's
+// registration in force accepted; or its Envoy-Session-Contexts stamp names N. A family copy
+// addressed to another session is in no view, and a family copy never matches a topic. Every other
+// item of X, a marker or gap of X's among them, is excluded.
 func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame) (bool, error) {
 	owner, ok := strings.CutPrefix(frame.Subject, native.SessionMailboxPrefix+v.sid+".")
 	if !ok {
@@ -91,7 +94,14 @@ func (s *Service) admits(ctx context.Context, v *mergedView, frame native.Frame)
 	if err != nil {
 		return false, err
 	}
-	if frame.Sequence <= floor || !v.scope.permits(item.OriginProject, item.OriginSubject) {
+	if frame.Sequence <= floor {
+		return false, nil
+	}
+	visibility, err := s.originVisibility(ctx, &v.visibilities, item.OriginProject)
+	if err != nil {
+		return false, fmt.Errorf("read the visibility of project %s: %w", item.OriginProject, err)
+	}
+	if !v.scope.permits(item.OriginProject, item.OriginSubject, visibility) {
 		return false, nil
 	}
 	switch input := native.ParseAgentInputSubject(item.OriginSubject); input.Class {

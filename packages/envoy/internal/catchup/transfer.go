@@ -116,19 +116,20 @@ type profileGate struct {
 	transferID string
 }
 
-// readProfile reads the verified transition history of session sid (Config.ProfileHistory). A
-// read that fails, or a reading that does not hold together, is refused unavailable with its retry:
-// it is never taken as a history with no move. A session whose verified current profile is legacy
-// is refused transfer_pending, as the parent design refuses a context of an unmoved session. A
-// session whose history holds no move from legacy to native, such as one created native, has no
-// transfer; one whose history holds one is moved, under the newest such move.
+// readProfile reads the verified transition history of session sid (Config.ProfileHistory), for a
+// registration and for a reservation of the sender budget alike. A read that fails, or a reading
+// that does not hold together, is refused unavailable with its retry: it is never taken as a history
+// with no move. A session whose verified current profile is legacy is refused transfer_pending, as
+// the parent design refuses a context of an unmoved session. A session whose history holds no move
+// from legacy to native, such as one created native, has no transfer; one whose history holds one
+// is moved, under the newest such move.
 func (s *Service) readProfile(ctx context.Context, sid string) (profileGate, error) {
 	reading, err := s.history.ReadProfile(ctx, sid)
 	if err == nil {
 		err = reading.check()
 	}
 	if err != nil {
-		s.logger.Warn("catch-up answered a registration unavailable: the session's verified transition history could not be read", "session", sid, "error", err)
+		s.logger.Warn("catch-up answered unavailable: the session's verified transition history could not be read", "session", sid, "error", err)
 		return profileGate{}, &refusedError{unavailableRefusal()}
 	}
 	if reading.Profile().Name == ProfileLegacy {

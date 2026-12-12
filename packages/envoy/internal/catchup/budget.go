@@ -16,7 +16,11 @@ const budgetOperationWait = 10 * time.Second
 // reservation of the sender budget (senderbudget.Budget.Reserve) for the publication the request
 // names, answered with the reservation's instance, which its settle names. The sender is the
 // request subject's session, which the session account's permissions fix to the caller's own, and
-// never a session the body names; the source is the request's, so a message whose source is not
+// never a session the body names. Before it reserves, it reads the session's cohort record through
+// the reader context admission reads it through (readProfile), and answers the refusal admission
+// gives that session's registration, with no fallback and nothing recorded: transfer_pending for a
+// session whose verified current profile is legacy, and unavailable with a retry for a history read
+// that fails or cannot be verified. The source is the request's, so a message whose source is not
 // agent is answered uncounted, as a zero rate answers every one. A sender whose budget is empty is
 // answered unavailable with the reason sender_rate_limited and the wait until the budget holds one
 // message again, and nothing is recorded for the publication; a reservation whose reads or writes
@@ -35,6 +39,9 @@ func (s *Service) serveReserve(ctx context.Context, req *bus.ServiceRequest, req
 	}
 	ctx, cancel := context.WithTimeout(ctx, budgetOperationWait)
 	defer cancel()
+	if _, err := s.readProfile(ctx, sid); err != nil {
+		return refuse(s.operationRefusal(err, req.Subject(), request.RequestID))
+	}
 	reservation, err := s.budget.Reserve(ctx, sid, request.PublicationID, request.Source)
 	switch {
 	case err != nil:

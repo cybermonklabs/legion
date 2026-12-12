@@ -14,6 +14,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -84,7 +86,8 @@ func TestStreamStatusAnswersTheStreamsStateAndItsSubjectsUnderAFilter(t *testing
 }
 
 // ConsumerState answers a durable's acknowledgement wait, the count it has yet to deliver, and the
-// stream sequences of its last delivery and of its ack floor; a durable the stream does not hold is
+// stream sequences of its last delivery and of its ack floor, beside how it delivers (pulled, with
+// an explicit acknowledgement and no filter here); a durable the stream does not hold is
 // ErrNoConsumer, and a stream that does not exist ErrNoStream.
 func TestConsumerStateAnswersTheDurablesWaitAndPositions(t *testing.T) {
 	t.Parallel()
@@ -115,13 +118,13 @@ func TestConsumerStateAnswersTheDurablesWaitAndPositions(t *testing.T) {
 
 	// The server counts a stored message as pending once its signal reaches the durable, which can
 	// come after the publish's acknowledgement, so the read is asked until it counts the third.
-	want := ConsumerState{AckWait: 7 * time.Second, Pending: 1, Delivered: second, AckFloor: first}
+	want := ConsumerState{AckWait: 7 * time.Second, Pending: 1, Delivered: second, AckFloor: first, Pull: true, AckExplicit: true}
 	testwait.Until(t, "ConsumerState to answer the durable's wait and positions", func() (string, bool) {
 		state, err := client.ConsumerState(ctx, stream, "worker")
 		if err != nil {
 			t.Fatalf("ConsumerState: %v", err)
 		}
-		return fmt.Sprintf("%+v, want %+v", state, want), state == want
+		return fmt.Sprintf("%+v, want %+v", state, want), reflect.DeepEqual(state, want)
 	})
 	if state, err := client.ConsumerState(ctx, stream, "nobody"); !errors.Is(err, ErrNoConsumer) {
 		t.Errorf("ConsumerState of a durable the stream does not hold = %+v, %v; want ErrNoConsumer", state, err)
@@ -131,6 +134,53 @@ func TestConsumerStateAnswersTheDurablesWaitAndPositions(t *testing.T) {
 	}
 	if state, err := client.ConsumerState(ctx, stream, "a.b"); !errors.Is(err, ErrInvalidSubject) {
 		t.Errorf("ConsumerState of a durable named a.b = %+v, %v; want ErrInvalidSubject", state, err)
+	}
+}
+
+// ConsumerState answers how a durable delivers, as its leader's one CONSUMER.INFO says: whether its
+// readers pull from it, which they do from a durable with no deliver subject; whether it takes an
+// explicit acknowledgement of each message; and its filters, its one filter_subject or each of its
+// filter_subjects in the order its configuration lists them, and none for a durable of no filter.
+func TestConsumerStateAnswersHowTheDurableDelivers(t *testing.T) {
+	t.Parallel()
+	const stream = "STATE_DELIVERY"
+	client, js := subjectStream(t, stream, "delivery.>")
+	ctx := testwait.Context(t)
+	pulled := func(config jetstream.ConsumerConfig) func() error {
+		return func() error {
+			_, err := js.CreateOrUpdateConsumer(ctx, stream, config)
+			return err
+		}
+	}
+	for _, row := range []struct {
+		durable     string
+		create      func() error
+		pull        bool
+		ackExplicit bool
+		filters     []string
+	}{
+		{"pulled", pulled(jetstream.ConsumerConfig{Durable: "pulled", AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "delivery.retire.*"}),
+			true, true, []string{"delivery.retire.*"}},
+		{"filters", pulled(jetstream.ConsumerConfig{Durable: "filters", AckPolicy: jetstream.AckAllPolicy, FilterSubjects: []string{"delivery.b", "delivery.a"}}),
+			true, false, []string{"delivery.b", "delivery.a"}},
+		{"unfiltered", pulled(jetstream.ConsumerConfig{Durable: "unfiltered", AckPolicy: jetstream.AckNonePolicy}),
+			true, false, nil},
+		{"pushed", func() error {
+			_, err := js.CreatePushConsumer(ctx, stream, jetstream.ConsumerConfig{Durable: "pushed", DeliverSubject: "deliver.pushed", AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: "delivery.c"})
+			return err
+		}, false, true, []string{"delivery.c"}},
+	} {
+		if err := row.create(); err != nil {
+			t.Fatalf("create the durable %s: %v", row.durable, err)
+		}
+		state, err := client.ConsumerState(ctx, stream, row.durable)
+		if err != nil {
+			t.Fatalf("ConsumerState of %s: %v", row.durable, err)
+		}
+		if state.Pull != row.pull || state.AckExplicit != row.ackExplicit || !slices.Equal(state.FilterSubjects, row.filters) {
+			t.Errorf("ConsumerState of %s answers pulled %t, explicit acknowledgement %t and the filters %q; want %t, %t and %q",
+				row.durable, state.Pull, state.AckExplicit, state.FilterSubjects, row.pull, row.ackExplicit, row.filters)
+		}
 	}
 }
 

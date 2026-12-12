@@ -63,6 +63,7 @@ go_test(
         "transfer_live_test.go",
     ],
     data = [
+        "//packages/contracts:fixtures/envoy-native/scope-permits.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
@@ -79,8 +80,8 @@ go_test(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/senderbudget",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/verify",
         "//packages/envoy/internal/webhook",
         "//packages/envoy/listenerwire",
