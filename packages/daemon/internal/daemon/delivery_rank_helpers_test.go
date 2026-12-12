@@ -89,7 +89,7 @@ func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	startFixtureOwedPasses(t, w)
 	w.useRankWake()
-	ctx, cancel := context.WithCancel(pg.Worker(t.Context(), pg.ClassSupervise))
+	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
