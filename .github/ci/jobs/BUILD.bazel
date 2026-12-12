@@ -1078,6 +1078,19 @@ job_steps_test(
     ],
 )
 
+# llvm-image: .github/workflows/ci-image-build.yaml.
+job_steps_test(
+    name = "llvm-image_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_install_crane",
+        "//:.github/ci-images.yaml",
+        "//:.github/workflows/ci-image-build.yaml",
+        "//.github/scripts:ci_images.py",
+        "//:github_llvm",
+    ],
+)
+
 # merge-window-image: .github/workflows/ci-job-merge-window-image.yaml.
 job_steps_test(
     name = "merge-window-image_steps",

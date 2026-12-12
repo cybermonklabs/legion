@@ -3354,6 +3354,23 @@ Both image jobs call the same workflow to stay inside the reusable-workflow limi
 Each call passes its own Dockerfile, context and job ID. The concurrency key includes
 the Dockerfile so one call cannot cancel the other.
 
+## Why the LLVM toolchain image build runs
+
+The llvm-image caller builds `.github/llvm/llvm.Dockerfile` with the same native image workflow
+as the browser and pgvector-textsearch images.
+Its context is `.github/llvm`, so its recipe hash covers that Dockerfile and its `ld.lld` wrapper.
+It builds `linux/amd64` on `ubuntu-24.04` and `linux/arm64` on `ubuntu-24.04-arm`.
+The prepare job reads the row and the recipe label as for the other built images.
+A missing row or a different label runs both build legs, then publish makes one index and prints
+its digest for the next push to record in `.github/ci-images.yaml`.
+
+The image starts from the copied Debian base because every image CI fetches must be a row of the
+package; its last layer is `/opt/llvm`.
+Only this build downloads LLVM's 2 GB release archive.
+Bazel and `.github/actions/install-llvm` download that last layer alone, about 166 MB on amd64.
+The Envoy Docker build copies the same `/opt/llvm`; its pull also reads the Debian base it
+already shares with its runtime stage.
+
 ## Why the CI images build on native runners
 
 Each pgvector-textsearch build leg uses a runner of its own architecture: `ubuntu-24.04` for
