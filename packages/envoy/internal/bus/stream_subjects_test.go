@@ -53,7 +53,8 @@ func TestReadStreamSubjectsReadsASubjectAddedAtRuntime(t *testing.T) {
 	}
 	t.Cleanup(client.Close)
 	const added = "notifications.twobuild.>"
-	if subjects, err := readStreamSubjects(client.JS()); err != nil || !slices.Equal(subjects, streamCarriedSubjects) {
+	conn, js := client.jetStreamHandle()
+	if subjects, err := readStreamSubjects(rowWait(t), client, conn, js); err != nil || !slices.Equal(subjects, streamCarriedSubjects) {
 		t.Fatalf("readStreamSubjects at start = %q, %v; want %q", subjects, err, streamCarriedSubjects)
 	}
 
@@ -67,7 +68,7 @@ func TestReadStreamSubjectsReadsASubjectAddedAtRuntime(t *testing.T) {
 		t.Fatalf("add %s to the stream: %v", added, err)
 	}
 
-	subjects, err := readStreamSubjects(client.JS())
+	subjects, err := readStreamSubjects(rowWait(t), client, conn, js)
 	if err != nil {
 		t.Fatalf("readStreamSubjects: %v", err)
 	}

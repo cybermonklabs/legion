@@ -297,7 +297,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		js, err := c.jetStreamOn(nc)
+		js, handle, err := c.jetStreamOn(nc)
 		if err != nil {
 			nc.Close()
 			return err
@@ -328,7 +328,7 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 		}
 		c.Conn = nc
 		c.noteSeverable(nc)
-		c.js = c.readsOwnRefusals(nc, js)
+		c.js, c.jetStream = c.readsOwnRefusals(nc, js), handle
 		// connectWithContext returns only a connection that connected.
 		c.markConnected(nc, true, maxPayload)
 		c.markHooksDueLocked()
