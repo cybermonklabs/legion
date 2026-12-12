@@ -2083,7 +2083,7 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 	}
 }
 
-// A fact takes its pool's turn before it takes a connection (store.Pool.FactTurn), so a burst of
+// A fact takes its pool's gate before it takes a connection (store.Pool.FactGate), so a burst of
 // facts waiting on the fact lock holds one connection, not one each: with one fact inside its
 // handler and twice the pool's size of facts waiting behind it, a read of the pool still answers
 // at once. Before the turn every waiting fact held a connection, the burst held them all, and the

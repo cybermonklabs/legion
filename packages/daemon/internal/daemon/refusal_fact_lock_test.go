@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A refused hand-over's finish takes the lock every fact applies under (intake.SerializeFacts)
+// A refused hand-over's finish takes the lock every fact applies under (the project barrier)
 // because it drops a hand-over's fence, an input of the end of a merge's run that its transaction
 // settles as a fact's does (settling). An ordinary refused status row writes nothing a fact reads,
 // so it finishes while a fact holds the lock: here it finishes within seconds, its notice queued

@@ -179,9 +179,8 @@ func formatNode(out *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 }
 
 // wantLockSites is every site that takes the project barrier, by file, enclosing function and the
-// scope it passes: the 33 calls of intake.SerializeFacts, store.Pool.FactTurn and
-// treelifecycle.Serialize at f7705423 and the five inside treelifecycle, as this change replaced
-// them, and the wrappers that opened a transaction of their own around a treelifecycle call.
+// scope it passes: every holder of the fact lock and every lifecycle operation, and the wrappers
+// that opened a transaction of their own around a treelifecycle call.
 var wantLockSites = []string{
 	"internal/daemon/backfill.go fillRepositories serializedTx(treelock.Exclusive())",
 	"internal/daemon/backfill.go nameRepositories serializedTx(treelock.Exclusive())",

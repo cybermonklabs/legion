@@ -372,7 +372,7 @@ func (h *heldStatusRow) free() { h.once.Do(func() { close(h.freed) }) }
 // inside the transaction that applies it, until the test lets it through, and drops nothing: the
 // event then applies as every other does. A test names the event by its issue (hold): the next
 // event of that issue that a marked status write made (intake.DispatchIssue.WriteID). That
-// transaction holds the lock every fact applies under (intake.SerializeFacts), so no other fact
+// transaction holds the lock every fact applies under (the project barrier), so no other fact
 // applies while the event waits, and the outbox runs its rows beside it. Its end (open) lets the
 // event through.
 type consumedEventHold struct {

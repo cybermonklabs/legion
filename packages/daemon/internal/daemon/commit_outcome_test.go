@@ -34,8 +34,8 @@ import (
 // whether its reply came after its caller's cancel or the store could say only later that it
 // committed; a write whose commit never landed runs none of it, and its retry does.
 
-// faultMatch is the SQL every transaction that serializes with the facts sends (intake's
-// SerializeFacts): an admission reconcile's and a fact's.
+// faultMatch is the SQL every transaction that serializes with the facts sends (its take of the
+// project barrier held exclusive): an admission reconcile's and a fact's.
 const faultMatch = "legion_take_exclusive"
 
 // noticesReleasedMessage is what a release of the notices waiting for a ready architect logs
