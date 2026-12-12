@@ -84,20 +84,41 @@
  *  In a declared view's inventory members held to the status part, a helper is also a source
  *  where its selected written body uses status words outside the accepted positions above,
  *  even if it returns plain text. This includes entry and member files, but not view files
- *  outside that inventory. The lexical origin resolver follows imports, barrels and immutable
- *  aliases to functions, methods of const object literals, static methods of classes, and
- *  directly written arrow/function initializers of object properties or static class fields.
+ *  outside that inventory. A helper is a function the source writes and fixes by name: a chain
+ *  of identifiers, fixed property names and string-literal keys that the lexical resolver follows
+ *  through imports, exports, barrels, namespaces, default exports and `const` aliases, including
+ *  namespaces held in fixed fields and fixed-key `const` object destructuring (renamed and nested
+ *  bindings included). It selects properties of `const` object literals at any depth (a method,
+ *  an arrow, a function, a shorthand property or a named initializer) and static class members.
+ *  The last fixed key of an object literal wins. A static field wins over a static method of the
+ *  same name wherever either is written, since fields initialize after methods. A later explicit
+ *  fixed member fixes a name after an unread spread or computed member. The chain ends at a
+ *  function declaration, function expression, arrow or method,
+ *  async and generator functions included. Where such a chain holds one of the words' functions
+ *  itself (a `const` alias or a field that names it), its reference in these files and in the
+ *  bodies selected for them is a source as the function's own reference is. A field read off a
+ *  binding that a part's own module exports stays that module's binding, as an import does.
  *  Rendered imported JSX components can also be helper sources: their selected bodies are read
  *  by the same rule, and their tag references use the same accepted positions.
  *  A body in a declared-view inventory member held to this part is judged by that file's own
  *  source walk, not expanded again at callers. Inventory membership outside declared views
  *  does not stop expansion.
- *  Only synchronous non-generator helper bodies outside the part's own files are selected.
- *  Nested written bodies are read, except class declarations and class expressions. Further
- *  lexical helper calls select their own bodies. Member selection does not read unselected
- *  siblings, instance fields or getters, and does not follow shorthand properties or non-function
- *  initializers. A recursive route stops at a repeated function. No call arguments or parameters
- *  are substituted, and no returns, writes, state or instances are interpreted.
+ *  Only helper bodies outside the part's own files are selected. Nested written bodies are read,
+ *  accessors among them, except class declarations and class expressions. Further lexical helper
+ *  calls select their own bodies. Member selection does not read unselected siblings. A `yield`
+ *  or an `await` of a source is no accepted position. A recursive route stops at a repeated
+ *  function or name. No call arguments or parameters are substituted, and no returns, writes,
+ *  state or instances are interpreted.
+ *  The own-member selector does not follow implicit prototype lookup or inherited static members.
+ *  The resolver selects no callee that exists only when the code runs, and these stay limits:
+ *  instance members reached through `new`; getters and setters, which are accessors and select
+ *  no callee; computed keys other than string literals, and members that an unread object spread
+ *  or computed member written after them can replace; static members that a static block can
+ *  replace; rest or default destructuring bindings; calls through `call`, `apply` or `bind`;
+ *  `Reflect`; `Proxy`; argument-passed values; and values written after declaration, as a `let`
+ *  or `var` container can be. Default bindings require conditional selection. Rest bindings and
+ *  object spreads copy properties. These operations are not fixed-name chains.
+ *  Spread values and runtime initialization are not read.
  *  Each helper reference uses the same positions above. Its call is not thereby a known scalar
  *  for positions 4 and 5: its body could return a function or object.
  *  Outside declared views, another module's helper bodies remain a documented limit.
@@ -177,6 +198,7 @@ const group: CensusGroup = {
       allViewFiles: reachability.allViewFiles,
       owner,
       origin: identity.origin,
+      reaches: identity.reaches,
       functionOf: identity.functionOf,
       checker: identity.checker,
       add,

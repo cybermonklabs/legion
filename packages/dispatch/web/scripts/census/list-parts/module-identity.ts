@@ -13,6 +13,8 @@ type WrittenFunction =
   | ts.FunctionExpression
   | ts.ArrowFunction
   | ts.MethodDeclaration;
+type WrittenValue = ts.Node | Origin;
+type ExportTarget = Origin & { node?: ts.Node };
 export interface ModuleContext {
   sources: Map<string, ts.SourceFile>;
   canonical: Set<string>;
@@ -20,6 +22,11 @@ export interface ModuleContext {
 export interface ModuleIdentity {
   checker: ts.TypeChecker;
   origin(input: ts.Node | undefined, seen?: Set<ts.Node>): Origin | undefined;
+  reaches(
+    input: ts.Node | undefined,
+    test: (binding: Origin) => boolean,
+    seen?: Set<ts.Node>
+  ): boolean;
   functionOf(input: ts.Node | undefined, seen?: Set<ts.Node>): WrittenFunction | undefined;
 }
 
@@ -90,6 +97,14 @@ function runtimeRequire(checker: ts.TypeChecker, callee: ts.Identifier): boolean
     !checker.getSymbolAtLocation(callee)?.declarations?.some((declaration) => !ambient(declaration))
   );
 }
+/** Prefer a function's implementation to its overload signatures. */
+function declarationWithBody(symbol: ts.Symbol | undefined): ts.Declaration | undefined {
+  return (
+    symbol?.declarations?.find(
+      (item) => ts.isFunctionDeclaration(item) && item.body !== undefined
+    ) ?? symbol?.declarations?.[0]
+  );
+}
 /** Resolve syntax bindings, not local spellings. The checker supplies lexical identity (so a
  *  shadowed parameter is not its file's import); this reader follows only written module paths. */
 export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIdentity {
@@ -110,9 +125,14 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
     if (canonical.has(module) || name === "*") return base;
     return exported(module, name, seen) ?? base;
   };
-  /** Only a written export establishes membership for a star; a direct import still keeps
-   *  its written origin when its target is absent or cannot be followed. */
-  const exported = (module: string, name: string, seen: Set<ts.Node>): Origin | undefined => {
+  /** The written export target, before reading a local initializer. Both origin and fixed-name
+   *  selection share these module routes, so a field read exported through a local keeps its
+   *  selected value without changing origin's container semantics. */
+  const exportTarget = (
+    module: string,
+    name: string,
+    seen: Set<ts.Node>
+  ): ExportTarget | undefined => {
     const source = byModule.get(module) ?? byModule.get(`${module}/index`);
     if (!source || seen.has(source)) return undefined;
     seen.add(source);
@@ -131,35 +151,29 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
         const clause = statement.exportClause;
         if (clause && ts.isNamedExports(clause)) {
           const item = clause.elements.find((item) => item.name.text === name);
-          if (item)
-            return imported(
-              moduleOf(statement, statement.moduleSpecifier.text),
-              (item.propertyName ?? item.name).text,
-              seen
-            );
+          if (item) {
+            const target = {
+              module: moduleOf(statement, statement.moduleSpecifier.text),
+              name: (item.propertyName ?? item.name).text,
+            };
+            return canonical.has(target.module)
+              ? target
+              : (exportTarget(target.module, target.name, seen) ?? target);
+          }
         } else if (clause && clause.name.text === name)
-          return imported(moduleOf(statement, statement.moduleSpecifier.text), "*", seen);
+          return { module: moduleOf(statement, statement.moduleSpecifier.text), name: "*" };
       } else if (
         ts.isExportDeclaration(statement) &&
         statement.exportClause &&
         ts.isNamedExports(statement.exportClause)
       ) {
         const item = statement.exportClause.elements.find((item) => item.name.text === name);
-        if (item) return origin(item.propertyName ?? item.name, seen) ?? base;
+        if (item) return { ...base, node: item.propertyName ?? item.name };
       } else if (name === "default" && ts.isExportAssignment(statement))
-        return origin(statement.expression, seen) ?? base;
+        return { ...base, node: statement.expression };
     }
     if (own) {
-      const declaration = own.declarations?.[0];
-      // A variable or binding element the module exports itself holds what its name resolves
-      // to, marked mutable through a `let` or `var`; any other own export is the module's own.
-      if (
-        declaration &&
-        (ts.isVariableDeclaration(declaration) || ts.isBindingElement(declaration)) &&
-        ts.isIdentifier(declaration.name)
-      )
-        return origin(declaration.name, seen) ?? base;
-      return base;
+      return { ...base, node: declarationWithBody(own) };
     }
     if (name === "default") return undefined;
     for (const statement of source.statements) {
@@ -169,7 +183,7 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
         statement.moduleSpecifier &&
         ts.isStringLiteralLike(statement.moduleSpecifier)
       ) {
-        const found = exported(
+        const found = exportTarget(
           moduleOf(statement, statement.moduleSpecifier.text),
           name,
           new Set(seen)
@@ -178,6 +192,21 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       }
     }
     return undefined;
+  };
+  /** Only a written export establishes membership for a star; a direct import still keeps
+   *  its written origin when its target is absent or cannot be followed. */
+  const exported = (module: string, name: string, seen: Set<ts.Node>): Origin | undefined => {
+    const target = exportTarget(module, name, seen);
+    if (!target) return undefined;
+    const base = { module: target.module, name: target.name };
+    const declaration = target.node;
+    if (!declaration) return base;
+    const value =
+      (ts.isVariableDeclaration(declaration) || ts.isBindingElement(declaration)) &&
+      ts.isIdentifier(declaration.name)
+        ? declaration.name
+        : declaration;
+    return origin(value, seen) ?? base;
   };
   const origin = (input: ts.Node | undefined, seen = new Set<ts.Node>()): Origin | undefined => {
     if (!input || seen.has(input)) return undefined;
@@ -247,84 +276,204 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
     }
     return undefined;
   };
-  /** A written declaration or immutable initializer behind a lexical name or resolved export.
-   *  Member reads select only object-literal methods, static class methods and directly written
-   *  arrow/function initializers of object properties or static class fields, never instances,
-   *  getters, calls or writes. Shorthand properties and non-function member initializers are not
-   *  followed. Imports and barrels use written origins, not import types. */
-  const written = (input: ts.Node | undefined, seen: Set<ts.Node>): ts.Node | undefined => {
-    if (!input || seen.has(input)) return undefined;
-    seen.add(input);
-    const inner = unwrapped(input);
-    if (inner !== input) return written(inner, seen);
-    if (
-      ts.isFunctionDeclaration(inner) ||
-      ts.isFunctionExpression(inner) ||
-      ts.isArrowFunction(inner) ||
-      ts.isObjectLiteralExpression(inner) ||
-      ts.isClassDeclaration(inner) ||
-      ts.isClassExpression(inner)
-    )
-      return inner;
-    if (
-      (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner)) &&
-      origin(inner.expression)?.name !== "*"
-    ) {
-      const name = fieldOf(inner);
-      const container = written(inner.expression, seen);
-      if (!name || !container) return undefined;
-      const member = ts.isObjectLiteralExpression(container)
-        ? container.properties.find(
-            (member) =>
-              ((ts.isMethodDeclaration(member) && member.body !== undefined) ||
-                ts.isPropertyAssignment(member)) &&
-              fieldOf(member.name) === name
-          )
-        : ts.isClassDeclaration(container) || ts.isClassExpression(container)
-          ? container.members.find(
-              (member) =>
-                ((ts.isMethodDeclaration(member) && member.body !== undefined) ||
-                  ts.isPropertyDeclaration(member)) &&
-                fieldOf(member.name) === name &&
-                (ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static) !== 0
-            )
-          : undefined;
-      if (member && ts.isMethodDeclaration(member) && member.body) return member;
-      if (member && (ts.isPropertyAssignment(member) || ts.isPropertyDeclaration(member))) {
-        const initializer = member.initializer && unwrapped(member.initializer);
-        if (
-          initializer &&
-          (ts.isArrowFunction(initializer) || ts.isFunctionExpression(initializer))
-        )
-          return initializer;
-      }
-      return undefined;
-    }
-    const binding = origin(inner);
-    if (binding?.mutable) return undefined;
-    let symbol: ts.Symbol | undefined;
-    if (binding) {
-      const source = byModule.get(binding.module) ?? byModule.get(`${binding.module}/index`);
-      symbol = source
+  /** Read an export without replacing its local initializer with that initializer's container.
+   *  Module routes are shared with origin (`exportTarget`); canonical modules keep ownership. */
+  const writtenExport = (
+    module: string,
+    name: string,
+    seen: Set<ts.Node>,
+    test?: (binding: Origin) => boolean
+  ): WrittenValue | undefined => {
+    const base = { module, name };
+    if (test?.(base) || name === "*") return base;
+    const target: ExportTarget | undefined = canonical.has(module)
+      ? base
+      : exportTarget(module, name, new Set<ts.Node>());
+    if (!target) return base;
+    if (test?.(target)) return target;
+    if (canonical.has(target.module)) {
+      if (test) return target;
+      // Function selection still reads a canonical module's own declaration, not its re-exports.
+      const source = byModule.get(target.module) ?? byModule.get(`${target.module}/index`);
+      const symbol = source
         ? checker
             .getSymbolAtLocation(source)
-            ?.exports?.get(ts.escapeLeadingUnderscores(binding.name))
+            ?.exports?.get(ts.escapeLeadingUnderscores(target.name))
         : undefined;
-    } else if (ts.isIdentifier(inner)) symbol = symbolAt(checker, inner);
-    // Overload signatures have no body; prefer the declaration with a written body.
-    const declaration =
-      symbol?.declarations?.find(
-        (item) => ts.isFunctionDeclaration(item) && item.body !== undefined
-      ) ?? symbol?.declarations?.[0];
-    if (!declaration) return undefined;
-    if (ts.isFunctionDeclaration(declaration) || ts.isClassDeclaration(declaration))
-      return declaration;
-    if (ts.isVariableDeclaration(declaration) && !writable(declaration))
-      return written(declaration.initializer, seen);
-    if (ts.isExportSpecifier(declaration) && !declaration.parent.parent.moduleSpecifier)
-      return written(declaration.propertyName ?? declaration.name, seen);
-    if (ts.isExportAssignment(declaration)) return written(declaration.expression, seen);
-    return undefined;
+      return written(declarationWithBody(symbol), seen);
+    }
+    return target.node ? written(target.node, seen, test) : target;
+  };
+  /** Select only the named member: the last fixed key of an object literal; on a class's static
+   *  side its last static field, else its last static method, since fields initialize after
+   *  methods. An unread spread or computed key written after the selected member can replace it,
+   *  and so can a static block or computed static field written after a selected field, or
+   *  anywhere beside a selected method; then nothing is selected. Getters and setters select no
+   *  callee. No spread value, initialization or write is read. */
+  const memberOf = (
+    container: WrittenValue | undefined,
+    name: string,
+    seen: Set<ts.Node>,
+    test?: (binding: Origin) => boolean
+  ): WrittenValue | undefined => {
+    if (!container) return undefined;
+    if (!("kind" in container))
+      return container.name === "*" ? writtenExport(container.module, name, seen, test) : undefined;
+    let selected: ts.ObjectLiteralElementLike | ts.ClassElement | undefined;
+    if (ts.isObjectLiteralExpression(container)) {
+      for (let index = container.properties.length - 1; index >= 0; index--) {
+        const member = container.properties[index];
+        if (ts.isSpreadAssignment(member)) return undefined;
+        const key = fieldOf(member.name);
+        if (key === undefined) return undefined;
+        if (key === name) {
+          selected = member;
+          break;
+        }
+      }
+    } else if (ts.isClassDeclaration(container) || ts.isClassExpression(container)) {
+      // Static initialization is a separate phase: even an earlier field replaces a method.
+      for (let index = container.members.length - 1; index >= 0; index--) {
+        const member = container.members[index];
+        if (ts.isClassStaticBlockDeclaration(member)) return undefined;
+        if (
+          !ts.isPropertyDeclaration(member) ||
+          (ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static) === 0
+        )
+          continue;
+        const key = fieldOf(member.name);
+        if (key === undefined) return undefined;
+        if (key === name) return written(member.initializer, seen, test);
+      }
+      for (let index = container.members.length - 1; index >= 0; index--) {
+        const member = container.members[index];
+        if (
+          ts.isPropertyDeclaration(member) ||
+          (ts.getCombinedModifierFlags(member) & ts.ModifierFlags.Static) === 0
+        )
+          continue;
+        const key = member.name && fieldOf(member.name);
+        if (key === undefined) return undefined;
+        if (key === name) {
+          selected = member;
+          break;
+        }
+      }
+    }
+    if (!selected) return undefined;
+    if (ts.isMethodDeclaration(selected)) return selected.body ? selected : undefined;
+    if (ts.isShorthandPropertyAssignment(selected)) return written(selected.name, seen, test);
+    return ts.isPropertyAssignment(selected)
+      ? written(selected.initializer, seen, test)
+      : undefined;
+  };
+  /** A written value behind a fixed name. Imports/exports use the same module routes as origin,
+   *  while local initializers retain their selected fields. Const object destructuring selects
+   *  only its fixed key, including renamed and nested bindings. Rest/default bindings, mutable
+   *  containers, accessors, instances, runtime-selected keys, call results and writes are unread.
+   *  `test` retains a matching function binding instead of substituting its body.
+   *  Entries leave the route on return, so revisiting a container at another fixed key is valid. */
+  const written = (
+    input: ts.Node | undefined,
+    seen: Set<ts.Node>,
+    test?: (binding: Origin) => boolean
+  ): WrittenValue | undefined => {
+    if (!input || seen.has(input)) return undefined;
+    seen.add(input);
+    try {
+      const inner = unwrapped(input);
+      if (inner !== input) return written(inner, seen, test);
+      const binding = test && origin(inner);
+      if (binding && test?.(binding)) return binding;
+      if (
+        ts.isFunctionDeclaration(inner) ||
+        ts.isFunctionExpression(inner) ||
+        ts.isArrowFunction(inner) ||
+        ts.isObjectLiteralExpression(inner) ||
+        ts.isClassDeclaration(inner) ||
+        ts.isClassExpression(inner) ||
+        (ts.isMethodDeclaration(inner) && inner.body !== undefined)
+      )
+        return inner;
+      if (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner)) {
+        const name = fieldOf(inner);
+        return name !== undefined
+          ? memberOf(written(inner.expression, seen, test), name, seen, test)
+          : undefined;
+      }
+      if (
+        ts.isCallExpression(inner) &&
+        (inner.expression.kind === ts.SyntaxKind.ImportKeyword ||
+          (ts.isIdentifier(inner.expression) && runtimeRequire(checker, inner.expression)))
+      ) {
+        const specifier = literal(inner.arguments[0]);
+        return specifier ? { module: moduleOf(inner, specifier), name: "*" } : undefined;
+      }
+      if (ts.isIdentifier(inner)) {
+        return written(declarationWithBody(symbolAt(checker, inner)), seen, test);
+      }
+      if (ts.isImportSpecifier(inner)) {
+        const statement = inner.parent.parent.parent;
+        if (ts.isImportDeclaration(statement) && ts.isStringLiteralLike(statement.moduleSpecifier))
+          return writtenExport(
+            moduleOf(inner, statement.moduleSpecifier.text),
+            (inner.propertyName ?? inner.name).text,
+            seen,
+            test
+          );
+      } else if (ts.isNamespaceImport(inner) || ts.isImportClause(inner)) {
+        const statement = ts.isNamespaceImport(inner) ? inner.parent.parent : inner.parent;
+        if (ts.isImportDeclaration(statement) && ts.isStringLiteralLike(statement.moduleSpecifier))
+          return writtenExport(
+            moduleOf(inner, statement.moduleSpecifier.text),
+            ts.isNamespaceImport(inner) ? "*" : "default",
+            seen,
+            test
+          );
+      } else if (
+        ts.isImportEqualsDeclaration(inner) &&
+        ts.isExternalModuleReference(inner.moduleReference)
+      ) {
+        const specifier = literal(inner.moduleReference.expression);
+        if (specifier) return { module: moduleOf(inner, specifier), name: "*" };
+      } else if (ts.isVariableDeclaration(inner))
+        return writable(inner) ? undefined : written(inner.initializer, seen, test);
+      else if (
+        ts.isBindingElement(inner) &&
+        ts.isObjectBindingPattern(inner.parent) &&
+        !inner.dotDotDotToken &&
+        !inner.initializer
+      ) {
+        const owner = inner.parent.parent;
+        if ((ts.isVariableDeclaration(owner) && !writable(owner)) || ts.isBindingElement(owner)) {
+          const name = inner.propertyName ?? (ts.isIdentifier(inner.name) ? inner.name : undefined);
+          const key = name && fieldOf(name);
+          return key !== undefined
+            ? memberOf(
+                written(ts.isVariableDeclaration(owner) ? owner.initializer : owner, seen, test),
+                key,
+                seen,
+                test
+              )
+            : undefined;
+        }
+      } else if (ts.isExportSpecifier(inner) && !inner.parent.parent.moduleSpecifier)
+        return written(inner.propertyName ?? inner.name, seen, test);
+      else if (ts.isExportAssignment(inner)) return written(inner.expression, seen, test);
+      return undefined;
+    } finally {
+      seen.delete(input);
+    }
+  };
+  /** Whether the same fixed-name selection reaches an actual function binding that `test`
+   *  accepts. Reading the body of a function is not a substitute for that binding's identity. */
+  const reaches = (
+    input: ts.Node | undefined,
+    test: (binding: Origin) => boolean,
+    seen = new Set<ts.Node>()
+  ): boolean => {
+    const value = written(input, seen, test);
+    return value !== undefined && !("kind" in value) && test(value);
   };
   /** The selected written function or method, with no interpretation of its parameters or runs. */
   const functionOf = (
@@ -333,6 +482,7 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
   ): WrittenFunction | undefined => {
     const value = written(input, seen);
     return value &&
+      "kind" in value &&
       (ts.isFunctionDeclaration(value) ||
         ts.isFunctionExpression(value) ||
         ts.isArrowFunction(value) ||
@@ -340,5 +490,5 @@ export function moduleIdentity({ sources, canonical }: ModuleContext): ModuleIde
       ? value
       : undefined;
   };
-  return { checker, origin, functionOf };
+  return { checker, origin, reaches, functionOf };
 }

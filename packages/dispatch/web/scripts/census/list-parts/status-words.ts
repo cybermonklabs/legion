@@ -12,6 +12,7 @@ export interface StatusWordContext {
   allViewFiles: Set<string>;
   owner: Map<string, string>;
   origin: ModuleIdentity["origin"];
+  reaches: ModuleIdentity["reaches"];
   functionOf: ModuleIdentity["functionOf"];
   checker: ts.TypeChecker;
   add: FaultSink;
@@ -178,6 +179,7 @@ export function statusWordRules({
   allViewFiles,
   owner,
   origin,
+  reaches,
   functionOf,
   checker,
   add,
@@ -296,10 +298,10 @@ export function statusWordRules({
   };
   /** The positions of one part's words (`positions`), and the words of a hit. */
   const positions = (words: Signal[], part: string) => {
-    /** The binding of a runtime reference outside imports and declaration names. A field read is
-     *  the reference, not its name. The local name of an `export {name}` resolves as the local it
-     *  exports (`symbolAt`). */
-    const sourceBinding = (node: ts.Node): Origin | undefined => {
+    /** Whether this is a runtime reference, outside imports and declaration names. A field read
+     *  is the reference, not its name. Lexical locals need no module origin to select a fixed
+     *  value. The local name of an `export {name}` stands for its local binding (`symbolAt`). */
+    const sourceReference = (node: ts.Node): boolean => {
       if (ts.isIdentifier(node)) {
         const parent = node.parent;
         if (
@@ -316,34 +318,34 @@ export function statusWordRules({
           (ts.isBindingElement(parent) && parent.propertyName === node) ||
           inTypeQuery(node)
         )
-          return undefined;
+          return false;
       } else if (!ts.isPropertyAccessExpression(node) && !ts.isElementAccessExpression(node))
-        return undefined;
-      return origin(node);
+        return false;
+      return true;
     };
-    /** A direct words reference, or a helper with an unaccepted body source when the view rule
-     *  asks. A helper call is not thereby `plain` or `resolved`: its body may return a function
-     *  or object, including one handed beside a choice-label callback. */
+    /** Whether a binding is one of the words' functions: the `reaches` test, made once. */
+    const isWords = (binding: Origin): boolean => named(words, binding);
+    /** A direct words reference. When the view rule asks, also a reference that holds a words
+     *  function through fixed names (`reaches`), such as a `const` alias or an object or class
+     *  field that names it, and a helper with an unaccepted body source. A helper call is not
+     *  thereby `plain` or `resolved`: its body may return a function or object, including one
+     *  handed beside a choice-label callback. */
     const wordSource = (node: ts.Node, followHelpers = false): boolean => {
-      const binding = sourceBinding(node);
+      if (!sourceReference(node)) return false;
+      const binding = origin(node);
       return (
-        binding !== undefined && (named(words, binding) || (followHelpers && helperWords(node)))
+        (binding !== undefined && named(words, binding)) ||
+        (followHelpers && (reaches(node, isWords) || helperWords(node)))
       );
     };
     const helpersWithWords = new Set<ts.FunctionLikeDeclaration>();
-    /** Whether a written, synchronous non-generator helper's body has a words source outside
-     *  the accepted positions. Read the selected body, every nested written body except classes,
-     *  and further lexical helper calls, without interpreting parameters, writes or state. Only
-     *  positive answers are cached: a cycle can hide a source on the current route. */
+    /** Whether a written helper's body, async and generator bodies included, has a words source
+     *  outside the accepted positions. Read the selected body, every nested written body except
+     *  classes, and further lexical helper calls, without interpreting parameters, writes or
+     *  state. Only positive answers are cached: a cycle can hide a source on the current route. */
     const helperWords = (node: ts.Node, seen = new Set<ts.Node>()): boolean => {
       const fn = functionOf(node);
-      if (
-        !fn?.body ||
-        fn.asteriskToken ||
-        (ts.getCombinedModifierFlags(fn) & ts.ModifierFlags.Async) !== 0 ||
-        seen.has(fn)
-      )
-        return false;
+      if (!fn?.body || seen.has(fn)) return false;
       const file = fn.getSourceFile().fileName;
       // Canonical definitions own their words; view members are judged at their own sources.
       if (
@@ -355,7 +357,13 @@ export function statusWordRules({
       seen.add(fn);
       const readsWords = (child: ts.Node): boolean | undefined => {
         if (ts.isClassDeclaration(child) || ts.isClassExpression(child)) return undefined;
-        if (wordSource(child) && !functionAccepted(child, new Set())) return true;
+        // A body's references hold the words through fixed names, as the view's own do.
+        if (
+          sourceReference(child) &&
+          reaches(child, isWords) &&
+          !functionAccepted(child, new Set())
+        )
+          return true;
         if (
           ts.isCallExpression(child) &&
           helperWords(child.expression, seen) &&

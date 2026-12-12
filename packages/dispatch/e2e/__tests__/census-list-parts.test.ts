@@ -4200,6 +4200,352 @@ for (const [name, helper, call, refused] of [
     rowLimit("short")
   );
 
+// Export routing must keep a selected field, rather than substituting its imported container.
+for (const [route, words, barrel, binding, call] of [
+  [
+    "a named const re-export",
+    "export const w = h.nested.words;",
+    "",
+    'import { w } from "./words";',
+    "w(column.status)",
+  ],
+  [
+    "a default field export",
+    "export default h.nested.words;",
+    "",
+    'import w from "./words";',
+    "w(column.status)",
+  ],
+  [
+    "a renamed barrel beside an export cycle",
+    "export const w = h.nested.words;",
+    'export * from "./cycle"; export { w as label } from "./words";',
+    'import { label as w } from "./barrel";',
+    "w(column.status)",
+  ],
+  [
+    "a namespace barrel",
+    "export const w = h.nested.words;",
+    'export * as labels from "./words";',
+    'import * as root from "./barrel";',
+    "root.labels.w(column.status)",
+  ],
+  [
+    "a destructured default through a barrel",
+    "const { nested: { words: local } } = h; export default local;",
+    'export { default as w } from "./words";',
+    'import { w } from "./barrel";',
+    "w(column.status)",
+  ],
+  [
+    "a namespace stored in a fixed field",
+    'import * as model from "./other"; const outer = { m: model }; export const w = outer.m.h.nested.words;',
+    "",
+    'import { w } from "./words";',
+    "w(column.status)",
+  ],
+] as const)
+  for (const [kind, member, refused] of [
+    ["helper", "(status: string) => statusLabel(status as never)", true],
+    ["words-function identity", "statusLabel", true],
+    ["plain selected sibling", '(_status: string) => "plain"', false],
+  ] as const)
+    test(
+      `fixed-name ${kind} through ${route} ${refused ? "fails" : "passes"}`,
+      async () => {
+        const built = fixture();
+        const board = "features/project/IssueBoard.tsx";
+        built.table.inventory = [{ file: board, parts: ["status"] }];
+        built.files["features/project/other.ts"] =
+          'import { statusLabel } from "./board-model";\n' +
+          `export const h = { nested: { words: ${member} }, sibling: (status: string) => statusLabel(status as never) };\n`;
+        built.files["features/project/words.ts"] = `import { h } from "./other";\n${words}\n`;
+        built.files["features/project/barrel.ts"] = barrel;
+        built.files["features/project/cycle.ts"] = 'export * from "./barrel";';
+        const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+        built.files[board] =
+          imports(built.table, board, others) +
+          `import { StatusPill } from "../../components/list/status";\n${binding}\n` +
+          `export const ColumnHead = ({ column }) => <header><StatusPill>{column.status}</StatusPill><span>{${call}}</span></header>;\n`;
+        const result = await census(treeOf(built));
+        if (refused) {
+          expect(result.code, result.output).toBe(1);
+          expect(result.hits, result.output).toEqual([
+            expect.stringMatching(
+              /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+            ),
+          ]);
+        } else {
+          expect(result.hits, result.output).toEqual([]);
+          expect(result.code, result.output).toBe(0);
+        }
+      },
+      rowLimit("short")
+    );
+
+// Fixed selection respects the declaration that wins, not a source in an earlier sibling.
+for (const [name, helper, call, refused] of [
+  [
+    "fixed-name namespace field keeps the words function's identity",
+    'import * as model from "./board-model"; export const h = { m: model };',
+    "h.m.statusLabel(column.status)",
+    true,
+  ],
+  [
+    "fixed-name empty string key selects an object helper",
+    'export const h = { "": (status: string) => statusLabel(status as never) };',
+    'h[""](column.status)',
+    true,
+  ],
+  [
+    "fixed-name empty string key destructuring selects a helper",
+    'const h = { "": (status: string) => statusLabel(status as never) }; export const { "": w } = h;',
+    "w(column.status)",
+    true,
+  ],
+  [
+    "fixed-name empty string key selects a plain sibling",
+    'export const h = { words: statusLabel, "": (_status: string) => "plain" };',
+    'h[""](column.status)',
+    false,
+  ],
+  [
+    "fixed-name const object destructuring selects a helper",
+    "const h = { words(status: string) { return statusLabel(status as never); } }; export const { words } = h;",
+    "words(column.status)",
+    true,
+  ],
+  [
+    "fixed-name renamed const destructuring selects a helper",
+    "const h = { words(status: string) { return statusLabel(status as never); } }; export const { words: w } = h;",
+    "w(column.status)",
+    true,
+  ],
+  [
+    "fixed-name string-literal destructuring keeps words identity",
+    'const h = { words: statusLabel }; export const { ["words"]: w } = h;',
+    "w(column.status)",
+    true,
+  ],
+  [
+    "fixed-name nested const destructuring selects a helper",
+    "const h = { labels: { words(status: string) { return statusLabel(status as never); } } }; export const { labels: { words: w } } = h;",
+    "w(column.status)",
+    true,
+  ],
+  [
+    "fixed-name destructuring selects a plain sibling",
+    'const h = { words: statusLabel, plain() { return "plain"; } }; export const { "plain": w } = h;',
+    "w(column.status)",
+    false,
+  ],
+  [
+    "fixed-name local destructuring in a helper follows the selected call",
+    "const h = { words(status: string) { return statusLabel(status as never); } }; export function words(status: string) { const { words: w } = h; return w(status); }",
+    "words(column.status)",
+    true,
+  ],
+  [
+    "fixed-name object field in a selected helper keeps words identity",
+    "const h = { words: statusLabel }; export function words(status: string) { return h.words(status as never); }",
+    "words(column.status)",
+    true,
+  ],
+  [
+    "fixed-name destructured alias in a selected helper keeps words identity",
+    "const h = { words: statusLabel }; export function words(status: string) { const { words: w } = h; return w(status as never); }",
+    "words(column.status)",
+    true,
+  ],
+  [
+    "fixed-name object field in a selected helper selects a plain sibling",
+    'const h = { words: statusLabel, plain: (_status: string) => "plain" }; export function words(status: string) { return h.plain(status); }',
+    "words(column.status)",
+    false,
+  ],
+  [
+    "fixed-name destructuring respects a shadowing parameter",
+    'const h = { words: statusLabel }; export function words(h) { const { words: w } = h; return w("todo"); }',
+    "words(column.status)",
+    false,
+  ],
+  [
+    "fixed-name alias cycle with no words terminates",
+    "const first = second; const second = first; export const h = { words: first };",
+    "h.words(column.status)",
+    false,
+  ],
+  [
+    "duplicate fixed key selects the last object method with words",
+    'export const h = { words() { return "plain"; }, words(status: string) { return statusLabel(status as never); } };',
+    "h.words(column.status)",
+    true,
+  ],
+  [
+    "duplicate fixed key selects the last plain object method",
+    'export const h = { words(status: string) { return statusLabel(status as never); }, words() { return "plain"; } };',
+    "h.words(column.status)",
+    false,
+  ],
+  [
+    "duplicate fixed key keeps the last words-function initializer identity",
+    'export const h = { words: () => "plain", words: statusLabel };',
+    "h.words(column.status)",
+    true,
+  ],
+  [
+    "duplicate fixed key with a later getter does not select the earlier method",
+    'export const h = { words(status: string) { return statusLabel(status as never); }, get words() { return () => "plain"; } };',
+    "h.words(column.status)",
+    false,
+  ],
+  [
+    "duplicate fixed key with a later setter does not select the earlier method",
+    "export const h = { words(status: string) { return statusLabel(status as never); }, set words(value) {} };",
+    "h.words(column.status)",
+    false,
+  ],
+  [
+    "duplicate fixed key with a later method replaces an earlier accessor",
+    'export const h = { get words() { return () => "plain"; }, words(status: string) { return statusLabel(status as never); } };',
+    "h.words(column.status)",
+    true,
+  ],
+  [
+    "fixed-name object member after an unread computed key is fixed",
+    'declare const key: string; export const h = { [key]: () => "plain", ["words"](status: string) { return statusLabel(status as never); } };',
+    "h.words(column.status)",
+    true,
+  ],
+  [
+    "fixed-name object member after an unread spread is fixed",
+    "declare const extra: object; export const h = { ...extra, words: statusLabel };",
+    "h.words(column.status)",
+    true,
+  ],
+  [
+    "duplicate fixed key selects the last static method with words",
+    'export class H { static words() { return "plain"; } static words(status: string) { return statusLabel(status as never); } }',
+    "H.words(column.status)",
+    true,
+  ],
+  [
+    "duplicate fixed key selects the last plain static method",
+    'export class H { static words(status: string) { return statusLabel(status as never); } static words() { return "plain"; } }',
+    "H.words(column.status)",
+    false,
+  ],
+  [
+    "duplicate fixed key words static field before a plain method still wins",
+    'export class H { static words = statusLabel; static words() { return "plain"; } }',
+    "H.words(column.status)",
+    true,
+  ],
+  [
+    "duplicate fixed key plain static field after a words method wins",
+    'export class H { static words(status: string) { return statusLabel(status as never); } static words = () => "plain"; }',
+    "H.words(column.status)",
+    false,
+  ],
+  [
+    "duplicate fixed key later static accessor hides an earlier method",
+    'export class H { static words(status: string) { return statusLabel(status as never); } static get words() { return () => "plain"; } }',
+    "H.words(column.status)",
+    false,
+  ],
+  [
+    "fixed-name static field wins over a later unread computed method",
+    'declare const key: string; export class H { static words = statusLabel; static [key]() { return "plain"; } }',
+    "H.words(column.status)",
+    true,
+  ],
+  [
+    "fixed-name static field after an unread computed field is fixed",
+    'declare const key: string; export class H { static [key] = () => "plain"; static words = statusLabel; }',
+    "H.words(column.status)",
+    true,
+  ],
+  [
+    "fixed-name static field after an unread static block is fixed",
+    'export class H { static { this.words = () => "plain"; } static words = statusLabel; }',
+    "H.words(column.status)",
+    true,
+  ],
+  [
+    "fixed-name static field can name another method of the same class",
+    "export class H { static words = H.make; static make(status: string) { return statusLabel(status as never); } }",
+    "H.words(column.status)",
+    true,
+  ],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      built.table.inventory = [{ file: board, parts: ["status"] }];
+      built.files["features/project/words.ts"] =
+        `import { statusLabel } from "./board-model";\n${helper}\n`;
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      const taken = call.slice(0, call.search(/[.([]/));
+      built.files[board] =
+        imports(built.table, board, others) +
+        `import { StatusPill } from "../../components/list/status";\nimport { ${taken} } from "./words";\n` +
+        `export const ColumnHead = ({ column }) => <header><StatusPill>{column.status}</StatusPill><span>{${call}}</span></header>;\n`;
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
+for (const [body, refused] of [
+  ["return statusLabel(status as never);", true],
+  ['return "plain";', false],
+] as const)
+  test(
+    `fixed-name helper in another canonical part ${refused ? "fails" : "passes"}`,
+    async () => {
+      const built = fixture();
+      const board = "features/project/IssueBoard.tsx";
+      built.table.inventory = [{ file: board, parts: ["status"] }];
+      const priority = built.table.parts.find((part) => part.part === "priority");
+      if (!priority) throw new Error("fixture needs priority");
+      const file = priority.files[0];
+      built.files[file] +=
+        `\nimport { statusLabel } from "${posix.relative(posix.dirname(file), "features/project/board-model")}";\n` +
+        `export function fixedCaption(status: string) { ${body} }\n`;
+      const others = viewOf(built.table, "board").expected.filter((part) => part !== "status");
+      built.files[board] =
+        imports(built.table, board, others) +
+        'import { StatusPill } from "../../components/list/status";\n' +
+        `import { fixedCaption } from "${posix.relative(posix.dirname(board), file).replace(/\.tsx?$/, "")}";\n` +
+        "export const ColumnHead = ({ column }) => <header><StatusPill>{column.status}</StatusPill><span>{fixedCaption(column.status)}</span></header>;\n";
+      const result = await census(treeOf(built));
+      if (refused) {
+        expect(result.code, result.output).toBe(1);
+        expect(result.hits, result.output).toEqual([
+          expect.stringMatching(
+            /^hit features\/project\/IssueBoard\.tsx:\d+: outside-the-set status: status words drawn in <span>$/
+          ),
+        ]);
+      } else {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      }
+    },
+    rowLimit("short")
+  );
+
 // A view takes a part through `require(...)` only where `require` is the runtime's; a function of
 // the file named `require` loads nothing, so the view still misses the part.
 for (const [name, declaration, refused] of [
