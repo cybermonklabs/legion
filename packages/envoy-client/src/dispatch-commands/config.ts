@@ -8,6 +8,7 @@ import {
   stringArg,
 } from "./context";
 import { refusalWithCode } from "./failures";
+import { withWriteRecipients } from "./results";
 
 type Setting = (typeof DISPATCH_SETTINGS)[keyof typeof DISPATCH_SETTINGS];
 type SettingListRow = { setting: string; scope: Setting["scope"]; value?: unknown; error?: string };
@@ -130,20 +131,35 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
     if ("sessionQuery" in setting && (setting.sessionQuery === "always" || method === "DELETE")) {
       path += `?session=${encodeURIComponent(context.actor.id)}`;
     }
-    let status = 0;
-    const answer = await context.client.sendRoute(method, path, JSON.stringify(body), (value) => {
-      status = value;
-    });
+    const answer = await context.client.sendRoute(method, path, JSON.stringify(body));
     const noContent =
       method === "DELETE" && "noContentOnDelete" in setting && setting.noContentOnDelete;
-    const expectedStatus = noContent ? 204 : 200;
-    if (status !== expectedStatus || (noContent ? !("body" in answer) : !("payload" in answer))) {
+    const payload = "payload" in answer ? answer.payload : null;
+    const object = asObject(payload);
+    const negotiatedEmpty =
+      noContent &&
+      answer.status === 200 &&
+      object !== null &&
+      Object.hasOwn(object, "value") &&
+      object.value === null &&
+      Object.hasOwn(object, "write_recipients");
+    const expected = noContent
+      ? (answer.status === 204 && "body" in answer && answer.body.length === 0) || negotiatedEmpty
+      : answer.status === 200 && "payload" in answer;
+    if (!expected) {
       throw new Error(
-        `Dispatch returned an unexpected response (${status}); the write may have taken effect. Read the setting before retrying.`
+        `Dispatch returned an unexpected response (${answer.status}); the write may have taken effect. Read the setting before retrying.`
       );
     }
-    const result = "payload" in answer ? answer.payload : null;
-    return { text: JSON.stringify(result, null, 2), details: { setting: name, value: result } };
+    let result: unknown = noContent ? null : payload;
+    if (!noContent && object !== null && Object.hasOwn(object, "write_recipients")) {
+      const { write_recipients: _recipients, ...value } = object;
+      result = value;
+    }
+    return withWriteRecipients(
+      { text: JSON.stringify(result, null, 2), details: { setting: name, value: result } },
+      payload
+    );
   } catch (error) {
     throw refusalWithCode(error);
   }

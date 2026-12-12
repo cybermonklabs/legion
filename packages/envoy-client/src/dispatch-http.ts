@@ -204,8 +204,8 @@ export interface ArtifactFileVersion {
  * (JSON included) and is never parsed; a bodiless 204 or 205 answers no bytes.
  */
 export type RouteAnswer =
-  | { readonly payload: unknown }
-  | { readonly body: Uint8Array; readonly type: string | undefined };
+  | { readonly status: number; readonly payload: unknown }
+  | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
 
 /** The members of Dispatch's refusal beside its code and its message that `DispatchServiceError`
  *  keeps: one list, which the refusal reader (`DispatchRefusal`) and the error's own details
@@ -2589,15 +2589,9 @@ export class DispatchClient {
    *  `Retry-After` passes (three sends at most, and no wait past the client's deadline), and once
    *  more after Dispatch answers that the token it presented is not live (Dispatch authenticated
    *  nothing, so nothing ran). A caller that repeats it after any other answer decides that
-   *  itself. `onStatus`, when given, receives the 2xx status after the response passes the
-   *  credential and cut checks, so a caller can distinguish a 204 from an empty 200. */
-  async sendRoute(
-    method: DispatchApiMethod,
-    path: string,
-    body?: string,
-    onStatus?: (status: number) => void
-  ): Promise<RouteAnswer> {
-    return this.#route(method, path, body, {}, onStatus);
+   *  itself. The answer includes its status so a caller can distinguish 204 from an empty 200. */
+  async sendRoute(method: DispatchApiMethod, path: string, body?: string): Promise<RouteAnswer> {
+    return this.#route(method, path, body);
   }
 
   /** `GET /api/v1/inbox?assignee=<who>`: the open asks one person's Inbox lists, in the server's
@@ -4235,8 +4229,7 @@ export class DispatchClient {
     method: "GET" | DispatchApiMethod,
     path: string,
     body?: string,
-    read: CutlessRead = {},
-    onStatus?: (status: number) => void
+    read: CutlessRead = {}
   ): Promise<RouteAnswer> {
     const url = new URL(path.slice(1), `${this.#baseUrl}/`).toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
@@ -4252,12 +4245,12 @@ export class DispatchClient {
       undefined,
       method === "GET" ? undefined : { Prefer: WRITE_RECIPIENTS_PREFERENCE }
     );
-    if (!response.ok) return { payload: await this.#response(method, url, response) };
+    if (!response.ok)
+      return { status: response.status, payload: await this.#response(method, url, response) };
     const answer = await this.#routeAnswer(method, url, response, presented, earlierPresentations);
     // A 2xx at a cut names it (`Dispatch-As-Of`) and the fields it left out, which the caller is
     // told once the answer passed every check above.
     this.#answeredAtCut(url, response, read);
-    onStatus?.(response.status);
     return answer;
   }
 
@@ -4294,10 +4287,17 @@ export class DispatchClient {
         if (text.includes("\\") && jsonHoldsCredential(json.value, credentials)) {
           throw new DispatchCredentialEchoError(response.status);
         }
-        return { payload: this.#payloadOf(method, url, { response, text, json }) };
+        return {
+          status: response.status,
+          payload: this.#payloadOf(method, url, { response, text, json }),
+        };
       }
     }
-    return { body: bytes, type: response.headers.get("Content-Type") ?? undefined };
+    return {
+      status: response.status,
+      body: bytes,
+      type: response.headers.get("Content-Type") ?? undefined,
+    };
   }
 
   /**

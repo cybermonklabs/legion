@@ -498,6 +498,7 @@ const writeCommands = [
   "dispatch_claim",
   "dispatch_project",
   "dispatch_architecture_sync",
+  "dispatch_config",
   "dispatch_ask",
   "dispatch_edit_ask",
   "dispatch_resolve_ask",
@@ -535,6 +536,19 @@ const writeCommands = [
 const writeVariants = [
   { tool: "dispatch_claim", args: { issue: ISSUE, release: true } },
   { tool: "dispatch_architecture_sync", args: { project: "CORE" } },
+  {
+    tool: "dispatch_config",
+    args: {
+      action: "set",
+      setting: "architecture-sources/acme/infra",
+      value: "main",
+      project: "CORE",
+    },
+  },
+  {
+    tool: "dispatch_config",
+    args: { action: "unset", setting: "architecture-sources/acme/infra", project: "CORE" },
+  },
   { tool: "dispatch_follow", args: { comment: UUID } },
   { tool: "dispatch_unfollow", args: { ask: UUID } },
   { tool: "dispatch_message", args: { in_reply_to: UUID, body: "A direct reply." } },
