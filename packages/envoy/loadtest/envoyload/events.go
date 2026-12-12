@@ -339,31 +339,45 @@ func beginEvent(e *EventContext, event ScheduledEvent) EventRecord {
 }
 func finishEvent(e *EventContext, record EventRecord, err error) (EventRecord, error) {
 	record.EndedAt = new(e.now())
-	if err != nil {
-		record.Error = new(err.Error())
-		if record.Outcome == "made" {
-			record.Outcome = "failed"
-		}
-	}
+	markFailed(&record, err)
 	return record, err
 }
 
-// RunEvent runs event's maker inside each bracket hook: the registered ones in registration order
-// (RegisterEventBracketHook), then the context's, the first outermost. With no hook it calls the
-// maker alone. It always retains a failed maker's partial outside evidence.
-func RunEvent(ctx context.Context, e *EventContext, event ScheduledEvent) (EventRecord, error) {
-	maker, ok := LookupEventMaker(event.Name)
-	if !ok {
-		return finishEvent(e, beginEvent(e, event), fmt.Errorf("no maker for %q", event.Name))
+// markFailed sets err, where it is not nil, as record's error, and turns a made record failed.
+func markFailed(record *EventRecord, err error) {
+	if err == nil {
+		return
 	}
+	record.Error = new(err.Error())
+	if record.Outcome == "made" {
+		record.Outcome = "failed"
+	}
+}
+
+// RunEvent runs event's maker (runMaker) inside each bracket hook: the registered ones in
+// registration order (RegisterEventBracketHook), then the context's, the first outermost. With no
+// hook it calls the maker alone. It always retains a failed maker's partial outside evidence.
+func RunEvent(ctx context.Context, e *EventContext, event ScheduledEvent) (EventRecord, error) {
 	eventMakers.RLock()
 	hooks := slices.Concat(eventMakers.bracket, e.BracketHooks)
 	eventMakers.RUnlock()
-	run := func(ctx context.Context) (EventRecord, error) { return maker(ctx, e, event) }
+	run := func(ctx context.Context) (EventRecord, error) { return runMaker(ctx, e, event) }
 	for _, hook := range slices.Backward(hooks) {
 		run = e.bracketed(event, hook, run)
 	}
 	return run(ctx)
+}
+
+// runMaker runs event's registered maker alone, inside no bracket hook, and answers a failed
+// record naming the missing maker where none is registered. A planted fault calls it for a maker
+// it uses as part of its own stage (count_at_send's absent_recipients when it arms), which is no
+// event of the step, so no bracket hook runs around it.
+func runMaker(ctx context.Context, e *EventContext, event ScheduledEvent) (EventRecord, error) {
+	maker, ok := LookupEventMaker(event.Name)
+	if !ok {
+		return finishEvent(e, beginEvent(e, event), fmt.Errorf("no maker for %q", event.Name))
+	}
+	return maker(ctx, e, event)
 }
 
 // bracketed is inner run inside hook. The run hook is given calls inner at most once: a second
@@ -417,12 +431,7 @@ func (e *EventContext) bracketed(event ScheduledEvent, hook EventBracketHook, in
 			record = made
 			result = errors.Join(result, fmt.Errorf("event %s: a bracket hook returned a record other than its maker's", event.Name))
 		}
-		if result != nil {
-			record.Error = new(result.Error())
-			if record.Outcome == "made" {
-				record.Outcome = "failed"
-			}
-		}
+		markFailed(&record, result)
 		return record, result
 	}
 }

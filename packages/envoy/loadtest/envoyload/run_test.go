@@ -761,10 +761,12 @@ func TestARunFileStartsTheProbeBesideAListener(t *testing.T) {
 
 	probeAt := func(rf *RunFile) *RunProgram { return &rf.Programs[1] }
 	probeBuild := func(rf *RunFile) *RunBuild { return &rf.Builds[1] }
-	rows := []struct {
+	// refusal is a change to the probe's run file and what the refusal of the changed file names.
+	type refusal struct {
 		name, want string
 		mutate     func(*RunFile)
-	}{
+	}
+	rows := []refusal{
 		{"a setting of the probe's own that is no duration", `setting ENVOY_PROBE_INTERVAL="fast" is no positive duration`, func(rf *RunFile) {
 			probeBuild(rf).Settings["ENVOY_PROBE_INTERVAL"] = "fast"
 		}},
@@ -803,10 +805,7 @@ func TestARunFileStartsTheProbeBesideAListener(t *testing.T) {
 		probe.ListenerURLSetting, probe.NATSURLsSetting, probe.MetricsAddrSetting, probe.ControlAddrSetting,
 		probe.TokenFileSetting, probe.SessionSetting, probe.SenderSetting, probe.RoleSetting,
 	} {
-		rows = append(rows, struct {
-			name, want string
-			mutate     func(*RunFile)
-		}{"the resource setting " + setting, "builds[1] (probe): setting " + setting + " names a resource of the run, which the driver sets", func(rf *RunFile) {
+		rows = append(rows, refusal{"the resource setting " + setting, "builds[1] (probe): setting " + setting + " names a resource of the run, which the driver sets", func(rf *RunFile) {
 			probeBuild(rf).Settings[setting] = "127.0.0.1:1"
 		}})
 	}

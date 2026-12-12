@@ -438,7 +438,8 @@ func evidenceKinds(record EventRecord) []string {
 // with the readings; a hook's own error fails a made event, and joins a failed maker's error,
 // which the hook cannot drop. A hook that never calls run fails the event with no kill made; run
 // kills once, however often a hook calls it; and a hook that returns another record has the
-// maker's kept. A nil hook's registration panics and registers nothing.
+// maker's kept. A planted fault's own call of a maker as it arms (count_at_send's
+// absent_recipients) runs no hook. A nil hook's registration panics and registers nothing.
 func TestBracketHooksRunAroundTheMakerOutermostFirst(t *testing.T) {
 	t.Parallel()
 	kill := ScheduledEvent{Name: "kill_nats_server", Params: map[string]any{"server": "nats-0", "down_for": "1s"}}
@@ -580,6 +581,33 @@ func TestBracketHooksRunAroundTheMakerOutermostFirst(t *testing.T) {
 		}
 		if !slices.Equal(evidenceKinds(record), makerKinds) || record.EndedAt == nil {
 			t.Errorf("record %+v, want the maker's, with its evidence %v", record, makerKinds)
+		}
+	})
+	t.Run("a planted fault's own maker call runs no hook", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 2)
+		e.Faults = &FaultContext{
+			CountAtSendBuild: func() (any, error) { return map[string]any{"tags": []string{faultBuildTag}}, nil },
+			ReadListenerMetrics: func(context.Context, string) ([]ListenerMetricsRead, error) {
+				body := faultTestMetrics(10)
+				return []ListenerMetricsRead{{InstanceID: "r1", At: e.now(), Body: body, Object: faultTestRef("r1-before", body)}}, nil
+			},
+		}
+		// The hook notes each event it runs around and fails it, so a hook around the fault's
+		// absent_recipients would also fail the arming.
+		var hooked []string
+		e.BracketHooks = []EventBracketHook{func(ctx context.Context, _ *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+			hooked = append(hooked, event.Name)
+			record, err := run(ctx)
+			return record, errors.Join(err, errors.New("hook refused"))
+		}}
+		fault, err := startPlantedFault(e, ScheduledEvent{Name: "count_at_send", Params: map[string]any{"absent_share": 0.5}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		armErr := fault.arm(context.Background())
+		if err := errors.Join(armErr, fault.disarm()); err != nil || len(hooked) != 0 || !s.specs["s0"].Policy.Absent {
+			t.Errorf("arming answered %v, ran the context's hook around %v and made the sessions %+v absent; want it armed with s0 absent and no hook run", err, hooked, s.specs)
 		}
 	})
 	t.Run("a nil hook's registration panics and registers nothing", func(t *testing.T) {

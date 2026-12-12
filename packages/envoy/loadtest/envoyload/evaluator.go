@@ -61,7 +61,6 @@ const (
 	evaluatorDataDir     = "data"
 	evaluatorProgram     = "prometheus"
 	evaluatorInstanceID  = "prometheus"
-	scrapeProbe          = "probe"
 	metricsPath          = "/metrics"
 	evaluatorReadyPath   = "/-/ready"
 	evaluatorAlertsPath  = "/api/v1/alerts"
@@ -370,9 +369,9 @@ func checkScrapeTargets(targets []ScrapeTarget) error {
 	seen := map[string]bool{}
 	for i, t := range targets {
 		switch t.Program {
-		case programListener, programDispatch, scrapeProbe:
+		case programListener, programDispatch, programProbe:
 		default:
-			problems = append(problems, fmt.Errorf("target %d: program %q is none of %s, %s and %s", i, t.Program, programListener, programDispatch, scrapeProbe))
+			problems = append(problems, fmt.Errorf("target %d: program %q is none of %s, %s and %s", i, t.Program, programListener, programDispatch, programProbe))
 		}
 		if !instanceIDPattern.MatchString(t.InstanceID) {
 			problems = append(problems, fmt.Errorf("target %d: instance id %q is no plain name", i, t.InstanceID))
@@ -400,7 +399,7 @@ func scrapeJob(t ScrapeTarget) string {
 // scrapeInterval is how often production scrapes a program.
 func scrapeInterval(program string) time.Duration {
 	switch program {
-	case scrapeProbe:
+	case programProbe:
 		return probeScrapeInterval
 	case programDispatch:
 		return dispatchScrapeInterval
@@ -573,7 +572,7 @@ func (e *Evaluator) readMetricsAtStart(ctx context.Context) error {
 // file's programs and this map alone make a rule not_run, never a scrape.
 func seriesProgram(series string) string {
 	if strings.HasPrefix(series, probeSeriesPrefix) {
-		return scrapeProbe
+		return programProbe
 	}
 	return programListener
 }

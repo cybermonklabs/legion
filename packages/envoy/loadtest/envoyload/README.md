@@ -324,7 +324,7 @@ Each entry of `builds` is one program under test.
 | `program` | required | The program: `listener`, `dispatch` or `probe`, built from its main package under `cmd/` (`cmd/listener`, `cmd/dispatch`, `cmd/envoy-probe`); an image carries it as `usr/local/bin/envoy-<program>`. A build of any other program is refused (`BuildSpec.Validate`). |
 | `commit` | one of `commit` and `digest` | A commit to build from: `bun run gen:go`, then `go build`. `head` is resolved by the render to `-harness-commit`. `baseline` is resolved by the render before submission, never by the worker: the commit `git merge-base origin/main <harness commit>` while that commit lacks `packages/envoy/cmd/listener/testdata/served-series.txt` (the delivery change adds it), else the first parent of the oldest first-parent commit of `origin/main` that holds that file. The record keeps the resolved commit. |
 | `digest` | one of `commit` and `digest` | An image digest, fetched with `crane export`. |
-| `settings` | `{}` | Environment settings of the program, by name. No secret goes here: the driver makes each secret a run needs and puts it only in its processes' environment. A probe build sets only the probe's timing, `ENVOY_PROBE_INTERVAL` and `ENVOY_PROBE_RECEIPT_BOUND`, each a positive duration: the driver sets every other setting the probe reads, each of which names a resource of the run ("The probe"), and a probe build that sets one is refused, naming it. |
+| `settings` | `{}` | Environment settings of the program, by name. No secret goes here: the driver makes each secret a run needs and puts it only in its processes' environment. A probe build sets only the probe's timing, `ENVOY_PROBE_INTERVAL` and `ENVOY_PROBE_RECEIPT_BOUND`, each a positive duration: the driver sets each other setting of package probe (its `*Setting` constants), each of which names a resource of the run ("The probe"), and a probe build that sets one of them, or any other setting, is refused, naming it. |
 | `tags` | `[]` | Go build tags (`envoyharnessfault`, `envoy_observation_test`). The probe's `envoy_observation_test` build serves its control on `ENVOY_PROBE_CONTROL_ADDR`, which the driver sets for that build alone. |
 | `ldflags` | `[]` | Extra linker flags. |
 | `flags` | `{}` | Test build flags by name (the delivery change's `maxWindowBuild`, `roleKeepWindowBuild` and `presenceIntervalBuild`; the traffic change's `censusPinnedTTLBuild`, `consumerMaxDeliverBuild`, `durableRetryDelayBuild`, `headWriteMaxDeliveriesBuild` and `floorPendingBoundBuild`), each passed as `-X` at its linker path in the code at the build's commit. |
@@ -442,7 +442,7 @@ From the generation's `instance_id` the run makes its sessions, `probe-<instance
 Every generation claims the role `LOAD.probe`, the workload project's role `probe`, so the claim passes from one generation to the next, as a session's role passes when its process is replaced.
 The generation's `nats_user` holds its holder session's grant (`natsgrant.Session`): the probe's connection subscribes that session's relay subject and answers its frames there, under the name `envoy-probe`; its sender makes HTTP calls alone.
 
-The driver sets each setting that names a resource of the run on each generation, over the harness's own environment less every setting the probe reads:
+The driver sets each setting that names a resource of the run on each generation, over the harness's own environment less each of package probe's own settings (its `*Setting` constants):
 
 | Setting | Value |
 | --- | --- |
@@ -451,13 +451,13 @@ The driver sets each setting that names a resource of the run on each generation
 | `ENVOY_PROBE_METRICS_ADDR` | The generation's `address`. |
 | `ENVOY_PROBE_TOKEN_FILE` | `<work dir>/probe-bearer`, mode 0600, holding the bearer the run's listeners admit (their `ENVOY_API_TOKEN`), which both sessions present. |
 | `ENVOY_PROBE_SESSION_ID`, `ENVOY_PROBE_SENDER_ID`, `ENVOY_PROBE_ROLE` | The sessions and the role above. |
-| `ENVOY_PROBE_CONTROL_ADDR` | A free loopback port the driver picks, for a build with the tag `envoy_observation_test` alone; every other build refuses it at its start, so it is unset there. |
+| `ENVOY_PROBE_CONTROL_ADDR` | `127.0.0.1:0`, for a build with the tag `envoy_observation_test` alone: the probe binds a free loopback port and names it in its `listening` line, which the driver reads from the generation's output once it is ready, refusing a start whose output names none, and records as the generation's control address. Every other build refuses the setting at its start, so it is unset there. |
 
 The build's `settings`, the probe's timing alone, come after them, and `HOME` is a directory of the generation's own under the work directory, as for every program; no setting of a listener or of Dispatch reaches the probe.
 
 The probe's first generation starts after the setup hooks and the route probe, which asks the probe nothing, and before the rule evaluator, which reads its `/metrics` at its start ("Setup hooks").
 It is ready once `GET /metrics` answers 200, since it serves no `/readyz`; a generation whose process ends before then fails the run, naming it.
-Each generation's output is spooled and its resources sampled as every program's, its entry of `programs` holds its sessions, role and control address beside its identities, and its start and end are `process_start` and `process_end` lines ("Event parts").
+Each generation's output is spooled and its resources sampled as every program's, its entry of `programs` holds its sessions, role and control address beside its identities, its start is a `process_start` line, and a kill through its control a `process_end` line ("Event parts").
 The generation that runs at the run's end gets `SIGTERM` with Dispatch and the edge listeners, and the driver awaits its Wait result and both EOFs.
 
 A maker or a hook controls the probe through `EventContext.Probe` (`ProbeControl` in `workload.go`), nil where the run names no probe: `Current` and `Generations` give each generation's instance id, addresses, sessions, role, output spool (`ProcessSpool`, which `Snapshot` reads while it runs), start and end.
@@ -616,6 +616,7 @@ The kill and the rolling restart run the hooks registered before a kill and befo
 Side A registers none; side B's kill fence scrapes the victim and snapshots its taps there.
 
 Each event's maker that `RunEvent` calls runs inside the event bracket hooks (`RegisterEventBracketHook` in `events.go`): each event and drive event of a step, and the driver's `run_end_stop`.
+A planted fault's own use of a maker (`count_at_send`'s `absent_recipients` when it arms) runs no bracket hook.
 The registered hooks run in registration order, the first outermost, around the hooks of the event's context (`EventContext.BracketHooks`).
 In a load run each step's context takes the hooks of the run's runtime options (`WorkloadRuntimeOptions.EventBracketHooks`, which a test sets, and which no other run sees); a hook there with no function is refused before the run starts.
 A hook, and an event's maker, controls the run's probe through `EventContext.Probe`, nil where the run names no probe ("The probe").

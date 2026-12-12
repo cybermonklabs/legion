@@ -171,6 +171,7 @@ type loadWorkload struct {
 	setupHooks     []NamedSetupHook // the run's setup hooks, in the order they run (setupHooksOf)
 	setup          []SetupRecord    // the record's setup section: each setup hook that ran
 	probeControl   *workloadProbe   // the run's probe and its generations, nil where it names none
+	probeTokenFile string           // the probe's bearer file, written at its first generation's start (probeEnv)
 
 	// mu guards answers. partMu orders the event parts: it guards part and is held for each
 	// WriteEventPart, an upload, so that no upload holds mu while a request waits to record its
@@ -819,8 +820,7 @@ func (w *loadWorkload) startProgram(ctx context.Context, program RunProgram, gen
 	}
 	replica, _, err := w.launch(ctx, program, generation, os.Environ(), env, map[string]any{
 		"mode": program.Mode, "machine_id": user.MachineID, "edge": program.Edge,
-		"connection_names": []string{programConnectionName(program, generation)},
-	})
+	}, nil)
 	return replica, err
 }
 
@@ -832,9 +832,11 @@ func (w *loadWorkload) home(generation RunGeneration) string {
 // launch starts generation of program as a child of the attempt, its output spooled and its
 // resources sampled (sampleProcesses), from the work directory, with values over base
 // (workloadEnv), values' HOME made. It appends the generation's entry of programs, its identities,
-// process and build, with fields, which its program records beside them, and once the generation
-// is ready (waitProgram) writes that entry as a process_start line.
-func (w *loadWorkload) launch(ctx context.Context, program RunProgram, generation RunGeneration, base []string, values map[string]string, fields map[string]any) (ReplicaProcess, *ProcessSpool, error) {
+// process, build and connection names, with fields, which its program records beside them. Once
+// the generation is ready (waitProgram), ready, where not nil, reads the generation's child and
+// the fields it answers join the entry, an error of its own failing the start; then launch writes
+// that entry as a process_start line.
+func (w *loadWorkload) launch(ctx context.Context, program RunProgram, generation RunGeneration, base []string, values map[string]string, fields map[string]any, ready func(*ProcessSpool) (map[string]any, error)) (ReplicaProcess, *ProcessSpool, error) {
 	if err := os.MkdirAll(values["HOME"], 0o700); err != nil {
 		return ReplicaProcess{}, nil, err
 	}
@@ -855,13 +857,20 @@ func (w *loadWorkload) launch(ctx context.Context, program RunProgram, generatio
 		"program": program.Program, "measured": true, "instance_id": generation.InstanceID,
 		"address": generation.Address, "inbox_prefix": generation.InboxPrefix, "nats_user": generation.NATSUser,
 		"account": AccountENVOY, "pid": child.PID(), "started_at": started, "ended_at": nil,
-		"build": program.Program, "r7_process_id": nil,
+		"build": program.Program, "r7_process_id": nil, "connection_names": []string{programConnectionName(program, generation)},
 	}
 	maps.Copy(entry, fields)
 	w.programs = append(w.programs, entry)
 	replica := ReplicaProcess{MachineID: program.MachineID, InstanceID: generation.InstanceID, Address: generation.Address, InboxPrefix: generation.InboxPrefix}
 	if err := w.waitProgram(ctx, replica, program.Program); err != nil {
 		return replica, child, err
+	}
+	if ready != nil {
+		readied, err := ready(child)
+		if err != nil {
+			return replica, child, err
+		}
+		maps.Copy(entry, readied)
 	}
 	return replica, child, w.emit(ctx, "process_start", entry)
 }
@@ -977,10 +986,10 @@ var probeTimingSettings = []string{probe.IntervalSetting, probe.ReceiptBoundSett
 
 // ProbeGeneration is one generation of the run's probe (program probe): its instance id; the
 // address its /metrics answers on, the generation's address in the run file; the loopback address
-// of its observation build's control server, empty for any other build; the sessions and the role
-// the run made for it; its process's output spool, whose stdout holds the probe's lines
-// (cmd/envoy-probe/README.md, "Standard output") and which Snapshot reads while it runs; when its
-// process started; and when it ended, nil while it runs.
+// its observation build's control server bound, as the probe's listening line names it, empty for
+// any other build; the sessions and the role the run made for it; its process's output spool,
+// whose stdout holds the probe's lines (cmd/envoy-probe/README.md, "Standard output") and which
+// Snapshot reads while it runs; when its process started; and when it ended, nil while it runs.
 type ProbeGeneration struct {
 	InstanceID     string
 	MetricsAddress string
@@ -1098,8 +1107,7 @@ func (p *workloadProbe) Kill(ctx context.Context) (ProbeGeneration, error) {
 	if err != nil {
 		return g, fmt.Errorf("probe control: await probe generation %s: %w", g.InstanceID, err)
 	}
-	g.EndedAt = new(g.Spool.Output().WaitResult.At)
-	p.generations[len(p.generations)-1].EndedAt = new(*g.EndedAt)
+	g = p.observed(len(p.generations) - 1)
 	err = p.work.emit(ctx, "process_end", map[string]any{
 		"program": programProbe, "instance_id": g.InstanceID, "signal": "SIGKILL", "signaled_at": signaled,
 		"ended_at": *g.EndedAt, "wait": wait,
@@ -1127,14 +1135,23 @@ func (p *workloadProbe) StartNext(ctx context.Context) (ProbeGeneration, error) 
 	if err != nil {
 		return ProbeGeneration{}, err
 	}
-	var control any
-	if g.ControlAddress != "" {
-		control = g.ControlAddress
+	// An observation build binds its control server on a port of its own choosing (probeEnv) and
+	// names the address in its output, read once the generation is ready.
+	var ready func(*ProcessSpool) (map[string]any, error)
+	if values[probe.ControlAddrSetting] != "" {
+		ready = func(child *ProcessSpool) (map[string]any, error) {
+			address, err := p.work.probeControlAddress(ctx, generation.InstanceID, child)
+			if err != nil {
+				return nil, err
+			}
+			g.ControlAddress = address
+			return map[string]any{"control_address": address}, nil
+		}
 	}
 	_, child, err := p.work.launch(ctx, p.program, generation, base, values, map[string]any{
-		"mode": nil, "machine_id": nil, "edge": false, "connection_names": []string{programConnectionName(p.program, generation)},
-		"session_id": g.SessionID, "sender_id": g.SenderID, "role": g.Role, "control_address": control,
-	})
+		"mode": nil, "machine_id": nil, "edge": false,
+		"session_id": g.SessionID, "sender_id": g.SenderID, "role": g.Role, "control_address": nil,
+	}, ready)
 	if child != nil {
 		// A generation that started is one of the run's, ready or not, and never starts again.
 		g.Spool, g.StartedAt = child, child.Output().StartedAt
@@ -1144,29 +1161,34 @@ func (p *workloadProbe) StartNext(ctx context.Context) (ProbeGeneration, error) 
 }
 
 // probeEnv is the environment of g, a generation of the probe whose run-file entry is generation,
-// over the harness's own less every setting the probe reads, so none reaches it from the harness:
-// each setting that names a resource of the run (probeResourceSettings), then the probe build's
-// own, its timing alone (runCheck.probeBuildSettings). The probe registers and sends through the
-// first live listener replica that is not the edge's, at the run's start the first such
-// listener's first generation, with the bearer the run's listeners admit, which a file under the
-// work directory holds, and dials the run's servers as its holder session's user, the generation's
-// nats_user. An observation build (observationBuildTag), which serves its control and requires its
-// address, gets a free loopback port, which g records; every other build refuses that setting at
-// its start, so it gets none.
+// over the harness's own less each of package probe's own settings (its *Setting constants), so
+// none reaches it from the harness: each setting that names a resource of the run
+// (probeResourceSettings), then the probe build's own, its timing alone
+// (runCheck.probeBuildSettings). The probe registers and sends through the first live listener
+// replica that is not the edge's, at the run's start the first such listener's first generation,
+// with the bearer the run's listeners admit, which a file under the work directory holds, written
+// at the first generation's start, and dials the run's servers as its holder session's user, the
+// generation's nats_user. An observation build (observationBuildTag), which serves its control and
+// requires its address, gets 127.0.0.1:0: it binds a free loopback port and names it in its output
+// (probeControlAddress), so no other process can take the port between its choice and its bind;
+// every other build refuses that setting at its start, so it gets none.
 func (w *loadWorkload) probeEnv(g *ProbeGeneration, generation RunGeneration) ([]string, map[string]string, error) {
 	listeners := w.liveReplicas()
 	if len(listeners) == 0 {
 		return nil, nil, fmt.Errorf("load workload: probe generation %s has no live listener to register and send through", generation.InstanceID)
 	}
-	token := filepath.Join(w.oc.WorkDir, "probe-bearer")
-	if err := os.WriteFile(token, []byte(w.apiToken), 0o600); err != nil {
-		return nil, nil, err
+	if w.probeTokenFile == "" {
+		token := filepath.Join(w.oc.WorkDir, "probe-bearer")
+		if err := os.WriteFile(token, []byte(w.apiToken), 0o600); err != nil {
+			return nil, nil, err
+		}
+		w.probeTokenFile = token
 	}
 	values := map[string]string{
 		probe.ListenerURLSetting: "http://" + listeners[0].Address,
 		probe.NATSURLsSetting:    w.natsURLs(generation.NATSUser),
 		probe.MetricsAddrSetting: generation.Address,
-		probe.TokenFileSetting:   token,
+		probe.TokenFileSetting:   w.probeTokenFile,
 		probe.SessionSetting:     g.SessionID,
 		probe.SenderSetting:      g.SenderID,
 		probe.RoleSetting:        g.Role,
@@ -1177,11 +1199,7 @@ func (w *loadWorkload) probeEnv(g *ProbeGeneration, generation RunGeneration) ([
 			continue
 		}
 		if slices.Contains(build.Tags, observationBuildTag) {
-			address, err := freeLoopbackAddress()
-			if err != nil {
-				return nil, nil, fmt.Errorf("load workload: the control address of probe generation %s: %w", generation.InstanceID, err)
-			}
-			g.ControlAddress, values[probe.ControlAddrSetting] = address, address
+			values[probe.ControlAddrSetting] = "127.0.0.1:0"
 		}
 		maps.Copy(values, build.Settings)
 	}
@@ -1192,15 +1210,55 @@ func (w *loadWorkload) probeEnv(g *ProbeGeneration, generation RunGeneration) ([
 	return base, values, nil
 }
 
-// freeLoopbackAddress is an address of 127.0.0.1 whose port no socket held at the call: the
-// system's choice, released for the process that binds it next.
-func freeLoopbackAddress() (string, error) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return "", err
+// probeControlAddress is the address the control server of child, the observation build of probe
+// generation instanceID, bound: the addr of its listening line for the server control
+// (cmd/envoy-probe/README.md, "Standard output"), a loopback address with a port. The probe writes
+// that line before it serves /metrics, so the line is in its output pipe once the generation is
+// ready; the spool reads that pipe on a goroutine of its own, so the read polls the spool's output
+// within the ready timeout. It refuses, naming the generation, where the process ends or the
+// timeout passes with no such line, and where the line names another address.
+func (w *loadWorkload) probeControlAddress(ctx context.Context, instanceID string, child *ProcessSpool) (string, error) {
+	refused := func(why error) error {
+		return fmt.Errorf("load workload: probe generation %s is ready, but its output names no address of its control server: %w", instanceID, why)
 	}
-	address := listener.Addr().String()
-	return address, listener.Close()
+	reader, ok := w.oc.Recorder.Store.(ObjectReader)
+	if !ok {
+		return "", refused(errors.New("the attempt's store reads nothing back"))
+	}
+	readCtx, cancel := context.WithTimeout(ctx, w.opts.ReadyTimeout)
+	defer cancel()
+	for {
+		var ended bool
+		select {
+		case <-child.Done():
+			ended = true
+		default:
+		}
+		data, err := child.Snapshot(readCtx, reader)
+		for line := range bytes.Lines(data) {
+			var listening struct {
+				Event  string `json:"event"`
+				Server string `json:"server"`
+				Addr   string `json:"addr"`
+			}
+			if json.Unmarshal(line, &listening) != nil || listening.Event != "listening" || listening.Server != "control" {
+				continue
+			}
+			if !loopbackAddress(listening.Addr) {
+				return "", refused(fmt.Errorf("its listening line names %q, no loopback address with a port", listening.Addr))
+			}
+			return listening.Addr, nil
+		}
+		switch {
+		case err != nil:
+			return "", refused(err)
+		case ended:
+			return "", refused(errors.New("its process ended with no listening line for its control server"))
+		}
+		if err := workloadSleep(readCtx, 20*time.Millisecond); err != nil {
+			return "", refused(fmt.Errorf("no listening line for its control server within the ready timeout: %w", err))
+		}
+	}
 }
 
 func (w *loadWorkload) startPostgres(ctx context.Context) error {
@@ -1768,10 +1826,10 @@ func (w *loadWorkload) readConsumers(ctx context.Context) ([]any, []ConsumerRead
 	}
 }
 
-// probe asks each route the run uses of the first generation of each listener and of Dispatch
-// ("The routes each build serves"), and records the answers. It asks no route of the probe, which
-// serves /metrics alone and starts after it.
-func (w *loadWorkload) probe(ctx context.Context) error {
+// probeRoutes asks each route the run uses of the first generation of each listener and of
+// Dispatch ("The routes each build serves"), and records the answers. It asks no route of the
+// probe, which serves /metrics alone and starts after it.
+func (w *loadWorkload) probeRoutes(ctx context.Context) error {
 	for _, program := range w.oc.Run.Run.Programs {
 		if program.Program == programProbe || len(program.Generations) == 0 {
 			continue
@@ -2045,7 +2103,7 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 	if err := w.runSetupHooks(workCtx); err != nil {
 		return out, err
 	}
-	if err := w.probe(workCtx); err != nil {
+	if err := w.probeRoutes(workCtx); err != nil {
 		return out, err
 	}
 	// The probe's first generation registers its sessions and sends through a listener, so it

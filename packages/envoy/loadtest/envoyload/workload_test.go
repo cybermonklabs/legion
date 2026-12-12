@@ -1252,7 +1252,8 @@ func noteIndex(notes []string, from int, entry string) int {
 // A run with audit reads readiness and each server's quiet point before any program starts, reads
 // /varz again at the end of each step, and only after every program has ended drains, asks
 // the system account's VARZ and takes the marker; the record holds the audit and marks each step
-// as including the audit advisories.
+// as including the audit advisories. Its options add no setup hook, so it runs the registered ones
+// alone.
 func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -1333,6 +1334,35 @@ func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	if err := json.Unmarshal(end.Events, &events); err != nil || len(events["run_end_stop"]) != 1 {
 		t.Errorf("the events are %s (%v), want run_end_stop once", end.Events, err)
 	}
+	// A run its options add no setup hook to runs the registered ones alone: none on side A's own
+	// tree, so its record has no setup key; each that another side registers at init, by its name.
+	hooks, err := setupHooksOf(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := run.store.ReadObject(ctx, resultsObject, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]json.RawMessage
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatal(err)
+	}
+	setup, ok := record["setup"]
+	if len(hooks) == 0 && (ok || end.Setup != nil) {
+		t.Errorf("results.json holds setup %s, want no setup key", setup)
+	}
+	if len(hooks) > 0 {
+		var entries []SetupRecord
+		if err := json.Unmarshal(setup, &entries); err != nil || len(entries) != len(hooks) {
+			t.Fatalf("results.json holds setup %s (%v), want one entry for each of the %d registered hooks", setup, err, len(hooks))
+		}
+		for i, hook := range hooks {
+			if entries[i].Name != hook.Name {
+				t.Errorf("setup entry %d is %s, want the registered hook %s", i, entries[i].Name, hook.Name)
+			}
+		}
+	}
 }
 
 // setupTestSubject is the subject on which the setup tests' hook stores its message, one the
@@ -1409,7 +1439,7 @@ func setupTestRecord(t *testing.T, end EndRecord, seq uint64) SetupRecord {
 // times and evidence and keeps the schema. A hook whose error ends the run is named in the run's
 // workload failure and in its setup entry, and no session starts: the record has no phase and no
 // step, the stubs took no registration and relayed no frame, and the stream holds the hook's
-// message alone. A run with no setup hook has no setup key in its record.
+// message alone.
 func TestASetupHookRunsOnceBeforeAnythingElseTheRunStores(t *testing.T) {
 	t.Parallel()
 	t.Run("its message is the stream's first", func(t *testing.T) {
@@ -1481,46 +1511,6 @@ func TestASetupHookRunsOnceBeforeAnythingElseTheRunStores(t *testing.T) {
 			t.Errorf("the stream holds %v, want plant's message alone at %d", stream, seen.seq)
 		}
 		requireStoredRecordSchema(t, run.store, resultsObject)
-	})
-	// A run its options add no hook to runs the registered ones alone: none on side A's own tree,
-	// so its record has no setup key; each that another side registers at init, by its name.
-	t.Run("a run whose options add no hook runs the registered ones alone", func(t *testing.T) {
-		t.Parallel()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		hooks, err := setupHooksOf(nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		run := newWorkloadTestRun(ctx, t, nil)
-		end := run.run(ctx, t, "setup-none")
-		if end.Status != StatusComplete {
-			t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
-		}
-		data, err := run.store.ReadObject(ctx, resultsObject, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		var record map[string]json.RawMessage
-		if err := json.Unmarshal(data, &record); err != nil {
-			t.Fatal(err)
-		}
-		setup, ok := record["setup"]
-		if len(hooks) == 0 {
-			if ok || end.Setup != nil {
-				t.Errorf("results.json holds setup %s, want no setup key", setup)
-			}
-			return
-		}
-		var entries []SetupRecord
-		if err := json.Unmarshal(setup, &entries); err != nil || len(entries) != len(hooks) {
-			t.Fatalf("results.json holds setup %s (%v), want one entry for each of the %d registered hooks", setup, err, len(hooks))
-		}
-		for i, hook := range hooks {
-			if entries[i].Name != hook.Name {
-				t.Errorf("setup entry %d is %s, want the registered hook %s", i, entries[i].Name, hook.Name)
-			}
-		}
 	})
 }
 
@@ -1695,8 +1685,8 @@ func (c *probeTestControl) act(ctx context.Context, store ObjectReader, p ProbeC
 // resources and process output, and keeps the schema.
 func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testing.T) {
 	t.Parallel()
-	// The rows run one after the other, since each builds the probe and the pod runs one go build
-	// at a time.
+	// The rows run one after the other, so the two builds of the probe, one for each set of tags,
+	// never run at once.
 	for _, row := range []struct {
 		name string
 		tags []string
@@ -1719,11 +1709,9 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 				if spec.Program != programProbe {
 					return stub(ctx, spec, out)
 				}
-				data, err := os.ReadFile(binary)
-				if err != nil {
-					return err
-				}
-				return testexec.WriteFile(out, data, 0o755)
+				// A link to the probe cmdtest built writes no program file; the build's digest
+				// (fileSHA256) and the start (exec) follow it to the binary.
+				return os.Symlink(binary, out)
 			}
 			var commands struct {
 				sync.Mutex
@@ -1773,6 +1761,9 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 				if (g.ControlAddress != "") != observed || (observed && !loopbackAddress(g.ControlAddress)) {
 					t.Errorf("generation %s's control address is %q, want a loopback address only in the observation build", g.InstanceID, g.ControlAddress)
 				}
+				if _, port, _ := net.SplitHostPort(g.ControlAddress); observed && port == "0" {
+					t.Errorf("generation %s's recorded control address %s has port 0, want the port its control server bound", g.InstanceID, g.ControlAddress)
+				}
 			}
 			first, next := control.generations[0], control.generations[1]
 			if control.firstReady == nil || control.firstReady["session"] != first.SessionID || control.firstReady["sender"] != first.SenderID || control.firstReady["role"] != first.Role {
@@ -1788,7 +1779,11 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 				(first.EndedAt != nil && next.StartedAt.Before(*first.EndedAt)) {
 				t.Errorf("StartNext answered %+v, %v, its /metrics %d; want probe-b started after probe-a ended, running and ready on its address", control.next, control.nextErr, control.nextMetrics)
 			}
-			if wantClock := map[bool]int{false: 0, true: http.StatusOK}[observed]; control.firstClock != wantClock || control.nextClock != wantClock {
+			wantClock := 0
+			if observed {
+				wantClock = http.StatusOK
+			}
+			if control.firstClock != wantClock || control.nextClock != wantClock {
 				t.Errorf("the control addresses answered GET /test/clock %d and %d, want %d", control.firstClock, control.nextClock, wantClock)
 			}
 			if control.noneLeft == nil || !strings.Contains(control.noneLeft.Error(), "no probe generation is left to start") {
@@ -1836,7 +1831,8 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 					"HOME":                    filepath.Join(workDir, "home-"+generation.InstanceID),
 				}
 				if observed {
-					want[probe.ControlAddrSetting] = g.ControlAddress
+					// The probe binds a free port and names it (probeControlAddress).
+					want[probe.ControlAddrSetting] = "127.0.0.1:0"
 				}
 				for key, value := range want {
 					if got, ok := env[key]; !ok || got != value {
@@ -1899,7 +1895,7 @@ func TestTheRunStartsTheProbeAndItsControlKillsAndStartsItsGenerations(t *testin
 			if len(routes) == 0 || slices.ContainsFunc(routes, func(r map[string]any) bool { return r["build"] == programProbe }) {
 				t.Errorf("the route probe asked %v, want the listeners' routes and none of the probe", routes)
 			}
-			reads := slices.DeleteFunc(slices.Clone(evaluator.MetricsAtStart), func(m MetricsAtStart) bool { return m.Program != scrapeProbe })
+			reads := slices.DeleteFunc(slices.Clone(evaluator.MetricsAtStart), func(m MetricsAtStart) bool { return m.Program != programProbe })
 			if len(reads) != 1 || reads[0].InstanceID != "probe-a" || reads[0].Status != http.StatusOK || reads[0].ReadAt.Before(probeStarted) {
 				t.Errorf("the evaluator read the probe's /metrics at its start as %+v, want probe-a's once it started, answered 200", reads)
 			}

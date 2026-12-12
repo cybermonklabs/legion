@@ -576,7 +576,9 @@ func (f *countAtSendFault) arm(ctx context.Context) error {
 	if err != nil {
 		return f.fail(err)
 	}
-	absent, err := RunEvent(ctx, f.e, ScheduledEvent{Name: "absent_recipients", Params: map[string]any{"share": share}})
+	// absent_recipients is part of the fault's arming, no event of the step, so it runs its maker
+	// inside no bracket hook (runMaker), whose readings the fault would drop.
+	absent, err := runMaker(ctx, f.e, ScheduledEvent{Name: "absent_recipients", Params: map[string]any{"share": share}})
 	f.e.evidence(&f.rec, "absent_recipients", absent.Fields)
 	if err != nil {
 		return f.fail(err)

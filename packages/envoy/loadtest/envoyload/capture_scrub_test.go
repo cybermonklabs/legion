@@ -310,9 +310,10 @@ func TestTheCaptureScrubberPreservesIdentityJoins(t *testing.T) {
 // TestTheCaptureScrubberRemovesCredentials: each form a capture can carry a credential in loses
 // the credential and keeps its name and the text around it, so a reader still finds the header,
 // the field, the setting or the flag; a byte-exact wire capture that holds one is refused, since
-// removing it would break the frame's byte count. An upper-case environment setting named as a
-// credential loses its value in a command trace, a manifest line and a process's environment
-// array, whose JSON still parses; a bare `token` and a lower-case `*_key` field keep theirs.
+// removing it would break the frame's byte count. An environment setting named as a credential
+// loses its value in a command trace, a manifest line and a process's environment array, and in
+// escaped quotes inside a JSON string, whose JSON still parses; an empty value inside a JSON string
+// keeps the quote after it, and a bare `token` and a lower-case `*_key` field keep their values.
 func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 	t.Parallel()
 	// Fake credentials, each found in no output.
@@ -427,7 +428,7 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 		requireFindingAt(t, refused, "taps/server-0/api-copies.wire", 2)
 	})
 
-	t.Run("an upper-case setting named as a credential loses its value, and no other name does", func(t *testing.T) {
+	t.Run("a setting named as a credential loses its value, and no other name does", func(t *testing.T) {
 		t.Parallel()
 		// NAME=value and NAME: value for each of the four endings, with each shape of value. A literal
 		// NAME_TOKEN=value is written in two parts, so the repository's leak check, which refuses that
@@ -445,10 +446,18 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 			{`{"script":"ENVOY_TOKEN=` + `token-fake-1a2b\nexec envoy"}`, `{"script":"ENVOY_TOKEN=<removed>\nexec envoy"}`},
 			// An environment array's entry loses its value and keeps the entry after it.
 			{`["ENVOY_TOKEN=` + `token-fake-1a2b","NATS_URLS=nats://127.0.0.1:14220"]`, `["ENVOY_TOKEN=<removed>","NATS_URLS=nats://127.0.0.1:14220"]`},
+			// A value in escaped quotes inside a JSON string loses the quotes with it, after a space
+			// and at the string's start, for an upper-case and a lower-case name.
+			{`{"script":"export DB_PASSWORD=\"x y\" && run"}`, `{"script":"export DB_PASSWORD=<removed> && run"}`},
+			{`{"script":"ENVOY_TOKEN=\"token fake 1a2b\" exec envoy"}`, `{"script":"ENVOY_TOKEN=<removed> exec envoy"}`},
+			{`{"script":"export password=\"pass fake 9e0f\" && run"}`, `{"script":"export password=<removed> && run"}`},
 		} {
 			got, n := removeCredentials([]byte(row.in))
 			if string(got) != row.want || n != 1 {
 				t.Errorf("%q scrubs to %q with %d removed, want %q with 1", row.in, got, n, row.want)
+			}
+			if json.Valid([]byte(row.in)) && !json.Valid(got) {
+				t.Errorf("%q is JSON, and its scrub %q is not", row.in, got)
 			}
 			// A value already removed stays as it is.
 			if again, n := removeCredentials(got); string(again) != string(got) || n != 0 {
@@ -456,13 +465,18 @@ func TestTheCaptureScrubberRemovesCredentials(t *testing.T) {
 			}
 		}
 		// A relay's reply token, a lower-case field, a setting that names a file and an empty value
-		// in an environment array, whose closing quote is no value, keep their values.
+		// inside a JSON string, an environment array's or a command's, whose closing quote and the
+		// next string's opening one are no value, keep their values.
 		for _, in := range []string{
 			"token=relay-reply-9c0d\n",
 			`{"token":"relay-reply-9c0d"}` + "\n",
 			"dedupe_key: delivery-1\n",
 			"ENVOY_TOKEN_FILE=/run/envoy/token\n",
 			`["ENVOY_TOKEN=","NATS_URLS=nats://127.0.0.1:14220"]`,
+			`["env A_TOKEN=","B=1"]`,
+			`{"command":"env A_TOKEN=","exit":0}`,
+			`["sh","-c","export password= ","run"]`,
+			`{"command":"env password=","exit":0}`,
 		} {
 			if got, n := removeCredentials([]byte(in)); string(got) != in || n != 0 {
 				t.Errorf("%q scrubs to %q with %d removed, want it unchanged", in, got, n)
