@@ -273,6 +273,7 @@ go_test(
         "production_terms_handles_test.go",
         "production_terms_inventory_test.go",
         "production_terms_loader_test.go",
+        "production_terms_plants_test.go",
         "production_terms_rig_test.go",
         "production_terms_rows_test.go",
         "production_terms_test.go",
