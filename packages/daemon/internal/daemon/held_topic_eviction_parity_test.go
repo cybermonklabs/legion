@@ -1,0 +1,135 @@
+package daemon
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
+)
+
+type heldTopicResult struct {
+	refused  bool
+	err      string
+	attempts int
+	holds    []supervise.Hold
+	log      string
+}
+
+func retiredHeldTopicOutcome(t *testing.T, keep bool, scenario, operation string) heldTopicResult {
+	t.Helper()
+	ctx := context.Background()
+	pool := isolatedOutboxPool(t)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.store, sup.deps.Store = st, st
+	sup.keepRetiredMachines = keep
+	token := mustClaimToken(t, "LEGION-209", claim.RoleTester)
+	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-209", Issue: "LEGION-209", Role: claim.RoleTester,
+		State: supervise.StateRetired, Session: "ses-shared"}
+	if scenario == "invalid" {
+		c.Session = strings.Repeat("s", claim.MaxSessionNameBytes+1)
+	}
+	if scenario != "missing" {
+		if err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		if scenario == "held elsewhere" {
+			other := mustClaimToken(t, "LEGION-210", claim.RoleTester)
+			holders, err := st.HoldSessions(ctx, "legion", other, supervise.RecordedHolds(c.Session, c.SessionFile))
+			if err != nil || len(holders) != 1 || holders[0] != other {
+				t.Fatalf("hold for another claim: %v %v", holders, err)
+			}
+		}
+		_, release, found, err := sup.MachineOf(ctx, token)
+		if err != nil || !found || release == nil {
+			t.Fatalf("load retired claim: found=%t err=%v", found, err)
+		}
+		release()
+	}
+	want := 0
+	if keep && scenario != "missing" {
+		want = 1
+	}
+	if got := sup.count(); got != want {
+		t.Fatalf("keep=%t scenario=%s: %d machines, want %d", keep, scenario, got, want)
+	}
+	var logs testlog.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{ReplaceAttr: func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey {
+			return slog.Attr{}
+		}
+		return a
+	}}))
+	publisher := &holderPublisher{}
+	publisher.holdBy(func() string { return "ses-listener" })
+	runner := &outbox{supervisor: sup, project: "legion", log: log, notices: publisher}
+	topic := notify.RoleTopicPrefix + string(token)
+	message := ""
+	for attempt := range 2 {
+		if operation == "publish" {
+			_, err = runner.publishTo(ctx, topic, "message", "payload", "dedupe")
+		} else {
+			_, err = runner.publishKept(ctx, topic, "message", "payload", "dedupe")
+		}
+		current := ""
+		if err != nil {
+			current = err.Error()
+		}
+		if attempt != 0 && current != message {
+			t.Fatalf("second %s answered %q, first answered %q", operation, current, message)
+		}
+		message = current
+	}
+	if !keep && sup.count() != 0 {
+		t.Fatalf("publication retained %d machines, want none", sup.count())
+	}
+	attempts, _ := publisher.snapshot()
+	holds, holdErr := st.ClaimHolds(ctx, "legion", token)
+	if holdErr != nil {
+		t.Fatal(holdErr)
+	}
+	return heldTopicResult{errors.Is(err, notify.ErrNoHolder), message, attempts, holds, logs.String()}
+}
+
+func TestRetiredHeldTopicMatchesBeforeAndAfterEviction(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []string{"missing", "free", "held elsewhere", "invalid"} {
+		for _, operation := range []string{"publish", "publish kept"} {
+			t.Run(scenario+"/"+operation, func(t *testing.T) {
+				retained := retiredHeldTopicOutcome(t, true, scenario, operation)
+				evicted := retiredHeldTopicOutcome(t, false, scenario, operation)
+				if !reflect.DeepEqual(retained, evicted) {
+					t.Fatalf("retained: %+v\nevicted: %+v", retained, evicted)
+				}
+				if scenario == "held elsewhere" || scenario == "invalid" {
+					if !evicted.refused || evicted.attempts != 0 ||
+						strings.Count(evicted.log, "outbox: not publishing to a claim") != 1 {
+						t.Fatalf("%s: %+v, want refusal before publication and one warning", scenario, evicted)
+					}
+				} else if evicted.refused || evicted.attempts != 2 {
+					t.Fatalf("%s: %+v, want two publications", scenario, evicted)
+				}
+				if scenario == "free" {
+					want := []supervise.Hold{{Kind: supervise.HoldSessionID, Name: "ses-shared"}}
+					if !reflect.DeepEqual(evicted.holds, want) {
+						t.Fatalf("free recorded session holds = %+v, want %+v", evicted.holds, want)
+					}
+				} else if len(evicted.holds) != 0 {
+					t.Fatalf("%s: unexpected session holds %+v", scenario, evicted.holds)
+				}
+			})
+		}
+	}
+}

@@ -1842,7 +1842,7 @@ const defaultClaimAcquire = 30 * time.Second
 
 // claimWrite is Deps.Timeouts.ClaimWrite, or defaultClaimWrite when it names none. It is a
 // fallback rather than a check, so a Deps built without it still writes under the deadline.
-func (d Deps) claimWrite() time.Duration {
+func (d *Deps) claimWrite() time.Duration {
 	if d.Timeouts.ClaimWrite <= 0 {
 		return defaultClaimWrite
 	}
@@ -7058,10 +7058,14 @@ func cutByBound(ctx context.Context, err error) bool {
 // by the claim-write bound (Deps.BoundWrite, Timeouts.ClaimWrite). With no BoundWrite the whole call
 // is bounded by the claim-write bound, which is right for a store that queues for no connection.
 func (m *Machine) bounded(ctx context.Context) (context.Context, context.CancelFunc) {
-	if m.deps.BoundWrite == nil {
-		return context.WithTimeout(ctx, m.deps.claimWrite())
+	return boundClaimWrite(ctx, &m.deps)
+}
+
+func boundClaimWrite(ctx context.Context, deps *Deps) (context.Context, context.CancelFunc) {
+	if deps.BoundWrite == nil {
+		return context.WithTimeout(ctx, deps.claimWrite())
 	}
-	return m.deps.BoundWrite(ctx, defaultClaimAcquire, m.deps.claimWrite())
+	return deps.BoundWrite(ctx, defaultClaimAcquire, deps.claimWrite())
 }
 
 // putClaim writes the claim alone, under the claim-write deadline, and marks nothing owed and

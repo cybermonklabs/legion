@@ -431,6 +431,8 @@ go_test(
         "held_root_todo_status_test.go",
         "held_set_back_scratch_dispatch_test.go",
         "held_task_handover_test.go",
+        "held_topic_eviction_parity_test.go",
+        "held_topic_store_error_test.go",
         "hold_place_test.go",
         "hold_release_second_hold_test.go",
         "hold_release_test.go",
