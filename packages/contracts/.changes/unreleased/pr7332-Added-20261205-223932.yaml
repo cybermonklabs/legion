@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The controller secret answer may include repositoryRole, the text of the controller's repository
+  role file under the rebuilt role profile. An answer without it means no file. It is additive,
+  the daemon API contract entry 20261205222410 (repository-role).
+time: 2026-12-05T22:39:32Z
+custom:
+  Issue: pr7332
