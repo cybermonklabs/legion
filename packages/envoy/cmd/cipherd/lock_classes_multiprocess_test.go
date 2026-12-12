@@ -55,6 +55,7 @@ var deployedLocks = []deployedLock{
 	{"person-subject", "signed-in approval-page POST /approve decision", "internal/cipher/store/person_subject.go", "select pg_advisory_xact_lock(hashtextextended('person-subject:' || $1, 0))", "hashtextextended('person-subject:' || $1, 0)"},
 	{"project-standing", "request for a project Dispatch answers missing", "internal/cipher/store/project_standing.go", "select pg_advisory_xact_lock(hashtextextended($1, 0))", "hashtextextended($1, 0)"},
 	{"storetest-template", "release's real storetest.URL bootstrap on postgres with no matching template", "internal/cipher/store/storetest/storetest.go", "select pg_advisory_lock(hashtext($1))", "hashtext($1)"},
+	{"onepassword-budget", "release's real onepassword.NewBudget Spend on the request count, per-release test executable", "internal/cipher/secretstore/onepassword/budget.go", "select pg_advisory_xact_lock($1)", "$1::bigint"},
 }
 
 func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) {
@@ -86,6 +87,8 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 	builds.evidence = e
 	builds.Base.Bootstrap = buildStoretestBootstrap(t, builds.Base)
 	builds.Head.Bootstrap = buildStoretestBootstrap(t, builds.Head)
+	builds.Base.Budget = buildBudgetSpend(t, builds.Base)
+	builds.Head.Budget = buildBudgetSpend(t, builds.Head)
 	complete := true
 	seen := map[string]bool{}
 	for _, site := range deployedLocks {
@@ -97,11 +100,14 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 		for _, build := range []releaseBuild{builds.Head, builds.Base} {
 			if !t.Run(site.name+"/"+build.Name, func(t *testing.T) {
 				t.Logf("flow: %s; running %s %s, holder computed by the other release", site.flow, build.Name, build.Commit)
-				if site.name == "storetest-template" {
+				switch site.name {
+				case "storetest-template":
 					excludeStoretestBootstrap(t, builds, build, site)
-					return
+				case "onepassword-budget":
+					excludeBudgetSpend(t, builds, build, site)
+				default:
+					excludeProductionLock(t, builds, build, site)
 				}
-				excludeProductionLock(t, builds, build, site)
 			}) {
 				complete = false
 			}
@@ -112,14 +118,14 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 			t.Errorf("no real cross-release flow for %s", class.Name)
 		}
 	}
-	if len(seen) != 8 {
-		t.Fatalf("cross-release table covers %d classes, want all eight", len(seen))
+	if len(seen) != 9 {
+		t.Fatalf("cross-release table covers %d classes, want all nine", len(seen))
 	}
 	if !complete {
-		e.unknown("cross-release-lock-exclusion", "eight-class-table", "every actual release flow completes", "one flow failed before its lock comparison completed")
+		e.unknown("cross-release-lock-exclusion", "nine-class-table", "every actual release flow completes", "one flow failed before its lock comparison completed")
 		return
 	}
-	e.record("", "scenario-complete", auditPass, "all eight classes exercised in both real releases", "complete")
+	e.record("", "scenario-complete", auditPass, "all nine classes exercised in both real releases", "complete")
 }
 
 func requireLockServer(t *testing.T) string {
@@ -433,6 +439,23 @@ func excludeStoretestBootstrap(t *testing.T, builds releasePair, build releaseBu
 		out, err := cmd.CombinedOutput()
 		if err != nil || !strings.Contains(string(out), "--- PASS: TestStoretestBootstrap") {
 			t.Fatalf("%s real bootstrap: %v\n%s", build.Name, err, out)
+		}
+	})
+}
+
+// excludeBudgetSpend runs build's own budget executable (buildBudgetSpend) on a database of its
+// own, which that release's boot migrates, while the other release holds the request count's key:
+// its one Spend must wait behind that holder and pay once the holder lets go.
+func excludeBudgetSpend(t *testing.T, builds releasePair, build releaseBuild, site deployedLock) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	dsn := storetest.DatabaseURL(t)
+	withOtherReleaseLock(t, builds, build, site, dsn, advisory.OnePasswordBudget(), []any{int64(8330042)}, func() {
+		cmd := exec.CommandContext(ctx, build.Budget, "-test.v", "-test.run=^TestBudgetSpend$", "-test.timeout=3m")
+		cmd.Env = append(os.Environ(), "BROKER_TEST_DATABASE_URL="+dsn)
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), "--- PASS: TestBudgetSpend") {
+			t.Fatalf("%s real budget spend: %v\n%s", build.Name, err, out)
 		}
 	})
 }

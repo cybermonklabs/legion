@@ -90,10 +90,6 @@ const (
 	resumedMessage = "onepassword requests resumed"
 )
 
-// budgetLock is the advisory lock every replica's spend takes, so two replicas read and add to the
-// count one at a time. store.Migrate's lock is 8330001, and enroll's serving lock 8330019.
-const budgetLock int64 = 8330042
-
 // budgetKeep is how long a row of the count is kept: two days, so the moving 24 hours always
 // reads from rows a spend has not yet deleted.
 const budgetKeep = 48 * time.Hour
@@ -114,8 +110,9 @@ type pgBudget struct {
 
 // NewBudget is the budget of limit requests a moving 24 hours, counted in onepassword_requests of
 // db by the hour of now (time.Now where nil), logging to log (slog.Default where nil). Each spend
-// is one transaction: it takes budgetLock, reads the sum of the window below, and, where it
-// spends, adds n to the current hour's row and deletes the rows past budgetKeep.
+// is one transaction: it takes the request count's lock (secretstore.Tx.LockRequestCount), reads
+// the sum of the window below, and, where it spends, adds n to the current hour's row and deletes
+// the rows past budgetKeep.
 //
 // The window is counted by the hour, so it cannot be exactly 24 hours: a row holds an hour's
 // requests without saying when in that hour they were spent. It is counted the conservative way,
@@ -147,7 +144,7 @@ func (b *pgBudget) Spend(ctx context.Context, call Spending, n int) (bool, error
 	var spent, describes int
 	paid, pastHold := false, false
 	err := b.db.InTx(ctx, func(tx secretstore.Tx) error {
-		if err := tx.Exec(ctx, `select pg_advisory_xact_lock($1)`, budgetLock); err != nil {
+		if err := tx.LockRequestCount(ctx); err != nil {
 			return fmt.Errorf("lock the 1Password request count: %w", err)
 		}
 		if err := tx.QueryRow(ctx, `select coalesce(sum(requests), 0)::bigint,
