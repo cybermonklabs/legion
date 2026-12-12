@@ -143,12 +143,14 @@ Standalone jobs whose membership is fixed keep their display names.
 `envoy-go / envoy-go (leg N)` (N=1–5), `envoy-go-race-docs / envoy-go-race-docs (leg N)` (N=1–3), `test / test` and `dispatch-browser-pr / ask-card` keep their names as complete native fallbacks at the switch.
 
 
-## The Claude Envoy job's 12-minute limit
+## The Claude Envoy job's 15-minute limit
 
 The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
 Two runs of the job that restored neither Bazel cache (the repository cache and the disk cache both missed) fetched and built all its targets need.
 They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
-The 12-minute limit, 720 s, rests on those two runs alone: it holds the slower of them nearly twice over.
+The first limit, 12 minutes (720 s), rested on those two runs alone: it held the slower of them nearly twice over.
+Later, two runs of the whole job on `main` took 686 s and 715 s, the `bun_test` target alone took 650 s in `main`'s run at `097cd435` (job 150470504263), and GitHub cancelled the job at 720 s in the pull-request runs of #9106 (job 150475086193) and #9117 (job 150487030063).
+The 15-minute limit is a stopgap, the longest of those, 720 s, plus about a quarter: the fix of the test step at its cause sets the limit back to 12 minutes once the step fits.
 
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
