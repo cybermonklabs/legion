@@ -20,7 +20,6 @@ _BUILD_DATA = _PACKAGE + [
     "//packages/envoy-client:srcs",
     "//packages/pi-legion:reads_claude_envoy",
     "//packages/pi-shared:srcs",
-    "//scripts:pi-plugin-prepack.sh",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
@@ -182,6 +181,19 @@ filegroup(
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 
+# community-packages.test.ts reads this pin and each package's shipped agent definitions.
+filegroup(
+    name = "reads_pi_shared_community",
+    srcs = ["package.json"] + glob(
+        [
+            "agents/**",
+            "profiles/*/agents/**",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/pi-shared:__pkg__"],
+)
+
 # The modules the e2e drivers' typecheck compiles (scripts/e2e/lib/dispatch-live-stop.ts imports
 # src/claude-rows.ts, scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts, and the
 # live-conversation fixture plugin's hook, scripts/e2e/lib/live-conversation-claude/hooks/note.ts,
@@ -209,8 +221,8 @@ filegroup(
 
 # The Claude Code channel server (bin/envoy-channel.ts) and the modules it runs on: its sources
 # reach across the package (src/ imports hooks/ and codex/package.json), so the package's files
-# but its tests and build outputs, and the workspace packages they import. Its reader is
-# //packages/pi-envoy:smoke_role_takeover, which spawns it as a `claude` process's channel.
+# but its tests and build outputs, and the workspace packages they import.
+# //packages/pi-envoy:smoke_role_takeover spawns it as a `claude` process's channel.
 filegroup(
     name = "channel_server",
     srcs = _PACKAGE + [
@@ -220,21 +232,17 @@ filegroup(
     visibility = ["//packages/pi-envoy:__pkg__"],
 )
 
+# //packages/pi-envoy:bun_test's retention regression checks this entry file's readability in the
+# real smoke preflight, then exits at trap installation without running the server.
+exports_files(
+    ["bin/envoy-channel.ts"],
+    visibility = ["//packages/pi-envoy:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],
     visibility = ["//:__pkg__"],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        ".changes/unreleased/pr2989-Changed-20261108-074111.yaml",
-    ],
-    visibility = [
-        "//packages/daemon/internal/textcheck:__pkg__",
-    ],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that
@@ -265,4 +273,10 @@ filegroup(
         ":all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The guides' layout target reads this package's architecture.
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )
