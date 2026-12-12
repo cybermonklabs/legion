@@ -120,15 +120,8 @@ func LoadPolicyInputs(getenv func(string) string) (PolicyInputs, error) {
 		}
 		return PolicyInputs{}, err
 	}
-	for _, other := range backends.All() {
-		if other.Name() == backend.Name() {
-			continue
-		}
-		for _, variable := range other.Variables() {
-			if getenv(variable) != "" {
-				return PolicyInputs{}, fmt.Errorf("%s is not read with BROKER_SECRETS_STORE=%s; it is a variable of BROKER_SECRETS_STORE=%s", variable, backend.Name(), other.Name())
-			}
-		}
+	if err := refuseOtherStores(getenv, backend, secretstore.Backend.Variables); err != nil {
+		return PolicyInputs{}, err
 	}
 	prefix := getenv("BROKER_SECRETS_PREFIX")
 	if err := requiredSetting("BROKER_SECRETS_PREFIX", prefix); err != nil {
@@ -212,15 +205,25 @@ func openStoreSettings(getenv func(string) string, secrets secretstore.Config) (
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseOtherStores(getenv, backend, secretstore.Backend.OpenVariables); err != nil {
+		return nil, err
+	}
+	return backend.ParseOpen(secrets, getenv)
+}
+
+// refuseOtherStores refuses the first variable set in getenv that variables lists for a store
+// other than backend: the policy parse asks it of each store's policy settings
+// (Backend.Variables), and Load of each store's open settings (Backend.OpenVariables).
+func refuseOtherStores(getenv func(string) string, backend secretstore.Backend, variables func(secretstore.Backend) []string) error {
 	for _, other := range backends.All() {
 		if other.Name() == backend.Name() {
 			continue
 		}
-		for _, variable := range other.OpenVariables() {
+		for _, variable := range variables(other) {
 			if getenv(variable) != "" {
-				return nil, fmt.Errorf("%s is not read with BROKER_SECRETS_STORE=%s; it is a variable of BROKER_SECRETS_STORE=%s", variable, backend.Name(), other.Name())
+				return fmt.Errorf("%s is not read with BROKER_SECRETS_STORE=%s; it is a variable of BROKER_SECRETS_STORE=%s", variable, backend.Name(), other.Name())
 			}
 		}
 	}
-	return backend.ParseOpen(secrets, getenv)
+	return nil
 }

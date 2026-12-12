@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -176,6 +177,67 @@ func TestADuplicatedNameIsACommittedRefusal(t *testing.T) {
 			}
 			if _, served := c.Get().Secrets["KEY"]; !served {
 				t.Fatal("after the second secret left the policy does not serve KEY")
+			}
+		})
+	}
+}
+
+// TestAListThatReadTheStoreStandsOverAHeldDescribe: KEY and OTHER are served at revision 1, and
+// then the store's List answers no listing while its Describe of each answers its last result,
+// held, as 1Password's Describe cap holds it. Where that empty List read the store
+// (fresh_empty_list), it is the store's answer that no source is under the prefix: the held
+// Describes are no evidence against it, so the load commits revision 2 serving neither, with a
+// policy.changed row for each, and validates it. Where the empty List is held as well
+// (held_empty_list), nothing read the store: each source keeps the head's entry, nothing commits,
+// and the head's validation does not move.
+func TestAListThatReadTheStoreStandsOverAHeldDescribe(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"fresh_empty_list", "held_empty_list"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			r := newRevisionRig(t)
+			view := &policytest.StaleStore{Store: r.secrets, Lag: policytest.ListLag}
+			loader := r.loader
+			loader.Store = view
+			c, err := r.start(loader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireCounts(t, r, 1, 0)
+			validated := r.head()
+			view.Described = map[string]secretstore.Listing{}
+			for _, name := range []string{"KEY", "OTHER"} {
+				ls, err := r.secrets.Describe(t.Context(), policytest.ID(name), secretstore.ReadOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				ls.Held = true
+				view.Described[policytest.ID(name)] = ls
+			}
+			view.Listed, view.Held = []secretstore.Listing{}, row == "held_empty_list"
+			r.clock.Advance(5 * time.Minute)
+			mustRefresh(t, c)
+			head := r.head()
+			if row == "held_empty_list" {
+				requireCounts(t, r, 1, 0)
+				if head.ValidatedRevision != validated.ValidatedRevision || !head.ValidatedAt.Equal(validated.ValidatedAt) {
+					t.Fatalf("the held load moved the observation from revision %d at %s to revision %d at %s", validated.ValidatedRevision, validated.ValidatedAt, head.ValidatedRevision, head.ValidatedAt)
+				}
+				for _, name := range []string{"KEY", "OTHER"} {
+					if _, served := c.Get().Secrets[name]; !served {
+						t.Fatalf("after the held load the policy does not serve %s; want the head's entry kept", name)
+					}
+				}
+				return
+			}
+			requireCounts(t, r, 2, 2)
+			if head.ValidatedRevision != head.Revision || !head.ValidatedAt.After(validated.ValidatedAt) {
+				t.Fatalf("the load whose List read the store left the observation of revision %d at %s; want the head, revision %d, validated after %s", head.ValidatedRevision, head.ValidatedAt, head.Revision, validated.ValidatedAt)
+			}
+			for _, name := range []string{"KEY", "OTHER"} {
+				if _, served := c.Get().Secrets[name]; served {
+					t.Fatalf("after a List that read the store and listed nothing, the policy still serves %s", name)
+				}
 			}
 		})
 	}

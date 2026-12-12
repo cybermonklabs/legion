@@ -407,7 +407,14 @@ Revoking a leaked secret on this store, by archiving or deleting its item, works
 
 - Its value stops flowing within six minutes, held budget or not. Once the replica's kept copy expires, the read asks the vault and sees the archive if its budget has room, or returns the budget error at the ceiling. It never extends the old value's life.
 - Its grants end at the first reload while the budget is not held, as on any store.
-- While a List hold persists, reloads answer the replica's last list, so grants can last longer. After six minutes, value reads either ask the vault again or fail at the whole-budget ceiling. A successful read refreshes the listing too; held reloads then use that listing, without the archived item. The hold ends when the moving count has room under the List allowance below. Value reads spend from the reserve during a hold, so an undersized allowance can remain held if they spend requests as quickly as old requests age out. To end every grant at once, use the restart below.
+- While a List hold persists, reloads answer the replica's last list, so grants can last longer. After six minutes, value reads either ask the vault again or fail at the whole-budget ceiling. A successful read refreshes the listing too, and a held reload whose listing then lacks the archived item describes it again: a Describe that reads the vault commits its removal, but while Describe is held as well its answer is no evidence of a change, so the item keeps its committed entry and stays served, with its grants, until a List or a Describe reads the vault. The hold ends when the moving count has room under the List allowance below. Value reads spend from the reserve during a hold, so an undersized allowance can remain held if they spend requests as quickly as old requests age out. To end every grant at once, above all while both List and Describe are held, use the restart below.
+
+A held List lists nothing, so a reload that gets one is no full validation of the policy.
+While the hold lasts, approvals and releases refuse with `503 POLICY_STALE` once the last List that read the vault began 600 seconds ago, and `broker_policy_age_seconds` keeps rising.
+A held reload can still commit a change that a fresh Describe found; that revision has no full validation, so approvals and releases refuse from the moment it commits.
+Both last until a List reads the vault again: when the hold ends, or once `BROKER_ONEPASSWORD_DAILY_REQUESTS` is raised and the broker restarted.
+Creates, the reuse of a live grant and denials go on.
+This is the cost of the 600-second validation fence on a store the broker cannot read.
 
 To end the grants at once under a hold, raise `BROKER_ONEPASSWORD_DAILY_REQUESTS` above the count and restart the broker: a restarted replica holds no earlier list, so it reads the vault afresh.
 Weigh the new number against the account's own daily limit, which 1Password enforces whatever the broker counts.
@@ -420,8 +427,8 @@ Describe has a cap of one tenth, included in the shared total but not taken from
 allowance. A saturated reread cap therefore cannot reduce reload headroom, but can use half
 the normal value-read reserve. Describe also holds before total spending would exceed nine
 tenths of the budget.
-This applies to signed and unsigned `/reread` calls and their peer rereads. A held reread answers
-its last result. A normal post-write reread still reads the write while its cap has room;
+This applies to signed and unsigned `/reread` calls and their peer rereads. A held reread changes
+nothing: it answers the entry the replica already serves. A normal post-write reread still reads the write while its cap has room;
 under a hold, the CLI can report that its write is not served until the next reload.
 A replica with no earlier result may spend up to the whole budget to load, then returns the
 budget error on further calls. Value reads may spend the reserve, but no request may take the

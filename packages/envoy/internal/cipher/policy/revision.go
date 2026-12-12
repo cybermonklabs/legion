@@ -167,11 +167,19 @@ func (c *Current) older(head policyrev.Head) bool {
 	return c.base != nil && head.Revision < c.base.Head.Revision
 }
 
-func (c *Current) commit(ctx context.Context, set *Set, base int64, start time.Time) (policyrev.Head, error) {
+// commit commits set over base, the head the load read before it started listing at start. A
+// load whose List read the store is full: its commit confirms or commits the head and validates
+// it at start. A load whose List the store answered from its last result (listAnswer.held) is not,
+// since that answer is no listing of the store: it may commit a difference its describes read
+// fresh, and validates nothing.
+func (c *Current) commit(ctx context.Context, set *Set, base int64, start time.Time, full bool) (policyrev.Head, error) {
 	candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
 	if err != nil {
 		return policyrev.Head{}, err
 	}
-	candidate.Base, candidate.Full, candidate.Started = base, true, start
+	candidate.Base, candidate.Full = base, full
+	if full {
+		candidate.Started = start
+	}
 	return c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
 }

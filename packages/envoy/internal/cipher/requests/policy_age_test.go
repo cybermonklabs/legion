@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -247,6 +248,75 @@ func TestAPodWhosePolicyIsTenMinutesOldRefusesApprovalsAndReleases(t *testing.T)
 				t.Fatalf("the approval after one full load = %+v, %v; want it granted", dec, err)
 			}
 		})
+	}
+}
+
+// TestAHeldListValidatesNothing: a full load whose List the store answers from its last result
+// (secretstore.HeldLister), as 1Password's budget hold does, is no listing of the store, so it
+// leaves the shared full-validation observation where the last List that read the store left it.
+// Each approval and release runs on one fake clock from a first load that listed the store at the
+// clock's start. Two held loads follow, five minutes apart and then at the row's age, and neither
+// moves the observation, whether the held List answered the kept listing or an empty one. At 599
+// seconds from that first listing the approval or release runs; at 600 it refuses
+// policy.ErrPolicyStale with no load and nothing committed. The first load after the hold whose
+// List reads the store validates the head at that load's start, and the refused approval or
+// release then runs.
+func TestAHeldListValidatesNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range agedRows() {
+		if row.exempt {
+			continue
+		}
+		for _, listed := range []string{"kept", "empty"} {
+			for _, age := range []time.Duration{specAge - time.Second, specAge} {
+				t.Run(fmt.Sprintf("%s/%s/%.0fs", row.name, listed, age.Seconds()), func(t *testing.T) {
+					t.Parallel()
+					m, fake, view, act := row.scene(t)
+					validated := headOf(t, m)
+					view.Held = true
+					if listed == "empty" {
+						view.Listed = []secretstore.Listing{}
+					}
+					for _, step := range []time.Duration{5 * time.Minute, age - 5*time.Minute} {
+						fake.Advance(step)
+						if err := m.Policy.Refresh(t.Context()); err != nil {
+							t.Fatalf("the held load %s after the first listing: %v", fake.Now().Sub(validated.ValidatedAt).Truncate(time.Second), err)
+						}
+						if head := headOf(t, m); head.Revision != validated.Revision || head.ValidatedRevision != validated.ValidatedRevision || !head.ValidatedAt.Equal(validated.ValidatedAt) {
+							t.Fatalf("a held load moved the head from %+v to %+v; want revision %d validated at %s, as the first listing left it", validated, head, validated.Revision, validated.ValidatedAt)
+						}
+					}
+					before, lists := committedOf(t, m), view.ListCount.Load()
+					err := act(t.Context())
+					refused := age >= specAge
+					switch {
+					case refused && !errors.Is(err, policy.ErrPolicyStale):
+						t.Fatalf("%s %s after the last listing that read the store answered %v; want policy.ErrPolicyStale", row.name, age, err)
+					case !refused && err != nil:
+						t.Fatalf("%s %s after the last listing that read the store answered %v; want it to run", row.name, age, err)
+					}
+					if got := view.ListCount.Load() - lists; got != 0 {
+						t.Fatalf("%s listed the store %d times; want no load", row.name, got)
+					}
+					if !refused {
+						return
+					}
+					if after := committedOf(t, m); after != before {
+						t.Fatalf("%s refused at %s committed rows: %+v before, %+v after; want none", row.name, age, before, after)
+					}
+					view.Held, view.Listed = false, nil
+					if err := m.Policy.Refresh(t.Context()); err != nil {
+						t.Fatalf("the load after the hold: %v", err)
+					}
+					if head := headOf(t, m); head.ValidatedRevision != head.Revision || !head.ValidatedAt.Equal(atTheFake(fake)) {
+						t.Fatalf("the load after the hold left the observation of revision %d at %s; want the head, revision %d, validated at that load's start %s", head.ValidatedRevision, head.ValidatedAt, head.Revision, atTheFake(fake))
+					}
+					if err := act(t.Context()); err != nil {
+						t.Fatalf("%s after the load that read the store answered %v; want it to run", row.name, err)
+					}
+				})
+			}
+		}
 	}
 }
 

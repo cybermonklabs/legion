@@ -249,7 +249,9 @@ const jtiRetentionMargin = time.Minute
 // toward the secret store's own truth, and grants nothing - so the cost of sharing it across
 // pods, a store read's worth of state in Postgres on every miss, buys nothing an operator needs.
 // A store whose every call spends from a budget the whole deployment shares answers these rereads
-// from its last List, whatever its age, and spends nothing on them (rereadMissing).
+// from its last List, whatever its age (rereadMissing), so such a reread spends nothing on its own
+// name; it spends only the one catch-up load a reread may run, and only where the committed head
+// has moved past this pod (policy.Current.RefreshUnserved).
 var DefaultMissRereads = ratelimit.Limit{Every: 10 * time.Second, Burst: 10}
 
 // SecretDecision is how the policy decided one name of a request.

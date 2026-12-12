@@ -2378,6 +2378,12 @@ func TestLoadReadsTheSecretStore(t *testing.T) {
 		"gcp with the ARN set": {func(e map[string]string) {
 			e["BROKER_SECRETS_KMS_KEY_ARN"] = validEnv()["BROKER_SECRETS_KMS_KEY_ARN"]
 		}, "BROKER_SECRETS_KMS_KEY_ARN is not read with BROKER_SECRETS_STORE=gcp-secret-manager; it is a variable of BROKER_SECRETS_STORE=aws-secrets-manager"},
+		"gcp with the 1Password token file": {func(e map[string]string) {
+			e["BROKER_ONEPASSWORD_TOKEN_FILE"] = "/run/agent-secrets/onepassword-token"
+		}, "BROKER_ONEPASSWORD_TOKEN_FILE is not read with BROKER_SECRETS_STORE=gcp-secret-manager; it is a variable of BROKER_SECRETS_STORE=onepassword"},
+		"gcp with the 1Password daily requests": {func(e map[string]string) {
+			e["BROKER_ONEPASSWORD_DAILY_REQUESTS"] = "900"
+		}, "BROKER_ONEPASSWORD_DAILY_REQUESTS is not read with BROKER_SECRETS_STORE=gcp-secret-manager; it is a variable of BROKER_SECRETS_STORE=onepassword"},
 		"gcp with no key name": {func(e map[string]string) { delete(e, "BROKER_SECRETS_KMS_KEY_NAME") }, "BROKER_SECRETS_KMS_KEY_NAME is required"},
 		"gcp with a project id": {func(e map[string]string) {
 			e["BROKER_SECRETS_PREFIX"] = "projects/example-project/secrets/agent-secrets-"

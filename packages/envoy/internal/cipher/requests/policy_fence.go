@@ -109,7 +109,7 @@ func fenced[T any](ctx context.Context, m *Machine, op func(context.Context) (T,
 	}
 	got, err = op(ctx)
 	if errors.Is(err, errPolicyBehind) {
-		return zero, fmt.Errorf("%w: the committed policy head moved again after this process caught up with it", policy.ErrPolicyStale)
+		return zero, fmt.Errorf("%w: after this process caught up, the committed policy head had moved again or held no full validation, as after a catch-up load whose List the store answered from its last result", policy.ErrPolicyStale)
 	}
 	return got, err
 }

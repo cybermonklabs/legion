@@ -2,6 +2,7 @@ package onepassword_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,8 @@ import (
 //   - With List's and Describe's holds (Describe's cap spent as well), every answer is held, so each
 //     source keeps the head's entry: no revision is written, and both brokers serve the head, tier
 //     human under ada. Once the hold ends, the fresh view, owner bob, commits once.
+//   - Under either hold no load listed the vault, so the full-validation observation stays where
+//     B's first load left it. Once the hold ends, a fresh List validates the head again.
 //   - A broker that starts on a database with no revision, during both holds, reads the vault
 //     fresh (a store holds no last result before its first read) and commits revision 1.
 func TestHeldReadsDoNotTakeTurnsCommittingTwoViews(t *testing.T) {
@@ -66,8 +69,12 @@ func TestHeldReadsDoNotTakeTurnsCommittingTwoViews(t *testing.T) {
 			r.retag(t, map[string]string{"owner": "bob@example.com"})
 			brokers := []broker{{"A", a}, {"B", b}}
 			revisions, rows := r.revisionCounts(t)
+			_, validatedRevision, validatedAt := r.validation(t)
 			r.rounds(t, brokers, name, 4)
 			n, m := r.revisionCounts(t)
+			if _, revision, at := r.validation(t); revision != validatedRevision || !at.Equal(validatedAt) {
+				t.Errorf("held Lists moved the full-validation observation from revision %d at %s to revision %d at %s; want it where B's first load left it", validatedRevision, validatedAt, revision, at)
+			}
 			switch hold {
 			case "list":
 				if n-revisions != 1 {
@@ -95,7 +102,76 @@ func TestHeldReadsDoNotTakeTurnsCommittingTwoViews(t *testing.T) {
 				if after, _ := r.revisionCounts(t); after-n != 1 {
 					t.Errorf("once the hold ended, the fresh view committed %d revisions; want the owner's change once", after-n)
 				}
+				if head, revision, at := r.validation(t); revision != head || !at.After(validatedAt) {
+					t.Errorf("once the hold ended, the observation is of revision %d at %s; want the head, revision %d, validated after %s", revision, at, head, validatedAt)
+				}
 				r.serving(t, brokers, name, policy.TierHuman, "bob@example.com")
+			}
+		})
+	}
+}
+
+// TestAListThatReadTheVaultStandsOverAHeldDescribe: a broker serves the vault's ten items at
+// revision 1, and then Describe's own cap is spent while List's allowance has room, so the reload's
+// List reads the vault and every re-describe it makes is held. A held Describe is no evidence
+// against the List that read the vault, so the List's entry stands:
+//
+//   - every_item_archived: every item under the prefix is archived, as in a mass revocation, so
+//     the List finds none, and the load commits revision 2 serving none of the ten, with a
+//     policy.changed row for each, and validates it.
+//   - owner_changed: the first item's owner changes beside the nine others, and the load commits
+//     the List's entry for it, owner bob.
+func TestAListThatReadTheVaultStandsOverAHeldDescribe(t *testing.T) {
+	for _, row := range []string{"every_item_archived", "owner_changed"} {
+		t.Run(row, func(t *testing.T) {
+			r := newBudgetRig(t, 900)
+			ctx := t.Context()
+			a, err := policy.NewCurrentOn(ctx, r.loader(r.replica()), time.Hour, r.clock)
+			if err != nil {
+				t.Fatalf("the first load: %v", err)
+			}
+			names := make([]string, len(r.titles))
+			for i, title := range r.titles {
+				names[i] = policy.SlugToName(title[len(testPrefix):])
+			}
+			revisions, rows := r.revisionCounts(t)
+			switch row {
+			case "every_item_archived":
+				for _, id := range r.ids {
+					if err := r.fake.Archive(ctx, id); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "owner_changed":
+				r.retag(t, map[string]string{"owner": "bob@example.com"})
+			}
+			r.setCounts(t, r.limit/10, r.limit/10)
+			r.clock.Advance(5 * time.Minute)
+			if err := a.Refresh(context.Background()); err != nil {
+				t.Fatalf("the reload: %v", err)
+			}
+			if held := r.log.Lines(heldLine); !strings.Contains(held, "call=describe ") || strings.Contains(held, "call=list ") {
+				t.Fatalf("the reload's holds were %q; want Describe held and List not", held)
+			}
+			n, m := r.revisionCounts(t)
+			head, validated, _ := r.validation(t)
+			if n-revisions != 1 || validated != head || a.Get().Head.Revision != head {
+				t.Fatalf("the reload committed %d revisions, validated revision %d and publishes revision %d; want one revision, the head %d, validated and published", n-revisions, validated, a.Get().Head.Revision, head)
+			}
+			switch row {
+			case "every_item_archived":
+				if m-rows != len(names) {
+					t.Errorf("the revocation wrote %d policy.changed rows; want one for each of the %d names", m-rows, len(names))
+				}
+				for _, name := range names {
+					if _, served := a.Get().Secrets[name]; served {
+						t.Errorf("after every item was archived the broker still serves %s", name)
+					}
+				}
+			case "owner_changed":
+				if got := a.Get().Secrets[names[0]]; got.Owner != "bob@example.com" {
+					t.Errorf("after the owner change the broker serves %s under %q; want bob@example.com", names[0], got.Owner)
+				}
 			}
 		})
 	}
@@ -179,4 +255,15 @@ func (r *budgetRig) revisionCounts(t *testing.T) (revisions, rows int) {
 		t.Fatal(err)
 	}
 	return revisions, rows
+}
+
+// validation is the committed head's revision, and the revision and time of its full-validation
+// observation (policyrev.Head.ValidatedRevision and ValidatedAt).
+func (r *budgetRig) validation(t *testing.T) (revision, validated int64, at time.Time) {
+	t.Helper()
+	head, err := store.ReadPolicyHead(context.Background(), r.pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return head.Revision, head.ValidatedRevision, head.ValidatedAt
 }

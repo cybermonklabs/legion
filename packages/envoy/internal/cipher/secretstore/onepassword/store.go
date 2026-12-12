@@ -321,24 +321,26 @@ func (s *Store) deletedListing(title string, o Overview, opts secretstore.ReadOp
 // List lists the vault, reads in full each active item under prefix whose UpdatedAt moved since the store
 // last read it, and answers one listing a title (listings), an archived one only with
 // opts.IncludeDeleted. A metadata hold below the whole ceiling answers the last
-// result as kept, each listing marked Held; a List or Get that would pass the ceiling returns
-// ErrBudgetSpent.
+// result as kept; a List or Get that would pass the ceiling returns ErrBudgetSpent.
 func (s *Store) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
+	listings, _, err := s.ListHeld(ctx, prefix, opts)
+	return listings, err
+}
+
+// ListHeld is List, answering beside the listings whether a metadata hold answered them from the
+// last result as kept (secretstore.HeldLister).
+func (s *Store) ListHeld(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, bool, error) {
 	s.refreshing.Lock()
 	defer s.refreshing.Unlock()
 	held, err := s.list(ctx, SpendList, func(o Overview, kept Item, held bool) bool {
 		return strings.HasPrefix(o.Title, prefix) && (!held || !kept.UpdatedAt.Equal(o.UpdatedAt))
 	})
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	listings := s.listings(func(title string) bool { return strings.HasPrefix(title, prefix) }, opts)
-	for i := range listings {
-		listings[i].Held = held
-	}
-	return listings, nil
+	return s.listings(func(title string) bool { return strings.HasPrefix(title, prefix) }, opts), held, nil
 }
 
 // Describe reads in full, in one Get, every active item the store knows to hold the title id, and

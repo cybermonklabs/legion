@@ -254,8 +254,12 @@ func (c *Current) reloadUnlocked(ctx context.Context) (reads []valueRead, first 
 // where its own listing differs from them. A described source whose answer the store gave from
 // its last result (Lookup.held) is no evidence of a change: where the List read the store, the
 // List's entry for it stands, and otherwise it keeps the head's entry (Loader.entryOf), present or
-// absent, so held answers alone commit nothing and the set made live is the head. A store holds no
-// last result before its first read, so a load at revision 0 never meets a held answer.
+// absent, so held answers alone commit nothing and the set made live is the head. A List the
+// store answered from its last result (listAnswer.held) is no listing of the store, so its commit
+// validates nothing: the full-validation observation stays where the last List that read the
+// store left it, and approvals and releases refuse once that is PolicyAgeLimit old (requests). A
+// store holds no last result before its first read, so a load at revision 0 never meets a held
+// answer.
 func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []valueRead, first bool, err error) {
 	now := c.now()
 	set, answered, err := c.loader.load(ctx)
@@ -328,7 +332,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		set = setOf(c.loader.Profiles, set)
 	}
 	if c.loader.Revisions != nil {
-		set.Head, err = c.commit(ctx, set, head.Revision, now)
+		set.Head, err = c.commit(ctx, set, head.Revision, now, answered.fresh())
 		if err != nil {
 			return nil, false, err
 		}

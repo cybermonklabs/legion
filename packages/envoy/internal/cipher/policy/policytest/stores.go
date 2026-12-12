@@ -15,14 +15,17 @@ const ListLag = 5 * time.Minute
 
 // StaleStore can supply an earlier List and earlier Describe answers independently. Nil Listed
 // forwards live listings; a non-nil empty slice supplies an empty listing. A Described entry with
-// an empty ID answers absent. Fetched runs on every List; FirstList runs once, when first set,
-// so an overlap test supplies a channel gate without a timing-dependent sleep. These knobs are
-// configured before use or while a channel gate holds the only reader.
+// an empty ID answers absent. Held answers every List as one the store gave from its last result
+// without reading the store (secretstore.HeldLister), as 1Password's budget hold does, whatever
+// it lists. Fetched runs on every List; FirstList runs once, when first set, so an overlap test
+// supplies a channel gate without a timing-dependent sleep. These knobs are configured before use
+// or while a channel gate holds the only reader.
 type StaleStore struct {
 	secretstore.Store
 	Listed    []secretstore.Listing
 	Described map[string]secretstore.Listing
 	Lag       time.Duration
+	Held      bool
 	Fetched   func()
 	FirstList func()
 	ListCount atomic.Int64
@@ -67,4 +70,11 @@ func (s *StaleStore) Describe(ctx context.Context, id string, opts secretstore.R
 	}
 	return s.Store.Describe(ctx, id, opts)
 }
+
+// ListHeld is List, answering Held beside it (secretstore.HeldLister).
+func (s *StaleStore) ListHeld(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, bool, error) {
+	listed, err := s.List(ctx, prefix, opts)
+	return listed, s.Held, err
+}
+
 func (s *StaleStore) ListLag() time.Duration { return s.Lag }

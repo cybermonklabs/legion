@@ -134,6 +134,15 @@ type Store interface {
 	ListLag() time.Duration
 }
 
+// HeldLister is a Store that keeps a last result (1Password). ListHeld is its List, and answers
+// beside the listings whether the store gave them from that result without reading the store
+// (held), as when its request budget holds a List: an empty answer included, which no listing's
+// mark could carry. A held List is no listing of the store, so the policy's full load that meets
+// one validates nothing (policy.Current).
+type HeldLister interface {
+	ListHeld(ctx context.Context, prefix string, opts ReadOptions) (listings []Listing, held bool, err error)
+}
+
 // Listing is one secret's metadata, the same shape from List and Describe.
 type Listing struct {
 	// ID is the secret's full name under the prefix: its name in the store, the prefix included.
@@ -190,11 +199,12 @@ type Listing struct {
 	// one title) lists such a name once, with this mark, and the policy refuses it naming each
 	// (policy.ReasonNameDuplicated). It is nil where one secret holds the ID.
 	Duplicates []string
-	// Held marks an answer the store gave from its last result without reading the store: a List
-	// or a Describe its request budget held, or a Describe asked with ReadOptions.FromLastList.
-	// Every listing of one List answer carries the same mark. A Describe that answers ErrNotFound
-	// from its last result answers a Listing with Held set beside that error. Only a store that
-	// keeps a last result marks one (on 1Password); a held answer is no evidence that the store
-	// changed, so the policy keeps the committed head's entry for its source (policy.Current).
+	// Held marks a Describe answer the store gave from its last result without reading the store:
+	// one its request budget held, or one asked with ReadOptions.FromLastList. A Describe that
+	// answers ErrNotFound from its last result answers a Listing with Held set beside that error.
+	// Only a store that keeps a last result marks one (on 1Password); a held answer is no evidence
+	// that the store changed, so the policy keeps the committed head's entry for its source
+	// (policy.Current). A List answer is not marked here, since an empty one has no listing to
+	// carry the mark: such a store answers whether its List was held through HeldLister.
 	Held bool
 }

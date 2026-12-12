@@ -445,24 +445,34 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 	return set, err
 }
 
-// listAnswer is how one List answered: whether it answered any listing, and whether it answered
-// from the store's last result (secretstore.Listing.Held), which marks every listing of one answer
-// alike.
-type listAnswer struct{ listed, held bool }
+// listAnswer is how one List answered: whether the store gave it from its last result without
+// reading the store (secretstore.HeldLister).
+type listAnswer struct{ held bool }
 
-// fresh reports whether the List read the store: it answered a listing, unmarked. A List that
-// answered none says nothing either way, and is not fresh.
-func (a listAnswer) fresh() bool { return a.listed && !a.held }
+// fresh reports whether the List read the store, whatever it listed: an empty answer that read
+// the store says no source is under the prefix.
+func (a listAnswer) fresh() bool { return !a.held }
+
+// list is the load's one List of the namespace, and whether the store answered it from its last
+// result: a store that keeps one answers that through secretstore.HeldLister, and every other
+// store's List reads the store.
+func (l Loader) list(ctx context.Context) ([]secretstore.Listing, bool, error) {
+	if held, ok := l.Store.(secretstore.HeldLister); ok {
+		return held.ListHeld(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
+	}
+	listings, err := l.Store.List(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
+	return listings, false, err
+}
 
 // load is Load, with how its List answered.
 func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 	now := l.clock()
 	l.StoreReads.Inc(readList)
-	listings, err := l.Store.List(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
+	listings, held, err := l.list(ctx)
 	if err != nil {
 		return nil, listAnswer{}, err
 	}
-	answered := listAnswer{listed: len(listings) > 0, held: slices.ContainsFunc(listings, func(ls secretstore.Listing) bool { return ls.Held })}
+	answered := listAnswer{held: held}
 	served, refused, pending, versions := map[string]Secret{}, map[string]Refusal{}, map[string]Pending{}, map[string]string{}
 	observed := make(map[string]*sourceMetadata, len(listings))
 	for _, ls := range listings {
