@@ -135,8 +135,10 @@ test("a sign-out discards only once Dispatch answers it, and one that fails keep
     expect(live.pendingAttachments(LIVE_SESSION)).toBe(1);
 
     act(() => first.reject(new ApiError(403, { code: "FORBIDDEN", error: "not now" })));
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("The sign-out did not go through.");
+    // Pending changes lists the write Dispatch refused as plain text; the rail's alert is the
+    // sign-out's.
+    const alert = await screen.findByText(/^The sign-out did not go through\./);
+    expect(alert).toHaveAttribute("role", "alert");
     expect(screen.getByText(wholeText("Signed in as alice"))).toBeTruthy();
     expect(
       writesOf(app.queryClient)
@@ -376,7 +378,7 @@ test("the same person who signs back in after sign-out can keep a new live draft
   });
   try {
     await screen.findByText(wholeText("Signed in as alice"));
-    await user.click(await screen.findByPlaceholderText(/delivered as/));
+    await user.click(within(await screen.findByTestId("agent-composer")).getByRole("textbox"));
     await user.paste(ALICE_LIVE_DRAFT);
     expect(readEntry(window.sessionStorage, LIVE_DRAFT_KEY)).toMatchObject({
       login: "alice",
@@ -390,7 +392,7 @@ test("the same person who signs back in after sign-out can keep a new live draft
     signedIn = true;
     await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
     await screen.findByText(wholeText("Signed in as alice"));
-    const field = await screen.findByPlaceholderText(/delivered as/);
+    const field = within(await screen.findByTestId("agent-composer")).getByRole("textbox");
     const live = liveViewsOf(app.queryClient);
     expect(field).toHaveValue("");
     expectNoLiveDraft(live);

@@ -1,6 +1,8 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { useEffect, useId, useMemo, useRef } from "react";
 
+import { useReadBound } from "../../api/read-bound";
+import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
 import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
 
@@ -8,6 +10,10 @@ import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-req
 export interface ComposerSend {
   /** The send its target holds - out, or refused - which a composer mounting now shows. */
   readonly held: HeldSend | undefined;
+  readonly inboxThreadId: string | undefined;
+  /** The Inbox Send control alone stays held through its bounded read after success. */
+  readonly readHeld: boolean;
+  readonly unsettled: string | undefined;
   /** Builds the request and sends it, unless a send under the composer's name is out, or the
    *  refusal it holds lives at another address than the request's (`HeldSends.send`); `build`
    *  runs only when no send is out, handed the refused send it replaces, if any - its request and
@@ -29,6 +35,9 @@ export interface ComposerSend {
   readonly stop: () => void;
   /** Keeps what the reader wrote over a refusal, for the composer that mounts next. */
   readonly keep: (draft: HeldDraft) => void;
+  /** Sends the refused send again as the store holds it, whatever the field shows now
+   *  (`HeldSends.retry`): Check again of an edit an older build kept, which reads the comment. */
+  readonly retry: () => void;
   /** Takes a refusal that lives at `from`, the address the composer showed, to where the reader
    *  moved the composer with its own controls (`HeldSends.carry`). */
   readonly carry: (from: Address, to: CarriedAddress) => void;
@@ -57,6 +66,8 @@ export function useComposerSend(
 ): ComposerSend {
   const mount = useId();
   const key = useMemo<MutationKey>(() => mutationKey ?? ["composer", mount], [mount, mutationKey]);
+  const inboxThreadId = inboxThreadSentBy(key);
+  const [unsettled, , readHeld] = useReadBound(key);
   const store = useHeldSends();
   const held = useHeldSend(key, composeAddress);
   const outcomes = useRef({ landed, refused });
@@ -76,8 +87,11 @@ export function useComposerSend(
     carry: (from, to) => store.carry(key, from, to),
     discard: () => store.discard(key),
     held,
+    inboxThreadId,
     keep: (draft) => store.keep(key, draft),
+    readHeld,
     refusal: held?.status === "refused" ? held.refusal : undefined,
+    retry: () => store.retry(key),
     send: (build, visibleDraft) => {
       if (store.sendingNow(key)) return;
       // No send is out, so what the store holds under the name, if anything, is a refusal.
@@ -86,5 +100,6 @@ export function useComposerSend(
     sending: held !== undefined && held.status !== "refused",
     sendingNow: () => store.sendingNow(key),
     stop: () => store.stop(key),
+    unsettled,
   };
 }

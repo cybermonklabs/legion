@@ -58,7 +58,7 @@ func buildAgentSecrets(t *testing.T) string {
 // for the longest path these tests put there: the default helper socket a test's XDG_RUNTIME_DIR
 // holds, agent-secrets/helper.sock (hostmode_test.go). TMPDIR places it, and the helper falls
 // back to /tmp for that length alone, where t.TempDir()'s path carries the whole of the test's
-// name and passes the 107 bytes a unix socket path holds (docs/testing.md).
+// name and passes the limit testtmp.Dir holds a unix socket path to (docs/testing.md).
 func shortTempDir(t *testing.T) string {
 	t.Helper()
 	return testtmp.Dir(t, filepath.Join("agent-secrets", "helper.sock"))
@@ -572,15 +572,15 @@ func runAgentSecrets(t *testing.T, binary, broker, keyDir string, extraEnv []str
 	return stdout, stderr, exitCode
 }
 
-// hostIsolation is the environment a binary runAgentSecrets runs gets over the test process's own,
-// before the test's extraEnv: a home, a config, a state and a runtime directory of its own, and
-// no sign-in store, machine identity or helper socket, as the harness of startCall gives them. So
-// a developer's own sign-in (`agent-secrets login`), settings file, machine cache or helper on the
-// machine running the tests is no source a test's command takes; a test that wants one names it
-// in extraEnv.
+// hostIsolation overrides the parent environment for child commands before a test's extraEnv.
+// It gives each child its own home, config, state and runtime directories and clears the
+// sign-in store, machine identity, helper socket and HTTP/HTTPS proxies. A test that needs
+// one sets it in extraEnv. The parent test process keeps its proxy so go build can download
+// modules.
 func hostIsolation(t *testing.T) []string {
 	t.Helper()
-	env := []string{"AGENT_SECRETS_SIGNIN_DIR=", "AGENT_SECRETS_MACHINE_IDENTITY=", "AGENT_SECRETS_HELPER_SOCK="}
+	env := []string{"AGENT_SECRETS_SIGNIN_DIR=", "AGENT_SECRETS_MACHINE_IDENTITY=", "AGENT_SECRETS_HELPER_SOCK=",
+		"HTTPS_PROXY=", "https_proxy=", "HTTP_PROXY=", "http_proxy="}
 	for _, name := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR"} {
 		env = append(env, name+"="+shortTempDir(t))
 	}

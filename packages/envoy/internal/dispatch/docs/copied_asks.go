@@ -490,19 +490,26 @@ func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, 
 
 // copyOpenerArgs is what owedCopiesQuery binds for the openers of the ask blocks under blockIDs,
 // as the two lists it pairs by position: the LIKE patterns of each block's opener, and the block's
-// id once for each of them. A markdown holding the opener of a block matches
-// one of its two patterns: askOpenerMark, then the id as pmdoc.TypedBlockIDAttribute writes it
-// (likeLiteral), then the space before the block's next attribute or the brace that closes them,
-// so an id never matches the opener of a longer id it begins.
+// id once for each pattern. A waiting type's opener matches one of its two patterns: the opener
+// mark, the id as pmdoc.TypedBlockIDAttribute writes it, then a space before the next attribute
+// or the closing brace. The last character keeps a longer id from matching.
 func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
 	ends := [...]string{` %`, `}%`}
-	ids = make([]string, 0, len(ends)*len(blockIDs))
-	patterns = make([]string, 0, len(ends)*len(blockIDs))
+	waiting := pmdoc.WaitingTypes()
+	prefixes := make([]string, len(waiting))
+	for i, typeName := range waiting {
+		prefixes[i] = "%" + likeLiteral(askOpenerMark(typeName))
+	}
+	count := len(ends) * len(blockIDs) * len(prefixes)
+	ids = make([]string, 0, count)
+	patterns = make([]string, 0, count)
 	for _, blockID := range blockIDs {
-		opener := `%` + askOpenerMark + likeLiteral(pmdoc.TypedBlockIDAttribute(blockID))
-		for _, end := range ends {
-			ids = append(ids, blockID)
-			patterns = append(patterns, opener+end)
+		id := likeLiteral(pmdoc.TypedBlockIDAttribute(blockID))
+		for _, prefix := range prefixes {
+			for _, end := range ends {
+				ids = append(ids, blockID)
+				patterns = append(patterns, prefix+id+end)
+			}
 		}
 	}
 	return ids, patterns
@@ -590,8 +597,21 @@ func likeLiteral(text string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(text)
 }
 
+// asks reports whether block asks content, an ask row's wording: the same question, options,
+// multiple and urgency. Both sides are read with line feeds. The block's text reads each carriage
+// return as a line feed where it is read out of the tree (parseAskBlockLeniently, optionOfItem),
+// and a row written before that read can hold the raw CR that a character reference such as
+// `&#13;` in its block decodes to, so the row's question and each option's label and description
+// are read through pmdoc.LineFeeds too. Read raw, such a row would never match its own block
+// again: settlement would take the block's text into an open row as an edit nobody made, fail to
+// write a decided row's wording back (writeDecidedWording), and the carry would read the block as
+// disagreeing with its row (askAgreesWithItsNode). Text that holds no CR is compared as it stands.
 func (block askBlock) asks(content model.AskEditPrevious) bool {
-	return block.question == content.Question && slices.Equal(block.options, content.Options) &&
+	return block.question == pmdoc.LineFeeds(content.Question) &&
+		slices.EqualFunc(block.options, content.Options, func(read, stored model.AskOption) bool {
+			return read.ID == stored.ID && read.Label == pmdoc.LineFeeds(stored.Label) &&
+				read.Description == pmdoc.LineFeeds(stored.Description)
+		}) &&
 		block.multiple == content.Multiple && block.urgency == content.Urgency
 }
 

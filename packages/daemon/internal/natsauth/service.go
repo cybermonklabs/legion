@@ -262,7 +262,8 @@ func Refused(err error) bool {
 // connection's credential through. nats.go tries a refused reconnect again about every two seconds
 // (ReconnectWait), and forever under ReconnectForever, so an hour of an auth service that cannot
 // verify the token would be thousands of identical lines; one a minute still names the outage in
-// every log window that matters, as the Envoy bus's failed reconnects do (reconnectErrEvery).
+// every log window that matters, as the Envoy bus's failed reconnects do
+// (natsconn.ReconnectErrorInterval).
 const refusalReportEvery = time.Minute
 
 // reportRefusals is ConnectService's refusal report: the connection option that wraps the

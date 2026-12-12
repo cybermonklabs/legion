@@ -34,13 +34,14 @@ const (
 )
 
 // rcApply applies fact under id through the workflow's handler and admission's, as the daemon
-// does, and answers its result.
+// does, settles the pass it owes (settleOwedPasses), and answers its result.
 func rcApply(t *testing.T, pool *pgxpool.Pool, admission *Admission, id string, fact intake.Fact) intake.Result {
 	t.Helper()
 	result, err := intake.ApplyFact(context.Background(), pool, "test", id, fact, admission.engine, admission)
 	if err != nil {
 		t.Fatalf("apply %s: %v", id, err)
 	}
+	settleOwedPasses(t, pool, admission)
 	return result
 }
 
@@ -77,12 +78,17 @@ func rcPullRequest(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 
 // rcMerging stands key's record in merging at the generation it holds, on its open pull request
 // number: the re-run of a re-admission reaching its merge, which these tests do not walk step by
-// step.
+// step. The earlier run's pull request on the branch, which the re-admission's clear kept open, is
+// closed first: a second pull request from one branch replaces none (dispatch://INFRA-5910 D1), and
+// the re-run's own pull request is its open one.
 func rcMerging(t *testing.T, pool *pgxpool.Pool, key string, number int) {
 	t.Helper()
 	merging := issue(t, pool, key)
 	merging.Phase, merging.Status, merging.DispatchStatus = phase.Merging, "retro", "retro"
 	putIssue(t, pool, merging)
+	if _, err := pool.Exec(context.Background(), "update pull_requests set state = 'closed' where issue = $1 and state = 'open'", key); err != nil {
+		t.Fatalf("close the earlier run's pull requests of %s: %v", key, err)
+	}
 	rcPullRequest(t, pool, key, number)
 }
 
@@ -173,6 +179,7 @@ func rcChanged(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 // verifying with no change started and none to come. A report of the same defect in the re-run's
 // merging answers it with that next change (workflow's defectReport).
 func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	seedSlottedInPhase(t, pool, testProject, rcRoot, "B", phase.Retro, func(root *record.Issue) {
@@ -239,6 +246,7 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 // (recordCheckReasons took the check as already a reason, so nothing was recorded) and the next
 // change carried the old fail, whose deciding result decides nothing any more.
 func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	seedSlottedInPhase(t, pool, testProject, rcRoot, "B", phase.Implementing, func(root *record.Issue) {

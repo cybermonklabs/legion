@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -203,7 +202,7 @@ func TestEdgeForwardedAddressFromAnyOtherPeerChoosesNothing(t *testing.T) {
 // caller to charge, and reading the wrong entry would hand the choice of a bucket to the caller.
 func TestEdgeForwardedAddressRefusesWhatGoogleDidNotForward(t *testing.T) {
 	t.Parallel()
-	var logged bytes.Buffer
+	var logged markedLog
 	sender := newEdgeLBSender(t, &logged)
 	for _, tc := range []struct {
 		name      string

@@ -76,6 +76,9 @@ const (
 	// it, alone or beside ScopePerson, and only when its person ticked it for that Dispatch sign-in
 	// (ConsentableScopes); the exchange grants it to no other token.
 	ScopeP0 = "p0"
+	// ScopeIssueCreate is read before the sign-in and exchange flows can grant it. Keeping its
+	// word separate from ConsentableScopes lets resource servers deploy before those writers.
+	ScopeIssueCreate = "issue-create"
 	// ScopeLegionStatus is the OAuth scope the exchange grants a Legion daemon's own token: the
 	// token of an account entry that names a project and fixes the session legion-daemon:<that
 	// project>, for a trade that does not ask for ScopeRead. Dispatch lets a credential that holds
@@ -85,11 +88,15 @@ const (
 	// invalid_scope. A resource server that does not read the word accepts the token and ignores it.
 	ScopeLegionStatus = "legion-status"
 	// LegionDaemonSessionPrefix starts the session name a Legion daemon writes its project's
-	// issues under: legion-daemon:<PROJECT>. The broker marks an entry that fixes it for its own
-	// project as a Legion daemon's own (exchange.Claims.LegionStatus), and Dispatch reads it
-	// through ciphertoken.LegionDaemonSessionPrefix: one spelling for both ends of this module.
-	// The daemon's DaemonSession (packages/daemon/internal/dispatch/client.go), another Go module,
-	// writes the name and changes together with this one.
+	// issues under and calls the Envoy listener as: legion-daemon:<PROJECT>. The broker marks an
+	// entry that fixes it for its own project as a Legion daemon's own
+	// (exchange.Claims.LegionStatus), and gives a session so named only as the fixed session of an
+	// entry (exchange.DaemonNamed). Dispatch reads it through ciphertoken.LegionDaemonSessionPrefix
+	// and the listener takes a ProjectScopeNamed token of legion-daemon:<P> with the one project P
+	// and ScopeLegionStatus for the Legion daemon of P (cmd/listener's daemonCaller): one spelling
+	// for every end of this module. The daemon's DaemonSession
+	// (packages/daemon/internal/dispatch/client.go), another Go module, writes the name and changes
+	// together with this one.
 	LegionDaemonSessionPrefix = "legion-daemon:"
 	// ExtraCredentialID is the token answer's field naming the launcher credential the login holds;
 	// the login's session carries it under the same key.
@@ -360,8 +367,9 @@ const (
 // sign-in is traded for.
 //
 // It is contracts.DispatchSignInScopes, generated from DISPATCH_SIGN_IN_SCOPES in
-// packages/contracts, so the broker that takes a sign-in's scopes, the verifier that reads its
-// tokens (ciphertoken's shapeOf) and the clients and page that ask for them hold one list.
+// packages/contracts, so the broker that takes a sign-in's scopes and the clients and page that
+// ask for them hold one writer list. Resource-server readers can accept a scope before this list
+// lets a sign-in grant it (ciphertoken's consentedReadScopes).
 var ConsentableScopes = contracts.DispatchSignInScopes
 
 // Consentable reports whether word is one of ConsentableScopes.
@@ -416,11 +424,6 @@ func BaseProjectScope(word string) string {
 	return word
 }
 
-// AccountSubjectPrefix opens a Kubernetes service account's subject,
-// system:serviceaccount:<namespace>:<name>. It tells a Kubernetes subject from a Google account
-// address where a reader holds one string that may be either
-// (identity.Registry.ProjectsForAccount); whether a string is a whole subject is AccountSubject's
-// to answer.
 const AccountSubjectPrefix = "system:serviceaccount:"
 
 // AccountSubject is a Kubernetes service account's whole subject, the one a pod's projected token
@@ -617,6 +620,15 @@ func JobWorkflowPath(jobWorkflowRef, repository string) (string, bool) {
 func ResultPrincipal(repository, workflow string) string {
 	return "workflow-results:" + repository + "/" + workflow
 }
+
+// TokenNotActiveCode is the code of the 401 a resource server answers a token the broker no
+// longer holds as live with (unknown, revoked or expired): Dispatch's (internal/dispatch/api) and
+// the Envoy listener's (cmd/listener's refuseBrokerToken). The Go token transport drops the token
+// it presented on it and trades again (internal/cipherclient's tokenTransport). Dispatch's code
+// table spells it again (apicode.BrokerTokenNotActive, internal/dispatch/api/apicode), and so do
+// the TypeScript clients (packages/envoy-client/src/dispatch-http.ts, tokenNotLive), so the three
+// spellings change together.
+const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
 
 // MaxProjects is the most projects one token names.
 const MaxProjects = 16
@@ -826,12 +838,13 @@ type Introspection struct {
 	// hold's are done. 0 is an answer good for no time at all: a token within a second of its
 	// expiry, a not-held answer whose deadline has passed (NotHeldUntilPassed), less than a second
 	// left, or an answer that names no expiry. It is absent, and nil, on an answer that is not
-	// active and on every answer of a broker built before it; it is a pointer so that a reader
-	// tells that absence from 0. The readers in this tree, the verifier Dispatch and the Envoy
+	// active and on every answer of a broker built before it. The pointer distinguishes an omitted
+	// member from an explicit 0. The readers in this tree, the verifier Dispatch and the Envoy
 	// listener mount (internal/ciphertoken) and the NATS auth service (internal/cipher/natscallout),
 	// count it from their own send of the introspection on their monotonic clocks, admit nobody
 	// once it has passed, and admit nobody on an active answer that names none or names a count
-	// outside 0 to MaxValidFor, which each answers as a broker that could not be reached.
+	// outside 0 to MaxValidFor, which each answers as a broker that could not be reached. A reader
+	// built before it reads exp and not_held_until as it always has.
 	ValidFor *int64 `json:"valid_for,omitempty"`
 	// ClientID is the OAuth client the token was issued to.
 	ClientID string `json:"client_id,omitempty"`

@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "logging",
+    srcs = ["logging.go"],
+    importpath = "github.com/sjawhar/envoy/internal/logging",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "logging_test",
+    srcs = [
+        "byte_log_helpers_test.go",
+        "logging_test.go",
+    ],
+    embed = [":logging"],
+    deps = ["//packages/envoy/internal/logtest"],
+)

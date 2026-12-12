@@ -72,15 +72,11 @@ type answerOptions struct {
 // the document's latest settled version, since every version write moves the open request to it
 // (docs.MoveApprovalAsk) and stamps edited_at, so the revision, which the answer route requires,
 // refuses an answer to a version the human was not shown (ASK_EDITED). Questions accept their
-// configured options.
+// configured options. text comes with line feeds alone, as each caller reads it (recordAnswer,
+// recordReview): a block ask's answer is written into its document, where text reaches the parser
+// with line feeds alone (pmdoc.LineFeeds), and the ask's row takes the same text, so settlement,
+// which writes the row's answer onto the block, agrees with it.
 func answerTransition(actor model.Actor, selected []string, text *string, options answerOptions) askTransition {
-	// A block ask's answer is written into its document, where text reaches the parser with line
-	// feeds alone (pmdoc.LineFeeds); the ask's row takes the same text, so settlement, which writes
-	// the row's answer onto the block, agrees with it.
-	if text != nil {
-		lined := pmdoc.LineFeeds(*text)
-		text = &lined
-	}
 	var previousAnswer *model.AskAnswer
 	return askTransition{
 		EventType:      "ask.answered",
@@ -246,10 +242,15 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	if !ok {
 		return model.Ask{}, false
 	}
-	// Before the transition opens its own transaction: an answer's text rides the ask.answered
-	// event beside the ask's wording, so it takes the same bound.
+	// The answer's text with line feeds alone (pmdoc.LineFeeds), read once: the ask's row, a block
+	// ask's document, the parties it names and an approval's review all take this one text, and
+	// every reader is shown it as the tree the server reads it into. It is bounded so, before the
+	// transition opens its own transaction: it rides the ask.answered event beside the ask's
+	// wording, so it takes the same bound.
 	if input.Text != nil {
-		if length := itemblocks.Units16(*input.Text); length > contracts.DispatchEventBodyMax {
+		lined := pmdoc.LineFeeds(*input.Text)
+		input.Text = &lined
+		if length := itemblocks.Units16(lined); length > contracts.DispatchEventBodyMax {
 			capExceeded(w, r, "text", length, contracts.DispatchEventBodyMax)
 			return model.Ask{}, false
 		}
@@ -269,14 +270,14 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		return model.Ask{}, false
 	}
 	// The agents and roles the answer's text names, each of whom the outbox sends the answer to
-	// beside whoever asked and each follower, read from the text as the ask stores it
-	// (answerTransition's line feeds). Nothing they name refuses the answer. An approve-only
-	// token's answer names nobody: Dispatch serves that token no comment and no message
-	// (approveList), so its text reaches whoever asked and the followers alone.
+	// beside whoever asked and each follower, read from the text as the ask stores it, with its
+	// line feeds. Nothing they name refuses the answer. An approve-only token's answer names
+	// nobody: Dispatch serves that token no comment and no message (approveList), so its text
+	// reaches whoever asked and the followers alone.
 	approveOnly := approveOnlyRequest(r)
 	var named []string
 	if input.Text != nil && !approveOnly {
-		named = answerPartiesOf(pmdoc.LineFeeds(*input.Text), s.deps.Origins)
+		named = answerPartiesOf(*input.Text, s.deps.Origins)
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
@@ -429,7 +430,10 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 // (readBack). It writes a refusal itself and answers false.
 func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor model.Actor, kind, reason string, readBack askReadBack) (model.Ask, bool) {
 	kind = strings.TrimSpace(kind)
-	reason = strings.TrimSpace(reason)
+	// The reason is markdown every reader of the resolution is shown as the tree the server reads
+	// it into, so it is read with line feeds alone (pmdoc.LineFeeds), as a comment's body is,
+	// before any rule below reads it.
+	reason = strings.TrimSpace(pmdoc.LineFeeds(reason))
 	if kind != "retracted" && kind != "resolved" {
 		writeError(w, r, apicode.InvalidResolution,
 			`resolution kind must be "retracted" or "resolved", not `+strconv.Quote(kind))
@@ -454,11 +458,22 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			"reason may not begin with "+strconv.Quote(docs.SettlementRetractionReason)+", which marks a retraction the document's settlement wrote")
 		return model.Ask{}, false
 	}
-	// Read before closeAsk opens its transaction (specWriterOf), for the check in Apply.
+	// Read before closeAsk opens its transaction (specWriterOf), for the checks in Apply.
 	writer := s.specWriterOf(r, actor)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
 		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+			// An approval request waits on its person's review, so closing it without an answer
+			// is the asking session's act or the person's, by editAsk's rule for a reword: another
+			// session, on a credential without the person scope, is refused. It is decided here,
+			// on the row read under the owner's lock and after that read's state checks, so a
+			// closed request answers its state's refusal first, and the rolled-back transaction
+			// writes nothing. Unlike a reword, a permitted close is recorded as the actor that made
+			// it, a person's credential naming a session as that session.
+			if ask.Kind == "approval" && actor.Kind == "session" && !writer.person && !ask.Author.SameAs(actor) {
+				return model.Ask{}, errorf(apicode.NotAuthor,
+					"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+			}
 			// The check of who writes an issue's spec or Verification document, on the block's
 			// document and each copy of the ask, before the first document call.
 			if err := s.refuseSpecWriterOfAsk(ctx, tx, writer, ask); err != nil {
@@ -545,9 +560,10 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	if !ok {
 		return model.Ask{}, false
 	}
+	// Read with line feeds alone, as recordResolution reads a reason (pmdoc.LineFeeds).
 	note := ""
 	if input.Note != nil {
-		note = strings.TrimSpace(*input.Note)
+		note = strings.TrimSpace(pmdoc.LineFeeds(*input.Note))
 	}
 	// The note is the resolution's reason and rides the ask.resolved event, so it takes the
 	// event's bound; before the transition opens its transaction, so nothing is written.
@@ -576,7 +592,16 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err
 			}
-			return docs.WriteAskResolution(ctx, tx, ask, model.AskResolutionDeclined, note, actor, held)
+			// The decline's moment is the transaction's now(), read under the ask's owner lock, as
+			// an answer's is (answerTransition): the database's clock, not this process's. The
+			// dismissal closeAskTx writes for the person who declined is dated by it, and its read
+			// mark is the same now(), so a filtered Move to Inbox, which compares dismissed_at with
+			// the database's clock, reads the decline at the time it was made.
+			var declinedAt time.Time
+			if err := tx.QueryRow(ctx, `select now()`).Scan(&declinedAt); err != nil {
+				return model.Ask{}, err
+			}
+			return docs.WriteAskResolutionAt(ctx, tx, ask, model.AskResolutionDeclined, note, actor, declinedAt.UTC(), held)
 		},
 	}, readBack)
 	if err != nil {
@@ -628,6 +653,25 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	if err != nil {
 		return model.Ask{}, nil, err
 	}
+	// A person's own answer or decline takes the ask's thread out of their Inbox (own_dismiss.go),
+	// at the moment the close records; an answer or decline an agent makes for them does not.
+	if login := directPersonLogin(actor); login != "" {
+		var closedAt *time.Time
+		switch {
+		case transition.EventType == "ask.answered" && ask.Answer != nil && login == model.CanonicalLogin(ask.Answer.User):
+			closedAt = &ask.Answer.At
+		case ask.Resolution != nil && ask.Resolution.Kind == model.AskResolutionDeclined:
+			closedAt = &ask.Resolution.At
+		}
+		if closedAt != nil {
+			if err := ledger.Queue(func(b *store.WriteBatch) error {
+				queueOwnReplyDismissal(ctx, b, login, ask.ID, *closedAt)
+				return nil
+			}); err != nil {
+				return model.Ask{}, nil, err
+			}
+		}
+	}
 	// A transition writes no question text, but it holds the ask's parts alone: an answer is a
 	// part of the ask, so both transitions index the parts here, where the row write they queued
 	// comes before the index, and the parts' step reconciles the question's references after them
@@ -673,16 +717,34 @@ func (s *server) closeAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger,
 	return ask, events, nil
 }
 
+const askOwnerForTransitionQuery = `
+		select ` + askOwnerColumns + `,
+			case when not ` + events.AskOpenedEventExistsSQL + ` then a.id::text end
+		` + askOwnerByID
+
+// loadAskOwnerForTransition refuses a missing identity before the owner's closed-state check.
+// readAskForTransition resolves the canonical event id after the caller locks the owner.
+func (s *server) loadAskOwnerForTransition(ctx context.Context, tx pgx.Tx, askID string) (owner, error) {
+	var issueKey, artifactID, missingIdentityOf *string
+	if err := tx.QueryRow(ctx, askOwnerForTransitionQuery, askID).Scan(&issueKey, &artifactID, &missingIdentityOf); err != nil {
+		return owner{}, err
+	}
+	if missingIdentityOf != nil {
+		return owner{}, missingAskOpenedEvent(*missingIdentityOf)
+	}
+	return ownerOf(issueKey, artifactID), nil
+}
+
 // transitionAskTx reads an open ask under its owner's lock and applies a transition inside the
 // caller's transaction, leaving in held what it states on the ask's node; it appends no event. It
 // answers the ask's scope at the write beside it (readAskForTransition), which the transition's
 // event names.
 func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string, transition askTransition, held *graphstore.Uncaused) (model.Ask, string, error) {
-	unlockedAsk, err := s.loadAsk(ctx, tx, id)
+	own, err := s.loadAskOwnerForTransition(ctx, tx, id)
 	if err != nil {
 		return model.Ask{}, "", err
 	}
-	if err := s.requireOpenOwner(ctx, tx, ownerOf(unlockedAsk.IssueKey, unlockedAsk.ArtifactID)); err != nil {
+	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
 		return model.Ask{}, "", err
 	}
 	ask, scope, err := s.readAskForTransition(ctx, tx, id)

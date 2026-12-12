@@ -21,7 +21,7 @@ setDefaultTimeout(HANG_GUARD_MS);
 
 // Each section resolves one `credential` object. What this file is about is which file and which
 // variable a section reads, so a resolution is compared with that credential flattened to the
-// bearer it presents, under the name the section used to carry it: `token`.
+// bearer it presents.
 
 /** Dispatch as these tests compare it. */
 type DispatchWithToken =
@@ -44,6 +44,10 @@ function withToken(
 }
 
 const tempDir = temporaryDirectories("session-settings");
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
 
 function writeFile(file: string, contents: unknown): string {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -86,22 +90,22 @@ describe("sessionConfigFile", () => {
 
 describe("sessionSettings", () => {
   // Each section's command waits for the other's to have started: read one after the other, the
-  // first would run out its 10 s and fail, which is what a session start waited for in turn.
+  // first would run out its 10 s and fail.
   test("reads Dispatch and Envoy at once, each section's `!` command running beside the other's", async () => {
     const home = tempDir();
     const dispatchStarted = path.join(home, "dispatch-started");
     const envoyStarted = path.join(home, "envoy-started");
     const dispatchToken = fixtureSecret("dsp");
     const listenerToken = fixtureSecret("listener");
-    const waitFor = (file: string) => `while [ ! -e '${file}' ]; do sleep 0.02; done`;
+    const waitFor = (file: string) => `while [ ! -e ${shellQuote(file)} ]; do sleep 0.02; done`;
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: {
         ...dispatchOn,
-        token: `!touch '${dispatchStarted}'; ${waitFor(envoyStarted)}; echo ${dispatchToken}`,
+        token: `!touch ${shellQuote(dispatchStarted)}; ${waitFor(envoyStarted)}; echo ${dispatchToken}`,
       },
       envoy: {
         ...envoyOn,
-        token: `!touch '${envoyStarted}'; ${waitFor(dispatchStarted)}; echo ${listenerToken}`,
+        token: `!touch ${shellQuote(envoyStarted)}; ${waitFor(dispatchStarted)}; echo ${listenerToken}`,
       },
     });
     const settings = await sessionSettings(
@@ -499,7 +503,7 @@ describe("sessionDispatchSettings", () => {
     const runs = path.join(home, "runs");
     const keptToken = fixtureSecret("kept");
     const file = writeFile(path.join(home, "envoy.json"), {
-      dispatch: { ...dispatchOn, token: `!echo run >> ${runs}; echo ${keptToken}` },
+      dispatch: { ...dispatchOn, token: `!echo run >> ${shellQuote(runs)}; echo ${keptToken}` },
     });
     const chosen = { path: file, error: null } as const;
     const env = { HOME: home, PATH: process.env.PATH };
@@ -516,6 +520,7 @@ describe("sessionDispatchSettings", () => {
     ).toMatchObject({
       token: keptToken,
     });
+    expect(existsSync(runs)).toBe(true);
     expect(
       withToken(
         (await sessionDispatchSettings(chosen, env, { cwd: tempDir(), commands: "kept" })).dispatch
@@ -567,7 +572,7 @@ describe("the OpenCode-era file", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const neutral = path.join(home, ".config", "legion", "envoy.json");
@@ -652,7 +657,7 @@ describe("old user file notices", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const profiles = [
@@ -689,7 +694,7 @@ describe("old user file notices", () => {
       dispatch: {
         enabled: true,
         serverUrl: "https://old.dispatch.example",
-        token: `!touch ${marker}; echo old-token`,
+        token: `!touch ${shellQuote(marker)}; echo old-token`,
       },
     });
     const configHome = path.join(home, "relocated-config");

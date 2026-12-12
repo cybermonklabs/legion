@@ -394,9 +394,9 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 	}
 }
 
-// TestTheReleasedShapeOfAnAzureLogin is the azure-login row of the shape table, which needs a
-// person's approval before its release is made (release refuses an automatic one), so it cannot
-// share that table's automatic grant. The release reads the stored identity's ids and no projected
+// TestTheReleasedShapeOfAnAzureLogin is the azure-login row of the shape table, whose secret here
+// is human-tier and so needs a person's approval before its release is made, so it cannot share
+// that table's automatic grant. The release reads the stored identity's ids and no projected
 // token, calls no minter, and names the grant's end as the placeholder's expiry.
 func TestTheReleasedShapeOfAnAzureLogin(t *testing.T) {
 	t.Parallel()
@@ -468,7 +468,8 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 		// metadata is what the session's release reads of a type the fixture's readers do not
 		// answer (fixtureMinters).
 		metadata MetadataReader
-		// approve is for a type whose release refuses an automatic grant (azure-login).
+		// approve is for a secret whose grant needs a person's approval (the human-tier
+		// azure-login).
 		approve  bool
 		want     map[string]string
 		wantType string

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -264,7 +266,11 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 	records := record.NewStore()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	engine := workflow.New(records, workflow.Config{Project: project, Repositories: resolvedRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, quiet)
-	giveUps, err := intake.NewGiveUps(intake.Records{Pool: st.Pool(), Spec: intake.ConsumerSpec{Project: project, Logger: quiet},
+	// The fake Dispatch each give-up's event is read back from by its replay
+	// (intake.ConsumerSpec.ReadDispatchEvent): given stores the event as it gives it up.
+	var stored dispatchtest.Feed
+	giveUps, err := intake.NewGiveUps(intake.Records{Pool: st.Pool(), Spec: intake.ConsumerSpec{Project: project, Logger: quiet, ReadDispatchEvent: stored.Read,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay")},
 		Repositories: func() []ghrepo.Repository { return nil }},
 		blockers.NewMirror(records, project), engine, admit.New(records, engine, 2, project, quiet))
 	if err != nil {
@@ -272,14 +278,18 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 	}
 	d := newIntakeDaemon(t, giveUps)
 
-	given := func(key string, seq uint64) record.IntakeFailure {
+	// given gives up Dispatch's event id of key, recorded at stream sequence seq under the event id
+	// dispatch-<id>, once the fake Dispatch stores it.
+	given := func(key string, id int64, seq uint64) record.IntakeFailure {
 		t.Helper()
-		event := fmt.Sprintf(`{"id":30,"issue_key":%q,"seq":3,"type":"issue.updated","notify":true,"actor":{"kind":"user","id":"a-person"},`+
-			`"payload":{"key":%q,"status":"backlog","title":"an event given up","rank":"A","parent":null,"labels":[],"resolved_repo":"acme/widgets"}}`, key, key)
-		envelope := fmt.Sprintf(`{"event_id":"dispatch-%s","source":"dispatch","source_event_id":"30","topic":"issue","dedupe_key":"dispatch-%s",`+
-			`"issued_at":1,"payload_summary":"%s issue updated","payload":%s,"trace_id":"dispatch-%s"}`, key, key, key, strconv.Quote(event), key)
+		event := fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":3,"type":"issue.updated","notify":true,"actor":{"kind":"user","id":"a-person"},`+
+			`"payload":{"key":%q,"status":"backlog","title":"an event given up","rank":"A","parent":null,"labels":[],"resolved_repo":"acme/widgets"}}`, id, key, key)
+		stored.Store(key, id, json.RawMessage(event))
+		eventID := fmt.Sprintf("dispatch-%d", id)
+		envelope := fmt.Sprintf(`{"event_id":%q,"source":"dispatch","source_event_id":"%d","topic":"issue","dedupe_key":%q,`+
+			`"issued_at":1,"payload_summary":"%s issue updated","payload":%s,"trace_id":%q}`, eventID, id, eventID, key, strconv.Quote(event), eventID)
 		message := record.IntakeMessage{Project: project, Consumer: "legion-go-LEGION-dispatch", Subject: "notifications.dispatch.issue." + key + ".issue.updated",
-			StreamSeq: seq, StoredAt: time.Now().Add(-3 * time.Hour).UTC(), Payload: []byte(envelope), EventSource: "dispatch", EventID: "dispatch-" + key}
+			StreamSeq: seq, StoredAt: time.Now().Add(-3 * time.Hour).UTC(), Payload: []byte(envelope), EventSource: "dispatch", EventID: eventID}
 		var failure record.IntakeFailure
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			noted, err := records.NoteFailure(ctx, tx, message, 21, "the handler failed", time.Now().Add(-2*time.Hour))
@@ -301,7 +311,7 @@ func TestIntakeCommandsReplayAndDiscardRecordedGiveUps(t *testing.T) {
 		}
 		return how, by, reason
 	}
-	replayed, discarded := given("LEGION-501", 11), given("LEGION-502", 12)
+	replayed, discarded := given("LEGION-501", 3501, 11), given("LEGION-502", 3502, 12)
 
 	code, out, errb := d.intake("replay", "--give-up", strconv.FormatInt(replayed.ID, 10))
 	if want := fmt.Sprintf("%d legion-go-LEGION-dispatch seq 11: applied\nremaining 0\n", replayed.ID); code != 0 || out != want || errb != "" {

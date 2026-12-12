@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# stack.sh: the load test's local stack (README.md): Postgres with pgvector from the pgserver wheel,
-# the 1 ms latency proxy toward it, nats-server with JetStream, the Envoy listener and Dispatch, all
-# built from this checkout and kept under LOADTEST_ROOT.
+# stack.sh: the load test's local stack (README.md): owned native PostgreSQL 18 with vector,
+# btree_gin and pg_textsearch 1.5.1, the 1 ms latency proxy toward it, nats-server with JetStream,
+# the Envoy listener and Dispatch, all state kept under LOADTEST_ROOT.
 #
 #   stack.sh setup          build envoy-dispatch, envoy-listener and loadgen into $LOADTEST_ROOT/bin,
-#                           install nats-server (the version packages/envoy/go.mod pins) and Postgres,
-#                           initdb, write stack.json. Idempotent: a rerun rebuilds incrementally.
+#                           install nats-server (the version packages/envoy/go.mod pins), select an
+#                           installed PostgreSQL 18, initdb, write stack.json. Idempotent: a rerun rebuilds incrementally.
 #                           Writes bin/envoy-dispatch.json, the build's record (below). envoy-dispatch
 #                           alone comes from LOADTEST_DISPATCH_SRC's checkout, or, with
 #                           LOADTEST_DISPATCH_COMMIT=<rev>, from that commit of LOADTEST_SRC (a rev
@@ -15,8 +15,8 @@
 #                           kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it.
 #   stack.sh seed [--force] [--min-events N] [--polls]
-#                           seed through Dispatch, then its production-shaped references (37 to 50 min
-#                           on 2 vCPU in all), optionally the poll fixtures (--polls), drain the
+#                           seed through Dispatch, then its production-shaped references (historically
+#                           37 to 50 min on 2 vCPU with PG16), optionally the poll fixtures (--polls), drain the
 #                           outbox, vacuum, install the commit-time trigger, write seed.meta.json and
 #                           keep the result as the template database dispatch_seed. --force drops an
 #                           existing seed first.
@@ -104,6 +104,10 @@
 # LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT,
 # LOADTEST_METRICS_PORT and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
 # into stack.json (`stack.sh status` prints them); LOADTEST_PROXY_RTT (1ms);
+# LOADTEST_PG_BINDIR selects a native PostgreSQL 18 bin directory (default /usr/lib/postgresql/18/bin).
+# setup records pg_bindir and postgres_version in stack.json. Later commands use that installation
+# with the override unset and refuse a conflicting override. It must supply the server, clients,
+# vector, btree_gin and pg_textsearch 1.5.1. The stack installs none of those files.
 # LOADTEST_PG_DIRECT=1 starts Dispatch on Postgres without the proxy;
 # LOADTEST_ENVOY_RTT=<duration> starts Dispatch with ENVOY_URL through a latency proxy
 # (envoy_proxy) in front of the listener;
@@ -141,25 +145,22 @@ RUN=$ROOT/run
 LOGS=$ROOT/logs
 PGDIR=$ROOT/pg
 PGDATA=$PGDIR/data
-PGBIN=$PGDIR/venv/lib/python3.12/site-packages/pgserver/pginstall/bin
 STACK=$ROOT/stack.json
+PGBIN=$(pg_bindir)
+# Identify the server stack.json records (common.sh's recorded_pg_bindir) once, even when an
+# override selects another installation. A root whose stack.json records no pg_bindir uses the old
+# wheel path for stop/status cleanup only.
+POSTGRES_BINARY=$(
+  bin=$PGBIN
+  if [ -f "$STACK" ]; then
+    bin=$(recorded_pg_bindir) || exit 1
+    bin=${bin:-$PGDIR/venv/lib/python3.12/site-packages/pgserver/pginstall/bin}
+  fi
+  # A native installation can expose the executable through a symlink.
+  readlink -f -- "$bin/postgres" 2>/dev/null || printf '%s/postgres\n' "$bin"
+)
 SEED_META=$ROOT/seed.meta.json
 STACK_HOME=$ROOT/home
-PGSERVER_VERSION=0.1.4
-# btree_gin is a contrib extension Dispatch's migrations create (20261125125703_btree_gin.up.sql),
-# and the pgserver wheel builds its Postgres with pgvector and no contrib. So setup builds it from
-# PostgreSQL's own source of the wheel's version (16.2, tag REL_16_2), each file checked against
-# the sha256 below, with the wheel's compiler, flags and server headers (install_btree_gin).
-PGSERVER_POSTGRES='postgres (PostgreSQL) 16.2'
-BTREE_GIN_SOURCE=https://raw.githubusercontent.com/postgres/postgres/REL_16_2/contrib/btree_gin
-BTREE_GIN_FILES=(
-  "btree_gin.c 658f37a03f5cfafec49b8989deead8596a0decf95d9517592352502168373469"
-  "btree_gin.control ba6ceeda8de05adc0145a152178fc96a84ef7d21b4347af36f8c644542c94bcd"
-  "btree_gin--1.0.sql 0c5440a89f33c953fd0217d273a3ad6816ae32eeea8bcadbc8951ea6688756e3"
-  "btree_gin--1.0--1.1.sql c81798c7433e3286af13d5b876c0640e0f6cbe7fae25275b86511500ba5d8879"
-  "btree_gin--1.1--1.2.sql 6a3c43f4d8e91802f205b1c0ee330eadbb23372b1ff86e2954bb1ea3dd412f42"
-  "btree_gin--1.2--1.3.sql 7a159af1a74eb2202be19c5a6383720a08e65ded58d4b2393cca56fe8c34cd35"
-)
 PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
 # The binaries a dispatch process may run: the stack's own and the replay seed's two builds.
 DISPATCH_BINARIES=("$BIN/envoy-dispatch" "$BIN/dispatch-seed" "$BIN/dispatch-seed-stock")
@@ -219,10 +220,12 @@ loadgen() {
 }
 
 # psql_db DB ARGS...: a psql client on the stack's Postgres, no ~/.psqlrc, no PG* from this shell.
+# The command dispatcher validates the data and installation before any caller reaches this.
 psql_db() {
-  local db=$1
+  local db=$1 psql
   shift
-  env -i "${base_env[@]}" PGOPTIONS=--client-min-messages=warning "$(pg_tool psql)" -X -q -v ON_ERROR_STOP=1 \
+  psql=$(pg_tool "$PGBIN" psql) || return 1
+  env -i "${base_env[@]}" PGOPTIONS=--client-min-messages=warning "$psql" -X -q -v ON_ERROR_STOP=1 \
     -h 127.0.0.1 -p "$(port postgres)" -U postgres -d "$db" "$@"
 }
 
@@ -324,7 +327,7 @@ pidfile() { printf '%s/%s.pid\n' "$RUN" "$1"; }
 # envoy-dispatch or one of the replay seed's builds.
 binary_of() {
   case $1 in
-    postgres) printf '%s\n' "$PGBIN/postgres" ;;
+    postgres) printf '%s\n' "$POSTGRES_BINARY" ;;
     proxy | envoy_proxy) printf '%s\n' "$BIN/loadgen" ;;
     nats) printf '%s\n' "$BIN/nats-server" ;;
     listener) printf '%s\n' "$BIN/envoy-listener" ;;
@@ -344,6 +347,16 @@ pid_of() {
   # A binary rebuilt while its process runs shows as "<path> (deleted)".
   exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
   binary_of "$1" | grep -qxF -- "${exe% (deleted)}" || return 1
+  if [ "$1" = postgres ]; then
+    # Native binaries are shared across roots. A reused pid running the same postgres executable
+    # is ours only when its command line still names this root's data directory.
+    local args=() i owned=false
+    mapfile -d '' -t args <"/proc/$pid/cmdline" 2>/dev/null || return 1
+    for ((i = 0; i + 1 < ${#args[@]}; i++)); do
+      if [ "${args[i]}" = -D ] && [ "${args[i + 1]}" = "$PGDATA" ]; then owned=true; break; fi
+    done
+    "$owned" || return 1
+  fi
   printf '%s\n' "$pid"
 }
 
@@ -449,34 +462,90 @@ stop_one() {
   set_pid "$name" 0
 }
 
-# port_holder PORT: "pid N (command)" of each process of this PID namespace that holds a socket
-# listening on PORT, joined with ", ". It reads the listening sockets' inodes from /proc/net/tcp
-# and /proc/net/tcp6 and looks for them among the descriptors in /proc/<pid>/fd. A listener of
-# another PID namespace (another Legion role of this pod, which shares the network namespace) has
-# its socket in /proc/net/tcp and no process here, so the result is empty.
+# port_holder PORT SECONDS: "pid N (command)" of each process of this PID namespace that holds a
+# socket listening on PORT, joined with ", ", each command line through common.sh's printable. It
+# reads the listening sockets' inodes from <proc>/net/tcp and <proc>/net/tcp6, falling back to
+# /proc/net when neither is readable, and looks for them among the descriptors in <proc>/<pid>/fd.
+# Here <proc> is ${proc_root:-/proc}: nothing sets proc_root, and a caller can give it a proc root
+# of just the processes it reads. A listener of another PID namespace (another Legion role of this
+# pod, which shares the network namespace) has its socket in /proc/net/tcp and no process here, so
+# the result is empty.
+#
+# Looking for an inode among the descriptors reads a link of every descriptor of every process on
+# the machine, so the look is one `find`, never a program per descriptor, and it is bounded to
+# SECONDS (common.sh's bounded_list): port_holder prints the holders it found and fails with 3
+# when the bound ended it.
+# A find failure prints its complaint and fails with 2 instead.
+#
+# Each table is read by one awk, front to back, as scripts/e2e/lib/rig.sh's listening_holders
+# reads it, never by bash's `read`: on a file it can seek, `read` takes a block and seeks back to
+# the end of its line, once for each row, and the kernel makes a /proc table again for every seek,
+# from its current sockets. Once sockets come and go the offset it seeks back to no longer starts
+# a row, so a row can be cut or missed.
 port_holder() {
-  local hex want=" " file inode dir fd target cmd out=""
+  bounded_list "$2" port_holder_walk "$1"
+}
+
+# port_holder_walk PORT: one "pid N (command)" line for each process that holds a socket listening
+# on PORT (port_holder). mapfile collects matching descriptors from find before the loop prints
+# each holder line.
+# The subshell keeps the temporary file's cleanup traps out of the caller.
+port_holder_walk() (
+  local proc=${proc_root:-/proc} hex file inode link pid cmd
+  local listing err status=0 complaint= line rest
+  local tcp_root=$proc
+  [ -r "$tcp_root/net/tcp" ] || [ -r "$tcp_root/net/tcp6" ] || tcp_root=/proc
+  local -a names=() inodes=()
   printf -v hex '%04X' "$1"
-  for file in /proc/net/tcp /proc/net/tcp6; do
+  for file in "$tcp_root/net/tcp" "$tcp_root/net/tcp6"; do
     [ -r "$file" ] || continue
-    while read -r _ local_address _ state _ _ _ _ _ inode _; do
-      [ "$state" = 0A ] && [ "${local_address##*:}" = "$hex" ] && want+="$inode "
-    done <"$file"
-  done
-  [ "$want" = " " ] && return 0
-  for dir in /proc/[0-9]*; do
-    for fd in "$dir"/fd/*; do
-      target=$(readlink -- "$fd" 2>/dev/null) || continue
-      [[ $target == socket:\[*\] ]] || continue
-      inode=${target#socket:\[}
-      [[ $want == *" ${inode%\]} "* ]] || continue
-      cmd=$(tr '\0' ' ' <"$dir/cmdline" 2>/dev/null) || continue
-      out+="${out:+, }pid ${dir#/proc/} (${cmd% })"
-      break
+    mapfile -t inodes < <(awk -v port=":$hex" '$4 == "0A" && substr($2, length($2) - 4) == port { print $10 }' "$file")
+    for inode in "${inodes[@]}"; do
+      names+=(${names[0]+-o} -lname "socket:\[$inode\]")
     done
   done
-  [ -z "$out" ] || printf '%s\n' "$out"
-}
+  [ "${#names[@]}" -gt 0 ] || return 0
+  local -a entries=("$proc"/[0-9]*/fd)
+  [ -e "${entries[0]}" ] || return 0
+  err=$(mktemp "${TMPDIR:-/tmp}/port-holder.XXXXXX") || {
+    printf 'port_holder: no file to keep find'\''s complaints in, so %s was not read\n' "$proc" >&2
+    return 2
+  }
+  trap 'rm -f -- "$err"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  local -A seen=()
+  local -a links=()
+  # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
+  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -mindepth 1 -maxdepth 1 \( "${names[@]}" \) -print 2>"$err" || exit "$?") || status=$?
+  # Inline proc_walk_complaint's filter: bounded_list copies only this function and printable's helpers.
+  while IFS= read -r line || [ -n "$line" ]; do
+    rest=${line#*find: \'"$proc"/}
+    [ "$rest" = "$line" ] || [[ ! $rest =~ ^[0-9]+(/[^\']*)?\':\ (Permission\ denied|No\ such\ file\ or\ directory)$ ]] || continue
+    complaint=$line
+    break
+  done <"$err"
+  [ "$status" -le 1 ] || complaint=${complaint:-"find ended with status $status and printed nothing"}
+  if [ -n "$complaint" ]; then
+    printf 'port_holder: find exited %s reading %s: %s\n' "$status" "$proc" "$complaint" >&2
+    return 2
+  fi
+  [ -z "$listing" ] || mapfile -t links <<<"$listing"
+  for link in "${links[@]}"; do
+    pid=${link#"$proc"/}
+    pid=${pid%%/*}
+    [ -z "${seen[$pid]:-}" ] || continue
+    seen[$pid]=1
+    cmd=$(tr '\0' ' ' <"$proc/$pid/cmdline" 2>/dev/null) || continue
+    printf 'pid %s (%s)\n' "$pid" "$(printable "${cmd% }")"
+  done
+)
+
+# PORT_HOLDER_SECONDS: check_port's bound on port_holder, the shortest wait any start gives its
+# service (wait_for 30, the proxies and NATS), so naming a port's holder never takes longer than
+# starting what will hold it.
+PORT_HOLDER_SECONDS=30
 
 # check_port NAME PORT_KEY: refuse a port another process holds, naming it when this PID namespace
 # can see it, and saying that it cannot when it cannot. A port this namespace cannot see is most
@@ -488,18 +557,26 @@ port_holder() {
 # first, whoever holds it, a port inside the machine's ephemeral range, which any outgoing
 # connection may take as its source port before this process binds it.
 check_port() {
-  local name=$1 key=$2 p holders block
+  local name=$1 key=$2 p holders block cut="" look=0
+  local remedy="or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
   p=$(port "$key")
   if port_in_ephemeral "$p"; then
     die "port $p ($key, for $name) is inside this machine's ephemeral range $(ephemeral_range | tr ' ' '-') (ip_local_port_range), so any outgoing connection may take it as its source port before $name binds it; rerun stack.sh setup with no port variable set, which moves every recorded port inside that range to this root's block below it, or set ${PORT_VAR[$key]} to a port outside that range and rerun stack.sh setup with it set, then stack.sh start"
   fi
   port_open "$p" || return 0
-  holders=$(port_holder "$p")
+  holders=$(port_holder "$p" "$PORT_HOLDER_SECONDS") || look=$?
+  case $look in
+    0) ;;
+    3) cut=" (the look for the processes holding it stopped at its $PORT_HOLDER_SECONDS s bound, so others may hold it too)" ;;
+    *) return "$look" ;;
+  esac
   [ -n "$holders" ] &&
-    die "port $p ($key, for $name) is already in use by $holders, which is not this stack's; stop it and rerun stack.sh start, or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
+    die "port $p ($key, for $name) is already in use by $holders$cut, which is not this stack's; stop it and rerun stack.sh start, $remedy"
+  [ -z "$cut" ] ||
+    die "port $p ($key, for $name) is already in use, and the look for the process of this PID namespace that holds it stopped at its $PORT_HOLDER_SECONDS s bound before it found one; stop whatever holds it and rerun stack.sh start, $remedy"
   block=$(port_block "$LOADTEST_ROOT")
   [ "$p" = "$(default_port "$key" "$block")" ] ||
-    die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This port is not the default of this root's port block $block (stack.json records it, or ${PORT_VAR[$key]} sets it). Stop whatever holds it and rerun stack.sh start, or set ${PORT_VAR[$key]} to a port no one holds and rerun stack.sh setup with it set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup)"
+    die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This port is not the default of this root's port block $block (stack.json records it, or ${PORT_VAR[$key]} sets it). Stop whatever holds it and rerun stack.sh start, $remedy"
   die "port $p ($key, for $name) is already in use, and no process of this PID namespace holds it: another Legion role of this pod, or another PID namespace, may hold it, in the network namespace they share. This root is in port block $block of $PORT_BLOCKS (the block is the hash of $LOADTEST_ROOT modulo $PORT_BLOCKS), and a second root in block $block holds these same 10 ports. Stop that stack from the role that started it and rerun stack.sh start; or set the LOADTEST_*_PORT variables (${PORT_VAR[$key]} for this one) to ports no one holds and rerun stack.sh setup with them set, then stack.sh start (start reads the ports stack.json records, so a port variable takes effect only through setup); or move this stack to another LOADTEST_ROOT, which picks another block with probability $((PORT_BLOCKS - 1))/$PORT_BLOCKS, and run stack.sh setup and stack.sh start there"
 }
 
@@ -513,11 +590,25 @@ ports_of() {
 }
 
 start_postgres() {
-  running postgres && return 0
+  if running postgres; then
+    local preloads compression
+    preloads=$(sql postgres 'show shared_preload_libraries') || return 1
+    [[ $preloads =~ (^|,)[[:space:]]*(pg_textsearch|\"pg_textsearch\")[[:space:]]*(,|$) ]] ||
+      die "the running Postgres does not preload pg_textsearch. Run stack.sh stop, then stack.sh start."
+    compression=$(sql postgres 'show pg_textsearch.compress_segments') || return 1
+    [[ $compression == off ]] ||
+      die "the running Postgres runs with pg_textsearch.compress_segments '$compression', not off. Run stack.sh stop, then stack.sh start."
+    return 0
+  fi
   check_port postgres postgres
   local log=$LOGS/postgres.out
   # The postmaster takes its port on the command line, so a changed LOADTEST_PG_PORT needs no initdb.
-  spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)"
+  # Set the preload here for every owned start, regardless of the installation's sample config, and
+  # pg_textsearch's segment compression off, as production's Cloud SQL flag sets it: 1.5.1 cannot
+  # read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in
+  # 1.6.0), and an index holding one refuses every read until REINDEX.
+  spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
+    -c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   set_pid postgres "$(pid_of postgres)"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
@@ -562,12 +653,12 @@ listener_up() {
 
 # start_listener starts dev-oidc-issuer, the stand-in for Dispatch's service-account token issuer,
 # then the listener verifying its tokens. Dispatch presents the token the issuer writes and keeps
-# fresh (ISSUER_TOKEN_FILE) as its identity at the listener, the one the listener takes a send's
-# role mark from (ENVOY_DISPATCH_PRINCIPAL): without it Dispatch refuses every send for a `role:`
-# route, which the replay's role-routed issues make. The issuer serves a port the kernel picks,
-# which only the listener reads, and is stopped and started with it (stack.sh stop listener stops
-# both); its key lives in its memory, so a listener verifies only the tokens of the issuer started
-# beside it, and Dispatch reads the token file at each call.
+# fresh (ISSUER_TOKEN_FILE) as its identity at the listener, the one the listener takes every
+# send's source dispatch and a send's role mark from (ENVOY_DISPATCH_PRINCIPAL): without it
+# Dispatch refuses every send before it calls the listener. The issuer serves a port the kernel
+# picks, which only the listener reads, and is stopped and started with it (stack.sh stop listener
+# stops both); its key lives in its memory, so a listener verifies only the tokens of the issuer
+# started beside it, and Dispatch reads the token file at each call.
 ISSUER_AUDIENCE=envoy-listener-loadtest
 ISSUER_PRINCIPAL=system:serviceaccount:loadtest:dispatch
 issuer_url() { grep -o 'issuer listening url=[^ ]*' "$LOGS/issuer.out" | tail -n1 | cut -d= -f2-; }
@@ -787,31 +878,24 @@ build_dispatch_at() {
     "$patch_name" "$patch_sha" "$overlay"
 }
 
-# install_btree_gin builds btree_gin into the pgserver install where it is not there yet (the
-# comment on BTREE_GIN_FILES says why), and refuses a Postgres of another version, whose
-# headers the pinned source does not match.
-install_btree_gin() {
-  local share lib cc src entry name sum
+# check_pg_bindir: inspect the selected native installation without installing or changing files.
+# Its own pg_config locates the extensions. A system pg_config can name another major's files.
+check_pg_bindir() {
+  local tool share lib ext
+  for tool in postgres initdb pg_config psql pg_dump pg_restore; do
+    pg_tool "$PGBIN" "$tool" >/dev/null
+  done
   share=$("$PGBIN/pg_config" --sharedir)/extension
   lib=$("$PGBIN/pg_config" --pkglibdir)
-  [ -f "$share/btree_gin.control" ] && [ -f "$lib/btree_gin.so" ] && return 0
-  [ "$("$PGBIN/postgres" --version)" = "$PGSERVER_POSTGRES" ] ||
-    die "btree_gin's pinned source is for $PGSERVER_POSTGRES, and $PGBIN/postgres is $("$PGBIN/postgres" --version)"
-  cc=$("$PGBIN/pg_config" --cc)
-  command -v "$cc" >/dev/null || die "$cc is required (btree_gin is built from PostgreSQL's source)"
-  src=$PGDIR/btree_gin-16.2
-  mkdir -p -- "$src"
-  for entry in "${BTREE_GIN_FILES[@]}"; do
-    read -r name sum <<<"$entry"
-    curl -fsSL --max-time 60 -o "$src/$name" "$BTREE_GIN_SOURCE/$name" || die "fetch $BTREE_GIN_SOURCE/$name"
-    printf '%s  %s\n' "$sum" "$src/$name" | sha256sum -c --quiet - || die "$src/$name does not match its pinned sha256"
+  for ext in vector btree_gin pg_textsearch; do
+    if [ ! -f "$share/$ext.control" ] || [ ! -f "$lib/$ext.so" ]; then
+      die "the native Postgres in $PGBIN has no $ext extension ($share/$ext.control, $lib/$ext.so). Install PostgreSQL 18 with vector, contrib btree_gin and pg_textsearch 1.5.1 before setup. This stack does not modify that installation."
+    fi
   done
-  note "building btree_gin from PostgreSQL 16.2's source into $lib"
-  # shellcheck disable=SC2046 # pg_config prints the wheel's flags as one list of words.
-  "$cc" $("$PGBIN/pg_config" --cflags) $("$PGBIN/pg_config" --cflags_sl) -I"$("$PGBIN/pg_config" --includedir-server)" \
-    -shared -o "$lib/btree_gin.so" "$src/btree_gin.c" >"$LOGS/btree_gin.out" 2>&1 ||
-    die "building btree_gin failed; see $LOGS/btree_gin.out"
-  cp -- "$src/btree_gin.control" "$src"/btree_gin--*.sql "$share/"
+  if ! grep -Eq "^[[:space:]]*default_version[[:space:]]*=[[:space:]]*'1[.]5[.]1'[[:space:]]*(#.*)?$" \
+    "$share/pg_textsearch.control" || [ ! -f "$share/pg_textsearch--1.5.1.sql" ]; then
+    die "the native Postgres in $PGBIN must supply pg_textsearch 1.5.1 as its default version and $share/pg_textsearch--1.5.1.sql. This stack does not install or update extensions."
+  fi
 }
 
 # ---- commands ----------------------------------------------------------------------------------------
@@ -822,10 +906,13 @@ cmd_setup() {
     commit=$(resolve_commit "$LOADTEST_DISPATCH_COMMIT") || exit 1
   fi
   command -v go >/dev/null || die "go is required"
-  command -v uv >/dev/null || die "uv is required (Postgres comes from the pgserver wheel)"
   command -v jq >/dev/null || die "jq is required"
   [ -d "$ENVOY_SRC/cmd/dispatch" ] || die "LOADTEST_SRC=$SRC holds no packages/envoy/cmd/dispatch"
   [ -d "$DISPATCH_SRC/packages/envoy/cmd/dispatch" ] || die "LOADTEST_DISPATCH_SRC=$DISPATCH_SRC holds no packages/envoy/cmd/dispatch"
+  check_pg_bindir
+  local postgres_version
+  postgres_version=$("$PGBIN/postgres" --version)
+  note "$postgres_version"
   mkdir -p -- "$BIN" "$RUN" "$LOGS" "$PGDIR/log" "$STACK_HOME" "$ROOT/tmp" "$ROOT/runs"
 
   if [ -n "$commit" ]; then
@@ -863,16 +950,6 @@ cmd_setup() {
   [ -x "$BIN/nats-server" ] || die "no executable nats-server in $BIN after go install"
   note "$("$BIN/nats-server" --version)"
 
-  if [ ! -x "$PGBIN/postgres" ]; then
-    note "installing Postgres with pgvector (pgserver $PGSERVER_VERSION) into $PGDIR/venv"
-    export UV_CACHE_DIR=$ROOT/uv/cache UV_PYTHON_INSTALL_DIR=$ROOT/uv/python
-    uv venv -q --python 3.12 "$PGDIR/venv"
-    uv pip install -q --python "$PGDIR/venv/bin/python" "pgserver==$PGSERVER_VERSION"
-    [ -x "$PGBIN/postgres" ] || die "pgserver $PGSERVER_VERSION installed no $PGBIN/postgres"
-  fi
-  install_btree_gin
-  note "$("$PGBIN/postgres" --version)"
-
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
     note "initdb $PGDATA"
     env -i "${base_env[@]}" "$PGBIN/initdb" -D "$PGDATA" -U postgres --auth=trust -E UTF8 --locale=C >"$LOGS/initdb.out" 2>&1 ||
@@ -886,6 +963,8 @@ unix_socket_directories = ''
 max_connections = 800
 shared_buffers = 1GB
 fsync = on
+full_page_writes = on
+synchronous_commit = on
 track_commit_timestamp = on
 logging_collector = on
 log_directory = '$PGDIR/log'
@@ -896,12 +975,15 @@ log_line_prefix = '%m [%p] %a '
 EOF
   fi
   write_stack_json
+  # shellcheck disable=SC2016 # $b and $v belong to jq.
+  stack_set '.pg_bindir = $b | .postgres_version = $v' --arg b "$PGBIN" --arg v "$postgres_version"
   check_ephemeral_ports "$(recorded_ports)"
 }
 
 cmd_start() {
   need_stack
   [ -f "$PGDATA/PG_VERSION" ] || die "no Postgres data directory at $PGDATA; run stack.sh setup first"
+  check_pg_bindir
   # Every port a stopped process needs is checked before anything starts (check_port): free here,
   # and outside the range the kernel gives to outbound connections (a stack.json from before the
   # port base moved below that range still records one inside it, until a setup moves it).
@@ -1007,7 +1089,7 @@ cmd_seed() {
     return 0
   fi
   # This drops the template, seed.meta.json and seed.json below, and reaches seed-refs only after
-  # the 14 to 27 minutes of loadgen seed. A loadgen built from a checkout older than the references
+  # loadgen seed (historically 14 to 27 minutes on PG16). A loadgen older than the references
   # (README.md, "Before and after across commits") knows no seed-refs and would exit 2 there, with
   # the old seed already gone, so it is asked first.
   loadgen seed-refs -h >/dev/null 2>&1 ||
@@ -1025,10 +1107,10 @@ cmd_seed() {
   trap 'stop_one dispatch' EXIT
   LOADTEST_ENVOY_RTT='' start_dispatch "$LOGS/dispatch-seed.log"
 
-  note "seeding through Dispatch (14 to 27 min on 2 vCPU); log $LOGS/seed.log"
+  note "seeding through Dispatch (historical PG16 timing: 14 to 27 min on 2 vCPU); log $LOGS/seed.log"
   loadgen seed -out "$ROOT/seed.json" 2>&1 | tee "$LOGS/seed.log" >&2
 
-  note "writing production-shaped references (about 23 min on 2 vCPU); log $LOGS/seed-refs.log"
+  note "writing production-shaped references (historical PG16 timing: about 23 min on 2 vCPU); log $LOGS/seed-refs.log"
   loadgen seed-refs 2>&1 | tee "$LOGS/seed-refs.log" >&2
   if [ "$polls" = true ]; then
     note "writing the poll fixtures through Dispatch; log $LOGS/seed-polls.log"
@@ -1166,6 +1248,13 @@ cmd_status() {
 
 case ${1:-} in
   setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
+esac
+# Refuse a different installation or data major before a build or a database change.
+# stop/status remain available without PostgreSQL installed and on legacy roots.
+case ${1:-} in
+  setup | start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare)
+    check_pg_data "$PGBIN"
+    ;;
 esac
 case ${1:-} in
   stop | status | build-info | '') ;;

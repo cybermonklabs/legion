@@ -1,6 +1,6 @@
 package oauthstore_test
 
-//ci:reads packages/envoy/internal/cipher/store/migrations/0058_oauth_issuer_keys.up.sql TestIssuerKeysMigrationKeepsExistingCredentials reads it through os.ReadFile and applies it to a database put back to the schema before it
+//ci:reads packages/envoy/internal/cipher/store/migrations/0061_oauth_issuer_keys.up.sql TestIssuerKeysMigrationKeepsExistingCredentials reads it through os.ReadFile and applies it to a database put back to the schema before it
 
 import (
 	"bytes"
@@ -812,7 +812,7 @@ func TestRingSnapshotsAgeFromReadStart(t *testing.T) {
 	settled(t)
 }
 
-// TestIssuerKeysMigrationKeepsExistingCredentials: migration 0058 applied to a database that holds
+// TestIssuerKeysMigrationKeepsExistingCredentials: migration 0061 applied to a database that holds
 // the original singleton secret and a credential of each kind, written before it, keeps the
 // secret's bytes as the ring's key "initial", the stored request of every row byte for byte, and
 // each token's text valid under that key, and names "initial" as every row's signer. A broker
@@ -845,7 +845,7 @@ func TestIssuerKeysMigrationKeepsExistingCredentials(t *testing.T) {
 		}
 		before[writer.table] = raw
 	}
-	// Put back the schema before 0058, leaving the singleton and every credential's bytes.
+	// Put back the schema before 0061, leaving the singleton and every credential's bytes.
 	if _, err := pool.Exec(t.Context(), `alter table oauth_device_codes drop column signer_key_id;
 		alter table oauth_access_tokens drop column signer_key_id;
 		alter table oauth_narrowed_access_tokens drop column signer_key_id;
@@ -856,27 +856,27 @@ func TestIssuerKeysMigrationKeepsExistingCredentials(t *testing.T) {
 		drop table oauth_issuer_keys;`); err != nil {
 		t.Fatal(err)
 	}
-	migration, err := os.ReadFile("../store/migrations/0058_oauth_issuer_keys.up.sql")
+	migration, err := os.ReadFile("../store/migrations/0061_oauth_issuer_keys.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(t.Context(), string(migration)); err != nil {
-		t.Fatalf("apply 0058: %v", err)
+		t.Fatalf("apply 0061: %v", err)
 	}
 	afterSecret, err := oauthstore.New(pool).Secret(t.Context())
 	if err != nil || !bytes.Equal(secret, afterSecret) {
-		t.Fatalf("after 0058 the signer's secret is the singleton's bytes = %t, %v; want true", bytes.Equal(secret, afterSecret), err)
+		t.Fatalf("after 0061 the signer's secret is the singleton's bytes = %t, %v; want true", bytes.Equal(secret, afterSecret), err)
 	}
 	for table, raw := range before {
 		var after []byte
 		var signer string
 		if err := pool.QueryRow(t.Context(), "select request::text, signer_key_id from "+table).Scan(&after, &signer); err != nil || signer != "initial" || !bytes.Equal(raw, after) {
-			t.Fatalf("after 0058 %s's row is signed by %q with its request unchanged = %t, %v; want initial and true", table, signer, bytes.Equal(raw, after), err)
+			t.Fatalf("after 0061 %s's row is signed by %q with its request unchanged = %t, %v; want initial and true", table, signer, bytes.Equal(raw, after), err)
 		}
 	}
 	for _, token := range tokens {
 		if err := strategy.Enigma.Validate(t.Context(), token); err != nil {
-			t.Fatalf("a token written before 0058 no longer checks under the singleton's bytes: %v", err)
+			t.Fatalf("a token written before 0061 no longer checks under the singleton's bytes: %v", err)
 		}
 	}
 	if _, err := pool.Exec(t.Context(), `insert into oauth_access_tokens (signature, request_id, request, expires_at)

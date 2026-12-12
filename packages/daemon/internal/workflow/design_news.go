@@ -141,7 +141,7 @@ const (
 	// summary names that architect (NewsMember.Architect).
 	NewsYouAnswer NewsState = "you-answer"
 	// NewsWorkUnchanged is a member told nothing because no version it is owed changes anything of
-	// its work: each approved version differs from the version it took in decision blocks alone,
+	// its work: each approved version differs from the version it took in ask blocks alone,
 	// or in nothing at all (record.DesignChanges.WorkUnchanged). One state says both, because the
 	// reconcile raises such a member by one rule (the daemon's settlementOf) whatever mix of the
 	// two its steps hold, so its words must be true of each mix.
@@ -191,20 +191,21 @@ const (
 // gate as it stands at send (gateAtSend): the opened message while the standing gate is open,
 // naming the step approved last, and, where a gated step stands open on an ancestor's approval,
 // each such step with the approval it stands on (gateOpenedMessage); and the closed sentence,
-// naming the version that closed it, once a later version has (gateClosedSentence). tellGateMoved
-// writes both through the same two functions, so a merger's release reads the words its prompt
-// quotes, and news sent after the gate closed again says so.
+// naming the version that closed it, once a later version has, with the ending of its audience,
+// a merger's for a holder of merging (gateClosedSentence). tellGateMoved writes both through the
+// same two functions, so the gate sentence of a news task is the role message's own words, and
+// news sent after the gate closed again says so.
 //
 // To a holder it then names, for each step, the version pair as the version its phase last took,
 // the sections and the typed blocks that changed (requirements and the other non-check blocks for
-// spec and decisions, checks for criteria), or the reason the change list could not be read, and
+// spec, checks for criteria), or the reason the change list could not be read, and
 // the `dispatch doc-read` command that prints the new version. A section is a `##` section, named
 // by its heading, or a run of the text outside every section, named by where it stands
 // (sectionName). A step whose earlier version Dispatch's review history could not give is named
 // as the new version since a version the daemon could not read, with the reason that history
 // could not be read, and the same command. One closing sentence names the rule the role's prompt
 // carries for answering it. A holder whose every item changed nothing of the work
-// (record.DesignChanges.WorkUnchanged: decision blocks alone, or nothing at all) is told only that
+// (record.DesignChanges.WorkUnchanged: ask blocks alone, or nothing at all) is told only that
 // nothing its issue holds changed, and why, with no list and no rule, since there is nothing to
 // answer: that is the one news task of such a version, sent where the opening is owed to it.
 //
@@ -220,7 +221,8 @@ const (
 func RenderNews(news News) string {
 	var paragraphs []string
 	if news.OpeningOwed {
-		if sentence := gateAtSend(news.Tree, news.Steps, news.Gates); sentence != "" {
+		merger := news.Audience == record.AudienceHolder && news.Phase == phase.Merging
+		if sentence := gateAtSend(news.Tree, news.Steps, news.Gates, merger); sentence != "" {
 			paragraphs = append(paragraphs, sentence)
 		}
 	}
@@ -232,20 +234,21 @@ func RenderNews(news News) string {
 	return strings.Join(paragraphs, "\n\n")
 }
 
-// gateAtSend is the gate sentence of tree as gates stand now. The standing gate is closed when a
+// gateAtSend is the gate sentence of tree as gates stand now, to a merger where merger is set and
+// to any other phase holder or an architect where it is not. The standing gate is closed when a
 // step the tree is gated on holds a row that is not open (classify.StandingGate, the predicate the
-// merger's hold reads too), and the sentence names that row's latest version, the one with its
-// reviewer. Otherwise it is open, and the sentence is the opened message of the approval that
+// merger's start hold reads too), and the sentence names that row's latest version, the one with
+// its reviewer. Otherwise it is open, and the sentence is the opened message of the approval that
 // opened it: the row whose approval Dispatch recorded last (record.EventMark.After), the later
 // step in the tree's order where the marks cannot tell, with each step that stands open on an
 // ancestor's approval (basisStepsOf), as tellGateMoved says it (gateOpenedMessage), naming an
 // approval of a version below the latest as one Dispatch reports current for the latest
 // (dispatch://INFRA-6065 R3). It reads the gate that holds work (record.GateOpen) rather than the
 // standing told, so a task sent while a version owes its digest says the gate is closed, as the
-// merger's hold holds it then. It is "" when no row holds an approval, which says nothing.
-func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate) string {
+// merger's start hold holds it then. It is "" when no row holds an approval, which says nothing.
+func gateAtSend(tree string, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate, merger bool) string {
 	if held, closed := classify.StandingGate(steps, gates); closed {
-		return gateClosedSentence(tree, held.Step.OrSpec(), held.ArtifactID, held.LatestVersion)
+		return gateClosedSentence(tree, held.Step.OrSpec(), held.ArtifactID, held.LatestVersion, merger)
 	}
 	var opened record.DesignGate
 	var openedStep record.DesignStep
@@ -293,23 +296,23 @@ func holderNews(news News) []string {
 
 // nothingChanged is the words that tell a holder an item's new version changed nothing its issue
 // holds (record.DesignChanges.WorkUnchanged), and why: the new version holds the same text as the
-// version its phase took, or differs from it in decision blocks alone. It names no change list:
+// version its phase took, or differs from it in ask blocks alone. It names no change list:
 // such an item has none.
 func nothingChanged(item NewsChange) string {
 	changes := item.Changes
-	why := "differs from it only in decision blocks"
+	why := "differs from it only in ask blocks"
 	if changes.Unchanged {
 		why = fmt.Sprintf("holds the same text as version %d", changes.From)
 	}
 	return fmt.Sprintf("%s Version %d of its %s document (%s) %s.", nothingChangedSince(changes.From), changes.To, item.Step, changes.ArtifactID, why)
 }
 
-// holderRule is the closing paragraph of a holder's news: the rule its role's prompt carries for
-// answering it. The architect holding an issue in accepting answers by its sign-off or a move
-// back to back, the phases a move back of the issue reaches (MoveBackTargets, acceptingAnswer). The
-// planner revises its plan in place when it is stale, since the plan is its own work wherever its
-// task places its step (prompts/go/planner.md), and comments when it is current. Every other phase
-// worker moves back when its work is stale, and comments when it is current.
+// holderRule is the closing paragraph of a holder's news: the rule for answering it. The architect
+// holding an issue in accepting answers by its sign-off or a move back to back, the phases a move
+// back of the issue reaches (MoveBackTargets, acceptingAnswer). The planner revises its plan in
+// place when it is stale, since the plan is its own work wherever its task places its step, and
+// comments when it is current. Every other phase worker moves back when its work is stale, and
+// comments when it is current.
 func holderRule(issue string, p phase.Phase, back []phase.Phase) string {
 	switch p {
 	case phase.Accepting:
@@ -387,7 +390,7 @@ func architectNews(news News) []string {
 			basis := basisWords(news.Gates, item)
 			line := fmt.Sprintf("- The %s document (%s): %s.%s", item.Step, item.artifact(), pairWords(item, taker, basis != ""), basis)
 			if item.Changes.WorkUnchanged() {
-				why := "Only its decision blocks changed"
+				why := "Only its ask blocks changed"
 				if item.Changes.Unchanged {
 					why = fmt.Sprintf("It holds the same text as version %d", item.Changes.From)
 				}
@@ -476,7 +479,7 @@ func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGat
 	case NewsYouAnswer:
 		return fmt.Sprintf("%s. You hold it in accepting, so you answer it yourself: read what changed, then %s.", owes, acceptingAnswer("it", member.Back))
 	case NewsWorkUnchanged:
-		return "told nothing: the approved version holds the same text as the one it took, apart from decision blocks."
+		return "told nothing: the approved version holds the same text as the one it took, apart from ask blocks."
 	case NewsNotConcerned:
 		return "told nothing: only the root's checks changed, and they are the root's alone to prove."
 	case NewsAlreadyTaken:
@@ -650,7 +653,7 @@ func ordinal(n int) string {
 
 // blockLines names the typed blocks of step's document that changed, one line for each type in
 // the order the types first appear: the checks of the Verification document (criteria), and
-// every other block of the spec and the decisions document. A block's id is the document's own
+// every other block of the spec. A block's id is the document's own
 // text, so it is quoted (%q), as a heading is (headingName).
 func blockLines(step record.DesignStep, blocks []record.BlockChange) []string {
 	var types []string
@@ -688,7 +691,7 @@ func blockKind(blockType string) string {
 }
 
 // workUnchanged says whether no item changed anything of the work
-// (record.DesignChanges.WorkUnchanged): each changed decision blocks alone, or nothing at all.
+// (record.DesignChanges.WorkUnchanged): each changed ask blocks alone, or nothing at all.
 func workUnchanged(items []NewsChange) bool {
 	for _, item := range items {
 		if !item.Changes.WorkUnchanged() {

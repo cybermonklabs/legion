@@ -1,11 +1,11 @@
 /** `bun e2e/read-token-live.ts`: the live proof that the read-only tokens a running secrets broker
  *  mints read a running Dispatch and write nothing. Dispatch serves a read-only token on every GET
  *  route it classes as a read (each route's Read, in its file under
- *  packages/envoy/internal/dispatch/api)
- *  and answers it 403 READ_ONLY_TOKEN on every other route and on GET /ws/live. It answers one
- *  that carries a cut as of that cut on every read that answers `as_of`, and GET /api/v1/whoami
- *  and GET /api/v2/me name the cut; every other read, each other /api/v2 read among them, and GET
- *  /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Four tokens show it:
+ *  packages/envoy/internal/dispatch/api) and on caller-introspection routes, currently
+ *  GET /api/v2/openapi. Other routes and GET /ws/live answer 403 READ_ONLY_TOKEN. A token that
+ *  carries a cut reads at the cut on every read that answers `as_of`; GET /api/v1/whoami and
+ *  GET /api/v2/me name the cut, and caller-introspection routes answer with no cut. Other reads
+ *  and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Four tokens show it:
  *
  *  - The read entry's (BROKER_EXCHANGE_READ_ACCOUNTS). Its pod's trade asks for no scope and gets
  *    the scope `read` alone, with no person and no project. It reads the issue and is refused a
@@ -104,6 +104,8 @@ const accessTokenType = "urn:ietf:params:oauth:token-type:access_token";
 /** How far the introspection answer's `exp` may be from the expiry the trade's answer gave: the
  *  client counts `expires_in` from its own clock, once the answer is read. */
 const expirySlackS = 5;
+/** How far a machine login's credential creation time may be from the script's clock, in seconds. */
+const credentialTimeSlackS = 60;
 
 /** `name`'s value, trimmed, or a refusal that says where it comes from. */
 function required(name: string, from: string): string {
@@ -406,7 +408,10 @@ async function machineReadToken(
 
 /** Introspects `token` at the broker as the caller "dispatch" does, and reports the answer against
  *  the golden answer `kind`, its placeholders filled in with the holder key's thumbprint, this
- *  run's session and the expiry the trade answered. */
+ *  run's session and the expiry the trade answered. Also reports `valid_for` against the earliest
+ *  of eight seconds, the expiry less a second and any not-held deadline, rounded down on the
+ *  script's clock. For a machine login, `credential_created_at` must be a whole number within a
+ *  minute of now before it is put into the wanted answer. */
 async function introspects(
   what: string,
   brokerUrl: string,
@@ -464,6 +469,21 @@ async function introspects(
     })
   );
   if (validityMatches) want.valid_for = validFor;
+  if (kind === "machine-login" || kind === "machine-login-with-a-cut") {
+    // credential_created_at is this run's own, held to a minute of now as the Go fixture holds it.
+    const made = answer.credential_created_at;
+    const madeMatches =
+      typeof made === "number" &&
+      Number.isInteger(made) &&
+      Math.abs(made - Date.now() / 1000) <= credentialTimeSlackS;
+    report(
+      `POST /v1/oauth/introspect [${what}] credential time`,
+      madeMatches,
+      `credential_created_at=${String(made)}`,
+      `an integer within ${credentialTimeSlackS} seconds of now`
+    );
+    if (madeMatches) want.credential_created_at = made;
+  }
   const differ = [...new Set([...Object.keys(want), ...Object.keys(answer)])]
     .filter((name) => JSON.stringify(want[name]) !== JSON.stringify(answer[name]))
     .sort();

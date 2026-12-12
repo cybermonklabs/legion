@@ -160,7 +160,7 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 	if err != nil || !minted {
 		return releasedName{}, false, nil
 	}
-	if err := azureApproval(g, secretType); err != nil {
+	if err := m.azureApproval(g, served, secretType); err != nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}
 	reader := m.Minters[secretType].Metadata

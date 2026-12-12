@@ -139,14 +139,17 @@ func (e *narrowerError) Unwrap() error { return e.broad }
 //
 // An answer is retained until its deadline: the moment the introspection that produced it was
 // sent plus its validity (Introspection.ValidFor, at most oauthwire.MaxValidFor), on the
-// verifier's elapsed clock (Verifier.known). A token the broker revokes is so admitted at most
-// that validity after the last introspection sent before the revocation, however long that
-// introspection took to answer. With single-flight, the sustained introspection rate is the
-// number of distinct live tokens divided by their validity. The address bucket
-// (DefaultAddressLimit) does not bound that rate: a live token's introspection gives back the
-// request it took (Verifier.known). The broker spends its independent introspection bucket
-// before verifying the caller: 2,800 requests a second, burst 22,400, per source address and
-// process (internal/cipher/api/limits.go, DefaultIntrospectionLimit).
+// verifier's elapsed clock (Verifier.known). A token the broker revokes, a read-only one
+// included, is so admitted at most that validity after the last introspection sent before the
+// revocation, however long that introspection took to answer. This bounds token resolution, not
+// when an open socket closes: Dispatch's whileCallerResolves checks sockets on StreamHeartbeat,
+// and an answer reaching its deadline does not itself close a socket. With single-flight, the
+// sustained introspection rate is the number of distinct live tokens divided by their validity.
+// The address bucket (DefaultAddressLimit) does not bound that rate: a live token's
+// introspection gives back the request it took (Verifier.known). The broker spends its
+// independent introspection bucket before verifying the caller: 2,800 requests a second, burst
+// 22,400, per source address and process (internal/cipher/api/limits.go,
+// DefaultIntrospectionLimit).
 const CacheCapacity = 44_000
 
 // DefaultAddressLimit is the introspection bucket each source address (Options.Address) has of
@@ -237,9 +240,9 @@ type Caller struct {
 	// ProjectScopePublic only comes beside a Service and no Person.
 	ProjectScope string
 	// Consented is non-nil exactly for a consented token: callerOf copies the token's scopes here,
-	// an empty approval included, and shapeOf admits that shape only when every word is
-	// consentable. SignIn is then the sign-in it was traded from (oauthwire.Introspection.SignIn),
-	// never empty (consentedToken), and empty for every other token; Principal reads both.
+	// an empty approval included. SignIn is then the sign-in it was traded from
+	// (oauthwire.Introspection.SignIn), never empty (consentedToken), and empty for every other token;
+	// Principal reads both.
 	Consented []string
 	SignIn    string
 	// ReadOnly is true exactly when the verifier accepted a read-only token (shapeReadOnly,
@@ -247,8 +250,8 @@ type Caller struct {
 	// decides which of its routes the caller may call; it writes none of them.
 	ReadOnly bool
 	// ResultsOnly is true exactly when the verifier accepted a results token (shapeResults,
-	// Options.ServesResults). The service holds the caller to the routes that write a result of
-	// the one project of Projects for the run CI names, and no other.
+	// Options.ServesResults). Dispatch admits the caller on its results list and on
+	// caller-introspection routes. Results writes are held to the one project and the run CI names.
 	ResultsOnly bool
 	// CI is the run a results token was minted for, read whole from the broker's answer, and nil
 	// on every Caller that is not ResultsOnly. What the caller may write is held to this run: its
@@ -268,8 +271,8 @@ type Caller struct {
 	// passed holds for no time, which every check answers ErrStandingLapsed (Exhausted).
 	NotHeldUntil time.Time
 	// ApproveOnly is true exactly when the verifier accepted an approve-only token
-	// (shapeApproveOnly, Options.ServesApproveOnly). The service holds the caller to the routes
-	// that settle what a person settles.
+	// (shapeApproveOnly, Options.ServesApproveOnly). Dispatch holds the caller to the routes
+	// that settle what a person settles (the approve list) and the caller-introspection routes.
 	ApproveOnly bool
 	// Approve is true only for an ordinary person approve token: one scope word person and
 	// one scope word approve under project scope person, with a person and no service, cut or run.
@@ -345,8 +348,8 @@ type Options struct {
 	// ServesResults admits a results token (Caller.ResultsOnly), with its run (Caller.CI). Only a
 	// service whose route list names the routes that write a result may set it.
 	ServesResults bool
-	// ServesApproveOnly admits an approve-only token (Caller.ApproveOnly). Only Dispatch sets it,
-	// whose approve list names the routes such a caller may call.
+	// ServesApproveOnly admits an approve-only token (Caller.ApproveOnly). Only Dispatch sets it:
+	// it admits the token on the approve list's routes and caller-introspection routes.
 	ServesApproveOnly bool
 }
 

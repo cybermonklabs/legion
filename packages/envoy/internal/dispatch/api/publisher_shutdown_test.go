@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,7 +39,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			if err != nil {
 				t.Fatalf("connect the publisher: %v", err)
 			}
-			t.Cleanup(publisher.Close)
+			testcleanup.Add(t, publisher.Close)
 			testwait.Eventually(t, "the publisher to finish its initial stream setup", func() bool {
 				return publisher.HookedConnectionEvents() != 0
 			})
@@ -72,7 +73,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				<-settling // The detached join must still wait for work after the publish.
 			}
 			if row.detached {
-				served.detached.goDetached(run)
+				served.detached.Go(run)
 			} else {
 				go run()
 			}
@@ -97,7 +98,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 			}()
 			if row.detached {
 				id := testwait.Receive(t, "the shutdown wait to start", waiting)
-				awaitParked(t, "the shutdown wait", id, "chan receive", "(*backgroundWork).wait", func() string {
+				awaitParked(t, "the shutdown wait", id, workWaitState, "duty.(*Work).Wait", func() string {
 					select {
 					case <-continued:
 						return "shutdown skipped the detached delivery"

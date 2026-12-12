@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "proof",
+    srcs = [
+        "proof.go",
+        "sign.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/proof",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/jws",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "proof_test",
+    srcs = [
+        "compact_test.go",
+        "proof_test.go",
+    ],
+    embed = [":proof"],
+    deps = [
+        "//packages/envoy/internal/cipher/jws/jwstest",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+    ],
+)

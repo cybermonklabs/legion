@@ -82,6 +82,7 @@ func closeTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, id, key, 
 // opening of its design gate starts its own first phase on that row. The cap is full and holds
 // nothing back: the promotion writes no row at all.
 func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -89,7 +90,7 @@ func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
 	before := slots(t, pool)
 
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: "LEGION-100", ArtifactID: "artifact-1",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}})
+		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
 
 	if got := issue(t, pool, "LEGION-100"); got.Phase != phase.Planning {
 		t.Fatalf("the root at its gate's opening = %#v, want its first phase started on the row it already held", got)
@@ -101,6 +102,7 @@ func TestAnOpenedGateStartsTheFirstPhaseWithNoNewRow(t *testing.T) {
 // phase's start is delivered with no row free: the row the issue already holds is what releases
 // that start (record.SuperviseRequest.NeedsSlot), so the line is never asked for one.
 func TestAFinishedPhaseStartsTheNextOneWithNoNewRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -133,6 +135,7 @@ func TestAFinishedPhaseStartsTheNextOneWithNoNewRow(t *testing.T) {
 // accepting, where an issue holds none (record.KeepsSlot), so the row that frees is that
 // second tree's and no other.
 func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -166,6 +169,7 @@ func TestAReleasedChildWaitsForAFreeRow(t *testing.T) {
 // accepting gives the row back, and a step after accepting whose phase keeps a slot waits for one
 // again.
 func TestAnIssueThatHoldsNoRowWaitsOnceAfterTheChange(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 2)
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -215,6 +219,7 @@ func TestAnIssueThatHoldsNoRowWaitsOnceAfterTheChange(t *testing.T) {
 // resumeSlottedWorkers, record.AtWork). This merging issue has no live binding, so the repair
 // reaches it without a slot (record.KeepsSlot).
 func TestAMergingIssueStartsItsMerger(t *testing.T) {
+	t.Parallel()
 	const root, key = "LEGION-820", "LEGION-821"
 	pool := migratedPool(t)
 	seedTreeAndMember(t, pool, root, key, phase.Merging, 1, false)
@@ -246,6 +251,7 @@ func TestAMergingIssueStartsItsMerger(t *testing.T) {
 // and it takes the next row that frees. The cap is one row, the second tree holds it, and the
 // root above both members stands in accepting holding none.
 func TestAnIssueSentBackFromItsMergeStandsAtTheFrontOfTheLine(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-100", "A")
@@ -281,6 +287,7 @@ func TestAnIssueSentBackFromItsMergeStandsAtTheFrontOfTheLine(t *testing.T) {
 // hold took it out of owes nothing by the time the line is judged, so the line offers it no row
 // and no worker of it starts — even with a row free.
 func TestAHeldIssueOwesNoStartSoTheLineOffersItNoRow(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	seedSlotted(t, pool, "LEGION-100", "A")

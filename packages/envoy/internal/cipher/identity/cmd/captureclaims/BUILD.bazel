@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "captureclaims_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/identity/cmd/captureclaims",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/redact",
+    ],
+)
+
+go_binary(
+    name = "captureclaims",
+    embed = [":captureclaims_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "captureclaims_test",
+    srcs = [
+        "boundary_test.go",
+        "main_test.go",
+    ],
+    embed = [":captureclaims_lib"],
+    deps = [
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
+    ],
+)

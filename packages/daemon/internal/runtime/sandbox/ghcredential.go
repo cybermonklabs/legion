@@ -140,17 +140,33 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 		cacheReads[cache] = token
 		return token
 	}
-	holders, holdersErr := r.slotHolders(ctx)
+	// The slot holders are read for the issues of the issue pods this tick refreshes alone, each
+	// pod's exact key from its workspace-init (provisionedIssue): the controller's pod refreshes its
+	// one configured role, which needs no stored holder. The pods are listed once, for that read and
+	// for the walk that refreshes them.
+	pods := r.pods.GetStore().List()
+	var issues []string
+	for _, obj := range pods {
+		pod := obj.(*corev1.Pod)
+		if !refreshable(pod) {
+			continue
+		}
+		if issue, provisioned := provisionedIssue(pod.Spec); provisioned {
+			issues = append(issues, issue)
+		}
+	}
+	slices.Sort(issues)
+	holders, holdersErr := r.slotHolders(ctx, slices.Compact(issues))
 	if holdersErr != nil {
 		r.log.Warn("sandbox runtime: github credential refresh cannot read the stored claims; issue pods keep their tokens until the next tick", "err", holdersErr)
 	}
-	for _, obj := range r.pods.GetStore().List() {
+	for _, obj := range pods {
 		pod := obj.(*corev1.Pod)
-		kind, err := podKindOf(pod.Labels)
-		if err != nil {
+		if !refreshable(pod) {
 			continue
 		}
-		if phase := pod.Status.Phase; (phase != corev1.PodPending && phase != corev1.PodRunning) || pod.DeletionTimestamp != nil {
+		kind, err := podKindOf(pod.Labels)
+		if err != nil {
 			continue
 		}
 		owner := metav1.GetControllerOf(pod)
@@ -183,6 +199,13 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			return readCacheToken(repo, cache, bootToken)
 		})
 	}
+}
+
+// refreshable is whether the GitHub credential refresh walks pod: it is Pending or Running, and
+// not being deleted.
+func refreshable(pod *corev1.Pod) bool {
+	phase := pod.Status.Phase
+	return (phase == corev1.PodPending || phase == corev1.PodRunning) && pod.DeletionTimestamp == nil
 }
 
 // refreshProvisioningToken updates the provisioning Secret of pod, owned by the Sandbox with uid,
@@ -469,7 +492,10 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 // creation, and the kubelet rewrites that file in place when the Secret changes, so a pair
 // configured after the pod started reaches the wrappers in it without the pod being replaced.
 // What a pod created before the file existed lacks is the projection item itself, which no
-// Update can add and the drift check replaces the pod for (movedGhDirs).
+// Update can add and the drift check replaces the pod for (movedGhDirs). The deployment's trusted
+// list (PrepushRepositoriesKey, ghconfig.PrepushRepositoriesFile) is rewritten the same way where
+// it differs, so a daemon restarted under another list reaches every kept pod that projects it;
+// a pod that projects none reads none until its next pod, and no drift replaces it for that.
 //
 // bundles is the tick's memo for a refresh and r.newGitHubBundles() for a launch. Slots of one
 // App and repository share a bundle within that memo. The controller's bundle is fetched by
@@ -532,6 +558,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		pairs := ghconfig.RenderPairs(bundle.Pairs)
 		stalePairs := string(secret.Data[GitHubPairsKey]) != pairs
+		stalePrepush := string(secret.Data[PrepushRepositoriesKey]) != r.prepushRepositories
 		// A record of the same role stays with the generation that took it. For a later
 		// generation, the refresher then falls back to the stored role, which is the same.
 		record := false
@@ -539,7 +566,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			_, was, ok := readLaunched(secret.Annotations[launchedRoleAnnotation])
 			record = !ok || was != write.launched.role
 		}
-		if len(changed) == 0 && !stalePairs && !record {
+		if len(changed) == 0 && !stalePairs && !stalePrepush && !record {
 			return wrote, role, nil
 		}
 		for _, dir := range changed {
@@ -547,6 +574,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			secret.Data[GitHubHostsKey(dir)], secret.Data[GitHubConfigKey(dir)] = []byte(rendered.Hosts), []byte(rendered.Config)
 		}
 		secret.Data[GitHubPairsKey] = []byte(pairs)
+		secret.Data[PrepushRepositoriesKey] = []byte(r.prepushRepositories)
 		if record {
 			if secret.Annotations == nil {
 				secret.Annotations = map[string]string{}
@@ -558,13 +586,13 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			return err
 		})
 		if err == nil {
-			if len(changed) > 0 || stalePairs {
+			if len(changed) > 0 || stalePairs || stalePrepush {
 				message := "sandbox runtime: github credential refreshed"
 				if write.launched != nil {
 					message = "sandbox runtime: a launch wrote its slot's github credential"
 				}
 				r.log.Info(message, "sandbox", pod.Name, "slot", slot, "role", role, "app", written.App,
-					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs)
+					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs, "prepushRepositories", stalePrepush)
 			}
 			return wrote, role, nil
 		}
@@ -619,9 +647,14 @@ type slotHolder struct {
 	generation uint64
 }
 
-// slotHolders reads the stored claims once and indexes them by Sandbox name and slot.
-func (r *Runtime) slotHolders(ctx context.Context) (map[slotKey]slotHolder, error) {
-	claims, err := r.store.Claims(ctx)
+// slotHolders reads the stored claims of issues once, in any state (a retired holder's stored role
+// and generation still decide its slot's credential), and indexes them by Sandbox name and slot.
+// No issue named reads nothing.
+func (r *Runtime) slotHolders(ctx context.Context, issues []string) (map[slotKey]slotHolder, error) {
+	if len(issues) == 0 {
+		return map[slotKey]slotHolder{}, nil
+	}
+	claims, err := r.store.IssuesClaims(ctx, r.project, issues)
 	if err != nil {
 		return nil, err
 	}

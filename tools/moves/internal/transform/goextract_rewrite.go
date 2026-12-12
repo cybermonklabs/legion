@@ -84,7 +84,7 @@ func (e *extraction) generate(ctx context.Context) ([]gitx.Edit, error) {
 	}
 	e.checkDestination(out)
 	if len(e.findings) > 0 {
-		return nil, e.x.refuse(e.findings)
+		return nil, e.x.refuse(ctx, e.findings)
 	}
 
 	var edits []gitx.Edit

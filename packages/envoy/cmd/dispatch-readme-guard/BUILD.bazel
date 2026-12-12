@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dispatch-readme-guard_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/dispatch-readme-guard",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "dispatch-readme-guard",
+    embed = [":dispatch-readme-guard_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dispatch-readme-guard_test",
+    srcs = ["main_test.go"],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/cmd/dispatch:README.md",  # keep
+    ],
+    embed = [":dispatch-readme-guard_lib"],
+    # Its Git tests read the real checkout through testcheckout, outside the runfiles tree.
+    tags = ["no-sandbox"],  # keep
+    deps = ["//packages/envoy/testcheckout"],
+)

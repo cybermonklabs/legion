@@ -136,7 +136,7 @@ const rereadListenWait = 5 * time.Second
 // bind: a select of the issuer ring's signer (the one-row oauth_issuer_generation joined to its
 // key in oauth_issuer_keys), and on a fresh database, whose ring has no signer yet, an insert ...
 // on conflict do nothing into the one-row oauth_provider_secret, whose trigger writes the ring's
-// first key and generation (migration 0058), and the same select again. It needs a bound of its
+// first key and generation (migration 0061), and the same select again. It needs a bound of its
 // own because it runs on serving, which no signal cancels - a pod the load balancer may already
 // be sending requests to has to drain rather than die mid-request - and a hang there is a pod
 // holding a bound listening socket with no srv.Serve behind it until the kubelet's SIGKILL at the
@@ -157,6 +157,12 @@ const rereadListenWait = 5 * time.Second
 // itself, and asserts a margin rather than a duration.
 const oauthSecretTimeout = 10 * time.Second
 
+// oauthSecretReadTimeout is oauthSecretTimeout in the broker's time unit (config.Config.TimeUnit):
+// 10 s where no test sets BROKER_TEST_SECOND, and ten of its units where one does.
+func oauthSecretReadTimeout(cfg config.Config) time.Duration {
+	return time.Duration(oauthSecretTimeout/time.Second) * cfg.TimeUnit()
+}
+
 // clientCheckInterval is how often the broker asks its sign-in provider whether that provider
 // still accepts the broker's own client, after the pass it takes at boot. An hour is what the
 // answer is worth: a client is deleted or its secret rotated by a person doing it deliberately,
@@ -170,8 +176,8 @@ func main() {
 	// A subcommand is read before flag.Parse, and serves nothing: it is the whole of what this
 	// process does. Reading it here is what makes an older image refuse `broker end-sessions`
 	// rather than fall through to serving - and so to migrating the database - when a
-	// deployment asks it for a subcommand it does not have (cmd/dispatch/main.go's own
-	// precedent, runSubcommand there).
+	// deployment asks it for a subcommand it does not have (cmd/dispatch's own precedent:
+	// prepareStartup in cmd/dispatch/startup_preflight.go calls runSubcommand first).
 	if len(os.Args) > 1 {
 		os.Exit(runSubcommand(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
 	}
@@ -233,6 +239,7 @@ func main() {
 	// run's, so a production start that names any of them is refused here rather than running
 	// a broker that mints against a stand-in or dials an address no production proxy may.
 	fatal(refuseAirlockTestSettingsInProduction(cfg, storeBackend))
+	fatal(refuseTestTimeUnitInOrdinaryBuild(cfg, testTimeUnitAllowed))
 	// And the NATS writer hold's switch, in the same breath: BROKER_NATS_HOLD_READ on without the
 	// operator who writes the hold row, or without the keys it is signed by, would have the auth
 	// service refuse every client of the hub for good, so it refuses this start instead, before
@@ -380,8 +387,9 @@ func main() {
 
 	// The secret store, opened by its registry entry and logged with how it signs in, so an
 	// operator reads it from the log: the AWS SDK's credential chain, Application Default
-	// Credentials, or the memory secrets file.
-	opened, err := storeBackend.OpenStore(ctx, cfg.Secrets)
+	// Credentials, or the memory secrets file. It is lent the broker's logger, the database every
+	// replica shares, where a store keeps what all of them count together, and the broker's clock.
+	opened, err := storeBackend.OpenStore(ctx, cfg.Secrets, secretstore.OpenEnv{Log: slog.Default(), Database: st.SecretStoreDatabase(), Now: time.Now})
 	fatal(err)
 	if opened.Close != nil {
 		defer opened.Close()
@@ -412,7 +420,7 @@ func main() {
 	// member is served as one and everyone else is refused 503 MEMBER_KIND_UNCHECKABLE, as before,
 	// and its hold in person_standing, which the hold gate answers from; and it keeps each project
 	// answer in project_standing for the request machine's person rule (projectaccess.Client.Keep).
-	projectClient, projectRepositories := projectAccessClients(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile)
+	projectClient, projectRepositories := projectAccessClients(cfg.ProjectAccessURL, cfg.ProjectAccessTokenFile, cfg.ProjectAccessTestFailureTTL)
 	var projectAccess projectaccess.Access
 	if projectClient != nil {
 		projectClient.Keep(st, slog.Default(), registry)
@@ -426,20 +434,11 @@ func main() {
 	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
 	loader := policyLoader(cfg, secretStore, profiles, registry, groupReader)
 	loader.ProjectChecks = projectAccess != nil
-	// The broker's identity providers (internal/cipher/identity/boot), one registry built from the
-	// settings each provider reads: the issuers whose key sets it reads, once each, the pod
-	// verifiers, the API's and the NATS auth service's caller verifiers, the RFC 8693 exchange's
-	// token types and decisions, the readers of the subjects and principals enrollment and
-	// requests act on, and the listed identities the request machine reads the project an
-	// operator's entry maps a pod's or a machine's account to from, the same entries the exchange
-	// mints from (exchange.Set.MappedProjects), so a token and a release cannot disagree on a
-	// credential's project. Every issuer it trusts is read here, before the bind, so an issuer
-	// that cannot be discovered refuses the boot before a socket is bound.
-	//
-	// Discovery is bounded: an issuer that accepts the connection and never answers refuses the
-	// boot instead of hanging it with no health endpoint serving.
 	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
 	fatal(err)
+	// The URL of the first issuer of BROKER_K8S_OIDC_ISSUER, written into each Kubernetes row that
+	// records no issuer before anything reads one (recordFirstIssuer).
+	fatal(recordFirstIssuer(ctx, st, identities.Issuers))
 	pod := identities.Pods
 	// config.Load parsed BROKER_NATS_SERVICES (cfg.NATS.Services); a broker that runs no NATS auth
 	// service still answers its edge listeners' entries at GET /v1/project-repositories.
@@ -542,11 +541,10 @@ func main() {
 	// on port 0 reads each one's own metrics address from its own log.
 	slog.Info("broker metrics listening", "addr", started.MetricsListener.Addr().String())
 
-	// A local stack's BROKER_LEASE_TEST_SECONDS stands in for BROKER_LEASE_SECONDS where it is set.
-	lease, sweep := time.Duration(cmp.Or(cfg.LeaseTestSeconds, cfg.LeaseSeconds))*time.Second, time.Duration(cfg.SweepSeconds)*time.Second
+	lease := time.Duration(cfg.LeaseSeconds) * cfg.TimeUnit()
 	exchangePolicy := identities.Registry.Policy()
 	enr := &enroll.Service{
-		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod,
+		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Projects: projectAccess,
 	}
@@ -559,6 +557,7 @@ func main() {
 	dispatch := judgeDispatch(cfg)
 	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
+	reqMachine.Issuers = identities.Issuers
 	// The model judge, on ctx rather than on serving: a run writes a grant, so an in-flight one
 	// has to end at the first SIGTERM, before the drain, leaving its request pending for the
 	// person who decides it today rather than approving it while the pod is going away.
@@ -587,10 +586,11 @@ func main() {
 	// callers see a reset connection. The signal is still read, by <-ctx.Done() below, which the
 	// moment this boot finishes begins the drain it asked for. What no signal cancels still has
 	// to be bounded, though, because nothing is serving the socket this pod has already bound:
-	// oauthSecretTimeout is that bound, and its own comment says what it is sized against. Secret
-	// makes the issuer key ring's first key on a database that has none, and the provider is given
-	// no key: each request reads the ring's committed signer itself (oauthstore.Store.PinIssuer).
-	secretCtx, cancelSecret := context.WithTimeout(serving, oauthSecretTimeout)
+	// oauthSecretReadTimeout is that bound, oauthSecretTimeout where no test time unit is set, and
+	// oauthSecretTimeout's comment says what it is sized against. Secret makes the issuer key
+	// ring's first key on a database that has none, and the provider is given no key: each request
+	// reads the ring's committed signer itself (oauthstore.Store.PinIssuer).
+	secretCtx, cancelSecret := context.WithTimeout(serving, oauthSecretReadTimeout(cfg))
 	_, err = oauthStore.Secret(secretCtx)
 	cancelSecret()
 	fatal(err)
@@ -619,12 +619,12 @@ func main() {
 		slog.Info("hold of refused people", "state", "off", "reason", "BROKER_PROJECT_ACCESS_URL is not set")
 	}
 	logPodRegistrars(cfg, identities)
-	// Every claim on a session name, the exchange's and an enrollment's alike, is BindSession's,
-	// and it reads two things off the store: the pairs of BROKER_SESSION_ACCOUNT_PAIRS, either of
-	// whose accounts takes a name the other holds, set here, and the names the exchange's entries
-	// fix, which no pair takes, set by oauth.New below from the policy it is composed with. Both
-	// are set before srv.Serve below hands the store its first request, and nothing writes them
-	// after, so the handlers read them with no lock.
+	// Every claim on a session name reads the store's account pairs and fixed names, which no
+	// pair takes. A token exchange also reads the declared handovers, matching the registrar its
+	// registration check proved; an enrollment carries no registrar and gets no handover. Set the
+	// pairs and handovers here, and oauth.New sets the fixed names from its composed policy below,
+	// before srv.Serve hands the store its first request. Nothing writes them after, so handlers
+	// read them with no lock.
 	paired := make([][2]string, len(cfg.SessionAccountPairs))
 	for i, pair := range cfg.SessionAccountPairs {
 		paired[i] = [2]string{identities.Registry.PodPrincipal(pair[0]), identities.Registry.PodPrincipal(pair[1])}
@@ -639,6 +639,17 @@ func main() {
 			written[i] = pair[0] + "=" + pair[1]
 		}
 		slog.Info("session account pairs", "state", "on", "pairs", strings.Join(written, " "))
+	}
+	oauthStore.SetSessionHandovers(cfg.SessionHandovers)
+	if len(cfg.SessionHandovers) == 0 {
+		slog.Info("session handovers", "state", "off",
+			"detail", "BROKER_SESSION_HANDOVERS declares no handover. Fixed-name and account-pair rules are unchanged")
+	} else {
+		sessions := make([]string, len(cfg.SessionHandovers))
+		for i, handover := range cfg.SessionHandovers {
+			sessions[i] = handover.Session
+		}
+		slog.Info("session handovers", "state", "on", "sessions", strings.Join(sessions, " "))
 	}
 	// The clock an introspection answer's valid_for is counted on: the system's, or the local
 	// stack's, moved by BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE (introspectionClock), which
@@ -710,10 +721,7 @@ func main() {
 			}
 		}
 	}
-	sweeper := &requests.Sweeper{
-		Enrollments: enr, Machine: reqMachine, MachineLogins: mach, OAuth: oauthStore,
-		Interval: sweep, Wake: waker,
-	}
+	sweeper := newBrokerSweeper(cfg, enr, reqMachine, mach, oauthStore, waker)
 	go sweeper.Run(ctx)
 	// The client check, beside the sweeper and on the same context: at boot and every hour
 	// after, one token request asking the sign-in provider whether it still accepts the
@@ -913,8 +921,7 @@ func main() {
 	// leases that run out swept. It beats on serving, not ctx: this pod still answers renewals
 	// through its drain, so it is still a broker serving, and a gap in the beats there would read
 	// as an outage.
-	clock := &enroll.ServingClock{Enrollments: enr, Interval: sweep, NotServingAfter: leasetime.NotServingSweeps * sweep,
-		OnReplicas: rereadRate.SetReplicas}
+	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
 	go func() {
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -1189,18 +1196,70 @@ func publicURLPortZero(publicURL string) bool {
 	return err == nil && port == 0
 }
 
+// testTimeUnitAllowed is false in every ordinary build of the broker. Only a build with the tag
+// cipher_test_time_unit sets it true (test_time_unit.go), and only tests make that build.
+var testTimeUnitAllowed = false
+
+// refuseTestTimeUnitInOrdinaryBuild refuses BROKER_TEST_SECOND and
+// BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL in every ordinary build, on a development store outside a
+// cluster too, so no deployment and no local stack a person runs takes either of them. main runs it
+// beside refuseAirlockTestSettingsInProduction, before the database opens or a socket binds.
+func refuseTestTimeUnitInOrdinaryBuild(cfg config.Config, allowed bool) error {
+	if allowed {
+		return nil
+	}
+	if cfg.TestSecond != 0 {
+		return errors.New("BROKER_TEST_SECOND is for tests alone and is refused by this build; take it out")
+	}
+	if cfg.ProjectAccessTestFailureTTL != 0 {
+		return errors.New("BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL is for tests alone and is refused by this build; take it out")
+	}
+	return nil
+}
+
+// brokerSweep is BROKER_SWEEP_SECONDS in the broker's time unit (config.Config.TimeUnit), the one
+// interval the sweeper and the serving clock share.
+func brokerSweep(cfg config.Config) time.Duration {
+	return time.Duration(cfg.SweepSeconds) * cfg.TimeUnit()
+}
+
+// newBrokerSweeper is the broker's sweeper, every BROKER_SWEEP_SECONDS in the broker's time unit
+// (config.Config.TimeUnit).
+func newBrokerSweeper(cfg config.Config, enr *enroll.Service, reqMachine *requests.Machine, mach *machine.Service, oauthStore *oauthstore.Store, waker func(context.Context, string, string, string)) *requests.Sweeper {
+	return &requests.Sweeper{
+		Enrollments:   enr,
+		Machine:       reqMachine,
+		MachineLogins: mach,
+		OAuth:         oauthStore,
+		Interval:      brokerSweep(cfg),
+		Wake:          waker,
+	}
+}
+
+// newServingClock is the broker's serving clock, beating every BROKER_SWEEP_SECONDS in the broker's
+// time unit (config.Config.TimeUnit) and reading a gap of leasetime.NotServingSweeps beats as no
+// broker serving.
+func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int)) *enroll.ServingClock {
+	sweep := brokerSweep(cfg)
+	return &enroll.ServingClock{
+		Enrollments:     enr,
+		Interval:        sweep,
+		NotServingAfter: leasetime.NotServingSweeps * sweep,
+		OnReplicas:      onReplicas,
+	}
+}
+
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
-// the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the lease's one, the proxy chain's
-// three, the introspection clock's one and the judge's one, unless the store is a development
-// store and so this is a local run, as the port-0 refusal above does and for the same reason: each
-// points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
-// a grant below what production gives it or a lease below the floor production holds it to, moves
-// a clock of its own, or turns off a check the proxy or the judge is made of. One reaching a real
-// deployment must fail loudly at boot rather than quietly serve a broker that is not the one the
-// operator configured. The refusal names the variable it found, since an operator reads which of
-// its settings it has to take out.
-// Extracted from main so a test can drive it directly instead of through fatal, which calls
-// os.Exit.
+// the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
+// access's one, the proxy chain's three, the introspection clock's one and the judge's one, unless
+// the store is a development store and so this is a local run, as the port-0 refusal above does
+// and for the same reason: each points the broker at a stand-in, lets it dial an address no
+// production proxy may dial, shortens a grant, time unit or failure cache below what production
+// gives it, moves a clock of its own, or turns off a check the proxy or the judge is made of. One
+// reaching a real deployment must fail loudly at boot rather than quietly serve a broker that is
+// not the one the operator configured. The refusal names the variable it found, since an operator
+// reads which of its settings it has to take out. Extracted from main so a test can drive it
+// directly instead of through fatal, which calls os.Exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1221,7 +1280,8 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY", cfg.AirlockTestAzureAuthority != ""},
 		{"BROKER_AIRLOCK_TEST_GITHUB_API_HOST", cfg.AirlockTestGitHubAPIHost != ""},
 		{"BROKER_RESULT_GRANT_TEST_SECONDS", cfg.ResultGrantTestSeconds != 0},
-		{"BROKER_LEASE_TEST_SECONDS", cfg.LeaseTestSeconds != 0},
+		{"BROKER_TEST_SECOND", cfg.TestSecond != 0},
+		{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", cfg.ProjectAccessTestFailureTTL != 0},
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
 		{"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE", cfg.IntrospectionTestClockOffsetFile != ""},
@@ -1564,8 +1624,9 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // the profiles file is released as placeholders (the machine reads the airlock's rules from the
 // live policy), and every such release carries the proxy's URL and the authority's roots as they
 // are at that release (ReleaseRoots), since a pod on a pool learns its root from its first
-// intermediate. retry is the one retry policy and
-// process-wide retry budget of the three minters that call an upstream over HTTP (main's is
+// intermediate. retry is the one retry policy and process-wide retry budget of the four minters
+// that retry a call over HTTP: the GitHub App, Google login and google-service-account minters,
+// and the azure-login minter's calls to the cluster's Kubernetes API (main's is
 // secrets.NewRetry on the process's registry, which broker_mint_attempts_total is counted on), so
 // a GitHub brownout that spends the budget leaves a Google mint's failure unretried too: each
 // holds the one pointer, which typeMinters' copies keep. dispatch is the broker's one read of
@@ -1582,14 +1643,14 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 	// form (secretstore.Config.SourcePrefixes), the second one a store move leaves or reaches
 	// (BROKER_SECRETS_SECOND_PREFIX), and nothing else of the broker reads the second.
 	sourcePrefix, secondSourcePrefix := cfg.Secrets.SourcePrefixes()
-	// The three types whose minter calls an endpoint of its own carry the local stack's stand-in
-	// endpoints when it named them, and the real ones otherwise: a minter left zero mints against
+	// Each type whose minter calls an endpoint the local stack stands in for carries that stand-in
+	// when the stack named it, and the real one otherwise: a minter left zero mints against
 	// GitHub, Google and Anthropic themselves. Each type's metadata reader comes from the same
 	// minter: what a session's release of a name behind the airlock reads in place of a mint.
 	minters := typeMinters(
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
-		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret},
+		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: &secrets.KubernetesAPI{Getenv: os.Getenv}, Retry: retry},
 		// The google-service-account minter takes the deployment's binding of each such
 		// secret to the one account it may mint for (BROKER_SERVICE_ACCOUNT_SECRETS): the
 		// broker holds Token Creator on every bound account, so the binding and not the
@@ -1617,6 +1678,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ServicesByAccount: cfg.ServicesByAccount,
 		ServiceEnrollers:  cfg.ServiceEnrollers,
 		PodOperators:      cfg.PodOperators,
+		AzureLoginSecret:  cfg.AzureLoginSecret,
 		Minters:           minters,
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
 		// the mint, or a value minted for a check that no pod's proxy took - goes back to GitHub
@@ -1680,13 +1742,14 @@ func endUnrecordedSignIns(projectAccess projectaccess.Access) bool {
 // *Client in an interface is a non-nil Access. main wires the broker with these, and the test of the
 // client's connections reads its project access through this same call, so a client built here on
 // another transport fails it.
-func projectAccessClients(baseURL, tokenFile string) (*projectaccess.Client, api.ProjectRepositoriesReader) {
+func projectAccessClients(baseURL, tokenFile string, failureTTL time.Duration) (*projectaccess.Client, api.ProjectRepositoriesReader) {
 	if baseURL == "" {
 		return nil, nil
 	}
 	account := ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", tokenFile)
 	access := projectaccess.New(baseURL, account, projectAccessHTTPClient())
 	access.Commit = buildRelease()
+	access.FailureTTL = failureTTL
 	repositories := projectrepos.New(baseURL, account, nil)
 	repositories.Commit = buildRelease()
 	return access, repositories
@@ -1844,6 +1907,36 @@ func logPodRegistrars(cfg config.Config, identities identityboot.Boot) {
 	}
 }
 
+// issuerRecordedMessage is logged, at INFO, at each boot of a broker that trusts a Kubernetes
+// issuer, followed by name= (none for one bare URL) and url= of the first issuer of
+// BROKER_K8S_OIDC_ISSUER, and by credentials= and enrollments=, how many rows of each that issuer
+// was written into (recordFirstIssuer).
+const issuerRecordedMessage = "broker: kubernetes issuer recorded on rows that recorded none"
+
+// recordFirstIssuer writes the URL of the first of issuers, BROKER_K8S_OIDC_ISSUER's in its order,
+// into each Kubernetes row of st that records no issuer (store.Store.RecordFirstIssuer), and logs
+// issuerRecordedMessage. Such a row was written by a broker from before migration 0058: before
+// this build's first boot, or by an older pod still serving while this build rolls out. It is read
+// as the first issuer's (oidc.IssuerName), so writing that issuer's URL into it keeps the issuer
+// it is read as when the list is later reordered. A broker told about no cluster writes nothing
+// and logs nothing.
+func recordFirstIssuer(ctx context.Context, st *store.Store, issuers []oidc.NamedIssuer) error {
+	if len(issuers) == 0 {
+		return nil
+	}
+	first := issuers[0]
+	credentials, enrollments, err := st.RecordFirstIssuer(ctx, first.URL)
+	if err != nil {
+		return fmt.Errorf("record the first kubernetes issuer on the rows that record none: %w", err)
+	}
+	attrs := []any{"url", redact.URL(first.URL), "credentials", credentials, "enrollments", enrollments}
+	if first.Name != "" {
+		attrs = append([]any{"name", first.Name}, attrs...)
+	}
+	slog.Info(issuerRecordedMessage, attrs...)
+	return nil
+}
+
 // serviceNames is every registered service, sorted and each once: BROKER_SERVICES' and
 // BROKER_VM_SERVICES'. The policy loader serves a secret whose owner tag names one of them as that
 // service's, and refuses any other owner that is not a person.
@@ -1853,13 +1946,13 @@ func serviceNames(cfg config.Config) []string {
 	return slices.Compact(names)
 }
 
-// issuerKeys reads issuer's published signing keys: the source a token's own key is resolved
-// against, both for the verifier that answers whether a token verifies (a projected
-// service-account token) and for the RFC 8693 exchange, which
-// needs the key itself. It takes the same boot deadline
-// discovery does: an issuer that accepts the connection and never answers refuses the boot rather
-// than hanging it with no health endpoint serving. No key is fetched here; the first token read
-// reads the set.
+// issuerKeys reads issuer's published signing keys at boot, for Google's and GitHub's issuers: the
+// source a token's own key is resolved against, both for the verifier that answers whether a
+// token verifies and for the RFC 8693 exchange, which needs the key itself. It takes the same
+// boot deadline discovery does: an issuer that accepts the connection and never answers refuses
+// the boot rather than hanging it with no health endpoint serving. No key is fetched here; the
+// first token read reads the set. The Kubernetes provider reads the issuers BROKER_K8S_OIDC_ISSUER
+// names itself, in the background, so none of them refuses the boot.
 func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 	discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
 	defer cancel()
@@ -1874,7 +1967,7 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 // for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given no binding at all
 // mints no secret of that type. The google-service-account and anthropic-federation minters are
 // pointers: a method value would otherwise copy the credentials each caches away from the minter
-// every later mint reads. The other two are copied, and each Retry and the github-app listing
+// every later mint reads. The other three are copied, and each Retry and the github-app listing
 // cache they hold are pointers, so minters given one Retry still draw from its one budget and
 // read one cache. The github-installations minter takes no setting and calls no endpoint: it
 // reads the tokens the secret stores, so it is built here.
@@ -2080,8 +2173,8 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 // IAM token minter included (openStore), and it binds no listener. It does not migrate: an image
 // older than this subcommand cannot be allowed to boot and migrate the database because a
 // deployment asked it to end some sessions, so the schema is whatever the servers have already
-// applied (cmd/dispatch/main.go's subcommands take the opposite view, and say why: each of them
-// exists to work on a schema it brings up to date first).
+// applied (cmd/dispatch's subcommands, in cmd/dispatch/subcommands.go, take the opposite view, and
+// say why: each of them exists to work on a schema it brings up to date first).
 func endSessions(ctx context.Context, login string, stdout, stderr io.Writer) int {
 	// The form every login comparison in the module is made in (record.CanonicalLogin), and the
 	// form oidc.WorkspaceLogin stores a session under: a login typed in another case ends the

@@ -3,6 +3,8 @@ package oauth_test
 import (
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // TestIntrospectionCarriesTheGatesDeadline (K11): introspection answers a live token naming a
@@ -18,6 +20,7 @@ import (
 // test fails naming her. withHold answering a passed deadline *oauth.HoldUncheckableError, as it
 // did; the last row fails.
 func TestIntrospectionCarriesTheGatesDeadline(t *testing.T) {
+	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob, otherPerson)
 	f := newExchangeFixture(t, d.configure)
 	// The deadline is set before the tokens are minted, since each machine login's redemption asks
@@ -45,8 +48,8 @@ func TestIntrospectionCarriesTheGatesDeadline(t *testing.T) {
 
 	d.ahead.Add(int64(time.Hour))
 	answer = f.introspected(t, adaToken)
-	if !answer.Active || answer.Held || answer.NotHeldUntil != 1 || answer.ValidFor == nil || *answer.ValidFor != 0 {
-		t.Fatalf("Introspect of %s's token once the gate's clock passed her deadline = %+v; want active, not held, not_held_until 1 and explicit valid_for 0",
-			person, answer)
+	if !answer.Active || answer.Held || answer.NotHeldUntil != oauthwire.NotHeldUntilPassed || answer.ValidFor == nil || *answer.ValidFor != 0 {
+		t.Fatalf("Introspect of %s's token once the gate's clock passed her deadline = %+v; want active, not held, not_held_until %d and explicit valid_for 0",
+			person, answer, oauthwire.NotHeldUntilPassed)
 	}
 }

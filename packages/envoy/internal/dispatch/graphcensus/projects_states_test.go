@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -64,7 +65,7 @@ func TestARowWhoseNodeIsGoneIsNamedAndTheBackfillMakesItLive(t *testing.T) {
 		t.Errorf("the backfill reports %+v for documents, want one node and the one state tuple it appended", done)
 	}
 	requireComplete(t, ctx, database, "after the backfill")
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
 	if err != nil || !held || node.State != graphstore.StateLive {
 		t.Fatalf("after the backfill the document's node is %+v (held %t, %v), want live", node, held, err)
 	}
@@ -92,14 +93,18 @@ func TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore(t *testing.T) {
 	ctx := context.Background()
 	created := time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)
 	seedGoneRow(t, database, created, model.Actor{Kind: "user", ID: "alice"})
-	// The removed document's node was reserved for its author before it went.
-	removed, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	// The removed document's node was reserved for its author before it went. The store takes no
+	// node of kind artifact reserved for its author, since not every read of a document binds the
+	// visibility predicate, so the test seeds the reservation as a store that held one would
+	// (graphseedtest.SeedAuthorOnly): what it proves is that the backfill writes the new row's
+	// own visibility, whatever the removed node held.
+	removed, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
 	if err != nil || !held {
 		t.Fatalf("read the removed document's node: held %t, %v", held, err)
 	}
-	removed.Visibility, removed.MadeAt = graphstore.VisibilityAuthor, created.Add(-time.Minute)
+	removed.MadeAt = created.Add(-time.Minute)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		return graphstore.Write(ctx, tx, []graphstore.Node{removed}, nil)
+		return graphseedtest.SeedAuthorOnly(ctx, tx, removed)
 	}); err != nil {
 		t.Fatalf("reserve the removed document's node for its author: %v", err)
 	}
@@ -108,7 +113,7 @@ func TestARowMadeAgainAtAnAddressTakesNoVisibilityOfTheRowBefore(t *testing.T) {
 		t.Fatalf("run the backfill: %v", err)
 	}
 	requireComplete(t, ctx, database, "after the backfill")
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "GONE-1/notes-md")
 	if err != nil || !held || node.State != graphstore.StateLive || node.Visibility != graphstore.VisibilityProject {
 		t.Errorf("after the backfill the new document's node is %+v (held %t, %v), want live and %s, as its own row makes it",
 			node, held, err, graphstore.VisibilityProject)
@@ -151,7 +156,7 @@ func TestTheObjectBackfillWritesNoNodeForARowRemovedWhileItRead(t *testing.T) {
 	if written.Rows != 0 || written.Nodes != 0 {
 		t.Errorf("the batch wrote %+v, want no row and no node for a row removed after it read it", written)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "RACE-1/notes-md"); err != nil || (held && node.State == graphstore.StateLive) {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "RACE-1/notes-md"); err != nil || (held && node.State == graphstore.StateLive) {
 		t.Errorf("after the batch the removed document's node is %+v (held %t, %v), want gone or none", node, held, err)
 	}
 	census, err := ProjectCensus(ctx, database.Pool)
@@ -217,7 +222,7 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 		t.Fatalf("run the backfill: %v", err)
 	}
 	requireComplete(t, ctx, database, "after the backfill")
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "REPL-1/notes-md")
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "REPL-1/notes-md")
 	if err != nil || !held {
 		t.Fatalf("read the node of REPL-1/notes-md: held %t, %v", held, err)
 	}
@@ -226,17 +231,18 @@ func TestTheObjectBackfillWritesNoNodeForARowReplacedWhileItRead(t *testing.T) {
 	}
 }
 
-// laterObjectState is a state a later release marks a node with, such as a requirement's proposed,
-// which this build never writes.
+// laterObjectState is a state other than live and gone that marks an object's node: proposed,
+// which this build's state route writes on any node (api's writeNodeState), and which a later
+// release may write too.
 const laterObjectState = "proposed"
 
-// A later release can mark the node of an issue, a document, an ask or a message with a state this
-// build never writes, and this build serves beside that release during a roll and alone after a
-// rollback. Every state but gone is a node there, as the store
+// The state route, or a later release, can mark the node of an issue, a document, an ask or a
+// message with a state other than live, and this build serves beside a later release during a
+// roll and alone after a rollback. Every state but gone is a node there, as the store
 // census reads a comment's and a block's (census.go's presentNodes): a row whose node is at such a
 // state is no gone row, and the node of one no row stands behind is orphaned all the same. The
 // backfill writes such a node again only for the project or parties it lacks, and keeps the state
-// the later release gave it (graphstore.Node's Restates).
+// the mark gave it (graphstore.Node's Restates).
 //
 // Its controls, each on its own: the census's gone class read as every state but live, which
 // names both rows gone; the backfill's marker read as a live node, which never marks the issue, so
@@ -262,7 +268,9 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 		t.Fatalf("seed the ask: %v", err)
 	}
 	// The issue's node names its project; the ask's names none, as a build before this one's
-	// writer left it. A later release then marks both, as its build writes a state it owns.
+	// writer left it. A write of the state then marks both, as the state route writes one: it
+	// states the node's state rather than restating the object, since an object's own writer
+	// keeps the state the store holds (graphstore.Node's Restates).
 	issueNode := graphstore.IssueNode("LATE-1", "LATE", alice, at)
 	askNode := graphstore.AskNode(ask, "", nil, alice, at)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -270,6 +278,7 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 			return err
 		}
 		issueNode.State, askNode.State = laterObjectState, laterObjectState
+		issueNode.Restates, askNode.Restates = false, false
 		issueNode.MadeAt, askNode.MadeAt = at.Add(time.Minute), at.Add(time.Minute)
 		return graphstore.Write(ctx, tx, []graphstore.Node{issueNode, askNode}, nil)
 	}); err != nil {
@@ -299,7 +308,7 @@ func TestANodeAtALaterReleasesStateIsPresentAndTheBackfillKeepsIt(t *testing.T) 
 	}
 	requireComplete(t, ctx, database, "after the backfill")
 	for _, node := range []struct{ kind, id string }{{graphstore.KindIssue, "LATE-1"}, {graphstore.KindAsk, ask}} {
-		held, found, err := graphstore.ReadNode(ctx, database.Pool, node.kind, node.id)
+		held, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.kind, node.id)
 		if err != nil || !found || held.State != laterObjectState || held.Project != "LATE" {
 			t.Errorf("after the backfill the node of %s %s is %+v (held %t, %v), want it %s in project LATE",
 				node.kind, node.id, held, found, err, laterObjectState)

@@ -98,12 +98,22 @@ var controllerOwned = map[string]bool{"LEGION_CONTROLLER": true, "LEGION_SLACK_C
 // pairs are written last on purpose (runtime.SpendAttributesVariable).
 var composed = map[string]bool{runtime.SpendAttributesVariable: true}
 
+// launcherOwned are the variables a pod's launcher sets itself on every role it starts, and no
+// pane is told by anything of Legion's: leakguard.BytecodeCheckerVar, the bytecode pair of the
+// shared leak check a pod's install built (internal/launcher's bytecodeCheckerEnv). A pane has no
+// such install, and its guard holds the check it finds to that pair wherever the name is set, so
+// no launch spec (ownedNames), operator's pane variable (checkPaneEnv) or provider key
+// (readProviderKeyNames) may set it. It stays out of runtimeOwned, which is exactly what panePairs
+// sets.
+var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
+
 // ownedNames is every variable a launch spec may not set: the ones the runtime sets on some pane
-// itself and the composed ones, whose value is the operator's to begin and the runtime's to
-// finish, since the shared refusal reads one set (runtime.ValidateSpawnSpec).
+// itself, the composed ones, whose value is the operator's to begin and the runtime's to finish,
+// and the ones only a pod's launcher sets (launcherOwned), since the shared refusal reads one set
+// (runtime.ValidateSpawnSpec).
 var ownedNames = func() map[string]bool {
 	owned := map[string]bool{}
-	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed} {
+	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned} {
 		for name := range set {
 			owned[name] = true
 		}
@@ -158,12 +168,11 @@ func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEn
 	return nil
 }
 
-// workspaceDir is where spec's agent works, under the daemon's state directory: the issue's jj
-// workspace the daemon provisioned (WorkspaceDir), or, for the reviewer, the reviewer's own clone
-// of the issue the daemon made at `<state_dir>/reviews/<owner>/<repo>/<issue>`
-// (workspace.ReviewLocation), which no other role's pane works in (workspace/reviewgit.go), each
-// of which must exist; for a configuration with no repository, `<state_dir>/workspaces/<issue>`,
-// made here; and for the controller, which works no checkout, `<state_dir>/controller`, made here.
+// workspaceDir is the workspace spec's agent works, under the daemon's state directory, which its
+// pane is told as LEGION_WORKSPACE: the issue's jj workspace the daemon provisioned
+// (WorkspaceDir), which must exist; for a configuration with no repository,
+// `<state_dir>/workspaces/<issue>`, made here; and for the controller, which works no checkout,
+// `<state_dir>/controller`, made here. Every pane starts in its workspace.
 func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	if spec.Role == claim.RoleController {
 		dir := filepath.Join(r.stateDir, controllerWindow)
@@ -182,17 +191,10 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 		}
 		return dir, nil
 	}
-	missing := "the issue's workspace was never provisioned"
-	if spec.Role == claim.RoleReviewer {
-		if dir, err = workspace.ReviewLocation(r.stateDir, spec.Repository, spec.Issue); err != nil {
-			return "", err
-		}
-		missing = "the reviewer's own clone of the issue was never provisioned"
-	}
 	info, err := os.Stat(dir)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		return "", fmt.Errorf("workspace %s does not exist: %s", dir, missing)
+		return "", fmt.Errorf("workspace %s does not exist: the issue's workspace was never provisioned", dir)
 	case err != nil:
 		return "", fmt.Errorf("the workspace: %w", err)
 	case !info.IsDir():
@@ -201,9 +203,9 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	return dir, nil
 }
 
-// WorkspaceDir is the directory a pane of issue's role starts in under the state directory
-// stateDir (workspaceDir, whose `cd` is the pane's first command): the issue's jj workspace of
-// repository at `<state_dir>/workspaces/<owner>/<repo>/<issue>` (workspace.Location), and
+// WorkspaceDir is the issue workspace under the state directory stateDir that every pane of
+// issue's roles starts in and is told as LEGION_WORKSPACE (workspaceDir): the issue's jj workspace
+// of repository at `<state_dir>/workspaces/<owner>/<repo>/<issue>` (workspace.Location), and
 // `<state_dir>/workspaces/<issue>` for a configuration with no repository. It reads and makes
 // nothing. The workflow engine names it in every task it composes (workflow.Config.WorkspaceDir,
 // which the daemon reads from here).
@@ -545,6 +547,13 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 	return nil
 }
 
+// launchEnvironment is the pane and operator environment a launcher's session lookup reads.
+func (r *Runtime) launchEnvironment() map[string]string {
+	env := maps.Clone(r.paneEnv)
+	maps.Copy(env, r.operatorEnv)
+	return env
+}
+
 // launch is Spawn's and Resume's shared half: every check that needs no tmux, the composed system
 // prompt among them (runtime.ComposePrompt), then, under the launch lock, the refusal of a claim
 // whose process still runs, the secret files, the prompt's file, the claim's gh bundle and the
@@ -593,9 +602,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	harness := runtime.Backends[backend].Name
 	paneSessions := func() (string, error) {
-		env := maps.Clone(r.paneEnv)
-		maps.Copy(env, r.operatorEnv)
-		dir, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, env, workDir)
+		dir, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, r.launchEnvironment(), workDir)
 		if err != nil {
 			return "", fmt.Errorf("the pane's %s sessions directory: %w", harness, err)
 		}
@@ -643,6 +650,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		// and no id.
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
 	}
+
 	if err := makePaneHome(r.stateDir); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}

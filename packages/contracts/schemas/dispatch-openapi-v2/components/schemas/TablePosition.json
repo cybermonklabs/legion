@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "cells": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "column": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "header": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "row": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "row",
+    "column",
+    "header",
+    "cells"
+  ],
+  "type": "object"
+}

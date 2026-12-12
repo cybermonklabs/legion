@@ -9,10 +9,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 func executable(t *testing.T, dir, name string) string {
@@ -36,7 +38,7 @@ func binary(t *testing.T, dir, name string) string {
 }
 
 // currentJJ is what the worker image's jj prints for `jj --version`.
-const currentJJ = "jj 0.46.0-sami.20261128-120945-bafe29d7455ccc5594e3adb9f40f7fea9b4c3651"
+const currentJJ = "jj 0.46.0-sami.20261209-063922-c3e850bd1a43e06b73f9117ab4041de5d3b81b46"
 
 // fakeJJ is an executable jj in dir whose `jj --version` prints version.
 func fakeJJ(t *testing.T, dir, version string) string {
@@ -437,7 +439,7 @@ func TestResolveClaudeNamesEveryGap(t *testing.T) {
 	if _, err := resolve(); err == nil || !strings.Contains(err.Error(), "holds no dist/envoy-channel.js: build the plugin") {
 		t.Fatalf("resolveClaude with an unbuilt plugin = %v", err)
 	}
-	for _, file := range []string{"dist/envoy-channel.js", "legion/.claude-plugin/plugin.json"} {
+	for _, file := range capabilities.ClaudePluginFiles() {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(plugin, file)), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -451,7 +453,7 @@ func TestResolveClaudeNamesEveryGap(t *testing.T) {
 	}
 	var logged strings.Builder
 	read.log(slog.New(slog.NewTextHandler(&logged, nil)))
-	for _, want := range []string{"claude=" + pinned, "bun=" + filepath.Join(onPath, "bun"), "plugin=" + plugin} {
+	for _, want := range []string{textAttr("claude", pinned), textAttr("bun", filepath.Join(onPath, "bun")), textAttr("plugin", plugin)} {
 		if !strings.Contains(logged.String(), want) {
 			t.Errorf("resolveClaude logged %q, want %s", logged.String(), want)
 		}
@@ -463,6 +465,20 @@ func TestResolveClaudeNamesEveryGap(t *testing.T) {
 	if _, err := resolve(); err == nil || !strings.Contains(err.Error(), "LEGION_CLAUDE_PLUGIN_DIR is not an absolute path") {
 		t.Errorf("a relative plugin dir = %v", err)
 	}
+}
+
+// textAttr is key=value as slog's text handler writes the pair: a value it must quote, such as a
+// path under a temporary directory whose name holds a space, quoted as the log quotes it.
+func textAttr(key, value string) string {
+	var b strings.Builder
+	pairOnly := func(_ []string, a slog.Attr) slog.Attr {
+		if a.Key == slog.TimeKey || a.Key == slog.LevelKey || a.Key == slog.MessageKey {
+			return slog.Attr{}
+		}
+		return a
+	}
+	slog.New(slog.NewTextHandler(&b, &slog.HandlerOptions{ReplaceAttr: pairOnly})).Info("", key, value)
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 // The gh boot finds on PATH is every pane's real gh (LEGION_GH_PATH), which `legion gh` runs with
@@ -559,7 +575,7 @@ func TestTheJJVersionCheckGetsNoNATSSeed(t *testing.T) {
 	dir := t.TempDir()
 	dump := filepath.Join(dir, "env")
 	jj := filepath.Join(dir, "jj")
-	if err := execfile.Write(jj, []byte("#!/bin/sh\nenv >"+dump+"\necho '"+currentJJ+"'\n"), 0o755); err != nil {
+	if err := execfile.Write(jj, []byte("#!/bin/sh\nenv >"+shellprefix.Literal(dump)+"\necho '"+currentJJ+"'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkJJVersion(jj); err != nil {

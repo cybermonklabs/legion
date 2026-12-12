@@ -27,7 +27,7 @@
 #     gatedSteps, and a new Verification version closes the criteria row;
 #   - a3-a-checks-change-reaches-accepting-and-implementing: a checks-only approval reaches the
 #     root architect for a root in accepting and the implementer for one in implementing; an
-#     answered decision block alone sends nothing, in a window the accepting root's task arrives in;
+#     answered ask block alone sends nothing, in a window the accepting root's task arrives in;
 #   - a5-the-tester-passes-and-the-reviewer-is-told: a tester in a turn at a checks-only approval
 #     completes with a pass, and the reviewer's start task names the changed check, while in a
 #     second tree, whose root waits at admitted for its child, the start task of that child's
@@ -165,27 +165,23 @@
 # output (panes/) and each run's session transcripts (transcripts/). Nothing reaches github.com or
 # a deployed Dispatch.
 #
-# The base is the newest commit that carries none of the head's news marks: the first parent of
-# the first commit, in HEAD's history, that adds a news mark to packages/daemon/internal/prompts
-# (news_base). The news marks are the sentences part two's driver reads a pane's prompt for to
-# tell the arms apart, every sessions…Mark constant of its file, and this script reads them from
-# there and keeps no copy of them. The base was `git merge-base HEAD origin/main` until #3995
-# merged: that change brought the news marks to main, so the merge base of a branch merged forward
-# past it carries #3995's own sentences, part two's driver refuses a base arm whose prompts carry
-# the head's mark, and part one's control passes there, so the merge base is no control. The base
-# no longer moves with main, so it differs from the head by main's later changes as well. The
-# driver compiles there, and its registeredStep refuses nothing A2 needs, since A2 registers its
-# spec alone. Each tree's root names its repository as its own. The base's Dispatch accepts it too,
-# so the driver sets no project default. The plan's own control runs used
-# 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
-# Part two's base arm takes that commit's role prompt files (`git archive <base>
-# packages/daemon/internal/prompts/{roles,go}`), which its driver writes over the snapshot the
-# daemon takes at boot. So part two and the control need the checkout's history down to the base,
-# which a shallow clone lacks: the arguments check refuses with exit 2 a history in which no commit
-# adds a news mark, or whose first such commit has no parent in the clone.
+# The base is e3152081a4c3, the commit before the change this proof measures: the first parent of
+# news_change, #3995's squash commit on main, which brought the approved-version news (news_base).
+# A commit hash names one tree for good, so no later edit of the prompts or of either driver moves
+# the base. The base was `git merge-base HEAD origin/main` until #3995 merged: the merge base of a
+# branch merged forward past it holds #3995's own change, and part one's control passes there, so
+# the merge base is no control. The base does not move with main, so it differs from the head by
+# main's later changes as well. The driver compiles there, and its registeredStep refuses nothing
+# A2 needs, since A2 registers its spec alone. Each tree's root names its repository as its own.
+# The base's Dispatch accepts it too, so the driver sets no project default. The plan's own
+# control runs used 2a6ff6c03269dc9377bf60f8f06e6682df55419e, the base before the forward merges.
+# Part two launches the base arm with the role prompt files archived from the base. Part two and
+# the control need the checkout's history down to the base, which a shallow clone lacks: the
+# arguments check refuses with exit 2 a clone that holds no news_change, a HEAD whose history does
+# not hold it, and a news_change whose parent the clone lacks.
 #
 # --control runs part one's negative control against the base, and --base-commit <rev> against
-# <rev> in its place, with no search for the base (news_base): `git archive <rev> | tar -x` into a
+# <rev> in its place, with no base read from news_change (news_base): `git archive <rev> | tar -x` into a
 # scratch tree under TMPDIR, this checkout's part-one driver copied into it, with a file of the
 # control's own for each seam the driver calls that the base lacks (control_compat), and part
 # one built and run there, daemon and Dispatch both of that commit; nothing of this checkout is
@@ -214,9 +210,9 @@ driver_file=packages/daemon/internal/daemon/approved_version_news_live_test.go
 # the test runs the steps and both call the seed's file.
 steps_file=packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go
 seed_file=packages/daemon/internal/daemon/approved_version_news_seed_live_test.go
-# Part two's driver, whose sessions…Mark constants are the news marks news_base finds the base by,
-# and the prompts those marks are written in.
-sessions_file=packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go
+# The change this proof measures, #3995's squash commit on main: its first parent is the base
+# (news_base). The prompts part two's base arm takes from the base are prompts_dir.
+news_change=b537812fb53d1e42b5cfe629404aeeb38a708218
 prompts_dir=packages/daemon/internal/prompts
 driver_test=TestAnApprovedVersionReachesItsHolderLive
 sessions_test=TestRealSessionsTellAndAnswerANewVersionLive
@@ -387,50 +383,25 @@ control_verdict() {
   return 1
 }
 
-# news_base sets base_sha to the base where no --base-commit names one: the first parent of the
-# first commit, in HEAD's history, that adds a news mark to prompts_dir, which is the newest commit
-# that carries none. The news marks are the text between the quotes of every sessions…Mark
-# constant of sessions_file, part two's driver; a driver that names none, writes one with a
-# backslash or a quote in its text, or assigns one in another form than its name, = and its text
-# in double quotes alone on the line, such as with a comment after it, fails the run, the last
-# naming the line, since a mark left unread would move the base later. `git log -S<mark>` names
-# each commit that adds or removes a mark and skips merge commits, so a forward merge that brings
-# a mark in from main is never the commit found. Of those commits, the first in
-# `git rev-list --topo-order --reverse HEAD`, where each commit comes after its parents, has none
-# of the others before it in its history. A history in which no commit adds a mark, and a first
-# such commit whose parent the clone lacks, as at the edge of a shallow clone, are refused with
-# exit 2, naming the remedies.
+# news_base sets base_sha to the base where no --base-commit names one: the first parent of
+# news_change, the change this proof measures, which HEAD's history must hold. A clone that holds
+# no commit news_change, as a shallow clone does not, a HEAD whose history does not hold it, and a
+# news_change whose parent the clone lacks, as at the edge of a shallow clone, are each refused
+# with exit 2, naming the remedies.
 news_base() {
-  local line number=0 marks=() mark found sha adders=() order first remedy
+  local remedy status=0
   remedy="a shallow clone lacks that history: fetch it (git fetch --unshallow), or, for part one's control alone, name its base with --base-commit <rev>"
-  [ -r "$root/$sessions_file" ] || fail "this checkout holds no $sessions_file to read the news marks from"
-  while IFS= read -r line; do
-    number=$((number + 1))
-    if [[ "$line" =~ ^[[:space:]]*(sessions[A-Za-z0-9_]*Mark)[[:space:]]*=[[:space:]]*\"(.*)\"[[:space:]]*$ ]]; then
-      [[ "${BASH_REMATCH[2]}" != *[\\\"]* ]] ||
-        fail "$sessions_file writes the news mark ${BASH_REMATCH[1]} with a backslash or a quote in its text, which this script does not read"
-      marks+=("${BASH_REMATCH[2]}")
-    elif [[ "$line" =~ (^|[^A-Za-z0-9_])(sessions[A-Za-z0-9_]*Mark)([[:space:]]+[A-Za-z_][A-Za-z0-9_.]*)?[[:space:]]*=([^=]|$) ]]; then
-      fail "$sessions_file line $number assigns the news mark ${BASH_REMATCH[2]} in a form this script does not read, so the run would find the base without that mark: write it as ${BASH_REMATCH[2]} = \"<text>\", alone on its line; the line reads: ${line#"${line%%[![:space:]]*}"}"
-    fi
-  done <"$root/$sessions_file"
-  [ "${#marks[@]}" -gt 0 ] ||
-    fail "$sessions_file names no news mark (no sessions…Mark constant), so this run cannot find the base, the parent of the first commit that adds one"
-  for mark in "${marks[@]}"; do
-    found=$(git -C "$root" log --format=%H -S"$mark" HEAD -- "$prompts_dir") ||
-      fail "git log could not read the history of $root for the commits that add a news mark"
-    while IFS= read -r sha; do
-      [ -z "$sha" ] || adders+=("$sha")
-    done <<<"$found"
-  done
-  [ "${#adders[@]}" -gt 0 ] ||
-    refuse "no commit in HEAD's history adds a news mark to $prompts_dir, so this run finds no base for part one's control or part two's base arm: $remedy"
-  order=$(git -C "$root" rev-list --topo-order --reverse HEAD) || fail "git rev-list could not read the history of $root"
-  first=$(grep -m1 -Fx -f <(printf '%s\n' "${adders[@]}") <<<"$order") ||
-    fail "git rev-list HEAD lists none of the commits git log names as adding a news mark: ${adders[*]}"
-  base_sha=$(git -C "$root" rev-parse --verify --quiet "$first^1^{commit}") ||
-    refuse "$first, the first commit in HEAD's history that adds a news mark to $prompts_dir, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: $remedy"
-  note "the base: $base_sha, the parent of $first, the first commit that adds a news mark"
+  git -C "$root" cat-file -e "$news_change^{commit}" 2>/dev/null ||
+    refuse "this clone holds no commit $news_change, the change this proof measures, so this run finds no base for part one's control or part two's base arm: $remedy"
+  git -C "$root" merge-base --is-ancestor "$news_change" HEAD || status=$?
+  case $status in
+    0) ;;
+    1) refuse "HEAD's history does not hold $news_change, the change this proof measures, so its parent is no base of this checkout: run from a checkout whose HEAD descends from it, or, for part one's control alone, name its base with --base-commit <rev>" ;;
+    *) fail "git merge-base could not read whether HEAD's history holds $news_change (status $status)" ;;
+  esac
+  base_sha=$(git -C "$root" rev-parse --verify --quiet "$news_change^1^{commit}") ||
+    refuse "$news_change, the change this proof measures, has no parent in this clone, so this run finds no base for part one's control or part two's base arm: $remedy"
+  note "the base: $base_sha, the parent of $news_change, the change this proof measures"
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
@@ -450,6 +421,30 @@ news_base() {
 # contract the driver's claims register with (approved-version-news-control-contract.go.txt),
 # returns the base's constant api.DaemonAPIVersion, which #5399 made a function of the registry.
 # The transcript names each file written and each seam TREE already defines.
+#
+# The other seams the copied files call belong to another package (phase, workflow, api) or to a
+# type of the base's own tests (the shim), which no file of package daemon can add to, so where
+# TREE lacks one, control_adapt writes a function of the control's own for it and points the
+# copied files' calls at that function. Each is read from TREE's own source:
+#   - phase.Verifying: approved-version-news-control-verifying.go.txt names the phase
+#     versionNewsVerifying, which no issue of the base's daemon ever stands in;
+#   - workflow.Engine's PromotedScope and its six-argument StartPromotedWorker:
+#     approved-version-news-control-promoted.go.txt takes the issue as its own scope and starts
+#     the worker through the base's StartPromotedWorker of the issue and the role;
+#   - workflow.Engine's OpenFact and SettleFact: approved-version-news-control-fact.go.txt
+#     opens no fact and settles nothing, since the base applies each start as it runs;
+#   - workflow.Engine's StartArchitect: approved-version-news-control-architect.go.txt
+#     starts a root's architect as the base's admission does, with the decisions parked for its
+#     tree as its task, but, as the head does, tells a fresh root's architect its first act and
+#     raises its entry on it, since the seed waits for each start's task at an entry of 1 or more;
+#   - the shim's serve and serving: approved-version-news-control-serve.go.txt runs and
+#     counts a claim's reader as the head's serve does;
+#   - api.HandoffCompleteRequest's PlanRating and PlanReason: no file; the retro's
+#     completion carries no rating, as every completion did before the plan was rated.
+# One more is a refusal of the base's Dispatch rather than a seam it lacks: an older Dispatch
+# refuses an issue on a repository that no mapping gives the issue's project (REPO_NOT_MAPPED),
+# so where TREE's Dispatch still does, approved-version-news-control-repository.go.txt maps each
+# boot's repository to its project just before the boot's fixture creates the trees.
 control_compat() {
   local tree=$1 daemon_dir seam fn source file use
   daemon_dir=$tree/packages/daemon/internal/daemon
@@ -465,14 +460,64 @@ control_compat() {
       note "wrote $daemon_dir/$file: the base's package daemon defines no $fn, which part one's driver $use"
     fi
   done
-  # Only the copied driver's calls change. The control still runs the base's worker start code.
-  if grep -q -E '^func .*StartPromotedWorker\(.*role claim\.Role\) error \{' \
-    "$tree/packages/daemon/internal/workflow/effects.go" 2>/dev/null; then
-    local copied_seed=$daemon_dir/approved_version_news_seed_live_test.go
-    sed -i -E 's/if _, err := (engine\.StartPromotedWorker\(.*), false\);/if err := \1);/' "$copied_seed" ||
-      fail "could not adapt StartPromotedWorker calls in $copied_seed"
-    note "adapted the copied seed's StartPromotedWorker calls to the base's signature"
+  local phase_dir=$tree/packages/daemon/internal/phase workflow_dir=$tree/packages/daemon/internal/workflow
+  local api_dir=$tree/packages/daemon/internal/api
+  grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" verifying "the base lacks phase.Verifying" 'phase\.Verifying\b' 'versionNewsVerifying'
+  grep -q -E '^func \(e \*Engine\) PromotedScope\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" promoted "the base lacks workflow.Engine's PromotedScope and its six-argument StartPromotedWorker" \
+      'engine\.PromotedScope\(' 'versionNewsPromotedScope(engine, ' \
+      'engine\.StartPromotedWorker\(' 'versionNewsStartPromotedWorker(engine, '
+  grep -q -E '^func \(e \*Engine\) OpenFact\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" fact "the base lacks workflow.Engine's OpenFact and SettleFact" \
+      'engine\.OpenFact\(' 'versionNewsOpenFact(engine, ' \
+      'engine\.SettleFact\(' 'versionNewsSettleFact(engine, '
+  grep -q -E '^func \(e \*Engine\) StartArchitect\(' "$workflow_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" architect "the base lacks workflow.Engine's StartArchitect" 'engine\.StartArchitect\(' 'versionNewsStartArchitect(engine, '
+  grep -q -E '^func \(s \*shim\) serve\(' "$daemon_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" serve "the base lacks the test shim's serve and serving" \
+      'c\.sh\.serve\(' 'versionNewsServe(c.sh, ' \
+      'c\.sh\.serving\.' 'versionNewsServing(c.sh).'
+  grep -q -E '^[[:space:]]+PlanRating[[:space:]]+\*int' "$api_dir"/*.go 2>/dev/null ||
+    control_adapt "$tree" - "the base lacks api.HandoffCompleteRequest's PlanRating and PlanReason" \
+      'PlanRating: &rating, PlanReason: &reason\}' '}' \
+      '^([[:space:]]*)rating, reason := ' '\1_, _ = '
+  if grep -q -F 'REPO_NOT_MAPPED' "$tree"/packages/envoy/internal/dispatch/api/issue_repo.go 2>/dev/null; then
+    control_adapt "$tree" repository "the base's Dispatch refuses an issue on a repository that no mapping gives its project" \
+      '^([[:space:]]*)fixture\(\)$' '\1versionNewsMapRepository(r); fixture()'
   fi
+}
+
+# control_adapt TREE SEAM WHY FROM TO [FROM TO ...] adapts the part-one files the control copied
+# into TREE to a base on which they would not build or run, for WHY, a clause that names the
+# seam of another package the base lacks (control_compat). Where SEAM is not -, the seam file
+# scripts/e2e/lib/approved-version-news-control-SEAM.go.txt is written into TREE's package daemon
+# as approved_version_news_control_SEAM_live_test.go. Each FROM, an extended regular expression,
+# is then replaced by its TO wherever it stands in the copied driver, steps and seed files. A FROM
+# that none of them holds fails the run, naming it: the head then calls the seam in a way the
+# control does not adapt, and the driver would not build or run over the base.
+control_adapt() {
+  local tree=$1 seam=$2 why=$3 from to file found
+  shift 3
+  if [ "$seam" != - ]; then
+    file=$tree/packages/daemon/internal/daemon/approved_version_news_control_${seam}_live_test.go
+    cp "$root/scripts/e2e/lib/approved-version-news-control-$seam.go.txt" "$file" || fail "could not write $file"
+    note "wrote $file, since $why"
+  fi
+  while [ $# -ge 2 ]; do
+    from=$1 to=$2
+    shift 2
+    found=no
+    for file in "$driver_file" "$steps_file" "$seed_file"; do
+      if grep -q -E "$from" "$tree/$file"; then
+        sed -i -E "s/$from/$to/g" "$tree/$file" || fail "could not adapt $tree/$file, though $why"
+        found=yes
+      fi
+    done
+    [ "$found" = yes ] ||
+      fail "the copied part-one files hold no $from, which the control adapts since $why: read how the head's driver reads that seam now"
+  done
+  note "adapted the copied part-one files, since $why"
 }
 
 # jwt_exp TOKEN prints the exp claim of the JWT TOKEN, the second it ends at, read from its payload
@@ -1020,7 +1065,7 @@ fi
 # Part two is the lib's run too, over this checkout and of the driver the plan check built, with
 # the base commit's prompt files extracted for its base arm into a scratch directory of their own.
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-approved-version-news-prompts.XXXXXXXX")
-git -C "$root" archive "$base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
+git -C "$root" archive "$base_sha" "$prompts_dir" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
 part_two=$(mktemp -d "$version_news_evidence/part-two.XXXXXX")
 check=part-two

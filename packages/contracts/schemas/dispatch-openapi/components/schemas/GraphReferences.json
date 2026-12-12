@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "edges": {
+      "items": {
+        "$ref": "#/components/schemas/GraphEdgeWithTrees"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "node": {
+      "$ref": "#/components/schemas/GraphNodeRead"
+    },
+    "unknown_kinds": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "node",
+    "edges"
+  ],
+  "type": "object"
+}

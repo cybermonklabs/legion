@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "artifact_id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "requested_version": {
+      "type": "integer"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "artifact_id",
+    "name",
+    "version",
+    "requested_version"
+  ],
+  "type": "object"
+}

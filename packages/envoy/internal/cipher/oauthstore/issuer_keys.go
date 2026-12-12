@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-// initialIssuerKey is the id migration 0058 gives the broker's original secret: the key of every
+// initialIssuerKey is the id migration 0061 gives the broker's original secret: the key of every
 // credential row written before that migration, and of every row a broker build before it writes,
 // since such a build leaves signer_key_id to its default.
 const initialIssuerKey = "initial"

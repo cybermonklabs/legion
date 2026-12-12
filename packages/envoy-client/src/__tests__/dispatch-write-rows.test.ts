@@ -21,6 +21,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
 } from "@legion/contracts";
 import { z } from "zod";
+import { ADDED, captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { answerErrors, answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -338,6 +339,75 @@ const CASES: readonly WriteRowCase[] = [
     route: "POST /api/v1/issues/{key}/artifacts",
     call: (client) => client.artifact("ACME-1", content),
   },
+  {
+    method: "invokeLens",
+    route: "POST /api/v1/issues/{key}/lenses",
+    call: (client) =>
+      client.invokeLens("ACME-1", { actor, on: "dispatch://ACME-1/spec", kind: "pre-mortem" }),
+  },
+  {
+    method: "addLensFinding",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/findings",
+    call: (client) =>
+      client.addLensFinding("ACME-1", "lens/00000000-0000-4000-8000-000000000001", {
+        actor,
+        text: "A finding.",
+      }),
+  },
+  {
+    method: "writeRisk",
+    route: "POST /api/v1/issues/{key}/risks",
+    call: (client) =>
+      client.writeRisk("ACME-1", {
+        actor,
+        lens: "dispatch://lens/00000000-0000-4000-8000-000000000001",
+        heading: "Timeout",
+        early_warning: "Slow responses",
+        prevention: "Bound statements",
+      }),
+  },
+  {
+    method: "writeConstraint",
+    route: "POST /api/v1/issues/{key}/constraints",
+    call: (client) =>
+      client.writeConstraint("ACME-1", {
+        actor,
+        standard: "RFC 9110",
+        reference: "section 15",
+      }),
+  },
+  {
+    method: "writePointer",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/pointers",
+    call: (client) =>
+      client.writePointer("ACME-1", "risk/00000000-0000-4000-8000-000000000001", {
+        actor,
+        kind: "prevented_by",
+        action: "append",
+        to: "dispatch://ACME-1/spec#b-k1",
+      }),
+  },
+  {
+    method: "writeNodeState",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/state",
+    call: (client) =>
+      client.writeNodeState("ACME-1", "ACME-1/spec#r1", { actor, state: "proposed" }),
+  },
+  {
+    method: "settleNode",
+    route: "POST /api/v1/issues/{key}/nodes/{id}/settle",
+    call: (client) => client.settleNode("ACME-1", "ACME-1/spec#r1", { actor }),
+  },
+  {
+    method: "convertPremortem",
+    route: "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
+    call: (client) =>
+      client.convertPremortem("ACME-1", "premortem", {
+        actor,
+        prevented_by: [],
+        dry_run: true,
+      }),
+  },
 ];
 
 /** Which key a stand-in's 2xx names back: the request's own, as Dispatch's keyed layer does,
@@ -475,6 +545,30 @@ function strictPaths(schema: z.core.$ZodType, at: string): string[] {
   }
 }
 
+test("accept sends optional timing as flat fields on the existing v1 request", async () => {
+  const route = "POST /api/v1/messages/{id}/deliveries/{attempt}/accept";
+  const sent: unknown[] = [];
+  const fetchImpl = keyedLayer(async (input: Request | string | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    expect(request.method).toBe("POST");
+    expect(new URL(request.url).pathname).toBe("/api/v1/messages/message-1/deliveries/1/accept");
+    sent.push(await request.json());
+    return Response.json(
+      routeAnswer(route, { message_id: "message-1", body: "Ship it.", delivery: "steer" })
+    );
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+  const timing = {
+    envoy_stored_at: "2026-12-03T04:05:06.123456789Z",
+    plugin_receipt_to_accept_ms: 0,
+  };
+
+  await client.acceptMessageDelivery("message-1", 1, { actor }, undefined, timing);
+  await client.acceptMessageDelivery("message-1", 1, { actor });
+
+  expect(sent).toEqual([{ actor, ...timing }, { actor }]);
+});
+
 describe("every keyed write reads Dispatch's declared answer as its row, by the key it names back", () => {
   test("the table drives every row of WRITE_ROWS", () => {
     const driven = [...new Set<string>(CASES.map((row) => row.method))].sort();
@@ -569,6 +663,42 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     });
   });
 
+  // The review, plan-review and approval-request writes read Dispatch's answer through loose rows
+  // (`reviewArtifact`, `planApprove`, `requestApproval`), so a member a later Dispatch adds to a
+  // review, or to the approval a request's answer carries, reaches the caller, and every member a
+  // row names is still required. Each answer is one Dispatch's own route gave
+  // (`packages/contracts/fixtures/approval-readers/write-answers.json`): a person's review of the
+  // version they read, a plan review's approval, an approval request that opened, and one on a
+  // document whose approval stands, which carries that approval and its reviewer.
+  test("review and approval answers retain unknown additive members", async () => {
+    const answers = captured("write-answers.json") as Record<string, Record<string, unknown>>;
+    for (const { method, answer, status } of [
+      { method: "reviewArtifact", answer: "v1_version_reviews", status: 201 },
+      { method: "planApprove", answer: "v1_plan_reviews", status: 201 },
+      { method: "requestApproval", answer: "v1_approval_requests_open", status: 201 },
+      { method: "requestApproval", answer: "v1_approval_requests_standing", status: 200 },
+    ] as const) {
+      const row = CASES.find((written) => written.method === method);
+      const body = answers[answer];
+      if (row === undefined || body === undefined) {
+        throw new Error(`the table drives no ${method}, or no ${answer} was captured`);
+      }
+      const approval = body.approval as Record<string, unknown> | undefined;
+      const withAdded = {
+        ...body,
+        ...ADDED,
+        ...(approval === undefined ? {} : { approval: { ...approval, ...ADDED } }),
+      };
+      for (const answered of [body, withAdded]) {
+        const text = JSON.stringify(answered);
+        const read = await outcome(row, status, "application/json", text, "this");
+        const expected =
+          method === "requestApproval" ? { ...answered, recorded: status === 201 } : answered;
+        expect(read.answered, `${method} ${answer}`).toEqual(expected);
+      }
+    }
+  });
+
   // `issueCommand` reads the create's `due_date` to say a day was not saved, and
   // `issueUpdateCommand` reads the PATCH's to say what it set. A Dispatch older than due dates
   // answers none, and that answer is still the call's: the command says itself what it means. A
@@ -658,7 +788,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
     const least = instance(first.schema, "least");
-    // Dispatch's keyed layer names the key back on every answer of every POST and PATCH route
+    // Dispatch's keyed layer names the key back on every answer it gives a keyed write
     // (`TestEveryKeyedAnswerNamesItsKey`, packages/envoy/internal/dispatch/api/
     // request_keys_test.go), so its own least answer naming no key back came from something in its
     // place: it is no answer of the call's, whatever it holds, and the client compares none of it

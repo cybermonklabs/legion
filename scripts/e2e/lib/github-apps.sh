@@ -181,7 +181,7 @@ github_apps_read=()
 app_key_unsets=()
 require_app_inputs() {
   # The key command may be a key itself, so a run under `bash -x` traces none of this function
-  # (`local -`), as lib/process-tree.sh's env_of turns the trace off for every reader of a secret.
+  # (`local -`), as lib/process-tree.sh's names_dir does for its environment read.
   local -
   set +x
   # The checks below use bracket ranges, which bash's =~ reads in the caller's locale: under a

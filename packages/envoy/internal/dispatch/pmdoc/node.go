@@ -5,17 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
 )
 
-type Attrs map[string]any
-
 type Mark struct {
 	Type  string
-	Attrs Attrs
+	Attrs MarkAttrs
 }
 
 type Node struct {
@@ -61,12 +58,12 @@ func unknownElement(err error, names ...string) error {
 
 // UnknownElements names the elements a refusal of an element this build does not know
 // (ErrUnknownElement) is of: the type of the node, mark or typed block the manifest does not
-// name, the attributes a typed block does not declare, or the value an enum attribute does not
-// list. It is empty for every other error.
+// name, the attributes a typed block does not declare, or, for an unknown enum value, its block
+// and attribute rather than its text (Element.unknownName). It is empty for every other error.
 //
 // It is there for a caller that records what a document holds without recording the refusal
-// itself: an error's message carries whatever the chain that answered the request wrapped it in,
-// the caller's own identity among it, and these names carry the document and nothing else.
+// itself: an error's message can quote private document text and request context.
+// Enum values can contain arbitrary text, so only their block and attribute reach these names.
 func UnknownElements(err error) []string {
 	var unknown *unknownElementError
 	if errors.As(err, &unknown) {
@@ -98,13 +95,12 @@ func markLess(left, right Mark) bool {
 	if left.Type != right.Type {
 		return left.Type < right.Type
 	}
-	leftID, _ := left.Attrs["id"].(string)
-	rightID, _ := right.Attrs["id"].(string)
+	leftID, rightID := left.Attrs.ID().Value(), right.Attrs.ID().Value()
 	if leftID != rightID {
 		return leftID < rightID
 	}
-	leftJSON, _ := json.Marshal(canonicalAttrs(left.Attrs))
-	rightJSON, _ := json.Marshal(canonicalAttrs(right.Attrs))
+	leftJSON, _ := json.Marshal(canonicalAttrs(left.Attrs.asMap(left.Type, false)))
+	rightJSON, _ := json.Marshal(canonicalAttrs(right.Attrs.asMap(right.Type, false)))
 	return string(leftJSON) < string(rightJSON)
 }
 
@@ -113,7 +109,7 @@ func marksEqual(left, right []Mark) bool {
 		return false
 	}
 	for i := range left {
-		if left[i].Type != right[i].Type || !attrsEqual(left[i].Attrs, right[i].Attrs) {
+		if !sameMark(left[i], right[i]) {
 			return false
 		}
 	}
@@ -156,6 +152,31 @@ func (n *Node) Validate() error {
 	return validateNode(n, 0)
 }
 
+// validateWithin is the validation of doc, the tree markdown parsed to, as the children a block of
+// type parent holds after its own: each is held to the schema as Validate holds it, and each is a
+// block or of a type parent admits after its content (AdmitsAfterContent), which stands nowhere
+// at a document's level. parent "" is the document itself (Validate). Where among the block's
+// children such a block may stand is the block's content rule, which only the whole block can be
+// held to (InsertInto).
+func validateWithin(doc *Node, parent string) error {
+	if parent == "" {
+		return doc.Validate()
+	}
+	for _, child := range doc.Children {
+		if err := validateNode(child, 1); err != nil {
+			return err
+		}
+		if isBlockNodeType(child.Type) || AdmitsAfterContent(parent, child.Type) {
+			continue
+		}
+		if err := misplacedBlock([]*Node{child}); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: %s cannot hold %s", ErrSchema, blockName(parent), blockName(child.Type))
+	}
+	return nil
+}
+
 func validateNode(n *Node, depth int) error {
 	if n == nil {
 		return fmt.Errorf("%w: nil node", ErrSchema)
@@ -169,6 +190,15 @@ func validateNode(n *Node, depth int) error {
 			return unknownElement(fmt.Errorf("%w: node %q", ErrSchema, n.Type), n.Type)
 		}
 	}
+	if n.Attrs.Core != nil {
+		c, ok := nodeAttrCodecs[n.Type]
+		if !ok || !c.accepts(n.Attrs.Core) {
+			return fmt.Errorf("%w: node %q cannot hold %T", ErrSchema, n.Type, n.Attrs.Core)
+		}
+	}
+	if manifest.nodes[n.Type] && n.Attrs.Block != nil {
+		return fmt.Errorf("%w: core node %q cannot hold typed block attributes", ErrSchema, n.Type)
+	}
 	if n.Type != "text" && len(n.Marks) != 0 {
 		return fmt.Errorf("%w: node %q cannot have marks", ErrSchema, n.Type)
 	}
@@ -176,11 +206,17 @@ func validateNode(n *Node, depth int) error {
 		if !manifest.marks[m.Type] {
 			return unknownElement(fmt.Errorf("%w: mark %q", ErrSchema, m.Type), m.Type)
 		}
-		if err := attrNestingError("mark", m.Type, m.Attrs, maxMarkAttrNesting); err != nil {
+		if m.Attrs.Core != nil {
+			c, ok := markAttrCodecs[m.Type]
+			if !ok || !c.accepts(m.Attrs.Core) {
+				return fmt.Errorf("%w: mark %q cannot hold %T", ErrSchema, m.Type, m.Attrs.Core)
+			}
+		}
+		if err := attrNestingError("mark", m.Type, maxMarkAttrNesting, nil, m.Attrs.carried); err != nil {
 			return err
 		}
 	}
-	if err := attrNestingError("node", n.Type, n.Attrs, maxNodeAttrNesting); err != nil {
+	if err := attrNestingError("node", n.Type, maxNodeAttrNesting, n.Attrs.Block, n.Attrs.carried); err != nil {
 		return err
 	}
 	for _, child := range n.Children {
@@ -191,7 +227,7 @@ func validateNode(n *Node, depth int) error {
 
 	switch n.Type {
 	case "doc", "blockquote", "footnote_definition":
-		if len(n.Children) == 0 || !childrenAreBlocks(n.Children) {
+		if contentBreak(BlockContentBlocks, n.Children) != "" {
 			if err := misplacedBlock(n.Children); err != nil {
 				return err
 			}
@@ -206,7 +242,7 @@ func validateNode(n *Node, depth int) error {
 			return fmt.Errorf("%w: %s requires list items", ErrSchema, n.Type)
 		}
 	case "list_item":
-		if len(n.Children) == 0 || n.Children[0].Type != "paragraph" || !childrenAreBlocks(n.Children[1:]) {
+		if contentBreak(listItemContentRule, n.Children) != "" {
 			if err := misplacedBlock(n.Children); err != nil {
 				return err
 			}
@@ -255,7 +291,7 @@ func validateNode(n *Node, depth int) error {
 	return nil
 }
 
-func undeclaredAttributes(typeName string, attrs Attrs, declared BlockAttributes) error {
+func undeclaredAttributes(typeName string, attrs BlockValues, declared BlockAttributes) error {
 	var names []string
 	for name := range attrs {
 		if !declared.Has(name) && name != BlockIDAttr {
@@ -288,21 +324,18 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 	} else if err := typedContentError(n, typ); err != nil {
 		return err
 	}
-	if err := undeclaredAttributes(n.Type, n.Attrs, typ.Attributes); err != nil {
+	if err := undeclaredAttributes(n.Type, n.Attrs.Block, typ.Attributes); err != nil {
 		return err
 	}
-	for name, value := range n.Attrs {
-		if name == BlockIDAttr {
-			if _, ok := value.(string); !ok {
-				return fmt.Errorf("%w: typed block %q blockId must be a string", ErrSchema, n.Type)
-			}
-			continue
-		}
+	if _, malformed := n.Attrs.carried[BlockIDAttr]; malformed || n.Attrs.BlockID.state == attrNull {
+		return fmt.Errorf("%w: typed block %q blockId must be a string", ErrSchema, n.Type)
+	}
+	for name, value := range n.Attrs.Block {
 		definition := typ.Attributes.Get(name)
 		if nullReadsAbsent(typ, BlockAttribute{Name: name, BlockAttributeSchema: definition}, value) {
 			continue
 		}
-		if err := validateAttributeValue(name, definition, value); err != nil {
+		if err := validateAttributeValue(n.Type, name, definition, value); err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, n.Type, name, err)
 		}
 	}
@@ -322,7 +355,11 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 // own written rule (AskWrittenContentError) and every other such block by its content rule
 // (writtenContentError).
 func keepsAnyOrder(name string) bool {
-	return name == "ask" || len(active.Load().admitted[name]) > 0
+	return TypeWaitsOnPerson(name) || admitsBlocksAfterContent(name)
+}
+
+func admitsBlocksAfterContent(name string) bool {
+	return len(active.Load().admitted[name]) > 0
 }
 
 // typedContentError is the refusal of n, a block of typ, whose children break typ's content rule,
@@ -330,33 +367,25 @@ func keepsAnyOrder(name string) bool {
 // rule, which reads the rest as it reads a block that holds none; a block of such a type standing
 // anywhere else is refused by name (misplacedBlock).
 func typedContentError(n *Node, typ BlockTypeSchema) error {
-	content, _ := TypedContent(n)
+	var requires string
 	switch typ.Content {
 	case BlockContentParagraphs:
-		if len(content) == 0 || !childrenAre(content, "paragraph") {
-			if err := misplacedBlock(content); err != nil {
-				return err
-			}
-			return fmt.Errorf("%w: typed block %q content %q requires one or more paragraphs", ErrSchema, n.Type, typ.Content)
-		}
+		requires = "one or more paragraphs"
 	case BlockContentBlocks:
-		if len(content) == 0 || !childrenAreBlocks(content) {
-			if err := misplacedBlock(content); err != nil {
-				return err
-			}
-			return fmt.Errorf("%w: typed block %q content %q requires one or more blocks", ErrSchema, n.Type, typ.Content)
-		}
+		requires = "one or more blocks"
 	case BlockContentParagraphsOptionalBulletList:
-		if askContentBreak(content) != "" {
-			if err := misplacedBlock(content); err != nil {
-				return err
-			}
-			return fmt.Errorf("%w: typed block %q content %q requires paragraphs followed by an optional bullet list", ErrSchema, n.Type, typ.Content)
-		}
+		requires = "paragraphs followed by an optional bullet list"
 	default:
 		return fmt.Errorf("%w: typed block %q has unsupported content rule %q", ErrSchema, n.Type, typ.Content)
 	}
-	return nil
+	content, _ := TypedContent(n)
+	if contentBreak(typ.Content, content) == "" {
+		return nil
+	}
+	if err := misplacedBlock(content); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: typed block %q content %q requires %s", ErrSchema, n.Type, typ.Content, requires)
 }
 
 // writtenContentError holds each block of doc, a tree of markdown a caller wrote in whole, whose
@@ -371,7 +400,7 @@ func writtenContentError(doc *Node) error {
 		if found != nil {
 			return false
 		}
-		if node.Type != "ask" && keepsAnyOrder(node.Type) {
+		if !TypeWaitsOnPerson(node.Type) && admitsBlocksAfterContent(node.Type) {
 			typ, _ := typedBlock(node.Type)
 			found = typedContentError(node, typ)
 		}
@@ -411,20 +440,20 @@ func askContentError(node *Node, written bool) error {
 		if found != nil {
 			return false
 		}
-		if ask.Type != "ask" {
+		if !TypeWaitsOnPerson(ask.Type) {
 			return true
 		}
 		content, _ := TypedContent(ask)
 		broken := askContentBreak(content)
 		if broken == "" {
 			if written && askWritesNoQuestion(content) {
-				id, _ := ask.Attrs[BlockIDAttr].(string)
+				id := ask.ID()
 				found = fmt.Errorf("ask block %q holds its options and no question, which no one can answer, where its content rule, %s, reads the question as the paragraph before them; write it on the line under the block's opening fence, above its options", id, BlockContentParagraphsOptionalBulletList)
 				return false
 			}
 			return true
 		}
-		id, _ := ask.Attrs[BlockIDAttr].(string)
+		id := ask.ID()
 		found = fmt.Errorf("ask block %q%s holds %s where its content rule, %s, allows one or more paragraphs and then at most one bullet list, last", id, askQuestionOpening(ask), broken, BlockContentParagraphsOptionalBulletList)
 		return false
 	})
@@ -497,17 +526,160 @@ func askContentBreak(children []*Node) string {
 	return ""
 }
 
+// listItemContentRule is a list item's content rule, as the Proof schema writes it: a paragraph,
+// the item's text, then any blocks.
+const listItemContentRule BlockContentRule = "paragraph block*"
+
+// ContentBreak is the content rule of block, a block an insert lands inside (Boundary.Holder) - a
+// typed block's own, a list item's (paragraph block*) or a blockquote's (block+) - and what of
+// children breaks it were they block's children (contentBreak); broken is "" where children keep
+// the rule, and both are "" where block holds an insert by no such rule: a list, whose items list
+// content joins (ListBoundary), or a block of no other type. A typed block's rule weighs the
+// children before the trailing run of blocks it admits after its content (TypedContent), so a
+// decision's readings break nothing at its end and are named by the rule anywhere else.
+func ContentBreak(block *Node, children []*Node) (rule BlockContentRule, broken string) {
+	switch block.Type {
+	case "list_item":
+		rule = listItemContentRule
+	case "blockquote":
+		rule = BlockContentBlocks
+	default:
+		typ, typed := typedBlock(block.Type)
+		if !typed {
+			return "", ""
+		}
+		rule = typ.Content
+		children, _ = splitAdmitted(block.Type, children)
+	}
+	return rule, contentBreak(rule, children)
+}
+
+// IntroducedContentBreak is the content rule of parent, the block an insert or a move writes blocks
+// into (Boundary.Holder) as the tree before that write holds it, and what of the children children
+// builds, parent's children after the write, breaks it (ContentBreak). broken is "" where those
+// children keep the rule, where parent holds the write by no such rule - the document (parent nil),
+// a list that list content joins - and where parent's own children already broke it before the
+// write: an ask a browser edit left so is no reason to refuse the write, since Validate keeps such
+// an ask and the writer's ask check weighs the one the write leaves (AskContentError). children is
+// called only where the rule decides, so a write the rule does not weigh builds no children.
+func IntroducedContentBreak(parent *Node, children func() []*Node) (rule BlockContentRule, broken string) {
+	if parent == nil {
+		return "", ""
+	}
+	if rule, broken = ContentBreak(parent, parent.Children); rule == "" || broken != "" {
+		return rule, ""
+	}
+	return ContentBreak(parent, children())
+}
+
+// RuleBreak is a write the content rule of the block it lands in cannot hold where it lands: an
+// insert's markdown, a moved block, or the blocks a delete keeps. HolderType and HolderID are the
+// type and id of that block, Rule its content rule, and Broken what breaks the rule there
+// (BreakOf): what of the write breaks it, or, where ReadingType is set, the reading the write
+// stands after ("a reading"), which is no part of the write.
+type RuleBreak struct {
+	HolderType, HolderID string
+	Rule                 BlockContentRule
+	Broken               string
+	// ReadingType and ReadingID are the first of the blocks the holder closes with (TypedContent),
+	// a decision's first reading, where the write lands after it and the rule holds the write at the
+	// end of the holder's content, ahead of those blocks: the write breaks the rule only by standing
+	// after blocks that stand last, and an anchor before this one writes it where the rule holds it.
+	// Both are empty where the write lands ahead of those blocks, and where the rule cannot hold it
+	// ahead of them either.
+	ReadingType, ReadingID string
+}
+
+// OuterBlock is the block holding the one a write lands in, where it admits that block after its
+// own content (AdmitsAfterContent): the decision or the ask holding a reading. An anchor on the
+// reading's own block lands among the readings that block closes with, so the anchor that writes
+// outside the reading is the one on the outer block. OuterType and OuterID are its type and id,
+// both empty where the write lands in any other block (OuterOf).
+type OuterBlock struct {
+	OuterType, OuterID string
+}
+
+// OuterOf is the OuterBlock of a write landing at boundary: boundary's Parent where it admits
+// boundary's Holder after its own content, and none for any other Holder or for the document.
+func OuterOf(boundary Boundary) OuterBlock {
+	if boundary.Holder == nil || !AdmitsAfterContent(boundary.Parent.Type, boundary.Holder.Type) {
+		return OuterBlock{}
+	}
+	return OuterBlock{OuterType: boundary.Parent.Type, OuterID: boundary.Parent.ID()}
+}
+
+// BreakOf is the RuleBreak of written, the blocks a write puts into holder between before and
+// after, holder's children on either side of them without the write, which break holder's content
+// rule, rule, as broken names (IntroducedContentBreak). A write that lands after a block holder
+// closes with (TypedContent) breaks the rule by standing there, so the rule is weighed again with
+// written at the end of holder's content, ahead of those blocks: where the rule holds written
+// there, the first of those blocks is the break's reading; where it does not, what breaks it there
+// is the break, which no place among or after those blocks mends either.
+func BreakOf(holder *Node, rule BlockContentRule, broken string, before, written, after []*Node) RuleBreak {
+	misfit := RuleBreak{HolderType: holder.Type, HolderID: holder.ID(), Rule: rule, Broken: broken}
+	content, closing := splitAdmitted(holder.Type, slices.Concat(before, after))
+	if len(before) <= len(content) {
+		return misfit
+	}
+	if _, ahead := ContentBreak(holder, slices.Concat(content, written, closing)); ahead != "" {
+		misfit.Broken = ahead
+		return misfit
+	}
+	misfit.ReadingType, misfit.ReadingID = closing[0].Type, closing[0].ID()
+	return misfit
+}
+
+// Clause is what a refusal of the write says breaks the rule, after the holder it names: that the
+// write stands after the holder's reading where the blocks it closes with stand last, or the rule
+// and what breaks it.
+func (b RuleBreak) Clause() string {
+	if b.ReadingType != "" {
+		noun := BlockNoun(b.ReadingType)
+		return fmt.Sprintf("after its %s %q, and the %ss it closes with stand last, after its content", noun, b.ReadingID, noun)
+	}
+	return fmt.Sprintf("whose content rule, %s, cannot hold %s there", b.Rule, b.Broken)
+}
+
+// contentBreak names the first of children that breaks rule, or is "" where children keep it:
+// nothing at all where the rule asks for one block or more; the first that is no paragraph where
+// it is paragraph+ ("a heading"); the first that is no block where it is block+ or a list item's;
+// a first block that is no paragraph where it is a list item's ("a heading before its text"); and
+// what askContentBreak names where it is an ask's ("a paragraph after its options"). It is the one
+// statement of those rules, which Validate holds every tree to and an insert is weighed by
+// (ContentBreak).
+func contentBreak(rule BlockContentRule, children []*Node) string {
+	if rule == BlockContentParagraphsOptionalBulletList {
+		return askContentBreak(children)
+	}
+	if len(children) == 0 {
+		return "nothing"
+	}
+	for index, child := range children {
+		switch {
+		case child == nil:
+			return "a missing block"
+		case rule == listItemContentRule && index == 0 && child.Type != "paragraph":
+			return blockName(child.Type) + " before its text"
+		case rule == BlockContentParagraphs && child.Type != "paragraph", !isBlockNodeType(child.Type):
+			return blockName(child.Type)
+		}
+	}
+	return ""
+}
+
 // blockName is a block type as a reader names it, with its article: "a code block", "an
 // ordered list", "a horizontal rule".
 func blockName(nodeType string) string {
-	name := blockNoun(nodeType)
+	name := BlockNoun(nodeType)
 	if strings.ContainsRune("aeiou", rune(name[0])) {
 		return "an " + name
 	}
 	return "a " + name
 }
 
-func blockNoun(nodeType string) string {
+// BlockNoun is a block type as a reader names it, with no article: "code block", "list item",
+// "horizontal rule".
+func BlockNoun(nodeType string) string {
 	if nodeType == "hr" {
 		return "horizontal rule"
 	}
@@ -522,7 +694,7 @@ func BlockNames(blocks []*Node) string {
 			end++
 		}
 		if count := end - start; count > 1 {
-			names = append(names, fmt.Sprintf("%s %ss", countWord(count), blockNoun(blocks[start].Type)))
+			names = append(names, fmt.Sprintf("%s %ss", countWord(count), BlockNoun(blocks[start].Type)))
 		} else {
 			names = append(names, blockName(blocks[start].Type))
 		}
@@ -544,15 +716,6 @@ func countWord(count int) string {
 func childrenAre(children []*Node, typeName string) bool {
 	for _, child := range children {
 		if child == nil || child.Type != typeName {
-			return false
-		}
-	}
-	return true
-}
-
-func childrenAreBlocks(children []*Node) bool {
-	for _, child := range children {
-		if child == nil || !isBlockNodeType(child.Type) {
 			return false
 		}
 	}
@@ -607,12 +770,17 @@ func isBlockNodeType(typeName string) bool {
 // with. A block of such a type anywhere before the last block of another type is content, which
 // the rule then refuses. A block of no type, or of one that admits none, holds content alone.
 func TypedContent(node *Node) (content, admitted []*Node) {
-	admits := active.Load().admitted[node.Type]
-	end := len(node.Children)
-	for end > 0 && node.Children[end-1] != nil && admits[node.Children[end-1].Type] {
+	return splitAdmitted(node.Type, node.Children)
+}
+
+// splitAdmitted is TypedContent of children were they the children of a block of type typeName.
+func splitAdmitted(typeName string, children []*Node) (content, admitted []*Node) {
+	admits := active.Load().admitted[typeName]
+	end := len(children)
+	for end > 0 && children[end-1] != nil && admits[children[end-1].Type] {
 		end--
 	}
-	return node.Children[:end], node.Children[end:]
+	return children[:end], children[end:]
 }
 
 // AdmitsAfterContent reports whether a block of type parent admits one of type child after its
@@ -636,7 +804,7 @@ func misplacedBlock(children []*Node) error {
 		for index, parent := range parents {
 			named[index] = blockName(parent)
 		}
-		id, _ := child.Attrs[BlockIDAttr].(string)
+		id := child.ID()
 		return fmt.Errorf("%w: typed block %q %q stands only at the end of %s, after that block's own content", ErrSchema, child.Type, id, strings.Join(named, " or "))
 	}
 	return nil
@@ -653,12 +821,12 @@ func isInlineNodeType(typeName string) bool {
 
 // Equal compares document content and structure while ignoring block identity.
 func (n *Node) Equal(o *Node) bool {
-	return equalNode(n, o, func(_ string, a, b Attrs) bool { return attrsEqualButBlockID(a, b) })
+	return equalNode(n, o, func(a, b *Node) bool { return attrsEqualButBlockID(a.Attrs, b.Attrs) })
 }
 
 // EqualWithBlockIDs compares document content, structure, and block identity.
 func (n *Node) EqualWithBlockIDs(o *Node) bool {
-	return equalNode(n, o, func(_ string, a, b Attrs) bool { return attrsEqual(a, b) })
+	return equalNode(n, o, func(a, b *Node) bool { return attrsEqual(a.Attrs, b.Attrs) })
 }
 
 // EqualOutsideServerState compares document content, structure and block identity as
@@ -671,25 +839,30 @@ func (n *Node) EqualOutsideServerState(o *Node) bool {
 	return equalNode(n, o, attrsEqualOutsideServerState)
 }
 
-func attrsEqualOutsideServerState(nodeType string, a, b Attrs) bool {
-	typ, typed := typedBlock(nodeType)
+func attrsEqualOutsideServerState(a, b *Node) bool {
+	typ, typed := typedBlock(a.Type)
 	if !typed {
-		return attrsEqual(a, b)
+		return attrsEqual(a.Attrs, b.Attrs)
 	}
-	return attrsEqualBut(a, b, func(name string) bool { return typ.Attributes.Get(name).Server })
+	return attrsEqualButServerState(a.Attrs, b.Attrs, typ.Attributes, false)
 }
 
-// equalNode compares n and o, their content and structure, holding each node's attributes to
-// attrs, which is given the node's type.
-func equalNode(n, o *Node, attrs func(nodeType string, a, b Attrs) bool) bool {
+func attrsEqualButServerState(a, b Attrs, fields BlockAttributes, ignoreID bool) bool {
+	return attrsEqualBut(a, b, func(name string) bool {
+		return ignoreID && name == BlockIDAttr || fields.Get(name).Server
+	})
+}
+
+// equalNode compares n and o, applying attrs to the attributes of each corresponding pair.
+func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
 	if n == nil || o == nil {
 		return n == o
 	}
-	if n.Type != o.Type || n.Text != o.Text || !attrs(n.Type, n.Attrs, o.Attrs) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
+	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
 		return false
 	}
 	for i := range n.Marks {
-		if n.Marks[i].Type != o.Marks[i].Type || !attrsEqual(n.Marks[i].Attrs, o.Marks[i].Attrs) {
+		if !sameMark(n.Marks[i], o.Marks[i]) {
 			return false
 		}
 	}
@@ -710,74 +883,34 @@ func attrsEqual(a, b Attrs) bool {
 }
 
 func attrsEqualBut(a, b Attrs, ignored func(name string) bool) bool {
-	for key, av := range a {
-		if ignored(key) {
-			continue
-		}
-		bv, ok := b[key]
-		if !ok {
-			if av == nil {
-				continue
-			}
-			return false
-		}
-		if !reflect.DeepEqual(normalizeJSON(av), normalizeJSON(bv)) {
-			return false
-		}
+	if !ignored(BlockIDAttr) && !equalAttr(a.BlockID, b.BlockID) {
+		return false
 	}
-	for key, bv := range b {
-		if ignored(key) {
-			continue
-		}
-		if _, ok := a[key]; !ok && bv != nil {
-			return false
-		}
+	if a.Core == nil {
+		a, b = b, a
 	}
-	return true
-}
-
-func normalizeJSON(v any) any {
-	switch x := v.(type) {
-	case int:
-		return float64(x)
-	case int64:
-		return float64(x)
-	case float32:
-		return float64(x)
-	case []string:
-		out := make([]any, len(x))
-		for index := range x {
-			out[index] = x[index]
-		}
-		return out
-	case []any:
-		out := make([]any, len(x))
-		for index := range x {
-			out[index] = normalizeJSON(x[index])
-		}
-		return out
-	default:
-		return x
-	}
+	return (a.Core == nil || a.Core.equal(b.Core)) &&
+		sameAttrMap(a.Block, b.Block, ignored, sameBlockValue) &&
+		sameAttrMap(a.carried, b.carried, ignored, sameCarriedValue)
 }
 
 type jsonNode struct {
-	Type    string      `json:"type"`
-	Attrs   Attrs       `json:"attrs,omitempty"`
-	Content []*jsonNode `json:"content,omitempty"`
-	Text    string      `json:"text,omitempty"`
-	Marks   []jsonMark  `json:"marks,omitempty"`
+	Type    string         `json:"type"`
+	Attrs   map[string]any `json:"attrs,omitempty"`
+	Content []*jsonNode    `json:"content,omitempty"`
+	Text    string         `json:"text,omitempty"`
+	Marks   []jsonMark     `json:"marks,omitempty"`
 }
 
 type jsonMark struct {
-	Type  string `json:"type"`
-	Attrs Attrs  `json:"attrs,omitempty"`
+	Type  string         `json:"type"`
+	Attrs map[string]any `json:"attrs,omitempty"`
 }
 
 func (n *Node) toJSON() *jsonNode {
-	j := &jsonNode{Type: n.Type, Attrs: n.Attrs, Text: n.Text}
+	j := &jsonNode{Type: n.Type, Attrs: jsonSafeAttrs(n.Attrs.asMap(n.Type, false)), Text: n.Text}
 	for _, m := range n.Marks {
-		j.Marks = append(j.Marks, jsonMark{Type: m.Type, Attrs: m.Attrs})
+		j.Marks = append(j.Marks, jsonMark{Type: m.Type, Attrs: jsonSafeAttrs(m.Attrs.asMap(m.Type, false))})
 	}
 	for _, c := range n.Children {
 		j.Content = append(j.Content, c.toJSON())

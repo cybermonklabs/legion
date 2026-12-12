@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // failingSecretRead is the broker's secrets reader with one source's read failing, which is the
@@ -123,8 +124,9 @@ func TestNarrowingCheckTroubleLetsTheRequestThroughAndTheReleaseRefuses(t *testi
 	}{
 		{
 			name: "GitHub cannot be reached at all",
-			trouble: func(_ *testing.T, f *profileFixture) {
-				f.stand.service.Close()
+			trouble: func(t *testing.T, f *profileFixture) {
+				refused := secrets.GitHubApp{Base: "http://" + testport.Refused(t)}
+				f.Minters[policy.TypeGitHubApp] = requests.TypeMinter{Mint: refused.Mint, Metadata: refused.Metadata}
 			},
 			reason: "GitHub's answer decided nothing about the narrowing",
 			want:   requests.ErrMintFailed,

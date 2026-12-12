@@ -9,22 +9,24 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // The stand-ins and helpers the visibility tests share: visibility_graphql_test.go's reads of
 // GraphQL and visibility_lsremote_test.go's reads with no credential, beside visibility_cache_test.go.
 
-// stopBound is the bound, in whole seconds, that a child (git or gh) was stopped by, read from the
-// *stoppedError err carries, and fails the test where err carries none or a cancel stopped the
-// child. The bound is read against a ceiling, not for its exact seconds: on a loaded machine the
-// child can start late in its bound, which then gives it less than the whole.
-func stopBound(t *testing.T, err error) int64 {
+// stopBound is the bound that a child (git or gh) was stopped by, read from the *stoppedError err
+// carries, and fails the test where err carries none or a cancel stopped the child. The bound is
+// read against a ceiling, not for its exact value: on a loaded machine the child can start late in
+// its bound, which then gives it less than the whole. A test says it as the guard does (spoken).
+func stopBound(t *testing.T, err error) time.Duration {
 	t.Helper()
 	var stopped *stoppedError
 	if !errors.As(err, &stopped) || stopped.cancelled {
 		t.Fatalf("the failure %q is no stop of a child by its bound", err)
 	}
-	return wholeSeconds(stopped.bound)
+	return stopped.bound
 }
 
 // theRepo is the repository these tests read the visibility of, theURL the HTTPS URL the read
@@ -85,7 +87,7 @@ func printsResponse(status string, headers []string, body string) string {
 // front of PATH: the guard looks its programs up on the PATH of the environment it was given.
 func writeProgram(t *testing.T, dir, name, body string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -101,7 +103,7 @@ func pathWith(dir string) string {
 // and the headers first as --include prints them, then the body and gh's own error, exit 1. Each
 // read appends a line to the file reads names, which is how a test counts them.
 func spentRateLimit(reset time.Time, reads string) string {
-	return "echo read >> '" + reads + "'\n" +
+	return "echo read >> " + shQuote(reads) + "\n" +
 		printsResponse("HTTP/2.0 403 Forbidden", []string{"Content-Type: application/json; charset=utf-8",
 			"X-Ratelimit-Limit: 15000", "X-Ratelimit-Remaining: 0", fmt.Sprintf("X-Ratelimit-Reset: %d", reset.Unix()),
 			"X-Ratelimit-Resource: core", "X-Ratelimit-Used: 15000"},
@@ -176,7 +178,7 @@ func recordsItsCall(record string) string {
 		`"${GIT_CONFIG_PARAMETERS-unset}" "${GIT_DIR-unset}" "${GIT_ALLOW_PROTOCOL-unset}" ` +
 		`"${GIT_SSL_CAINFO-unset}" "${GIT_SSL_CAPATH-unset}" "${HTTPS_PROXY-unset}" ` +
 		`"${LC_ALL-unset}" "${HOME-unset}" "${NETRC-unset}" "$(ls -A "${HOME-/nonexistent}" 2>&1 | tr '\n' ' ')" ` +
-		`"$(pwd -P)" >> '` + record + "'\n"
+		`"$(pwd -P)" >> ` + shQuote(record) + "\n"
 }
 
 // readCalls is each call recordsItsCall wrote to record, as its keys and values, and none where

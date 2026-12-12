@@ -1,0 +1,41 @@
+{
+  "properties": {
+    "changed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "changed_revision": {
+      "type": "integer"
+    },
+    "embedding": {
+      "type": "string"
+    },
+    "from": {
+      "type": "integer"
+    },
+    "id": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "to": {
+      "type": "integer"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "type",
+    "text",
+    "from",
+    "to",
+    "embedding"
+  ],
+  "type": "object"
+}

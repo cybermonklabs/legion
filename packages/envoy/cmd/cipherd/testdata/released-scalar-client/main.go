@@ -1,5 +1,6 @@
 // This test-only probe is copied into an archived release's Envoy module before it is built.
-// Every authentication check, including HTTP introspection, uses that release's Verifier.
+// Every authentication check, including HTTP introspection, uses that release's Verifier, and so
+// does the lapse judgment it reports: the release's own Verifier.Lapsed of each caller it verified.
 // Credentials arrive only through standard input. Output contains no credential or proof.
 package main
 
@@ -30,9 +31,13 @@ type input struct {
 	Tokens       []string `json:"tokens"`
 }
 
+// result is one token's outcome, the caller the release's Verifier read, and whether that Verifier
+// judges the caller lapsed: not held, with a not-held deadline that is not after the Verifier's
+// clock. Lapsed is false for a token that did not verify.
 type result struct {
 	Outcome string             `json:"outcome"`
 	Caller  ciphertoken.Caller `json:"caller"`
+	Lapsed  bool               `json:"lapsed"`
 }
 
 type output struct {
@@ -101,7 +106,7 @@ func run() error {
 	server := &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller, err := verifier.Verify(r.Context(), r)
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(result{Outcome: outcome(err), Caller: caller})
+		_ = json.NewEncoder(w).Encode(result{Outcome: outcome(err), Caller: caller, Lapsed: err == nil && verifier.Lapsed(caller)})
 	})}
 	defer server.Close()
 	go func() { _ = server.Serve(listener) }()

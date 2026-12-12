@@ -1,18 +1,18 @@
 import { mkdirSync } from "node:fs";
 import * as path from "node:path";
-import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ownDatabase } from "@legion/test-fixtures/postgres";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import type { Subprocess } from "bun";
+import { SQL, type Subprocess } from "bun";
+import { dispatchServerEnvironment } from "./dispatch-child-environment";
 import {
   awaitReady,
   buildGoBinaries,
-  ENVOY_MODULE,
   type PortChosen,
   type ReadyBudget,
   startOnHeldPort,
   stopProcess,
+  untilStopped,
 } from "./envoy-stack";
 
 const {
@@ -30,12 +30,14 @@ const {
  */
 export const dispatchStackEnabled = LEGION_E2E_DISPATCH_STACK === "1";
 
-/** A real Dispatch server, built from this checkout, on a database of its own. */
+/** A real Dispatch server, built from the selected checkout, on a database of its own. */
 export interface DispatchStack {
   /** The server's base URL, `http://127.0.0.1:<port>`, as `DISPATCH_URL` takes it. */
   readonly url: string;
   /** The bearer token the server accepts for an agent, as `DISPATCH_TOKEN` takes it. */
   readonly token: string;
+  /** Runs a read against this stack's database, then closes that connection. No DSN leaves here. */
+  readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
   /** Stops the server and drops its database. Its scratch directory is the caller's, and goes
    *  with it. */
   stop(): Promise<void>;
@@ -62,8 +64,14 @@ export interface DispatchStackOptions {
    * and is empty when `startDispatchStack` is called, and one stack has it to itself.
    */
   readonly work: string;
+  /** The source checkout to build and run. Left out, this helper's own checkout. */
+  readonly checkout?: string;
+  /** An isolated build environment for a separately pinned candidate. */
+  readonly buildEnv?: Readonly<Record<string, string>>;
+  /** Aborts startup and stops waiting for its database or readiness when its caller stops. */
+  readonly signal?: AbortSignal;
   /**
-   * Settings the server is given beside the ones below, for a row that needs a deployment the
+   * Settings the server is given beside the stack's own, for a row that needs a deployment the
    * default stack is not: `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` make a server that
    * verifies projected service-account tokens, and an issuer nothing serves makes every such
    * verification answer `503 OIDC_ISSUER_UNAVAILABLE`
@@ -78,7 +86,6 @@ export interface DispatchStackOptions {
   readonly portChosen?: PortChosen;
 }
 
-const WEB_DIST = path.resolve(import.meta.dir, "../../dispatch/web/dist");
 // The server migrates a database of its own as it boots, and a cold `go build` of ./cmd/dispatch
 // comes first, so it is given twice the Envoy stack's budget; 20 lines of its log say why a boot
 // that never answered stopped.
@@ -96,7 +103,7 @@ export function testDatabaseServer(): string {
 }
 
 /**
- * Starts a real Dispatch server, built from this checkout, on a loopback port and a database of
+ * Starts a real Dispatch server, built from the selected checkout, on a loopback port and a database of
  * its own: a copy of template1 that `@legion/test-fixtures/postgres` makes on the server
  * `DISPATCH_TEST_DATABASE_URL` names, which the server migrates itself as it boots. It resolves
  * once `GET /api/v1` answers 200, and throws, naming why, when `go` or the DSN is missing, the
@@ -105,7 +112,7 @@ export function testDatabaseServer(): string {
  * The server runs with NATS off and with header identity on (`X-Dispatch-User`), as
  * `startScratchDispatchOn` runs it for the daemon's own tests: no event leaves the process, and a
  * person's write is the header alone. Nothing of the caller's Dispatch, Envoy or NATS environment
- * reaches it, since the child is given the environment below, with `options.env` over it, and
+ * reaches it, since the child is given `dispatchServerEnvironment`, with `options.env` over it, and
  * nothing else. It serves on a
  * socket the stack holds from the choice of its port (`DISPATCH_LISTEN_FD`, {@link startOnHeldPort}),
  * so no other program can take the port before it serves.
@@ -116,19 +123,36 @@ export function testDatabaseServer(): string {
  */
 export async function startDispatchStack(options: DispatchStackOptions): Promise<DispatchStack> {
   const work = options.work;
+  const root = options.checkout ?? path.resolve(import.meta.dir, "../../..");
+  const module = path.join(root, "packages", "envoy");
+  const webDist = path.join(root, "packages", "dispatch", "web", "dist");
   // The server applies its migrations into this database at boot.
-  const database = await ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL");
+  options.signal?.throwIfAborted();
+  const acquiring = ownDatabase("dispatch_stack", "DISPATCH_TEST_DATABASE_URL");
+  let database: Awaited<typeof acquiring>;
+  try {
+    database = await untilStopped(options.signal, () => acquiring);
+  } catch (error) {
+    if (options.signal?.aborted) {
+      // Acquisition still owns a database that arrives after cancellation.
+      void acquiring.then((owned) => owned.drop()).catch(() => {});
+    }
+    throw error;
+  }
   let child: Subprocess | undefined;
   const stop = async (): Promise<void> => {
-    if (child !== undefined) {
-      const stopping = child;
-      child = undefined;
-      // SIGINT is the stop the server takes: it closes its listener and its pool on it.
-      await stopProcess(stopping, "SIGINT");
+    try {
+      if (child !== undefined) {
+        const stopping = child;
+        child = undefined;
+        // SIGINT is the stop the server takes: it closes its listener and its pool on it.
+        await stopProcess(stopping, "SIGINT");
+      }
+    } finally {
+      // Force-drop even when process teardown failed: a connection the run left behind must not
+      // keep the database on the shared test server.
+      await database.drop();
     }
-    // Dropped with force: the server's pool is gone with the process above, and a connection the
-    // run left behind must not keep the database on the shared test server.
-    await database.drop();
   };
   try {
     const bin = path.join(work, "bin");
@@ -137,7 +161,11 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       packages: ["./cmd/dispatch"],
       stack: "Dispatch",
       binaries: "./cmd/dispatch",
+      module,
+      ...(options.buildEnv === undefined ? {} : { env: options.buildEnv }),
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
     });
+    options.signal?.throwIfAborted();
     const token = fixtureSecret("dsp");
     const home = path.join(work, "home");
     mkdirSync(home);
@@ -147,21 +175,14 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
       "DISPATCH_LISTEN_FD",
       options.portChosen,
       (port) => {
-        const settings: Record<string, string> = {
-          ...bunCacheOff,
-          PATH: SHELL_PATH,
-          HOME: home,
-          DATABASE_URL: database.url,
-          DISPATCH_AGENT_TOKEN: token,
-          DISPATCH_IDENTITY: "header:X-Dispatch-User",
-          DISPATCH_IDENTITY_HEADER_TRUSTED: "1",
-          DISPATCH_NATS_DISABLED: "1",
-          // With DISPATCH_LISTEN_FD these name the held socket's address, which the server checks.
-          DISPATCH_LISTEN_HOST: "127.0.0.1",
-          DISPATCH_PORT: String(port),
-          DISPATCH_SERVER_URL: `http://127.0.0.1:${port}`,
-          DISPATCH_WEB_DIST: WEB_DIST,
-        };
+        const settings = dispatchServerEnvironment({
+          path: SHELL_PATH,
+          home,
+          databaseUrl: database.url,
+          token,
+          port,
+          webDist,
+        });
         for (const [name, value] of Object.entries(options.env ?? {})) {
           if (name in settings && name !== "DISPATCH_SERVER_URL") {
             throw new Error(
@@ -172,7 +193,7 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         }
         return {
           command: [path.join(bin, "dispatch")],
-          cwd: ENVOY_MODULE,
+          cwd: module,
           env: settings,
           log,
         };
@@ -180,11 +201,31 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     );
     child = started.child;
     const url = `http://127.0.0.1:${started.port}`;
-    await awaitReady("Dispatch", started.child, log, DISPATCH_READY, async () => {
-      const response = await fetch(`${url}/api/v1`, { signal: AbortSignal.timeout(2_000) });
-      return response.ok;
-    });
-    return { url, token, stop };
+    await untilStopped(options.signal, () =>
+      awaitReady("Dispatch", started.child, log, DISPATCH_READY, async (spent) => {
+        const response = await fetch(`${url}/api/v1`, {
+          signal: AbortSignal.any([
+            spent,
+            AbortSignal.timeout(2_000),
+            ...(options.signal === undefined ? [] : [options.signal]),
+          ]),
+        });
+        return response.ok;
+      })
+    );
+    return {
+      url,
+      token,
+      async readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T> {
+        const connection = new SQL(database.url);
+        try {
+          return await read(connection);
+        } finally {
+          await connection.close();
+        }
+      },
+      stop,
+    };
   } catch (error) {
     await stop();
     throw error;

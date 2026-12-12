@@ -422,13 +422,20 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	t.Logf("release_children of %s and %s out of backlog answered %s", stalled, ready, answer)
 	want = api.WaveReleaseResponse{
-		Released: []string{stalled, ready}, Started: []string{ready},
+		Released: []string{stalled, ready}, Started: []string{},
 		Held: []api.HeldChild{{Issue: stalled, BlockedBy: []string{blocked}}},
 	}
-	if !reflect.DeepEqual(released, want) {
-		t.Fatalf("release_children answered %s; want %s held on %s and %s started, both by the release's own writes", answer, stalled, blocked, ready)
+	// Started reports the snapshot at the end of the request. The rank reader may
+	// finish before that snapshot or after it; the held child must never be started.
+	if slices.Equal(released.Started, []string{ready}) {
+		want.Started = []string{ready}
 	}
-	state, body = settled(t, d, "read "+stalled+" and "+ready+" as the release recorded them", func(api.State) bool { return true })
+	if !reflect.DeepEqual(released, want) {
+		t.Fatalf("release_children answered %s; want both released, %s held on %s, and at most %s started", answer, stalled, blocked, ready)
+	}
+	state, body = settled(t, d, "start the ready child after release and the rank read", func(s api.State) bool {
+		return s.Issues[ready].Phase != "" && s.Issues[ready].Phase != phase.Admitted
+	})
 	t.Logf("the state once the release of %s and %s answered:\n%s", stalled, ready, body)
 	if waits, ok := blockedOn(state, stalled); state.Issues[stalled].Phase != phase.Admitted || !ok || !slices.Equal(waits, []string{blocked}) {
 		t.Fatalf("Legion took %s, answered held on %s, to %s with admission.blocked = %v; want it held at %s waiting on %s, "+
@@ -991,10 +998,14 @@ func blockersDatabase(t *testing.T) string {
 }
 
 // blockersGitHub is GitHub's REST API as this daemon's boot and its outbox call it: a repository's
-// default branch, the ref of that branch, and the create of an issue branch, for any repository.
-// The issue-branch row admission queues runs before the tree's architect starts, so a daemon whose
-// GitHub answers nothing would never launch the architect whose grant this test needs. Any other
-// request is a 404, logged rather than failed: nothing this test asserts on reads GitHub.
+// default branch, the ref of that branch, the create of an issue branch, and the root tree of the
+// branch's commit, for any repository. The issue-branch row admission queues runs before the
+// tree's architect starts, so a daemon whose GitHub answers nothing would never launch the
+// architect whose grant this test needs. The controller's capability reads its default
+// repository's role file and skills at that commit (repositoryRoles.fetch): the role file is a 404,
+// no file, and the root tree holds neither `.omp` nor `.claude`, a repository with no skills, as a
+// public repository without them answers. Any other request is a 404, logged rather than failed:
+// nothing this test asserts on reads GitHub.
 func blockersGitHub(t *testing.T) string {
 	t.Helper()
 	const head = "c0ffee0123456789abcdef0123456789abcdef01"
@@ -1016,6 +1027,8 @@ func blockersGitHub(t *testing.T) string {
 			_, _ = io.WriteString(w, `{"full_name":"`+owner+"/"+name+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && tail == "git/ref/heads/main":
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+head+`","type":"commit"}}`)
+		case r.Method == http.MethodGet && tail == "git/trees/"+head:
+			_, _ = io.WriteString(w, `{"sha":"`+head+`","tree":[],"truncated":false}`)
 		case r.Method == http.MethodPost && tail == "git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/legion","object":{"sha":"`+head+`"}}`)
@@ -1027,8 +1040,11 @@ func blockersGitHub(t *testing.T) string {
 }
 
 // scratchDispatchClient is the test's own client of the scratch Dispatch server; the daemon has
-// its own.
-var scratchDispatchClient = &http.Client{Timeout: 10 * time.Second}
+// its own. It sets no span of its own: each request waits for its reply under replyContext. Its
+// transport is its own, since another test's httptest.Server.Close closes the idle connections
+// of http.DefaultTransport under a request about to reuse one
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+var scratchDispatchClient = &http.Client{Transport: &http.Transport{}}
 
 // dispatchCall sends one request to the scratch Dispatch server as the person `smoke` — the
 // trusted identity header the harness starts the server with — and decodes its answer into `into`
@@ -1043,7 +1059,9 @@ func dispatchCall(t *testing.T, baseURL, method, path string, body, into any) {
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequest(method, baseURL+path, reader)
+	ctx, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, method, baseURL+path, reader)
 	if err != nil {
 		t.Fatalf("build %s %s: %v", method, path, err)
 	}

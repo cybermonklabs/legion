@@ -15,7 +15,8 @@ import (
 
 // The tests in this file start nats-server containers through testnats, so they run only under the
 // natslive tag: a plain `go test ./...`, as a release job runs it, needs no Docker. The
-// envoy-infra-go job runs them with `go test -timeout 30m -tags natslive ./core/ ./seed/ ./gcp/`.
+// envoy-infra-go job runs them through Bazel (`--config=natslive`, with go-tagged-tests.sh's
+// `--test_filter` over //packages/envoy/infra/{core,seed,gcp}:*_test).
 
 // liveUsers is an authorization in the placeholder's shape with fresh keys, whose seeds the
 // real-server tests connect with; the fallback is grantable apart from everything else.
@@ -97,9 +98,12 @@ func requireViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, want s
 
 // The rendered block, as a server's whole configuration, on both the plain image and the hub's.
 func TestRenderedAuthorizationOnRealServers(t *testing.T) {
+	t.Parallel()
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
+			t.Parallel()
 			t.Run("without a fallback", func(t *testing.T) {
+				t.Parallel()
 				users := newLiveUsers(t, false)
 				_, uri := testnats.StartImageConfig(t, image.Ref, users.render(t), []string{"-js"}, false)
 
@@ -137,6 +141,7 @@ func TestRenderedAuthorizationOnRealServers(t *testing.T) {
 				})
 			})
 			t.Run("with a fallback, a client with no credential has the fallback's grant", func(t *testing.T) {
+				t.Parallel()
 				users := newLiveUsers(t, true)
 				_, uri := testnats.StartImageConfig(t, image.Ref, users.render(t), []string{"-js"}, true)
 				conn, errs := connect(t, uri, "")
@@ -153,6 +158,7 @@ func TestRenderedAuthorizationOnRealServers(t *testing.T) {
 // allowed subscription does. The queue-scoped form, which nats-server before 2.15 enforces more
 // loosely than it reads, never reaches a server: Render refuses it.
 func TestSubscribeDenyOnRealServers(t *testing.T) {
+	t.Parallel()
 	subscriberSeed, subscriber := testnats.User(t)
 	publisherSeed, publisher := testnats.User(t)
 	authorization := func(deny ...string) core.Authorization {
@@ -178,6 +184,7 @@ func TestSubscribeDenyOnRealServers(t *testing.T) {
 	require.NoError(t, err)
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
+			t.Parallel()
 			_, uri := testnats.StartImageConfig(t, image.Ref, config, []string{"-js"}, false)
 			conn, errs := connect(t, uri, subscriberSeed)
 			allowed, err := conn.SubscribeSync("public.x")

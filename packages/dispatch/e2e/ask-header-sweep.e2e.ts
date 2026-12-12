@@ -35,6 +35,7 @@ import { expectHosted } from "./ask-blocks-rows";
 import {
   type Drawn,
   drawnField,
+  expectNarrowCard,
   firstLine,
   holds,
   holdsAt,
@@ -46,7 +47,6 @@ import {
 } from "./ask-header-reader";
 import {
   ANSWERED_BLOCK,
-  ASK_BODY_STACKED,
   ASK_BODY_WIDE,
   asker,
   CARD_HEADER,
@@ -69,25 +69,29 @@ import { asUser } from "./users";
  * keeping its own layout. Each place below draws every state it draws, and each header is swept
  * through its own width, from 216 px to the widest it is drawn at, 4 px at a time, the way a host
  * of that width would draw it: the header reads its own width (`@container`) and nothing else,
- * so a host can only change the header's width. At every step the row asserts seven things of
- * what the page draws:
+ * so a host can only change the header's width. At every step the row checks what the page draws:
  *
  * - no drawn part of the header overlaps another;
  * - no drawn part crosses the header's own edge, read from the text's own ranges, clipped where
  *   a box clips it, and never from the box around the text: a time spilling out of a `min-w-0`
  *   box that has shrunk to nothing is drawn outside that box, and the box alone says nothing;
- * - the copy control is on the first line, the line of the row's first part;
+ * - the copy control shares a line with the row's topmost drawn part, not its first DOM part;
  * - every field the header draws there is drawn and visible, a name that truncates keeping at
  *   least 12 px of itself;
  * - the row draws the lines its place's layout draws at that width (`Lines`), so a header
  *   stacked into rows where its place draws one line fails, as a header that never wraps does;
  *   where it draws one line, every part of the row stands on it, each starting above the foot
  *   of every other;
- * - the words of the row's first line - the kind, who asked, the live link's arrow, the time,
- *   the label and the dots between them - stand on one baseline, within a pixel of the first
- *   one's, whatever the height of the boxes beside them;
+ * - text runs sharing a line with the row's first measured text run stand on that run's
+ *   baseline, within a pixel, whatever the height of the boxes beside them;
  * - no line of the row starts or ends on a dot, and no two dots stand side by side with nothing
- *   drawn between them, each line read from what is drawn on it, clipped where a box clips it.
+ *   drawn between them, each line read from what is drawn on it, clipped where a box clips it;
+ * - card headers keep kind/state/copy on the top line, with the one-line asker/session group
+ *   below at the left edge, or after kind and before state/copy on a shared wide line; time is
+ *   one line, after the asker/session group on the same line or on its single next line at
+ *   provenance's left edge, with no extra group before or after provenance;
+ * - where `Drawn.kindAboveQuestion` is set, the question fills the row below the header and
+ *   the bullet stays vertically centred on the kind.
  *
  * Each project sweeps at its own size of control: the desktop's 32 px boxes and the phone's
  * 44 px touch boxes. Every button is a 44 px touch box below `xl` where a pointer is coarse,
@@ -96,25 +100,23 @@ import { asUser } from "./users";
  *
  * One row holds the margin card at the widths the margin column draws it at alone, from its own
  * width at a 1280 px window up, for an agent asker with its role control and the widest times a
- * card says in its short form: one line with the label and the copy control on it, and the one
- * exception - the margin card's header is two lines while a reader changes an answer
- * ("Answered"), with the label and the copy control on the first line. Another narrows the
- * margin column with its own handle down to 280 px and widens it again, for a person asker and
- * an agent asker: one line wherever every part fits on it with the asker's name whole, and two,
- * the label and the copy control on the first, where they do not.
+ * card says in its short form. Below 32rem, kind/state/copy come first, then the one-line asker
+ * and session controls, with time beside them or on their next line. From 32rem those groups may
+ * share the first line where they fit. Another narrows the margin column with its own handle
+ * down to 280 px and widens it again, for a person asker and an agent asker, holding the same
+ * ordered groups.
  *
  * The sweeps read at that 16 px default. Two rows read again at a reader's own 20 px one, set
  * through Chromium's `Page.setFontSizes` and so run under `chromium` alone, where every `rem` is
- * 20 px and every width a header's layout switches at moves with it: the ask body's 20rem
- * (`ASK_BODY_STACKED`) and 32rem (`ASK_BODY_WIDE`), and the one container size `styles.css`'s
- * `@theme` names (`--container-ask-block-line`), all read from `e2e/ask-header-rows.ts`. They
- * read each header just under and at each of those widths alone rather than every width, on both
- * sides of the touch floor, which switches at `xl` and so moves with the font too - at 1279 px,
- * under the shell's compact width at the 16 px default and so under `xl` at 20 px as well, and at
- * `xl` (`XL_SIDES`) - and hold the same seven assertions there.
+ * 20 px and every width a header's layout switches at moves with it: the ask body's 32rem
+ * (`ASK_BODY_WIDE`) and the container size `styles.css`'s `@theme` names
+ * (`--container-ask-block-line`), read from `e2e/ask-header-rows.ts`. They also read a 20rem narrow
+ * body sample, where the long name must stay on one line. Each width is read just under and at
+ * it, on both sides of the touch floor, which switches at `xl` and moves with the font too: at
+ * 1279 px and at `xl` (`XL_SIDES`). Both hold the same checks there.
  *
  * The rows that read headers at the one width a reader meets each at are
- * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same seven assertions there. What the rows of
+ * `e2e/ask-header-at-width.e2e.ts`'s, and hold the same checks there. What the rows of
  * both files share - the session that asks, the answered block they seed, the widths a layout
  * switches at and what a card's and that block's headers draw - is `e2e/ask-header-rows.ts`'s.
  *
@@ -123,14 +125,15 @@ import { asUser } from "./users";
 
 test.beforeEach(resetToPlanner);
 
-/** The widths a layout switches at, at a root whose `rem` is `rem` px, just under each and at
- *  it: the ask body's widths under which who asked and when stand on a line of their own under
- *  the kind where they do not fit beside it whole (`ASK_BODY_STACKED`) and from which its first
- *  line's time says its long form (`ASK_BODY_WIDE`), and the decision block header's container
- *  size. */
-function switchWidths(rem: number): number[] {
+/** A narrow body sample in rem, where a long agent name must give up width without wrapping.
+ *  Time may take provenance's next line. It is not a layout breakpoint. */
+const NARROW_BODY_SAMPLE_REM = 20;
+
+/** Just under and at the narrow body sample and each layout switch, at a root whose `rem` is
+ *  `rem` px: 32rem of ask body and the decision block header's container size. */
+function headerWidths(rem: number): number[] {
   return [
-    (ASK_BODY_STACKED / DEFAULT_FONT) * rem,
+    NARROW_BODY_SAMPLE_REM * rem,
     (ASK_BODY_WIDE / DEFAULT_FONT) * rem,
     containerWidth("ask-block-line", rem),
   ].flatMap((width) => [width - 1, width]);
@@ -156,7 +159,7 @@ function recordHeader(options: { anchored: boolean; notched: boolean }): Drawn {
       label: "[data-ask-state-label]",
       time: "[data-ask-record-row] time",
       ...(options.notched ? { urgency: "[data-ask-urgency-notch]" } : {}),
-      ...(options.anchored ? { anchor: ":scope > blockquote" } : {}),
+      ...(options.anchored ? { anchor: ":scope > [data-ask-anchor] > blockquote" } : {}),
     },
     row: "[data-ask-record-row]",
   };
@@ -302,98 +305,6 @@ test("the Inbox card's header holds its layout from 216 px to its widest, whoeve
 const LONG_QUESTION =
   "The mirror replays the ledger on every cold start, and the replay takes about forty minutes on the largest shard. The budget holds until the window closes, but a second replay inside the same window would overrun it. Should the mirror skip the replay when the ledger has not changed since its last snapshot, or replay it anyway and move the window?";
 
-/** What an ask card's first line draws at each body width a row reads it at
- *  (`firstLineFailures`): each width where the question's words do not stand under the line
- *  across the row's whole width (`words`), and each width where the bullet's dot is not centred
- *  on the kind's line (`bullet`). */
-interface FirstLineReading {
-  readonly bullet: readonly string[];
-  readonly words: readonly string[];
-}
-
-/**
- * Reads, in the page, an ask card's first line (`node`, its `[data-ask-card-row]`) at each body
- * width of `widths`, sizing the ask body as a sweep does (`ask-header-reader.ts`'s `readHeader`)
- * and putting the body's own `style` back afterwards. At each width the line's end - the kind,
- * who asked and when, the label and the copy control - stands above the question's words, its
- * foot at or above their top, within half a pixel, and the words take the row's whole width,
- * within a pixel; and the bullet's dot beside the line is centred on the line of the kind (the
- * text `kind`), within a pixel. The row is the body less the bullet's column beside it.
- */
-function firstLineFailures(
-  node: Element,
-  { kind, widths }: { kind: string; widths: readonly number[] }
-): FirstLineReading {
-  const row = node as HTMLElement;
-  const body = row.closest<HTMLElement>("[data-ask-body]");
-  const words = row.querySelector(":scope > [data-ask-card-words]");
-  const end = row.querySelector(":scope > [data-ask-card-end]");
-  const dot = body?.querySelector("[data-ask-bullet] > i");
-  const named = [...(end?.querySelectorAll("span") ?? [])].find(
-    (span) => span.childElementCount === 0 && span.textContent === kind
-  );
-  if (
-    !row.matches("[data-ask-card-row]") ||
-    body === null ||
-    words === null ||
-    end === null ||
-    dot == null ||
-    named === undefined
-  ) {
-    throw new Error("the card's first line draws no row, body, words, end, bullet or kind");
-  }
-  const middle = (rect: DOMRect) => (rect.top + rect.bottom) / 2;
-  // Run in the page by `evaluate`: the body's own style, kept so the sweep can put it back.
-  const style = body.getAttribute("style");
-  try {
-    const bullet: string[] = [];
-    const placed: string[] = [];
-    for (const width of widths) {
-      body.style.width = `${width}px`;
-      body.style.maxWidth = "none";
-      body.style.minWidth = "0px";
-      body.style.flex = "none";
-      const line = row.getBoundingClientRect().width;
-      const taken = words.getBoundingClientRect();
-      const over = end.getBoundingClientRect().bottom - taken.top;
-      if (Math.abs(taken.width - line) > 1) {
-        placed.push(
-          `${width} px: the words take ${Math.round(taken.width)} px of the ${Math.round(line)} px row`
-        );
-      }
-      if (over > 0.5) {
-        placed.push(
-          `${width} px: the end's foot stands ${over.toFixed(1)} px under the words' top`
-        );
-      }
-      const off = middle(dot.getBoundingClientRect()) - middle(named.getBoundingClientRect());
-      if (Math.abs(off) > 1) {
-        bullet.push(`${width} px: the dot's centre stands ${off.toFixed(1)} px from the kind's`);
-      }
-    }
-    return { bullet, words: placed };
-  } finally {
-    if (style === null) body.removeAttribute("style");
-    else body.setAttribute("style", style);
-  }
-}
-
-/**
- * The Inbox card's header for an agent that acts for a person, at every width a sweep reads it
- * at: under 260 px of body up to 3 lines, and from there 1 to 2, as every card's (`CARD_HEADER`).
- * With the " (for alice)" suffix, the asker's name, the suffix and the live link take a line of
- * their own under the kind, the name wrapping onto a second line before it is cut, and the time
- * takes the line under them. The sweeps measured those 3 lines at 216-220 px of body with the
- * desktop's boxes and at 216-256 px with a phone's.
- */
-const OWNED_CARD: Drawn = {
-  ...CARD_HEADER,
-  lines: [
-    [260, 1, 2],
-    [0, 1, 3],
-  ],
-};
-
 /**
  * The Inbox card's first line for a long question, at each width a sweep reads, asked twice: by
  * an agent session whose end is long - the long-titled session's role control (˅), whom it acts
@@ -401,11 +312,10 @@ const OWNED_CARD: Drawn = {
  * and the label - and by a person, bob, whose end is short: his name, the time and the label. At
  * every width the line stands above the question's words, the words across the row's whole
  * width, and the bullet's dot is centred on the kind's line. Each card's header holds the
- * sweep's rules at the same widths (`OWNED_CARD`, `PERSON_CARD`).
+ * sweep's rules at the same widths (`CARD_HEADER`, `PERSON_CARD`).
  */
 // SLOW(>=2s): two asks seeded, one through a personal token, the Inbox loaded once, and each
-// first line read at 187 widths twice: where the words and the bullet stand, then the sweep's
-// rules.
+// first line read at the 187 sampled widths, then swept through its host's widest width.
 test("an open ask's header line stands above the question, and the question takes the row's whole width, from 216 px to its widest, for a long and a short header end @phone", async ({
   browser,
 }) => {
@@ -415,13 +325,15 @@ test("an open ask's header line stands above the question, and the question take
   const owned = await createAsk(issue.key, { question: LONG_QUESTION }, { ...asker, token });
   const person = await createAsk(issue.key, { question: LONG_QUESTION }, { login: "bob" });
   const { alice, page } = await alicePage(browser);
-  const read = { kind: ASK_LINE_WORDS.kind, widths: SWEPT_WIDTHS };
-  // Where a header's question and bullet stand at each width, then the sweep's rules (`holds`,
-  // as `what`); `line` names the header's line in the messages.
+  // Read question width, header clearance and bullet alignment through the same settled reader
+  // as the sweep's other guards, at every original sample before the full sweep.
   const holdsFirstLine = async (header: Locator, drawn: Drawn, line: string, what: string) => {
-    const failures = await header.evaluate(firstLineFailures, read);
-    expect.soft(failures.words, `the Inbox card's question under ${line}`).toEqual([]);
-    expect.soft(failures.bullet, `the Inbox card's bullet beside ${line}`).toEqual([]);
+    await holdsAt(
+      header,
+      { ...drawn, kindAboveQuestion: ASK_LINE_WORDS.kind },
+      SWEPT_WIDTHS,
+      `the Inbox card's question and bullet at ${line}`
+    );
     await holds(header, drawn, what);
   };
   try {
@@ -433,7 +345,7 @@ test("an open ask's header line stands above the question, and the question take
     await expect(asked.locator('a[aria-label^="Open live conversation"]')).toBeVisible();
     await holdsFirstLine(
       ownedHeader,
-      OWNED_CARD,
+      CARD_HEADER,
       "its long header line",
       "the Inbox card, a long question asked by a long-named agent"
     );
@@ -511,10 +423,6 @@ test("the margin card's header holds its layout from 216 px to its widest, whoev
   }
 });
 
-/** A card's header held to one line at every width it is read at: the kind, who asked and when,
- *  the label and the copy control all on the line of the first. */
-const ONE_LINE_CARD: Drawn = { ...CARD_HEADER, lines: [[0, 1, 1]] };
-
 /** The ages the margin's long-time row seeds its open asks at, each anchored in its own words:
  *  just now, and backdated to two-digit minutes and hours, one day and the month before, the
  *  widest a time says in its first hour, its first day, its first month and its first year. A
@@ -540,14 +448,13 @@ const AGES = [
  * other label - "Resolved", "Withdrawn", "Retracted", "Declined", "Closed" - is drawn on a
  * record (`AskCompletionCard`) or a decision block's own header and never here.
  *
- * With "Open" the header is one line at every width. The one exception: the margin card's
- * header is two lines while a reader changes an answer ("Answered"), with the label and the copy
- * control on the first line. "Answered" is 66.9 px to "Open"'s 40.1 at a 1280 px window, and the
- * 27 px it takes leave the time no room beside the asker's name, so the time stands under it.
+ * Below 32rem both labels keep kind/state/copy on the first line, then the one-line asker and
+ * session controls, with time beside them or on the next line. From 32rem provenance may share
+ * the first line where the complete group fits with the widest badge state.
  */
 // SLOW(>=2s): six asks seeded, four backdated and one answered, the issue page loaded once at
 // 1280 px, and six headers swept from the margin's own width.
-test("the margin card's header from its width at a 1280 px window up, for an agent asker with its role control, is one line with its label and copy control on an open ask asked just now, 45 minutes, 23 hours, 25 hours and 40 days ago, and two lines with them on the first while a reader changes an answer", async ({
+test("the margin card's header from its width at a 1280 px window up keeps kind/state/copy first and provenance in order on open asks of every age and while an answer changes", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -602,14 +509,9 @@ test("the margin card's header from its width at a 1280 px window up, for an age
         .toHaveText(relativeTimeLabel(new Date(createdAt), now, "short") ?? "", {
           useInnerText: true,
         });
-      // The margin's body stands between the width under which who asked and when take a line
-      // of their own (`ASK_BODY_STACKED`) and the width from which the time says its long form
-      // (`ASK_BODY_WIDE`): the one-line side of the first.
+      // The margin's body is below 32rem, where provenance always starts on the second line.
       const own = await hostWidth(header, CARD_HEADER);
       expect(own, `${what}: the margin card's body is under 32rem`).toBeLessThan(ASK_BODY_WIDE);
-      expect(own, `${what}: the margin card's body is 20rem or wider`).toBeGreaterThanOrEqual(
-        ASK_BODY_STACKED
-      );
       return Math.floor(own);
     };
 
@@ -617,34 +519,18 @@ test("the margin card's header from its width at a 1280 px window up, for an age
       const header = marginCard(page, ask.id).locator("[data-ask-header]").first();
       await expect(header.locator("[data-ask-state-label]")).toHaveText("Open");
       const own = await drawn(header, ask.created_at, `asked ${age}`);
-      await holds(header, ONE_LINE_CARD, `the margin card asked ${age}, from its ${own} px`, own);
+      await holds(header, CARD_HEADER, `the margin card asked ${age}, from its ${own} px`, own);
     }
 
     const header = await changing(marginCard(page, answered.id));
     await expect(header.locator("[data-ask-state-label]")).toHaveText("Answered");
     const what = "the margin card while its answer changes";
     const own = await drawn(header, answered.created_at, what);
-    // At the card's own width: two lines. The first holds the kind, the asker's name, the label
-    // and the copy control - the kind is the row's first part, whose line the reader holds the
-    // copy control to, so an empty list of failures says the control is there - and the second
-    // holds the time, under the name. The kind stands centred on both lines, and the reader
-    // counts lines a part spans as one, so the lines are read from what each field draws.
+    // Both labels use the same narrow groups: kind/state/copy, then who asked and when.
     const reading = await readAtHostWidth(header, CARD_HEADER);
     expect(reading.failures, `${what}, at its ${own} px`).toEqual([]);
-    expect(reading.lines, `${what}: the lines it draws`).toBeLessThanOrEqual(2);
-    const span = (name: string) => {
-      const drawnSpan = reading.fields[name]?.span;
-      if (drawnSpan == null) throw new Error(`${what}: the header draws no ${name}`);
-      return drawnSpan;
-    };
-    const shares = (a: string, b: string) =>
-      Math.min(span(a).bottom, span(b).bottom) - Math.max(span(a).top, span(b).top) > 1;
-    expect(shares("label", "copy"), `${what}: the label is on the copy control's line`).toBe(true);
-    expect(shares("asker", "copy"), `${what}: the asker's name is on the first line`).toBe(true);
-    expect(span("time").top, `${what}: the time is under the asker's name`).toBeGreaterThanOrEqual(
-      span("asker").bottom - 1
-    );
-    // From there up, two lines at most, the copy control on the first (`CARD_LINES`).
+    expectNarrowCard(reading, what);
+    // From there up, provenance may add only its ordered time line.
     await holds(header, CARD_HEADER, `${what}, from its ${own} px`, own);
   } finally {
     await alice.close();
@@ -656,32 +542,6 @@ test("the margin card's header from its width at a 1280 px window up, for an age
  *  form, at a 1280 px window. */
 const WIDENED_MARGIN = 616;
 
-/** The gap the label and the copy control keep from what they follow on the first line, in px:
- *  the `ml-1` of the room they are drawn over (`CardAskHeader`). */
-const LABEL_GAP = 4;
-
-/** The margin columns at which the narrowed margin's row reads the agent's long name wrapped
- *  inside its role control: where who asked takes its own line under the kind. */
-const WRAPPED_NAME_COLUMNS: readonly number[] = [360, 280];
-
-/** Where each line of `header`'s asker name starts, from the left, in px: the text's own boxes,
- *  one start for each line they stand on. */
-async function nameLineStarts(header: Locator): Promise<number[]> {
-  return header.locator("[data-ask-asker-name]").evaluate((name) => {
-    const range = document.createRange();
-    range.selectNodeContents(name);
-    const starts = new Map<number, number>();
-    for (const rect of range.getClientRects()) {
-      if (rect.width === 0 || rect.height === 0) continue;
-      const line = Math.round(rect.top + rect.height / 2);
-      const at =
-        [...starts.keys()].find((middle) => Math.abs(middle - line) < rect.height / 2) ?? line;
-      starts.set(at, Math.min(starts.get(at) ?? rect.left, rect.left));
-    }
-    return [...starts.values()];
-  });
-}
-
 /**
  * The margin card's header as the reader sets the margin column's width with its own "Resize
  * margin" handle - ArrowRight narrows it a step (`MARGIN_WIDTH_STEP`, 24 px) down to
@@ -691,29 +551,19 @@ async function nameLineStarts(header: Locator): Promise<number[]> {
  * role control (˅) beside its live link (asked 23 hours ago). The app keeps the width a reader
  * sets as a preference, so each width is one the margin column draws the card at.
  *
- * At each step the header holds every check of the sweep at the width the column draws it at,
- * and then its lines. From 20rem of body (`ASK_BODY_STACKED`) it is one line, the asker's name
- * giving up width first. Under 20rem it is one line where every part fits on it with the asker's
- * name whole, and two where they do not: the label and the copy control on the first, with the
- * kind, and who asked and when on the second, from the header's left edge. The name is whole
- * there wherever who asked and when fit that line whole; where even the whole line is too
- * narrow for them - the long-titled session's name beside its role control, its live link and
- * the time - the name gives up width with its tooltip holding it whole, as it does on a phone.
+ * At each step the header holds every check of the sweep at the width the column draws it at.
+ * Below 32rem it always draws kind/state/copy on the first line and provenance below, from the
+ * header's left edge. The name occupies one text line, whole wherever it fits beside the role
+ * control, live link and time, and truncated otherwise with its full tooltip. Time may take the
+ * next provenance line; from 32rem the groups may share the first line where they fit.
  *
- * Whether every part fits is decided as the layout decides it, from what the parts take. At the
- * default column the header is one line: the span from the kind's left edge to the time's right
- * edge, with the part of the asker's name the line cut added back, and the label with the copy
- * control and the 4 px they keep from what they follow (`LABEL_GAP`), is the width the whole
- * line takes with the name whole, its gaps included, and every part fits a line at least that
- * wide - the line's end, which is the body less the bullet's column beside it. Where the label
- * stands - after the time, or at the line's end - does not move that width. Within a pixel of it
- * either count is taken, as the two measures round apart. Who asked and when fit the second line
- * whole where the span they draw at the default column, with the cut part of the name added
- * back, is no wider than it.
+ * The width who asked and when need with the name whole is read at the default column: their
+ * drawn span plus the part of the name that was cut. A provenance line at least that wide draws the
+ * name whole.
  */
 // SLOW(>=2s): two asks seeded and backdated, the issue page loaded once at 1280 px, and two
 // headers read at each of twenty widths of the margin column.
-test("the margin card's header, as the reader narrows its column to 280 px and widens it again, is one line wherever every part fits on it with the asker's name whole and two lines with the label and the copy control on the first where they do not, for a person and an agent asker", async ({
+test("the margin card's header, as the reader narrows its column to 280 px and widens it again, keeps its ordered groups and a one-line asker name, for a person and an agent", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -750,56 +600,33 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
     await expect(
       agentHeader.locator('[data-ask-card-asked] a[aria-label^="Open live conversation"]')
     ).toBeVisible();
-    // Each header's fields, and the label with the copy control as one span: the end's last part.
-    const fields = { ...CARD_HEADER.fields, "label and copy": "[data-ask-card-end] > :last-child" };
     const headers = [
       // A person's name is no session's, and so draws no live link beside it.
       {
-        drawn: {
-          ...CARD_HEADER,
-          fields: Object.fromEntries(
-            Object.entries(fields).filter(([name]) => name !== "live link")
-          ),
-        },
+        drawn: PERSON_CARD,
         header: personHeader,
         who: "a person",
       },
-      { drawn: { ...CARD_HEADER, fields }, header: agentHeader, who: "an agent" },
+      { drawn: CARD_HEADER, header: agentHeader, who: "an agent" },
     ] as const;
 
-    // The width each header's whole line takes with its asker's name whole, and the width who
-    // asked and when take with it whole, read at the default column, where the body is 20rem or
-    // wider and the header one line. The checks of how it draws are soft, so a layout that fails
-    // one still reports how it draws the narrower columns; the body's width is what the measure
-    // rests on, and stops the row.
-    const measured: ((typeof headers)[number] & { needs: { asked: number; line: number } })[] = [];
+    // Read how much room each complete provenance group needs at the default narrow column.
+    const measured: ((typeof headers)[number] & { needs: number })[] = [];
     for (const entry of headers) {
       const { drawn, header, who } = entry;
-      // The page drew this header at the default column before the waits above returned.
+      // Read after the header's width observers have laid out the default column.
       const reading = await readAtHostWidth(header, drawn);
       const what = `the margin card asked by ${who}, at its default ${DEFAULT_MARGIN_WIDTH} px column`;
       expect.soft(reading.failures, what).toEqual([]);
-      expect.soft(reading.lines, `${what}: the lines it draws`).toBe(1);
-      expect(reading.width, `${what}: its body is 20rem or wider`).toBeGreaterThanOrEqual(
-        ASK_BODY_STACKED
-      );
+      expect(reading.width, `${what}: its body is under 32rem`).toBeLessThan(ASK_BODY_WIDE);
+      expectNarrowCard(reading, what);
       const name = drawnField(reading, "asker");
       const asked = drawnField(reading, "asked").span;
-      const labelAndCopy = drawnField(reading, "label and copy").span;
       if (reading.row === null) throw new Error(`${what}: the header draws no line's end`);
       const cut = name.whole - name.drawn;
       measured.push({
         ...entry,
-        needs: {
-          asked: asked.right - asked.left + cut,
-          line:
-            drawnField(reading, "time").span.right -
-            reading.row.left +
-            cut +
-            LABEL_GAP +
-            labelAndCopy.right -
-            labelAndCopy.left,
-        },
+        needs: asked.right - asked.left + cut,
       });
     }
 
@@ -817,38 +644,13 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
       await handle.press(key);
       await expect(handle).toHaveAttribute("aria-valuenow", String(column));
       for (const { drawn, header, needs, who } of measured) {
-        // The column's width is drawn in the render that set the handle's value awaited above.
+        // Read the observer-driven layout at the column width the handle now names.
         const reading = await readAtHostWidth(header, drawn);
         const body = reading.width;
         const what = `the margin card asked by ${who}, at a ${column} px column, ${body} px of body`;
         expect.soft(reading.failures, what).toEqual([]);
         if (reading.row === null) throw new Error(`${what}: the header draws no line's end`);
-        // At these columns the agent's long name wraps inside its role control, and each of its
-        // lines starts where its first does, as every other text of the header starts at the
-        // start of its line.
-        if (who === "an agent" && WRAPPED_NAME_COLUMNS.includes(column)) {
-          const starts = await nameLineStarts(header);
-          expect
-            .soft(starts.length, `${what}: the lines the asker's name takes`)
-            .toBeGreaterThan(1);
-          expect
-            .soft(
-              Math.max(...starts) - Math.min(...starts),
-              `${what}: each line of the asker's name starts where its first does`
-            )
-            .toBeLessThanOrEqual(1);
-        }
-        // The line's own width: the body's, less the bullet's column beside it.
-        const room = reading.row.right - reading.row.left;
-        // Within a pixel of the whole line's width either count is the layout's to take.
-        if (body < ASK_BODY_STACKED && Math.abs(needs.line - room) <= 1) continue;
-        const fits = body >= ASK_BODY_STACKED || needs.line <= room;
-        expect
-          .soft(
-            reading.lines,
-            `${what}: the lines it draws on its ${Math.round(room)} px, where its whole line takes ${Math.round(needs.line)} px`
-          )
-          .toBe(fits ? 1 : 2);
+        if (body < ASK_BODY_WIDE) expectNarrowCard(reading, what);
         const label = drawnField(reading, "label");
         const copy = drawnField(reading, "copy");
         expect
@@ -857,11 +659,9 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
             `${what}: the label and the copy control are on the first line`
           )
           .toBe(true);
-        if (fits) continue;
-        // Two lines: who asked and when start the second at the header's left edge, the name
-        // whole on it wherever who asked and when fit that line whole. Where even the whole
-        // line is too narrow for them, the name gives up width, its tooltip holding it whole, as
-        // it does on a phone (`ask-header-at-width.e2e.ts`).
+        if (body >= ASK_BODY_WIDE) continue;
+        // Narrow provenance starts at the header's left edge. The name stays whole wherever
+        // the complete provenance group fits that line.
         const asked = drawnField(reading, "asked");
         const name = drawnField(reading, "asker");
         expect.soft(firstLine(asked), `${what}: who asked and when start the second line`).toBe(1);
@@ -871,7 +671,8 @@ test("the margin card's header, as the reader narrows its column to 280 px and w
             `${what}: who asked and when start at the header's left edge`
           )
           .toBeLessThanOrEqual(1);
-        if (needs.asked > room) continue;
+        const room = reading.row.right - reading.row.left;
+        if (needs > room) continue;
         expect
           .soft(name.drawn, `${what}: the asker's name is drawn whole`)
           .toBeGreaterThanOrEqual(name.whole - 0.5);
@@ -981,13 +782,6 @@ test("the margin card's header while its copy control says Copied keeps its line
   }
 });
 
-/** The card a decision block hosts under its own header, whose end nothing leads: the block's
- *  frame draws the kind, so who asked is the end's first part, beside the label and the copy
- *  control at every width, and never takes a line of its own (`CardAskHeader`). Its time moves
- *  under the asker's name where the name's floor leaves it no room: under about 224 px of body
- *  with the desktop's boxes and 244 px with a phone's, as its sweeps measured. */
-const BLOCK_CARD: Drawn = { ...CARD_HEADER, lines: [[0, 1, 2]] };
-
 /** A decision block's own header where a card under it draws the provenance: the urgency and
  *  `Decision`, on one line at every width. */
 const CARDED_BLOCK: Drawn = {
@@ -1044,7 +838,7 @@ test("a decision block's headers hold their layout from 216 px to their widest, 
       );
       await holds(
         block.locator("article [data-ask-header]").first(),
-        hosted === "card" ? BLOCK_CARD : recordHeader({ anchored: false, notched: false }),
+        hosted === "card" ? CARD_HEADER : recordHeader({ anchored: false, notched: false }),
         `the block's ${hosted}, ${state}`
       );
     }
@@ -1195,7 +989,7 @@ test("a failed copy's words stand on a line of their own under the header's firs
     await expectHosted(block);
     await holdsFailedCopy(
       block.locator("article [data-ask-header]").first(),
-      BLOCK_CARD,
+      CARD_HEADER,
       "a decision block's card"
     );
 
@@ -1345,7 +1139,7 @@ test("a press of the copy control changes no line of the header and moves no par
     await expectHosted(block);
     await holdsCopied(
       block.locator("article [data-ask-header]").first(),
-      BLOCK_CARD,
+      CARD_HEADER,
       "a decision block's card"
     );
 
@@ -1376,7 +1170,7 @@ test("a press of the copy control changes no line of the header and moves no par
 
 // SLOW(>=2s): one ask seeded and backdated, the issue page loaded once at 1280 px in German, and
 // its header read at each of six widths of the margin column.
-test("in German the margin card's header, as the reader narrows its column to 280 px, holds the sweep's rules in two lines at most, the label and the copy control on the first, for an agent asker", async ({
+test("in German the margin card's header, as the reader narrows its column to 280 px, keeps kind/state/copy on the first line, then the one-line asker and at most its next time line, for an agent", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -1391,9 +1185,8 @@ test("in German the margin card's header, as the reader narrows its column to 28
     asker
   );
   await sql(`update asks set created_at = now() - interval '23 hours' where id = '${agent.id}'`);
-  // The time follows the reader's locale, as `main`'s `Timestamp` does, and German's short form
-  // ("vor 23 Std.") is wider than English's: where it does not fit beside the name it moves under
-  // it, as with "Answered", and the label and the copy control stay on the kind's line.
+  // German's short time ("vor 23 Std.") is wider than English's. It follows the one-line
+  // asker beside it or on provenance's next line, while label/copy stay on the first.
   const alice = await asUser(browser, "alice", { locale: "de-DE" });
   try {
     const page = await alice.newPage();
@@ -1410,7 +1203,8 @@ test("in German the margin card's header, as the reader narrows its column to 28
       const reading = await readAtHostWidth(header, CARD_HEADER);
       const what = `the margin card in German, at a ${column} px column`;
       expect.soft(reading.failures, what).toEqual([]);
-      expect.soft(reading.lines, `${what}: the lines it draws`).toBeLessThanOrEqual(2);
+      expect(reading.width, `${what}: its body is under 32rem`).toBeLessThan(ASK_BODY_WIDE);
+      expectNarrowCard(reading, what);
       const label = drawnField(reading, "label");
       const copy = drawnField(reading, "copy");
       expect
@@ -1465,15 +1259,15 @@ async function cardInReadingView(page: Page, askId: string): Promise<Locator> {
 }
 
 // SLOW(>=2s): six asks seeded, then on each side of `xl` the Inbox, the Conversation and the
-// issue page each loaded once, and eleven headers read at eight widths each.
-test("at a 20 px default font the cards' and records' headers hold their layout just under and at each width it switches at, on both sides of xl", async ({
+// issue page each loaded once, and eleven headers read at the narrow sample and switch widths.
+test("at a 20 px default font the cards' and records' headers hold their layout at a narrow sample and just under and at each layout switch, on both sides of xl", async ({
   browser,
 }) => {
   const { answered, declined, issue, resolved, retracted, theirs, yours } = await seedAsks();
   const { alice, page } = await alicePage(browser, { hasTouch: true });
   try {
     await setDefaultFont(page, LARGE_FONT);
-    const widths = switchWidths(LARGE_FONT);
+    const widths = headerWidths(LARGE_FONT);
     const card = atRem(CARD_HEADER, LARGE_FONT);
     // The shell switches to its compact bar under `xl` at the default font in force
     // (`useDialog.ts`'s `COMPACT_VIEWPORT_QUERY`, `(width < 80rem)`), as the touch floor does:
@@ -1553,8 +1347,8 @@ test("at a 20 px default font the cards' and records' headers hold their layout 
 });
 
 // SLOW(>=2s): one decision block seeded, answered and its issue closed, then on each side of `xl`
-// the issue page loaded once and its block's header read at eight widths.
-test("at a 20 px default font a closed issue's answered block's header holds its layout just under and at each width it switches at, on both sides of xl", async ({
+// the issue page loaded once and its block's header read at the narrow sample and switch widths.
+test("at a 20 px default font a closed issue's answered block's header holds its layout at a narrow sample and just under and at each layout switch, on both sides of xl", async ({
   browser,
 }) => {
   const { issue } = await seedAnsweredBlock();
@@ -1577,7 +1371,7 @@ test("at a 20 px default font a closed issue's answered block's header holds its
       await holdsAt(
         header,
         atRem(ANSWERED_BLOCK, LARGE_FONT),
-        switchWidths(LARGE_FONT),
+        headerWidths(LARGE_FONT),
         `a closed issue's answered block, at ${viewport} px with a ${LARGE_FONT} px default font`
       );
     }

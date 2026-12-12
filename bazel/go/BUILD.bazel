@@ -1,0 +1,24 @@
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The status command of daemon-go's merge-order unit (--workspace_status_command), which a step of
+# ci-job-daemon-go.yaml names in its flags, and which scripts/daemon-contract-order.test.sh tests.
+# keep
+exports_files(
+    ["contract-order-status.sh"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+# The macros go-tagged-tests.test.sh reads, which holds the go_vet_darwin step to the build tags
+# go_build_tags.py prints.
+exports_files(
+    ["defs.bzl"],
+    visibility = ["//.github/scripts:__pkg__"],
+)

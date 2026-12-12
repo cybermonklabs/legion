@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -67,9 +68,19 @@ func (s projectedSource) State(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	return state, nil, err
 }
 
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (s projectedSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
+}
+
 func (s projectedSource) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: s.records, Project: waitProject, Steps: s.steps, Now: waitNow})
 	return observed, nil, err
+}
+
+// Claim answers no claim: the state this source answers holds none.
+func (projectedSource) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
 }
 
 // waitingStore is a migrated database of this package's template, with the records store and the
@@ -159,9 +170,9 @@ type waitingIssue struct {
 // promotion, a child held at admitted is not in the line at all and stands in `admission.held`,
 // under whichever word the ladder gives it. An issue a person moved to backlog is in none of the four lists,
 // since nothing of it is waiting for Legion. An issue at work on nothing is in
-// `admission.active` alone. And the `admission` object carries the keys it carries without this
-// change, no more and no fewer: a reader of the state — the controller, the plugin, `legion
-// state` — reads the same object.
+// `admission.active` alone. The `admission` object carries the existing keys and the delivery
+// rank state: every current reader (the controller, the plugin, and `legion state`) reads the
+// same object.
 func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	const (
 		startedLink  = "LEGION-210"
@@ -264,8 +275,8 @@ func TestAWaitingIssueIsReportedWaitingAndBlocked(t *testing.T) {
 	}
 	// The projection gives `p0Holders` on every state (the P0 start's entry); `p0Bound` is the daemon's
 	// source's, which this test's source is not.
-	if got, want := slices.Sorted(maps.Keys(served.Admission)), []string{"active", "blocked", "cap", "held", "p0Holders", "slots", "trees", "waiting"}; !slices.Equal(got, want) {
-		t.Fatalf("the admission object carries %v, want %v: a reader of the state reads the object it read before the change, and the P0 holders", got, want)
+	if got, want := slices.Sorted(maps.Keys(served.Admission)), []string{"active", "blocked", "cap", "held", "p0Holders", "rank", "slots", "trees", "waiting"}; !slices.Equal(got, want) {
+		t.Fatalf("the admission object carries %v, want %v, including the delivery rank state and the slots reading", got, want)
 	}
 
 	var state api.State

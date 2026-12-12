@@ -114,6 +114,9 @@ type Watcher struct {
 	// keys is the pattern of the keys the watcher watches (WithKeys): jetstream.AllKeys unless
 	// WithKeys replaced it.
 	keys string
+	// requestWait is the JetStream MaxWait of Rewatch's legacy lookup and of the legacy handle it
+	// installs (WithRequestWait).
+	requestWait time.Duration
 	// now is the clock the stale episode, the age of a stream confirmation and the time since a
 	// scan's last entry (idleExpired) are measured on, time.Now unless WithNow replaced it.
 	now func() time.Time
@@ -145,11 +148,15 @@ type Watcher struct {
 	first bus.KeyValue
 
 	// after arms the wait between a stop nobody asked for and the ERROR that says no repair came,
-	// the wait before a read is read again, the wait before a scheduled read and the wait before the
-	// next stream probe: time.AfterFunc unless WithAfterFunc replaced it, so a test fires those waits
-	// itself. idleAfter arms the scan's idle wait: after, unless WithScanIdleAfterFunc replaced it.
+	// the wait before a read is read again, the wait before a scheduled read, the wait before the
+	// next stream probe, the bound on draining a discarded watcher and the bound of a WaitCaughtUp
+	// barrier: time.AfterFunc unless WithAfterFunc replaced it, so a test fires those waits itself.
+	// idleAfter arms the scan's idle wait: after, unless WithScanIdleAfterFunc replaced it.
 	after     AfterFunc
 	idleAfter AfterFunc
+	// beforeApply is called with the read before each entry the read's scan delivers is applied
+	// (consume): nil, for no call, unless WithBeforeApply set it.
+	beforeApply func(Read)
 
 	mu sync.RWMutex
 	// kv is the handle the store reads and writes through: first, until a watch moves it together
@@ -294,6 +301,7 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 		bucket:          kv.Bucket(),
 		cache:           cache,
 		keys:            jetstream.AllKeys,
+		requestWait:     defaultRequestWait,
 		now:             time.Now,
 		staleBound:      defaultStaleBound,
 		probeInterval:   streamProbeInterval,
@@ -390,9 +398,10 @@ func (w *Watcher) Start() {
 // watcher's create are made under it, and the legacy lookup and the previous watcher's consumer
 // delete, which nats.go gives no context, are waited for only until it ends (bus.OpenKeyValue,
 // watch). So a move on a connection that drops ends at the drop; the watcher a move installs does
-// not end with ctx (watch).
+// not end with ctx (watch). The legacy lookup of the bucket's open and the legacy handle the move
+// installs use the watcher's request wait as their JetStream MaxWait (WithRequestWait).
 func (w *Watcher) Rewatch(ctx context.Context, conn *nats.Conn) error {
-	js, err := conn.JetStream(nats.MaxWait(10 * time.Second))
+	js, err := conn.JetStream(nats.MaxWait(w.requestWait))
 	if err != nil {
 		return fmt.Errorf("open %s JetStream: %w", w.name, err)
 	}
@@ -495,12 +504,14 @@ func (w *Watcher) WaitReady(ctx context.Context) error {
 // Each watcher lives in a context of its own (subscription): nats.go ends the subscription when
 // that context ends and parks a goroutine on it until then (bus.KeyValue.WatchKeys), so it is
 // cancelled once the watcher is stopped or has ended, never before. Its create request is bounded
-// by nats.go itself, since the context carries no deadline (WatchKeys), and by run: the stream read
-// is made under run, and a run that ends while the create is in flight cancels the watcher's
-// context, which ends the create; a watcher the create still returned then is discarded as an
-// overtaken one is. A create that fails is the watch's error, as a failed stream read is. A run that
-// ends after the create returned leaves the watcher's context alone (context.AfterFunc's stop), so
-// the watcher never ends with the hook run that installed it.
+// by the request wait of the bus client that owns kv's connection where that client set one, on
+// its clock, and otherwise by nats.go itself, since the context carries no deadline (WatchKeys);
+// that wait ends the create alone, never the watcher it built. The create is bounded by run too:
+// the stream read is made under run, and a run that ends while the create is in flight cancels
+// the watcher's context, which ends the create; a watcher the create still returned then is
+// discarded as an overtaken one is. A create that fails is the watch's error, as a failed stream
+// read is. A run that ends after the create returned leaves the watcher's context alone
+// (context.AfterFunc's stop), so the watcher never ends with the hook run that installed it.
 func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) error {
 	w.mu.Lock()
 	stopped := w.stopped
@@ -535,7 +546,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 		// run ended while the create was in flight, and cancelled the watcher's context.
 		if err == nil {
 			sub := &subscription{watcher: watcher, cancel: cancel}
-			sub.retireWithin(run, abandonedDrain)
+			sub.retireWithin(run, w.after)
 		}
 		cancel()
 		return fmt.Errorf("create the %s watcher: %w", w.name, run.Err())
@@ -580,7 +591,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	if older || (expect != 0 && w.generation != expect) {
 		w.mu.Unlock()
 		w.applyMu.Unlock()
-		sub.retireWithin(run, abandonedDrain)
+		sub.retireWithin(run, w.after)
 		return nil
 	}
 	previous := w.watcher
@@ -657,7 +668,9 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 // watcher with a re-read backoff retires it at once instead (retire). A watcher that ends before its
 // scan's nil completes nothing either: the cache removes nothing for a read it cannot vouch for. A
 // record delivered after the read completed waits for a read of the bucket's stream when the latest
-// confirmation of it is too old to vouch for the record (applyCurrent).
+// confirmation of it is too old to vouch for the record (applyCurrent). While the scan is under way,
+// a watcher given a hook (WithBeforeApply) first hands it the read of each entry, and the entry is
+// the scan's last from the moment the hook returns.
 func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
@@ -692,6 +705,9 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 		}
 		entry := JetStreamEntry(delivered)
 		if scanning {
+			if w.beforeApply != nil {
+				w.beforeApply(read)
+			}
 			scan.count(entry)
 			last = w.now()
 		}
@@ -780,9 +796,9 @@ func (w *Watcher) recordEnd(generation uint64, err error) {
 	// recoverUntilHealthy), and a watcher that stopped while they are current is rewatched by the
 	// listener's self-health rebuild on the monitor's tick (cmd/listener/main.go,
 	// rewatchListenerKVWatchers, called from rebuildListenerDependencies), so one attempt that
-	// failed says only that the outage is still running. That refines, and does not drop, what
-	// INFRA-182 settled - an ERROR when nothing has repaired the watcher within a minute - by
-	// making unrepairedDelay the single point it is reported at.
+	// failed says only that the outage is still running. An ERROR is required when nothing has
+	// repaired the watcher within a minute, with unrepairedDelay as the single point where it
+	// is reported.
 	w.repairTimer = w.after(unrepairedDelay, func() { w.reportUnrepaired(generation) })
 }
 
@@ -791,12 +807,17 @@ func (w *Watcher) recordEnd(generation uint64, err error) {
 // else; a signal already pending is enough.
 func (w *Watcher) armIdle(d time.Duration, idle chan<- struct{}) {
 	w.clearIdleArm()
-	w.idleTimer = w.idleAfter(d, func() {
+	w.idleTimer = w.idleAfter(d, notify(idle))
+}
+
+// notify returns a callback that signals ch without blocking. A pending signal is enough.
+func notify(ch chan<- struct{}) func() {
+	return func() {
 		select {
-		case idle <- struct{}{}:
+		case ch <- struct{}{}:
 		default:
 		}
-	})
+	}
 }
 
 // idleExpired reports whether generation's scan, whose last entry consume took at last, has gone
@@ -898,7 +919,7 @@ func (w *Watcher) completes(generation uint64) bool {
 
 // logWarmUp logs the line that says what one read's scan cost: the cache, the bucket, how long it
 // took, the live keys the scan delivered, the delete markers it streamed past to find them, and how
-// it ended, so a restart's own log names what a slow readiness spent (LEGION-374). Every read logs
+// it ended, so a restart's own log names what a slow readiness spent. Every read logs
 // one, so a re-read after a timed-out scan or a recreate is in the log too. The two counts are
 // disjoint, as the role restore line's are: a marker is not a key the cache keeps, and one total of
 // both reads as keys the warm-up failed to apply.

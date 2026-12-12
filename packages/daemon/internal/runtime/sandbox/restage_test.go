@@ -344,17 +344,18 @@ func ghItems(t *testing.T, pod *corev1.Pod, role claim.Role) []corev1.KeyToPath 
 
 // ghItemsFor is what a gh volume projects for owners, in the order a launch of them builds it:
 // each owner's hosts.yml and config.yml under a directory of its own name, and the bundle's one
-// pairs file in the root after them (ghconfig.PairsFile), which every launch holding a directory
-// at all projects.
+// pairs file and the deployment's trusted list in the root after them (ghconfig.PairsFile,
+// ghconfig.PrepushRepositoriesFile), which every launch holding a directory at all projects.
 func ghItemsFor(owners ...string) []corev1.KeyToPath {
-	items := make([]corev1.KeyToPath, 0, 2*len(owners)+1)
+	items := make([]corev1.KeyToPath, 0, 2*len(owners)+2)
 	for _, owner := range owners {
 		items = append(items,
 			corev1.KeyToPath{Key: GitHubHostsKey(owner), Path: owner + "/" + ghconfig.HostsFile},
 			corev1.KeyToPath{Key: GitHubConfigKey(owner), Path: owner + "/" + ghconfig.ConfigFile})
 	}
 	if len(items) > 0 {
-		items = append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile})
+		items = append(items, corev1.KeyToPath{Key: GitHubPairsKey, Path: ghconfig.PairsFile},
+			corev1.KeyToPath{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile})
 	}
 	return items
 }
@@ -440,6 +441,28 @@ func TestAddingAGitHubOwnerDriftsAnIssuePodWhoseGhVolumeLacksIt(t *testing.T) {
 	}
 	if drifted := driftOf(t, g, r2, newTester); len(drifted) > 0 {
 		t.Fatalf("the replaced pod has drifted: %q", drifted)
+	}
+}
+
+// A pod created before the trusted list existed projects no item for it, and a projection's
+// items are fixed for the pod's life, so its roles read no list and trust no repository until a
+// new pod replaces it. That is no drift: no update round opens over it, since no drift kind names
+// the list and the gh projection's reading reads no such item (ghProjectionOf), so the release
+// that brings the list replaces no pod, whatever the deployment trusts.
+func TestAPodWithoutThePrepushListHasNotDrifted(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil, withOptions(func(o *Options) { o.PrepushRepositories = []string{"https://github.com/cybermonklabs/legion.git"} }))
+	loc := g.spawn(workerSpec(t))
+	name := loc.Sandbox.Name
+	before := slices.DeleteFunc(ghItemsFor(staticDirs...), func(item corev1.KeyToPath) bool { return item.Key == PrepushRepositoriesKey })
+	projectGhItems(t, g, g.r, name, before)
+	if drifted := driftOf(t, g, g.r, loc); len(drifted) > 0 {
+		t.Fatalf("PodDrift of a pod projecting no trusted list = %q, want no reason", drifted)
+	}
+	for _, role := range podKindFor(claim.RoleTester).roles(g.r.issueRoles) {
+		if moved, drifted := g.r.movedGhDirs(g.pod(name), role); drifted {
+			t.Errorf("%s's gh directories read as moved (%s), want none: the pod holds every directory the daemon serves and projects the pairs file", role, moved.String())
+		}
 	}
 }
 
@@ -752,9 +775,10 @@ func TestARenamedIssuesPodIsUnmovedInEitherOwnerSetState(t *testing.T) {
 	}
 	launched := ghItems(t, &corev1.Pod{Spec: r3.podTemplate(launchOf(t, r3, spec)).Spec}, claim.RoleTester)
 	for _, item := range ghItemsFor(addedOwner) {
-		// The bundle's pairs file is in both projections — every launch holding a directory
-		// projects it — so the added owner's own two items are what tell them apart.
-		if item.Key == GitHubPairsKey {
+		// The bundle's pairs file and the trusted list are in both projections — every launch
+		// holding a directory projects them — so the added owner's own two items are what tell
+		// them apart.
+		if item.Key == GitHubPairsKey || item.Key == PrepushRepositoriesKey {
 			continue
 		}
 		if !slices.Contains(launched, item) || slices.Contains(ghItems(t, pod, claim.RoleTester), item) {

@@ -97,7 +97,9 @@ func runGit(ctx context.Context, args []string, _, stderr io.Writer) int {
 func runCommit(path string, route stashRoute, reader gitReader, args, env []string, stderr io.Writer) int {
 	commit, err := commitWithTrailers(reader, route, args, processEnvironment())
 	if err == nil && commit.stdin != nil {
-		err = asStandardInput(commit.stdin)
+		if err = ontoStandardInput(commit.stdin); err != nil {
+			err = fmt.Errorf("hand git the standard input kept for it: %w", err)
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "legion git: %v\n", err)
