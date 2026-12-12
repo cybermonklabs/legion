@@ -249,9 +249,9 @@ const (
 // already suspended — in key order: the issues the idle tick decides. An issue whose claims are
 // all stopped has no role to read the workspace through and no claim to suspend, so there is nothing for a
 // release to do with it. It reads the project's live claims through claims_live, planned as
-// LiveClaims plans (liveRead's plain index walk): under PostgreSQL's own settings, on a table whose
-// pg_class still counts the pages it had before autovacuum fell behind while its heap grew a hundred
-// times over, the planner read every page of claims each minute instead
+// LiveClaims plans (liveRead): under PostgreSQL's own random_page_cost, on a table whose pg_class
+// still counts the pages it had before autovacuum fell behind while its heap grew a hundred times
+// over, the planner read every page of claims each minute instead
 // (TestIdlePodsAndStepAgentClaimsReadTheirIndexesOnABloatedClaimsTable).
 func (s *Store) IdlePods(ctx context.Context, project string) ([]string, error) {
 	what := "list the pods of " + project

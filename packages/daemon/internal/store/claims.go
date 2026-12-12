@@ -1073,15 +1073,8 @@ func (s *Store) readClaimsOnly(ctx context.Context, what, filter string, args ..
 // pending_task_deliveries: 3,272 blocks a call on that seed.
 const liveReadPageCost = "1.1"
 
-// liveReadSettings are the planner settings liveRead takes for its one statement: liveReadPageCost,
-// and no sequential and no bitmap scan, so the read walks its indexes with plain index scans
-// whatever the table's statistics say. A plain index scan marks each entry whose row it finds dead
-// to every snapshot, so its next walk skips it; a bitmap scan marks none. On a claims table of
-// INFRA's shape with fresh statistics and dead rows autovacuum had not removed, the read of
-// RecordClaimsTx planned with liveReadPageCost alone as a bitmap of claims_live, which read the
-// page of every dead entry on each call, and IdlePods, with statistics older than its heap, as a
-// sequential scan of the whole heap (TestIdlePodsAndStepAgentClaimsReadTheirIndexesOnABloatedClaimsTable).
-var liveReadSettings = []string{"random_page_cost = " + liveReadPageCost, "enable_seqscan = off", "enable_bitmapscan = off"}
+// liveReadSettings are the planner settings liveRead takes for its one statement: liveReadPageCost.
+var liveReadSettings = []string{"random_page_cost = " + liveReadPageCost}
 
 // liveRead answers read on tx with liveReadSettings set local inside the savepoint
 // claims_live_read. It rolls back to that savepoint, undoing the settings and recovering a

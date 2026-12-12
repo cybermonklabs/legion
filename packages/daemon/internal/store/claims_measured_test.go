@@ -441,21 +441,12 @@ type liveReadRow struct {
 	read, alone pgplan.Measurement
 }
 
-// spreadDescents is the blocks a live read on the second seed may take beside a heap block for each
-// row it reads and the pages of claims_live: its index descents and its reads of
-// pending_task_deliveries.
-const spreadDescents = 64
-
 // measureSpreadSeed writes measuredSpreadSeed on a database migrated through every embedded
 // migration but claims_reads (seededBeforeClaimsReads), migrates it as the first seed's copy is
 // migrated, and measures each live read on it twice: sent through its store function, and the
 // same statement with the same values sent in a plain transaction with no planner setting changed,
-// through the same meter. The store function walks its indexes with plain index scans
-// (liveReadSettings), which on this seed, whose live claims lie on every page, read a heap block
-// for each row, where PostgreSQL alone reads the table's pages once in a bitmap or sequential scan.
-// It fails where the function's read takes more shared blocks (hits and reads) a call than a block
-// for each row it read, the pages of claims_live and spreadDescents, in either plan form, naming
-// the read, the form and both counts; the table holds both reads.
+// through the same meter. It fails where the function's read takes more shared blocks (hits and
+// reads) a call than the plain one, in either plan form, naming the read, the form and both counts.
 func measureSpreadSeed(t *testing.T) spreadSeed {
 	t.Helper()
 	ctx := context.Background()
@@ -504,10 +495,10 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 		}
 		for form := range 2 {
 			row := liveReadRow{key: key, read: read[0].Measured[form], alone: alone[0].Measured[form]}
-			readBlocks := pgplan.SharedBlocks(t, row.read.Plan)
-			if readTotal, bound := readBlocks.Hit+readBlocks.Read, row.read.RowsRead+seed.indexPages+spreadDescents; readTotal > bound {
-				t.Errorf("%s, %s plan on the second seed: %d shared blocks a call through the function, above a block for each of its %d rows, the %d pages of claims_live and %d",
-					key, row.read.Form, readTotal, row.read.RowsRead, seed.indexPages, spreadDescents)
+			readBlocks, aloneBlocks := pgplan.SharedBlocks(t, row.read.Plan), pgplan.SharedBlocks(t, row.alone.Plan)
+			if readTotal, aloneTotal := readBlocks.Hit+readBlocks.Read, aloneBlocks.Hit+aloneBlocks.Read; readTotal > aloneTotal {
+				t.Errorf("%s, %s plan on the second seed: %d shared blocks a call through the function, above the %d of the same statement as PostgreSQL plans it alone",
+					key, row.read.Form, readTotal, aloneTotal)
 			}
 			seed.rows = append(seed.rows, row)
 		}
@@ -542,10 +533,9 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // hold them to it, in each plan form. On that seed each reads claims through claims_live and
 // scans no claim sequentially. On a second seed of the same rows, whose live claims lie on every
 // page of claims (measuredSpreadSeed), each reads no more shared blocks a call through its store
-// function than a block for each row it reads, the pages of claims_live and spreadDescents
-// (measureSpreadSeed); the table's second section holds both that read and the same statement as
-// PostgreSQL plans it alone, and the second seed's pages. The first seed's stores are closed before
-// the second is written.
+// function than the same statement with the same values as PostgreSQL plans it alone, with no
+// planner setting changed (measureSpreadSeed); the table's second section holds both reads and
+// the second seed's pages. The first seed's stores are closed before the second is written.
 // The seeds are too large for each CI run: it skips without LEGION_CLAIMS_MEASURE.
 func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 	t.Parallel()

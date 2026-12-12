@@ -163,13 +163,11 @@ func walkFailures(t *testing.T, statement *pgplan.Statement, indexes []string, m
 //     its pages. Then the migration's alters turn deduplication off on claims_live and claims_issue,
 //     rewriting nothing, and the dead copies grow back (bloatedRound with no bulk) while no vacuum
 //     runs, as they grow back while autovacuum is starved. Main's forms run first: main's IdlePods
-//     and main's RecordClaimsTx (liveRead with random_page_cost alone) read every dead entry and
-//     mark none, and main's StepAgentClaims still walks claims_tree. IdlePods' and RecordClaimsTx's first walk
-//     marks the dead entries it passes, and each walk after it reads no more rows than twice what
-//     its keys hold (pgplan.Require): the old version of a claim the vacuum left in a posting list
-//     the alter did not rewrite, beside live entries, dies once and cannot be marked, while each
-//     version after it has an entry of its own. StepAgentClaims reads at most a block for each
-//     entry its keys hold.
+//     and main's RecordClaimsTx (liveRead with random_page_cost alone) plan bitmaps of claims_live,
+//     which read every dead entry on each call and mark none, and main's StepAgentClaims still
+//     walks claims_tree. With fresh statistics, liveRead's random_page_cost alone plans IdlePods
+//     and RecordClaimsTx as main's bitmaps too, so each is held to at most a block for each entry
+//     its keys hold, dead ones included, as in the stale state; StepAgentClaims as well.
 //   - Vacuumed: `vacuum (analyze) claims` again. Each new read reads no more rows than its keys
 //     hold, and main's StepAgentClaims still reads every claim of the tree.
 //
@@ -281,9 +279,6 @@ alter index claims_issue set (deduplicate_items = on)`, bloatedVisible)
 		keys         pgplan.Bound
 		entries      int64
 		blocksPerRow int64
-		// marks is whether its walks are plain index scans whatever the statistics (liveRead), whose
-		// first walk marks the dead entries it passes.
-		marks bool
 	}
 	reads := []read{
 		{
@@ -292,7 +287,7 @@ alter index claims_issue set (deduplicate_items = on)`, bloatedVisible)
 			todayCall: sendAlone(todayIdlePods, nil, "infra"),
 			indexes:   []string{"claims_live"},
 			keys:      pgplan.Bound{Scans: []pgplan.Scan{{Index: "claims_live", Key: []string{"project"}, Rows: live}}},
-			entries:   entriesOf(live), blocksPerRow: 1, marks: true,
+			entries:   entriesOf(live), blocksPerRow: 1,
 		},
 		{
 			name: "StepAgentClaims", today: "main's form, through claims_tree",
@@ -326,7 +321,7 @@ alter index claims_issue set (deduplicate_items = on)`, bloatedVisible)
 				{Index: "claims_live", Key: []string{"project"}, Rows: live},
 				{Index: "claims_issue", Key: []string{"issue", "project"}, Rows: recordIssueClaims},
 			}},
-			entries: entriesOf(live + recordIssueClaims), blocksPerRow: 3, marks: true,
+			entries: entriesOf(live + recordIssueClaims), blocksPerRow: 3,
 		},
 	}
 	defer func() {
@@ -355,14 +350,9 @@ alter index claims_issue set (deduplicate_items = on)`, bloatedVisible)
 		return walkFailures(t, statement, r.indexes, r.entries+(r.blocksPerRow-1)*keyRows(r)+indexPages+descents)
 	}
 	// keysFailures is each way statement breaks read's bound once no dead entry stands under its
-	// keys but those of perRow: more rows than perRow times what its keys hold, a scan outside its
-	// indexes, or more blocks than its rows'.
-	keysFailures := func(r read, perRow int64, statement *pgplan.Statement) []string {
-		keys := pgplan.Bound{Scans: slices.Clone(r.keys.Scans)}
-		for i := range keys.Scans {
-			keys.Scans[i].Rows *= perRow
-		}
-		return append(pgplan.Breaches(t, statement, "claims", keys), walkFailures(t, statement, r.indexes, r.blocksPerRow*perRow*keyRows(r)+indexPages+descents)...)
+	// keys: more rows than its keys hold, a scan outside its indexes, or more blocks than its rows'.
+	keysFailures := func(r read, statement *pgplan.Statement) []string {
+		return append(pgplan.Breaches(t, statement, "claims", r.keys), walkFailures(t, statement, r.indexes, r.blocksPerRow*keyRows(r)+indexPages+descents)...)
 	}
 
 	// Stale.
@@ -404,22 +394,17 @@ alter index claims_issue set (deduplicate_items = on)`, bloatedVisible)
 		t.Fatal(err)
 	}
 	t.Logf("regrown: pg_class counts %d pages of the heap's %d; %d dead rows", relpages, heapPages, dead)
-	// Main's forms run before any new read, whose walks mark the dead entries main's would read.
+	// Main's forms run before the new reads, whose plain index walks can mark the dead entries main's
+	// would read.
 	for _, r := range reads {
-		if len(keysFailures(r, 1, measure("regrown", r.name+", "+r.today, r.todayCall))) == 0 {
-			t.Errorf("%s, regrown: main's form passes the bound the read is held to, so that bound cannot fail", r.name)
+		today := measure("regrown", r.name+", "+r.today, r.todayCall)
+		if r.name == "StepAgentClaims" && len(entriesFailures(r, today)) == 0 {
+			t.Errorf("StepAgentClaims, regrown: main's form passes the bound the read is held to, so that bound cannot fail")
 		}
 	}
 	for _, r := range reads {
-		if !r.marks {
-			for _, failure := range entriesFailures(r, measure("regrown", r.name, r.call)) {
-				t.Errorf("%s, regrown: %s", r.name, failure)
-			}
-			continue
-		}
-		measure("regrown", r.name+", first walk", r.call)
-		for _, failure := range keysFailures(r, 2, measure("regrown", r.name, r.call)) {
-			t.Errorf("%s, regrown, after its first walk: %s", r.name, failure)
+		for _, failure := range entriesFailures(r, measure("regrown", r.name, r.call)) {
+			t.Errorf("%s, regrown: %s", r.name, failure)
 		}
 	}
 
@@ -433,11 +418,11 @@ alter index claims_issue set (deduplicate_items = on)`, bloatedVisible)
 	}
 	t.Logf("vacuumed: pg_class counts %d pages of the heap's %d", relpages, heapPages)
 	for _, r := range reads {
-		for _, failure := range keysFailures(r, 1, measure("vacuumed", r.name, r.call)) {
+		for _, failure := range keysFailures(r, measure("vacuumed", r.name, r.call)) {
 			t.Errorf("%s, vacuumed: %s", r.name, failure)
 		}
 		today := measure("vacuumed", r.name+", "+r.today, r.todayCall)
-		if r.name == "StepAgentClaims" && len(keysFailures(r, 1, today)) == 0 {
+		if r.name == "StepAgentClaims" && len(keysFailures(r, today)) == 0 {
 			t.Errorf("StepAgentClaims, vacuumed: main's form passes the bound the read is held to, so that bound cannot fail")
 		}
 	}

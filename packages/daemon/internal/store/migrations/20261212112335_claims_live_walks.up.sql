@@ -20,11 +20,10 @@
 -- posting list dead only when every row it points to is dead, so the dead versions of a tree's or
 -- an issue's claims, packed with its live ones, are never marked: on INFRA's daemon, claims_live
 -- returned about 44,800 entries a scan for 3,150 heap rows fetched (2026-12-12T11:11Z to 11:16Z).
--- On a seed of INFRA's shape whose dead rows any scan could mark, the idle tick's walk of
--- claims_live read 38,377 entries for 3,415 live claims on every walk after its first with
--- deduplication on (a run of TestIdlePodsAndStepAgentClaimsReadTheirIndexesOnABloatedClaimsTable
--- before it held this alter), and 3,985 once the alter had turned it off before the dead rows
--- grew back (that test's regrown state). alter index
+-- On a seed of INFRA's shape whose dead rows any scan could mark, a plain index walk of
+-- claims_live for the idle tick's read (sequential and bitmap scans off) read 38,377 entries for
+-- 3,415 live claims on every walk after its first with deduplication on, and 3,985 once the alter
+-- had turned it off before the dead rows grew back (2026-12-12, PostgreSQL 18.6). alter index
 -- ... set (deduplicate_items = off) takes a share update exclusive lock on the index alone, which
 -- no read or write of claims waits on, and rewrites nothing: the posting lists the index holds
 -- stay as they are until a page split or a vacuum, and no new entry joins one.
