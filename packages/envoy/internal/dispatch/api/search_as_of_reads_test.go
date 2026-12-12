@@ -1028,8 +1028,12 @@ const explainSearchStatement = "explain_search_statement"
 // Sort's own count (its sort-support lookup, tuplesort_begin_heap), hundreds in a node that
 // detoasts. A backend accepts invalidations when it reads from the client with a catch-up signal
 // pending (ProcessClientReadInterrupt, postgres.c), which it does not do inside one message; at
-// the parse of a statement that names a relation (relation_openrv, relation.c), which neither
-// EXPLAIN EXECUTE nor the message's reads of the catalog blocks do; and at each lock the
+// the parse of a statement that names a relation (relation_openrv_extended, relation.c), which the
+// message's reads of the catalog blocks do not do but EXPLAIN EXECUTE does whenever the statement
+// calls an SQL function whose body is stored as text and names a table: the planner parses the body
+// each time it plans the statement, when it tries to inline the call (inline_function, clauses.c),
+// and the executor parses it again whenever its cached plan of the function is invalidated
+// (functions.c), as for session_clause_visible and session_content_visible; and at each lock the
 // transaction does not already hold (LockRelationOid, lmgr.c). The warm-up takes the locks of the
 // statement's plan, held to the end of the transaction, but a detoast opens a TOAST table and its
 // index and closes both, giving the locks back (toast_fetch_datum, detoast.c;
@@ -1043,8 +1047,9 @@ const explainSearchStatement = "explain_search_statement"
 // message reads the blocks the transaction has read from the catalogs once before the warm-up,
 // so that what such a read looks up is in the backend's caches, then before the first counted run
 // and after each, a read that reads no block itself: the blocks a counted run read from the
-// catalogs are the difference of the reads on either side of it, and a counted run that read any
-// was reached by a reset all the same.
+// catalogs are the difference of the reads on either side of it, and while the fence keeps a
+// detoast from taking a reset, a run that parses such an SQL function's body can still take one,
+// which those reads show.
 func explainSearchSamples(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string, options, what string, warmups, countedRuns int) (json.RawMessage, []int64) {
 	t.Helper()
 	ctx := t.Context()
@@ -1341,14 +1346,16 @@ func planWorkDifferences(first, second []explaintest.Node) string {
 
 // cutReadsArmBlocks runs statement as EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) under the meaning
 // scan's settings in one transaction: one warm-up run and two counted runs (explainSearchSamples),
-// behind the fence explainSearchSamples puts around counted runs that count shared buffers, so
-// that no reset of the backend's catalog caches lands in a counted run and two measurements of
-// one statement count the same blocks. It answers each meaning arm by its window kind
+// behind the fence explainSearchSamples puts around counted runs that count shared buffers. The
+// fence makes the transaction hold a lock on each TOAST table and its index to its end, so a
+// detoast in a counted run takes no fresh lock, which would let a reset of the backend's catalog
+// caches land in that run. It answers each meaning arm by its window kind
 // (meaningArms), with every field and the reads by scan taken from the one counted run whose root
 // read the fewest shared buffers, first on a tie, and with the blocks of the catalogs each counted
 // run read (cutReadsArm.catalogReads): anything but zeros there means a reset reached a counted
-// run all the same. The second counted run is there for the check that both runs agree on their
-// plan and row work.
+// run all the same, as one still can where a run parses an SQL function's text body
+// (explainSearchSamples says where). The second counted run is there for the check that both runs
+// agree on their plan and row work.
 //
 // An arm's issue reads are the loops of its scans of the issues table whose alias is not
 // present_issue's: the issues shadow's, which every arm but the issue arm reads after its walk for

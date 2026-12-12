@@ -459,7 +459,8 @@ start() {
 	# migrations make. Dispatch's read-count tests (explainSearchSamples in
 	# packages/envoy/internal/dispatch/api/search_as_of_reads_test.go) read every TOAST table by
 	# name before their counted runs, so that the transaction holds a lock on each TOAST table and
-	# its index to its end and no reset of the backend's catalog caches lands in a counted run.
+	# its index to its end, and a detoast in a counted run takes no fresh lock, which would let a
+	# reset of the backend's catalog caches land in that run.
 	# Without the grant those tests fail in the pod alone, with a message that names this grant, and
 	# pass in CI, whose login is a superuser. A schema grant reaches only the database it runs in,
 	# so it runs in template1, which storetest's databases are made from, as the extensions above
