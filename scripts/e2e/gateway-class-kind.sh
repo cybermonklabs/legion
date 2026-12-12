@@ -126,11 +126,27 @@ worker_image() {
     fail "ghcr.io/cybermonklabs/legion-worker has no sha-${head:0:12}; set LEGION_E2E_IMAGE to the worker image of $head, by digest, or run worker-image.yaml on it"
 }
 
-# copy_checkout NAME copies what the daemon module builds from into $work/NAME, a scratch copy a
-# control plants its fault in.
+# copy_checkout NAME copies go.work, go.work.sum and each module go.work's use list names into
+# $work/NAME, a scratch copy a control plants its fault in: the daemon module builds in the
+# workspace, and go loads no package of a copy that lacks a module go.work lists. The list is read
+# from go.work at run time, so a module the workspace adds is copied too; a module inside another
+# (./packages/envoy/infra inside ./packages/envoy) goes into the archive once, with the one that
+# holds it.
 copy_checkout() {
+  local listed modules=() dirs=() dir other
+  listed=$(go -C "$root" work edit -json | jq -r '(.Use // [])[].DiskPath') ||
+    fail "go -C $root work edit -json | jq, which reads go.work's use list for the scratch copy $1, failed"
+  [ -n "$listed" ] || fail "$root/go.work's use list names no module, so the scratch copy $1 has nothing to build from"
+  mapfile -t modules <<<"$listed"
+  modules=("${modules[@]#./}")
+  for dir in "${modules[@]}"; do
+    for other in "${modules[@]}"; do
+      [[ $dir != "$other"/* ]] || continue 2
+    done
+    dirs+=("$dir")
+  done
   mkdir "$work/$1"
-  tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy | tar -C "$work/$1" -xf -
+  tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum "${dirs[@]}" | tar -C "$work/$1" -xf -
 }
 
 # planted COPY FILE ADDED REMOVED fails unless FILE of the scratch copy COPY holds the line ADDED
@@ -202,12 +218,16 @@ build_drivers() {
 # the checkout's), against the namespace NAMESPACE, a database of its own on the run's Postgres and
 # a NATS server of its own, in a container on the kind network beside the node: the pods dial the
 # worker stream and the driver's Dispatch and Envoy stand-ins at that container's own address, and
-# it reads the cluster through kind's internal kubeconfig. The driver writes its evidence under
+# it reads the cluster through kind's internal kubeconfig. The store's URL, for its own database,
+# reaches the container through a file of the run's own for each driver, $work/driver-NAME.env,
+# that only its user reads (--env-file), not through docker's arguments, which every user of the
+# machine can read while the container runs. The driver writes its evidence under
 # $evidence/NAME. The test's name reaches the container's script as its first argument, after the
 # binary, so the pattern and the check read one name.
 drive() {
   local name=$1 control=$2 namespace=$3 nats=$cluster-nats-$1 logs="" _
   mkdir -p "$evidence/$name" "$work/run-$name"
+  (umask 077 && printf 'LEGION_E2E_STORE_DSN=postgres://postgres:p@%s:5432/%s?sslmode=disable\n' "$pg" "${name//-/_}" >"$work/driver-$name.env")
   docker run -d --name "$nats" --cpus 1 --memory 512m --network kind "$nats_image" -js >/dev/null
   for _ in $(seq 1 30); do
     logs=$(docker logs "$nats" 2>&1) || true
@@ -220,7 +240,7 @@ drive() {
     -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_WORK="$work/run-$name" -e LEGION_E2E_EVIDENCE="$evidence/$name" \
     -e LEGION_E2E_NAMESPACE="$namespace" -e LEGION_E2E_RESOLVED_ONLY="$work/resolved-only.json" \
-    -e LEGION_E2E_STORE_DSN="postgres://postgres:p@$pg:5432/${name//-/_}?sslmode=disable" \
+    --env-file "$work/driver-$name.env" \
     -e LEGION_E2E_NATS_URL="nats://$nats:4222" -e GATEWAY_CLASS_CONTROL="$control" -- \
     sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=40m -test.v -test.run "^$1\$"' \
     "$work/driver-$name.test" "$test_name"
