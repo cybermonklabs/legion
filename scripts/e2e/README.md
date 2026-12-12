@@ -23,6 +23,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)
 
+## [daemon-go-job.sh](docs/daemon-go-job.md)
+
 ## [review-clone-refs-job.sh](docs/review-clone-refs-job.md)
 
 ## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
@@ -76,6 +78,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
 
 ## [verification-results.sh](docs/verification-results.md)
+
+## [typed-block-parity.sh](docs/typed-block-parity.md)
 
 ## [child-adoption.sh](docs/child-adoption.md)
 
@@ -226,6 +230,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/run-verdict.sh](docs/lib/run-verdict.md)
 
 ## [lib/go-tests-passed.sh](docs/lib/go-tests-passed.md)
+
+## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
 
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 
