@@ -382,12 +382,20 @@ func (r *podUpdateRig) startRow(role claim.Role) record.OutboxRow {
 // on its pod (the outbox's roleWaitsForItsPod) under a deployment whose idle release runs or does
 // not, and the retry the outbox records of it (startTried, which sets awaits_pod_since when the try
 // ended in runtime.ErrAwaitsPodUpdate). It answers the try's error, and the row as the try leaves
-// it.
+// it. The start runs in role's own slot, as a start that names no claim does (fenceTryIn).
 func (r *podUpdateRig) fenceTry(row record.OutboxRow, role claim.Role, idleReleases bool) (record.OutboxRow, error) {
+	r.t.Helper()
+	return r.fenceTryIn(row, claim.Agent(role), role, idleReleases)
+}
+
+// fenceTryIn is fenceTry for a start that runs in slot, the slot of the claim it names
+// (claim.ResolveSlot), which the fence judges with the start's role (runtime.OtherSlot,
+// runtime.JudgedRole): a keyed agent's start of one role in another role's slot reads the plan.
+func (r *podUpdateRig) fenceTryIn(row record.OutboxRow, slot claim.Agent, role claim.Role, idleReleases bool) (record.OutboxRow, error) {
 	r.t.Helper()
 	lane := &outbox{log: quietLogger(), pool: r.pool, dispatchProject: "LEGION", records: r.records, supervisor: r.sup,
 		project: podUpdateProject, idleReleases: idleReleases, now: r.clock.Now}
-	err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, claim.Agent(role), role)
+	err := lane.roleWaitsForItsPod(r.ctx, row, record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Project: "LEGION"}, slot, role)
 	if err != nil {
 		row = retriedAfter(row, err, time.Now().UTC())
 		r.startTried(row.ID, row.LastError, errors.Is(err, runtime.ErrAwaitsPodUpdate))
