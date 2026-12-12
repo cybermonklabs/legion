@@ -37,8 +37,9 @@ for name in "${!reason[@]}"; do
   expected=$(cat "$fixtures/$name.expect")
   from=2026-01-01T00:00:00Z
   [ ! -f "$fixtures/$name.from" ] || from=$(cat "$fixtures/$name.from")
+  to=$(date -u -d "$from + 24 hours" +%Y-%m-%dT%H:%M:%S.%NZ)
   input=$(jq -n -L "$fixtures" -f "$fixtures/$name.jq")
-  output=$(printf '%s' "$input" | bash "$here/trees-in-flight-judge.sh" --revision fixture --from "$from" --to 2026-01-02T00:00:00Z \
+  output=$(printf '%s' "$input" | bash "$here/trees-in-flight-judge.sh" --revision fixture --from "$from" --to "$to" \
     --consumers "$named" 2>&1) && status=0 || status=$?
   case "$expected:$status" in
     pass:0 | fail:1) ;;
@@ -72,5 +73,13 @@ output=$(jq -n -L "$fixtures" 'include "day"; day' |
     --consumers "$named,legion-go-ACME-other" 2>&1) && status=0 || status=$?
 [ "$status:$output" = '1:FAIL: a minute line lacks legion-go-ACME-other' ] || { echo "FAIL named consumers: exit $status: $output" >&2; exit 1; }
 echo "PASS named consumers: $output"
+
+# The window must be exactly 24 hours: the first 23 hours of the day, judged over those 23 hours,
+# would pass with 1,380 minutes, and are refused.
+output=$(jq -n -L "$fixtures" 'include "day"; day | .[:1380]' |
+  bash "$here/trees-in-flight-judge.sh" --revision fixture --from 2026-01-01T00:00:00Z --to 2026-01-01T23:00:00Z \
+    --consumers "$named" 2>&1) && status=0 || status=$?
+[ "$status:$output" = '2:FAIL: the window must be exactly 24 hours: --to is not --from + 24 h' ] || { echo "FAIL 23-hour window: exit $status: $output" >&2; exit 1; }
+echo "PASS 23-hour window: $output"
 
 [ "$count" -gt 0 ] || { echo 'UNKNOWN: no fixtures ran' >&2; exit 1; }

@@ -2,13 +2,13 @@
 # Judges a day of the daemon's `trees: facts in flight over the last minute` lines, as
 # `gcloud logging read --format=json` prints them on stdin (INFRA-9065's c-production check):
 #   trees-in-flight-judge.sh --revision R --from S --to E [--consumers NAME,NAME,...]
-# It refuses a line with a missing field or a field of the wrong type, a line of another revision,
-# a line whose minute ends at or before S (the minute the daemon booted in, which starts before S,
-# is allowed) or starts at or after E, and a line that lacks a consumer: each of the --consumers
-# names, else a name ending in -dispatch, -github and -wake. It passes a day of at least 1,380
-# distinct minutes in which every prefixLagSeconds is at most 300, every exclusive wait at most 5 s,
-# and some peak is 2 or more. An empty log is UNKNOWN. It prints one verdict line and exits 0 for
-# PASS, 1 otherwise.
+# E must be S + 24 h exactly (c-production's run line), else it refuses the window. It refuses a
+# line with a missing field or a field of the wrong type, a line of another revision, a line whose
+# minute ends at or before S (the minute the daemon booted in, which starts before S, is allowed) or
+# starts at or after E, and a line that lacks a consumer: each of the --consumers names, else a name
+# ending in -dispatch, -github and -wake. It passes a day of at least 1,380 distinct minutes in which
+# every prefixLagSeconds is at most 300, every exclusive wait at most 5 s, and some peak is 2 or
+# more. An empty log is UNKNOWN. It prints one verdict line and exits 0 for PASS, 1 otherwise.
 set -euo pipefail
 revision= from= to= consumers=
 while [ "$#" -gt 0 ]; do
@@ -30,7 +30,7 @@ from_s=$(date -u -d "$from" +%s) || { echo 'FAIL: invalid --from' >&2; exit 2; }
 to_s=$(date -u -d "$to" +%s) || { echo 'FAIL: invalid --to' >&2; exit 2; }
 to_ns=$((10#$(date -u -d "$to" +%N)))
 from_ns=$((10#$(date -u -d "$from" +%N)))
-[ "$from_s" -lt "$to_s" ] || { [ "$from_s" -eq "$to_s" ] && [ "$from_ns" -lt "$to_ns" ]; } || { echo 'FAIL: empty or reversed interval' >&2; exit 2; }
+[ "$((to_s - from_s))" -eq 86400 ] && [ "$to_ns" -eq "$from_ns" ] || { echo 'FAIL: the window must be exactly 24 hours: --to is not --from + 24 h' >&2; exit 2; }
 result=$(jq -sr --arg revision "$revision" --argjson from_s "$from_s" --argjson to_s "$to_s" --argjson to_ns "$to_ns" --arg consumers "$consumers" '
   def nonnegative: type == "number" and . >= 0;
   def minute: type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:00Z$") and (try (fromdateiso8601 | true) catch false);

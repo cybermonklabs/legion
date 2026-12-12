@@ -37,6 +37,8 @@ while :; do
     # The read failed: its standard error says why, else whatever it printed.
     failure=$(cat "$errors")
     [ -n "$failure" ] || failure=${body:-legion state failed and printed nothing}
+  elif [ -z "$body" ]; then
+    failure='the state could not be read: empty body'
   elif ! line=$(jq -c --arg at "$at" '{at: $at, project: .daemon.project, startedAt: .daemon.startedAt, boots: .daemon.boots,
     consumers: [.consumers[] | {name, waiting, oldestAgeSeconds, lastHandledAt, stalled, unavailable}]}' <<<"$body" 2>"$errors") || [ -z "$line" ]; then
     # The read succeeded but its body is no state: jq's own error says why, not the read's stderr.

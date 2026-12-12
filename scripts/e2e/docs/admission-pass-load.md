@@ -269,7 +269,8 @@ A reading of `state-consumers.jsonl` whose state route answered other than 200 h
 
 Pipe the JSON array returned by `gcloud logging read --format=json` for the daemon's minute lines into
 `bash scripts/e2e/trees-in-flight-judge.sh --revision <revision> --from <start> --to <end> --consumers legion-go-INFRA-dispatch,legion-go-INFRA-github,legion-go-INFRA-wake`.
-A line whose minute ends at or before `<start>` is refused; the minute the daemon booted in, which
+`<end>` must be `<start>` plus exactly 24 hours, else the judge refuses the window (exit 2). A line
+whose minute ends at or before `<start>` is refused; the minute the daemon booted in, which
 starts before `<start>`, is allowed. A line whose minute starts at or after `<end>` is refused.
 Each line must name each `--consumers` name; with none given, it must name one ending in
 `-dispatch`, `-github` and `-wake`. An empty log is `UNKNOWN` and exits nonzero. Run
@@ -284,9 +285,10 @@ which appends one line a minute with `legion state --json`'s `daemon.project`, `
 `daemon.boots` and each consumer's `name`, `waiting`, `oldestAgeSeconds`, `lastHandledAt`,
 `stalled` and `unavailable`, or `{at, error}` when the read failed or answered a body that is no
 state. It parses only the command's standard output; `error` holds the failed read's standard error,
-or jq's reason the body could not be read. Judge it with
+jq's reason the body could not be read, or `the state could not be read: empty body`. Judge it with
 `bash scripts/e2e/consumer-lag-judge.sh --project <project> --from <start> --to <end> --started <the first sample's startedAt> < <file>`.
-It refuses a `--started` before `<start>`, a sample of another project or another boot, and a sample
+`<end>` must be `<start>` plus exactly 24 hours, else the judge refuses the window (exit 2). It
+refuses a `--started` before `<start>`, a sample of another project or another boot, and a sample
 that lacks `legion-go-<project>-dispatch`, `-github` or `-wake`. A consumer NATS does not find fails
 at once: its `unavailable` begins `read the consumer's info:` and carries `err_code=10014` (consumer
 not found) or `err_code=10059` (stream not found) followed by a character that is not a digit; the

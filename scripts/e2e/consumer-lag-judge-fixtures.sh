@@ -2,10 +2,11 @@
 # Runs scripts/e2e/consumer-lag-judge.sh over each fixture of testdata/consumer-lag/: a jq program
 # `<name>.jq` that prints the array of samples (samples.jq is their shared day of project ACME's
 # samples), which this runner feeds the judge one a line as consumer-lag-sample.sh writes them,
-# `<name>.expect`, `pass` or `fail`, and, where the fixture judges another boot start or project,
-# `<name>.started` or `<name>.project`. Each verdict must match, and each verdict line must be its
-# fixture's own. Then it runs the sampler against a stand-in `legion`. It exits non-zero at the
-# first fixture that does not hold, and when a fixture is missing or has no expected verdict line.
+# `<name>.expect`, `pass` or `fail`, and, where the fixture judges another window start, boot start
+# or project, `<name>.from`, `<name>.started` or `<name>.project`. Each window is the 24 hours from
+# its start. Each verdict must match, and each verdict line must be its fixture's own. Then it runs
+# the sampler against a stand-in `legion`. It exits non-zero at the first fixture that does not
+# hold, and when a fixture is missing or has no expected verdict line.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 fixtures="$here/testdata/consumer-lag"
@@ -34,18 +35,23 @@ declare -A reason=(
   [gap-5]='PASS: 1435 distinct minutes'
   [flat-github-hour]='FAIL: legion-go-ACME-github handled no message in hour 7 of the window, from 2026-01-01T07:00:00Z'
   [flat-github-straddling]='PASS: 1440 distinct minutes'
+  [oldest-message-stream-not-found]='PASS: 1439 distinct minutes'
+  [mid-hour-flat-0730]='FAIL: legion-go-ACME-github handled no message in hour 7 of the window, from 2026-01-01T07:30:00Z'
+  [mid-hour-flat-0800]='PASS: 1440 distinct minutes'
 )
 
 count=0
 for name in "${!reason[@]}"; do
   [ -f "$fixtures/$name.jq" ] && [ -f "$fixtures/$name.expect" ] || { echo "UNKNOWN: missing fixture $name" >&2; exit 1; }
   expected=$(cat "$fixtures/$name.expect")
-  started=2026-01-01T00:00:00Z project=ACME
+  from=2026-01-01T00:00:00Z started=2026-01-01T00:00:00Z project=ACME
+  [ ! -f "$fixtures/$name.from" ] || from=$(cat "$fixtures/$name.from")
   [ ! -f "$fixtures/$name.started" ] || started=$(cat "$fixtures/$name.started")
   [ ! -f "$fixtures/$name.project" ] || project=$(cat "$fixtures/$name.project")
+  to=$(date -u -d "$from + 24 hours" +%Y-%m-%dT%H:%M:%S.%NZ)
   input=$(jq -n -c -L "$fixtures" -f "$fixtures/$name.jq" | jq -c '.[]')
-  output=$(printf '%s' "$input" | bash "$here/consumer-lag-judge.sh" --project "$project" --from 2026-01-01T00:00:00Z \
-    --to 2026-01-02T00:00:00Z --started "$started" 2>&1) && status=0 || status=$?
+  output=$(printf '%s' "$input" | bash "$here/consumer-lag-judge.sh" --project "$project" --from "$from" \
+    --to "$to" --started "$started" 2>&1) && status=0 || status=$?
   case "$expected:$status" in
     pass:0 | fail:1) ;;
     *) echo "FAIL $name: expected $expected, exit $status: $output" >&2; exit 1 ;;
@@ -59,11 +65,20 @@ for program in "$fixtures"/*.jq; do
   test "$name" = samples || test -n "${reason[$name]+set}" || { echo "FAIL: fixture $name has no expected verdict line here" >&2; exit 1; }
 done
 
+# The window must be exactly 24 hours: the first 23 hours of samples, judged over those 23 hours,
+# would pass with 1,380 minutes while the hour after them goes unjudged, and are refused.
+output=$(jq -n -c -L "$fixtures" 'include "samples"; day | .[:1380] | .[]' |
+  bash "$here/consumer-lag-judge.sh" --project ACME --from 2026-01-01T00:00:00Z --to 2026-01-01T23:00:00Z \
+    --started 2026-01-01T00:00:00Z 2>&1) && status=0 || status=$?
+test "$status:$output" = '2:FAIL: the window must be exactly 24 hours: --to is not --from + 24 h' || { echo "FAIL 23-hour window: exit $status: $output" >&2; exit 1; }
+echo "PASS 23-hour window: $output"
+
 # The sampler, against a stand-in `legion` that writes a diagnostic to stderr on every read, whose
-# second read fails and whose third succeeds with a body naming no consumers: it writes a sample the
-# judge reads (the diagnostic left out), an unreadable one that keeps the failure's stderr, one that
-# names why the body could not be read (not the diagnostic), then a sample again. The stand-in's boot
-# starts now, and the judge reads the samples over the 3 minutes from it, which no run rule can fail.
+# second read fails, whose third succeeds with a body naming no consumers and whose fourth succeeds
+# with an empty body: it writes a sample the judge reads (the diagnostic left out), an unreadable one
+# that keeps the failure's stderr, two that name why the body could not be read (not the
+# diagnostic), then a sample again. The stand-in's boot starts now, and the judge reads the samples
+# over the 24 hours from it, where the run rule must fail on the hours with no sample.
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 export STANDIN_STARTED
@@ -76,10 +91,11 @@ echo "$n" >"$(dirname "$0")/reads"
 echo 'legion: the TLS handshake took 4s' >&2
 test "$n" -ne 2 || { echo 'Get "http://127.0.0.1:1/legion/v1/state": connection refused' >&2; exit 1; }
 test "$n" -ne 3 || { printf '%s\n' '{"daemon":{"project":"ACME","boots":3,"startedAt":"'"$STANDIN_STARTED"'"},"consumers":null}'; exit 0; }
+test "$n" -ne 4 || exit 0
 printf '%s\n' '{"daemon":{"project":"ACME","boots":3,"startedAt":"'"$STANDIN_STARTED"'"},"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false},{"name":"legion-go-ACME-github","waiting":2,"oldestAt":"2026-01-01T00:00:01Z","oldestAgeSeconds":4,"lastHandledAt":"2026-01-01T00:00:03Z","stalled":false},{"name":"legion-go-ACME-wake","waiting":0,"oldestAt":null,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
 STANDIN
 chmod +x "$scratch/legion"
-LEGION="$scratch/legion" bash "$here/consumer-lag-sample.sh" --until "$(date -u -d '+5 seconds' +%Y-%m-%dT%H:%M:%SZ)" --every 1 --out "$scratch/samples.jsonl"
+LEGION="$scratch/legion" bash "$here/consumer-lag-sample.sh" --until "$(date -u -d '+6 seconds' +%Y-%m-%dT%H:%M:%SZ)" --every 1 --out "$scratch/samples.jsonl"
 first=$(sed -n 1p "$scratch/samples.jsonl" | jq -c 'del(.at)')
 want='{"project":"ACME","startedAt":"'"$STANDIN_STARTED"'","boots":3,"consumers":[{"name":"legion-go-ACME-dispatch","waiting":0,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":null},{"name":"legion-go-ACME-github","waiting":2,"oldestAgeSeconds":4,"lastHandledAt":"2026-01-01T00:00:03Z","stalled":false,"unavailable":null},{"name":"legion-go-ACME-wake","waiting":0,"oldestAgeSeconds":null,"lastHandledAt":null,"stalled":false,"unavailable":"consumer info: timeout"}]}'
 test "$first" = "$want" || { echo "FAIL sampler: first sample $first, want $want" >&2; exit 1; }
@@ -90,10 +106,15 @@ case "$third" in
   'the state could not be read: '*null*) ;;
   *) echo "FAIL sampler: the third sample's error is $third, want why its body could not be read" >&2; exit 1 ;;
 esac
-test "$(sed -n 4p "$scratch/samples.jsonl" | jq -r '.boots')" = 3 || { echo 'FAIL sampler: no fourth sample' >&2; exit 1; }
-output=$(bash "$here/consumer-lag-judge.sh" --project ACME --from "$STANDIN_STARTED" --to "$(date -u -d "$STANDIN_STARTED + 3 minutes" +%Y-%m-%dT%H:%M:%S.%NZ)" \
+fourth=$(sed -n 4p "$scratch/samples.jsonl" | jq -r '.error')
+test "$fourth" = 'the state could not be read: empty body' || { echo "FAIL sampler: the fourth sample's error is $fourth, want the empty body named" >&2; exit 1; }
+test "$(sed -n 5p "$scratch/samples.jsonl" | jq -r '.boots')" = 3 || { echo 'FAIL sampler: no fifth sample' >&2; exit 1; }
+output=$(bash "$here/consumer-lag-judge.sh" --project ACME --from "$STANDIN_STARTED" --to "$(date -u -d "$STANDIN_STARTED + 24 hours" +%Y-%m-%dT%H:%M:%S.%NZ)" \
   --started "$STANDIN_STARTED" <"$scratch/samples.jsonl" 2>&1) && status=0 || status=$?
-test "$status:$output" = '1:FAIL: fewer than 1380 distinct minutes' || { echo "FAIL sampler: the judge read its samples as: $output" >&2; exit 1; }
-echo "PASS sampler: $(wc -l <"$scratch/samples.jsonl") samples, the second unreadable, the third's body unreadable ($third); the judge reads them: $output"
+case "$status:$output" in
+  '1:FAIL: 14'[0-9][0-9]' minutes in a row with no counted sample, from '*) ;;
+  *) echo "FAIL sampler: the judge read its samples as: $output" >&2; exit 1 ;;
+esac
+echo "PASS sampler: $(wc -l <"$scratch/samples.jsonl") samples, the second unreadable, the third's body unreadable ($third), the fourth's empty ($fourth); the judge reads them: $output"
 
 test "$count" -gt 0 || { echo 'UNKNOWN: no fixtures ran' >&2; exit 1; }

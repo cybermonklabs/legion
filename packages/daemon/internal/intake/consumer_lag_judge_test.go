@@ -13,8 +13,9 @@ import (
 // The not-found rule of INFRA-9065's consumer-lag judge (scripts/e2e/consumer-lag-judge.sh) reads
 // the unavailable text the daemon records, as the pinned nats.go prints it. A sample built from Lag
 // after the GitHub durable is deleted fails on that rule, and so does one after the stream is
-// deleted; the same sample before either deletion reads as a healthy minute. So a nats.go that
-// prints these errors another way fails this test, instead of turning the rule off unseen.
+// deleted; the same sample before either deletion fails only on the run rule, since one sample
+// leaves the rest of its 24-hour window unread. So a nats.go that prints these errors another way
+// fails this test, instead of turning the rule off unseen.
 func TestConsumerLagJudgeNamesWhatNATSNoLongerHas(t *testing.T) {
 	// Not parallel: Lag's reads are held to consumerLagBound, a wall-clock bound the load of tests beside it can cross.
 	if _, err := exec.LookPath("jq"); err != nil {
@@ -32,8 +33,8 @@ func TestConsumerLagJudgeNamesWhatNATSNoLongerHas(t *testing.T) {
 		return judgeConsumerLagSample(t, spec.Project, lags)
 	}
 
-	if got := judge(consumers.Lag(ctx)); got != "FAIL: fewer than 1380 distinct minutes" {
-		t.Fatalf("a healthy sample = %q, want only too few minutes, the one rule a one-minute window must fail", got)
+	if got := judge(consumers.Lag(ctx)); !strings.HasPrefix(got, "FAIL: 1439 minutes in a row with no counted sample, from ") {
+		t.Fatalf("a healthy sample = %q, want only the run rule, which one sample in its 24-hour window must fail", got)
 	}
 
 	github := githubConsumerName(spec.Project)
@@ -59,7 +60,7 @@ func TestConsumerLagJudgeNamesWhatNATSNoLongerHas(t *testing.T) {
 
 // judgeConsumerLagSample runs scripts/e2e/consumer-lag-judge.sh over one sample of project's daemon
 // built from lags as consumer-lag-sample.sh records `legion state --json`'s view of them (the state
-// route's ConsumerLagView), over the minute from the sample, and answers its verdict line.
+// route's ConsumerLagView), over the 24 hours from the sample's minute, and answers its verdict line.
 func judgeConsumerLagSample(t *testing.T, project string, lags []ConsumerLag) string {
 	t.Helper()
 	type entry struct {
@@ -98,8 +99,11 @@ func judgeConsumerLagSample(t *testing.T, project string, lags []ConsumerLag) st
 	if err != nil {
 		t.Fatal(err)
 	}
-	judge := exec.Command("bash", filepath.Join("..", "..", "..", "..", "scripts", "e2e", "consumer-lag-judge.sh"),
-		"--project", project, "--from", stamp, "--to", at.Add(time.Minute).Format(time.RFC3339Nano), "--started", stamp)
+	// The window is the 24 hours from the minute the sample is in, as the judge requires: the sample's
+	// minute is counted and the 1,439 after it have no sample.
+	from := at.Truncate(time.Minute)
+	judge := exec.Command("bash", filepath.Join("..", "..", "..", "..", "scripts", "e2e", "consumer-lag-judge.sh"), "--project", project,
+		"--from", from.Format(time.RFC3339Nano), "--to", from.Add(24*time.Hour).Format(time.RFC3339Nano), "--started", stamp)
 	judge.Stdin = strings.NewReader(string(line) + "\n")
 	out, err := judge.CombinedOutput()
 	if _, exited := err.(*exec.ExitError); err != nil && !exited {
