@@ -2018,9 +2018,9 @@ Adapters keep regular-file stdout and stderr capture.
 Git and artifact reads keep pipes, with a one-second `os/exec` pipe-copy limit so a descendant that left the session cannot hold the read open indefinitely.
 The 3-second cleanup bound allows a large session to exit after SIGKILL; together with the pipe limit it stays below the tool runner's 10-second abandonment grace.
 Each ShellCheck and sqruff container runs under a random name of its own, and after cancellation the adapter removes only that container and its anonymous volumes by that name with `docker rm -f -v`, since killing the Docker client alone cannot stop a daemon-owned container; a create the daemon handles after that request leaves a created container that never started.
-The removal request has a one-second deadline, followed by the same command cleanup bounds.
-Even if both clients exhaust their session and pipe waits, cancellation takes at most nine seconds, below the ten-second abandonment grace.
-Removal failures are logged separately from the row's cancellation cause.
+Cancellation first joins the original Docker client's command cleanup; the removal request then uses the time remaining until five seconds after cancellation is observed, not a fresh five seconds after client cleanup.
+The removal client's existing three-second session cleanup and one-second pipe wait bring the configured waits to nine seconds, below the ten-second abandonment grace; this accounting does not prove daemon completion, and an expired removal request remains an error.
+Removal failures are joined with the original cancellation error and logged separately from the row's cancellation cause.
 
 Outside CI, normal deferred Git worktree removals can finish beyond 3 seconds while the report's context remains live.
 The report's 14-minute deadline, any earlier job deadline or root cancellation (including SIGINT, SIGTERM and non-ignored Unix SIGHUP) starts one shared 3-second removal grace; teardown that starts after cancellation gets that same grace.
