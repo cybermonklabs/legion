@@ -1006,6 +1006,7 @@ linters:
             - '**/packages/envoy/dispatchwire/doctree/**.go'
             - '**/packages/envoy/dispatchwire/events/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/**.go'
+            - '**/packages/envoy/internal/dispatch/mdengine/**.go'
             - '**/packages/envoy/internal/dispatch/text/**.go'
             - '**/packages/envoy/internal/dispatch/text/mentions/**.go'
             - '**/packages/envoy/internal/dispatch/text/nuljson/**.go'
@@ -1169,6 +1170,7 @@ linters:
             - '**/packages/envoy/dispatchwire/doctree/**.go'
             - '**/packages/envoy/dispatchwire/events/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/**.go'
+            - '**/packages/envoy/internal/dispatch/mdengine/**.go'
             - '**/packages/envoy/internal/dispatch/text/**.go'
             - '**/packages/envoy/internal/dispatch/text/mentions/**.go'
             - '**/packages/envoy/internal/dispatch/text/nuljson/**.go'
@@ -1274,6 +1276,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$
             - github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$
+            - github.com/sjawhar/envoy/internal/dispatch/mdengine$
             - github.com/sjawhar/envoy/internal/dispatch/text$
             - github.com/sjawhar/envoy/internal/dispatch/text/mentions$
             - github.com/sjawhar/envoy/internal/dispatch/text/nuljson$
@@ -1421,6 +1424,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mdengine$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/text$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/text/mentions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/text/nuljson$
@@ -2132,6 +2136,7 @@ linters:
             - '**/packages/envoy/dispatchwire/doctree/**.go'
             - '**/packages/envoy/dispatchwire/events/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/**.go'
+            - '**/packages/envoy/internal/dispatch/mdengine/**.go'
             - '**/packages/envoy/internal/dispatch/text/**.go'
             - '**/packages/envoy/internal/dispatch/text/mentions/**.go'
             - '**/packages/envoy/internal/dispatch/text/nuljson/**.go'
@@ -2281,6 +2286,7 @@ linters:
             - '**/packages/envoy/dispatchwire/doctree/**.go'
             - '**/packages/envoy/dispatchwire/events/**.go'
             - '**/packages/envoy/internal/dispatch/pmdoc/**.go'
+            - '**/packages/envoy/internal/dispatch/mdengine/**.go'
             - '**/packages/envoy/internal/dispatch/text/**.go'
             - '**/packages/envoy/internal/dispatch/text/mentions/**.go'
             - '**/packages/envoy/internal/dispatch/text/nuljson/**.go'

@@ -119,6 +119,13 @@ exports_files(
     ],
 )
 
+# The script that builds the Markdown engine's bundle, which mdengine's engine_js runs on this
+# package's sources (packages/envoy/internal/dispatch/mdengine/BUILD.bazel).
+exports_files(
+    ["scripts/build-engine-bundle.ts"],
+    visibility = ["//packages/envoy/internal/dispatch/mdengine:__pkg__"],
+)
+
 # The file: tarball the manifest installs, which //:bun_install_inputs holds.
 filegroup(
     name = "sdk_tarballs",
