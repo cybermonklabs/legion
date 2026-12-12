@@ -11,6 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Keep is one rule of what a rewrite keeps.
@@ -312,28 +314,36 @@ func runHashes(words []string, n int, each func(i int, h uint64)) {
 	}
 }
 
-// fence starts each line of a typed block's fence: its opening (":::check{#c1}") and its close.
-const fence = ":::"
-
 // keepFenceLines weighs a rewrite's body against the text's: it holds each line of the text that
-// starts with a fence, as many times as the text holds it.
+// opens or closes a typed block, as many times as the text holds it, which is each line of a
+// container directive's opening and of the fence that closes it, as the editor's parser reads them
+// (readSyntaxFacts).
 func keepFenceLines(was, now string) *NotApplied {
-	held := map[string]int{}
-	for _, line := range lines(now) {
-		if strings.HasPrefix(line, fence) {
-			held[line]++
-		}
+	read, err := readSyntaxFacts(now)
+	if err != nil {
+		return unreadText(KeepFenceLines, err)
 	}
-	for _, line := range lines(was) {
-		if !strings.HasPrefix(line, fence) {
-			continue
-		}
+	held := map[string]int{}
+	for _, line := range read.fences {
+		held[line]++
+	}
+	original, err := readSyntaxFacts(was)
+	if err != nil {
+		return unreadText(KeepFenceLines, err)
+	}
+	for _, line := range original.fences {
 		if held[line] == 0 {
 			return &NotApplied{KeepFenceLines, "the rewrite drops or changes the line " + strconv.Quote(line)}
 		}
 		held[line]--
 	}
 	return nil
+}
+
+// unreadText is the refusal of a rewrite whose text, or the text it rewrites, the Markdown engine
+// did not read, weighed by rule: a rewrite that cannot be weighed is not applied.
+func unreadText(rule Keep, err error) *NotApplied {
+	return &NotApplied{rule, "the text cannot be read: " + err.Error()}
 }
 
 // keepOptions weighs a rewrite's options and choice against the ask's: their number, their
@@ -393,7 +403,8 @@ func optionCount(n int) string {
 }
 
 // keepLines weighs a rewrite's question against the ask's: its first line (under the rule
-// first), each `Ref: ` line, each picture line and each link.
+// first), each `Ref: ` line, each picture line and each link, the picture lines and the links as
+// the editor's parser reads them (readSyntaxFacts).
 func keepLines(was, now string, first Keep) *NotApplied {
 	if broken := keepFirstLine(was, now, first); broken != nil {
 		return broken
@@ -404,13 +415,21 @@ func keepLines(was, now string, first Keep) *NotApplied {
 			return &NotApplied{KeepRefLine, "the rewrite drops or changes the line " + strconv.Quote(line)}
 		}
 	}
-	for _, line := range lines(was) {
-		if pictureLine.MatchString(line) && !slices.Contains(held, line) {
+	original, err := readSyntaxFacts(was)
+	if err != nil {
+		return unreadText(KeepPictureLines, err)
+	}
+	for _, line := range original.pictureLines {
+		if !slices.Contains(held, line) {
 			return &NotApplied{KeepPictureLines, "the rewrite drops or changes the picture line " + strconv.Quote(line)}
 		}
 	}
-	for _, link := range links(was) {
-		if !strings.Contains(now, link) {
+	read, err := readSyntaxFacts(now)
+	if err != nil {
+		return unreadText(KeepLinks, err)
+	}
+	for _, link := range original.links {
+		if !read.holdsLink(now, link) {
 			return &NotApplied{KeepLinks, "the rewrite drops the link " + strconv.Quote(link)}
 		}
 	}
@@ -422,8 +441,19 @@ func keepLines(was, now string, first Keep) *NotApplied {
 // place, which keepOptions holds to the ask's with their labels.
 func keepOptionLinks(was, now []model.AskOption) *NotApplied {
 	for i, option := range was {
-		for _, link := range links(option.Description) {
-			if !strings.Contains(now[i].Description, link) {
+		original, err := readSyntaxFacts(option.Description)
+		if err != nil {
+			return unreadText(KeepLinks, err)
+		}
+		if len(original.links) == 0 {
+			continue
+		}
+		read, err := readSyntaxFacts(now[i].Description)
+		if err != nil {
+			return unreadText(KeepLinks, err)
+		}
+		for _, link := range original.links {
+			if !read.holdsLink(now[i].Description, link) {
 				return &NotApplied{KeepLinks, fmt.Sprintf("the rewrite drops the link %s of option %d's description", strconv.Quote(link), i+1)}
 			}
 		}
@@ -479,30 +509,97 @@ var recordTags = []string{
 	"decisions", "writer_texts", "reader_words", "question_to_writer", "writer_answer", "words",
 }
 
-var (
-	// pictureLine is a line that holds only a picture, or pictures: Markdown images and the
-	// space around them.
-	pictureLine = regexp.MustCompile(`^\s*(?:!\[[^\]]*\]\([^)]*\)\s*)+$`)
-	// linkTarget is a Markdown link's or picture's address, and bareLink an address written in
-	// the text as it is.
-	linkTarget = regexp.MustCompile(`\]\(\s*<?([^)\s>]+)`)
-	bareLink   = regexp.MustCompile(`(?:https?|dispatch)://[^\s<>()\[\]"'` + "`" + `]+`)
-)
+// bareReference is a Dispatch address written in the text as it is, which Markdown reads as no
+// link: Dispatch's own address form, not Markdown's.
+var bareReference = regexp.MustCompile(`dispatch://[^\s<>()\[\]"'` + "`" + `]+`)
 
-// links is each link of text once: each Markdown link's address and each address written bare,
-// without the punctuation that ends a sentence after it.
-func links(text string) []string {
-	var found []string
-	add := func(link string) {
-		if link = strings.TrimRight(link, ".,;:!?"); link != "" && !slices.Contains(found, link) {
-			found = append(found, link)
+// syntaxFacts is what a rewrite keeps of a text's syntax, as the editor's parser reads the text:
+// the line of each container directive's opening and of the fence that closes it, each line of a
+// paragraph that holds only pictures, and each address once.
+type syntaxFacts struct {
+	fences, pictureLines, links []string
+}
+
+// readSyntaxFacts reads text's syntax facts off the parser's syntax tree (text.SyntaxTree). Its
+// links are each link's, picture's and autolink's address, and each Dispatch address written bare
+// (bareReference) without the punctuation that ends a sentence after it. An error is the Markdown
+// engine's.
+func readSyntaxFacts(text string) (syntaxFacts, error) {
+	var read syntaxFacts
+	if strings.TrimSpace(text) == "" {
+		return read, nil
+	}
+	tree, err := dispatchtext.SyntaxTree(text)
+	if err != nil {
+		return syntaxFacts{}, err
+	}
+	addLink := func(link string) {
+		if link != "" && !slices.Contains(read.links, link) {
+			read.links = append(read.links, link)
 		}
 	}
-	for _, match := range linkTarget.FindAllStringSubmatch(text, -1) {
-		add(match[1])
+	pmdoc.WalkSyntax(tree, func(node *pmdoc.SyntaxNode) bool {
+		if node.From < 0 || node.To > len(text) {
+			return true
+		}
+		switch node.Type {
+		case "containerDirective":
+			read.fences = append(read.fences, lineAt(text, node.From))
+			if node.Closed && node.To > node.From {
+				read.fences = append(read.fences, lineAt(text, node.To-1))
+			}
+		case "paragraph":
+			if holdsOnlyPictures(node) {
+				for line := range strings.Lines(text[lineStart(text, node.From):node.To]) {
+					read.pictureLines = append(read.pictureLines, strings.TrimSuffix(line, "\n"))
+				}
+			}
+		case "link", "image":
+			if node.URL != nil {
+				addLink(*node.URL)
+			}
+		}
+		return true
+	})
+	for _, match := range bareReference.FindAllString(text, -1) {
+		addLink(strings.TrimRight(match, ".,;:!?"))
 	}
-	for _, match := range bareLink.FindAllString(text, -1) {
-		add(match)
+	return read, nil
+}
+
+// holdsLink reports whether a rewrite, text, whose facts read holds, keeps link: as an address of
+// its own, or written in it as it stands.
+func (read syntaxFacts) holdsLink(text, link string) bool {
+	return slices.Contains(read.links, link) || strings.Contains(text, link)
+}
+
+// holdsOnlyPictures reports whether a paragraph holds pictures and nothing else but the space and
+// the line breaks between them.
+func holdsOnlyPictures(paragraph *pmdoc.SyntaxNode) bool {
+	pictures := 0
+	for index := range paragraph.Children {
+		switch child := &paragraph.Children[index]; child.Type {
+		case "image", "imageReference":
+			pictures++
+		case "break":
+		case "text":
+			if child.Value == nil || strings.TrimSpace(*child.Value) != "" {
+				return false
+			}
+		default:
+			return false
+		}
 	}
-	return found
+	return pictures > 0
+}
+
+// lineStart is the offset of the start of the line of text that offset stands on.
+func lineStart(text string, offset int) int {
+	return strings.LastIndexByte(text[:offset], '\n') + 1
+}
+
+// lineAt is the line of text that offset stands on, without its line feed.
+func lineAt(text string, offset int) string {
+	line, _, _ := strings.Cut(text[lineStart(text, offset):], "\n")
+	return line
 }

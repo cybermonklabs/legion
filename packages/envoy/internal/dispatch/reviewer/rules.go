@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"text/template"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/writingcheck/plainwords"
 )
 
@@ -38,27 +41,69 @@ var AllRuleSets = []RuleSet{RuleNoslop, RulePhrases, RuleReaderWords, RuleAskPar
 // DefaultRules are the rule sets DISPATCH_REVIEWER_RULES names unset: cmd/dispatch's default.
 var DefaultRules = []RuleSet{RuleNoslop, RulePhrases, RuleReaderWords, RuleAskParts}
 
-// phrasesHeading is the heading of skills/plain-words' section of the six phrases.
-const phrasesHeading = "## The phrases to stop"
+// phrasesTitle is the title of skills/plain-words' level-2 section of the six phrases.
+const phrasesTitle = "The phrases to stop"
 
-// noslopText and phrasesText are skills/plain-words split into the two rule sets: ce-noslop's
-// SKILL.md body with its pattern catalog and its terminology, and the table of the six phrases.
-var noslopText, phrasesText = splitSkill(plainwords.Skill)
+// ruleTexts is skills/plain-words split into the two rule sets (splitSkill), read once, on the
+// first prompt built; an error is the Markdown engine's.
+var ruleTexts = sync.OnceValues(func() (ruleSetTexts, error) {
+	skill, err := plainwords.Skill()
+	if err != nil {
+		return ruleSetTexts{}, err
+	}
+	return splitSkill(skill)
+})
+
+// ruleSetTexts is the text of the noslop rule set, ce-noslop's SKILL.md body with its pattern
+// catalog and its terminology, and the text of the phrases rule set, the table of the six phrases.
+type ruleSetTexts struct {
+	noslop, phrases string
+}
 
 // splitSkill is skill, SKILL.md after its frontmatter, as the noslop rule set's text, with
-// plainwords' two references after it, and the text of the six phrases' section. A skill with
-// no such section is noslop's whole.
-func splitSkill(skill string) (noslop, phrases string) {
-	before, rest, found := strings.Cut(skill, "\n"+phrasesHeading+"\n")
-	if !found {
-		return strings.TrimSpace(skill) + "\n\n" + plainwords.Patterns + "\n" + plainwords.Terminology, ""
+// plainwords' two references after it, and the text of the six phrases' section: what stands under
+// the top-level heading of level 2 titled phrasesTitle, up to the next heading of level 2 or
+// above, as the editor's parser reads the headings. A skill with no such section is noslop's
+// whole. An error is the Markdown engine's.
+func splitSkill(skill string) (ruleSetTexts, error) {
+	references := strings.TrimSpace(plainwords.Patterns) + "\n\n" + strings.TrimSpace(plainwords.Terminology)
+	tree, err := dispatchtext.SyntaxTree(skill)
+	if err != nil {
+		return ruleSetTexts{}, err
 	}
-	section, after, more := strings.Cut(rest, "\n## ")
-	noslop = strings.TrimSpace(before)
-	if more {
-		noslop += "\n\n## " + strings.TrimSpace(after)
+	heading, next := -1, len(skill)
+	for index := range tree.Children {
+		node := &tree.Children[index]
+		if node.Type != "heading" || node.Depth == nil || node.From < 0 || node.To < node.From {
+			continue
+		}
+		if heading >= 0 && *node.Depth <= 2 {
+			next = node.From
+			break
+		}
+		if heading < 0 && *node.Depth == 2 && headingTitle(skill, node) == phrasesTitle {
+			heading = index
+		}
 	}
-	return noslop + "\n\n" + strings.TrimSpace(plainwords.Patterns) + "\n\n" + strings.TrimSpace(plainwords.Terminology), strings.TrimSpace(section)
+	if heading < 0 {
+		return ruleSetTexts{noslop: strings.TrimSpace(skill) + "\n\n" + plainwords.Patterns + "\n" + plainwords.Terminology}, nil
+	}
+	section := &tree.Children[heading]
+	noslop := strings.TrimSpace(skill[:section.From])
+	if next < len(skill) {
+		noslop += "\n\n" + strings.TrimSpace(skill[next:])
+	}
+	return ruleSetTexts{noslop: noslop + "\n\n" + references, phrases: strings.TrimSpace(skill[section.To:next])}, nil
+}
+
+// headingTitle is the source of a heading's content in markdown, from its first inline node to its
+// last, trimmed: the title as the skill writes it.
+func headingTitle(markdown string, heading *pmdoc.SyntaxNode) string {
+	content := heading.Children
+	if len(content) == 0 || content[0].From < 0 || content[len(content)-1].To < content[0].From {
+		return ""
+	}
+	return strings.TrimSpace(markdown[content[0].From:content[len(content)-1].To])
 }
 
 // prompts are the templates of every prompt this package sends.
@@ -118,24 +163,31 @@ type prepared struct {
 
 // systemPrompt is the data of the system prompt for a text of kind by rules, with the rule sets
 // of rules that apply to it on: answer says the call reads the writer's answer, and define that
-// it defines words.
-func systemPrompt(rules []RuleSet, kind Kind, answer, define bool) promptData {
+// it defines words. An error is the Markdown engine's, which reads the rule texts (ruleTexts).
+func systemPrompt(rules []RuleSet, kind Kind, answer, define bool) (promptData, error) {
+	texts, err := ruleTexts()
+	if err != nil {
+		return promptData{}, fmt.Errorf("reviewer: read the plain-words rules: %w", err)
+	}
 	data := promptData{
 		Kind: kind.spoken(), On: map[string]bool{},
 		Ask: kind.asks(), Block: kind == KindDecisionBlock, Comment: kind == KindComment, Issue: kind == KindIssue,
 		Answer: answer, Define: define,
-		Noslop: noslopText, Phrases: phrasesText,
+		Noslop: texts.noslop, Phrases: texts.phrases,
 	}
 	for _, set := range applies(rules, kind, define) {
 		data.On[string(set)] = true
 	}
-	return data
+	return data, nil
 }
 
 // prepare builds the call named prompt about record: its system prompt by the rule sets of rules
 // that apply, and the user message with the parts of x the call reads.
 func prepare(prompt string, rules []RuleSet, record Record, x extra) (prepared, error) {
-	data := systemPrompt(rules, record.Text.Kind, x.answer != "", x.words != nil)
+	data, err := systemPrompt(rules, record.Text.Kind, x.answer != "", x.words != nil)
+	if err != nil {
+		return prepared{}, err
+	}
 	x.readerWords = data.On[string(RuleReaderWords)]
 	system, err := render(prompt, data)
 	if err != nil {
@@ -154,7 +206,11 @@ func LeastSystemPromptRunes(rules []RuleSet, purposes ...string) (int, error) {
 	least := -1
 	for _, kind := range Kinds {
 		for _, purpose := range purposes {
-			system, err := render(purpose, systemPrompt(rules, kind, false, purpose == PurposeDefine))
+			data, err := systemPrompt(rules, kind, false, purpose == PurposeDefine)
+			if err != nil {
+				return 0, err
+			}
+			system, err := render(purpose, data)
 			if err != nil {
 				return 0, err
 			}

@@ -11,6 +11,9 @@ package plainwords
 import (
 	_ "embed"
 	"strings"
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // skillFile is the skill's SKILL.md whole, its frontmatter included.
@@ -30,19 +33,20 @@ var Patterns string
 var Terminology string
 
 // Skill is SKILL.md after its frontmatter: ce-noslop's modes, register and tests, then the six
-// phrases it tells agents to stop.
-var Skill = withoutFrontmatter(skillFile)
+// phrases it tells agents to stop. It is read once, on its first call; an error is the Markdown
+// engine's.
+var Skill = sync.OnceValues(func() (string, error) { return withoutFrontmatter(skillFile) })
 
-// withoutFrontmatter is text after its leading `---` frontmatter block and the blank lines that
-// follow it; text with no such block is answered whole.
-func withoutFrontmatter(text string) string {
-	rest, found := strings.CutPrefix(text, "---\n")
-	if !found {
-		return text
+// withoutFrontmatter is markdown after the front matter block the editor's parser reads at its
+// start, and the blank lines that follow it; markdown in which the parser reads no front matter is
+// answered whole. An error is the Markdown engine's.
+func withoutFrontmatter(markdown string) (string, error) {
+	tree, err := text.SyntaxTree(markdown)
+	if err != nil {
+		return "", err
 	}
-	_, body, found := strings.Cut(rest, "\n---\n")
-	if !found {
-		return text
+	if len(tree.Children) == 0 || tree.Children[0].Type != "yaml" || tree.Children[0].To < 0 || tree.Children[0].To > len(markdown) {
+		return markdown, nil
 	}
-	return strings.TrimLeft(body, "\n")
+	return strings.TrimLeft(markdown[tree.Children[0].To:], "\n"), nil
 }

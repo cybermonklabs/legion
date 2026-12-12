@@ -6,10 +6,14 @@ import (
 )
 
 func TestTheRulesAreTheSkillsBodyAndItsReferences(t *testing.T) {
-	if !strings.HasPrefix(Skill, "# Write without slop\n") {
-		t.Fatalf("Skill starts %q, want SKILL.md's first heading after its frontmatter", Skill[:min(len(Skill), 60)])
+	skill, err := Skill()
+	if err != nil {
+		t.Fatalf("read the skill: %v", err)
 	}
-	if strings.Contains(Skill, "name: plain-words") {
+	if !strings.HasPrefix(skill, "# Write without slop\n") {
+		t.Fatalf("Skill starts %q, want SKILL.md's first heading after its frontmatter", skill[:min(len(skill), 60)])
+	}
+	if strings.Contains(skill, "name: plain-words") {
 		t.Fatal("Skill holds the frontmatter")
 	}
 	for _, want := range []string{
@@ -17,7 +21,7 @@ func TestTheRulesAreTheSkillsBodyAndItsReferences(t *testing.T) {
 		"## The phrases to stop",
 		"| land the change, land the PR |",
 	} {
-		if !strings.Contains(Skill, want) {
+		if !strings.Contains(skill, want) {
 			t.Errorf("Skill does not hold %q", want)
 		}
 	}
@@ -26,14 +30,19 @@ func TestTheRulesAreTheSkillsBodyAndItsReferences(t *testing.T) {
 	}
 }
 
+// withoutFrontmatter takes off the front matter the editor's parser reads: a block closed by its
+// own `---` line at the start, and the blank lines after it. An unclosed block is no front matter,
+// and neither is one that does not open the text.
 func TestWithoutFrontmatter(t *testing.T) {
 	for text, want := range map[string]string{
 		"---\nname: x\n---\n\n# Body\n": "# Body\n",
 		"# Body\n":                      "# Body\n",
 		"---\nname: x\n# Body\n":        "---\nname: x\n# Body\n",
+		"# Body\n\n---\nname: x\n---\n": "# Body\n\n---\nname: x\n---\n",
 	} {
-		if got := withoutFrontmatter(text); got != want {
-			t.Errorf("withoutFrontmatter(%q) = %q, want %q", text, got, want)
+		got, err := withoutFrontmatter(text)
+		if err != nil || got != want {
+			t.Errorf("withoutFrontmatter(%q) = %q, %v, want %q", text, got, err, want)
 		}
 	}
 }
