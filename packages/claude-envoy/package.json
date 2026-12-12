@@ -46,9 +46,9 @@
     "@legion/test-fixtures": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "bun-types": "latest",
-    "compound-engineering": "github:EveryInc/compound-engineering-plugin#compound-engineering-v3.39.0",
+    "compound-engineering": "file:../pi-legion/compound-engineering-bea80fcea450cae35de947d0e35494c80a62d81d.tgz",
     "nats": "^2.29.2",
-    "superpowers": "github:obra/superpowers#v7.0.2",
+    "superpowers": "file:../pi-legion/superpowers-22f0b463e7a5e579904dd6211a520321035526f7.tgz",
     "typescript": "^5.3.0",
     "zod": "4.3.6"
   }

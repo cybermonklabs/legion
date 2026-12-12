@@ -40,7 +40,7 @@ Released installs come from npm as `@sjawhar/pi-legion`. The tarball ships `dist
 bundles every dependency except the Oh My Pi host packages (`@legion/pi-shared`, `@legion/contracts`
 and `@legion/envoy-client` are inlined), `dist/THIRD_PARTY_NOTICES`, the Legion skills staged at
 `dist/skills` (`legion-fast-feedback`, `legion-plan-review`, `legion-pr-state`, `legion-retro` and
-`legion-stalled-work`), the pinned community packages under `node_modules/`, and
+`legion-stalled-work`), the community packages under `node_modules/` (below), and
 the task agents in one canonical `agents/` directory.
 Agents declare their model as a role the operator maps (`docs/kubernetes.md`, "Model roles").
 The Dispatch and Envoy skills ship in `@sjawhar/pi-envoy`.
@@ -85,6 +85,31 @@ the daemon API contract the plugin was built against into the manifest's `legion
 `released-contracts.json` plus the checkout's count of entry fixtures), and the
 bundle inlines it. The committed manifest declares none, so a plugin linked from the checkout
 declares no contract and the boot gate refuses it.
+
+## The community packages
+
+`superpowers` and `compound-engineering` install from tarballs committed beside `package.json`, each named by the commit it was packed from (`superpowers-<commit>.tgz`, `compound-engineering-<commit>.tgz`): this package's `dependencies` name them as `file:./…`, claude-envoy's `devDependencies` as `file:../pi-legion/…`, and `bun.lock` holds each one's digest, so a frozen install fetches neither from GitHub.
+`packages/pi-shared/test/community-packages.test.ts` holds both specs, the commit in each name and each digest in `bun.lock`.
+
+`superpowers` is packed whole, as its own manifest's packing decides, from a checkout of its release tag's commit:
+
+```sh
+git clone --depth 1 --branch v<version> https://github.com/obra/superpowers "$dir"
+(cd "$dir" && npm pack --ignore-scripts --pack-destination "$out")   # superpowers-<version>.tgz
+mv "$out/superpowers-<version>.tgz" "superpowers-$(git -C "$dir" rev-parse HEAD).tgz"
+```
+
+`compound-engineering`'s manifest names no `files`, so its own packing ships its tests, docs and assets too, over 6 MB.
+Its tarball holds the four paths Legion reads instead, a list that is ours: `skills/`, the role skills; `.claude-plugin/plugin.json`, whose version claude-envoy's build writes into each role's plugin; `LICENSE`, which both plugins' notices carry; and `package.json`.
+Every relative path that a file under its `skills/` names resolves inside `skills/`.
+From a checkout of the release tag's commit `$commit`:
+
+```sh
+git -C "$dir" archive --format=tar --prefix=package/ "$commit" package.json LICENSE .claude-plugin/plugin.json skills |
+  gzip -n -9 > "compound-engineering-$commit.tgz"
+```
+
+To move a pin, cut the new tarball, delete the old one, change both manifests' specs, and run `bun install`, which rewrites `bun.lock`.
 
 ## Development install
 

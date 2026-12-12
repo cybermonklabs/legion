@@ -5,10 +5,12 @@ import path from "node:path";
 import { COMMUNITY_PACKAGES, everyRowSkills } from "../src/role-skills";
 import { REPO_ROOT } from "./skills-guard";
 
-// The community packages Legion ships (`../src/role-skills.ts`): each pinned to one release in
-// @sjawhar/pi-legion's `dependencies`, which it bundles, and claude-envoy's `devDependencies`,
-// from which its build copies each role's skills; each pin resolved to one commit in bun.lock; and
-// no file of a package copied into a tree Legion packages text from (`PACKAGED_TEXT`).
+// The community packages Legion ships (`../src/role-skills.ts`): each installed from a tarball
+// committed beside @sjawhar/pi-legion's manifest and named by the commit it was packed from
+// (packages/pi-legion/README.md, "The community packages"), in that package's `dependencies`, which
+// it bundles, and in claude-envoy's `devDependencies`, from which its build copies each role's
+// skills; bun.lock holding each tarball's own digest, so a frozen install fetches neither from
+// GitHub; and no file of a package copied into a tree Legion packages text from (`PACKAGED_TEXT`).
 
 /**
  * Every tree of this repository a Legion artifact takes skill, agent or prompt text from: the
@@ -44,61 +46,84 @@ function specs(record: Record<string, unknown>, field: string): Record<string, s
 }
 
 /**
- * Why `spec` pins no release, or undefined when it does: a GitHub repository at a release tag (a
- * tag holding a version, `v7.0.2` or `compound-engineering-v3.39.0`) or at a whole commit. A range,
- * a branch and a repository with no ref name no one release.
+ * Why `spec` names no committed tarball of the community package `name`, or undefined when it
+ * does: a `file:` path to `<name>-<whole commit>.tgz`. A GitHub repository, a range and a tarball
+ * named by no whole commit name nothing that the checkout holds at one commit.
  */
-function pinRefusal(spec: string): string | undefined {
-  const match = /^github:[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#(.+)$/.exec(spec);
-  if (match === null) return `${spec} names no GitHub repository at a ref`;
-  const ref = match[1] ?? "";
-  if (/^[0-9a-f]{40}$/.test(ref)) return undefined;
-  if (/^(?:[A-Za-z0-9._-]*-)?v?\d+\.\d+\.\d+$/.test(ref)) return undefined;
-  return `${spec} names the ref ${ref}, which is neither a release tag nor a whole commit`;
+function tarballRefusal(name: string, spec: string): string | undefined {
+  const match = /^file:(?:[A-Za-z0-9._-]+\/)*([A-Za-z0-9._-]+?)-([0-9a-f]{40})\.tgz$/.exec(spec);
+  if (match === null) return `${spec} names no tarball named by a whole commit`;
+  if (match[1] !== name) return `${spec} names a tarball of ${match[1]}, not of ${name}`;
+  return undefined;
 }
 
-test("the pin check refuses a range, a branch and a repository with no ref", () => {
-  expect(pinRefusal("github:obra/superpowers#v7.0.2")).toBeUndefined();
+/** The file a `file:` spec of the workspace package in `packages/<dir>` names. */
+function tarballOf(dir: string, spec: string): string {
+  return path.resolve(REPO_ROOT, "packages", dir, spec.slice("file:".length));
+}
+
+test("the tarball check refuses a GitHub pin, a range, a short commit and another package's tarball", () => {
+  const commit = "a".repeat(40);
+  expect(tarballRefusal("superpowers", `file:./superpowers-${commit}.tgz`)).toBeUndefined();
   expect(
-    pinRefusal("github:EveryInc/compound-engineering-plugin#compound-engineering-v3.39.0")
+    tarballRefusal("compound-engineering", `file:../pi-legion/compound-engineering-${commit}.tgz`)
   ).toBeUndefined();
-  expect(pinRefusal(`github:obra/superpowers#${"a".repeat(40)}`)).toBeUndefined();
-  expect(pinRefusal("^7.0.2")).toContain("names no GitHub repository");
-  expect(pinRefusal("github:obra/superpowers")).toContain("names no GitHub repository");
-  expect(pinRefusal("github:obra/superpowers#main")).toContain("neither a release tag");
-  expect(pinRefusal("github:obra/superpowers#semver:^7.0.0")).toContain("neither a release tag");
+  expect(tarballRefusal("superpowers", "github:obra/superpowers#v7.0.2")).toContain(
+    "names no tarball"
+  );
+  expect(tarballRefusal("superpowers", "^7.0.2")).toContain("names no tarball");
+  expect(tarballRefusal("superpowers", "file:./superpowers-22f0b463.tgz")).toContain(
+    "names no tarball"
+  );
+  expect(tarballRefusal("superpowers", `file:./compound-engineering-${commit}.tgz`)).toContain(
+    "not of superpowers"
+  );
 });
 
-test("pi-legion pins each community package at a release and bundles it, and depends on nothing else", () => {
+test("pi-legion installs each community package from a committed tarball and bundles it, and depends on nothing else", () => {
   const pkg = manifest("pi-legion");
   const dependencies = specs(pkg, "dependencies");
   expect(Object.keys(dependencies).sort()).toEqual([...COMMUNITY_PACKAGES].sort());
-  for (const name of COMMUNITY_PACKAGES) {
-    expect(pinRefusal(dependencies[name] ?? ""), name).toBeUndefined();
-  }
+  const tarballs = COMMUNITY_PACKAGES.map((name) => {
+    const spec = dependencies[name] ?? "";
+    expect(tarballRefusal(name, spec), name).toBeUndefined();
+    return path.relative(REPO_ROOT, tarballOf("pi-legion", spec));
+  });
+  // Committed, not only present: the root .gitignore ignores every *.tgz it names no exception for.
+  const tracked = Bun.spawnSync(["git", "ls-files", "--error-unmatch", "--", ...tarballs], {
+    cwd: REPO_ROOT,
+  });
+  expect(tracked.exitCode, tracked.stderr.toString()).toBe(0);
   expect(pkg.bundledDependencies).toEqual([...COMMUNITY_PACKAGES]);
 });
 
-test("claude-envoy pins each community package at pi-legion's release", () => {
+test("claude-envoy installs each community package from pi-legion's tarball", () => {
   const legion = specs(manifest("pi-legion"), "dependencies");
   const claude = specs(manifest("claude-envoy"), "devDependencies");
   for (const name of COMMUNITY_PACKAGES) {
-    expect(claude[name], name).toBe(legion[name]);
+    expect(tarballOf("claude-envoy", claude[name] ?? "file:"), name).toBe(
+      tarballOf("pi-legion", legion[name] ?? "file:")
+    );
   }
   expect(specs(manifest("claude-envoy"), "dependencies")).toEqual({});
 });
 
-test("bun.lock resolves each pin to one commit", () => {
+test("bun.lock holds the digest of each committed tarball", () => {
   const lock = readFileSync(path.join(REPO_ROOT, "bun.lock"), "utf8");
   for (const name of COMMUNITY_PACKAGES) {
-    const repository = /^github:([^#]+)#/.exec(
-      specs(manifest("pi-legion"), "dependencies")[name] ?? ""
-    );
-    const resolved = new RegExp(
-      `^\\s*"${name}": \\["${name}@github:${repository?.[1] ?? "?"}#([0-9a-f]{7,40})"`,
-      "m"
-    ).exec(lock);
-    expect(resolved?.[1], `${name} in bun.lock`).toMatch(/^[0-9a-f]{7,40}$/);
+    const file = tarballOf("pi-legion", specs(manifest("pi-legion"), "dependencies")[name] ?? "");
+    const digest = `sha512-${createHash("sha512").update(readFileSync(file)).digest("base64")}`;
+    // Each workspace that installs the package has its entry, with the path from that workspace.
+    const entries = [
+      ...lock.matchAll(
+        new RegExp(`^\\s*"(?:[^"]+/)?${name}": \\["${name}@([^"]+)",.*"(sha512-[^"]+)"\\],?$`, "gm")
+      ),
+    ];
+    expect(entries.length, `${name}'s entries in bun.lock`).toBeGreaterThan(0);
+    for (const [, resolved, integrity] of entries) {
+      expect(path.basename(resolved ?? ""), name).toBe(path.basename(file));
+      expect(integrity, name).toBe(digest);
+    }
   }
 });
 

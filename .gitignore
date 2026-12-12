@@ -144,6 +144,10 @@ packages/dispatch/.tsbuild/
 # The upstream editor sources packages/proof-editor installs as proof-sdk-upstream, packed from the
 # sjawhar/proof-sdk commit it pins so no install fetches them (packages/proof-editor/docs/upstream.md).
 !packages/proof-editor/proof-sdk-*.tgz
+# The community skill packages pi-legion bundles and claude-envoy builds from, each packed from the
+# commit its name holds so no install fetches them (packages/pi-legion/README.md, "The community packages").
+!packages/pi-legion/superpowers-*.tgz
+!packages/pi-legion/compound-engineering-*.tgz
 
 # Yarn Integrity file
 .yarn-integrity
