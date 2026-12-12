@@ -13,8 +13,8 @@ import (
 // An issue fact of an issue the workflow records nothing of, at or below the applied sequence of
 // that issue, is outdated, and ApplyFact answers that sequence for it (Result.OutdatedBy). An
 // event is outdated at the sequence or below it and still reaches the handlers, marked
-// (OutdatedIssueEvent), so the cues they take from it run and only the handlers that change the
-// issue's state hold back. A view is outdated only below the sequence, or with no sequence once any
+// (DispatchIssue.OutdatedBy), so the cues they take from it run and only the handlers that change
+// the issue's state hold back. A view is outdated below the sequence, or with no sequence once any
 // issue fact applied, and reaches no handler. Every other fact applies unmarked: an event past the
 // sequence or with none, an event of a recorded issue, whose record's sequence fences it in each
 // handler, an event of an issue no fact of which applied, and a fact of the issue that is no issue
@@ -23,10 +23,10 @@ import (
 //
 // Each row seeds the copy's row of its own issue as blockers.Mirror writes an issue fact it applied
 // at 5 (record.DispatchReading.Applied), then applies its fact through ApplyFact with a handler
-// that keeps what it is handed and the mark it reads. Without the event rule in settleObserved, the
-// rows of an event at 4 and at 5 hand the event unmarked and answer no OutdatedBy; with the shared
-// rule's zero clause for views (a sequence of 0 is never older), the row of a view with no sequence
-// hands the view on.
+// that keeps what it is handed and the mark it carries. Without the event rule in settleObserved,
+// the rows of an event at 4 and at 5 hand the event unmarked and answer no OutdatedBy; with the
+// shared rule's zero clause for views (a sequence of 0 is never older), the row of a view with no
+// sequence hands the view on.
 func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -48,7 +48,8 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 		key                string
 		unseeded, recorded bool
 		handed             bool
-		// marked is the applied sequence the handler reads as outdating the fact (OutdatedIssueEvent).
+		// marked is the applied sequence the handed fact carries as outdating it
+		// (DispatchIssue.OutdatedBy).
 		marked, outdatedBy int64
 	}{
 		{name: "an event below the applied sequence", key: "LEGION-901", fact: event("LEGION-901", 4), handed: true, marked: 5, outdatedBy: 5},
@@ -87,9 +88,11 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 			}
 			var handed []Fact
 			var marked int64
-			recorder := handlerFunc(func(ctx context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+			recorder := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
 				handed = append(handed, fact)
-				marked, _ = OutdatedIssueEvent(ctx, row.key)
+				if issue, ok := fact.(DispatchIssue); ok {
+					marked = issue.OutdatedBy
+				}
 				return Result{}, nil
 			})
 			result, err := ApplyFact(ctx, pool, "dispatch", "fact-of-"+row.key, row.fact, recorder)
@@ -106,5 +109,44 @@ func TestAnIssueFactAtOrBelowTheAppliedSequenceOfItsUnrecordedIssueIsOutdated(t 
 				t.Errorf("ApplyFact answered %+v, want OutdatedBy %d and neither a duplicate nor a refusal", result, row.outdatedBy)
 			}
 		})
+	}
+}
+
+// A view of a recorded issue stands for the event it was prepared in place of, which the record's
+// own sequence fences in each handler, so ApplyFact reads no applied sequence for it: with the
+// copy's applied_seq column renamed away in this test's database, a read of it fails the fact, and
+// the view still hands its delivered event on. A settleObserved that read the applied sequence
+// before it asked whether the issue is recorded fails the fact with `column "applied_seq" does
+// not exist`.
+func TestAViewOfARecordedIssueReadsNoAppliedSequence(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	ctx := context.Background()
+	const key = "LEGION-912"
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().PutIssue(ctx, tx, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: phase.Admitted,
+			Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", LastDispatchSeq: 5, Repo: "acme/widgets",
+			DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `alter table dispatch_issues rename column applied_seq to applied_seq_unread`)
+		return err
+	}); err != nil {
+		t.Fatalf("seed %s and hide the applied sequence: %v", key, err)
+	}
+	event := DispatchIssue{Key: key, Seq: 6, Type: "issue.updated", Status: "todo", Title: key, Rank: "A", HandedOver: true,
+		ResolvedRepo: "acme/widgets"}
+	view := event
+	view.Type, view.Observed, view.Delivered = "", true, &event
+	var handed []Fact
+	recorder := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		handed = append(handed, fact)
+		return Result{}, nil
+	})
+	if _, err := ApplyFact(ctx, pool, "api", "own-write-of-"+key, view, recorder); err != nil {
+		t.Fatalf("ApplyFact of the recorded issue's view: %v", err)
+	}
+	if len(handed) != 1 || handed[0].(DispatchIssue).Observed || handed[0].(DispatchIssue).Seq != 6 {
+		t.Fatalf("the handler was handed %+v, want only the delivered event at 6", handed)
 	}
 }

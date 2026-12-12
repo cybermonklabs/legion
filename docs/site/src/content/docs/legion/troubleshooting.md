@@ -3129,13 +3129,16 @@ tells nothing: that completion decides the issue.
   sequence of the newest issue event or view of it the daemon had applied: `seq` is its sequence in
   the issue's log and `applied` that newest one's (`dispatch_issues.applied_seq`). An event at
   `applied` or below, and a view below it or with no sequence, would set the issue back to what
-  Dispatch said before. So intake gave an event to every handler marked outdated, and the
-  workflow took from it only its cue for the steps that wait on the issue, recording no child and
-  no root, queuing no handover and waking nobody; a view reached no handler. The message was
-  acknowledged or, on a replay, the give-up closed as applied. Two sources are common. The
-  daemon's own status write of an unrecorded issue, such as the controller's `set_status` to
-  backlog or icebox, applies Dispatch's answer as a view at the write's sequence, and the write's
-  own event then comes back through the consumer at that same sequence: one line per such write.
+  Dispatch said before. So intake gave an event to every handler marked outdated. The copy of
+  Dispatch's issues refused the older reading by its own sequence checks; the workflow still
+  retired the status set-backs the event supersedes and took its cue for the steps that wait on
+  the issue; admission still observed it for the rank (at most one more rank read) and applied
+  the preparation's fresh re-reads of queued roots' chains. Neither recorded a child or a root,
+  queued a handover or woke anybody. A view reached no handler. The message was acknowledged or,
+  on a replay, the give-up closed as applied. Two sources are common. The daemon's own status
+  write of an unrecorded issue, such as the controller's `set_status` to backlog or icebox,
+  applies Dispatch's answer as a view at the write's sequence, and the write's own event then
+  comes back through the consumer at that same sequence: one line per such write.
   And a JetStream redelivery, or the replay of a give-up, of an event whose first handling failed,
   delivered once the issue's next event had applied. The line asks nothing of an operator. An
   answer, comment, ask, claim or result of the issue is no issue event and never writes it. An

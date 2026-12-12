@@ -17,29 +17,23 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/blockers"
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The rows below run the daemon's Dispatch consumer on a stream of its own, with the handlers the
 // daemon runs in its order (the copy of Dispatch's issues, the workflow, admission) and one more
-// last that keeps every fact it is handed and whether intake marked it outdated
-// (intake.OutdatedIssueEvent), reading each event back from a feed as Dispatch serves it. An event
-// a row holds behind another fails its read-back until that other event is applied, so the
+// last that keeps every fact it is handed and the sequence intake marked it outdated by
+// (intake.DispatchIssue.OutdatedBy), reading each event back from a feed as Dispatch serves it. An
+// event a row holds behind another fails its read-back until that other event is applied, so the
 // consumer naks it and JetStream delivers it again once the other has applied: the order
 // dispatch://INFRA-9098 names, an older event of an issue redelivered after a newer one applied.
 
@@ -125,7 +119,7 @@ type outdatedRig struct {
 }
 
 // Apply keeps fact, as handedAt names it: the rig's last handler.
-func (r *outdatedRig) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+func (r *outdatedRig) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	var name string
 	switch fact := fact.(type) {
 	case intake.DispatchIssue:
@@ -133,8 +127,8 @@ func (r *outdatedRig) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (in
 			return intake.Result{}, nil
 		}
 		name = fmt.Sprintf("issue@%d", fact.Seq)
-		if applied, outdated := intake.OutdatedIssueEvent(ctx, fact.Key); outdated {
-			name += fmt.Sprintf(" outdated by %d", applied)
+		if fact.OutdatedBy != 0 {
+			name += fmt.Sprintf(" outdated by %d", fact.OutdatedBy)
 		}
 	case intake.DispatchClaim:
 		name = fmt.Sprintf("claim@%d", fact.Seq)
@@ -165,9 +159,10 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 	pool := testpg.ClonePool(t, "legion_intake_outdated_test")
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
-	records := record.NewStore()
-	r := &outdatedRig{t: t, pool: pool, records: records, logs: &testlog.Buffer{}, held: map[int64]int{}}
+	r := &outdatedRig{t: t, pool: pool, logs: &testlog.Buffer{}, held: map[int64]int{}}
 	log := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	records, _, _, handlers := daemonHandlers(outdatedProject, 10, log)
+	r.records = records
 	feed := &dispatchtest.Feed{}
 	heldBehind := map[int64]string{}
 	for _, batch := range batches {
@@ -197,8 +192,6 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 		}
 		return feed.Read(ctx, key, id)
 	}
-	engine := workflow.New(records, workflow.Config{Project: outdatedProject, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log)
-	admission := admit.New(records, engine, 10, outdatedProject, log)
 	consumers, err := intake.OpenConsumers(t.Context(), js, store.NewPool(pool), intake.ConsumerSpec{
 		Project: outdatedProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(drainRepo)},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: read, PrepareRepository: prepare,
@@ -209,7 +202,7 @@ func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.Disp
 	}
 	run, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- consumers.Run(run, blockers.NewMirror(records, outdatedProject), engine, admission, r) }()
+	go func() { done <- consumers.Run(run, append(handlers, r)...) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -296,12 +289,7 @@ func (r *outdatedRig) in(what string, read func(ctx context.Context, tx pgx.Tx) 
 
 // recordOf is the record of outdatedIssue, nil for none.
 func (r *outdatedRig) recordOf() *record.Issue {
-	var issue *record.Issue
-	r.in("the record of "+outdatedIssue, func(ctx context.Context, tx pgx.Tx) (err error) {
-		issue, err = r.records.Issue(ctx, tx, outdatedIssue)
-		return err
-	})
-	return issue
+	return issueOf(r.t, r.pool, outdatedIssue)
 }
 
 // copied is the copy's row of outdatedIssue: its status and applied sequence, and the claim the
@@ -493,33 +481,12 @@ func TestAViewNoReadGaveASequenceAppliesNothingOnceAnIssueFactOfItsIssueApplied(
 // admission (workflow.Engine.recordChildUnderLiveTree), so it holds back on an outdated event too: a
 // person parks a child of a running root in backlog at 2, and its todo at 1, delivered after, records
 // no child, and the issue stays as the park left it. Without the workflow's own check of
-// intake.OutdatedIssueEvent, the todo at 1 records the child into the running tree.
+// intake.DispatchIssue.OutdatedBy, the todo at 1 records the child into the running tree.
 func TestAnOlderTodoOfAnUnrecordedChildUnderALiveTreeRecordsNoChild(t *testing.T) {
 	t.Parallel()
 	const project, root, child = "LEGION", "LEGION-7", "LEGION-8"
-	ctx := context.Background()
 	pool := testpg.ClonePool(t, "legion_intake_outdated_test")
-	records := record.NewStore()
-	token, err := claim.ProjectToken(project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The root's tree runs: its record, the slot its work holds and its open lifecycle, as
-	// promotion writes them, so a todo child under it is recorded into it.
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: root, Tree: root, Project: project, Title: "the root", Phase: phase.Implementing,
-			Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "M", HandedOver: true, LastDispatchSeq: 1,
-			Repo: drainRepo, DefaultBranch: "main", GitHubRepo: drainRepo}); err != nil {
-			return err
-		}
-		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now()}); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, token, root)
-		return err
-	}); err != nil {
-		t.Fatalf("seed the running tree of %s: %v", root, err)
-	}
+	seedRunningTree(t, pool, project, root, drainRepo)
 	event := func(seq int64, status string) intake.DispatchIssue {
 		return intake.DispatchIssue{Key: child, Seq: seq, Type: "issue.updated", Status: status, Title: child, Rank: "A", Parent: root,
 			ResolvedRepo: drainRepo}
@@ -538,10 +505,7 @@ func TestAnOlderTodoOfAnUnrecordedChildUnderALiveTreeRecordsNoChild(t *testing.T
 // handlers in its order for project, and answers each one's Result.OutdatedBy.
 func applyThroughTheDaemonsHandlers(t *testing.T, pool *pgxpool.Pool, project string, facts ...intake.Fact) []int64 {
 	t.Helper()
-	records := record.NewStore()
-	log := slog.New(slog.NewTextHandler(&testlog.Buffer{}, nil))
-	engine := workflow.New(records, workflow.Config{Project: project, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log)
-	handlers := []intake.Handler{blockers.NewMirror(records, project), engine, admit.New(records, engine, 10, project, log)}
+	_, _, _, handlers := daemonHandlers(project, 10, slog.New(slog.NewTextHandler(&testlog.Buffer{}, nil)))
 	var answers []int64
 	for i, fact := range facts {
 		result, err := intake.ApplyFact(context.Background(), pool, "dispatch", fmt.Sprintf("fact-%d", i), fact, handlers...)
@@ -551,17 +515,4 @@ func applyThroughTheDaemonsHandlers(t *testing.T, pool *pgxpool.Pool, project st
 		answers = append(answers, result.OutdatedBy)
 	}
 	return answers
-}
-
-// issueOf is the record of key, nil for none.
-func issueOf(t *testing.T, pool *pgxpool.Pool, key string) *record.Issue {
-	t.Helper()
-	var issue *record.Issue
-	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) (err error) {
-		issue, err = record.NewStore().Issue(context.Background(), tx, key)
-		return err
-	}); err != nil {
-		t.Fatalf("read %s: %v", key, err)
-	}
-	return issue
 }

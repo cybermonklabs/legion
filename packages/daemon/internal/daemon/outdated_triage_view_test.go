@@ -24,9 +24,9 @@ import (
 // as the person's label is a handover: the preparation reads who set the label from the root's
 // Dispatch log, as it does for the triage event itself. The triage event at 4 then applies at the
 // sequence the view already applied, so intake marks it outdated and admission changes nothing for
-// it (intake.OutdatedIssueEvent); the handover the view queued is the only one. Without the read in
-// the view's preparation, the view wakes the controller with a triage notice instead, the event at
-// 4 queues nothing, and the person's handover is lost until the next boot's listing.
+// it (intake.DispatchIssue.OutdatedBy); the handover the view queued is the only one. Without the
+// read in the view's preparation, the view wakes the controller with a triage notice instead, the
+// event at 4 queues nothing, and the person's handover is lost until the next boot's listing.
 // dispatch://INFRA-9098, the reviewer's finding 2.
 func TestAPreparedTriageViewQueuesThePersonsHandoverItsOutdatedEventDoesNot(t *testing.T) {
 	t.Parallel()
