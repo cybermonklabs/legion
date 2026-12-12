@@ -1153,7 +1153,8 @@ func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error
 // roleClaimToWrite is RoleClaim for the claim SetRoleWithPrevious is about to write over the
 // record it reads, with the revision that write is conditional on. A leader read is used when
 // fromLeader is set. Both paths retain a delete marker's revision for the conditional write,
-// while the claim itself reports revision zero for an unheld role.
+// while the claim itself reports revision zero for an unheld role. A leader read that ctx ended is
+// ctx's own end, whichever goroutine saw it first (claimReadErr).
 func (r *Registry) roleClaimToWrite(ctx context.Context, role string, fromLeader bool) (RoleClaim, uint64, error) {
 	roles := r.roles()
 	if fromLeader {
@@ -1161,7 +1162,7 @@ func (r *Registry) roleClaimToWrite(ctx context.Context, role string, fromLeader
 			return roles.ReadFromLeader(ctx, role)
 		})
 		if !answered || err != nil {
-			return RoleClaim{}, 0, fmt.Errorf("read role %s's claim: %w", role, err)
+			return RoleClaim{}, 0, claimReadErr(ctx, role, err)
 		}
 		switch leader.Kind {
 		case bus.LeaderAbsent, bus.LeaderMarker:
@@ -1201,6 +1202,21 @@ func decodeReadRoleClaim(entry nats.KeyValueEntry) (RoleClaim, error) {
 	return claim, nil
 }
 
+// claimReadErr is the error of a leader read of role's claim, bounded by ctx (bus.BoundedOn), that
+// did not answer or answered err: ctx's own end where ctx has ended and err is that end, and err
+// otherwise. The read takes ctx too, so ctx's end ends both the read and the wait for it, and
+// bus.BoundedOn answers the read's error where that error is ready as the wait sees the end: an
+// error that names the leader read ("read key ... from its stream's leader: context deadline
+// exceeded"). Without this, the one end of ctx would be named as the read's or as ctx's by which of
+// the two goroutines ran first. Any other error is the read's own, as is the end of the leader
+// read's own bound while ctx has not ended.
+func claimReadErr(ctx context.Context, role string, err error) error {
+	if ended := ctx.Err(); ended != nil && errors.Is(err, ended) {
+		err = ended
+	}
+	return fmt.Errorf("read role %s's claim: %w", role, err)
+}
+
 // RoleClaimFromLeader reads role's claim as RoleClaim does, from the role bucket stream's leader
 // (bus.KeyValue.ReadFromLeader) rather than by a direct get, which on a replicated bucket any copy
 // near enough to current answers: a copy that has not applied a takeover answers the previous
@@ -1214,13 +1230,13 @@ func decodeReadRoleClaim(entry nats.KeyValueEntry) (RoleClaim, error) {
 // connection is lost before the leader answers fails at the reconnect with
 // bus.ErrRequestLostWithConnection rather than waiting out ctx, since nats.go fails no request its
 // connection drops. A read that did not answer is an error, never the zero claim of a role no
-// record claims.
+// record claims, and one that ctx ended is ctx's own end (claimReadErr).
 func (r *Registry) RoleClaimFromLeader(ctx context.Context, role string) (RoleClaim, error) {
 	roles := r.roles()
 	leader, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LeaderEntry, error) { return roles.ReadFromLeader(ctx, role) })
 	switch {
 	case !answered, err != nil:
-		return RoleClaim{}, fmt.Errorf("read role %s's claim: %w", role, err)
+		return RoleClaim{}, claimReadErr(ctx, role, err)
 	case leader.Kind == bus.LeaderAbsent || leader.Kind == bus.LeaderMarker:
 		return RoleClaim{}, nil
 	case leader.Kind == bus.LeaderServerWritten:
