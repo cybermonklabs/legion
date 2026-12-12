@@ -243,12 +243,13 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 
 // AwaitReady waits until one running member leads the JetStream meta group, that leader counts
 // every running member, and no stopped one, as an online peer, every running member is current
-// with it, JetStream answers an account info request on every running member, and every running
-// member's routes hold the reply wildcard that request made on every other running member
-// (replyRoutesReady), each until the end of a wait on a server's own fact (testDeadline): a
-// cluster's JetStream start on a loaded machine can take longer than any fixed wait allows. A test
-// calls it after it starts a stopped member again, or after it stops one, before it asks JetStream
-// for anything that needs the meta group.
+// with it and holds every running member's JetStream statistics (statisticsHeld), JetStream
+// answers an account info request on every running member, and every running member's routes hold
+// the reply wildcard that request made on every other running member (replyRoutesReady), each
+// until the end of a wait on a server's own fact (testDeadline): a cluster's JetStream start on a
+// loaded machine can take longer than any fixed wait allows. A test calls it after it starts a
+// stopped member again, or after it stops one, before it asks JetStream for anything that needs
+// the meta group.
 //
 // The wait ends on that state, not on a fixed time, and a cluster that never converges fails the
 // wait naming the state it waited for, before go test ends the binary. A fixed 30 s bound failed
@@ -408,7 +409,7 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	listening := time.Now()
 	restarts := 0
 	until(t, boundOf(t), "the JetStream meta group to be ready on every running member", func() (error, bool) {
-		err := c.metaReady()
+		err := c.metaReady(peerRecords)
 		if err == nil {
 			return nil, true
 		}
@@ -621,7 +622,7 @@ func metaGroup(srv *natsserver.Server) *natsserver.RaftzGroup {
 }
 
 // metaReady reports why the meta group is not ready yet, or nil when it is.
-func (c *Cluster) metaReady() error {
+func (c *Cluster) metaReady(read func(*natsserver.Server) (map[string]peerRecord, error)) error {
 	leaders, running := 0, 0
 	var online []string
 	for i, server := range c.Servers {
@@ -644,5 +645,5 @@ func (c *Cluster) metaReady() error {
 	if len(online) != running {
 		return fmt.Errorf("the meta leader counts %d members online (%v), want the %d running", len(online), online, running)
 	}
-	return nil
+	return c.statisticsHeld(read)
 }
