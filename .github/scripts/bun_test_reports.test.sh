@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the record of a bun test run: bun_test_record.py's rule, bun_test_run.py, the wrapper
-# that writes the record, and bun_test_reports.py, the reader of a run's artifacts.
+# that writes the record, and bun_test_reports.py, the reader of a run's artifacts: the wrapper's
+# bun-test-reports-* and the bazel-bep-* of .github/actions/bazel-test's legs.
 #
 # The cases follow the rule's five clauses: for each, the run that keeps it reads whole, and each
 # way a run can break it (the instances bun 1.4.4 was seen or probed to give) reads as an unknown
@@ -8,7 +9,8 @@
 # real wrapper running the real bun (the one setup-bun installed) on scratch test files, but for
 # the shapes of the rule's clauses bun does not give on demand, which a stand-in bun writes; the
 # job list and the artifacts are a store directory read with --offline, or a stand-in gh for the
-# reader's own REST reads.
+# reader's own REST reads. A Bazel leg's artifact holds the real bun's JUnit report of scratch test
+# files as a bun_test target's test.xml, beside stand-in build events and BUILD files.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=test-lib.sh
@@ -83,9 +85,11 @@ jobs.write_text(json.dumps([first, {**first, "id": 102, "name": "ok / ok"}]))
 EOF
 }
 
-read_store() {
+read_store() { # read_store <store> [reader argument]...: the reader on the store alone, --offline
+  local dir=$1
+  shift
   set +e
-  out=$("$python" "$reader" --store "$1" --offline 2>&1)
+  out=$("$python" "$reader" --store "$dir" --offline "$@" 2>&1)
   status=$?
   set -e
 }
@@ -103,6 +107,46 @@ for line in sys.stdin:
 
 unknowns() { grep -c '"unknown"' <<<"$out" || true; }
 exit_of() { cat "$1.exit" 2>/dev/null || echo none; }
+# manifest <path> [path from it]...: each entry at and under <path>, one a line and sorted, as its
+# type, its path from <path>, and a file's sha256 or a link's target; a directory its walk cannot
+# list is a line of its own, and a <path> that does not exist is the one line `absent`. The paths
+# given are left out, with all under them. A case whose read meets a filesystem call that fails
+# compares the store's manifest from before the read with the one after it, leaving out only what
+# the read records (artifacts.json, jobs.json) and what it names.
+manifest() {
+  "$python" - "$@" <<'EOF'
+import hashlib, os, stat, sys
+
+top, left_out = sys.argv[1], [os.path.normpath(path) for path in sys.argv[2:]]
+lines = []
+if not os.path.lexists(top):
+    sys.exit(print("absent"))
+
+
+def note(path):
+    rel = os.path.relpath(path, top)
+    if any(rel == out or rel.startswith(out + os.sep) for out in left_out):
+        return
+    mode = os.lstat(path).st_mode
+    if stat.S_ISLNK(mode):
+        lines.append(f"link {rel} -> {os.readlink(path)}")
+    elif stat.S_ISDIR(mode):
+        lines.append(f"dir {rel}")
+    elif stat.S_ISREG(mode):
+        with open(path, "rb") as file:
+            lines.append(f"file {rel} {hashlib.sha256(file.read()).hexdigest()}")
+    else:
+        lines.append(f"other {rel}")
+
+
+note(top)
+if os.path.isdir(top) and not os.path.islink(top):
+    for here, dirs, files in os.walk(top, onerror=lambda error: lines.append(f"unlisted {os.path.relpath(error.filename, top)}")):
+        for name in dirs + files:
+            note(os.path.join(here, name))
+print("\n".join(sorted(lines)))
+EOF
+}
 
 package pkg outcomes.test.ts "$imports
 describe(\"outer\", () => {
@@ -261,13 +305,217 @@ check "the reader still prints tests from both jobs" \
 
 echo "case: clause 1: an exit status file that is not UTF-8 does not stop the reader"
 binary_exit_store="$work/s-binary-exit"
-cp -r "$deep_exit_store" "$binary_exit_store"
+two_job_store "$binary_exit_store"
 printf '\xff\xfe' > "$binary_exit_store/bun-test-reports-101/packages/ok/test.xml.exit"
 read_store "$binary_exit_store"
 check "non-UTF-8 exit: exits 1, naming clause 1 with no traceback" \
   "$(is "$status:$(contains "$out" '"job_id": 101, .*"unknown": "clause 1: its exit status file test.xml.exit cannot be read:'):$(contains "$out" Traceback)" 1:true:false)"
 check "after a non-UTF-8 exit status, the reader still prints the next job's test" \
   "$(contains "$out" '"job_id": 102, .*"status": "pass"')"
+
+echo "case: clause 1: a run marker of the longest name the filesystem allows, whose exit status file name is longer, does not stop the reader"
+# A run's marker can have the longest name the filesystem allows: the marker and its report exist,
+# and the lookup of its exit status file beside them, whose name is longer than that limit, raises.
+# That stays an unknown line of clause 1 for that run, and the reader still prints its test and the
+# next job's.
+long_marker_store="$work/s-long-marker"
+two_job_store "$long_marker_store"
+long_report="$(printf 'a%.0s' $(seq 247)).xml"
+long_marker_dir="$long_marker_store/bun-test-reports-101/packages/ok"
+mv "$long_marker_dir/test.xml" "$long_marker_dir/$long_report"
+mv "$long_marker_dir/test.xml.run" "$long_marker_dir/$long_report.run"
+rm "$long_marker_dir/test.xml.exit"
+before=$(manifest "$long_marker_store")
+read_store "$long_marker_store"
+check "a marker of the longest name, whose exit status file lookup fails: exits 1, naming clause 1, beside its test and the next job's" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 101, "job": "pkg / pkg", "attempt": 1, "report": "packages/ok/a\{247\}\.xml", "unknown": "clause 1: its exit status file a\{247\}\.xml\.exit cannot be looked up: '):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"report": "packages/ok/a\{247\}\.xml", .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:1:true:false:true:true)"
+check "the long marker's store after the read is the store before it, file by file" "$(is "$(manifest "$long_marker_store")" "$before")"
+
+echo "case: a run in a directory the reader may list but not search is UNKNOWN, and the store's other runs still print"
+# The reader's walk lists the run's files in a directory of mode 0444, and held()'s stat of each
+# fails with PermissionError. The run stays, on unknown lines of clauses 1 and 2 that give that
+# reason, beside its job's other run and the next job's. Root searches the directory anyway, so the
+# case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  unsearchable_store="$work/s-unsearchable"
+  two_job_store "$unsearchable_store"
+  cp -r "$unsearchable_store/bun-test-reports-101/packages/ok" "$unsearchable_store/bun-test-reports-101/packages/open"
+  before=$(manifest "$unsearchable_store")
+  chmod 0444 "$unsearchable_store/bun-test-reports-101/packages/ok"
+  read_store "$unsearchable_store"
+  chmod 755 "$unsearchable_store/bun-test-reports-101/packages/ok"
+  check "a run in a directory of mode 0444: exits 1, naming clauses 1 and 2 with the directory's reason, with no traceback, beside its job's other run and the next job's" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 101, "job": "pkg / pkg", "attempt": 1, "report": "packages/ok/test.xml", "unknown": "clause 1: its exit status file test.xml.exit cannot be looked up: \[Errno 13\] Permission denied: '):$(contains "$out" '^{"job_id": 101, "job": "pkg / pkg", "attempt": 1, "report": "packages/ok/test.xml", "unknown": "clause 2: its report test.xml cannot be looked up: \[Errno 13\] Permission denied: '):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"report": "packages/open/test.xml", .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:2:true:true:false:true:true)"
+  check "the mode-0444 directory's store after the read is the store before it, file by file" \
+    "$(is "$(manifest "$unsearchable_store")" "$before")"
+fi
+
+echo "case: a directory of a job's artifact that the reader cannot list is UNKNOWN under that job, and the store's other runs still print"
+# The reader's walk cannot list a directory of mode 000, so whatever runs it holds are unknown: the
+# directory stays, on an unknown line of its job that names it and the error, beside the job's
+# readable run and the next job's. Root lists the directory anyway, so the case needs an
+# unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  unlistable_store="$work/s-unlistable"
+  two_job_store "$unlistable_store"
+  cp -r "$unlistable_store/bun-test-reports-101/packages/ok" "$unlistable_store/bun-test-reports-101/packages/locked"
+  before=$(manifest "$unlistable_store")
+  chmod 000 "$unlistable_store/bun-test-reports-101/packages/locked"
+  read_store "$unlistable_store"
+  chmod 755 "$unlistable_store/bun-test-reports-101/packages/locked"
+  check "a directory of mode 000 beside a readable run: exits 1, naming the directory and the error under its job, with no traceback, beside its job's other run and the next job's" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 101, "job": "pkg / pkg", "attempt": 1, "report": null, "unknown": "the artifact bun-test-reports-101 holds a directory this reader cannot list (packages/locked: \[Errno 13\] Permission denied: '):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"report": "packages/ok/test.xml", .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:1:true:false:true:true)"
+  check "the mode-000 directory's store after the read is the store before it, file by file" \
+    "$(is "$(manifest "$unlistable_store")" "$before")"
+fi
+
+echo "case: an artifact whose own directory the reader cannot list is UNKNOWN under its job, with no line that it holds no run, and the next job still prints"
+# The reader's walk cannot list the artifact's directory itself (mode 000): it names that directory,
+# `.` from the artifact's root, on an unknown line of its job, and says nothing of the runs it may
+# hold, so no line says it holds none. The next job's run still prints. Root lists the directory
+# anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  unlistable_artifact_store="$work/s-unlistable-artifact"
+  two_job_store "$unlistable_artifact_store"
+  before=$(manifest "$unlistable_artifact_store")
+  chmod 000 "$unlistable_artifact_store/bun-test-reports-101"
+  read_store "$unlistable_artifact_store"
+  chmod 755 "$unlistable_artifact_store/bun-test-reports-101"
+  check "an artifact directory of mode 000: exits 1, naming . and the error under its job, with no line that it holds no run and no traceback, beside the next job's run" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 101, "job": "pkg / pkg", "attempt": 1, "report": null, "unknown": "the artifact bun-test-reports-101 holds a directory this reader cannot list (\.: \[Errno 13\] Permission denied: '):$(contains "$out" 'holds no run'):$(contains "$out" Traceback):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:1:true:false:false:true)"
+  check "the mode-000 artifact's store after the read is the store before it, file by file" \
+    "$(is "$(manifest "$unlistable_artifact_store")" "$before")"
+fi
+
+echo "case: a directory that vanishes between its parent's listing and its own is no directory, and the store's other runs still print"
+# A reader that replaces an artifact of a shared store removes its directories while another
+# reader's walk is in it: the walk finds a directory in its parent's listing, and its own listing
+# then fails with ENOENT, a NO_FILE error, which is no directory, as held() reads it as no file. No
+# store that holds still gives the walk such an error, since it lists only directories it has just
+# found, so an observer around the reader's CLI removes the directory the moment the walk comes to
+# list it. No line names the directory, and its job's other run and the next job's still print.
+vanishing_store="$work/s-vanishing"
+two_job_store "$vanishing_store"
+cp -r "$vanishing_store/bun-test-reports-101/packages/ok" "$vanishing_store/bun-test-reports-101/packages/gone"
+cat > "$work/remove-before-listing.py" <<'EOF'
+import os, runpy, shutil, sys
+
+gone = os.path.normpath(sys.argv[1])
+listing = os.scandir
+pending = True
+
+
+def remove_before_listing(path=".", *rest):
+    global pending
+    if pending and isinstance(path, (str, os.PathLike)) and os.path.normpath(os.fspath(path)) == gone:
+        pending = False
+        shutil.rmtree(gone)
+    return listing(path, *rest)
+
+
+os.scandir = remove_before_listing
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+EOF
+before=$(manifest "$vanishing_store" bun-test-reports-101/packages/gone)
+set +e
+out=$("$python" -B "$work/remove-before-listing.py" "$vanishing_store/bun-test-reports-101/packages/gone" "$reader" \
+  --store "$vanishing_store" --offline 2>&1)
+status=$?
+set -e
+check "a directory removed as the walk comes to list it (ENOENT): exits 0 with no unknown line and no traceback, beside its job's other run and the next job's" \
+  "$(is "$status:$(unknowns):$(contains "$out" Traceback):$([ -e "$vanishing_store/bun-test-reports-101/packages/gone" ] && echo kept || echo removed):$(contains "$out" '"job_id": 101, .*"report": "packages/ok/test.xml", .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 0:0:false:removed:true:true)"
+check "the vanishing directory's store after the read is the store before it, but for the directory the observer removed, file by file" \
+  "$(is "$(manifest "$vanishing_store" bun-test-reports-101/packages/gone)" "$before")"
+
+echo "case: clause 1: an exit status file the wrapper cannot write is named on an ::error:: line, and the step fails with no traceback"
+# A directory where the run's .exit goes makes the wrapper's write of it fail with IsADirectoryError.
+# The wrapper names the file and the error, and the run keeps no exit status, which clause 1 makes
+# unknown: bun exited 0, so the wrapper fails the step.
+temp="$work/t-exit-dir"
+mkdir -p "$temp/bun-test-reports/packages/ok/exitdir.xml.exit"
+wrap "$temp" ok exitdir bun test
+check "a directory in place of the exit status file: the wrapper exits 1, naming the file, the error and clause 1, with no traceback" \
+  "$(is "$wrapped:$(contains "$wrap_log" '^::error::the exit status file .*/packages/ok/exitdir\.xml\.exit could not be written: \[Errno 21\] Is a directory: '):$(contains "$wrap_log" '^::error::bun exited 0 and its run .*/packages/ok/exitdir\.xml breaks clause 1: it has no exit status'):$(contains "$wrap_log" Traceback)" 1:true:true:false)"
+
+echo "case: a store that is no directory is UNKNOWN on one run line that names it, with no traceback"
+# --store names a regular file, so the reader cannot make the store: the read ends there, on a run
+# line that names the store and the error.
+printf 'not a directory\n' > "$work/s-store-file"
+before=$(manifest "$work/s-store-file")
+read_store "$work/s-store-file"
+check "a regular file as the store: exits 1 with one run line naming the store and the error, and no traceback" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the store .*/s-store-file is no directory this reader can use: \[Errno 17\] File exists: '):$(contains "$out" Traceback)" 1:1:true:false)"
+check "the regular file given as the store after the read is the file before it" "$(is "$(manifest "$work/s-store-file")" "$before")"
+
+echo "case: a store the reader may search but not list is UNKNOWN on a run line that names it, and the reader reads on"
+# A store of mode 0111 lets the reader open the files it names (jobs.json, each job's artifact), not
+# list the store for the artifacts its artifacts.json does not name. One run line names the store
+# and the error; the jobs' runs still print, and so does the line of a required file no record
+# holds. Root lists the store anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  unlistable_root_store="$work/s-unlistable-store"
+  two_job_store "$unlistable_root_store"
+  before=$(manifest "$unlistable_root_store")
+  chmod 0111 "$unlistable_root_store"
+  read_store "$unlistable_root_store" --require-file scripts/bz/c.test.ts
+  chmod 755 "$unlistable_root_store"
+  check "a store of mode 0111: exits 1, naming the store and the error, with no traceback, beside both jobs' runs and the required file's line" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the store .*/s-unlistable-store cannot be listed (\[Errno 13\] Permission denied: .*), so an artifact it keeps that its artifacts.json does not name is unknown"}$'):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"'):$(contains "$out" '^{"run": null, "unknown": "no record of the run holds an entry of the required file scripts/bz/c.test.ts')" 1:2:true:false:true:true:true)"
+  check "the mode-0111 store after the offline read is the store before it, file by file" \
+    "$(is "$(manifest "$unlistable_root_store")" "$before")"
+fi
+
+echo "case: an artifact-named link in the store whose target the reader may not reach is UNKNOWN on a run line that names it, and the reader reads on"
+# A store the reader may list and search can hold a symbolic link named as an artifact, whose target
+# lies under a directory of mode 000, and which its artifacts.json does not name. held()'s stat of it
+# follows the link and fails with PermissionError. One run line names the entry and the error, and
+# both jobs' runs still print. Root reaches the target anyway, so the case needs an unprivileged
+# user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  linked_store="$work/s-linked-entry"
+  two_job_store "$linked_store"
+  mkdir -p "$work/locked-target/leg"
+  ln -s "$work/locked-target/leg" "$linked_store/bazel-bep-bz-bz-9"
+  before=$(manifest "$linked_store")
+  chmod 000 "$work/locked-target"
+  read_store "$linked_store"
+  chmod 755 "$work/locked-target"
+  check "an artifact-named link into a directory of mode 000: exits 1, naming the entry and the error, with no traceback, beside both jobs' runs" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the store.s bazel-bep-bz-bz-9 cannot be looked up (\[Errno 13\] Permission denied: .*/s-linked-entry/bazel-bep-bz-bz-9.), so an artifact it keeps that its artifacts.json does not name is unknown"}$'):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:1:true:false:true:true)"
+  check "the store holding the link after the read is the store before it, file by file" "$(is "$(manifest "$linked_store")" "$before")"
+fi
+
+echo "case: an artifact name longer than the filesystem allows, from the store's jobs.json or artifacts.json, is UNKNOWN by name"
+# The store's jobs.json can hold a job id of 300 digits, and its artifacts.json a bazel-bep name of
+# 300 characters: the lookup of either artifact's directory fails with ENAMETOOLONG. Each stays an
+# unknown line that names the artifact and the error, and the other jobs' runs still print.
+long_name_store="$work/s-long-names"
+two_job_store "$long_name_store"
+"$python" - "$long_name_store" <<'EOF'
+import json, sys
+from pathlib import Path
+store = Path(sys.argv[1])
+jobs = json.loads((store / "jobs.json").read_text())
+jobs.append({**jobs[0], "id": int("1" + "0" * 299), "name": "long / long"})
+(store / "jobs.json").write_text(json.dumps(jobs))
+(store / "artifacts.json").write_text(json.dumps({"bazel-bep-" + "a" * 300: {"id": None, "refusal": None}}))
+EOF
+before=$(manifest "$long_name_store")
+read_store "$long_name_store"
+check "a job id of 300 digits and a bazel-bep name of 300 characters: exits 1, naming each artifact and the error, with no traceback, beside the other jobs' runs" \
+  "$(is "$status:$(unknowns):$(contains "$out" '"job": "long / long", "attempt": 1, "report": null, "unknown": "the artifact bun-test-reports-10\{299\} cannot be looked up in the store .*: \[Errno 36\] File name too long: '):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-a\{300\} cannot be looked up in the store .*: \[Errno 36\] File name too long: .*, so the bun_test targets its leg ran are unknown"}$'):$(contains "$out" Traceback):$(contains "$out" '"job_id": 101, .*"status": "pass"'):$(contains "$out" '"job_id": 102, .*"status": "pass"')" 1:2:true:true:false:true:true)"
+check "the store of the long names after the read is the store before it, file by file" "$(is "$(manifest "$long_name_store")" "$before")"
 
 echo "case: a signal sent to the wrapper itself is passed to bun, and bun's status is still written"
 temp="$work/t-term"
@@ -355,6 +603,7 @@ check "the wrapper exits 0, bun's status, despite the child's output" "$(is "$fl
 check "and kept bun's summary, not the child's output, in the exit status" \
   "$(is "$(exit_of "$work/t-flood/bun-test-reports/packages/flood/test.xml")" '{"status": 0, "errors": 0}')"
 
+# A report of one failing test: the stand-in bun writes it as its report in the cases below.
 cat > "$work/failed.xml" <<'EOF'
 <testsuites tests="1"><testsuite name="src/test.ts" file="src/test.ts">
   <testcase name="fails" file="src/test.ts" line="1" time="0.1"><failure /></testcase>
@@ -685,6 +934,7 @@ check "still prints the test that ran" "$(contains "$(row loads)" '"status": "pa
 clean_beside load
 
 echo "case: bun exits non-zero when its only test file does not load"
+# It runs b.test.ts, the file that does not load, of the package load that the case above wrote.
 wrap "$work/t-load-alone" load test bun test src/b.test.ts
 check "bun exits 1 and the wrapper records one error" \
   "$(is "$wrapped:$(exit_of "$work/t-load-alone/bun-test-reports/packages/load/test.xml")" '1:{"status": 1, "errors": 1}')"
@@ -912,6 +1162,8 @@ wrap "$work/t-sel-long" sel test bun test "--test-name-pattern=group picked"
 check "the pattern's --test-name-pattern=<p> form is kept too" "$(is "$wrapped:$(cat "$work/t-sel-long/bun-test-reports/packages/sel/test.xml.t")" '0:group picked')"
 
 echo "case: an attached -t pattern is kept on the command line and in a script"
+# It runs the package sel that the case above wrote, and writes that package's package.json, which no
+# later case reads.
 wrap "$work/t-sel-attached" sel cli bun test -tpicked
 check "the wrapper writes picked from a command-line -tpicked" \
   "$(is "$wrapped:$(cat "$work/t-sel-attached/bun-test-reports/packages/sel/cli.xml.t" 2>/dev/null || echo none)" 0:picked)"
@@ -1046,6 +1298,584 @@ mkdir -p "$work/s-partial/bun-test-reports-999.partial"
 read_store "$work/s-partial"
 check "a download's .partial directory left in the store is no artifact" "$(is "$status:$(unknowns)" 0:0)"
 
+# A Bazel leg's artifact, as .github/actions/bazel-test uploads it: bep.json, targets.txt and the
+# testlogs directory of each target. Each bun_test target's test.xml is the real bun's JUnit report
+# of scratch test files, written from the directory bazel/bun/runner.sh runs bun in (the package,
+# or a BUILD call's `directory`), as the runner has bun write Bazel's XML_OUTPUT_FILE. The job list,
+# the build events (in Bazel 8.9.0's shape) and the BUILD files under --root are stand-ins.
+package bz a.test.ts "$imports
+describe(\"outer\", () => {
+  describe(\"inner\", () => {
+    test(\"passes\", () => { expect(1).toBe(1); });
+  });
+  test.skip(\"is skipped\", () => {});
+});
+test(\"fails\", () => { expect(1).toBe(2); });
+test.todo(\"is to do\");"
+package bz b.test.ts "$imports
+test(\"b passes\", () => {});"
+cat > "$ws/packages/bz/BUILD.bazel" <<'EOF'
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/sh:defs.bzl", "harness_test")
+
+bun_test(
+    name = "bun_test",
+    srcs = glob(["src/*.test.ts"]),
+)
+
+bun_script_test(
+    name = "typecheck",
+    directory = "elsewhere",
+)
+
+harness_test(
+    name = "bun_test_x_test",
+    src = "bun_test_x.test.sh",
+)
+EOF
+mkdir -p "$ws/scripts/bz"
+printf '%s\n' "$imports" 'test("c passes", () => {});' > "$ws/scripts/bz/c.test.ts"
+cat > "$ws/scripts/bz/BUILD.bazel" <<'EOF'
+load("//bazel/bun:defs.bzl", "bun_test")
+
+bun_test(
+    name = "bun_test",
+    srcs = ["c.test.ts"],
+    bun_args = ["scripts/bz/"],
+    directory = "",
+    script = None,
+)
+EOF
+testlogs="$work/bz-testlogs"
+bun_xml() { # bun_xml <directory from the root> <report> [bun test argument]...: the real bun's report
+  local directory=$1 report=$2
+  shift 2
+  mkdir -p "$(dirname "$report")"
+  (cd "$ws/$directory" && bun test "$@" --reporter=junit "--reporter-outfile=$report" >/dev/null 2>&1) || true
+}
+bun_xml packages/bz "$testlogs/packages/bz/bun_test/test.xml"
+bun_xml . "$testlogs/scripts/bz/bun_test/test.xml" ./scripts/bz/
+# The test.xml Bazel writes for a target that wrote none: a bun_script_test's, or a bun_test's
+# whose bun wrote no report.
+bazel_xml='<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="packages/bz/typecheck" tests="1" failures="0" errors="0">
+    <testcase name="packages/bz/typecheck" status="run" duration="11" time="11"></testcase>
+  </testsuite>
+</testsuites>'
+mkdir -p "$testlogs/packages/bz/typecheck"
+printf '%s\n' "$bazel_xml" > "$testlogs/packages/bz/typecheck/test.xml"
+# The leg's Bazel command starts at 10:01, inside job 301's 10:00 to 10:10.
+epoch_ms() { "$python" -c 'import sys; from datetime import datetime; print(int(datetime.fromisoformat(sys.argv[1]).timestamp() * 1000))' "$1"; }
+bz_start=$(epoch_ms 2026-11-27T10:01:00+00:00)
+# bep <artifact dir> <start ms> <label>=<status>...: the leg's bep.json: started, the pattern's
+# expansion, each target configured and its testResult (none for the status `none`) naming its
+# test.log and test.xml under bazel-out/k8-fastbuild/testlogs/, and buildFinished.
+bep() {
+  "$python" - "$@" <<'EOF'
+import json, sys
+where, start, *targets = sys.argv[1:]
+out = "file:///home/runner/.cache/bazel/_bazel_runner/0123/execroot/_main/bazel-out/k8-fastbuild/testlogs"
+labels = [target.rsplit("=", 1)[0] for target in targets]
+events = [{"id": {"started": {}}, "started": {"uuid": "u", "startTimeMillis": start, "buildToolVersion": "8.9.0",
+                                              "command": "test"}},
+          {"id": {"pattern": {"pattern": labels}}, "children": [{"targetConfigured": {"label": l}} for l in labels],
+           "expanded": {}}]
+for target in targets:
+    label, status = target.rsplit("=", 1)
+    path = label[2:].replace(":", "/")
+    events.append({"id": {"targetConfigured": {"label": label}}, "configured": {"targetKind": "sh_test rule"}})
+    if status != "none":
+        events.append({"id": {"testResult": {"label": label, "run": 1, "shard": 1, "attempt": 1}},
+                       "testResult": {"testActionOutput": [{"name": "test.log", "uri": f"{out}/{path}/test.log"},
+                                                           {"name": "test.xml", "uri": f"{out}/{path}/test.xml"}],
+                                      "status": status}})
+events.append({"id": {"buildFinished": {}}, "finished": {"finishTimeMillis": str(int(start) + 30000)}})
+with open(f"{where}/bep.json", "w") as bep:
+    bep.writelines(json.dumps(event) + "\n" for event in events)
+EOF
+}
+# bazel_store <dir> <label>=<status>...: a store of job 301, bz / bz (10:00 to 10:10), beside a lint
+# job, and its leg's artifact bazel-bep-bz-bz-1, whose Bazel command started at BZ_START (10:01),
+# holding each target's testlogs directory.
+bazel_store() {
+  local dir=$1 leg="$1/bazel-bep-bz-bz-1" target
+  shift
+  mkdir -p "$leg"
+  cat > "$dir/jobs.json" <<'EOF'
+[{"id": 301, "name": "bz / bz", "conclusion": "failure", "attempt": 1, "steps": [{"name": "Run the reached bz targets with Bazel", "conclusion": "failure"}], "started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z"},
+ {"id": 302, "name": "lint / lint", "conclusion": "success", "attempt": 1, "steps": [{"name": "Lint", "conclusion": "success"}], "started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z"}]
+EOF
+  bep "$leg" "${BZ_START:-$bz_start}" "$@"
+  for target in "$@"; do
+    target=${target%=*}
+    target=${target#//}
+    target=${target/://}
+    if [ -d "$testlogs/$target" ]; then mkdir -p "$leg/testlogs/$target" && cp -r "$testlogs/$target/." "$leg/testlogs/$target/"; fi
+  done
+  printf '%s\n' "${@%=*}" > "$leg/targets.txt"
+}
+# read_bazel <store> [reader argument]...: read_store, --root the scratch workspace
+read_bazel() { read_store "$1" --root "$ws" "${@:2}"; }
+bz_xml="bazel-bep-bz-bz-1/testlogs/packages/bz/bun_test/test.xml"
+# The Bazel fixtures need both reports bun_xml has the real bun write: a missing or empty one stops
+# the harness here, before any Bazel reader check runs.
+for bz_report in "$testlogs/packages/bz/bun_test/test.xml" "$testlogs/scripts/bz/bun_test/test.xml"; do
+  if [ ! -s "$bz_report" ]; then
+    echo "setup error: the real bun wrote no report, or an empty one, at $bz_report" >&2
+    exit 1
+  fi
+done
+
+echo "case: a Bazel bun_test target's test.xml reads into the rows a wrapper's report gives, its files from the directory bun ran in"
+bazel_store "$work/s-bazel" //packages/bz:bun_test=FAILED //packages/bz:typecheck=PASSED //scripts/bz:bun_test=PASSED
+read_bazel "$work/s-bazel" --require-file packages/bz/src/a.test.ts --require-file ./packages/bz/src/b.test.ts \
+  --require-file scripts/bz/c.test.ts
+check "exits 0 with no unknown line, each required file holding entries" "$(is "$status:$(unknowns)" 0:0)"
+check "a nested test's name holds its describe blocks, and its file is from the package bun ran in" \
+  "$(is "$(row 'outer > inner > passes')" '{"attempt": 1, "file": "packages/bz/src/a.test.ts", "job_id": 301, "line": 4, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "status": "pass"}')"
+check "a failure, a skip and a todo keep their statuses" \
+  "$(is "$(row fails | grep -c '"status": "fail"'):$(row 'outer > is skipped' | grep -c '"status": "skip"'):$(row 'is to do' | grep -c '"status": "todo"')" 1:1:1)"
+check "a target whose BUILD call runs bun at the root has its file from the root" \
+  "$(is "$(row 'c passes')" '{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+check "six rows, each of job 301, bz / bz, and none of the typecheck target, which is no bun_test" \
+  "$(is "$(grep -c '^{"job_id": 301, "job": "bz / bz", "attempt": 1, ' <<<"$out"):$(contains "$out" typecheck)" 6:false)"
+check "a test's seconds are the time bun wrote for it" \
+  "$(python3 -c '
+import json, sys, xml.etree.ElementTree as ET
+time = [float(c.get("time")) for c in ET.parse(sys.argv[1]).iter("testcase") if c.get("name") == "b passes"]
+print("true" if [json.loads(l)["seconds"] for l in sys.stdin if "\"b passes\"" in l] == time else "false")' "$work/s-bazel/$bz_xml" <<<"$out")"
+
+echo "case: negative control: the expected target's test.xml removed is UNKNOWN and fails, not an empty read"
+bazel_store "$work/s-bazel-no-xml" //packages/bz:bun_test=FAILED
+rm "$work/s-bazel-no-xml/$bz_xml"
+read_bazel "$work/s-bazel-no-xml"
+check "exits 1, naming the artifact and the target, and prints no row" \
+  "$(is "$status:$(contains "$out" '^{"job_id": 301, "job": "bz / bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "clause 2: it has no report: the artifact holds no testlogs/packages/bz/bun_test/test.xml, its test.xml"}$'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
+read_bazel "$work/s-bazel-no-xml" --require-file packages/bz/src/a.test.ts
+check "required, the file that report held is UNKNOWN too" \
+  "$(is "$status:$(unknowns):$(contains "$out" '"unknown": "no record of the run holds an entry of the required file packages/bz/src/a.test.ts')" 1:2:true)"
+
+echo "case: negative control: a Bazel report with every entry of one required file removed is UNKNOWN and fails"
+bazel_store "$work/s-bazel-no-file" //packages/bz:bun_test=FAILED
+"$python" - "$work/s-bazel-no-file/$bz_xml" <<'EOF'
+import sys, xml.etree.ElementTree as ET
+tree = ET.parse(sys.argv[1])
+root = tree.getroot()
+for suite in root.findall("testsuite"):
+    if suite.get("file") == "src/b.test.ts":
+        root.remove(suite)
+root.set("tests", str(sum(1 for _ in root.iter("testcase"))))
+tree.write(sys.argv[1], encoding="UTF-8", xml_declaration=True)
+EOF
+read_bazel "$work/s-bazel-no-file"
+check "unrequired, the report reads whole without b.test.ts: exits 0" "$(is "$status:$(unknowns):$(contains "$out" b.test.ts)" 0:0:false)"
+read_bazel "$work/s-bazel-no-file" --require-file packages/bz/src/b.test.ts --require-file packages/bz/src/a.test.ts
+check "required, the file with no entry is UNKNOWN and fails, and the file with entries is not" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "no record of the run holds an entry of the required file packages/bz/src/b.test.ts, so whether its tests ran is unknown"}$')" 1:1:true)"
+
+echo "case: a Bazel result reused from a cache is no test the job ran: its rows say so, and hold no required file"
+# A result Bazel took from its local or remote cache (cachedLocally, or executionInfo.cachedRemotely)
+# keeps the test.xml of an earlier run. Each row of it carries that reuse, and a required file only
+# such rows hold is UNKNOWN, while the leg's other target, whose result Bazel ran, reads as before.
+reuse_result() { # reuse_result <store> <JSON object>: //scripts/bz:bun_test's testResult, with the object's fields
+  "$python" - "$1/bazel-bep-bz-bz-1/bep.json" "$2" <<'EOF'
+import json, sys
+bep, fields = sys.argv[1], json.loads(sys.argv[2])
+lines = [json.loads(line) for line in open(bep)]
+for event in lines:
+    if event["id"].get("testResult", {}).get("label") == "//scripts/bz:bun_test":
+        event["testResult"].update(fields)
+open(bep, "w").writelines(json.dumps(event) + "\n" for event in lines)
+EOF
+}
+bazel_store "$work/s-bazel-reused" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+reuse_result "$work/s-bazel-reused" '{"cachedLocally": true}'
+read_bazel "$work/s-bazel-reused" --require-file scripts/bz/c.test.ts --require-file packages/bz/src/a.test.ts
+check "a locally reused result: its row carries reused-local, and the five rows of the result Bazel ran carry none" \
+  "$(is "$(grep -c '"report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "file": "scripts/bz/c.test.ts", .*"execution": "reused-local"}$' <<<"$out"):$(grep -c '//packages/bz:bun_test", "file"' <<<"$out"):$(grep -c '//packages/bz:bun_test", "file".*"execution"' <<<"$out" || true)" 1:5:0)"
+check "required, the reused result's file is UNKNOWN and fails, and the ran result's file is not" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "no record of the run holds an entry of the required file scripts/bz/c.test.ts, so whether its tests ran is unknown"}$')" 1:1:true)"
+bazel_store "$work/s-bazel-reused-remote" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+reuse_result "$work/s-bazel-reused-remote" '{"executionInfo": {"cachedRemotely": true}}'
+read_bazel "$work/s-bazel-reused-remote" --require-file scripts/bz/c.test.ts
+check "a remotely reused result: its row carries reused-remote, and its required file is UNKNOWN" \
+  "$(is "$status:$(unknowns):$(grep -c '"report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "file": "scripts/bz/c.test.ts", .*"execution": "reused-remote"}$' <<<"$out"):$(contains "$out" 'required file scripts/bz/c.test.ts')" 1:1:1:true)"
+
+echo "case: a Bazel bun_test target's test.xml that is not bun's report, or a result that names none, is UNKNOWN"
+bazel_store "$work/s-bazel-bazel-xml" //packages/bz:bun_test=FAILED
+printf '%s\n' "$bazel_xml" > "$work/s-bazel-bazel-xml/$bz_xml"
+read_bazel "$work/s-bazel-bazel-xml"
+check "Bazel's own test.xml, as for a bun that wrote none: exits 1, naming clause 2" \
+  "$(is "$status:$(contains "$out" '"report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "clause 2: the report does not parse: its entry .packages/bz/typecheck. has no line or file attribute')" 1:true)"
+head -c 300 "$testlogs/packages/bz/bun_test/test.xml" > "$work/s-bazel-bazel-xml/$bz_xml"
+read_bazel "$work/s-bazel-bazel-xml"
+check "a report cut short: exits 1, naming clause 2" \
+  "$(is "$status:$(contains "$out" '"unknown": "clause 2: the report does not parse: ')" 1:true)"
+bazel_store "$work/s-bazel-no-output" //packages/bz:bun_test=FAILED
+"$python" - "$work/s-bazel-no-output/bazel-bep-bz-bz-1/bep.json" <<'EOF'
+import json, sys
+lines = [json.loads(line) for line in open(sys.argv[1])]
+for event in lines:
+    if "testResult" in event["id"]:
+        event["testResult"]["testActionOutput"] = event["testResult"]["testActionOutput"][:1]
+open(sys.argv[1], "w").writelines(json.dumps(event) + "\n" for event in lines)
+EOF
+read_bazel "$work/s-bazel-no-output"
+check "a result that names no test.xml: exits 1, saying so" \
+  "$(is "$status:$(contains "$out" '"unknown": "clause 2: it has no report: its Bazel result names no test.xml"')" 1:true)"
+
+echo "case: a bun_test target Bazel did not run, or whose status its report does not explain, is UNKNOWN"
+bazel_store "$work/s-bazel-no-result" //packages/bz:bun_test=none //scripts/bz:bun_test=FAILED
+read_bazel "$work/s-bazel-no-result"
+check "a configured target with no result: exits 1, naming it" \
+  "$(is "$status:$(contains "$out" '"report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "the bep.json of its bazel test holds no result for it')" 1:true)"
+check "a FAILED result whose report holds only passes: named, beside its rows" \
+  "$(is "$(contains "$out" '"report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "unknown": "Bazel.s status for it is FAILED, and its report shows no failure that explains it'):$(row 'c passes' | grep -c '"status": "pass"')" true:1)"
+
+echo "case: a bazel-bep artifact whose bep.json is missing, cut short or unfinished is UNKNOWN"
+bazel_store "$work/s-bazel-no-bep" //packages/bz:bun_test=FAILED
+rm "$work/s-bazel-no-bep/bazel-bep-bz-bz-1/bep.json"
+read_bazel "$work/s-bazel-no-bep"
+check "no bep.json: exits 1, naming the artifact" \
+  "$(is "$status:$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds no bep.json')" 1:true)"
+: > "$work/s-bazel-no-bep/bazel-bep-bz-bz-1/targets.txt"
+read_bazel "$work/s-bazel-no-bep"
+check "no bep.json beside an empty targets.txt, a leg that took no target: exits 0, printing nothing" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
+bazel_store "$work/s-bazel-cut" //packages/bz:bun_test=FAILED
+cut_bep="$work/s-bazel-cut/bazel-bep-bz-bz-1/bep.json"
+head -c "$(( $(stat -c '%s' "$cut_bep") - 20 ))" "$cut_bep" > "$cut_bep.cut"
+mv "$cut_bep.cut" "$cut_bep"
+read_bazel "$work/s-bazel-cut"
+check "a bep.json cut short: exits 1, naming its line, printing no row and no traceback" \
+  "$(is "$status:$(contains "$out" '"unknown": "the artifact bazel-bep-bz-bz-1 holds a bep.json that does not parse at line 5: '):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback)" 1:true:0:false)"
+bazel_store "$work/s-bazel-no-start" //packages/bz:bun_test=FAILED
+grep -v '"started"' "$work/s-bazel-no-start/bazel-bep-bz-bz-1/bep.json" > "$work/no-start.json"
+mv "$work/no-start.json" "$work/s-bazel-no-start/bazel-bep-bz-bz-1/bep.json"
+read_bazel "$work/s-bazel-no-start"
+check "a bep.json with no started event: exits 1, naming it, printing no row" \
+  "$(is "$status:$(contains "$out" 'holds a bep.json with no started event'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
+# Bazel stopped before its build ended, having run the leg's first target and not reached the
+# second, which its targets.txt lists and no event names.
+unfinished="$work/s-bazel-unfinished/bazel-bep-bz-bz-1"
+bazel_store "$work/s-bazel-unfinished" //packages/bz:bun_test=FAILED
+echo //scripts/bz:bun_test >> "$unfinished/targets.txt"
+grep -v buildFinished "$unfinished/bep.json" > "$work/unfinished.json"
+mv "$work/unfinished.json" "$unfinished/bep.json"
+read_bazel "$work/s-bazel-unfinished"
+check "no buildFinished event: the bun_test target targets.txt lists and Bazel did not reach is UNKNOWN, beside the rows it ran" \
+  "$(is "$status:$(contains "$out" '"report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "unknown": "the bep.json of its bazel test holds no result for it'):$(grep -c '"status"' <<<"$out")" 1:true:5)"
+rm "$unfinished/targets.txt"
+read_bazel "$work/s-bazel-unfinished"
+check "no buildFinished event and no targets.txt to name what it did not reach: exits 1, naming the artifact" \
+  "$(is "$status:$(contains "$out" 'holds a bep.json with no buildFinished event and no targets.txt it can read')" 1:true)"
+bazel_store "$work/s-bazel-go" //packages/go:go_test=PASSED
+grep -v buildFinished "$work/s-bazel-go/bazel-bep-bz-bz-1/bep.json" > "$work/go.json"
+mv "$work/go.json" "$work/s-bazel-go/bazel-bep-bz-bz-1/bep.json"
+read_bazel "$work/s-bazel-go"
+check "a leg of no bun_test target, though Bazel was stopped: exits 0, printing nothing" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
+
+echo "case: a bep.json whose startTimeMillis no float holds is UNKNOWN, and the leg after it still reads"
+# int(startTimeMillis) / 1000 raises OverflowError for an integer whose seconds are beyond a float's
+# range. That stays the leg's unknown line, and the reader still prints the leg after it, a copy of
+# the leg as bazel_store writes it.
+overflow_store="$work/s-bazel-overflow"
+bazel_store "$overflow_store" //scripts/bz:bun_test=PASSED
+cp -r "$overflow_store/bazel-bep-bz-bz-1" "$overflow_store/bazel-bep-bz-bz-2"
+bep "$overflow_store/bazel-bep-bz-bz-1" "$(printf '1%0399d' 0)" //scripts/bz:bun_test=PASSED
+read_bazel "$overflow_store"
+check "a startTimeMillis of 400 digits: exits 1, naming the leg, with no traceback, beside the next leg's row" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds a bep.json that does not parse at line 1: OverflowError: '):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-2 //scripts/bz:bun_test", "status": "pass"}')"
+
+echo "case: a bazel-bep artifact whose directory the reader may not search is UNKNOWN, and the leg after it still reads"
+# The lookup of bep.json in a directory the reader may not search raises PermissionError. That stays
+# the leg's unknown line, and the reader still prints the leg after it. Root searches the directory
+# anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  locked_store="$work/s-bazel-locked"
+  bazel_store "$locked_store" //scripts/bz:bun_test=PASSED
+  cp -r "$locked_store/bazel-bep-bz-bz-1" "$locked_store/bazel-bep-bz-bz-2"
+  before=$(manifest "$locked_store")
+  chmod 000 "$locked_store/bazel-bep-bz-bz-1"
+  read_bazel "$locked_store"
+  chmod 700 "$locked_store/bazel-bep-bz-bz-1"
+  check "an artifact directory of mode 000: exits 1, naming the leg, with no traceback, beside the next leg's row" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds no bep.json this reader can look up (\[Errno 13\] Permission denied: '):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-2 //scripts/bz:bun_test", "status": "pass"}')"
+  check "the store of the mode-000 leg after the read is the store before it, file by file" "$(is "$(manifest "$locked_store")" "$before")"
+fi
+
+echo "case: a bazel-bep artifact whose targets.txt the reader cannot read is UNKNOWN, and its leg still reads"
+# A targets.txt of mode 000 makes its read fail with PermissionError. A target only it names would
+# be passed over, so the leg names the file and the error on an unknown line, and its rows from the
+# build events still print. Root reads the file anyway, so the case needs an unprivileged user, as
+# CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  unreadable_targets_store="$work/s-bazel-unreadable-targets"
+  bazel_store "$unreadable_targets_store" //scripts/bz:bun_test=PASSED
+  before=$(manifest "$unreadable_targets_store")
+  chmod 000 "$unreadable_targets_store/bazel-bep-bz-bz-1/targets.txt"
+  read_bazel "$unreadable_targets_store"
+  chmod 644 "$unreadable_targets_store/bazel-bep-bz-bz-1/targets.txt"
+  check "a targets.txt of mode 000: exits 1, naming the file and the error, with no traceback, beside the leg's row" \
+    "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds a targets.txt that cannot be read (\[Errno 13\] Permission denied: .*/targets.txt.), so a bun_test target only it names is unknown"}$'):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+  check "the store of the unreadable targets.txt after the read is the store before it, file by file" \
+    "$(is "$(manifest "$unreadable_targets_store")" "$before")"
+fi
+
+echo "case: a bep.json event whose string holds U+0085, U+2028 or U+2029 raw is one event, and the leg reads whole"
+# A JSON string may hold these three raw (a progress event's stderr), and str.splitlines splits a
+# line at each. The file holds one event a line, so each event still parses.
+separator_store="$work/s-bazel-separators"
+bazel_store "$separator_store" //scripts/bz:bun_test=PASSED
+"$python" - "$separator_store/bazel-bep-bz-bz-1/bep.json" <<'EOF'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as bep:
+    lines = bep.read().split("\n")
+progress = {"id": {"progress": {"opaqueCount": 1}}, "progress": {"stderr": "one\u0085two\u2028three\u2029four\n"}}
+lines.insert(1, json.dumps(progress, ensure_ascii=False))
+with open(sys.argv[1], "w", encoding="utf-8") as bep:
+    bep.write("\n".join(lines))
+EOF
+read_bazel "$separator_store"
+check "a progress event whose stderr holds the three raw: exits 0 with no unknown line, printing the leg's row" \
+  "$(is "$status:$(unknowns):$(row 'c passes')" '0:0:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+
+echo "case: a bazel-bep artifact's leg is matched to the one job that ran then; two that ran then share it, and none is UNKNOWN"
+BZ_START=$(epoch_ms 2026-11-27T11:00:00+00:00) bazel_store "$work/s-bazel-late" //packages/bz:bun_test=FAILED
+read_bazel "$work/s-bazel-late"
+check "no job of bz ran when the leg started: exits 1, naming the artifact and the time" \
+  "$(is "$status:$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds a bun_test target, and no job of the run whose name begins with the job it names ran when its Bazel command started (2026-11-27T11:00:00.000+00:00), so its tests are printed with no job"}$')" 1:true)"
+check "and prints its tests with no job and no attempt" \
+  "$(is "$(grep -c '^{"job_id": null, "job": null, "attempt": null, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "file"' <<<"$out")" 5)"
+bazel_store "$work/s-bazel-two" //packages/bz:bun_test=FAILED
+"$python" - "$work/s-bazel-two/jobs.json" <<'EOF'
+import json, sys
+jobs = json.load(open(sys.argv[1]))
+json.dump(jobs + [{**jobs[0], "id": 303, "name": "bz / bz-harness"}], open(sys.argv[1], "w"))
+EOF
+read_bazel "$work/s-bazel-two"
+check "two jobs of bz ran when the leg started: exits 0 with no unknown line, its rows of no check run, job bz and the attempt they share" \
+  "$(is "$status:$(unknowns):$(grep -c '^{"job_id": null, "job": "bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "file"' <<<"$out")" 0:0:5)"
+check "and the required files it holds read, the one it lacks UNKNOWN" \
+  "$(read_bazel "$work/s-bazel-two" --require-file packages/bz/src/a.test.ts --require-file scripts/bz/c.test.ts; is "$status:$(unknowns):$(contains "$out" 'required file scripts/bz/c.test.ts')" 1:1:true)"
+
+echo "case: a bazel-bep artifact's leg read with a job list that holds no job's start is UNKNOWN for that reason"
+# load_jobs accepts a store's jobs.json with no job's start and end (one an older reader kept), and
+# then no leg can be matched to a job: the leg's unknown line says the job list holds no start, not
+# that no job ran when the leg started.
+bazel_store "$work/s-bazel-untimed" //packages/bz:bun_test=FAILED
+"$python" - "$work/s-bazel-untimed/jobs.json" <<'EOF'
+import json, sys
+jobs = json.load(open(sys.argv[1]))
+json.dump([{k: v for k, v in job.items() if k not in ("started_at", "completed_at")} for job in jobs], open(sys.argv[1], "w"))
+EOF
+read_bazel "$work/s-bazel-untimed"
+check "a job list with no job's start: exits 1, saying so, and prints the leg's tests with no job" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds a bun_test target, and the run.s job list holds no job.s start, so the job that ran its leg is unknown and its tests are printed with no job"}$'):$(grep -c '^{"job_id": null, "job": null, "attempt": null, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "file"' <<<"$out")" 1:1:true:5)"
+
+echo "case: a bep.json whose start is past year 9999 is UNKNOWN, and the leg's tests and the leg after it still print"
+# No datetime holds a start past year 9999, so naming it as a date raises. The leg's unknown line
+# names it in seconds instead, and the reader still prints the leg's tests, with no job, and the leg
+# after it, a copy of the leg as bazel_store writes it.
+far_store="$work/s-bazel-far"
+bazel_store "$far_store" //scripts/bz:bun_test=PASSED
+cp -r "$far_store/bazel-bep-bz-bz-1" "$far_store/bazel-bep-bz-bz-2"
+bep "$far_store/bazel-bep-bz-bz-1" 99999999999999999 //scripts/bz:bun_test=PASSED
+read_bazel "$far_store"
+check "a startTimeMillis of 99999999999999999: exits 1, naming the start in seconds, with no traceback, beside the leg's row with no job and the next leg's row" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds a bun_test target, and no job of the run whose name begins with the job it names ran when its Bazel command started (100000000000000.0 s from the epoch, outside the years 1 to 9999), so its tests are printed with no job"}$'):$(contains "$out" Traceback):$(row 'c passes' | tr '\n' ';')" '1:1:true:false:{"attempt": null, "file": "scripts/bz/c.test.ts", "job_id": null, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"};{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-2 //scripts/bz:bun_test", "status": "pass"};')"
+
+echo "case: a bazel-bep artifact's leg is matched to the longest caller its name begins with, not to a caller that begins that one"
+bazel_store "$work/s-bazel-prefix" //packages/bz:bun_test=FAILED
+mv "$work/s-bazel-prefix/bazel-bep-bz-bz-1" "$work/s-bazel-prefix/bazel-bep-t-x-t-x-1"
+"$python" - "$work/s-bazel-prefix/jobs.json" <<'EOF'
+import json, sys
+first, _ = json.load(open(sys.argv[1]))
+json.dump([{**first, "id": 401, "name": "t / t"}, {**first, "id": 402, "name": "t-x / t-x"}], open(sys.argv[1], "w"))
+EOF
+read_bazel "$work/s-bazel-prefix"
+check "t and t-x ran when the leg of bazel-bep-t-x-t-x-1 started: exits 0 with no unknown line, its rows job 402's, t-x / t-x" \
+  "$(is "$status:$(unknowns):$(grep -c '^{"job_id": 402, "job": "t-x / t-x", "attempt": 1, "report": "bazel-bep-t-x-t-x-1 //packages/bz:bun_test", "file"' <<<"$out")" 0:0:5)"
+mv "$work/s-bazel-prefix/bazel-bep-t-x-t-x-1" "$work/s-bazel-prefix/bazel-bep-t-x-1"
+read_bazel "$work/s-bazel-prefix"
+check "and the leg of bazel-bep-t-x-1, which only t fits (job t, unit x), is job 401's, t / t" \
+  "$(is "$status:$(unknowns):$(grep -c '^{"job_id": 401, "job": "t / t", "attempt": 1, "report": "bazel-bep-t-x-1 //packages/bz:bun_test", "file"' <<<"$out")" 0:0:5)"
+
+echo "case: a bun_test target whose BUILD call does not say which directory bun ran it in is UNKNOWN"
+bazel_store "$work/s-bazel-lane" //packages/bz:bun_test_lane=PASSED
+read_bazel "$work/s-bazel-lane"
+check "a lane the BUILD file has no call of: exits 1, naming it" \
+  "$(is "$status:$(contains "$out" '"report": "bazel-bep-bz-bz-1 //packages/bz:bun_test_lane", "unknown": "the directory bun ran it in is unknown: the BUILD file of packages/bz under .* has no bun_test call named .bun_test_lane.')" 1:true)"
+bazel_store "$work/s-bazel-no-build" //packages/bz:bun_test=FAILED
+read_bazel "$work/s-bazel-no-build" --root "$work/empty"
+check "a root with no BUILD file of the package: exits 1, naming it" \
+  "$(is "$status:$(contains "$out" 'holds no BUILD file of the package packages/bz')" 1:true)"
+
+echo "case: a target named as a bun_test's that its BUILD file gives to another macro is no bun_test, and is left out"
+# As .github/scripts/BUILD.bazel gives bun_test_reports_test to a harness_test, the BUILD file of
+# packages/bz gives bun_test_x_test to one. A name the file gives to no call (bun_test_lane, above)
+# stays a bun_test's, whose directory is unknown.
+bazel_store "$work/s-bazel-harness" //packages/bz:bun_test=FAILED //packages/bz:bun_test_x_test=PASSED
+read_bazel "$work/s-bazel-harness"
+check "beside a bun_test target: exits 0 with no unknown line, printing the bun_test's five rows and no line of it" \
+  "$(is "$status:$(unknowns):$(contains "$out" bun_test_x_test):$(grep -c '"report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "file"' <<<"$out")" 0:0:false:5)"
+bazel_store "$work/s-bazel-harness-alone" //packages/bz:bun_test_x_test=none
+read_bazel "$work/s-bazel-harness-alone"
+check "alone, configured and listed in targets.txt with no result: exits 0, printing nothing" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
+
+echo "case: malformed package labels stay UNKNOWN before any BUILD lookup"
+# Each malformed path resolves to a real BUILD that assigns bun_test to another macro. Without
+# package validation that lookup silently hides the target, rather than finding a missing file.
+mkdir -p "$ws/label-paths/child"
+for sentinel in "$work/package-parent" "$work/package-absolute" "$ws/label-paths/internal" \
+  "$ws/label-paths/dot" "$ws/label-paths/empty"; do
+  mkdir -p "$sentinel"
+  printf 'harness_test(name = "bun_test")\n' > "$sentinel/BUILD.bazel"
+done
+relabel_bazel() { # Keep the real Bun XML and its output URI; change only the fixture's label.
+  "$python" - "$1/bazel-bep-bz-bz-1" "$2" <<'EOF'
+import json, sys
+from pathlib import Path
+leg, label = Path(sys.argv[1]), sys.argv[2]
+events = [json.loads(line) for line in (leg / "bep.json").read_text().splitlines()]
+for event in events:
+    ident = event["id"]
+    if "pattern" in ident:
+        ident["pattern"]["pattern"] = [label]
+        for child in event.get("children", []):
+            child["targetConfigured"]["label"] = label
+    for kind in ("targetConfigured", "testResult"):
+        if kind in ident:
+            ident[kind]["label"] = label
+(leg / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+(leg / "targets.txt").write_text(label + "\n")
+EOF
+}
+# read_package_label <name> <package> <bep|targets>: one malformed label, in BEP alone or targets.txt
+# alone; `before` holds the store's manifest from before the read.
+read_package_label() {
+  local package=$2 input=$3 dir="$work/s-package-$1-$3"
+  local label="//$package:bun_test"
+  bazel_store "$dir" //scripts/bz:bun_test=PASSED
+  if [ "$input" = bep ]; then
+    relabel_bazel "$dir" "$label"
+    : > "$dir/bazel-bep-bz-bz-1/targets.txt"
+  else
+    printf '%s\n' "$label" >> "$dir/bazel-bep-bz-bz-1/targets.txt"
+  fi
+  before=$(manifest "$dir")
+  read_bazel "$dir"
+}
+read_package_label parent ../package-parent bep
+check "invalid parent package in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'is not a canonical relative POSIX package'):$(grep -c '"status"' <<<"$out" || true)" 1:1:true:0)"
+read_package_label parent ../package-parent targets
+check "invalid parent package in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no result for it'):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:1)"
+read_package_label absolute "$work/package-absolute" bep
+check "absolute package in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'is not a canonical relative POSIX package'):$(grep -c '"status"' <<<"$out" || true)" 1:1:true:0)"
+read_package_label absolute "$work/package-absolute" targets
+check "absolute package in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no result for it'):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:1)"
+read_package_label internal label-paths/child/../internal bep
+check "internal parent component in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'is not a canonical relative POSIX package'):$(grep -c '"status"' <<<"$out" || true)" 1:1:true:0)"
+read_package_label internal label-paths/child/../internal targets
+check "internal parent component in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no result for it'):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:1)"
+read_package_label dot label-paths/./dot bep
+check "dot package component in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'is not a canonical relative POSIX package'):$(grep -c '"status"' <<<"$out" || true)" 1:1:true:0)"
+read_package_label dot label-paths/./dot targets
+check "dot package component in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no result for it'):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:1)"
+read_package_label empty label-paths//empty bep
+check "empty package component in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'is not a canonical relative POSIX package'):$(grep -c '"status"' <<<"$out" || true)" 1:1:true:0)"
+read_package_label empty label-paths//empty targets
+check "empty package component in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no result for it'):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:true:1)"
+
+echo "case: a package component longer than the filesystem allows stays UNKNOWN"
+# A canonical relative package can still name a path the filesystem refuses: a component longer
+# than its name limit makes the BUILD lookup raise. That stays an unknown line of this label, and
+# the reader still prints every other record.
+too_long=$(printf 'a%.0s' $(seq 300))
+root_before=$(manifest "$ws")
+read_package_label too-long "label-paths/$too_long" bep
+check "overlong package component in BEP stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" Traceback):$(grep -c '"status"' <<<"$out" || true)" 1:1:false:0)"
+check "the overlong component in BEP leaves its store and the root as they were, file by file" \
+  "$(is "$(manifest "$work/s-package-too-long-bep"):$(manifest "$ws")" "$before:$root_before")"
+read_package_label too-long "label-paths/$too_long" targets
+check "overlong package component in targets stays UNKNOWN" \
+  "$(is "$status:$(unknowns):$(contains "$out" Traceback):$(row 'c passes' | grep -c '"status": "pass"')" 1:1:false:1)"
+check "the overlong component in targets leaves its store and the root as they were, file by file" \
+  "$(is "$(manifest "$work/s-package-too-long-targets"):$(manifest "$ws")" "$before:$root_before")"
+
+echo "case: a test.xml path component longer than the filesystem allows stays UNKNOWN"
+# A result's test.xml URI can name a testlogs path the filesystem refuses: a component longer than
+# its name limit makes the artifact's lookup of that report raise. That stays an unknown line of
+# that result, and the reader still prints the rows of the leg's other target.
+retarget_xml() { # retarget_xml <bep.json> <old> <new>: //packages/bz:bun_test's test.xml URI, its <old> replaced by <new>
+  "$python" - "$@" <<'EOF'
+import json, sys
+bep, old, new = sys.argv[1:]
+lines = [json.loads(line) for line in open(bep)]
+for event in lines:
+    if event["id"].get("testResult", {}).get("label") == "//packages/bz:bun_test":
+        for output in event["testResult"]["testActionOutput"]:
+            if output["name"] == "test.xml":
+                output["uri"] = output["uri"].replace(old, new)
+open(bep, "w").writelines(json.dumps(event) + "\n" for event in lines)
+EOF
+}
+bazel_store "$work/s-bazel-long-xml" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+retarget_xml "$work/s-bazel-long-xml/bazel-bep-bz-bz-1/bep.json" /testlogs/packages/bz/bun_test/ \
+  "/testlogs/packages/bz/$too_long/"
+before=$(manifest "$work/s-bazel-long-xml")
+read_bazel "$work/s-bazel-long-xml"
+check "overlong test.xml path component stays UNKNOWN beside the other target's rows" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 301, "job": "bz / bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "clause 2: it has no report: '):$(contains "$out" Traceback):$(grep -c '"status"' <<<"$out" || true):$(row 'c passes')" '1:1:true:false:1:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+check "the store of the overlong test.xml component after the read is the store before it, file by file" \
+  "$(is "$(manifest "$work/s-bazel-long-xml")" "$before")"
+
+echo "case: a test.xml of the longest name the filesystem allows, whose -t pattern name is longer, stays UNKNOWN"
+# A report's name can be the longest the filesystem allows: the report exists and parses, and the
+# lookup of its -t pattern file beside it, whose name is longer than that limit, raises. That stays
+# an unknown line of that result, and the reader still prints the rows of the leg's other target.
+longest_name="$(printf 'a%.0s' $(seq 251)).xml"
+bazel_store "$work/s-bazel-long-name" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+mv "$work/s-bazel-long-name/$bz_xml" "$work/s-bazel-long-name/${bz_xml%/*}/$longest_name"
+retarget_xml "$work/s-bazel-long-name/bazel-bep-bz-bz-1/bep.json" /testlogs/packages/bz/bun_test/test.xml \
+  "/testlogs/packages/bz/bun_test/$longest_name"
+before=$(manifest "$work/s-bazel-long-name")
+read_bazel "$work/s-bazel-long-name"
+check "a report of the longest name, whose -t pattern lookup fails, stays UNKNOWN beside the other target's rows" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 301, "job": "bz / bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "clause 2: its -t pattern a\{251\}\.xml\.t cannot be looked up: '):$(contains "$out" Traceback):$(grep -c '"status"' <<<"$out" || true):$(row 'c passes')" '1:1:true:false:1:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+check "the store of the longest report name after the read is the store before it, file by file" \
+  "$(is "$(manifest "$work/s-bazel-long-name")" "$before")"
+
+echo "case: valid root and ordinary package labels still read real Bun reports"
+printf 'bun_test(name = "bun_test")\n' > "$ws/BUILD.bazel"
+bazel_store "$work/s-package-root" //scripts/bz:bun_test=PASSED
+relabel_bazel "$work/s-package-root" //:bun_test
+read_bazel "$work/s-package-root" --require-file scripts/bz/c.test.ts
+check "root Bun package still reads its report" \
+  "$(is "$status:$(unknowns):$(row 'c passes')" '0:0:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //:bun_test", "status": "pass"}')"
+bazel_store "$work/s-package-ordinary" //packages/bz:bun_test=FAILED
+read_bazel "$work/s-package-ordinary" --require-file packages/bz/src/a.test.ts
+check "ordinary Bun package still reads its report" \
+  "$(is "$status:$(unknowns):$(row 'outer > inner > passes')" '0:0:{"attempt": 1, "file": "packages/bz/src/a.test.ts", "job_id": 301, "line": 4, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "status": "pass"}')"
+
 # A stand-in gh on PATH answers the reader's REST reads of run 7 from files, so the reader's own
 # job listing is held: GH_ANSWERS names a directory with one file per path it answers (`--slurp`
 # wraps the one page in a list, as gh does), and a path it holds no file for fails as GitHub's
@@ -1076,12 +1906,16 @@ answer "actions/runs/7/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg 
 # a new id with its first run's start and end, whose artifact is 101's.
 answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
 answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 9, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
-read_run() {
+read_run_of() { # read_run_of <run> [reader argument]...: the reader on the run, gh the stand-in
+  local run=$1
+  shift
   set +e
-  out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" "$reader" 7 --repo acme/repo ${1:+--store "$1"} 2>&1)
+  out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" "$reader" "$run" --repo acme/repo "$@" 2>&1)
   status=$?
   set -e
 }
+# read_run [store]: the reader on run 7, keeping what it downloads in the store where one is given
+read_run() { read_run_of 7 ${1:+--store "$1"}; }
 
 echo "case: a later attempt's copy of a job it did not re-run is read as that job, not as a job whose record is missing"
 store "$work/s8" "$work/t-ok"
@@ -1094,11 +1928,11 @@ check "and no unknown line" "$(is "$(unknowns)" 0)"
 check "keeps the attempt in the store's job list" "$(contains "$(cat "$work/s8/jobs.json")" '"id": 101, "name": "pkg / pkg", "conclusion": "success", "attempt": 1')"
 
 echo "case: a job re-run in a later attempt prints each attempt's tests with its attempt"
-zipped() { # zipped <dir> <zip>: the artifact GitHub serves for an uploaded directory
-  python3 - "$1" "$2" <<'EOF'
+zipped() { # zipped <dir> <zip> [a]: the artifact GitHub serves for an uploaded directory; with a, its files added to <zip>
+  python3 - "$1" "$2" "${3:-w}" <<'EOF'
 import sys, zipfile
 from pathlib import Path
-with zipfile.ZipFile(sys.argv[2], "w") as z:
+with zipfile.ZipFile(sys.argv[2], sys.argv[3]) as z:
     for p in sorted(Path(sys.argv[1]).rglob("*")):
         if p.is_file():
             z.write(p, p.relative_to(sys.argv[1]).as_posix())
@@ -1119,6 +1953,8 @@ check "the stale .partial directory is not unpacked into the artifact" \
   "$([ ! -e "$work/s-rerun/bun-test-reports-101/packages/stale.xml" ] && echo true || echo false)"
 
 echo "case: an artifact that cannot be downloaded is an UNKNOWN line for its job, not a traceback"
+answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T11:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
+answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 9, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}, {"id": 10, "name": "bun-test-reports-201", "expired": false, "size_in_bytes": 4096}]}'
 rm -f "$(answer_file actions/artifacts/10/zip)"
 printf 'not a zip' > "$(answer_file actions/artifacts/9/zip)"
 read_run ""
@@ -1151,6 +1987,8 @@ check "members that unpack above the bound: exits 1, naming it, and unpacks noth
 check "and reads the job beside it" "$(contains "$out" '"job_id": 201, .*"status": "pass"')"
 
 echo "case: an artifact with too many zip members is refused by name, before any extraction"
+answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T11:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
+zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/10/zip)"
 member_zip="$(answer_file actions/artifacts/9/zip)"
 python3 - "$member_zip" <<'EOF'
 import sys, zipfile
@@ -1167,6 +2005,7 @@ check "and reads the job beside the artifact with too many members" \
   "$(contains "$out" '"job_id": 201, .*"status": "pass"')"
 
 echo "case: an artifact the run does not list, or lists expired, is an UNKNOWN line for its job"
+answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T11:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
 answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 10, "name": "bun-test-reports-201", "expired": true, "size_in_bytes": 4096}]}'
 read_run ""
 check "exits 1" "$(is "$status" 1)"
@@ -1175,6 +2014,374 @@ check "names job 101's missing artifact and its upload step's conclusion" \
 check "names job 201's expired one" \
   "$(contains "$out" '"job_id": 201, .*"unknown": "the artifact bun-test-reports-201 is expired; its upload step concluded success"')"
 check "prints no test row" "$(is "$(grep -c '"status"' <<<"$out" || true)" 0)"
+
+echo "case: a run's bazel-bep artifact is listed, downloaded and read, its leg matched to the job that ran it"
+answer "actions/runs/8" '{"id": 8, "run_attempt": 1}'
+answer "actions/runs/8/attempts/1/jobs?per_page=30" '{"jobs": [{"id": 301, "name": "bz / bz", "conclusion": "failure", "started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z", "steps": [{"name": "Run the reached bz targets with Bazel", "conclusion": "failure"}]}]}'
+bazel_store "$work/s-bazel-download" //packages/bz:bun_test=FAILED //packages/bz:typecheck=PASSED //scripts/bz:bun_test=PASSED
+zipped "$work/s-bazel-download/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/12/zip)"
+answer "actions/runs/8/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 12, \"name\": \"bazel-bep-bz-bz-1\", \"expired\": false, \"size_in_bytes\": $(stat -c '%s' "$(answer_file actions/artifacts/12/zip)")}, {\"id\": 13, \"name\": \"go-test-events-301\", \"expired\": false, \"size_in_bytes\": 4096}]}"
+read_run_of 8 --store "$work/s-bazel-live" --root "$ws" --require-file scripts/bz/c.test.ts
+check "exits 0, printing the six rows as job 301's, and no unknown line" \
+  "$(is "$status:$(grep -c '^{"job_id": 301, "job": "bz / bz", "attempt": 1, ' <<<"$out"):$(unknowns)" 0:6:0)"
+check "keeps the artifact, unpacked, and each job's start and end in the store's job list" \
+  "$(is "$([ -f "$work/s-bazel-live/bazel-bep-bz-bz-1/bep.json" ] && echo kept):$(contains "$(cat "$work/s-bazel-live/jobs.json")" '"started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z"')" kept:true)"
+answer "actions/runs/8/artifacts?per_page=100" '{"artifacts": [{"id": 12, "name": "bazel-bep-bz-bz-1", "expired": true, "size_in_bytes": 4096}]}'
+read_run_of 8 --root "$ws"
+check "an expired bazel-bep artifact: exits 1, naming it" \
+  "$(is "$status:$(contains "$out" '^{"run": "8", "unknown": "the artifact bazel-bep-bz-bz-1 is expired, so the bun_test targets its leg ran are unknown"}$')" 1:true)"
+
+echo "case: a downloaded bep.json whose startTimeMillis no float holds is UNKNOWN, and the leg after it is still downloaded and read"
+# A live read reads a Bazel leg's bep.json as it downloads the leg, to unpack the reports it names:
+# the overflow stays the leg's unknown line there too, and the next leg is still downloaded. The two
+# legs are the ones the case above of a startTimeMillis no float holds reads offline.
+zipped "$overflow_store/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/14/zip)"
+zipped "$overflow_store/bazel-bep-bz-bz-2" "$(answer_file actions/artifacts/15/zip)"
+answer "actions/runs/19" '{"id": 19, "run_attempt": 1}'
+answer "actions/runs/19/attempts/1/jobs?per_page=30" '{"jobs": [{"id": 301, "name": "bz / bz", "conclusion": "failure", "started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z", "steps": [{"name": "Run the reached bz targets with Bazel", "conclusion": "failure"}]}]}'
+answer "actions/runs/19/artifacts?per_page=100" '{"artifacts": [{"id": 14, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}, {"id": 15, "name": "bazel-bep-bz-bz-2", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 19 --root "$ws"
+check "a downloaded startTimeMillis of 400 digits: exits 1, naming the leg, with no traceback, beside the next leg's row" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": "19", "unknown": "the artifact bazel-bep-bz-bz-1 holds a bep.json that does not parse at line 1: OverflowError: '):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-2 //scripts/bz:bun_test", "status": "pass"}')"
+
+echo "case: a live read of a run in progress matches no job to a leg whose start is past year 9999, and the leg is UNKNOWN"
+# A job of a run in progress has no end yet (completed_at null), so its start and end would hold any
+# later start, one no date holds too. Such a start matches no job: the leg's unknown line names it
+# in seconds, and its tests print with no job. The leg is the one the case above of a start past
+# year 9999 reads offline.
+zipped "$far_store/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/16/zip)"
+answer "actions/runs/14" '{"id": 14, "run_attempt": 1}'
+answer "actions/runs/14/attempts/1/jobs?per_page=30" '{"jobs": [{"id": 301, "name": "bz / bz", "conclusion": null, "started_at": "2026-11-27T10:00:00Z", "completed_at": null, "steps": [{"name": "Run the reached bz targets with Bazel", "conclusion": null}]}]}'
+answer "actions/runs/14/artifacts?per_page=100" '{"artifacts": [{"id": 16, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 14 --root "$ws"
+check "a job with no end and a start of 99999999999999999: exits 1, naming the start in seconds, with no traceback, and prints the leg's row with no job" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": "14", "unknown": "the artifact bazel-bep-bz-bz-1 holds a bun_test target, and no job of the run whose name begins with the job it names ran when its Bazel command started (100000000000000.0 s from the epoch, outside the years 1 to 9999), so its tests are printed with no job"}$'):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": null, "file": "scripts/bz/c.test.ts", "job_id": null, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+
+# recorded <store> <artifact>...: for each artifact, its name and whether the store's artifacts.json
+# holds, as its refusal, the words the read printed after its name on its line.
+recorded() {
+  "$python" - "$1/artifacts.json" "$out" "${@:2}" <<'EOF'
+import json, sys
+
+inventory = json.load(open(sys.argv[1]))
+lines = [json.loads(line) for line in sys.argv[2].split("\n") if line.startswith("{")]
+for name in sys.argv[3:]:
+    printed = [line["unknown"].removeprefix(f"the artifact {name} ") for line in lines
+               if line.get("unknown", "").startswith(f"the artifact {name} ")]
+    print(name, (inventory.get(name) or {}).get("refusal") in printed)
+EOF
+}
+
+echo "case: a live read into a store it may not write names the store once, refuses each artifact by name, and writes nothing"
+# A store of mode 0555 lets the reader list and read it, not write it. Publishing the inventory
+# fails with PermissionError, so the job list is not written either (an offline read must never find
+# a job list without its inventory), and the read downloads nothing into the store. One run line
+# names the store, and the job's line says why its artifact is not read. Root writes the store
+# anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/42/zip)"
+  answer "actions/runs/16" '{"id": 16, "run_attempt": 1}'
+  answer "actions/runs/16/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/16/artifacts?per_page=100" '{"artifacts": [{"id": 42, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+  unwritable_store="$work/s-live-unwritable"
+  mkdir -p "$unwritable_store"
+  before=$(manifest "$unwritable_store")
+  chmod 0555 "$unwritable_store"
+  read_run_of 16 --store "$unwritable_store"
+  chmod 755 "$unwritable_store"
+  check "a store of mode 0555: exits 1, naming the store once and the artifact it does not download, with no traceback, and leaves the store empty" \
+    "$(is "$status:$(grep -c '^{"run": .*cannot keep this read' <<<"$out"):$(contains "$out" '^{"run": "16", "unknown": "the store .*/s-live-unwritable cannot keep this read.s inventory or job list (\[Errno 13\] Permission denied: '):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 is not downloaded: the store .*/s-live-unwritable cannot keep this read.s inventory (\[Errno 13\] Permission denied: .*), so this read changes nothing in it"'):$(contains "$out" Traceback):$(find "$unwritable_store" -mindepth 1 | wc -l)" 1:1:true:true:false:0)"
+  check "the empty store of mode 0555 after the read is the store before it" "$(is "$(manifest "$unwritable_store")" "$before")"
+fi
+
+echo "case: a live read whose store cannot keep its inventory leaves the store's job list as it was"
+# A store of mode 0555 holding an earlier read's jobs.json, which the reader may still write: the
+# inventory cannot be staged in the store, so the read must not write the job list either, or an
+# offline read would find a job list without its inventory. The file keeps its bytes, one run line
+# names the store, and the job's line says why its artifact is not read. Root writes the store
+# anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/45/zip)"
+  answer "actions/runs/18" '{"id": 18, "run_attempt": 1}'
+  answer "actions/runs/18/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/18/artifacts?per_page=100" '{"artifacts": [{"id": 45, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+  kept_jobs_store="$work/s-kept-jobs"
+  store "$kept_jobs_store" "$work/t-ok"
+  rm -rf "$kept_jobs_store/bun-test-reports-101"
+  cp "$kept_jobs_store/jobs.json" "$work/kept-jobs.json"
+  before=$(manifest "$kept_jobs_store")
+  chmod 0555 "$kept_jobs_store"
+  read_run_of 18 --store "$kept_jobs_store"
+  chmod 755 "$kept_jobs_store"
+  check "a store of mode 0555 with a writable jobs.json: exits 1, naming the store once and the artifact, with no traceback, and the job list keeps its bytes" \
+    "$(is "$status:$(grep -c '^{"run": .*cannot keep this read' <<<"$out"):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 is not downloaded: the store .*/s-kept-jobs cannot keep this read.s inventory (\[Errno 13\] Permission denied: .*), so this read changes nothing in it"'):$(contains "$out" Traceback):$(cmp -s "$work/kept-jobs.json" "$kept_jobs_store/jobs.json" && echo kept || echo changed)" 1:1:true:false:kept)"
+  check "the store of mode 0555 with a writable jobs.json after the read is the store before it, file by file" \
+    "$(is "$(manifest "$kept_jobs_store")" "$before")"
+fi
+
+echo "case: a live read that cannot remove an artifact's old files or a stale .partial refuses that artifact by name, and reads no old file"
+# The store's old copy of an artifact whose id changed, and the .partial directory a download cut
+# short left, each hold a directory of mode 0555 whose files the reader may not remove. The old copy
+# is moved aside before its removal, so its name holds no part of it, and no old file may stay to be
+# read as part of the new download: each artifact gets a refusal that names what remains, the store
+# records it, its job's line prints it, and no row prints. Root removes them anyway, so the case
+# needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/43/zip)"
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/44/zip)"
+  answer "actions/runs/17" '{"id": 17, "run_attempt": 1}'
+  answer "actions/runs/17/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 102 'ok / ok' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/17/artifacts?per_page=100" '{"artifacts": [{"id": 43, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}, {"id": 44, "name": "bun-test-reports-102", "expired": false, "size_in_bytes": 4096}]}'
+  stuck_store="$work/s-unremovable"
+  mkdir -p "$stuck_store/bun-test-reports-101/stuck" "$stuck_store/bun-test-reports-102.partial/stuck"
+  cp "$work/t-ok/bun-test-reports/packages/ok/test.xml"* "$stuck_store/bun-test-reports-101/stuck/"
+  cp "$work/t-ok/bun-test-reports/packages/ok/test.xml"* "$stuck_store/bun-test-reports-102.partial/stuck/"
+  printf '%s' '{"bun-test-reports-101": {"id": 41, "refusal": null}}' > "$stuck_store/artifacts.json"
+  old_copy=$(manifest "$stuck_store/bun-test-reports-101")
+  stale_partial=$(manifest "$stuck_store/bun-test-reports-102.partial")
+  chmod 0555 "$stuck_store/bun-test-reports-101/stuck" "$stuck_store/bun-test-reports-102.partial/stuck"
+  read_run_of 17 --store "$stuck_store"
+  find "$stuck_store" -type d -exec chmod 755 {} +
+  aside=$(find "$stuck_store" -maxdepth 1 -name 'bun-test-reports-101.*.partial')
+  check "an old copy and a stale .partial holding a directory of mode 0555: exits 1, refusing each artifact by name, naming what remains, with no row and no traceback, and the store's inventory records each refusal" \
+    "$(is "$status:$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be unpacked: its old copy, moved aside to .*/s-unremovable/bun-test-reports-101\..*\.partial, cannot be removed: \[Errno 13\] Permission denied: .*; what remains of it: bun-test-reports-101, bun-test-reports-101/stuck, '):$(contains "$out" '"job_id": 102, .*"report": null, "unknown": "the artifact bun-test-reports-102 could not be unpacked: the .*/s-unremovable/bun-test-reports-102\.partial an earlier download left cannot be removed: \[Errno 13\] Permission denied: .*; what remains of it: stuck, '):$(recorded "$stuck_store" bun-test-reports-101 bun-test-reports-102 | tr '\n' ' '):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback)" '1:true:true:bun-test-reports-101 True bun-test-reports-102 True :0:false')"
+  check "the old copy is whole where the refusal names it, the stale .partial as it was, and the store holds nothing else but what the read records" \
+    "$(is "$(manifest "$aside/bun-test-reports-101"):$(manifest "$stuck_store/bun-test-reports-102.partial"):$(manifest "$stuck_store" artifacts.json jobs.json "${aside#"$stuck_store/"}" bun-test-reports-102.partial)" "$old_copy:$stale_partial:dir .")"
+fi
+
+echo "case: a live read whose store cannot keep its inventory removes nothing from it, and an offline read after it still reads every run"
+# A store of mode 0555 holds a copy of job 101's artifact, five runs, that its artifacts.json vouches
+# for, and the run now lists another id for that artifact, which would replace the copy. The run
+# directory c is of mode 0555 too, as one the reader may not empty. The inventory cannot be saved,
+# so the read changes nothing: it refuses the artifact by name, leaves the copy whole, and an offline
+# read after it prints all five runs. Root writes the store anyway, so the case needs an
+# unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/51/zip)"
+  answer "actions/runs/20" '{"id": 20, "run_attempt": 1}'
+  answer "actions/runs/20/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/20/artifacts?per_page=100" '{"artifacts": [{"id": 51, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+  vouched_store="$work/s-vouched-unwritable"
+  store "$vouched_store" "$work/t-ok"
+  for run in a b c d e; do cp -r "$vouched_store/bun-test-reports-101/packages/ok" "$vouched_store/bun-test-reports-101/packages/$run"; done
+  rm -r "$vouched_store/bun-test-reports-101/packages/ok"
+  printf '%s' '{"bun-test-reports-101": {"id": 50, "refusal": null}}' > "$vouched_store/artifacts.json"
+  before=$(manifest "$vouched_store")
+  chmod 0555 "$vouched_store/bun-test-reports-101/packages/c" "$vouched_store"
+  read_run_of 20 --store "$vouched_store"
+  chmod 755 "$vouched_store" "$vouched_store/bun-test-reports-101/packages/c"
+  live_status=$status live_out=$out
+  read_store "$vouched_store"
+  check "a store of mode 0555 whose vouched copy the run lists anew: exits 1, refusing the artifact by name with no traceback, and an offline read after it prints all five runs and exits 0" \
+    "$(is "$live_status:$(contains "$live_out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 is not downloaded: the store .*/s-vouched-unwritable cannot keep this read.s inventory (\[Errno 13\] Permission denied: .*), so this read changes nothing in it"'):$(contains "$live_out" Traceback):$status:$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$out" || true)" 1:true:false:0:5)"
+  check "the store of mode 0555 with a vouched copy after the read is the store before it, file by file" \
+    "$(is "$(manifest "$vouched_store")" "$before")"
+fi
+
+echo "case: a live read of a store it may search but not list looks up each artifact it knows, and an offline read after it still reads every run"
+# A store of mode 0111 holds a copy of job 101's artifact, four runs, that its artifacts.json vouches
+# for at the id the run still lists. The read cannot list the store, so it looks the artifact up by
+# name: the copy is there and good, so nothing is downloaded or removed, and the read prints its
+# runs. One run line names the store it cannot list, one that it cannot keep this read. The offline
+# read after it prints all four runs. Root lists the store anyway, so the case needs an
+# unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/52/zip)"
+  answer "actions/runs/21" '{"id": 21, "run_attempt": 1}'
+  answer "actions/runs/21/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/21/artifacts?per_page=100" '{"artifacts": [{"id": 52, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+  searchable_store="$work/s-searchable-live"
+  store "$searchable_store" "$work/t-ok"
+  for run in a b c d; do cp -r "$searchable_store/bun-test-reports-101/packages/ok" "$searchable_store/bun-test-reports-101/packages/$run"; done
+  rm -r "$searchable_store/bun-test-reports-101/packages/ok"
+  printf '%s' '{"bun-test-reports-101": {"id": 52, "refusal": null}}' > "$searchable_store/artifacts.json"
+  before=$(manifest "$searchable_store")
+  chmod 0111 "$searchable_store"
+  read_run_of 21 --store "$searchable_store"
+  chmod 755 "$searchable_store"
+  live_status=$status live_out=$out
+  read_store "$searchable_store"
+  check "a live read of a store of mode 0111 whose copy the run lists at the same id: exits 1 on the store's two run lines alone, with no traceback, prints all four runs, and an offline read after it prints them and exits 0" \
+    "$(is "$live_status:$(grep -c '"unknown"' <<<"$live_out" || true):$(contains "$live_out" '^{"run": "21", "unknown": "the store .*/s-searchable-live cannot be listed (\[Errno 13\] Permission denied: '):$(contains "$live_out" '^{"run": "21", "unknown": "the store .*/s-searchable-live cannot keep this read.s inventory or job list (\[Errno 13\] Permission denied: '):$(contains "$live_out" Traceback):$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$live_out" || true):$status:$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$out" || true)" 1:2:true:true:false:4:0:4)"
+  check "the store of mode 0111 after the live read is the store before it, file by file" \
+    "$(is "$(manifest "$searchable_store")" "$before")"
+fi
+
+echo "case: a live read of a store it may write but not list keeps a good copy of an expired artifact usable"
+# A store of mode 0311 lets the reader search and write it, not list it. Its copy of job 101's
+# artifact, three runs, is good, and the run now lists that artifact as expired. The read looks the
+# artifact up by name and finds the copy, so the inventory it saves refuses nothing: a live read
+# after the store can be listed again, and an offline one, print all three runs. Root lists the
+# store anyway, so the case needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  answer "actions/runs/22" '{"id": 22, "run_attempt": 1}'
+  answer "actions/runs/22/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/22/artifacts?per_page=100" '{"artifacts": [{"id": 53, "name": "bun-test-reports-101", "expired": true, "size_in_bytes": 4096}]}'
+  expired_store="$work/s-expired-unlisted"
+  store "$expired_store" "$work/t-ok"
+  for run in a b c; do cp -r "$expired_store/bun-test-reports-101/packages/ok" "$expired_store/bun-test-reports-101/packages/$run"; done
+  rm -r "$expired_store/bun-test-reports-101/packages/ok"
+  printf '%s' '{"bun-test-reports-101": {"id": 53, "refusal": null}}' > "$expired_store/artifacts.json"
+  before=$(manifest "$expired_store" artifacts.json jobs.json)
+  chmod 0311 "$expired_store"
+  read_run_of 22 --store "$expired_store"
+  chmod 755 "$expired_store"
+  unlisted_status=$status unlisted_out=$out
+  kept=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1]))["bun-test-reports-101"])' "$expired_store/artifacts.json")
+  after=$(manifest "$expired_store" artifacts.json jobs.json)
+  read_run_of 22 --store "$expired_store"
+  live_status=$status live_out=$out
+  read_store "$expired_store"
+  check "a live read of a store of mode 0311 with a good copy of an expired artifact: exits 1 on the store's run line alone, with no traceback, records the copy usable, and later live and offline reads print all three runs and exit 0" \
+    "$(is "$unlisted_status:$(grep -c '"unknown"' <<<"$unlisted_out" || true):$(contains "$unlisted_out" '^{"run": "22", "unknown": "the store .*/s-expired-unlisted cannot be listed (\[Errno 13\] Permission denied: '):$(contains "$unlisted_out" Traceback):$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$unlisted_out" || true):$kept:$live_status:$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$live_out" || true):$status:$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$out" || true)" "1:1:true:false:3:{'id': 53, 'refusal': None}:0:3:0:3")"
+  check "the store of mode 0311 after the read is the store before it but for what the read records, file by file" "$(is "$after" "$before")"
+fi
+
+echo "case: an artifact a store it may not list cannot look up keeps the record the store had, and a later read that reaches it reads its run"
+# A store of mode 0311 holds job 101's artifact as a symbolic link to a copy under a directory of
+# mode 000, and the run now lists that artifact as expired. The read cannot list the store, and the
+# artifact's own lookup fails with PermissionError, so the read decides nothing about it: its job's
+# line names the lookup and the error, and the inventory keeps the record the store had. Once the
+# copy can be reached, an offline read prints its run. Root reaches the copy anyway, so the case
+# needs an unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  answer "actions/runs/26" '{"id": 26, "run_attempt": 1}'
+  answer "actions/runs/26/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/26/artifacts?per_page=100" '{"artifacts": [{"id": 57, "name": "bun-test-reports-101", "expired": true, "size_in_bytes": 4096}]}'
+  unseen_store="$work/s-unseen-entry"
+  store "$unseen_store" "$work/t-ok"
+  mkdir -p "$work/unseen-copy"
+  mv "$unseen_store/bun-test-reports-101" "$work/unseen-copy/leg"
+  ln -s "$work/unseen-copy/leg" "$unseen_store/bun-test-reports-101"
+  printf '%s' '{"bun-test-reports-101": {"id": 57, "refusal": null}}' > "$unseen_store/artifacts.json"
+  before=$(manifest "$unseen_store" artifacts.json jobs.json):$(manifest "$work/unseen-copy")
+  chmod 000 "$work/unseen-copy"
+  chmod 0311 "$unseen_store"
+  read_run_of 26 --store "$unseen_store"
+  chmod 755 "$unseen_store" "$work/unseen-copy"
+  unseen_status=$status unseen_out=$out
+  kept=$("$python" -c 'import json, sys; print(json.load(open(sys.argv[1]))["bun-test-reports-101"])' "$unseen_store/artifacts.json")
+  after=$(manifest "$unseen_store" artifacts.json jobs.json):$(manifest "$work/unseen-copy")
+  read_store "$unseen_store"
+  check "a store of mode 0311 whose artifact link the read cannot follow: exits 1, naming the store and the artifact's lookup, with no traceback, keeps the record it had, and an offline read that reaches the copy prints its run and exits 0" \
+    "$(is "$unseen_status:$(grep -c '"unknown"' <<<"$unseen_out" || true):$(contains "$unseen_out" '^{"run": "26", "unknown": "the store .*/s-unseen-entry cannot be listed (\[Errno 13\] Permission denied: '):$(contains "$unseen_out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 cannot be looked up in the store .*/s-unseen-entry: \[Errno 13\] Permission denied: '):$(contains "$unseen_out" Traceback):$kept:$status:$(grep -c '"job_id": 101, .*"status": "pass"' <<<"$out" || true)" "1:2:true:true:false:{'id': 57, 'refusal': None}:0:1")"
+  check "the store and the copy its link names after the read are as they were but for what the read records, file by file" "$(is "$after" "$before")"
+fi
+
+echo "case: a stale .partial whose entry vanishes as the reader removes it is removed whole on every Python, and no stale file is read"
+# A .partial directory a download cut short left holds three stale runs. Another reader removes
+# entries of it while this one does: an observer around the reader's CLI unlinks the other files of
+# the first directory the removal unlinks a file in, just before that unlink, and writes their names
+# to a marker file. Python 3.12's rmtree stops at the vanished entry, 3.13's goes on; the reader
+# removes what is left either way, so the new download holds no stale run, on every Python.
+zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/54/zip)"
+answer "actions/runs/23" '{"id": 23, "run_attempt": 1}'
+answer "actions/runs/23/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+answer "actions/runs/23/artifacts?per_page=100" '{"artifacts": [{"id": 54, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+vanished_partial_store="$work/s-vanished-partial"
+mkdir -p "$vanished_partial_store/bun-test-reports-101.partial/packages"
+for run in stale-a stale-b stale-c; do
+  cp -r "$work/t-ok/bun-test-reports/packages/ok" "$vanished_partial_store/bun-test-reports-101.partial/packages/$run"
+done
+cat > "$work/vanish-during-removal.py" <<'EOF'
+# shutil reads at import whether os.unlink takes dir_fd, and walks with file descriptors only if it
+# does: it is imported here, before the patch, so rmtree keeps the walk the reader's removal has.
+import os, runpy, shutil, stat, sys
+
+marker = sys.argv[1]
+unlink = os.unlink
+pending = True
+
+
+def vanish_siblings(path, *, dir_fd=None):
+    global pending
+    if pending and dir_fd is not None:
+        pending = False
+        vanished = [name for name in os.listdir(dir_fd)
+                    if name != path and not stat.S_ISDIR(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode)]
+        for name in vanished:
+            unlink(name, dir_fd=dir_fd)
+        with open(marker, "w") as file:
+            file.write("".join(f"{name}\n" for name in vanished))
+    return unlink(path, dir_fd=dir_fd)
+
+
+os.unlink = vanish_siblings
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+EOF
+set +e
+out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" -B "$work/vanish-during-removal.py" "$work/vanished.txt" \
+  "$reader" 23 --repo acme/repo --store "$vanished_partial_store" 2>&1)
+status=$?
+set -e
+check "a stale .partial two of whose files vanish as it is removed: exits 0 with the download's one run, no stale run, no traceback, and no .partial left" \
+  "$(is "$status:$(unknowns):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" stale-):$(contains "$out" Traceback):$([ -e "$vanished_partial_store/bun-test-reports-101.partial" ] && echo kept || echo removed):$([ -f "$work/vanished.txt" ] && wc -l < "$work/vanished.txt" || echo none)" 0:0:1:false:false:removed:2)"
+
+echo "case: a stale .partial that is a symbolic link is removed as a link, never what it names"
+# A .partial a download cut short left can be a symbolic link to a directory outside the store. The
+# reader removes the link itself, as it removes a file, and downloads the artifact; the directory
+# the link named keeps every file.
+zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/55/zip)"
+answer "actions/runs/24" '{"id": 24, "run_attempt": 1}'
+answer "actions/runs/24/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+answer "actions/runs/24/artifacts?per_page=100" '{"artifacts": [{"id": 55, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+linked_partial_store="$work/s-linked-partial"
+mkdir -p "$linked_partial_store" "$work/partial-target/packages"
+cp -r "$work/t-ok/bun-test-reports/packages/ok" "$work/partial-target/packages/stale"
+ln -s "$work/partial-target" "$linked_partial_store/bun-test-reports-101.partial"
+target_before=$(manifest "$work/partial-target")
+read_run_of 24 --store "$linked_partial_store"
+check "a .partial that is a link to a directory: exits 0 with the download's one run, no traceback, the link removed and the directory it named whole" \
+  "$(is "$status:$(unknowns):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" stale):$(contains "$out" Traceback):$([ -L "$linked_partial_store/bun-test-reports-101.partial" ] && echo kept || echo removed):$(is "$(manifest "$work/partial-target")" "$target_before")" 0:0:1:false:false:removed:true)"
+
+echo "case: a temporary file the reader cannot make is named as that, not as a gh that could not start"
+# The reader keeps gh's standard error in a temporary file. An observer around the reader's CLI sets
+# Python's temporary directory, for this read alone, to a directory of mode 0555, where the file
+# cannot be made: the artifact's refusal names the temporary file and the error, the store records
+# it, and nothing else in the store changes. Root writes the directory anyway, so the case needs an
+# unprivileged user, as CI's runner is.
+if [ "$(id -u)" = 0 ]; then
+  check "runs as an unprivileged user, which this case needs" false
+else
+  zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/56/zip)"
+  answer "actions/runs/25" '{"id": 25, "run_attempt": 1}'
+  answer "actions/runs/25/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+  answer "actions/runs/25/artifacts?per_page=100" '{"artifacts": [{"id": 56, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+  no_temp_store="$work/s-no-temp"
+  mkdir -p "$no_temp_store" "$work/unwritable-temp"
+  before=$(manifest "$no_temp_store" artifacts.json jobs.json)
+  chmod 0555 "$work/unwritable-temp"
+  set +e
+  out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" -B -c '
+import runpy, sys, tempfile
+
+tempfile.tempdir = sys.argv[1]
+sys.argv = sys.argv[2:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+' "$work/unwritable-temp" "$reader" 25 --repo acme/repo --store "$no_temp_store" 2>&1)
+  status=$?
+  set -e
+  chmod 755 "$work/unwritable-temp"
+  check "a temporary directory of mode 0555: exits 1, naming the temporary file and the error on the job's line, not gh, with no traceback, and the store records that refusal" \
+    "$(is "$status:$(unknowns):$(contains "$out" '"job_id": 101, .*"report": null, "unknown": "the artifact bun-test-reports-101 could not be downloaded: the temporary file for gh.s errors cannot be made: \[Errno 13\] Permission denied: .*/unwritable-temp'):$(contains "$out" 'gh could not start'):$(contains "$out" Traceback):$(recorded "$no_temp_store" bun-test-reports-101)" '1:1:true:false:false:bun-test-reports-101 True')"
+  check "the store after the read is the store before it but for what the read records, file by file" \
+    "$(is "$(manifest "$no_temp_store" artifacts.json jobs.json)" "$before")"
+fi
 
 echo "case: a job list that cannot be read, or a gh that cannot start, makes the whole run UNKNOWN"
 rm -f "$(answer_file "actions/runs/7/attempts/2/jobs?per_page=30")"
@@ -1187,5 +2394,327 @@ status=$?
 set -e
 check "no gh on PATH: exits 1 with the run line, and no traceback" \
   "$(is "$status:$(contains "$out" '"run": "7", "unknown": "the run.s jobs or artifacts could not be read: gh could not start: '):$(contains "$out" Traceback)" 1:true:false)"
+
+# The cases below read runs 9 to 13 through the gh stand-in, into stores of their own: which members
+# of an archive the reader unpacks and the bounds it holds them to, and which refused, missing or
+# cached artifacts the store's inventory keeps UNKNOWN or usable.
+bz_jobs='{"jobs": [{"id": 301, "name": "bz / bz", "conclusion": "failure", "started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z", "steps": [{"name": "Run the reached bz targets with Bazel", "conclusion": "failure"}]}]}'
+answer "actions/runs/9" '{"id": 9, "run_attempt": 1}'
+answer "actions/runs/9/attempts/1/jobs?per_page=30" "$bz_jobs"
+archive_source="$work/archive-source"
+archive_zip="$(answer_file actions/artifacts/20/zip)"
+# A Go target's testlogs, which no read unpacks: a test.log of 65 MiB, above the bound, and a test.xml
+# that is no bun report. Built once; archive_with_go_log adds a leg's files to a copy of it.
+go_log_zip="$work/go-log.zip"
+"$python" - "$go_log_zip" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    with z.open("testlogs/packages/go/go_test/test.log", "w") as log:
+        for _ in range(65):
+            log.write(b"x" * (1024 * 1024))
+    z.writestr("testlogs/packages/go/go_test/test.xml", "<not-a-bun-report/>")
+EOF
+archive_with_go_log() { # archive_with_go_log <dir> <zip>: the Go target's testlogs and, as zipped adds them, <dir>'s files
+  cp "$go_log_zip" "$2"
+  zipped "$1" "$2" a
+}
+padded_zip() { # padded_zip <dir> <zip> <member name>...: zipped, deflated, each member of those names padded to 32 MiB
+  "$python" - "$@" <<'EOF'
+import sys, zipfile
+from pathlib import Path
+source, archive, names = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+    for path in sorted(source.rglob("*")):
+        if not path.is_file():
+            continue
+        with z.open(path.relative_to(source).as_posix(), "w") as member:
+            data = path.read_bytes()
+            member.write(data)
+            if path.name in names:
+                remaining = 32 * 1024 * 1024 - len(data)
+                while remaining:
+                    chunk = min(remaining, 1024 * 1024)
+                    member.write(b" " * chunk)
+                    remaining -= chunk
+EOF
+}
+archive_refusal() { # archive_refusal <reason> <artifact id>: the shared failed-artifact fixture
+  case "$1" in
+    download) rm -f "$(answer_file "actions/artifacts/$2/zip")"; expired=false; listed=4096; reason='could not be downloaded: gh: Server Error' ;;
+    unpack) printf 'not a zip' > "$(answer_file "actions/artifacts/$2/zip")"; expired=false; listed=4096; reason='could not be unpacked: File is not a zip file' ;;
+    expired) expired=true; listed=4096; reason='is expired' ;;
+    listed) expired=false; listed=67108865; reason='is not downloaded: the run lists it at 67,108,865 bytes' ;;
+  esac
+}
+# The leg most of the cases below download, a bun_test target beside a Go target; and run 10, which
+# the cases of known legs read: a job of bz, and that leg as its artifact 22. Each case writes the
+# artifact list it reads.
+bazel_store "$archive_source/mixed" //scripts/bz:bun_test=PASSED //packages/go:go_test=PASSED
+answer "actions/runs/10" '{"id": 10, "run_attempt": 1}'
+answer "actions/runs/10/attempts/1/jobs?per_page=30" "$bz_jobs"
+zipped "$archive_source/mixed/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/22/zip)"
+
+echo "case: a bounded Go-only BEP reads without unpacking its oversized unrelated testlogs"
+bazel_store "$archive_source/go" //packages/go:go_test=PASSED
+archive_with_go_log "$archive_source/go/bazel-bep-bz-bz-1" "$archive_zip"
+answer "actions/runs/9/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 20, \"name\": \"bazel-bep-bz-bz-1\", \"expired\": false, \"size_in_bytes\": $(stat -c '%s' "$archive_zip")}]}"
+read_run_of 9 --store "$work/s-archive-go" --root "$ws"
+check "Go-only archive: exits 0 without extracting unrelated testlogs" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true):$([ ! -e "$work/s-archive-go/bazel-bep-bz-bz-1/testlogs" ] && echo absent || echo extracted)" 0:0:absent)"
+
+echo "case: a mixed leg reads Bun's bounded report beside oversized Go logs"
+archive_with_go_log "$archive_source/mixed/bazel-bep-bz-bz-1" "$archive_zip"
+answer "actions/runs/9/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 20, \"name\": \"bazel-bep-bz-bz-1\", \"expired\": false, \"size_in_bytes\": $(stat -c '%s' "$archive_zip")}]}"
+read_run_of 9 --store "$work/s-archive-mixed" --root "$ws" --require-file scripts/bz/c.test.ts
+check "mixed archive: reads Bun rows beside oversized Go logs" \
+  "$(is "$status:$(unknowns):$(contains "$(row 'c passes')" '"file": "scripts/bz/c.test.ts".*"status": "pass"'):$([ ! -e "$work/s-archive-mixed/bazel-bep-bz-bz-1/testlogs/packages/go" ] && echo absent || echo extracted)" 0:0:true:absent)"
+
+echo "case: discarding unrelated logs never hides a missing Bun report or missing BEP"
+bazel_store "$archive_source/no-report" //scripts/bz:bun_test=PASSED //packages/go:go_test=PASSED
+rm "$archive_source/no-report/bazel-bep-bz-bz-1/testlogs/scripts/bz/bun_test/test.xml"
+archive_with_go_log "$archive_source/no-report/bazel-bep-bz-bz-1" "$archive_zip"
+answer "actions/runs/9/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 20, \"name\": \"bazel-bep-bz-bz-1\", \"expired\": false, \"size_in_bytes\": $(stat -c '%s' "$archive_zip")}]}"
+read_run_of 9 --store "$work/s-archive-no-report" --root "$ws" --require-file scripts/bz/c.test.ts
+check "selected report absent: exits 1 for the report and required file" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'clause 2: it has no report: the artifact holds no testlogs/scripts/bz/bun_test/test.xml'):$(contains "$out" 'required file scripts/bz/c.test.ts')" 1:2:true:true)"
+rm "$archive_source/no-report/bazel-bep-bz-bz-1/bep.json"
+archive_with_go_log "$archive_source/no-report/bazel-bep-bz-bz-1" "$archive_zip"
+read_run_of 9 --store "$work/s-archive-no-bep" --root "$ws"
+check "selected BEP absent: exits 1 naming the artifact" \
+  "$(is "$status:$(contains "$out" 'the artifact bazel-bep-bz-bz-1 holds no bep.json')" 1:true)"
+
+echo "case: Bazel metadata and selected reports share the extraction bound"
+metadata_zip="$(answer_file actions/artifacts/21/zip)"
+"$python" - "$metadata_zip" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    with z.open("bep.json", "w") as bep:
+        for _ in range(64):
+            bep.write(b" " * (1024 * 1024))
+        bep.write(b"\n")
+EOF
+answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 21, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 9 --store "$work/s-archive-metadata-bound" --root "$ws"
+check "oversized BEP: exits 1 before reading it" \
+  "$(is "$status:$(contains "$out" 'its members unpack to 67,108,865 bytes, above the bound of 67,108,864 bytes'):$(contains "$out" Traceback)" 1:true:false)"
+bazel_store "$archive_source/aggregate" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+padded_zip "$archive_source/aggregate/bazel-bep-bz-bz-1" "$archive_zip" test.xml
+answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 20, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 9 --store "$work/s-archive-aggregate-bound" --root "$ws"
+check "selected files together exceed the bound: exits 1 without publishing reports" \
+  "$(is "$status:$(contains "$out" 'its members unpack to .*above the bound of 67,108,864 bytes'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
+read_bazel "$work/s-archive-aggregate-bound"
+check "selected files refused by the bound: still UNKNOWN offline" \
+  "$(is "$status:$(contains "$out" 'the artifact bazel-bep-bz-bz-1 is not unpacked: its members unpack to .*above the bound of 67,108,864 bytes')" 1:true)"
+
+echo "case: unrelated Bazel members still count toward the zip member bound"
+answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 20, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+"$python" - "$archive_zip" <<'EOF'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for number in range(10_001):
+        z.writestr(f"testlogs/unrelated/{number}", b"")
+EOF
+read_run_of 9 --store "$work/s-archive-member-bound" --root "$ws"
+check "Bazel member bound: exits 1 before selecting reader files" \
+  "$(is "$status:$(contains "$out" 'it holds 10,001 members, above the bound of 10,000')" 1:true)"
+
+echo "case: known failed legs stay UNKNOWN offline even when another leg has the required file"
+for refusal in download unpack expired listed; do
+  archive_refusal "$refusal" 23
+  answer "actions/runs/10/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 22, \"name\": \"bazel-bep-bz-bz-1\", \"expired\": false, \"size_in_bytes\": 4096}, {\"id\": 23, \"name\": \"bazel-bep-bz-bz-2\", \"expired\": $expired, \"size_in_bytes\": $listed}]}"
+  refused_store="$work/s-archive-refused-$refusal"
+  read_run_of 10 --store "$refused_store" --root "$ws" --require-file scripts/bz/c.test.ts
+  check "known leg $refusal: live UNKNOWN despite another leg's required-file row" \
+    "$(is "$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(contains "$(row 'c passes')" '"status": "pass"')" 1:1:true:true)"
+  read_bazel "$refused_store" --require-file scripts/bz/c.test.ts
+  check "known leg $refusal: offline preserves its refusal despite another leg's row" \
+    "$(is "$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(contains "$(row 'c passes')" '"status": "pass"')" 1:1:true:true)"
+done
+
+echo "case: a known successful leg that disappears or leaves only a partial directory is UNKNOWN offline"
+zipped "$archive_source/mixed/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/23/zip)"
+answer "actions/runs/10/artifacts?per_page=100" '{"artifacts": [{"id": 22, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}, {"id": 23, "name": "bazel-bep-bz-bz-2", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 10 --store "$work/s-archive-disappeared" --root "$ws"
+seed_status=$status
+mv "$work/s-archive-disappeared/bazel-bep-bz-bz-2" "$work/s-archive-disappeared/bazel-bep-bz-bz-2.partial"
+read_bazel "$work/s-archive-disappeared" --require-file scripts/bz/c.test.ts
+check "known leg missing offline: partial reports do not replace its missing evidence" \
+  "$(is "$seed_status:$status:$(unknowns):$(contains "$out" 'the artifact bazel-bep-bz-bz-2 is missing from the store'):$(grep -c '"name": "c passes"' <<<"$out")" 0:1:1:true:1)"
+
+echo "case: an unsuccessful replacement cannot reuse a formerly successful artifact"
+zipped "$archive_source/mixed/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/23/zip)"
+for refusal in download unpack expired listed; do
+  replacement_store="$work/s-archive-replacement-$refusal"
+  answer "actions/runs/10/artifacts?per_page=100" '{"artifacts": [{"id": 22, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}, {"id": 23, "name": "bazel-bep-bz-bz-2", "expired": false, "size_in_bytes": 4096}]}'
+  read_run_of 10 --store "$replacement_store" --root "$ws"
+  seed_status=$status
+  archive_refusal "$refusal" 24
+  answer "actions/runs/10/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 22, \"name\": \"bazel-bep-bz-bz-1\", \"expired\": false, \"size_in_bytes\": 4096}, {\"id\": 24, \"name\": \"bazel-bep-bz-bz-2\", \"expired\": $expired, \"size_in_bytes\": $listed}]}"
+  read_run_of 10 --store "$replacement_store" --root "$ws" --require-file scripts/bz/c.test.ts
+  check "replacement $refusal: live refuses the new artifact instead of reading old rows" \
+    "$(is "$seed_status:$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(grep -c '"name": "c passes"' <<<"$out")" 0:1:1:true:1)"
+  # Stale files may survive a refusal or be restored by a user; they are still not evidence.
+  mkdir -p "$replacement_store/bazel-bep-bz-bz-2"
+  cp -r "$replacement_store/bazel-bep-bz-bz-1/." "$replacement_store/bazel-bep-bz-bz-2/"
+  read_bazel "$replacement_store" --require-file scripts/bz/c.test.ts
+  check "replacement $refusal: offline refusal wins over stale complete reports" \
+    "$(is "$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(grep -c '"name": "c passes"' <<<"$out")" 1:1:true:1)"
+done
+
+echo "case: wrapper artifact download failures also remain UNKNOWN offline"
+answer "actions/runs/11" '{"id": 11, "run_attempt": 1}'
+answer "actions/runs/11/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes)]}"
+answer "actions/runs/11/artifacts?per_page=100" '{"artifacts": [{"id": 25, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 11 --store "$work/s-archive-wrapper-refusal"
+read_store "$work/s-archive-wrapper-refusal"
+check "wrapper refusal offline: keeps the failed download reason for its job" \
+  "$(is "$status:$(contains "$out" '"job_id": 101, .*the artifact bun-test-reports-101 could not be downloaded: gh: Server Error'):$(contains "$out" Traceback)" 1:true:false)"
+
+echo "case: the downloaded bytes are bounded even when the listed compressed size is wrong"
+"$python" - "$(answer_file actions/artifacts/26/zip)" <<'EOF'
+import sys
+with open(sys.argv[1], "wb") as archive:
+    archive.truncate(64 * 1024 * 1024 + 1)
+EOF
+answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 26, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 9 --store "$work/s-archive-download-bound" --root "$ws"
+check "compressed download bound: exits 1 when the bytes exceed the listed size and bound" \
+  "$(is "$status:$(contains "$out" 'its download holds more than the bound of 67,108,864 bytes'):$(contains "$out" Traceback)" 1:true:false)"
+
+echo "case: successful legacy and tracked caches outlive remote expiry and omission"
+answer "actions/runs/12" '{"id": 12, "run_attempt": 1}'
+answer "actions/runs/12/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg / pkg' 2026-11-27T10:00:00Z yes), {\"id\": 301, \"name\": \"bz / bz\", \"conclusion\": \"success\", \"started_at\": \"2026-11-27T10:00:00Z\", \"completed_at\": \"2026-11-27T10:10:00Z\", \"steps\": []}]}"
+for cache in legacy tracked; do
+  for remote in expired omitted; do
+    retained_store="$work/s-archive-retained-$cache-$remote"
+    if [ "$cache" = legacy ]; then
+      mkdir -p "$retained_store"
+      cp -r "$archive_source/mixed/bazel-bep-bz-bz-1" "$retained_store/"
+      cp -r "$work/t-ok/bun-test-reports" "$retained_store/bun-test-reports-101"
+    else
+      zipped "$work/t-ok/bun-test-reports" "$(answer_file actions/artifacts/27/zip)"
+      zipped "$archive_source/mixed/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/28/zip)"
+      answer "actions/runs/12/artifacts?per_page=100" '{"artifacts": [{"id": 27, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}, {"id": 28, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+      read_run_of 12 --store "$retained_store" --root "$ws" --require-file scripts/bz/c.test.ts --require-file packages/ok/src/ok.test.ts
+      check "tracked $remote: seed both successful cached artifacts" \
+        "$(is "$status:$(unknowns):$(contains "$(row passes)" '"status": "pass"'):$(contains "$(row 'c passes')" '"status": "pass"')" 0:0:true:true)"
+    fi
+    rm -f "$(answer_file actions/artifacts/27/zip)" "$(answer_file actions/artifacts/28/zip)"
+    if [ "$remote" = expired ]; then
+      answer "actions/runs/12/artifacts?per_page=100" '{"artifacts": [{"id": 27, "name": "bun-test-reports-101", "expired": true, "size_in_bytes": 4096}, {"id": 28, "name": "bazel-bep-bz-bz-1", "expired": true, "size_in_bytes": 4096}]}'
+    else
+      answer "actions/runs/12/artifacts?per_page=100" '{"artifacts": []}'
+    fi
+    read_run_of 12 --store "$retained_store" --root "$ws" --require-file scripts/bz/c.test.ts --require-file packages/ok/src/ok.test.ts
+    check "$cache $remote: cached wrapper and Bazel rows remain usable live" \
+      "$(is "$status:$(unknowns):$(contains "$(row passes)" '"status": "pass"'):$(contains "$(row 'c passes')" '"status": "pass"')" 0:0:true:true)"
+    read_bazel "$retained_store" --require-file scripts/bz/c.test.ts --require-file packages/ok/src/ok.test.ts
+    check "$cache $remote: cached wrapper and Bazel rows remain usable offline" \
+      "$(is "$status:$(unknowns):$(contains "$(row passes)" '"status": "pass"'):$(contains "$(row 'c passes')" '"status": "pass"')" 0:0:true:true)"
+    if [ "$remote" = omitted ]; then
+      if [ "$cache" = legacy ]; then
+        answer "actions/runs/12/artifacts?per_page=100" '{"artifacts": [{"id": 27, "name": "bun-test-reports-101", "expired": true, "size_in_bytes": 4096}, {"id": 28, "name": "bazel-bep-bz-bz-1", "expired": true, "size_in_bytes": 4096}]}'
+        read_run_of 12 --store "$retained_store" --root "$ws" --require-file scripts/bz/c.test.ts --require-file packages/ok/src/ok.test.ts
+        check "legacy omission: a saved unknown id remains a usable cache when listed again" \
+          "$(is "$status:$(unknowns):$(contains "$(row passes)" '"status": "pass"'):$(contains "$(row 'c passes')" '"status": "pass"')" 0:0:true:true)"
+      fi
+      answer "actions/runs/12/artifacts?per_page=100" '{"artifacts": [{"id": 29, "name": "bun-test-reports-101", "expired": true, "size_in_bytes": 4096}, {"id": 30, "name": "bazel-bep-bz-bz-1", "expired": true, "size_in_bytes": 4096}]}'
+      read_run_of 12 --store "$retained_store" --root "$ws"
+      check "$cache omission: a later changed id cannot reuse retained files" \
+        "$(is "$status:$(unknowns):$(contains "$out" 'the artifact bun-test-reports-101 is expired'):$(contains "$out" 'the artifact bazel-bep-bz-bz-1 is expired'):$(grep -c '"status"' <<<"$out" || true)" 1:2:true:true:0)"
+    fi
+  done
+done
+
+echo "case: a remote expiry or omission never clears a prior refusal to reuse stale files"
+# It reads again the store the case above left for an expired replacement: its inventory refuses
+# bazel-bep-bz-bz-2, and it holds that leg's stale complete reports.
+for remote in expired omitted; do
+  if [ "$remote" = expired ]; then
+    answer "actions/runs/10/artifacts?per_page=100" '{"artifacts": [{"id": 22, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}, {"id": 24, "name": "bazel-bep-bz-bz-2", "expired": true, "size_in_bytes": 4096}]}'
+    reason='is expired'
+  else
+    answer "actions/runs/10/artifacts?per_page=100" '{"artifacts": [{"id": 22, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+    reason='is missing (the run lists no such artifact)'
+  fi
+  read_run_of 10 --store "$work/s-archive-replacement-expired" --root "$ws" --require-file scripts/bz/c.test.ts
+  check "prior refusal $remote: live does not reuse stale complete reports" \
+    "$(is "$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(grep -c '"name": "c passes"' <<<"$out")" 1:1:true:1)"
+  read_bazel "$work/s-archive-replacement-expired" --require-file scripts/bz/c.test.ts
+  check "prior refusal $remote: offline does not reuse stale complete reports" \
+    "$(is "$status:$(unknowns):$(contains "$out" "the artifact bazel-bep-bz-bz-2 $reason"):$(grep -c '"name": "c passes"' <<<"$out")" 1:1:true:1)"
+done
+
+echo "case: selective extraction preserves the report reader's pattern sidecar"
+bazel_store "$archive_source/pattern" //packages/bz:bun_test=FAILED
+printf '%s' 'not selected' > "$archive_source/pattern/$bz_xml.t"
+zipped "$archive_source/pattern/bazel-bep-bz-bz-1" "$archive_zip"
+answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 20, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 9 --store "$work/s-archive-pattern" --root "$ws"
+check "selected pattern sidecar: preserves unselected and todo classifications live" \
+  "$(is "$status:$(unknowns):$(contains "$(row 'outer > is skipped')" '"status": "unselected"'):$(contains "$(row 'is to do')" '"status": "todo"')" 0:0:true:true)"
+read_bazel "$work/s-archive-pattern"
+check "selected pattern sidecar: preserves unselected and todo classifications offline" \
+  "$(is "$status:$(unknowns):$(contains "$(row 'outer > is skipped')" '"status": "unselected"'):$(contains "$(row 'is to do')" '"status": "todo"')" 0:0:true:true)"
+padded_zip "$archive_source/pattern/bazel-bep-bz-bz-1" "$archive_zip" test.xml test.xml.t
+read_run_of 9 --store "$work/s-archive-pattern-bound" --root "$ws"
+check "pattern sidecar and report share the bound: refuses before publishing rows" \
+  "$(is "$status:$(contains "$out" 'its members unpack to .*above the bound of 67,108,864 bytes'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
+read_bazel "$work/s-archive-pattern-bound"
+check "pattern sidecar bound refusal: remains UNKNOWN offline" \
+  "$(is "$status:$(contains "$out" 'its members unpack to .*above the bound of 67,108,864 bytes'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
+
+echo "case: selective extraction does not depend on --root, so a store kept under one root reads under another"
+# The live read's root gives bun_test_x_test to a harness_test, so that read leaves the target out;
+# the offline read's root gives the name to a bun_test call, so it reads the target's report, which
+# the live read extracted all the same.
+mkdir -p "$work/root-bun-x/packages/bz"
+printf 'bun_test(name = "bun_test_x_test")\n' > "$work/root-bun-x/packages/bz/BUILD.bazel"
+bazel_store "$archive_source/root" //packages/bz:bun_test_x_test=FAILED
+mkdir -p "$archive_source/root/bazel-bep-bz-bz-1/testlogs/packages/bz/bun_test_x_test"
+cp "$testlogs/packages/bz/bun_test/test.xml" "$archive_source/root/bazel-bep-bz-bz-1/testlogs/packages/bz/bun_test_x_test/"
+zipped "$archive_source/root/bazel-bep-bz-bz-1" "$archive_zip"
+answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 20, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 9 --store "$work/s-archive-root" --root "$ws"
+check "live, under a root that gives the name to a harness_test: exits 0, printing nothing of the target" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
+read_bazel "$work/s-archive-root" --root "$work/root-bun-x"
+check "offline, under a root that gives the name to a bun_test call: reads its report, with no unknown line" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no'):$(row 'outer > inner > passes')" '0:0:false:{"attempt": 1, "file": "packages/bz/src/a.test.ts", "job_id": 301, "line": 4, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test_x_test", "status": "pass"}')"
+
+echo "case: a first live read stopped right after it writes the job list leaves its known leg UNKNOWN offline"
+# The reader's own CLI under an observer that ends the process with no cleanup (os._exit, as a kill
+# would) the moment its write of the store's jobs.json returns, before any download: the store
+# holds only what the read had published by then.
+cat > "$work/stop-after-jobs.py" <<'EOF'
+import os, pathlib, runpy, sys
+
+jobs_path = pathlib.Path(sys.argv[sys.argv.index("--store") + 1]) / "jobs.json"
+write_text = pathlib.Path.write_text
+
+
+def stop_after_jobs(path, *args, **kwargs):
+    written = write_text(path, *args, **kwargs)
+    if path == jobs_path:
+        os._exit(75)
+    return written
+
+
+pathlib.Path.write_text = stop_after_jobs
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+EOF
+answer "actions/runs/13" '{"id": 13, "run_attempt": 1}'
+answer "actions/runs/13/attempts/1/jobs?per_page=30" '{"jobs": []}'
+answer "actions/runs/13/artifacts?per_page=100" '{"artifacts": [{"id": 31, "name": "bazel-bep-pkg-unit-1", "expired": false, "size_in_bytes": 4096}]}'
+set +e
+PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" -B "$work/stop-after-jobs.py" "$reader" 13 \
+  --repo acme/repo --store "$work/s-stopped-first-read" --root "$ws"
+stopped_status=$?
+set -e
+read_bazel "$work/s-stopped-first-read"
+check "first read stopped after its job list: offline keeps its known leg UNKNOWN, not an empty exit 0" \
+  "$(is "$stopped_status:$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-pkg-unit-1 has not been unpacked, so the bun_test targets its leg ran are unknown"}$')" 75:1:1:true)"
 
 summary "bun_test_record.py, bun_test_run.py and bun_test_reports.py"
