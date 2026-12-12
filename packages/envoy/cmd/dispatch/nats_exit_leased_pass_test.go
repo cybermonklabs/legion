@@ -100,7 +100,7 @@ func TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledP
 		ids <- goroutinetest.ID()
 		// serveUntilStopped arms its exit deadline (armExit) before it returns, so armed holds it.
 		err := serveUntilStopped(ctx, signal, server, listener, service, database.Pool,
-			func(deadline time.Time) { armed <- deadline }, func() {}, func() {}, func() {}, afterDrainHooks{}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+			func(deadline time.Time) { armed <- deadline }, func() {}, func() {}, func() {}, noAfterDrain, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 		at := time.Now()
 		returned <- stopped{<-armed, err, at}
 	}()

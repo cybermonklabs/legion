@@ -408,7 +408,7 @@ func (c *CIRecords) Failed(head string, names ...string) {
 	c.t.Helper()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	key := delivery.CIHeadOf(Repo, head)
+	key := delivery.CIHeadOf(refs.Renames{}, Repo, head)
 	held, err := (delivery.CopiedCIRecords{}).Head(c.t.Context(), c.pool, key)
 	if err != nil {
 		c.t.Fatal(err)
@@ -467,7 +467,7 @@ func (c *CIRecords) Head(ctx context.Context, q store.Queryer, head delivery.CIH
 // Production head producers set their window gate; the harness upsert supplies its own issue.
 func (c *CIRecords) replay(head string) {
 	c.t.Helper()
-	key := delivery.CIHeadOf(Repo, head)
+	key := delivery.CIHeadOf(refs.Renames{}, Repo, head)
 	held, err := (delivery.CopiedCIRecords{}).Head(c.t.Context(), c.pool, key)
 	if err != nil {
 		c.t.Fatal(err)

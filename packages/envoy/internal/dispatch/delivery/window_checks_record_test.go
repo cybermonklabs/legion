@@ -232,7 +232,7 @@ func TestAHeadTheCopyDoesNotHoldMarksTheWindowsChecksUnread(t *testing.T) {
 			seedCIRevision(t, ctx, r.pool, ciTestRevision(ciTestHead(7402), 1,
 				[]cievidence.CheckRun{windowCopyRun(100, cievidence.RunCompleted, cievidence.ConclusionSuccess, 1)}))
 			if enrolled {
-				if err := EnrollCIHeads(ctx, r.pool, []CIHead{CIHeadOf("acme/widgets", "head-7")}, ciTestStart); err != nil {
+				if err := EnrollCIHeads(ctx, r.pool, []CIHead{CIHeadOf(refs.Renames{}, "acme/widgets", "head-7")}, ciTestStart); err != nil {
 					t.Fatal(err)
 				}
 			}

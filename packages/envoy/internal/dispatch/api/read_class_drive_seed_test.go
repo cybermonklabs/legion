@@ -63,9 +63,9 @@ const (
 	// fixed moment, so two reads of the roster answer alike.
 	driveSessionsJSON = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
-	// driveCIRun is the run the drive issue's check CI proves (k6) names, and driveCIRunID its one
-	// run at every commit, which GitHub lists passed (driveGitHub). Two stored open heads select
-	// one differing copy and one absent copy without replacing the old read-through fixture.
+	// driveCIRun is the run the drive issue's check CI proves (k6) names, and driveCIRunID the one
+	// run of it the copy of intake's CI record holds, failed, at driveCIHead. Two stored open heads
+	// select one head the copy holds and one it lacks, driveCIAbsentHead.
 	driveCIRun        = "drive-ci"
 	driveCIRunID      = 7001
 	driveCIHead       = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"

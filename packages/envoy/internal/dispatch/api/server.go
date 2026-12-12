@@ -772,8 +772,8 @@ type RouteMux interface {
 // connection (test_hooks_fanout.go), started here, also on lifetime. The returned Background's
 // Wait joins detached work, the hub, live sockets and their subscriptions, the relay and the test
 // hooks' listener. Call Wait after lifetime is cancelled and the initial HTTP drain wait ends,
-// before closing the database pool. Once HTTP has fully drained, call WaitDetached to join work
-// requests started after Wait returned, before closing the pool.
+// before closing the database pool. Once HTTP has fully drained, call AfterDrain before closing
+// the pool: it joins detached work, including work requests started after Wait returned.
 // ArmExit sets the deadline for agent subscriptions and queued publishes before the server
 // drains HTTP. Wait still joins the database work that prepares and settles delivery.
 //
@@ -785,7 +785,7 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 	s := register(mux, lifetime, deps)
 	return Background{
 		Wait:              s.waitBackground,
-		WaitDetached:      s.detached.Wait,
+		AfterDrain:        s.afterDrain,
 		ArmExit:           s.natsExit.arm,
 		ResumeDeliveries:  s.resumeOwedDeliveries,
 		EventHead:         s.eventFeedHead,
@@ -799,9 +799,8 @@ func Register(mux RouteMux, lifetime context.Context, deps Deps) Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
-	// WaitDetached joins keyed handlers, deliveries and other work detached from requests,
-	// including work started after Wait returned. Call it after HTTP has fully drained.
-	WaitDetached func()
+	// AfterDrain is the after-drain step Register describes, for shutdown (afterDrain).
+	AfterDrain func()
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
@@ -850,6 +849,13 @@ func (s *server) waitBackground() {
 	if s.testHooks != nil {
 		s.testHooks.wait()
 	}
+}
+
+// afterDrain joins detached work (keyed handlers, deliveries and other work detached from
+// requests), including work requests started after Wait returned. Shutdown calls it once HTTP has
+// fully drained, so no request is left to start more, and before closing the pool that work uses.
+func (s *server) afterDrain() {
+	s.detached.Wait()
 }
 
 // detachedFrom is ctx for work a request hands to the server's background work (detached.Go),

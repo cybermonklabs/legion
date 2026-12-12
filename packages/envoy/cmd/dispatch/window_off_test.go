@@ -93,7 +93,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	}
 	_, natsURL := testnats.Start(t)
 	if _, err := delivery.NewCIRevisions(nil, database.Pool, refs.Renames{}, nil, nil, nil).Apply(t.Context(), delivery.CIHeadRevision{
-		Head: delivery.CIHeadOf(windowOffRepo, windowOffHead), Revision: 1, Settled: true, Complete: true, RevisionAt: time.Now(),
+		Head: delivery.CIHeadOf(refs.Renames{}, windowOffRepo, windowOffHead), Revision: 1, Settled: true, Complete: true, RevisionAt: time.Now(),
 		Checks: []delivery.CopiedCheck{{CheckRun: cievidence.CheckRun{Name: "build", ID: 1, Status: "completed", Conclusion: "success"}}},
 	}); err != nil {
 		t.Fatalf("record a passing build for the pull request head in the copy of intake's CI record: %v", err)

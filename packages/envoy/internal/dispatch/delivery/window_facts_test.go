@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -339,7 +340,7 @@ func nextWindowCopyRevision(t *testing.T, ctx context.Context, pool *store.Pool,
 		where repo = 'acme/widgets' and head_sha = $1`, s.SHA).Scan(&revision); err != nil {
 		t.Fatal(err)
 	}
-	rev := CIHeadRevision{Head: CIHeadOf("acme/widgets", s.SHA), Revision: revision,
+	rev := CIHeadRevision{Head: CIHeadOf(refs.Renames{}, "acme/widgets", s.SHA), Revision: revision,
 		Settled: true, Complete: true, RevisionAt: ciTestStart.Add(time.Duration(revision) * time.Second)}
 	for _, run := range s.CheckRuns {
 		status := cievidence.RunCompleted

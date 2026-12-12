@@ -416,7 +416,9 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 // keyed by the window's spelling of the repository. A failure is the write's: the caller answers it
 // as ErrHeadNotStored, so the envelope is delivered again.
 func recordHeadWindowChecks(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
-	copyHead := CIHeadOf(head.Repo, head.HeadSHA)
+	// The row's repository is already its canonical name (upsertHeadUnderCanonicalName), so no rename
+	// pair applies.
+	copyHead := CIHeadOf(refs.Renames{}, head.Repo, head.HeadSHA)
 	if _, err := tx.Exec(ctx, ciHeadWindowLock, copyHead.Repo, copyHead.HeadSHA); err != nil {
 		return fmt.Errorf("take the window lock of %s@%s: %w", copyHead.Repo, copyHead.HeadSHA, err)
 	}

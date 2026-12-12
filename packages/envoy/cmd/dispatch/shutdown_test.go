@@ -85,6 +85,9 @@ const quickHTTPDrain = 200 * time.Millisecond
 // view names a session uuid.
 const streamedSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
+// noAfterDrain is the after-drain work of a row whose server has none: it returns at once.
+var noAfterDrain = func() {}
+
 func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -120,7 +123,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
 	err = serveUntilStopped(ctx, stop, server, listener, service, database.Pool,
-		arm, func() {}, func() {}, func() {}, afterDrainHooks{}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+		arm, func() {}, func() {}, func() {}, noAfterDrain, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 	if err != nil || armed.IsZero() {
 		t.Fatalf("shutdown returned error %v, arm received %v", err, armed)
 	}
@@ -651,7 +654,7 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 			close(entered)
 			<-release
 			background.Wait()
-		}, func() {}, func() {}, afterDrainHooks{}, nil, httpDrainBeforeDocuments, time.Time{}, shutdownProbes(0))
+		}, func() {}, func() {}, noAfterDrain, nil, httpDrainBeforeDocuments, time.Time{}, shutdownProbes(0))
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -667,9 +670,9 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	}
 }
 
-// A request can start detached work after the initial background wait returned. Shutdown joins
-// that work after the request answers, before deregistering or closing the pool, unless the
-// database stops answering during the join.
+// A request can start detached work after the initial background wait returned. Shutdown runs its
+// after-drain hook, which joins that work, once the request answers, and holds deregistration and
+// the pool's close until that hook returns, unless the database stops answering while it runs.
 func TestShutdownJoinsLateDetachedWorkAfterHTTPDrain(t *testing.T) {
 	t.Parallel()
 	t.Run("healthy drain", func(t *testing.T) {
@@ -721,22 +724,25 @@ func TestShutdownJoinsLateDetachedWorkAfterHTTPDrain(t *testing.T) {
 		backgroundReturned, joining, joined := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		deregistered, outboxStopped, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		stopOutbox := sync.OnceFunc(func() { close(outboxStopped) })
-		hooks := afterDrainHooks{
-			waitDetached: func() {
-				select {
-				case <-requestFinished:
-				default:
-					t.Error("the detached join began before the request finished")
-				}
-				select {
-				case <-recorderStarted:
-				default:
-					t.Error("the detached join began before the late recorder started")
-				}
-				close(joining)
-				<-recorderDone
-				close(joined)
-			},
+		var drains atomic.Int32
+		afterDrain := func() {
+			if drains.Add(1) != 1 {
+				t.Error("shutdown ran the after-drain hook more than once")
+				return
+			}
+			select {
+			case <-requestFinished:
+			default:
+				t.Error("shutdown ran the after-drain hook before the request finished")
+			}
+			select {
+			case <-recorderStarted:
+			default:
+				t.Error("shutdown ran the after-drain hook before the late recorder started")
+			}
+			close(joining)
+			<-recorderDone
+			close(joined)
 		}
 		t.Cleanup(func() {
 			letRequestFinish()
@@ -758,7 +764,7 @@ func TestShutdownJoinsLateDetachedWorkAfterHTTPDrain(t *testing.T) {
 					t.Errorf("the pool closed before deregistration: %v", err)
 				}
 				close(deregistered)
-			}, hooks, outboxStopped, quickHTTPDrain, exitDeadline, shutdownProbes(0))
+			}, afterDrain, outboxStopped, quickHTTPDrain, exitDeadline, shutdownProbes(0))
 		}()
 		drainEnds := start.Add(quickHTTPDrain)
 		fake.AwaitArmedAt(t, "the initial HTTP drain wait", drainEnds)
@@ -769,10 +775,8 @@ func TestShutdownJoinsLateDetachedWorkAfterHTTPDrain(t *testing.T) {
 			t.Fatal("the request finished before the initial background wait returned")
 		default:
 		}
-		select {
-		case <-joining:
-			t.Fatal("shutdown joined detached work with the request still held")
-		default:
+		if count := drains.Load(); count != 0 {
+			t.Fatalf("shutdown ran the after-drain hook %d times with the request still held, want none", count)
 		}
 
 		letRequestFinish()
@@ -809,6 +813,9 @@ func TestShutdownJoinsLateDetachedWorkAfterHTTPDrain(t *testing.T) {
 		stopOutbox()
 		testwait.Receive(t, "shutdown to return after the late work and outbox stopped", done)
 		testwait.Receive(t, "shutdown to deregister after joining the late detached work", deregistered)
+		if count := drains.Load(); count != 1 {
+			t.Errorf("shutdown ran the after-drain hook %d times, want once", count)
+		}
 		if _, err := database.Pool.Exec(context.Background(), "select 1"); err == nil {
 			t.Fatal("shutdown left the pool open after the late detached join")
 		}
@@ -826,33 +833,25 @@ func TestShutdownJoinsLateDetachedWorkAfterHTTPDrain(t *testing.T) {
 		joining, release, joined := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		deregistered, outboxStopped, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		letDetachedFinish := sync.OnceFunc(func() { close(release) })
-		hooks := afterDrainHooks{
-			waitDetached: func() {
-				relay.freeze()
-				close(joining)
-				<-release
-				close(joined)
-			},
+		afterDrain := func() {
+			relay.freeze()
+			close(joining)
+			<-release
+			close(joined)
 		}
 		t.Cleanup(letDetachedFinish)
 		go func() {
 			defer close(done)
 			shutdown(fake, server.Config, service, pool, func() {}, func() {}, func() {
 				close(deregistered)
-			}, hooks, outboxStopped, httpDrainBeforeDocuments, start.Add(stopGrace-shutdownExitReserve), bounds)
+			}, afterDrain, outboxStopped, httpDrainBeforeDocuments, start.Add(stopGrace-shutdownExitReserve), bounds)
 		}()
-		testwait.Receive(t, "the late detached join to begin", joining)
+		testwait.Receive(t, "the after-drain hook to begin the late detached join", joining)
 		awaitArmed := func(what string, at time.Time, failed int) {
 			t.Helper()
-			testwait.Until(t, what+" armed on the fake clock", func() ([]time.Time, bool) {
-				armed := fake.Armed()
-				select {
-				case <-done:
-					t.Fatalf("shutdown returned after %d failed probes, want %d", failed, silentProbes)
-				default:
-				}
-				return armed, slices.ContainsFunc(armed, at.Equal)
-			})
+			if awaitArmedUnlessReturned(t, fake, done, what+" armed on the fake clock", at) {
+				t.Fatalf("shutdown returned after %d failed probes, want %d", failed, silentProbes)
+			}
 		}
 		at := start
 		for failed := range silentProbes {
@@ -987,7 +986,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, afterDrainHooks{}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, noAfterDrain, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	// The fake stands at the shutdown's start. Once the outbox wait is armed, only the outbox
 	// stopping ends that wait while the fake clock is not moved.
@@ -1035,7 +1034,7 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, afterDrainHooks{}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, noAfterDrain, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
@@ -1195,7 +1194,7 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		// As main does: the stop of the intakes, which begins as ctx is cancelled, is what shutdown
 		// waits for beside the delivery sockets.
 		err := serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, afterDrainHooks{}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, noAfterDrain, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 		served <- err
 	}()
 	cancel()
@@ -1519,7 +1518,7 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server, documentService, pool, func() {}, func() {}, func() {}, afterDrainHooks{}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+		shutdown(fake, server, documentService, pool, func() {}, func() {}, func() {}, noAfterDrain, nil, httpDrainBeforeDocuments, exitDeadline, probes)
 	}()
 	// step waits until shutdown has armed a wait due at at, what it is, and moves the fake there; a
 	// shutdown that returned first fails the row at once.

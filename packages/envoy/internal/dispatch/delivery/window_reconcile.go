@@ -1866,7 +1866,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	recorded, err := recordWindowCopy(ctx, tx, r.ci, false, &started, repo.full, number, CIHeadOf(r.attributor.canonical(repo.full), head))
+	recorded, err := recordWindowCopy(ctx, tx, r.ci, false, &started, repo.full, number, CIHeadOf(r.attributor.renames, repo.full, head))
 	if err == nil {
 		err = tx.Commit(ctx)
 	}

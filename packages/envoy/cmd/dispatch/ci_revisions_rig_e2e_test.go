@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -195,7 +196,7 @@ func describeDurable(info *natsgo.ConsumerInfo) string {
 // copied is what the copy holds of head and of its check runs named go-checks.
 func (rig *revisionsRig) copied(t *testing.T, head cievidence.Head) delivery.CopiedHead {
 	t.Helper()
-	key := delivery.CIHeadOf(head.Owner+"/"+head.Repo, head.SHA)
+	key := delivery.CIHeadOf(refs.Renames{}, head.Owner+"/"+head.Repo, head.SHA)
 	copies, err := delivery.ReadCIHeadCopies(t.Context(), rig.database.Pool, []delivery.CIHead{key}, []string{revisionRunName})
 	if err != nil {
 		t.Fatalf("read the copy of %s: %v", head, err)

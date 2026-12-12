@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -554,7 +555,7 @@ func seedCopyOfEachHead(t *testing.T, ctx context.Context, conn *pgx.Conn, heads
 			at = *head.EventAt
 		}
 		result, err := delivery.ApplyCIHeadRevision(ctx, tx, delivery.CIHeadRevision{
-			Head: delivery.CIHeadOf(head.Repo, head.HeadSHA), Revision: 1, Settled: true, Complete: true, RevisionAt: at,
+			Head: delivery.CIHeadOf(refs.Renames{}, head.Repo, head.HeadSHA), Revision: 1, Settled: true, Complete: true, RevisionAt: at,
 			Checks: []delivery.CopiedCheck{{CheckRun: cievidence.CheckRun{
 				AppID: 15368, ID: int64(i + 1), AppSlug: "github-actions", WorkflowEvent: "pull_request",
 				Name: "checks", Status: "completed", Conclusion: "success", StartedAt: at.Add(-time.Minute), CompletedAt: at,

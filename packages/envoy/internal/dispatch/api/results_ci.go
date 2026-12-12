@@ -161,7 +161,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var heads []delivery.CIHead
 	for _, set := range sets {
 		for _, head := range set.heads {
-			heads = append(heads, delivery.CIHeadOf(head.Repo, head.HeadSHA))
+			heads = append(heads, delivery.CIHeadOf(s.deps.Renames, head.Repo, head.HeadSHA))
 		}
 	}
 	records, err := s.readCIRecords(ctx, heads, names)
@@ -186,7 +186,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		atHead := make(map[ciHeadKey]*model.CheckCI, len(set.heads))
 		for _, head := range set.heads {
 			key := ciHeadKeyOf(head.Repo, head.HeadSHA)
-			record := records[delivery.CIHeadOf(head.Repo, head.HeadSHA)]
+			record := records[delivery.CIHeadOf(s.deps.Renames, head.Repo, head.HeadSHA)]
 			answer, result := ciAnswerFromRecord(issueKey, p, head, record, jobs[p.check.BlockID][key], words)
 			atHead[key] = answer
 			if result != nil {
@@ -223,8 +223,8 @@ type ciRecordRun struct {
 // the copy the merge window reads through too), and keeps the run of each name at each head by
 // newerCIRun. It answers every head given, a head the copy has no row of as
 // a record that is not held, and sends nothing where heads is empty. The copy keys each head by its
-// row's repository, lower-cased, and its commit (delivery.CIHeadOf), and holds each run under its
-// name as GitHub writes it, which a check's trimmed `ci_check` names.
+// repository's canonical name, lower-cased, and its commit (delivery.CIHeadOf), and holds each run
+// under its name as GitHub writes it, which a check's trimmed `ci_check` names.
 func (s *server) readCIRecords(ctx context.Context, heads []delivery.CIHead, names map[string]struct{}) (map[delivery.CIHead]ciHeadRecord, error) {
 	copies, err := delivery.ReadCIHeadCopies(ctx, s.deps.Store.Pool, heads, slices.Sorted(maps.Keys(names)))
 	if err != nil {

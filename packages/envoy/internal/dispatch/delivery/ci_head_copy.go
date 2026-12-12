@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -27,18 +28,19 @@ const CIHeadAskAgainAfter = time.Hour
 // CIBackfillCounts counts it as waiting (CIHeadCounts.Waiting).
 const CIHeadLateAfter = time.Hour
 
-// CIHead is one head of the copy, its key in every table of the copy: a repository, lower-cased
-// under its canonical name, and a head SHA as GitHub writes it. CIHeadOf makes one.
+// CIHead is one head of the copy, its key in every table of the copy: a repository under its
+// canonical name, lower-cased, and a head SHA as GitHub writes it. CIHeadOf makes one from any
+// name of the repository.
 type CIHead struct {
 	Repo    string
 	HeadSHA string
 }
 
-// CIHeadOf is the copy's key of sha in repo: repo lower-cased, sha as given. The caller resolves
-// repo to its canonical name first (refs.Renames.Canonical), so a renamed repository's head has
-// one key.
-func CIHeadOf(repo, sha string) CIHead {
-	return CIHead{Repo: strings.ToLower(repo), HeadSHA: sha}
+// CIHeadOf is the copy's key of sha in repo: repo resolved to its canonical name under renames
+// (refs.Renames.Canonical) and lower-cased, and sha as given, so a renamed repository's head has
+// one key whichever of its names repo is. The zero renames resolve no name.
+func CIHeadOf(renames refs.Renames, repo, sha string) CIHead {
+	return CIHead{Repo: strings.ToLower(renames.Canonical(repo)), HeadSHA: sha}
 }
 
 // CopiedCheck is one check run of a head as the copy holds it: the contract's run, keyed in its
@@ -555,8 +557,8 @@ func (r *ciCheckRow) copied() CopiedCheck {
 }
 
 // ciHeadsToAskDue is the moment a head became due for an ask, in UTC: a head never asked is due
-// from its enrollment, and a head asked before is due CIHeadAskAgainAfter, the literal interval
-// '1 hour', after its last ask. It is the first column of the index ci_heads_unheld (migration
+// from its enrollment, and a head asked before is due CIHeadAskAgainAfter, written as a literal
+// interval, after its last ask. It is the first column of the index ci_heads_unheld (migration
 // 20261209213309_ci_head_checks) word for word, as the planner reads an order from an index only
 // where the order's expression is the index's. An index holds only an immutable expression:
 // timezone('UTC', timestamptz) and a timestamp plus an interval are, where a timestamptz plus an

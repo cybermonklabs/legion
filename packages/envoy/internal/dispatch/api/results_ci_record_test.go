@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -38,11 +39,11 @@ const (
 // Actions'.
 const ciActionsAppID = 15368
 
-// ciRecordOf is a revision of sha in repo as intake publishes a head it has read whole: settled
-// and complete, made now, holding checks. writeCIRevision numbers it.
+// ciRecordOf is a revision of sha in repo, a canonical name, as intake publishes a head it has read
+// whole: settled and complete, made now, holding checks. writeCIRevision numbers it.
 func ciRecordOf(repo, sha string, checks ...delivery.CopiedCheck) delivery.CIHeadRevision {
 	return delivery.CIHeadRevision{
-		Head: delivery.CIHeadOf(repo, sha), Settled: true, Complete: true, RevisionAt: time.Now().UTC(), Checks: checks,
+		Head: delivery.CIHeadOf(refs.Renames{}, repo, sha), Settled: true, Complete: true, RevisionAt: time.Now().UTC(), Checks: checks,
 	}
 }
 

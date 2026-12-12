@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -89,7 +90,7 @@ func TestTheBackfillAsksTheHeadDueLongestFirst(t *testing.T) {
 		pool, ctx := deliveryTestPool(t)
 		early := ciNumberedHeads("acme/widgets", 1, 15)
 		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-3*time.Hour), early...)
-		older := CIHeadOf("zz-org/tools", commitNumbered(100))
+		older := CIHeadOf(refs.Renames{}, "zz-org/tools", commitNumbered(100))
 		enrollCIHeads(t, ctx, pool, ciBackfillStart.Add(-2*time.Hour), older)
 		// enrollNewer enrolls the 10 newer heads of the pass at at, a minute before it.
 		enrollNewer := func(pass int, at time.Time) {
@@ -697,7 +698,7 @@ func TestAnEnrolledHeadIsAskedOfIntakeAtAnyAge(t *testing.T) {
 			t.Fatalf("store %s#%d: %v", row.Repo, row.Number, err)
 		}
 	}
-	open, merged := CIHeadOf("acme/widgets", ciAskedOpenHead), CIHeadOf("acme/widgets", ciAskedMergedHead)
+	open, merged := CIHeadOf(refs.Renames{}, "acme/widgets", ciAskedOpenHead), CIHeadOf(refs.Renames{}, "acme/widgets", ciAskedMergedHead)
 	enrollCIHeads(t, ctx, pool, ciBackfillStart, open)
 	enrollCIHeads(t, ctx, pool, mergedAt, merged)
 	reads := NewCIHeadReads(conn)

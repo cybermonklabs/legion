@@ -317,7 +317,7 @@ func ciTestHead(n int) cievidence.Head {
 }
 
 func ciKeyOf(head cievidence.Head) CIHead {
-	return CIHeadOf(head.Owner+"/"+head.Repo, head.SHA)
+	return CIHeadOf(refs.Renames{}, head.Owner+"/"+head.Repo, head.SHA)
 }
 
 // ciTestRun is check run id of go-checks, of GitHub Actions' App, at status with conclusion,

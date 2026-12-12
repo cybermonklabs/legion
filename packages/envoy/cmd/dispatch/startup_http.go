@@ -268,7 +268,7 @@ func (state *startupState) serve() {
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
 	err = serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), afterDrainHooks{waitDetached: background.WaitDetached},
+		deregisterAfterDrain(registration), background.AfterDrain,
 		registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)

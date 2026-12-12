@@ -68,7 +68,7 @@ func (c *windowTestCI) seed(ctx context.Context, pool *store.Pool, repo string, 
 		return nil
 	}
 	_, err := NewCIRevisions(nil, pool, refs.Renames{}, nil, nil, nil).Apply(ctx, CIHeadRevision{
-		Head: CIHeadOf(repo, head), Revision: 1, Settled: true, Complete: true, RevisionAt: ciTestStart,
+		Head: CIHeadOf(refs.Renames{}, repo, head), Revision: 1, Settled: true, Complete: true, RevisionAt: ciTestStart,
 		Checks: slices.Clone(windowGreenRecord),
 	})
 	return err
@@ -1454,7 +1454,7 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 	}
 	for _, pull := range pulls {
 		if _, err := NewCIRevisions(nil, pool, refs.Renames{}, nil, nil, nil).Apply(ctx, CIHeadRevision{
-			Head: CIHeadOf("cybermonklabs/legion", pull.Head), Revision: 1, Settled: true, Complete: true,
+			Head: CIHeadOf(refs.Renames{}, "cybermonklabs/legion", pull.Head), Revision: 1, Settled: true, Complete: true,
 			RevisionAt: ciTestStart, Checks: slices.Clone(windowGreenRecord),
 		}); err != nil {
 			t.Fatal(err)

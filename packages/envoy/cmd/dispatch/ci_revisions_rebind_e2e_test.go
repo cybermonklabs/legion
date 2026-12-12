@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -72,7 +73,7 @@ func rebindRow(t *testing.T) {
 	rig.awaitReaderLines(t, revisionsBoundLine, cievidence.DispatchDurable, 1)
 
 	head := revisionHead(1)
-	key := delivery.CIHeadOf(head.Owner+"/"+head.Repo, head.SHA)
+	key := delivery.CIHeadOf(refs.Renames{}, head.Owner+"/"+head.Repo, head.SHA)
 	first, second, third := rebindRevisions(head)
 	rig.publish(t, first)
 	rig.awaitHeadAt(t, head, 1)
