@@ -86,6 +86,11 @@ const (
 	deleteSubject  = jsAPI + "CONSUMER.DELETE." + topology.CIRevisionsStream + "." + topology.DispatchCIRevisionsDurable
 )
 
+// catchupCreateSubject is the create nats.go sends for the catch-up service's durable on the
+// notification stream, whose one filter subject ends the subject: the first consumer create of
+// apply, since the notification stream's row comes first in the table.
+const catchupCreateSubject = jsAPI + "CONSUMER.CREATE." + topology.Stream + "." + topology.CatchupRetirementsDurable + ".notifications.envoy.retire.*"
+
 // hub holds one external three-member cluster. No linked server is started by this fixture.
 type hub struct {
 	bin      binaries

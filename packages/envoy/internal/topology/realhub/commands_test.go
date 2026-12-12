@@ -475,7 +475,7 @@ func controlSeedWithoutCreate(t *testing.T, bin binaries) {
 	h.startCallout(t, false)
 	got := h.topology(t, "apply", user("topology"), "")
 	require.Equal(t, 1, got.exit)
-	require.Contains(t, got.stderr, `Permissions Violation for Publish to "`+createSubject+`"`)
+	require.Contains(t, got.stderr, `Permissions Violation for Publish to "`+catchupCreateSubject+`"`)
 }
 
 func controlFixedNames(t *testing.T, bin binaries) {
