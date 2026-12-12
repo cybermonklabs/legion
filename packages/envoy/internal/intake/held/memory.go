@@ -298,10 +298,10 @@ func DeriveIndexMemory(slots []int, heaps [2]int, includeTimer bool) IndexMemory
 // known live records PLUS at most this round's changes. Shrink hysteresis allows
 // at most eight slots per live entry and four handles per live entry (including
 // claimed entries absent from a heap). Each pointer-free power-of-two backing
-// array fits capacity times its rounded element size: check the small classes;
-// sufficiently large capacities are already 8-KiB-page-aligned. Rounding eight
-// entries together instead would miss, for example, a 512-slot allocation's
-// span rounding. Never use lifetime writes or a past maximum for the live count.
+// array fits capacity times its rounded element size. This covers small
+// size classes and large arrays' 8-KiB page rounding, including 512-slot
+// arrays at the strict shrink threshold. Never use lifetime writes or a
+// past maximum for the live count.
 func IndexMemoryUpperBound(records int) uint64 {
 	fixed := DeriveIndexMemory(nil, [2]int{}, true).Retained()
 	return fixed + uint64(records)*(8*allocationRound(uint64(unsafe.Sizeof(indexEntry{})), false)+4*allocationRound(uint64(unsafe.Sizeof(handle(0))), false))

@@ -3156,7 +3156,7 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	terms := []accountingTerm{
 		{"held index at conservative maximum population plus this round's 1,000 changes", "shared layout-derived upper bound; current-round changes, not lifetime writes", index},
 		{"in-place refresh, page/record decode, request children and pending replies", "shared refresh derivation (32 live readers and late replies)", refresh},
-		{"one index resize's simultaneously live old/new arrays and allocator rounding", "shared capacity-rule-derived transient bound at maximum population plus this round's changes; no mean-shard fraction", resize},
+		{"one index resize's simultaneously live old/new arrays and allocator rounding", "shared capacity-rule-derived transient bound at maximum population plus this round's changes; arbitrary shard skew", resize},
 		{"simultaneous raw bodies and worst-shape decode/map across all production gates", "sum of isolated no-GC measured stage maxima", decodeTotal},
 		{"envoy_ci_state, 877,000 heads", "specification conservative cache bound, not a new measurement", memoryProofCIState},
 		{"envoy_ci_evidence, 877,000 heads", "UNMEASURED (waits on INFRA-8376)", 0},
@@ -3167,6 +3167,12 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	terms = append(terms, accountingTerm{"incoming durable messages, sender metadata and progress contexts", "existing 1,000 GitHub + 100 Slack durable bounds, worst inline body plus 4 KiB per delivery", durableBuffers})
 	clientBuffers := uint64(2*(8<<20) + (32 << 20))
 	terms = append(terms, accountingTerm{"NATS client read/write/reconnect and subscription framing buffers", "conservative 48 MiB reservation, durable payloads charged separately", clientBuffers})
+	// Every term appended so far is heap allocation; later terms account for
+	// stacks, runtime system memory and non-heap reserves separately.
+	var heap uint64
+	for _, term := range terms {
+		heap += term.Bytes
+	}
 	// The shared refresh derivation's 16 KiB cached-stack class is NOT a
 	// maximum goroutine stack size. Keep a separate conservative reserve for
 	// all 32 refresh workers and their 32 bus.Bounded request children.
@@ -3177,7 +3183,6 @@ func memoryProofAccount(t *testing.T, fills []memoryProofReading, decode map[str
 	terms = append(terms, accountingTerm{"runtime spans, caches, GC metadata and other runtime allocations", "twice measured runtime system allocations, at least 64 MiB", runtimeBytes})
 	nonHeap := max(uint64(64<<20), 2*observed.NonHeap)
 	terms = append(terms, accountingTerm{"non-heap OS/runtime and code reserve", "twice observed non-heap runtime bytes, at least 64 MiB; overlaps stack/runtime terms conservatively", nonHeap})
-	heap := index + resize + refresh + decodeTotal + memoryProofCIState + durableBuffers + clientBuffers
 	gc := heap
 	terms = append(terms, accountingTerm{"GC headroom and allocator span slack (GOGC=100)", "100% of conservative live-heap subtotal, independent of GOMEMLIMIT", gc})
 	total := uint64(0)

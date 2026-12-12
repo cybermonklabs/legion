@@ -89,9 +89,9 @@ body: |-
   At-rest index accounting rounds each slot and handle before applying hysteresis allowances,
   covering both small allocator classes and large-array page rounding. A separate shared
   resize-transient bound derives old/new slot and route-heap shrink allocations from their capacity
-  rules at the independently bounded population plus current-round changes, without assuming an
-  average shard size. These correct the conservative derivation; they do not establish memory fit
-  or a physical RAM requirement, and the missing evidence-cache measurement remains unresolved.
+  rules at the independently bounded population plus current-round changes, covering arbitrary
+  shard skew. These bounds do not establish memory fit or a physical RAM requirement, and the
+  missing evidence-cache measurement remains unresolved.
   Every CI settlement claim carries a claim ID that begins with `cs1-`, made in the write that
   grants the claim, and a settlement's EventID hashes that ID with its dedupe key. A claim keeps
   its ID through a takeover and through a failed publication, which no longer releases it: a
