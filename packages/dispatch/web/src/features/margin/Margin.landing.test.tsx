@@ -31,16 +31,16 @@ import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
 import { useIssuePageChoice } from "../issue-page/choice";
+import { DETAILS_REGISTRATION } from "../issue-page/details-drawer-fixture";
 import { useDrawerPage } from "../issue-page/drawer-page";
 import { IssueIdentityRow } from "../issue-page/IssueIdentityRow";
 import {
   type MarginDrawer,
   type MarginDrawerPage,
-  type MarginFill,
   MarginSlotProvider,
-  useFillMarginSlot,
   useMarginDrawer,
   useMarginDrawerState,
+  useRegisterMarginSlot,
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -257,26 +257,22 @@ test("a phone comment deep link highlights its card without expanding it or open
   }
 });
 
-/** The new page's fill of the margin's slot, at its plainest: the margin's own content. */
-const passThrough: MarginFill = (content) => content;
-
-/** What the new issue page's root does for Details while it is mounted: it sets the drawer's
- *  words and its address rule (`drawer-page.ts`), and, where `fills`, fills the margin's slot so
- *  the margin's cards are drawn in Details. */
-function NewPageRoot({ fills }: { fills: boolean }): null {
+/** The page registers drawer chrome and, only where requested, the document's typed data.
+ *  Cases without registration keep the drawer genuinely empty. */
+function NewPageRoot({ registered }: { registered: boolean }): null {
   useDrawerPage(issue);
-  useFillMarginSlot(fills ? passThrough : undefined);
+  useRegisterMarginSlot(registered ? DETAILS_REGISTRATION : undefined);
   return null;
 }
 
 /** The shell's Details drawer as `app.tsx` holds it, closed on the load unless `open`. */
 function Details({
   children,
-  fills = false,
+  registered = false,
   open: openAtLoad = false,
 }: {
   children: ReactNode;
-  fills?: boolean;
+  registered?: boolean;
   open?: boolean;
 }): ReactNode {
   const [open, setOpen] = useState(openAtLoad);
@@ -297,7 +293,7 @@ function Details({
   );
   return (
     <MarginSlotProvider drawer={drawer} drawsSlot>
-      <NewPageRoot fills={fills} />
+      <NewPageRoot registered={registered} />
       {children}
     </MarginSlotProvider>
   );
@@ -323,7 +319,7 @@ test("a desktop link to a comment's node marks its card without expanding its th
         <MemoryRouter initialEntries={[path]}>
           <QueryClientProvider client={landingClient([comment])}>
             <MarginProvider>
-              <Details fills open>
+              <Details open registered>
                 <SelectedItemLabel />
                 <Margin />
               </Details>
@@ -453,7 +449,9 @@ for (const site of ["Details", "phone review sheet"] as const) {
       const view = render(
         <MemoryRouter initialEntries={[path]}>
           <QueryClientProvider client={client}>
-            <MarginProvider>{phone ? content : <Details fills>{content}</Details>}</MarginProvider>
+            <MarginProvider>
+              {phone ? content : <Details registered>{content}</Details>}
+            </MarginProvider>
           </QueryClientProvider>
         </MemoryRouter>
       );
@@ -1534,7 +1532,7 @@ function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
         <IssueIdentityRow actions={[]} issueKey={issue.key} parent={null} project={issue.project} />
         {authenticated ? (
           <ErrorBoundary region="the margin">
-            {choice === "outline" ? <NewPageRoot fills /> : null}
+            {choice === "outline" ? <NewPageRoot registered /> : null}
             <Margin />
             <FailingMarginRead failed={failed} />
           </ErrorBoundary>

@@ -12,15 +12,14 @@ import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
 import { standsFailed } from "../refs/reference-target";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
-import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
+import {
+  DetailsDrawerPane,
+  DetailsDrawerShell,
+  detailsDrawerClient,
+} from "./details-drawer-fixture";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { Row } from "./details-leaves";
-import {
-  DETAILS_ATTRIBUTE,
-  type MarginFill,
-  useFillMarginSlot,
-  useMarginDrawer,
-} from "./margin-slot";
+import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { CONTROL_LABELS } from "./page-words";
 
 /** Where the focus is when no element holds it. */
@@ -1131,9 +1130,8 @@ test("the keeper does nothing while it is turned off or the box is hidden", asyn
   }
 });
 
-/** The new issue page's panel in Details, as its root fills the margin's slot: above the margin's
- *  own content, Copy link, and a Retry that goes once it is pressed, as a Retry does once its read
- *  answers. */
+/** The new issue page's portaled panel in Details: Copy link and a Retry that goes once it is
+ *  pressed, as a Retry does once its read answers. */
 function DetailsPanel(): ReactNode {
   const [failed, setFailed] = useState(true);
   return (
@@ -1150,23 +1148,18 @@ function DetailsPanel(): ReactNode {
   );
 }
 
-const fillDetails: MarginFill = (content) => (
-  <>
-    <DetailsPanel />
-    {content}
-  </>
-);
-
-/** What the new issue page's root does for Details beside the drawer's words, which the shell
- *  registers (`DetailsDrawerShell`): it fills the margin's slot with its panel; and the page's own
- *  control that opens the drawer. */
+/** The page's retained panel and its own control that opens the drawer. */
 function NewPageRoot(): ReactNode {
-  useFillMarginSlot(fillDetails);
   const drawer = useMarginDrawer();
   return (
-    <button onClick={() => drawer?.setOpen(true, "reader")} type="button">
-      Open Details
-    </button>
+    <>
+      <DetailsDrawerPane>
+        <DetailsPanel />
+      </DetailsDrawerPane>
+      <button onClick={() => drawer?.setOpen(true, "reader")} type="button">
+        Open Details
+      </button>
+    </>
   );
 }
 

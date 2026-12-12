@@ -39,7 +39,7 @@ import { isLiveSocketUrl } from "./live-socket-watch";
  * `closeDetails`); this file adds what reads the panel inside it.
  *
  * - **The panel** `[data-testid="issue-margin"]`, the host the details slot's panel is appended to
- *   inside the drawer (`IssueMargin.tsx`'s `IssueMarginCards`).
+ *   inside the drawer (`MarginSheet.tsx`'s neutral `SheetBody`).
  * - **A section** `[data-margin-section="<name>"]`, whose heading is the one button that closes
  *   and opens it, with `aria-expanded`.
  * - **A row** of a section: the label column and the value, found by the label's words.

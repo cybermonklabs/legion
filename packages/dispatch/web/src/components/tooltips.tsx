@@ -106,7 +106,7 @@ export function withoutEllipsis(words: string): string {
 const PageWordsContext = createContext<PageWords | null>(null);
 
 /** Everything inside draws `words` where a control has a word of the page to say.
- *  `NoTooltips` is the one caller: it passes the issue page's list. */
+ *  The lazy page supplies its list directly and through its neutral margin registration. */
 export function PageWordsProvider({
   children,
   words,
@@ -117,8 +117,8 @@ export function PageWordsProvider({
   return <PageWordsContext.Provider value={words}>{children}</PageWordsContext.Provider>;
 }
 
-/** The issue page's words and marks inside `NoTooltips`, and `null` everywhere else, where a
- *  control says what it says on `main` and carries no mark. */
+/** The page's words and marks, supplied by the page or its registered margin; `null` on other
+ *  surfaces, where a control keeps its ordinary words and carries no page mark. */
 export function usePageWords(): PageWords | null {
   return useContext(PageWordsContext);
 }

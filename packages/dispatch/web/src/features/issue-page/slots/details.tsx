@@ -1,6 +1,6 @@
 import { useKeymap } from "@legion/design/shell/keymap";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefCallback, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { primarySpec } from "../../../api/issue-cache";
 import { userStateQuery } from "../../../api/queries";
@@ -9,9 +9,14 @@ import { stateForIssue } from "../../issue/pins";
 import { useMargin } from "../../margin/margin-context";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "../details-rows";
 import type { IssueField } from "../IssueFieldForms";
-import { IssueMarginCards, IssueMarginPanel } from "../IssueMargin";
-import { DETAILS_ATTRIBUTE, useFillMarginSlot } from "../margin-slot";
-import { NoTooltips } from "../NoTooltips";
+import { IssueMarginPanel } from "../IssueMargin";
+import {
+  DETAILS_ATTRIBUTE,
+  type MarginRegistration,
+  useRegisterMarginSlot,
+} from "../margin-slot";
+import { NoTooltips, PAGE_WORDS } from "../NoTooltips";
+import { PAGE_SURFACE_LOOKS } from "../page-looks";
 import { ANSWER_LINES, CONTROL_LABELS } from "../page-words";
 import type { SlotProps } from "../slot-props";
 import { usableControl } from "../usable-control";
@@ -25,7 +30,7 @@ const LABELS_CONTROL_NAME = "Edit labels";
  * drawer.
  *
  * The panel is drawn once for the life of the page into its own stage, an element this slot
- * holds, and the stage is appended to the host the drawer draws (`IssueMarginCards`). So the
+ * holds, and the stage is appended to the host the neutral margin body draws. So the
  * panel keeps one React parent while Details closes and opens, and nothing in it - an open
  * editor, a list the reader opened - is thrown away. The drawer's own cards, the threads of an
  * open document and its composer, stand above the sections only while a document's editor is
@@ -56,15 +61,18 @@ export function DetailsSlot({ issue }: SlotProps): ReactNode {
   // of the panel and which Add watches (`IssueMarginPanel`): read as the host takes the stage,
   // since the panel is drawn before any host holds it.
   const [drawerBox, setDrawerBox] = useState<HTMLElement | null>(null);
-  // The host takes the stage as it is drawn, and lets go of it only while it still holds it.
+  // Every attachment has its own identity, even when two attachments use the same host.
+  const attachment = useRef<object | undefined>(undefined);
   const holdPanel = useCallback(
-    (host: HTMLElement | null) => {
-      if (host === null) return;
+    (host: HTMLElement) => {
+      const entry = {};
+      attachment.current = entry;
       host.append(stage);
       setDrawerBox(host.closest<HTMLElement>(`aside[${DETAILS_ATTRIBUTE}]`));
       return () => {
-        if (stage.parentElement !== host) return;
-        stage.remove();
+        if (attachment.current !== entry) return;
+        attachment.current = undefined;
+        if (stage.parentElement === host) stage.remove();
         setDrawerBox(null);
       };
     },
@@ -119,28 +127,25 @@ export function DetailsSlot({ issue }: SlotProps): ReactNode {
         </NoTooltips>,
         stage
       )}
-      <DetailsFill holdPanel={holdPanel} />
+      <DetailsRegistration panelHost={holdPanel} />
     </>
   );
 }
 
 /**
- * Details' fill of the shell's margin slot: the host that holds the panel's stage, with the
- * margin's own cards above it while a document's editor is on the page. It reads the margin's
- * context, which changes with every hover, selection and placement of the margin, so it is a
- * component of its own and those changes draw it alone, not the panel.
+ * The page's authoritative document visibility, separate from its panel: margin hover,
+ * selection and placement changes redraw this subscriber, not the panel.
  */
-function DetailsFill({ holdPanel }: { holdPanel: RefCallback<HTMLElement> }): null {
+function DetailsRegistration({
+  panelHost,
+}: {
+  panelHost: MarginRegistration["panelHost"];
+}): null {
   const documentUp = useMargin().documentBridge !== undefined;
-  const fill = useCallback(
-    (conversation: ReactNode) => (
-      <IssueMarginCards
-        conversation={documentUp ? conversation : undefined}
-        panelHost={holdPanel}
-      />
-    ),
-    [documentUp, holdPanel]
+  const registration = useMemo(
+    () => ({ documentUp, looks: PAGE_SURFACE_LOOKS, panelHost, words: PAGE_WORDS }),
+    [documentUp, panelHost]
   );
-  useFillMarginSlot(fill);
+  useRegisterMarginSlot(registration);
   return null;
 }

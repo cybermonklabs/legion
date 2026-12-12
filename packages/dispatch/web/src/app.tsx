@@ -468,9 +468,9 @@ function NavigationContents({
  * The providers the shell mounts around everything it draws: the margin's own, and the four the
  * new issue page's frame reads (R12, R14). `drawer` is Details, which only
  * the frame passes: with it undefined the margin is the column it has always been, and no page
- * fills its slot. `navigation` is what the page's header draws its `☰` from, and `openHelp` what
- * its Keys control opens. A page publishes the names it read for its references to everything
- * under the shell, the margin beside the router among it (`ReferenceNamesProvider`).
+ * registers a Details panel. `navigation` is what the page's header draws its `☰` from, and
+ * `openHelp` what its Keys control opens. A page publishes the names it read for its references
+ * to everything under the shell, the margin beside the router among it (`ReferenceNamesProvider`).
  */
 function ShellProviders({
   agentWorkspace,

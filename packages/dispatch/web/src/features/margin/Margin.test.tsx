@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useEffect, useState } from "react";
+import { Profiler, type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
@@ -28,8 +28,12 @@ import { SendMovedError } from "../conversation/send-request";
 import type { RetypeOutcome } from "../doc/editor";
 import { issueAsk } from "../inbox/inbox-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-drawer-fixture";
-import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
+import {
+  DETAILS_REGISTRATION,
+  DetailsDrawerShell,
+  detailsDrawerClient,
+} from "../issue-page/details-drawer-fixture";
+import { useRegisterMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/viewport-queries";
@@ -2679,11 +2683,10 @@ test.each(["reader request", "stored arrival"] as const)(
     const user = userEvent.setup();
     const client = detailsDrawerClient();
     const viewport = stubViewport(DESKTOP_WIDTH);
-    const fill: MarginFill = (content) => content;
     const held: { cancel?: () => void; arrive?: () => void } = {};
     function Composes(): ReactNode {
-      // Details mounts its composer through the page's fill, not directly in the drawer shell.
-      useFillMarginSlot(fill);
+      // Details draws the margin's own composer only after the page registers its data.
+      useRegisterMarginSlot(DETAILS_REGISTRATION);
       const { cancelCompose, composes, revealCompose } = useMargin();
       held.arrive = () => revealCompose(markComposerAnchor.artifact);
       held.cancel = () => {
@@ -2738,6 +2741,76 @@ test.each(["reader request", "stored arrival"] as const)(
     }
   }
 );
+
+test("an unregistered Details drawer commits no conversation or composer before the page registers", async () => {
+  const user = userEvent.setup();
+  const client = detailsDrawerClient();
+  const viewport = stubViewport(DESKTOP_WIDTH);
+  const commits: { conversation: boolean; composer: boolean }[] = [];
+  const held: { cancel?: () => void } = {};
+  function Page(): ReactNode {
+    const [registered, setRegistered] = useState(false);
+    useRegisterMarginSlot(registered ? DETAILS_REGISTRATION : undefined);
+    const { cancelCompose, composes } = useMargin();
+    held.cancel = () => {
+      const compose = composes.get(markComposerAnchor.artifact);
+      if (compose?.open !== undefined) cancelCompose(markComposerAnchor.artifact, compose.seq);
+    };
+    return (
+      <>
+        <MarkComposerProbe />
+        <button onClick={() => setRegistered(true)} type="button">
+          Register the page
+        </button>
+      </>
+    );
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={client}>
+        <Profiler
+          id="unregistered-details"
+          onRender={() => {
+            commits.push({
+              composer: document.querySelector("[data-margin-composer]") !== null,
+              conversation:
+                screen.queryByRole("tab", { hidden: true, name: "Comments" }) !== null,
+            });
+          }}
+        >
+          <DetailsDrawerShell>
+            <Page />
+          </DetailsDrawerShell>
+        </Profiler>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Compose first" }));
+    expect(commits.length, "the commit observer recorded no drawer commit").toBeGreaterThan(0);
+    expect(
+      commits.some((commit) => commit.conversation || commit.composer),
+      "a conversation or composer committed before the page's registration"
+    ).toBe(false);
+    expect(document.querySelector("[data-margin-composer]")).toBeNull();
+    expect(screen.queryByRole("tab", { hidden: true, name: "Comments" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Register the page" }));
+    await screen.findByRole("form", { name: "Comment composer" });
+    expect(
+      commits.some((commit) => commit.conversation && commit.composer),
+      "the positive control never drew the waiting conversation and compose"
+    ).toBe(true);
+  } finally {
+    await act(async () => {
+      held.cancel?.();
+      await Promise.resolve();
+    });
+    view.unmount();
+    client.clear();
+    viewport();
+  }
+});
 
 /** A width below the column's (`COMPACT_VIEWPORT_QUERY`) and above a phone's, where the margin is
  *  a review panel at the foot of the screen that opens over the document for a compose. */

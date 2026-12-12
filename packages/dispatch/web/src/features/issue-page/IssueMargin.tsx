@@ -1,6 +1,6 @@
 import { focusOnDocument } from "@legion/design/shell/roving";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, apiErrorMessage } from "../../api/client";
 import { type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
@@ -74,7 +74,7 @@ import { IssueClaimControl } from "./IssueClaimControl";
 import { type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { IssuePins } from "./IssuePins";
 import { IssueRouteControl } from "./IssueRouteControl";
-import { useMarginDrawer, useMarginDrawsSlot } from "./margin-slot";
+import { useMarginDrawer } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import {
@@ -133,57 +133,6 @@ function issueTitleIn(read: ReferenceTargetsAnswer | undefined, key: string): st
 function keptUntilFailed(queryClient: QueryClient, queryKey: QueryKey) {
   return <T,>(before: T | undefined): T | undefined =>
     (queryClient.getQueryState(queryKey)?.errorUpdateCount ?? 0) > 0 ? undefined : before;
-}
-
-/**
- * The margin's own side of the issue page's panel: the margin's cards, and - where the margin
- * keeps a column for that panel - the host the panel is moved into, under them.
- *
- * The panel is drawn once, by the details slot, and appended to this host rather than drawn
- * afresh in it (`slots/details.tsx`): a reader who has typed a message, opened a blocked-by edit
- * or opened one of the panel's lists still has it when Details is closed and opened again.
- * Whether the margin keeps that column is read here as the slot reads it (`margin-slot.tsx`),
- * so the host answers one change of it in one commit.
- */
-export function IssueMarginCards({
-  conversation,
-  panelHost,
-}: {
-  /** The margin's own content, which this wraps where the panel sits inside the shell's
-   *  margin. */
-  conversation?: ReactNode;
-  /** Takes the host the page's panel is drawn in, where the margin keeps a column for it; it
-   *  is handed no host wherever the margin draws its own cards alone. The wrapper is the same
-   *  element in both states on purpose: the margin holds the open composer inside it, and a
-   *  wrapper that changed shape as the margin collapsed would remount that composer and lose an
-   *  unsent comment (`features/margin/MarginSheet.tsx`). */
-  panelHost: RefCallback<HTMLElement>;
-}): ReactNode {
-  const drawsPanel = useMarginDrawsSlot();
-  return (
-    // The panel is the page's, wherever the shell mounts it, and the page draws no tooltips
-    // (`NoTooltips.tsx`): the margin's own cards reach that reading through this wrapper,
-    // because they are rendered inside it (`margin-slot.tsx`).
-    <NoTooltips>
-      <div
-        className={drawsPanel ? "flex min-w-0 flex-col gap-3" : "contents"}
-        data-testid={drawsPanel ? "issue-margin" : undefined}
-        ref={drawsPanel ? panelHost : undefined}
-      >
-        {/* The margin's own cards first, and the panel's own sections under them, because the
-            page's panel is appended to this wrapper (`slots/details.tsx`'s `holdPanel`): the
-            threads anchored in an open document and its composer, in the margin's words and the
-            authors' own, and not the page's declared vocabulary (`page-structure.ts`). They are
-            first because the margin places an anchored card at a `top` it measures down from
-            the top of its own content (`margin/card-stack.ts`'s `regionOrigin`), so anything
-            drawn over them moves that anchor and a card can no longer reach the line its mark
-            is on. */}
-        <div className="contents" {...authorText}>
-          {conversation}
-        </div>
-      </div>
-    </NoTooltips>
-  );
 }
 
 /**

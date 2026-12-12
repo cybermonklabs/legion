@@ -1,5 +1,6 @@
 import { expect, jest, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts";
+import { useSurface, useTooltips } from "@legion/design/components/surface";
 import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "@legion/design/shell/keymap";
 import { realClock } from "@legion/design/testing/fake-clock";
@@ -15,7 +16,7 @@ import {
 } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
@@ -45,6 +46,7 @@ import type {
   ReferenceTargets,
   UserState,
 } from "../../api/types";
+import { usePageWords } from "../../components/tooltips";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { assigneeControlName } from "../issue/AssigneeControl";
@@ -53,8 +55,16 @@ import { COMPONENT_CHIP, componentsControlName } from "../issue/IssueComponentsL
 import { labelsControlName } from "../issue/IssueLabels";
 import { conversationItemId, eventItemId, pinnedItemMarker, stateForIssue } from "../issue/pins";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
+import { Margin } from "../margin/Margin";
+import { SheetBody } from "../margin/MarginSheet";
 import { type DocumentBridge, MarginProvider, useMargin } from "../margin/margin-context";
-import { issue as marginIssue, specArtifact } from "../margin/margin-fixture";
+import {
+  DESKTOP_WIDTH,
+  issue as marginIssue,
+  specArtifact,
+  stubDocumentBridge,
+  stubViewport,
+} from "../margin/margin-fixture";
 import {
   addPriorityControlName,
   IssuePriorityLine,
@@ -69,6 +79,7 @@ import { buildDispatchReference } from "../refs/routes";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
+import { DETAILS_REGISTRATION, detailsDrawerClient } from "./details-drawer-fixture";
 import { blockedByControlName, referencedByControlName } from "./details-names";
 import { emptyDetailsReads } from "./details-reads-fixture";
 import {
@@ -90,11 +101,12 @@ import {
 import {
   DETAILS_ATTRIBUTE,
   DETAILS_ROW_REQUEST_EVENT,
-  FilledMarginSlot,
   type MarginDrawer,
+  type MarginRegistration,
   MarginSlotProvider,
   useMarginDrawerState,
-  useMarginSlotFill,
+  useMarginRegistration,
+  useRegisterMarginSlot,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { MARGIN_SECTION_NAMES, PROPERTY_LABELS } from "./page-structure";
@@ -6011,13 +6023,12 @@ test("Details' Status reads a status picked behind another write", async () => {
   }
 });
 
-/** The margin's own content, drawn through the fill the details slot put in its slot, as the
- *  shell's Details drawer draws it (`MarginSheet.tsx`'s `SheetBody`). */
+/** The shell's real neutral composition with a small conversation in place of its cards. */
 function MarginBody(): ReactNode {
   return (
-    <FilledMarginSlot fill={useMarginSlotFill()}>
+    <SheetBody className="contents" drawer hidden={false}>
       <p>A thread anchored in the document</p>
-    </FilledMarginSlot>
+    </SheetBody>
   );
 }
 
@@ -6090,6 +6101,261 @@ test("the margin's own cards are drawn only while a document's editor is on the 
   } finally {
     view.unmount();
     restore();
+  }
+});
+
+/** A page registering only its typed data, without a properties panel. */
+function RegisterMarginPage({ registration }: { registration: MarginRegistration }): null {
+  useRegisterMarginSlot(registration);
+  return null;
+}
+
+test("a stale margin registration cleanup leaves its successor in force, even for the same data", () => {
+  function Pages({ first, second }: { first: boolean; second: boolean }): ReactNode {
+    return (
+      <MarginSlotProvider drawsSlot>
+        {first ? <RegisterMarginPage registration={DETAILS_REGISTRATION} /> : null}
+        {second ? <RegisterMarginPage registration={DETAILS_REGISTRATION} /> : null}
+        <MarginBody />
+      </MarginSlotProvider>
+    );
+  }
+  const view = render(<Pages first second={false} />);
+  try {
+    expect(screen.getByText("A thread anchored in the document")).toBeInTheDocument();
+    view.rerender(<Pages first second />);
+    view.rerender(<Pages first={false} second />);
+    expect(
+      screen.getByText("A thread anchored in the document"),
+      "the first page's cleanup cleared the successor's registration"
+    ).toBeInTheDocument();
+    view.rerender(<Pages first={false} second={false} />);
+    expect(screen.queryByText("A thread anchored in the document")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a stale Details attachment cleanup cannot release a newer attachment, including the same host", async () => {
+  const { restore } = stubIssueApi();
+  const queryClient = detailsQueryClient();
+  const held: { registration?: MarginRegistration } = {};
+  function Registration(): null {
+    const registration = useMarginRegistration();
+    useLayoutEffect(() => {
+      held.registration = registration;
+    }, [registration]);
+    return null;
+  }
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <QueryClientProvider client={queryClient}>
+        <MarginProvider>
+          <MarginSlotProvider drawsSlot>
+            <FollowingReaderActsProvider>
+              <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+            </FollowingReaderActsProvider>
+            <Registration />
+          </MarginSlotProvider>
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const first = view.container.appendChild(document.createElement("aside"));
+  const second = view.container.appendChild(document.createElement("aside"));
+  first.setAttribute(DETAILS_ATTRIBUTE, "");
+  second.setAttribute(DETAILS_ATTRIBUTE, "");
+  let releaseFirst: (() => void) | undefined;
+  let releaseSecond: (() => void) | undefined;
+  let releaseSameHost: (() => void) | undefined;
+  try {
+    const registration = await waitFor(() => {
+      if (held.registration === undefined) throw new Error("Details has not registered");
+      return held.registration;
+    });
+    expect(registration.documentUp).toBe(false);
+    const attach = (host: HTMLElement) => {
+      const release = registration.panelHost(host);
+      if (typeof release !== "function") throw new Error("Details returned no attachment cleanup");
+      return release;
+    };
+    act(() => {
+      releaseFirst = attach(first);
+    });
+    const stage = first.lastElementChild;
+    expect(stage, "Details attached no panel stage").not.toBeNull();
+    act(() => {
+      releaseSecond = attach(second);
+      releaseFirst?.();
+    });
+    expect(second.lastElementChild, "a stale cleanup detached the successor's stage").toBe(stage);
+    act(() => {
+      releaseSameHost = attach(second);
+      releaseSecond?.();
+    });
+    expect(
+      second.lastElementChild,
+      "parent equality let a stale cleanup detach a newer attachment to the same host"
+    ).toBe(stage);
+    act(() => releaseSameHost?.());
+    expect(stage?.parentElement, "the current attachment did not release its stage").toBeNull();
+  } finally {
+    act(() => {
+      releaseFirst?.();
+      releaseSecond?.();
+      releaseSameHost?.();
+    });
+    view.unmount();
+    restore();
+  }
+});
+
+test("the Details stage survives binding, unbinding, hiding, reopening and a column/drawer move", async () => {
+  const user = userEvent.setup();
+  const { restore } = stubIssueApi();
+  const queryClient = detailsDrawerClient();
+  const viewport = stubViewport(DESKTOP_WIDTH);
+  const bridge = stubDocumentBridge(specArtifact.id);
+  function DocumentBinding(): ReactNode {
+    const { registerDocument } = useMargin();
+    return (
+      <>
+        <button onClick={() => registerDocument(bridge)} type="button">
+          Open the document
+        </button>
+        <button onClick={() => registerDocument(undefined)} type="button">
+          Close the document
+        </button>
+      </>
+    );
+  }
+  function Frame({
+    column = false,
+    drawsPanel = true,
+    open = true,
+  }: {
+    column?: boolean;
+    drawsPanel?: boolean;
+    open?: boolean;
+  }): ReactNode {
+    return (
+      <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+        <QueryClientProvider client={queryClient}>
+          <MarginProvider>
+            <MarginSlotProvider
+              drawer={column ? undefined : open ? OPEN_DRAWER : SHUT_DRAWER}
+              drawsSlot={!column && drawsPanel}
+            >
+              <FollowingReaderActsProvider>
+                <DetailsSlot issue={issue} route={{ key: "CORE-1", kind: "issue" }} />
+              </FollowingReaderActsProvider>
+              <DocumentBinding />
+              <Margin collapsed={false} />
+            </MarginSlotProvider>
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  }
+  const view = render(<Frame />);
+  try {
+    const development = await screen.findByRole("button", {
+      name: MARGIN_SECTION_NAMES.development,
+    });
+    const wrapper = screen.getByTestId("issue-margin");
+    const stage = wrapper.lastElementChild;
+    expect(stage?.contains(development), "the last child is not the Details stage").toBe(true);
+    const sameStage = (sameWrapper = true) => {
+      const host = screen.getByTestId("issue-margin");
+      expect(host.lastElementChild, "Details created another panel stage").toBe(stage);
+      expect(stage?.contains(development), "Details remounted its panel").toBe(true);
+      if (sameWrapper) expect(host, "the neutral wrapper remounted").toBe(wrapper);
+      const conversation = within(host).queryByRole("tab", { hidden: true, name: "Comments" });
+      if (conversation !== null && stage !== null) {
+        expect(conversation.closest("[data-author-text]")).not.toBeNull();
+        expect(
+          conversation.compareDocumentPosition(stage) & Node.DOCUMENT_POSITION_FOLLOWING,
+          "the conversation is not above the appended Details stage"
+        ).toBeTruthy();
+      }
+    };
+    expect(within(wrapper).queryByRole("tab", { name: "Comments" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Open the document" }));
+    await within(wrapper).findByRole("tab", { name: "Comments" });
+    sameStage();
+    await user.click(screen.getByRole("button", { name: "Close the document" }));
+    await waitFor(() =>
+      expect(within(wrapper).queryByRole("tab", { name: "Comments" })).toBeNull()
+    );
+    sameStage();
+    await user.click(screen.getByRole("button", { name: "Open the document" }));
+    await within(wrapper).findByRole("tab", { name: "Comments" });
+    view.rerender(<Frame open={false} />);
+    sameStage();
+    expect(stage?.closest(`aside[${DETAILS_ATTRIBUTE}]`)).toHaveAttribute("hidden");
+    view.rerender(<Frame />);
+    sameStage();
+    view.rerender(<Frame column />);
+    expect(screen.queryByTestId("issue-margin")).toBeNull();
+    expect(stage?.parentElement, "the column kept the drawer's old attachment").toBeNull();
+    expect(stage?.contains(development), "the host replacement remounted the panel").toBe(true);
+    expect(screen.getByRole("tab", { name: "Comments" })).toBeInTheDocument();
+    view.rerender(<Frame />);
+    sameStage(false);
+    expect(stage?.closest(`aside[${DETAILS_ATTRIBUTE}]`)).not.toHaveAttribute("hidden");
+    const movedWrapper = stage?.parentElement;
+    view.rerender(<Frame drawsPanel={false} />);
+    expect(stage?.parentElement, "the old host did not release the stage").toBeNull();
+    expect(
+      screen.getByRole("tab", { name: "Comments" }).closest("[data-author-text]")?.parentElement,
+      "changing the shell-owned layout replaced the neutral wrapper"
+    ).toBe(movedWrapper);
+    view.rerender(<Frame />);
+    sameStage(false);
+    expect(stage?.parentElement).toBe(movedWrapper);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    viewport();
+    restore();
+  }
+});
+
+test("the neutral margin reads the registered page surface, words and author-text mark", () => {
+  function SurfaceReading(): ReactNode {
+    const looks = useSurface();
+    const words = usePageWords();
+    const tooltips = useTooltips();
+    return (
+      <output
+        aria-label="Margin surface"
+        data-looks={looks === DETAILS_REGISTRATION.looks}
+        data-tooltips={tooltips}
+        data-words={words === DETAILS_REGISTRATION.words}
+      >
+        The margin's own words
+      </output>
+    );
+  }
+  const view = render(
+    <MarginSlotProvider drawsSlot>
+      <RegisterMarginPage registration={DETAILS_REGISTRATION} />
+      <SheetBody className="contents" drawer hidden={false}>
+        <SurfaceReading />
+      </SheetBody>
+    </MarginSlotProvider>
+  );
+  try {
+    const reading = screen.getByLabelText("Margin surface");
+    expect(reading).toHaveAttribute("data-looks", "true");
+    expect(reading).toHaveAttribute("data-words", "true");
+    expect(reading).toHaveAttribute("data-tooltips", "false");
+    expect(reading.parentElement).toHaveClass("contents");
+    for (const [name, value] of Object.entries(DETAILS_REGISTRATION.words.authorText)) {
+      expect(reading.parentElement).toHaveAttribute(name, value);
+    }
+  } finally {
+    view.unmount();
   }
 });
 

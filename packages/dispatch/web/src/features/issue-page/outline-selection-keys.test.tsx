@@ -4,7 +4,7 @@ import { appKeymap } from "@legion/design/shell/keymap";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useCallback } from "react";
+import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { newQueryClient, signedInAsReader } from "../../__tests__/draft-matrix-fixture";
@@ -18,12 +18,12 @@ import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssuePath } from "../refs/page-routes";
 import { node } from "./decisions-filter/decisions-fixtures";
+import { DETAILS_REGISTRATION } from "./details-drawer-fixture";
 import { DocumentAdmissionProvider } from "./document-admission";
 import { DocumentStages } from "./document-stage";
 import { FocusedNodeProvider } from "./focused-node";
-import { IssueMarginCards } from "./IssueMargin";
 import { IssueTree } from "./IssueTree";
-import { DETAILS_ATTRIBUTE, MarginSlotProvider, useFillMarginSlot } from "./margin-slot";
+import { DETAILS_ATTRIBUTE, MarginSlotProvider, useRegisterMarginSlot } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
 import { publishedTree } from "./projection-fixture";
 import { AppProviders } from "./slots/stage-fixtures";
@@ -361,20 +361,9 @@ function detailsModel(): MarginSheetModel {
   };
 }
 
-/** The host of Details' panel, which these cases draw none of. */
-const HOLDS_NO_PANEL = () => {};
-
-/** Details' fill of the margin's slot while a document's editor is on the page, as
- *  `slots/details.tsx`'s `DetailsFill` fills it then: the margin's own cards, the threads and
- *  questions of the open document, above the panel, which these keys do not read. */
-function DetailsFill(): null {
-  const fill = useCallback(
-    (conversation: ReactNode) => (
-      <IssueMarginCards conversation={conversation} panelHost={HOLDS_NO_PANEL} />
-    ),
-    []
-  );
-  useFillMarginSlot(fill);
+/** An open document's registration, with the real page surface and no properties panel. */
+function DetailsRegistration(): null {
+  useRegisterMarginSlot(DETAILS_REGISTRATION);
   return null;
 }
 
@@ -414,7 +403,7 @@ function renderOutline() {
                 </DocumentAdmissionProvider>
               </FocusedNodeProvider>
               <aside aria-label="Details" {...{ [DETAILS_ATTRIBUTE]: "" }}>
-                <DetailsFill />
+                <DetailsRegistration />
                 <MarginSheet drawer model={detailsModel()} />
               </aside>
             </MarginProvider>

@@ -1,9 +1,8 @@
 /**
  * The composer census (INFRA-1503), its walk up: from a mount, or from a place a component above
  * mounts is drawn, up through what draws it in its component to the top of that component's code
- * or to a route, into the body of each component it is handed to in a slot, through each helper
- * it is drawn through, and into each function a page registers for a call it is handed to
- * (`CALL_WRAPPERS`). `readTrees` (`trees.ts`) walks up from each mount and each place once and
+ * or to a route, into the body of each component it is handed to in a slot, and through each
+ * helper it is drawn through. `readTrees` (`trees.ts`) walks up from each mount and each place once and
  * keeps the walk on it (`Mount.walked`, `Edge.walked`): the trees read its branches, keys, routes
  * and early returns, and the forms (`forms.ts`) read the same items and each element it passes,
  * so the two never read two walks that could differ. The place of a page of `ROUTES`, which
@@ -56,8 +55,7 @@ export interface Item {
   readonly deps: readonly Dep[];
   /** The component whose code holds the item. */
   readonly unit: Comp;
-  /** Whether the walk reached it inside a component it does not climb out of, whose props its
-   *  callers decide: a slot's receiver, or the component registering a function it followed. */
+  /** Whether the walk reached it inside a slot's receiver, whose props its callers decide. */
   readonly inside: boolean;
   /** Whether the item is a route line, where a climb stops: the walk makes one where it reaches
    *  the element of a `<Route>`, and `readTrees` gives the place of a page of `ROUTES` one for
@@ -71,7 +69,7 @@ export interface Item {
 export interface Walked {
   /** What the walk passed, in the order it passed it. */
   readonly items: readonly Item[];
-  /** The components a slot or a registered function was followed into, which the place sits in. */
+  /** The components a slot was followed into, which the place sits in. */
   readonly receivers: ReadonlySet<string>;
   /** What between the place and the routes the walk met and cannot read, each with where it is. */
   readonly unread: readonly string[];
@@ -88,8 +86,7 @@ interface Walk {
 }
 
 /** How many steps a walk follows from where it started: each slot followed into the component it
- *  is handed to, each registered function followed into from the call drawing what it answers,
- *  and each helper, local or parameter followed to where it is drawn, is one step.
+ *  is handed to, and each helper, local or parameter followed to where it is drawn, is one step.
  *  A place more steps away is unread, so the census fails closed there. */
 const MAX_DEPTH = 6;
 
@@ -141,11 +138,7 @@ function walkFrom(
   comp: Comp,
   inside: boolean,
   depth: number,
-  initialPath: readonly string[] = [],
-  // The function a walk from inside a registered function ends at (`followRegistered`): above
-  // it is only how that function was registered, and the walk that met the call drawing what
-  // the function answers goes on from that call.
-  top?: ts.Node
+  initialPath: readonly string[] = []
 ): void {
   if (walk.seen.has(start)) return;
   walk.seen.add(start);
@@ -160,7 +153,7 @@ function walkFrom(
   let path = [...initialPath];
   let child: ts.Node = start;
   let current: ts.Node | undefined = start.parent;
-  while (current !== undefined && current !== top && child !== comp.fn) {
+  while (current !== undefined && child !== comp.fn) {
     if (ts.isPropertyAssignment(current) && child === current.initializer) {
       path.unshift(current.name.getText());
     }
@@ -300,13 +293,11 @@ function walkFrom(
         if (helper.uses.length === 0) {
           unreadAt(walk, current, `${helper.what} nowhere the census can see`);
         }
-        for (const use of helper.uses) walkFrom(walk, use, comp, inside, depth + 1, [], top);
+        for (const use of helper.uses) walkFrom(walk, use, comp, inside, depth + 1);
         return;
       }
-      // Handed to a call the census does not follow as a helper: unread, unless the call draws
-      // what it is handed as it is, or where each function registered for it draws it
-      // (`CALL_WRAPPERS`).
-      const why = handedTo(walk, current, child, comp, depth + 1);
+      // A call not followed as a helper is unread unless it draws its argument unchanged.
+      const why = handedTo(walk, current, child, comp);
       if (why !== undefined) unreadAt(walk, current, why);
     }
     child = current;
@@ -314,24 +305,14 @@ function walkFrom(
   }
 }
 
-/** What a composer handed to a call the census does not follow as a helper - from a package, a
- *  value a hook returns - may be drawn inside: `CALL_WRAPPERS` names the calls that draw it as
- *  it is, or where a function registered for the call draws it. */
+/** Why an external call draws its argument unchanged in the call's own React ancestry. */
 interface CallWrapper {
-  /** Why the census reads the call as drawing what it is handed unchanged, or, with
-   *  `registeredBy`, as drawing it where each registered function draws its parameter. */
   readonly reason: string;
-  /** The hook (`<module>#<name>`) that code hands, as its first argument, the function the call
-   *  calls: the census follows what the call is handed into each function the hook's callers
-   *  register, as it follows a slot into the component it is handed to (`followRegistered`). */
-  readonly registeredBy?: string;
 }
 
-/** Calls that draw what they are handed, by `<module>#<export>` for a function a module exports,
- *  or `<module>#<export>()` for the value such a hook returns, each with why: as it is, or, for a
- *  function code registers through a hook, where each registered function draws it, which the
- *  walk reads. A composer, or an element holding one, handed to any other call the census does
- *  not follow is unread. */
+/** Calls that draw what they are handed unchanged, by `<module>#<export>`.
+ *  A composer, or an element holding one, handed to any other call the census does not follow
+ *  is unread. */
 const CALL_WRAPPERS: Readonly<Record<string, CallWrapper>> = {
   "react#createElement": {
     reason:
@@ -345,16 +326,9 @@ const CALL_WRAPPERS: Readonly<Record<string, CallWrapper>> = {
     reason:
       "draws what its renderRow answers for each row it is handed, once per row (rows.map), beside the band's heading and its Show more, each a direct child of the caller's list; which rows it is handed is the caller's (drawn.flatMap, which the walk reads), so a row it draws mounts and unmounts with its place in that list",
   },
-  "features/issue-page/margin-slot.tsx#useMarginSlotFill()": {
-    reason:
-      "the page's own fill of the margin's slot: the function a page last registered through useFillMarginSlot (MarginSlotProvider holds it in state), or undefined while none is registered, when SheetBody draws nothing in its place. Called during SheetBody's render, it answers what SheetBody draws, so what it is handed is drawn where the registered function draws its parameter, and mounts and unmounts with that place under SheetBody's own; the walk reads each function a caller of useFillMarginSlot hands it",
-    registeredBy: "features/issue-page/margin-slot.tsx#useFillMarginSlot",
-  },
 };
 
-/** The `CALL_WRAPPERS` key of a call's function: `<module>#<export>` for one a module exports,
- *  a package's by the name it exports it under, and `<module>#<export>()` for a local holding
- *  what such a hook returns (`const fill = useMarginSlotFill()`). Undefined for any other. */
+/** The `CALL_WRAPPERS` key of an imported function, or undefined for any other call. */
 function callKey(program: Program, call: ts.CallExpression, comp: Comp): string | undefined {
   const mod = modOf(program, call);
   const exported = (name: string): string | undefined => {
@@ -371,30 +345,16 @@ function callKey(program: Program, call: ts.CallExpression, comp: Comp): string 
       : undefined;
   }
   if (!ts.isIdentifier(callee)) return undefined;
-  const found = lookup(callee, comp);
-  if (found.kind === "module") return exported(callee.text);
-  if (found.kind !== "local" || found.element !== undefined) return undefined;
-  const init = found.decl.initializer;
-  if (init === undefined || !ts.isCallExpression(init) || !ts.isIdentifier(init.expression)) {
-    return undefined;
-  }
-  const hook = exported(init.expression.text);
-  return hook === undefined ? undefined : `${hook}()`;
+  return lookup(callee, comp).kind === "module" ? exported(callee.text) : undefined;
 }
 
-/** What `current` does with `child`, where the walk, coming up from `child`, finds it handed to a
- *  call the census does not follow as a helper. A call of `CALL_WRAPPERS` draws it as it is, or
- *  where each function registered for the call draws it, which the walk is taken into here
- *  (`followRegistered`, `depth` steps from where it started). Answers why the census cannot read
- *  any other call: it draws what it is handed somewhere the census does not follow. Undefined
- *  where `current` is no such call (no call, `child` no argument of it, `child` a function, which
- *  the walk reads as drawn by the call) or a call of `CALL_WRAPPERS`. */
+/** Reports an argument passed to a call the census cannot follow. Calls in `CALL_WRAPPERS`
+ *  draw their arguments unchanged; functions passed to a call are read by the walk itself. */
 function handedTo(
   walk: Walk,
   current: ts.Node,
   child: ts.Node,
-  comp: Comp,
-  depth: number
+  comp: Comp
 ): string | undefined {
   if (!ts.isCallExpression(current) || !current.arguments.includes(child as ts.Expression)) {
     return undefined;
@@ -403,76 +363,12 @@ function handedTo(
   const callee = text(current.expression);
   const key = callKey(walk.program, current, comp);
   const wrapper = key === undefined ? undefined : CALL_WRAPPERS[key];
-  if (wrapper !== undefined) {
-    if (wrapper.registeredBy !== undefined) {
-      const index = current.arguments.indexOf(child as ts.Expression);
-      followRegistered(walk, wrapper.registeredBy, index, depth);
-    }
-    return undefined;
-  }
+  if (wrapper !== undefined) return undefined;
   const allow =
     key === undefined
       ? ""
       : `, or add ${key} to CALL_WRAPPERS in composer-census/walk.ts with why it draws what it is handed unchanged`;
   return `${callee}(…) is handed what holds the composer, and is no function the census reads (draw it through a component or a helper the census reads${allow})`;
-}
-
-/** Follows what a call of a registered function is handed, its argument `index`, into each
- *  function the callers of `hook` (`<module>#<name>`) hand it, as a slot is followed into the
- *  component it is handed to: from each place the function draws that parameter, up to the
- *  function and no further, since the walk that met the call goes on from the call. A caller the
- *  census cannot read - the hook read but not called, called in no component the census reads,
- *  handed no function it reads, or one drawing the parameter nowhere it can see - is unread
- *  where it reads or calls the hook. */
-function followRegistered(walk: Walk, hook: string, index: number, depth: number): void {
-  const { program } = walk;
-  const name = hook.slice(hook.lastIndexOf("#") + 1);
-  for (const ref of moduleRefs(program, hook)) {
-    const call = ref.parent;
-    if (!ts.isCallExpression(call) || call.expression !== ref) {
-      unreadAt(walk, ref, `${name} is read as a value, not called, so what it registers is unread`);
-      continue;
-    }
-    const owners = drawnIn(program, call);
-    if (owners.length === 0) {
-      unreadAt(walk, call, `${name}(…) is called in no component the census reads`);
-    }
-    for (const owner of owners) {
-      const fn = registeredFunction(call.arguments[0], owner);
-      const uses = fn === undefined ? [] : paramUses(fn, index, owner);
-      if (fn === undefined || uses.length === 0) {
-        const why =
-          fn === undefined
-            ? `is handed no function the census reads (hand it a function written there, or a local of ${owner.name} holding one or its useCallback)`
-            : "registers a function that draws what it is handed nowhere the census can see";
-        unreadAt(walk, call, `${name}(…) ${why}, so the call drawing what it registers is unread`);
-        continue;
-      }
-      walk.receivers.add(owner.id);
-      for (const use of uses) walkFrom(walk, use, owner, true, depth, [], fn);
-    }
-  }
-}
-
-/** The function a hook in `comp` is handed to register (`value`): one written there, a function
- *  of `comp`'s own, or a local of `comp`'s holding one, as it is or through `useCallback`. */
-function registeredFunction(
-  value: ts.Expression | undefined,
-  comp: Comp
-): ts.FunctionLikeDeclaration | undefined {
-  let node = value;
-  if (node !== undefined && ts.isIdentifier(node)) {
-    const found = lookup(node, comp);
-    if (found.kind === "function") return found.node as ts.FunctionDeclaration;
-    node =
-      found.kind === "local" && found.element === undefined ? found.decl.initializer : undefined;
-  }
-  if (node !== undefined && ts.isCallExpression(node) && calleeName(node) === "useCallback") {
-    node = node.arguments[0];
-  }
-  return node !== undefined && (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
-    ? node
-    : undefined;
 }
 
 /** The places `fn`, a function inside `comp`, draws its parameter `index` whole, where that

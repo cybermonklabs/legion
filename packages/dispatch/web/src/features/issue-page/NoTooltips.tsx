@@ -6,9 +6,9 @@ import { PAGE_SURFACE_LOOKS } from "./page-looks";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 
-/** The words and marks the shared controls draw inside `NoTooltips`, from the page's one list.
+/** The page's one word/mark table, shared by its surface provider and its margin registration.
  *  `PageWords` names the keys the controls read, so a key this list lacks fails here. */
-const WORDS: PageWords = {
+export const PAGE_WORDS: PageWords = {
   ANSWER_LINES,
   AUTHOR_KIND_WORDS,
   CONTROL_LABELS,
@@ -30,7 +30,7 @@ const WORDS: PageWords = {
 export function NoTooltips({ children }: { children: ReactNode }): ReactNode {
   return (
     <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
-      <PageWordsProvider words={WORDS}>{children}</PageWordsProvider>
+      <PageWordsProvider words={PAGE_WORDS}>{children}</PageWordsProvider>
     </SurfaceProvider>
   );
 }

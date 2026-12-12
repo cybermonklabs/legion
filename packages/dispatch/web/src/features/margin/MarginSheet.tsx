@@ -2,6 +2,7 @@ import { Button } from "@legion/design/components/Button";
 import { Dialog, DialogPopup } from "@legion/design/components/Dialog";
 import { Tab, TabList, TabPanel, Tabs } from "@legion/design/components/FoundationTabs";
 import { OverlayModalProvider } from "@legion/design/components/overlay-layer";
+import { SurfaceProvider } from "@legion/design/components/surface";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "@legion/design/hooks/useFootInset";
 import { useMediaQuery } from "@legion/design/shell/useDialog";
 import { dragHandleBg, textPrimaryOnSurface } from "@legion/design/theme/classes";
@@ -22,10 +23,15 @@ import {
 import { createPortal } from "react-dom";
 import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
+import { PageWordsProvider } from "../../components/tooltips";
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
-import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
+import {
+  useMarginDrawer,
+  useMarginDrawsSlot,
+  useMarginRegistration,
+} from "../issue-page/margin-slot";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import {
   CommentsTab,
@@ -652,13 +658,11 @@ export function MarginPhoneThread({
 }
 
 /**
- * The box under the sheet's head: the margin's tabs, its composer and its cards. Everywhere but
- * the new issue page's Details it is the sheet's own box. In Details it draws only what the page
- * put in the margin's slot (`margin-slot.tsx`), which is handed this content and answers what is
- * drawn in its place, and nothing while the page has put nothing there, so the content is drawn
- * once per load rather than plain first and again inside the page's panel (R14).
+ * The margin owns its tabs, composer and cards. Details waits for the lazy page's typed
+ * registration, then draws those cards above the page-owned panel stage under the page's
+ * surface values. The same wrapper survives visibility and layout changes.
  */
-function SheetBody({
+export function SheetBody({
   children,
   className,
   drawer,
@@ -669,7 +673,15 @@ function SheetBody({
   drawer: boolean;
   hidden: boolean;
 }): ReactNode {
-  const fill = useMarginSlotFill();
+  const registration = useMarginRegistration();
+  const drawsPanel = useMarginDrawsSlot();
+  const panelHost = registration?.panelHost;
+  const attachPanel = useCallback(
+    (host: HTMLDivElement | null) => {
+      if (host !== null) return panelHost?.(host);
+    },
+    [panelHost]
+  );
   if (!drawer) {
     return (
       <div className={className} hidden={hidden}>
@@ -677,7 +689,25 @@ function SheetBody({
       </div>
     );
   }
-  return fill === undefined ? null : <div hidden={hidden}>{fill(children)}</div>;
+  return registration === undefined ? null : (
+    <div hidden={hidden}>
+      <SurfaceProvider looks={registration.looks}>
+        <PageWordsProvider words={registration.words}>
+          <div
+            className={drawsPanel ? "flex min-w-0 flex-col gap-3" : "contents"}
+            data-testid={drawsPanel ? "issue-margin" : undefined}
+            ref={drawsPanel ? attachPanel : undefined}
+          >
+            {/* Anchored cards measure from this origin, so the panel stage is appended after
+                the author-text-marked conversation, never above it. */}
+            <div className="contents" {...registration.words.authorText}>
+              {registration.documentUp ? children : null}
+            </div>
+          </div>
+        </PageWordsProvider>
+      </SurfaceProvider>
+    </div>
+  );
 }
 
 /** One retained body: ordinary document flow beside the page, and the foundation's modal

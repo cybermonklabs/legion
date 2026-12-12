@@ -1,3 +1,4 @@
+import type { SurfaceLooks } from "@legion/design/components/surface";
 import {
   createContext,
   type ReactNode,
@@ -8,29 +9,25 @@ import {
   useRef,
   useState,
 } from "react";
+import type { PageWords } from "../../components/tooltips";
 
 import { useFollowing } from "./slots/following";
 
-/**
- * The slot a page fills in the shell's margin.
- *
- * The margin is mounted once beside the router and every page shares it, so the margin must not
- * know which page is showing: it offers this slot and draws whatever the page put in it. A page
- * that fills nothing leaves the margin exactly as it was, which is every page but the issue
- * page's own (`IssueMargin.tsx`).
- *
- * A fill takes the margin's own content and answers what the margin draws in its place, so the
- * page wraps the conversation rather than sitting beside it: the issue page's panel is the
- * properties, the facts of the focused node and that conversation, in one panel (R12).
- */
-export type MarginFill = (content: ReactNode) => ReactNode;
+/** The lazy page's facts and attachment operation for the margin's fixed Details body.
+ *  The panel stays page-owned; this operation only attaches its existing stage. */
+export interface MarginRegistration {
+  readonly documentUp: boolean;
+  readonly panelHost: (host: HTMLElement) => void | (() => void);
+  readonly looks: SurfaceLooks;
+  readonly words: PageWords;
+}
 
-/** What the page put in the slot, read by the margin. */
-const MarginFillContext = createContext<MarginFill | undefined>(undefined);
+const MarginRegistrationContext = createContext<MarginRegistration | undefined>(undefined);
 
-/** Where a page registers its fill. A page outside the provider - a test's bare margin, a
- *  component rendered on its own - registers with nobody and draws no panel of its own. */
-const MarginFillRegistry = createContext<(fill: MarginFill | undefined) => void>(() => {});
+/** Registration cleanup releases only the registration that made it. */
+const MarginRegistry = createContext<
+  (registration: MarginRegistration) => void | (() => void)
+>(() => {});
 
 /** Whether the shell's margin has a column of its own at this width that draws what the page
  *  put in the slot. False outside the provider, and false while the margin is collapsed to its
@@ -153,18 +150,28 @@ export function MarginSlotProvider({
    *  it, because the shell holds the reader's collapse preference and the width. */
   drawsSlot?: boolean;
 }): ReactNode {
-  const [fill, setFill] = useState<MarginFill | undefined>(undefined);
-  // A fill is a function, and React reads a function handed to a setter as an updater, so a
-  // registration always wraps it in one.
-  const register = useCallback((next: MarginFill | undefined) => setFill(() => next), []);
+  const [registration, setRegistration] = useState<MarginRegistration | undefined>(undefined);
+  const current = useRef<object | undefined>(undefined);
+  const register = useCallback((next: MarginRegistration) => {
+    const entry = {};
+    current.current = entry;
+    setRegistration(next);
+    return () => {
+      if (current.current !== entry) return;
+      current.current = undefined;
+      setRegistration(undefined);
+    };
+  }, []);
   return (
-    <MarginFillRegistry.Provider value={register}>
+    <MarginRegistry.Provider value={register}>
       <MarginDrawerContext.Provider value={drawer}>
         <MarginDrawsSlotContext.Provider value={drawsSlot}>
-          <MarginFillContext.Provider value={fill}>{children}</MarginFillContext.Provider>
+          <MarginRegistrationContext.Provider value={registration}>
+            {children}
+          </MarginRegistrationContext.Provider>
         </MarginDrawsSlotContext.Provider>
       </MarginDrawerContext.Provider>
-    </MarginFillRegistry.Provider>
+    </MarginRegistry.Provider>
   );
 }
 
@@ -173,22 +180,18 @@ export function useMarginDrawer(): MarginDrawer | undefined {
   return useContext(MarginDrawerContext);
 }
 
-/**
- * Fills the margin's slot with `fill` for as long as the calling page is mounted, and empties it
- * again when the reader leaves. `fill` must be stable across renders (`useCallback`): the slot
- * holds it in state, so a fresh function every render would register on every commit.
- */
-export function useFillMarginSlot(fill: MarginFill | undefined): void {
-  const register = useContext(MarginFillRegistry);
+/** Registers the page's data and panel attachment for its lifetime. Keep the data object stable
+ *  between changes so unrelated page commits do not register again. */
+export function useRegisterMarginSlot(registration: MarginRegistration | undefined): void {
+  const register = useContext(MarginRegistry);
   useEffect(() => {
-    register(fill);
-    return () => register(undefined);
-  }, [fill, register]);
+    if (registration !== undefined) return register(registration);
+  }, [registration, register]);
 }
 
-/** What the page filling the slot draws, or `undefined` while no page fills it. */
-export function useMarginSlotFill(): MarginFill | undefined {
-  return useContext(MarginFillContext);
+/** The current page's registration, absent until that page registers or after it leaves. */
+export function useMarginRegistration(): MarginRegistration | undefined {
+  return useContext(MarginRegistrationContext);
 }
 
 /** Whether the margin draws the page's panel. A page draws it in its own column wherever this
@@ -196,17 +199,4 @@ export function useMarginSlotFill(): MarginFill | undefined {
  *  (R11). */
 export function useMarginDrawsSlot(): boolean {
   return useContext(MarginDrawsSlotContext);
-}
-
-/** The margin's own content, drawn inside whatever the page filling the slot wraps it in, and
- *  drawn plain while `fill` is undefined: the margin hands its content over rather than asking
- *  which page it belongs to. */
-export function FilledMarginSlot({
-  children,
-  fill,
-}: {
-  children: ReactNode;
-  fill: MarginFill | undefined;
-}): ReactNode {
-  return <>{fill === undefined ? children : fill(children)}</>;
 }

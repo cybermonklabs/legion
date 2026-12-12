@@ -1,12 +1,27 @@
 import { QueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
 import { issue } from "../margin/margin-fixture";
 import { useDrawerPage } from "./drawer-page";
-import { MarginSlotProvider, useFillMarginSlot, useMarginDrawerState } from "./margin-slot";
+import {
+  type MarginRegistration,
+  MarginSlotProvider,
+  useMarginDrawerState,
+  useRegisterMarginSlot,
+} from "./margin-slot";
+import { PAGE_WORDS } from "./NoTooltips";
+import { PAGE_SURFACE_LOOKS } from "./page-looks";
+
+/** Real page surface data for cases with a document and no properties panel. */
+export const DETAILS_REGISTRATION: MarginRegistration = {
+  documentUp: true,
+  looks: PAGE_SURFACE_LOOKS,
+  panelHost: () => {},
+  words: PAGE_WORDS,
+};
 
 // What `details-drawer-focus.test.tsx` and `details-focus-keeper.test.tsx` both draw the new
 // issue page's Details with, so a change to the drawer's shape (`MarginDrawer`,
@@ -54,17 +69,24 @@ export function DetailsDrawerShell({ children }: { children: ReactNode }): React
  *  production Details slot does. The host detaches the pane when it leaves. */
 export function DetailsDrawerPane({ children }: { children: ReactNode }): ReactNode {
   const [stage] = useState(() => document.createElement("div"));
+  const attachment = useRef<object | undefined>(undefined);
   const attach = useCallback(
-    (host: HTMLDivElement | null) => {
-      if (host === null) return;
+    (host: HTMLElement) => {
+      const entry = {};
+      attachment.current = entry;
       host.append(stage);
       return () => {
+        if (attachment.current !== entry) return;
+        attachment.current = undefined;
         if (stage.parentElement === host) stage.remove();
       };
     },
     [stage]
   );
-  const fill = useCallback(() => <div ref={attach} />, [attach]);
-  useFillMarginSlot(fill);
+  const registration = useMemo(
+    () => ({ ...DETAILS_REGISTRATION, documentUp: false, panelHost: attach }),
+    [attach]
+  );
+  useRegisterMarginSlot(registration);
   return createPortal(children, stage);
 }
