@@ -23,6 +23,7 @@ go_test(
     srcs = [
         "check_test.go",
         "head_test.go",
+        "replacements_test.go",
     ],
     # The joined-map test runs the host go, which writes the build cache that GOCACHE names:
     # outside the sandbox, which mounts the runner's HOME read-only (.bazelrc).

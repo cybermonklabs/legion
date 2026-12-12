@@ -10,11 +10,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"golang.org/x/mod/module"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
@@ -26,11 +30,12 @@ const RegistryDir = "tools/moves/registry"
 // Kind is a move's operation.
 type Kind string
 
-// The three operations a map may name; Parse refuses any other.
+// The operations a map may name; Parse refuses any other.
 const (
 	FileRename    Kind = "file_rename"
 	FileSplit     Kind = "file_split"
 	GoDeclExtract Kind = "go_decl_extract"
+	ModuleMerge   Kind = "module_merge"
 )
 
 // SymbolsScope is which text of a file_rename's NonGoTargets its Symbols keys may rewrite.
@@ -41,7 +46,7 @@ type SymbolsScope string
 const ScopeModule SymbolsScope = "module"
 
 // Manifest is one move's map. Paths are repository-relative slash paths. Reads, Writes and
-// NonGoTargets hold patterns (Match): an exact path stands for itself and everything under it.
+// NonGoTargets hold patterns (Pathspecs): an exact path selects itself and everything under it.
 type Manifest struct {
 	// ID is <YYYYMMDDHHMMSS>-<slug>, the UTC second the move was made and a name; the registry
 	// directory holding the map is named by it.
@@ -50,9 +55,14 @@ type Manifest struct {
 	// Sources and Destinations pair up: for file_rename each source path (a file, or a
 	// directory and everything under it) moves to the destination at the same index.
 	Sources      []string `json:"sources"`
-	Destinations []string `json:"destinations"`
-	// NonGoTargets selects the non-Go files whose text a file_rename rewrites: each source
-	// path, each old import path and each key of Symbols, matched at path boundaries, a key of
+	Destinations []string `json:"destinations,omitempty"`
+	// ModuleMerge folds Sources into the repository-root Module. Replace and Ignore are
+	// arguments to go mod edit -replace and -ignore, respectively.
+	Module  string   `json:"module,omitempty"`
+	Replace []string `json:"replace,omitempty"`
+	Ignore  []string `json:"ignore,omitempty"`
+	// NonGoTargets selects the non-Go files whose text a file_rename or module_merge rewrites:
+	// old import paths, and for file_rename each source path and each key of Symbols, a key of
 	// a map with SymbolsScope only in text relative to the sources' module.
 	NonGoTargets []string `json:"non_go_targets,omitempty"`
 	// Symbols maps an old name to its new one, for references written relative to a module,
@@ -89,6 +99,15 @@ type Manifest struct {
 	// which its own map test holds the move's diff to.
 	Reads  []string `json:"reads,omitempty"`
 	Writes []string `json:"writes"`
+	// Patches run after the kind transform, in order. Their paths are relative to Registry;
+	// PatchesBase is the full commit whose kind-transformed tree supplied their preimages.
+	Patches     []string `json:"patches,omitempty"`
+	PatchesBase string   `json:"patches_base,omitempty"`
+	// BazelFormat brings the Bazel files the map changes to what Gazelle writes, after the kind
+	// transform and the patches (tools/moves/README.md, "Bazel files after a move").
+	// BazelRenames maps a label of a moved package, at its new path, to the target's new name.
+	BazelFormat  bool              `json:"bazel_format,omitempty"`
+	BazelRenames map[string]string `json:"bazel_renames,omitempty"`
 	// Registry is the tree of the map's registry directory in the revision Read read the map
 	// from (the target, for a carry; the move's head, for apply and its map test): a file_split
 	// runs its splitter from it. No JSON sets it.
@@ -97,11 +116,33 @@ type Manifest struct {
 
 var idPattern = regexp.MustCompile(`^([0-9]{14})-[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
-// Parse reads one map and refuses: an unknown field, an unknown kind, an ID that is not 14 UTC
-// digits naming a real second, a dash and a slug, an empty writes, an empty sources or
-// destinations, a path that is empty, absolute, unclean or leaves the tree, a symbols_scope other
-// than "module" or on a map with no symbols, and a file_rename whose sources and destinations
-// differ in length.
+// schemaKeys are the JSON keys of Manifest's fields, exactly as encoding/json names them from
+// the fields' tags. The decoder matches a key to a field without regard to case; Parse takes
+// only these spellings.
+var schemaKeys = func() map[string]bool {
+	keys := map[string]bool{}
+	t := reflect.TypeFor[Manifest]()
+	for i := range t.NumField() {
+		f := t.Field(i)
+		tag := f.Tag.Get("json")
+		if !f.IsExported() || tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" {
+			name = f.Name
+		}
+		keys[name] = true
+	}
+	return keys
+}()
+
+// Parse reads one map and refuses: an unknown field, a field's key in a case other than the
+// schema's included, an unknown kind, an ID that is not 14 UTC digits naming a real second, a
+// dash and a slug, an empty writes or sources, missing destinations except for module_merge, a
+// path that is empty, absolute, unclean or leaves the tree, a symbols_scope other than "module"
+// or on a map with no symbols, a file_rename whose sources and destinations differ in length,
+// and bazel_renames that no file_rename with bazel_format takes.
 func Parse(data []byte) (Manifest, error) {
 	var m Manifest
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -112,6 +153,17 @@ func Parse(data []byte) (Manifest, error) {
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return Manifest{}, errors.New("the map holds more than one JSON value")
 	}
+	// fields holds the map's top-level keys as written, each one of schemaKeys, for the fields
+	// refused where they are present at all.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return Manifest{}, err
+	}
+	for _, key := range slices.Sorted(maps.Keys(fields)) {
+		if !schemaKeys[key] {
+			return Manifest{}, fmt.Errorf("the map is not the manifest schema: unknown field %q: keys are case-sensitive", key)
+		}
+	}
 	stamp := idPattern.FindStringSubmatch(m.ID)
 	if stamp == nil {
 		return Manifest{}, fmt.Errorf("id %q is not <YYYYMMDDHHMMSS>-<slug>: 14 UTC digits, a dash and a lower-case slug", m.ID)
@@ -120,15 +172,32 @@ func Parse(data []byte) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("id %q: %s is no UTC second: %w", m.ID, stamp[1], err)
 	}
 	switch m.Kind {
-	case FileRename, FileSplit, GoDeclExtract:
+	case FileRename, FileSplit, GoDeclExtract, ModuleMerge:
 	default:
-		return Manifest{}, fmt.Errorf("kind %q is none of %s, %s and %s", m.Kind, FileRename, FileSplit, GoDeclExtract)
+		return Manifest{}, fmt.Errorf("kind %q is none of %s, %s, %s and %s", m.Kind, FileRename, FileSplit, GoDeclExtract, ModuleMerge)
+	}
+	if m.Kind == ModuleMerge {
+		if len(m.Destinations) != 0 {
+			return Manifest{}, errors.New("a module_merge has no destinations: its module is at the repository root")
+		}
+		if m.Module == "" {
+			return Manifest{}, errors.New("a module_merge requires module")
+		}
+		if err := module.CheckImportPath(m.Module); err != nil {
+			return Manifest{}, fmt.Errorf("module: %w", err)
+		}
+	} else {
+		for _, field := range []string{"module", "replace", "ignore"} {
+			if _, present := fields[field]; present {
+				return Manifest{}, fmt.Errorf("%s is only accepted by module_merge", field)
+			}
+		}
 	}
 	if len(m.Writes) == 0 {
 		return Manifest{}, errors.New("writes is empty: a move names every path it writes")
 	}
 	for field, paths := range map[string][]string{"sources": m.Sources, "destinations": m.Destinations} {
-		if len(paths) == 0 {
+		if len(paths) == 0 && !(field == "destinations" && m.Kind == ModuleMerge) {
 			return Manifest{}, fmt.Errorf("%s is empty", field)
 		}
 		for _, p := range paths {
@@ -176,6 +245,12 @@ func Parse(data []byte) (Manifest, error) {
 			}
 		}
 	}
+	if err := validatePatchFields(m, fields); err != nil {
+		return Manifest{}, err
+	}
+	if err := validateBazelFields(m, fields); err != nil {
+		return Manifest{}, err
+	}
 	return m, nil
 }
 
@@ -213,6 +288,9 @@ func Read(ctx context.Context, r *gitx.Repo, rev, id string) (Loaded, error) {
 	}
 	if m.Registry, err = r.Line(ctx, "rev-parse", "--verify", "--end-of-options", rev+":"+dir); err != nil {
 		return Loaded{}, err
+	}
+	if err := readPatches(ctx, r, m); err != nil {
+		return Loaded{}, &refuse.Refusal{Kind: "bad-move-map", Subject: refuse.Path(file), Reason: err.Error(), Next: "fix " + refuse.Path(file) + " and run the command again"}
 	}
 	return Loaded{Manifest: m, Dir: dir}, nil
 }
@@ -350,43 +428,26 @@ func unordered(commit string, ids []string, why string) error {
 		Next:   "each move lands its map in a commit of its own (tools/moves/README.md, \"Make a move\"); carry onto a target whose history adds them one by one"}
 }
 
-// Match reports whether a map's pattern selects p. A pattern with no *, ? or [ is a path: it
-// selects itself and everything under it. Otherwise it is matched segment by segment with
-// path.Match, as git's glob pathspec matches: a leading or inner ** segment matches any number
-// of segments, none included, and a trailing one matches everything under the directory before
-// it, but not that directory itself.
-func Match(pattern, p string) bool {
-	if !strings.ContainsAny(pattern, "*?[") {
-		return Under(p, pattern)
+// Pathspecs expresses the map's patterns in git's dialect: a pattern with no *, ? or [ is a
+// literal path, which selects itself and everything under it; every other pattern is a glob.
+// A backslash is not a glob character.
+func Pathspecs(patterns []string) []string {
+	specs := make([]string, len(patterns))
+	for i, p := range patterns {
+		magic := ":(literal)"
+		if strings.ContainsAny(p, "*?[") {
+			magic = ":(glob)"
+		}
+		specs[i] = magic + p
 	}
-	return matchSegments(strings.Split(pattern, "/"), strings.Split(p, "/"))
+	return specs
 }
 
-func matchSegments(pattern, p []string) bool {
-	for len(pattern) > 0 {
-		if pattern[0] == "**" {
-			if len(pattern) == 1 {
-				return len(p) > 0
-			}
-			for skip := 0; skip <= len(p); skip++ {
-				if matchSegments(pattern[1:], p[skip:]) {
-					return true
-				}
-			}
-			return false
-		}
-		if len(p) == 0 {
-			return false
-		}
-		if ok, err := path.Match(pattern[0], p[0]); err != nil || !ok {
-			return false
-		}
-		pattern, p = pattern[1:], p[1:]
+// Select returns which paths the patterns select. An empty pattern list or path list selects
+// nothing and runs no git command.
+func Select(ctx context.Context, r *gitx.Repo, patterns, paths []string) (map[string]bool, error) {
+	if len(patterns) == 0 || len(paths) == 0 {
+		return nil, nil
 	}
-	return len(p) == 0
-}
-
-// MatchAny reports whether any of patterns selects p.
-func MatchAny(patterns []string, p string) bool {
-	return slices.ContainsFunc(patterns, func(pattern string) bool { return Match(pattern, p) })
+	return r.SelectPaths(ctx, Pathspecs(patterns), paths)
 }

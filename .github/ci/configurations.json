@@ -1469,7 +1469,7 @@
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-infra-go.yaml",
         "job": "envoy-infra-go",
-        "matrix": [{}],
+        "matrix": [{ "unit": "envoy-infra-go" }],
         "deadline_minutes": 32,
         "runner": "ubuntu-24.04-arm"
       },
@@ -1482,6 +1482,32 @@
             "//packages/envoy/infra/gcp:gcp_test",
             "//.github/ci/jobs:envoy-infra-go_steps"
           ]
+        }
+      ]
+    },
+    {
+      "name": "envoy-infra-go-native-clock",
+      "architecture": "arm64",
+      "execution": "bazel",
+      "command": "test",
+      "flags": [
+        "--test_timeout=1500",
+        "--test_env=HOME",
+        "--test_env=TMPDIR",
+        "--test_env=CARRY_NATIVE_CLOCK_HEAD_SHA",
+        "--test_env=CARRY_NATIVE_CLOCK_DEADLINE"
+      ],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-envoy-infra-go.yaml",
+        "job": "envoy-infra-go",
+        "matrix": [{ "unit": "native-clock" }],
+        "deadline_minutes": 32,
+        "runner": "ubuntu-24.04-arm"
+      },
+      "pattern_sets": [
+        {
+          "from": "envoy-infra-go/native-clock",
+          "patterns": ["//.github/ci/jobs:legion_carry_native_clock"]
         }
       ]
     },

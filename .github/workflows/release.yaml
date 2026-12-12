@@ -47,8 +47,7 @@ on:
       # the module it runs to list the packages a plugin's tarball bundles whole.
       - "scripts/pi-plugin-prepack.sh"
       - "scripts/bundled-dependencies.ts"
-      # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
-      # the Go archives' target list.
+      # The notices each artifact ships (bundles, Go binaries, worker image) and the Go targets list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
       - "scripts/assemble-third-party-notices.sh"
@@ -62,6 +61,11 @@ on:
       - ".bun-version"
       - ".dockerignore"
       - ".github/workflows/worker-image.yaml"
+      - ".bazel*"
+      - "*.bazel*"
+      - "bazel/**"
+      - "tools/BUILD.bazel"
+      - ".github/ci-tools.yaml"
   workflow_dispatch:
 
 # why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-stages-a-release-waits-for

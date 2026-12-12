@@ -69,6 +69,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [tar-pin.sh](docs/tar-pin.md)
 
+## [carry-root-replay-&lt;batch&gt;.sh](docs/carry-root-replay.md)
+
 ## [dispatch-claimant-delivery.sh](docs/dispatch-claimant-delivery.md)
 
 ## [dispatch-served-addresses.sh](docs/dispatch-served-addresses.md)
@@ -246,6 +248,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/run-verdict.sh](docs/lib/run-verdict.md)
 
 ## [lib/go-tests-passed.sh](docs/lib/go-tests-passed.md)
+
+## [lib/carry-root-replay.py](docs/lib/carry-root-replay.md)
+
+## [lib/carry-root-replay-judge.py](docs/lib/carry-root-replay-judge.md)
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
 

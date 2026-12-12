@@ -48,6 +48,17 @@ step_test(
         # packages/daemon, its docker/ directory among it.
         ":context_tree",
         "//:.dockerignore",
+        # The native carry check's complete Bazel configuration.
+        "//:.bazelrc",
+        "//:.bazelversion",
+        "//:.github/ci-tools.yaml",
+        "//:MODULE.bazel",
+        "//:MODULE.bazel.lock",
+        "//:REPO.bazel",
+        "//bazel:all_files",
+        "//bazel/bun:all_files",
+        "//bazel/go:all_files",
+        "//bazel/sh:all_files",
         "//:.omp-pin",
         # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
         # workspace manifest the install stage copies.

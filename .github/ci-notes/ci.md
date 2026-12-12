@@ -1952,15 +1952,17 @@ pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and env
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
 ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
-Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
-`if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
-ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
-reads `skipped` under it.
+Such a file holds one share job per caller and takes a `job` input. Each caller passes
+`job: <its own id>`, and its share job requires `inputs.job == '<its id>'`.
+`envoy-infra-go` also requires a selected unit and runs one matrix row per selected unit.
+Each share job ends with the ci-ok-report step under its caller's id, on every row where it
+has a matrix. A call skips the share jobs for its other callers.
 
 `.github/scripts/ci-bazel-jobs.test.sh` and rule 16 of `.github/scripts/check-workflow-files.sh`
 hold part of that shape: `.github/ci/configurations.json` maps every configured group to its
 existing caller, workflow, job, matrix and deadline, and rule 16 holds each caller to a job of the
-shared file whose last step reports ci-ok under the caller's id; no check reads the `if:`.
+shared file whose last step reports ci-ok under the caller's id. The test's `inner_jobs` reader
+also reads `inputs.job` comparisons in each job's `if:` to exclude another caller's jobs.
 dispatch-browser.yaml has two callers in ci.yaml,
 dispatch-browser and dispatch-browser-pr, and its jobs carry no `if: inputs.job == ...`: the
 lane input and the caller's units in `bazel_units` decide which of them run, and the caller's id,
@@ -2544,9 +2546,9 @@ Standard runners on this public repository bill no money; the cost is runner con
 ## A job split into legs is judged through its caller
 
 ci-ok needs the ci.yaml job that calls a legs file (daemon-go, envoy-go, envoy-go-race,
-envoy-go-race-api, envoy-go-race-docs), and GitHub makes that caller's result out of every job of
-the called file: a job that failed fails it, and a cancelled one fails it too. A job that its own
-`if:` skipped fails nothing.
+envoy-go-race-api, envoy-go-race-docs, envoy-infra-go), and GitHub makes that caller's result
+out of every job of the called file: a job that failed fails it, and a cancelled one fails it
+too. A job that its own `if:` skipped fails nothing.
 Native fallback legs have no unit-presence condition and always run their static matrices.
 Modelled jobs read their own units' presence in `bazel_units`, with the existing fail-open term
 where their workflow declares it.
@@ -2560,8 +2562,8 @@ waits for a runner of its own on the run's critical path.
 `envoy-go-race-api-database-skips` still waits for its modelled legs to count their combined
 database skips, because the package's tests can fall in several selected legs.
 The native `envoy-go` unit legs count their own complete packages directly.
-`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only
-the modelled unit-presence and existing fail-open conditions inside a split workflow.
+`.github/scripts/ci-ok.test.sh` holds each caller but envoy-infra-go to its combined verdict and
+permits only the modelled unit-presence and existing fail-open conditions inside a split workflow.
 It also hands ci-ok.sh
 each caller's result as GitHub would make it: a failed caller fails ci-ok and names it, a failed
 caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded
@@ -2816,12 +2818,110 @@ percentile as the one job it was), held back behind its `envoy_infra_go` output
 the tests the tag adds, in one Bazel run of the three packages' targets: envoy-infra-build's "Vet and race-test envoy-infra" step
 runs every untagged test of core, seed and gcp, so `bazel-shards plan` derives the `envoy-infra-go`
 unit's test filter from the tests' own build tags (`configurations.TaggedFilter`, not changed
-paths). Each `bazel test` target gets `--test_timeout=1500` (25 m), which
-fires before the runner cancels this job at its 32-minute ceiling, so a hung test prints the dump
-that names it. The gcp natslive tests pull no image: they install helm, nats-server, the config
+paths).
+Each `bazel test` target gets `--test_timeout=1500` (25 m).
+The 32-minute whole-job limit can cancel it first if earlier steps used the remaining time, so a timeout dump is not guaranteed.
+The gcp natslive tests pull no image: they install helm, nats-server, the config
 reloader and the exporter with `go install`, at the versions the clustered hub runs, and render
 the bundled chart from the path in the hub's registration. The per-target compile runs in the lint
 job's notices step.
+
+## The native clock build in the slow infra job
+
+`.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-go` runs its two standard Bazel units on separate matrix rows.
+The job's `if:` requires `inputs.job == 'envoy-infra-go'` and a selected unit.
+Selection fails open when `changes` did not succeed; otherwise `bazel_units` must list `envoy-infra-go/envoy-infra-go` or `envoy-infra-go/native-clock`.
+`matrix.unit` contains exactly the selected units, `envoy-infra-go` and/or `native-clock`, and contains both on fail-open.
+With no selected unit the job is skipped before the matrix expands.
+`fail-fast: false` leaves either row running if the other fails.
+The native row runs `//.github/ci/jobs:legion_carry_native_clock`, the one pattern of the catalog's `envoy-infra-go-native-clock` configuration, whose source `envoy-infra-go/native-clock` the job names in `CONFIGURED_GROUP_2`.
+Each of the job's two configurations gives its row as its executor's `unit` coordinate, so the plan's entry records the row that runs it.
+The live unit keeps its configuration: its patterns, its flags and the natslive filter the plan derives from its `tag`.
+The image pulls and the live test each require the live row and the live unit's existing presence/fail-open term.
+The budget step and native build each require the native row and the native unit's existing presence/fail-open term.
+A clock-only selection pulls no image.
+Shared setup runs on each row.
+The clock unit has no infra-only filter and runs no existing formatter test again.
+Its `step_test` is outside text-checks' `//tools/...` patterns and has `external`/`no-sandbox` semantics, so native execution is not replaced by a cached test-pass receipt.
+
+The live row keeps the check name `envoy-infra-go / envoy-infra-go-share`.
+The native row is `envoy-infra-go / envoy-infra-go-share (native-clock)`.
+Each row ends with its own ci-ok report under `if: always()`.
+GitHub makes the caller's result, which ci-ok reads, from every row; a failed or cancelled row fails the call.
+When the job is skipped under the `envoy-infra-build` caller or with no selected unit, GitHub shows the skipped check under the `name:` expression's text, as daemon-go's legs do.
+None of these check-run names is required.
+
+The target declares the carry's own/transitive test sources (the tagged scenario among them), the scenario's setup script, workflow/setup/tool/module inputs and the infra source tree as ordinary Bazel data.
+Those edges select it for carry, scenario-input or infra-package changes; no path filter is added.
+`.github/ci/pull-request-held-back.json` holds the whole `envoy-infra-go` caller on a pull request, so neither row runs there.
+Merge groups, the daily run and ordinary dispatches request every configured population, so each of their calls runs both rows.
+The caller, unit IDs, per-unit BEP artifact names (`bazel-bep-envoy-infra-go-<unit>-1`), cache keys and ci-ok dependency are unchanged.
+No new caller, workflow, required check, gate or generic execution input is added.
+
+The native step sets the exact event head SHA, runner scratch and the deadline below in its environment, and the configuration's static flags pass them and `HOME` to the test by name (`--test_env`), retaining the setup-bazel launcher and its download/cache paths, but not the outer checkout's `BAZELISK_VERIFY_SHA256`.
+Bazelisk selects the native backend from the frozen fixture's own `.bazelversion` through its normal acquisition path.
+The scenario checks that backend's reported release against the fixture pin and retains its install identity and binary SHA256 from the matching version/platform download metadata, independently of the outer backend.
+`.github/scripts/prove-carry-native-clock.sh` shallow-fetches the validated 40-lowercase-hex source SHA and builds the tagged Go test and its actual CLI from it.
+The old infra work stays in its original checkout.
+Buildtools come from that head's Go tool pins; native repository configuration comes only from the full frozen fixture plus its real module merge/configuration patch.
+The fixture source is the public HTTPS repository; `newNative` owns the frozen SHA and its single recorded fetch.
+The root is a composed `module_merge` plus full-index configuration patch CLI output, without a root formatter; only the subsequent clock closure map sets `bazel_format`.
+Required programs, fixture source and repository-cache/disk-cache configuration fail closed when missing, naming each missing input.
+The compiled test first runs one quick control for each of buildozer, buildifier, Bazel, the fixture source and the cache configuration, each with that one input taken away and every other one present; each must fail before any build, naming exactly that prerequisite, with no skip.
+It then executes exactly `TestNativeClockBuild` with no skip.
+
+The scenario derives its two complete target sets from the transformed pinned tree by the standard native query: every target of each moved package and of untouched `model`, and every importer target, compute-bearing importers included.
+A failed or empty derivation fails; the frozen proof's 10 moved/model and 300 importer targets are a historical baseline recorded beside the derived counts, not a gate.
+Both child builds take the saved derived set with `--keep_going --target_pattern_file=<saved-derived-file>`, retain native BEP, and must report every derived base target completed successfully with an empty aspect.
+An aspect-only completion cannot satisfy a requested base target.
+After the queries and immediately before each actual build, a snapshot binds current HEAD/index, full diff and configuration, including native-generated lock changes, to that invocation.
+An after-build snapshot preserves any changes generated by the build.
+The bazel-test action's existing `bazel-bep-envoy-infra-go-native-clock-1` artifact contains `native-clock/` under the target's undeclared outputs: child command/stream/exit receipts, exact native Go events, maps, input/output tree identities, original and native-generated configuration, complete target files, effective non-secret policy and actual tool/SDK identities.
+Each child stream writer is waited on by its own PID; a failed stream capture or evidence write cannot produce command success.
+The allowlisted `compile-policy.txt` comes from the actual exported variables, including `GOENV`; no environment dump is published.
+`tools/moves/README.md`, "Native clock build in CI", gives the fixed invocations and output layout.
+
+Both rows pass `job: envoy-infra-go` to `.github/actions/setup-bazel/action.yml`, so they share cache keys.
+The repository cache is restore-only.
+The disk cache is restore-only except on a same-repository pull request, where the caller does not run, so neither row saves one.
+Where setup-bazel starts the shared remote cache (.github/ci-notes/ci-caches.md#the-remote-cache), the lines it adds to the preserved `~/.bazelrc` also give the nested fixture Bazel that cache.
+`cache-policy.txt` records only the two local cache-path lines; `runner-bazelrc.sha256` hashes the whole file, remote-cache lines included.
+
+The native test stops only its fixture's Bazel servers, never the outer unit's server.
+Go's timeout can end the test before its synchronous `t.Cleanup` expunge finishes, leaving writers alive.
+`.github/scripts/prove-carry-native-clock.sh` starts the timed scenario with `setsid` in its own process group.
+On exit it lists every live process in that group or whose arguments name a path under its scratch.
+This also finds each nested Bazel server, whose output base is under scratch and which runs in its own session.
+It sends SIGTERM and waits up to 10 seconds, then SIGKILLs any remaining writers and waits up to 5 seconds.
+If a writer remains or listing fails, it keeps scratch and exits non-zero.
+A failed scratch removal also exits non-zero.
+Cleanup never replaces the script's existing non-zero status.
+If the script itself gets SIGKILL, no trap runs: writer termination and scratch removal can stay incomplete until the runner is torn down.
+
+Native Bazel keeps `--jobs=2`; host Go also uses two-way compilation.
+The unit reuses the Go/Bazel caches from runner setup.
+Each row uses its own `ubuntu-24.04-arm` standard runner and its own unchanged 32-minute job limit.
+On the native row, the workflow calls `.github/scripts/gh-read.sh#_gh_read_deadline` in the workflow shell, not inside Bazel, whose server lacks the runner ancestry.
+The helper reads that row's start, so live work no longer reduces the native allowance.
+The workflow reserves 60 seconds before that actual deadline for evidence upload and the ci-ok report, then caps the remaining allowance at 1,500 seconds, the configuration's `--test_timeout`, for the outer target, including setup, all five controls and the positive scenario.
+The workflow passes the fixed absolute deadline as explicit test environment, so Bazel startup and other time already spent cannot reset it.
+An unreadable deadline or insufficient remaining allowance fails by name.
+The positive Go binary's timeout is the smaller of the remaining outer target allowance and the time left to that fixed deadline, less another 60 seconds for event checks and receipts.
+It must be positive and below both outer target and whole-job deadlines; otherwise the script fails by name.
+A configuration's flags are literal (`tools/bazelci/configurations/configurations.go#validate` refuses an expression), so Bazel's own timeout for the target stays 1,500 seconds even where less remains at the budget step.
+There the fixed deadline still ends the positive Go run in time, but a hang in the setup or the controls before it is cut off only by that 1,500 seconds or by the row's 32-minute limit.
+These margins allow timeout diagnostics and evidence processing but do not guarantee capture or upload if GitHub cancels the job or work overruns them.
+The same 32-minute row limit also covers the job's post step, the remote-cache drain where setup-bazel started that cache.
+The drain waits up to 60 seconds for queued uploads, and the workflow's 60-second reserve does not guarantee that it finishes.
+
+Each call that runs both rows takes two physical standard runners instead of one, and every merge group's and daily run's call does.
+The native target is `external` (`bazel/sh/defs.bzl#test_tags` adds it to a no-sandbox test) and its environment carries a per-run head and deadline, so no cached result stands in for it: the native row runs in full on every such call.
+The conservative ceiling is 64 ARM runner-minutes per call instead of 32.
+At the observed gross rate of USD 0.005/minute, that is USD 0.320 instead of USD 0.160 per caller execution, a ceiling rather than a prediction.
+The parallel layout's timing, cost and workflow wait are not measured yet.
+Its first execution is one sample, not a p90 or a worst-runner margin.
+This compute-bearing execution is CI-only, not work for an issue pod or a builds Job.
+
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 

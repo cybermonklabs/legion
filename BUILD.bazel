@@ -13,10 +13,15 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 #
-# Every build tag of the repository's own Go files but the platforms', so each tagged file is in
-# the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
-# --config=<tag> for each tag a unit's bazel test runs under and --config=race for race and !race;
-# .bazelrc names the tags a go vet target or the host go sets instead.
+# go_deps gives the v2 Go module to the gazelle Bazel module, but the repository config omits
+# its nested go.mod, so resolve this package through that module rather than a go_repository.
+# gazelle:resolve go github.com/bazel-contrib/bazel-gazelle/v2/rule @gazelle//v2/rule
+#
+# Every build tag of the repository's own Go files but the platforms' and the host-Go-only
+# nativeclock scenario's, so each Bazel-tagged file is in the srcs of its target: rules_go compiles
+# such a file only where its tag is set, by .bazelrc's --config=<tag> for each tag a unit's bazel
+# test runs under and --config=race for race and !race; .bazelrc names the tags a go vet target or
+# the host go sets instead.
 # gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,twobuild
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
@@ -1319,6 +1324,23 @@ exports_files(
     ],
 )
 
+# The native carry image check reads the checkout's Bazel configuration, and the tool-fallback step
+# target holds MODULE.bazel: tool-fallback-row-call-sites.sh reads its `row =` lines.
+# keep
+exports_files(
+    [
+        ".bazelrc",
+        ".bazelversion",
+        "MODULE.bazel",
+        "MODULE.bazel.lock",
+        "REPO.bazel",
+    ],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//packages/daemon:__pkg__",
+    ],
+)
+
 # The paths the model manifest names, for its test (tools/models/internal/manifest), the tool
 # list the harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install
 # actions read it, and fixturegit's pin of jj, which every test that runs the pinned jj reads.
@@ -1328,15 +1350,9 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/daemon:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
     ],
-)
-
-# The tool-fallback step target holds it: tool-fallback-row-call-sites.sh reads its `row =` lines.
-# keep
-exports_files(
-    ["MODULE.bazel"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
 )
