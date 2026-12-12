@@ -5,9 +5,11 @@ It writes 10,000 deliveries at a mix file's shares and body sizes, plus 291 supp
 The supplemental bodies include two minute templates and the failing-CI-lane phase's 604,604,194 bytes.
 Inputs are scrubbed recorded GitHub examples, Slack's published callback, eight schema-checked GitHub derivations and a Slack mention derived from that callback.
 The `mix` subcommand builds a mix file from a Prometheus traffic read.
+The `scan` subcommand runs the scan the generator runs on its inputs (What it refuses, below) on one JSON body; `scripts/scrub-github-fixture` runs it on each body it would write.
 
-Run both from `packages/envoy`, where their defaults point. Each exits 0 when it wrote what it
-says, 1 on a refusal or a failure, having written no manifest or mix file, and 2 on a usage error.
+Run each from `packages/envoy`, where their defaults point. The generator and `mix` exit 0 when
+they wrote what they say, 1 on a refusal or a failure, having written no manifest or mix file,
+and 2 on a usage error; `scan` exits as Scan one body, below, says.
 
 ## Make a corpus
 
@@ -99,11 +101,19 @@ The complete phase therefore sends 411 deliveries and 2,331,608,866 bytes, exclu
 Before it writes anything it reads every payload the mix needs and refuses, naming the file, the
 field (a jq path) and what it found:
 
-- a host other than `example.invalid`: a URL's, an email's or a git address's host, a name ending
-  in a public suffix outside them, right after a bare `@` too (`<name>@github.com`), or an IP
-  address; a URL's host is its authority as a URL parser reads it, up to its path, query or
-  fragment, with trailing sentence punctuation left out, so `https://example.invalid_site.de/x`
-  and `https://example.invalid,github.com/x` are refused;
+- a host other than `example.invalid`: a URL's, an email's or a git address's host, a bare
+  dotted name outside them that is a host by the scan's host rule (below), or an IP address.
+  A URL's host is its authority, which the scan reads up to its path, query or
+  fragment, whitespace, a quote, an angle bracket, or `[`, `]`, a backtick, `{`, `}`, `|`, `\` or
+  `^`, with trailing sentence punctuation left out; the scrub never writes those characters into
+  a host. So `https://example.invalid_site.de/x` and `https://example.invalid,github.com/x` are
+  refused. After a URL's, an email's or a git address's `example.invalid` and an optional
+  `:<port>`, only these may follow: a path, query or fragment (after a git address's host, also
+  the `:` that starts its path); whitespace or the end of the text; closing punctuation (`.` `,`
+  `:` `;` `)` `]` `>` `` ` `` `*` `'` `"` `!` `?`) and then whitespace or the end; or the `](`
+  that opens a markdown link's target. Anything else is refused, so
+  ``https://example.invalid`.corp.mycompany.com/x``, `https://example.invalid|corp.example.com/x`
+  and `scrubbed-login-1@example.invalid}x` are too;
 - a string shaped as a credential its issuer marks (a GitHub, Slack, Google, AWS, OpenAI,
   Dispatch, Datadog, GitLab or npm token, or a PEM private key), named by its kind and never
   printed; no refusal prints a URL's userinfo;
@@ -119,6 +129,55 @@ field (a jq path) and what it found:
 - a Slack body whose outer `type` is not `event_callback`, whose kind under the listener's rule
   is not the pair's event, or whose pair's action is not `none`, and a Slack mention that lacks a
   field Slack's `AppMentionEvent` requires or gives one a type other than its documented one.
+
+### The scan's host rule
+
+A bare dotted name outside a URL, an email or a git address is a host when its last label is a
+top-level domain in the public suffix list's ICANN section (`golang.org/x/net/publicsuffix`,
+looked up as `x.<label>`), or `.internal` or `.local`, which name private networks and which the
+list does not hold.
+The name is read up to the last such label, and found wherever it starts: right after a bare `@`,
+as in `<name>@github.com`, or after a `.`, a `\.`, a backtick or a `]` too, its labels joined by
+`.`, `\.` or one of the dots below.
+So `mycompany.de`, `www.evil.de`, the `evil.de` of `//evil.de/x` and `notes.md` in a text are
+refused.
+
+A label may hold letters and digits of any script, with combining marks and hyphens inside it,
+and `。` (U+3002), `．` (U+FF0E) and `｡` (U+FF61) part labels as `.` does, as IDNA reads them.
+So `bücher.de` is read whole, not as `cher.de`, and a letter, digit or mark of any script, or a
+`-`, after a label means the name runs on.
+The scan converts the name with `golang.org/x/net/idna` (the `idna.Lookup` profile's `ToASCII`,
+each `\.` read as `.`) before the public-suffix lookup, so `evil.рф` is looked up as
+`evil.xn--p1ai`.
+A host is refused as the text writes it, its own separators kept: `evil.рф`, `пример.рф`,
+`evil.中国`, `evil。de`, `evil．de` and `bücher.de` are refused.
+A name that cannot be converted is refused whole, such as `ab--cd.zz`, whose label has `--` in
+its third and fourth places.
+Prose in Chinese or Russian whose last label is no top-level domain, such as `这是测试。这是第二句。`
+or `файл.текст`, names no host.
+
+A file name whose extension is a country code names no host, so a name that equals a token of
+the exemption list, whole, as written and in its letter case, is none.
+The list is `hostExemptions` in `scan.go`, and it holds one token, `README.md`, which
+`check_suite-completed.json` (`.check_suite.head_commit.message`),
+`merge_group-checks_requested.json` (`.merge_group.head_commit.message`) and
+`pull_request_review_comment-created.json` (`.comment.path`) under
+`scripts/fixtures/github/recorded/` hold.
+`README.MD`, `docs.md` and `README.md.bak` are still hosts, and a new token takes a reviewed
+change to that list.
+The scrub runs this scan on each body it would write (Scan one body, below), so one rule refuses
+a host in both programs.
+
+## Scan one body
+
+```bash
+go run ./loadtest/cmd/webhook-corpus scan <body.json>
+```
+
+`webhook-corpus scan [<body.json> | -]` reads one JSON body from the file, or from standard input with no argument or `-`, and takes no flag.
+It runs the same scan the generator runs on each payload it reads (What it refuses, above) and prints each finding on standard output, one a line, as `<field>: <what>`: the field is a jq path, as the generator's refusals name it, with no file name in front, as in `.comment.body: a host other than example.invalid (mycompany.de)`.
+It exits 0 when it found nothing, having printed nothing, 1 when it found something, and 2 on a usage error, a file it cannot read or a body that is not one JSON value.
+`scripts/scrub-github-fixture` runs it on each body it would write and refuses what it finds, so one rule refuses a host in both programs.
 
 ## Labels
 
@@ -526,11 +585,12 @@ Whole-package suites run in CI, not an issue pod.
 | `TestTheSlackMentionRequiresItsDocumentedFields` | Refusal, naming the field, of a derived mention that lacks a required `AppMentionEvent` string field (`channel`, `text`, `ts` or `event_ts`) or gives one a non-string value, and of a non-string `user`; an absent `user` passes. |
 | `TestAMixFileUsesTheListenersLabels` | The committed provisional mix parses. Copies relabelled in its decoded JSON and encoded by `encodeMix` are refused, naming the pair, with no manifest written: `github/push/` (empty action), `slack/event_callback/reaction_added`, `slack/event_callback/none`, `slack/message/reaction_added`, `slack/message/` and an excluded `github/issues/` (empty action). A copy with `slack/mention/none` parses. |
 | `TestThePinnedInventoryDistinguishesMissingAndUnvendoredSchemas` | Complete pinned inventory identity and distinct missing/unvendored schema errors. |
-| `TestTheGeneratorRefusesARealHost` | Refuse a host other than `example.invalid`, naming it as the refusal prints it: a URL's, an email's, a bot noreply email's and a text's host; a URL's host as a URL parser reads its authority: with an `_`, a `%2E`, a leading `-` or `.` or a comma in it, a longer name that starts with `example.invalid`, an IPv4 or IPv6 address, in parentheses, before a sentence's period or a backtick, before a space and another host, or with text after its colon or port; and a host right after a bare `@`. |
+| `TestTheGeneratorRefusesARealHost` | Refuse a host other than `example.invalid`, naming it as the refusal prints it: a URL's, an email's, a bot noreply email's and a text's host; a URL's host as the scan reads its authority: with an `_`, a `%2E`, a leading `-` or `.` or a comma in it, a longer name that starts with `example.invalid`, an IPv4 or IPv6 address, in parentheses, before a sentence's period or a backtick, before a space and another host, or with text after its colon or port; a URL's `example.invalid` that a backtick, a `]`, a `\.`, a `\|` or a `"` joins to another name, naming the whole run and the other name; a host right after a bare `@`; a bare host under a country code (`mycompany.de`, `www.evil.de` after a URL, a scheme-relative URL's, one after a URL and a newline), under `.internal` and under `.local`; a file name the exemption list does not hold as written (`notes.md`, `docs.md`, `README.MD`); a bare host written in Unicode, named as the text writes it (`evil.рф`, `пример.рф`, `evil.中国`, `evil。de`, `evil．de`, and `bücher.de` whole, not as `cher.de`); and a name IDNA cannot convert, named whole (`ab--cd.zz`, whose label has `--` in its third and fourth places). |
 | `TestTheGitHubPayloadMatchesItsActionLabel` | The action `none` requires an absent payload `action`, not `none`, an empty string or null; other actions must be present and equal the label. |
 | `TestTheGeneratorRefusesATokenShapedString` | Refuse credentials without printing them. |
 | `TestTheGeneratorRefusesAURLThatCarriesUserinfo` | Refuse URL userinfo without printing its user or password, each row's user its own: a user alone, a user and password, a port, an email as the user, a raw `@` in the password, punctuation before the `@` with a real host after it, an upper-case URL with a port and a URL in a login field. |
-| `TestTheScanPassesTheScrubsURLsInText` | Accept scrubbed URLs in parentheses, brackets or backticks, as a markdown autolink, in upper case, with a path or a port, or followed by a comma, a semicolon, an exclamation mark or a sentence's period, plus SSH URLs and git addresses. |
+| `TestTheScanPassesTheScrubsURLsInText` | Accept scrubbed URLs in parentheses, brackets, angle brackets, quotes or backticks, as a markdown autolink, in upper case, with a path, a port or both, or followed by a comma, a semicolon, an exclamation mark, a question mark or a sentence's period, a closing parenthesis before the period included, plus SSH URLs and git addresses, `README.md`, the file name the exemption list holds, and prose in Chinese (`这是测试。这是第二句。`) or Russian (`файл.текст`) whose last label is no top-level domain. |
+| `TestTheScanCommandPrintsTheFindingsOfOneBody` | `webhook-corpus scan` on one body: exit 0 and no output for a clean body, exit 1 and `.comment.body: a host other than example.invalid (mycompany.de)` for a bare host, exit 2 for a body that is not JSON. |
 | `TestTheGeneratorRefusesAnUnscrubbedLogin` | Refuse unsanitized logins. |
 | `TestADerivedPayloadThatFailsItsSchemaIsRefused` | Validate derivations and reject missing required fields or absent upstream schemas. |
 | `TestTheManifestNamesEachDerivedPayload` | Source hashes, exact transformations and schema validation for all eight derivations. |

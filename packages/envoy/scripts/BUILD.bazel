@@ -220,11 +220,16 @@ harness_test(
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the scrub and refusal test for
-# scrub-github-fixture (jq alone; no network or Go build).
+# scrub-github-fixture (jq, and the corpus generator binary, whose scan each scrub runs on the body
+# it would write: WEBHOOK_CORPUS names it from data; no network or Go build).
 harness_test(
     name = "scrub_github_fixture_test",
     src = "scrub-github-fixture.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//packages/envoy/loadtest/cmd/webhook-corpus",
+    ],
+    env = {"WEBHOOK_CORPUS": "$(rootpath //packages/envoy/loadtest/cmd/webhook-corpus)"},
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the isolation test for
