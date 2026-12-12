@@ -5,7 +5,12 @@ package api
 // needs, place, phase, branch, role, agent, hold or stop reason, step wait and the agent's
 // delivered step it waits for, counts, and its own pull request and merge wait. An issue with
 // one task serves one entry; an issue with no plan rows or a caller below this entry gets no
-// `tasks` key. The issue's pull request and merge wait remain those of its merging task.
+// `tasks` key. The issue's pull request remains its merge. For an issue with plan rows, the
+// issue's `mergeWait` is the wait of its merging task, the one task no task needs, chosen by that
+// task's identity and read on that task's own pull request (`tasks[].mergeWait`). It is absent
+// where that task's view holds no wait. For an issue with no plan rows, `mergeWait` keeps the rule
+// of entry 20261204221307 (pull-requests): the round of the newest open pull request of the set,
+// else of the merge.
 const tasksContract = 20261204155717
 
 func init() {
