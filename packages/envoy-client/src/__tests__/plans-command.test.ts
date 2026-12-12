@@ -496,7 +496,8 @@ describe("dispatch plans", () => {
       const { [member]: _left, ...kept } = drawn;
       const { result } = await readPlans(
         { project: "INFRA" },
-        { project: "INFRA", issues: [kept as FinishedIssue] }
+        { project: "INFRA", issues: [kept as FinishedIssue] },
+        true
       );
 
       expect(result.text.split("\n")[1], member).toBe(whole.replace(part, printed));

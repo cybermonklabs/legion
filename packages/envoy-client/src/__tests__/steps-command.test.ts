@@ -378,7 +378,7 @@ describe("dispatch steps", () => {
       ],
     };
 
-    const { result } = await readSteps(answer);
+    const { result } = await readSteps(answer, true);
 
     const line = "default 2 step implementer implementation attempt";
     const run =

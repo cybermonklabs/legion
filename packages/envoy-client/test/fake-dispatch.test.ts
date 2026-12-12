@@ -51,16 +51,16 @@ describe("the fake Dispatch answers a route as its operation declares it", () =>
   });
 
   test("a route whose operation declares only 204 answers 204 with no body, and refuses one", async () => {
-    const path = "/api/v1/me/threads/thread-1/read";
+    const path = "/api/v1/artifacts/artifact-1/_test/emptied-task";
     const { fetchImpl } = fakeDispatchFetch({ routes: { [path]: null } });
-    expect(await served(await fetchImpl(`${BASE}${path}`, { method: "PUT" }))).toEqual({
+    expect(await served(await fetchImpl(`${BASE}${path}`, { method: "POST" }))).toEqual({
       status: 204,
       contentType: null,
       body: "",
     });
     const withBody = fakeDispatchFetch({ routes: { [path]: { read: true } } });
-    await expect(withBody.fetchImpl(`${BASE}${path}`, { method: "PUT" })).rejects.toThrow(
-      `PUT ${path} (PUT /api/v1/me/threads/{id}/read in the document) answers 204 with no content, and the answer has a body`
+    await expect(withBody.fetchImpl(`${BASE}${path}`, { method: "POST" })).rejects.toThrow(
+      `POST ${path} (POST /api/v1/artifacts/{id}/_test/emptied-task in the document) answers 204 with no content, and the answer has a body`
     );
   });
 
