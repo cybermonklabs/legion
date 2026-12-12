@@ -362,20 +362,25 @@ func (e *EffectiveRun) Meta(file string, data []byte) (RunMeta, error) {
 // Observer is one observer a run starts (README "observers"). Prepare runs once started.json is
 // written, before the builds, on a context that ends at the attempt's work deadline
 // (runAttempt.run): what it starts that must run past that deadline takes a lifetime of its own.
-// Each of Finalizers then runs, in the run's observer order, on the completed evidence of the
-// attempt's end. Side A registers core; another side registers its own with RegisterObserverImpl.
+// In a load run, Prepare registers the observer's hooks on the running driver
+// (ObserverContext.Driver); a hook registered outside Prepare is refused. Each of Finalizers then
+// runs, in the run's observer order, on the completed evidence of the attempt's end. Side A
+// registers core; another side registers its own with RegisterObserverImpl.
 type Observer interface {
 	Name() string
 	Prepare(ctx context.Context, oc *ObserverContext) error
 	Finalizers() []Finalizer
 }
 
-// ObserverContext is what an observer is given: the run, the attempt's recorder and the attempt's
-// working directory.
+// ObserverContext is what an observer is given: the run, the attempt's recorder, the attempt's
+// working directory and, for a run of executor load, its driver, which is nil for every other
+// executor. The driver is made with the context, before the builds, and the load workload attaches
+// itself to it once the builds are done (buildLoadWorkload).
 type ObserverContext struct {
 	Run      *EffectiveRun
 	Recorder *AttemptRecorder
 	WorkDir  string
+	Driver   *LoadDriver
 }
 
 var observerRegistry = struct {
@@ -406,7 +411,9 @@ func lookupObserver(name string) (Observer, bool) {
 
 // attachObservers prepares each of the run's observers in order and appends its finalizers to the
 // recorder's, so FinalizeAndPublish runs them in the run's observer order. Each finalizer carries
-// its own observer's name. It prepares no observer once ctx has ended.
+// its own observer's name. It prepares no observer once ctx has ended. While an observer prepares,
+// the run's driver, where it has one, takes that observer's hooks (LoadDriver.On); a hook it
+// refused fails that observer's preparation, naming why.
 func attachObservers(ctx context.Context, oc *ObserverContext) error {
 	for _, name := range oc.Run.Observers {
 		o, ok := lookupObserver(name)
@@ -416,7 +423,10 @@ func attachObservers(ctx context.Context, oc *ObserverContext) error {
 		if err := notStarted(ctx, "observer "+name); err != nil {
 			return err
 		}
-		if err := o.Prepare(ctx, oc); err != nil {
+		oc.Driver.prepare(name)
+		err := o.Prepare(ctx, oc)
+		err = errors.Join(err, oc.Driver.prepared())
+		if err != nil {
 			return fmt.Errorf("observer %s: %w", name, err)
 		}
 		for _, f := range o.Finalizers() {
@@ -945,6 +955,9 @@ func (c *runCheck) programs(rf *RunFile) programIndex {
 				c.add("%s: address %q is not a loopback host and port", gw, g.Address)
 			}
 			c.ownIdentity(prefixes, "inbox_prefix", g.InboxPrefix, gw)
+			if observerInbox(g.InboxPrefix) {
+				c.add("%s: inbox_prefix %q lies inside the harness observer's own, %s", gw, g.InboxPrefix, observerInboxPrefix)
+			}
 			c.ownIdentity(users, "nats_user", g.NATSUser, gw)
 		}
 	}
@@ -1449,6 +1462,9 @@ func (a *runAttempt) run(ctx context.Context) (EndRecord, error) {
 	work, cancel := context.WithDeadline(ctx, a.rec.DeadlineAt.Add(-DeadlineReserve))
 	defer cancel()
 	oc := &ObserverContext{Run: a.eff, Recorder: a.rec, WorkDir: a.workDir}
+	if a.eff.Executor == ExecutorLoad {
+		oc.Driver = newLoadDriver(a.eff)
+	}
 	if err := attachObservers(work, oc); err != nil {
 		return a.fail(ctx, reserveCut(ctx, work), "observer", err)
 	}

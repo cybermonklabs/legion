@@ -41,6 +41,7 @@ Side B's makers, checks, comparator and its `comparison` field contract go in `C
 | The session driver | `sessions.go`, the interface `Sessions` ("The session driver") | the workload and the events call only it; `sessions_listener.go` is its one implementation |
 | The event catalogue | `events.go` and the catalogue below, between its markers | the events, planted faults and drive events of side A |
 | The probe and its control | `workload.go`, the interface `ProbeControl` and `EventContext.Probe` ("The probe") | the probe the driver starts beside a listener, its settings and identities, and the control through which a maker or a hook reads a generation's output, kills it and starts the next |
+| The observer driver handle | `workload.go`, `LoadDriver` and `DriverView` ("The observer driver handle") | the five moments of a load run at which a registered observer's hooks run, and the reads of the running driver and the reader cases' driver-held parts that its hooks get |
 | The results record | `testdata/results-v1.schema.json` and `loadgen envoy-judge` ("Results") | the offered load by axis, the counts, times and reads, the build identities and the verdict records |
 | The corpus manifest | `testdata/corpus-manifest-v1.schema.json` ("The corpus manifest") and the generator's own form ("The generator's corpus") | the deliveries a replay sends: the fixture corpus in version 1, the generator's corpus as the generator writes it |
 | The Job, the cluster and the builds | `loadgen envoy-job`, `loadgen envoy-node` and `build.go` ("Where a run runs") | any program by digest or commit, with its settings, against the cluster of `nats/values.yaml` |
@@ -299,7 +300,7 @@ expect_fail: []
 | `results_folder` | the render's `-results-folder` | The `<folder>` of the results path. The render's flag sets the effective value. |
 | `harness.commit` | the render's `-harness-commit` | The commit of the harness's own programs: the driver, the evaluator and the rules. The render's flag sets the effective value. |
 | `harness.controls` | `[]` | Patches under `controls/`, applied with `git apply` to the harness's checkout before its own programs are built. A control of the harness changes the harness, never a build under test. |
-| `observers` | `[core]` | The observers the run starts, from a registry. `core` is side A's. Side B registers `counters`. `envoy-run -observers <list>` overrides the file's list, and the record keeps both. An unknown observer is refused, never left out. |
+| `observers` | `[core]` | The observers the run starts, from a registry. `core` is side A's. Side B registers `counters`. `envoy-run -observers <list>` overrides the file's list, and the record keeps both. An unknown observer is refused, never left out. An observer registers its hooks on the running driver in its `Prepare` ("The observer driver handle"), and a run that selects an observer other than `core` makes the observer user. |
 | `builds` | required | Each program under test ("Builds"). |
 | `programs` | required for `load` | Each program the run starts and each of its process generations ("Programs and their identities"). |
 | `session_assignment` | required for `load` | The share of the profile's simulated sessions that registers with each listener replica, by `machine_id`. The shares add up to 1, and each names a listener that is not an edge listener; otherwise a session has no replica, and the run is refused. A session's place among the shares is its number times the golden ratio's conjugate, modulo 1, so it keeps its listener at every scale, and each listener's share holds within a few sessions. Every session registers at its replica's own address, never through a balancer, so it moves only at an event that moves it. |
@@ -429,7 +430,9 @@ Every measured process generation has identities of its own, set before its firs
   A measured generation without a user of its own is refused.
 
 The harness's own observers have users and inbox prefixes of their own, apart from every measured program.
+In a run that selects an observer other than `core`, the observer connection connects as `harness-observer` with the inbox prefix `_OBSERVER`, inside which no generation's `inbox_prefix` may lie ("The observer driver handle").
 The record's program map (`programs` in `results.json`) gives each generation's identities, its account, whether it is measured, its build, its process id, its start and end, the connection names the servers saw from it (`/connz` and the servers' logs), and, where side B reads it, the relay log's process id.
+The observer connection, once an observer opens it, has a row of its own: program `observer`, not measured, no build, its user, inbox prefix and connection name, the harness's process id, and when it opened and closed.
 A connection that no row of the map owns makes every comparison that needs it incomplete; no harness identity absorbs an unknown connection.
 A mode the run does not start is listed in `programs_not_run` with its reason, never recorded as a measured zero: Dispatch's `redeliver-webhooks` mode needs a stand-in for GitHub's hook-deliveries API, which no run of this harness starts.
 
@@ -471,7 +474,7 @@ A maker or a hook controls the probe through `EventContext.Probe` (`ProbeControl
 
 | Account | JetStream | Users |
 | --- | --- | --- |
-| `ENVOY` | yes | every measured program's users, the simulated sessions' users and the harness's own users; the harness's own user may read the `envoy_census` bucket |
+| `ENVOY` | yes | every measured program's users, the simulated sessions' users and the harness's own users; the harness's own user may read the `envoy_census` bucket; in a run with an observer other than `core`, `harness-observer` subscribes the JetStream API, the acknowledgements, the consumer advisories, each generation's inbox and its own, and publishes JetStream API reads alone |
 | `AUDIT` | no | `harness-audit`; it imports `$JS.EVENT.ADVISORY.API` from every other account, each under a subject prefix of that account's name |
 | `SYS` | no; the `system_account` | `harness-sys`, for `$SYS.REQ.SERVER.<id>.VARZ` |
 | `NOJS` | no | `harness-nojs`; only in a run with `audit.nojs: true` |
@@ -640,6 +643,47 @@ Each hook that ran has one entry in the record's `setup`: its `name`, `started_a
 A hook's error ends the run there, with a workload failure that names the hook (`setup hook <name>: ...`), and no later step runs; `setup` still holds that hook's entry.
 A run with no setup hook has no `setup` in its record.
 No two hooks of a run share a name: a registration of a taken name panics, and runtime options that add one are refused before the run starts.
+
+## The observer driver handle
+
+A load run hands each observer its driver in `Prepare` (`ObserverContext.Driver`, a `*LoadDriver`; nil for every other executor).
+An observer registers a hook at a moment with `On(moment, hook)`; a hook is `func(ctx context.Context, v *DriverView) error`.
+A moment that is none of the five, or a nil hook, fails the observer's `Prepare`, naming why, and the attempt ends `failed` before any build.
+A hook registered outside `Prepare` is refused, and the run fails at its next moment, or at its end, naming the refusal.
+
+The moments, in the order a run reaches them:
+
+| Moment | When |
+| --- | --- |
+| `servers_serve` | The NATS servers serve and the notification stream is made; the broker stand-in, Postgres and the audit's quiet point have started, so the audit counts every request an observer makes from here on; no program generation has started. |
+| `first_generations_ready` | The first generation of each listener and of Dispatch is ready, the setup hooks and the route probe ran, and the probe's first generation is ready; before the rule evaluator's start, which reads the generations' `/metrics`, Dispatch's seed and any session. |
+| `phase_start` | At each phase's start, once for each phase, before its first step stops or starts a session or offers load; the view names the phase. |
+| `producers_stopped` | The last phase's last step's schedule ended, which stops its producers, and that step settled. |
+| `before_end_stop` | Every program generation, the rule evaluator and the run's sessions still run. The driver records the workload cut once these hooks return, then ends the sessions, stops the evaluator and makes `run_end_stop` ("Finalization"). |
+
+Hooks run on the run's own goroutine, so the run waits for each: in the run's observer order, then each observer's registration order, each with a view of its own.
+A hook's error ends the run there, with a `workload` failure that names the observer and the moment, and no later hook runs.
+Each moment with a hook writes a `driver_hooks` line ("Event parts"); a run whose observers are `core` alone runs no hook and writes none.
+A hook may keep its view and call it from goroutines of its own until the run ends; each read answers a copy that shares nothing the run changes.
+Apart from the settle the run makes anyway and the reader cases' parts below, nothing the view gives changes the run's offered load, its events or its faults.
+
+The view (`DriverView`) gives:
+
+- **The cluster as the observer sees it**: `ObserverConn`, the observer connection, as `harness-observer` to the run's servers with the inbox prefix `_OBSERVER`, opened at the first call and closed by the run at its end, before the audit's drain in an audit run; `ObserverIdentity`, its user, account, inbox prefix and connection name; `Servers`, the servers' names; `Connz`, every page of a server's `/connz?subs=1&auth=true`, following the monitor's offset until the pages hold every connection the server counts; and `Varz`.
+  The observer user subscribes `$JS.API.>`, `$JS.ACK.>`, `$JS.EVENT.ADVISORY.CONSUMER.>`, each generation's `<inbox_prefix>.>` and `_OBSERVER.>`, and publishes nothing but JetStream API reads (account, stream and consumer info, names and lists, and stored-message gets): the servers refuse it any other publish or subscription.
+  The audit's known clients file its connection as the observer's, and each step's tally names its advisories apart ("The API audit record").
+- **Each NATS server's log** (`ServerLogs`): each server's name, its log file (envoy-node's `-log`, `<work dir>/out/<name>.log` in the Job) and the log as the server wrote it up to the read, in whole lines, a line still being written left out; the run stops no server, so a read works through the finalization.
+- **The generations** (`Generations`): each program generation whose process runs, with its address, inbox prefix, NATS user and start; and `Metrics`, the raw body of a running generation's `/metrics`, read now and whole: an answer other than 200, an empty body or a body cut short is an error.
+- **The settle** (`Settle`): the last step's settle, once its producers stopped: the phase and step, when the producers stopped, the fence the settle read the stream to, when the deliveries settled, the live work then (the step's deliveries from storage to receipt, each outstanding one and the intentionally absent sessions, kept apart), its consumer read, and its read of the census bucket's committed record (`census/frontier`) as `harness`.
+  Called earlier from an observer's goroutine, it waits for the settle; reading it stops nothing.
+- **The record so far** (`Record`): the frames and registrations of the current step, the running sessions, the program map with each start and end, the process samples, the events, faults and drives of the steps that ended, the consumer reads and the last one, the phases, the rule evaluator's section with its intervals, and the series each generation of a baseline build served at the evaluator's start.
+- **The probe** (`Probe`, the run's `ProbeControl` with each generation's start, nil where the run names none) and `LastScrapes`, the rule evaluator's `lastScrape` of each generation, read now from Prometheus's `/api/v1/targets`.
+- **The run's own results folder** (`ResultsFolder`): a reader of `results/<results_folder>/envoy-harness/` of the bucket the attempt writes to, which lists the folder's runs and reads a run's newest attempt, the one `ReadAttemptState` finds, with its `results.json` and `artifacts/api-proof.tgz`, each with the generation the bucket lists, its size and its SHA-256.
+  It has no write and no delete, and it refuses any name outside that folder.
+- **The reader cases' driver-held parts** (`ReaderCases`), only in a run whose check's manifest names a reader case (COUNTERS.md, "The reader cases": the clauses `recipients.eligibility`, `recipients.record-loss`, `recipients.full-erasure`, `recipients.baseline-clock`, `traffic.binding-gauges` and `traffic.binding-freshness`), and nil in every other run.
+  They act on the run, from a hook at `producers_stopped` or `before_end_stop`, or after `Profile` returns: the replica controller; the run file's next generation of a listener; a normal registration and a role claim through a listener generation's `/v1`; `Profile`, which waits until every phase's producers stopped and the last step settled; `DeliverRole`, which publishes a marked message to a role through a listener generation and waits until the role's holder among the run's sessions reads a frame of it from that generation's own connection; and `RecreateDurable`, which deletes a machine's binding durable as `harness-admin` and makes it again with its configuration.
+
+An observer's finalizer gets the recorded workload cut and a copy of the load sections (`FinalizationInput.WorkloadCutAt` and `Load`), and may set the record's `comparison` (`FinalizerResult.Comparison`, "Other parts of the record").
 
 ## Side B's makers, checks and comparator
 
@@ -884,13 +928,14 @@ Every run ends the same way, inside one 120-second bound that lies within the 30
 Shutdown-evidence collection, artifact uploads, finalizers and successful end publication share that deadline.
 
 1. Keep the settled workload cut: the metrics, taps and transcripts as the phase's fence left them.
+   The driver records the cut (`workload_cut_at`) once the hooks of `before_end_stop` return, after every observer's settle, and before the sessions end and `run_end_stop`; a run that ends before then records its cut when its workload ends.
 2. Stop the measured programs and the workload's producers, every remaining listener among them (`run_end_stop`), while any start hold of a control still denies.
    Keep the NATS servers, the audit subscriptions and the capture of shutdown evidence running.
 3. Collect each listener's Wait result, both of its output EOFs and its spool flush.
 4. Finalize every `process_output` manifest.
 5. Complete the shutdown evidence, then stop each other observer that still sends JetStream API requests the audit counts.
 6. In the audit run only: the drain, the last reads and the markers of the API audit tally, so that the API calls of the shutdown fall inside both of its totals.
-7. Run each finalizer that an observer registered, in order, on the completed evidence; each returns its verdict record for `finalizers`.
+7. Run each finalizer that an observer registered, in order, on the completed evidence, the recorded workload cut and the load sections among it; each returns its verdict record for `finalizers`.
 8. Write the one `results.json`.
 
 A timeout, a missing Wait result, EOF or flush, or a capture error makes the record `incomplete` or `failed`, and no finalizer's admission runs on incomplete evidence.
@@ -1063,6 +1108,7 @@ The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`
 | `event` | at each step's end, including failure, one line for each of its events, faults and drives, and after the run-end stop | the `EventRecord` that `events.<name>[]`, `faults.<name>[]` or `drives.<name>[]` holds; the value carries no name |
 | `step` | at each step's end | the step's `StepRecord`, as `steps[]` holds it ("Step reads") |
 | `r3_summary` | when the workload ends | the `R3Summary` that `SummarizeR3` reads from the record ("R3: counts, times and reads") |
+| `driver_hooks` | at each moment of the driver that has a hook ("The observer driver handle"), once its hooks returned or one failed | `moment`, `phase` (null at every moment but `phase_start`), `started_at`, `ended_at`, and `hooks`, each hook's `observer`, `started_at`, `ended_at` and `error`, null where it passed |
 
 Registration answers and frames have no kind of their own: each phase's `registration_transcripts` and `recipient_transcripts` in `results.json` hold them whole, and an `event` line can hold, in its `evidence`, copies scoped to the sessions its event acts on ("The event catalogue").
 A frame record's `ListenerInstance` is the listener the session was assigned to when the frame came, not one read from its `ReplySubject`.
@@ -1103,6 +1149,7 @@ The audit run is the stepped run of `h-v-memory` again, with the same profile ve
 - **The quiet point** (`audit.quiet_point`): each server's first `/varz` read comes before any program that makes JetStream API calls starts, the harness's own among them, with `api.inflight` absent or 0.
 - **The steps** (`audit.steps`): each server's two `/varz` reads by `now` and `jetstream.stats.api.total`; the advisories of accounts with JetStream that its connection received, that name that server and whose `timestamp` lies between its two reads; the tally by API operation (the subject with each name cut to `*`, by the committed table of `api_subjects.go`), by client name, by server and by account; the advisories with no client (`no_client`); the advisories of accounts without JetStream, apart (`no_jetstream_accounts`); any `$JS.API.CONSUMER.MSG.NEXT.` pull (`next_pulls`), which fails the tally; and any client name no program of the map uses (`unknown_clients`), which fails it too.
   A step passes when it holds at least 2,000 such advisories and their total is within 5% of the sum of the changes of `api.total`.
+  The advisories of a connection the program map files as an observer's, the observer connection's ("The observer driver handle"), stand apart by client name in `observers`: `by_client` and every total count them, as the servers count them, and no measured program made them.
 - **The drain** (`audit.drain`): after every program stops, `api.inflight` absent or 0 and `api.total` equal at two reads 10 seconds apart; then the system account's `$SYS.REQ.SERVER.<id>.VARZ` answer, which is the server's last read; then a marker on `$JS.EVENT.ADVISORY.API` through that server's audit connection, whose arrival alone closes that server's tally.
 - **The whole run** (`audit.whole_run`): the two totals agree within 1%.
 - **Whole subjects** (`audit.subjects`): the tally by whole subject, in `audit-subjects.json` beside `results.json`.
@@ -1116,6 +1163,7 @@ The audit run is the stepped run of `h-v-memory` again, with the same profile ve
 - `finalizers`: each observer's finalizer, with its verdict and its record.
 - `setup`: each setup hook that ran, in the order it ran ("Setup hooks"); a run with no setup hook has none.
 - `comparison`: side B's object, by `testdata/comparison-v1.schema.json`. `results-v1.schema.json` requires only its `schema` version, so a record of side A alone is valid with no `comparison` and no side B schema.
+  At most one finalizer of a run sets it (`FinalizerResult.Comparison`): a second, which the failure names with the first, or one that is no JSON object whose `schema` is a whole number of 1 or more, fails the finalization; the record keeps the comparison of the first finalizer that set one, where it is such an object.
 
 ## The corpus manifest
 

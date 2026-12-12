@@ -92,6 +92,11 @@ type workloadTestRig struct {
 	countAtSend  bool
 	sessionHosts map[string]string
 	relayed      map[string]int64
+	// replyInboxes, set before the run starts, is the inbox prefix of the listener generation each
+	// stub address (the request's Host) stands for: a stub relays a frame from it as the listener
+	// does (bus.SessionReplySubject), so its reply subject names that generation. A stub with none
+	// replies on a plain inbox.
+	replyInboxes map[string]string
 }
 
 // workloadTestSubscribe is a registration a stub listener took: its session, the client instance
@@ -227,7 +232,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				return
 			}
 			subject := "notifications.agent." + body.TargetSession
-			if err := r.deliver(subject, subject, "", body.SourceSession, []string{body.TargetSession}); err != nil {
+			if err := r.deliver(subject, subject, "", body.SourceSession, body.Message, r.replyInboxes[req.Host], []string{body.TargetSession}); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
 			}
@@ -261,7 +266,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 				}
 			}
 			r.mu.Unlock()
-			if err := r.deliver(subject, body.Topic, role, body.SourceSession, recipients); err != nil {
+			if err := r.deliver(subject, body.Topic, role, body.SourceSession, body.Message, r.replyInboxes[req.Host], recipients); err != nil {
 				http.Error(w, err.Error(), 500)
 				return
 			}
@@ -389,10 +394,13 @@ func signedWithSecretIn(req *http.Request, file string) (bool, error) {
 	return req.Header.Get("X-Slack-Signature") == signature, nil
 }
 
-func (r *workloadTestRig) deliver(subject, original, role, sender string, recipients []string) error {
+// deliver stores a message of text on subject as a listener stores it, the text in the envelope's
+// payload, and relays a frame of it to each of recipients, whose reply subject names inbox, the
+// inbox prefix of the listener generation the stub stands for, where it has one.
+func (r *workloadTestRig) deliver(subject, original, role, sender, text, inbox string, recipients []string) error {
 	id := fmt.Sprintf("stub-%d", r.sequence.Add(1))
 	envelope := listenerwire.Envelope{EventID: id, TraceID: id, Source: "agent", SourceEventID: id,
-		Topic: original, Role: role, SourceSession: sender, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Stub delivery"}
+		Topic: original, Role: role, SourceSession: sender, DedupeKey: id, IssuedAt: time.Now().UnixMilli(), PayloadSummary: "Stub delivery", Payload: text}
 	ack, err := r.js.Publish(subject, workloadRaw(envelope))
 	if err != nil {
 		return err
@@ -404,6 +412,9 @@ func (r *workloadTestRig) deliver(subject, original, role, sender string, recipi
 	for _, recipient := range recipients {
 		message := nats.NewMsg(bus.DeliverSubject(recipient))
 		message.Reply = nats.NewInbox() + "." + recipient + ".answer"
+		if inbox != "" {
+			message.Reply = bus.SessionReplySubject(inbox, recipient)
+		}
 		message.Data = workloadRaw(envelope)
 		message.Header.Set(listenerclient.HeaderSubject, original)
 		message.Header.Set(listenerclient.HeaderStreamSeq, strconv.FormatUint(ack.Sequence, 10))
@@ -1060,7 +1071,7 @@ func TestAClusterPreparationThatFailsKeepsWhatItObserved(t *testing.T) {
 // TestLoadWorkloadRunsEndToEndWithInProcessStubs makes it: an in-process NATS server from the
 // rendered configuration, two stub listeners, builds of a sleeping script, and a one-second
 // transport schedule of three sessions and one role. A test changes effective and options
-// before run.
+// before run. A server whose LogFile a test sets logs there, as envoy-node has a Job's server log.
 type workloadTestRun struct {
 	store     memoryStore
 	rig       *workloadTestRig
@@ -1133,9 +1144,16 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 				return err
 			}
 			config.NoSigs, config.NoLog = true, true
+			logFile := r.options.Servers[0].LogFile
+			if logFile != "" {
+				config.NoLog, config.LogFile = false, logFile
+			}
 			server, err = natsserver.NewServer(config)
 			if err != nil {
 				return err
+			}
+			if logFile != "" {
+				server.ConfigureLogger()
 			}
 			r.server = server
 			go server.Start()

@@ -1874,7 +1874,11 @@
         "no_client": { "$ref": "#/$defs/count" },
         "no_jetstream_accounts": { "$ref": "#/$defs/counts_by_name" },
         "next_pulls": { "$ref": "#/$defs/count" },
-        "unknown_clients": { "type": "array", "items": { "type": "string" } }
+        "unknown_clients": { "type": "array", "items": { "type": "string" } },
+        "observers": {
+          "$comment": "The advisories of each connection the program map files as an observer's, by client name: counted in by_client and the totals, and made by no measured program.",
+          "$ref": "#/$defs/counts_by_name"
+        }
       }
     },
     "audit": {

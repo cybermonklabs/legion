@@ -1538,7 +1538,10 @@ type AuditQuietRecord struct {
 // AuditTally is a step's tally (results-v1.schema.json, audit_tally). UnknownClients lists the
 // client names no program of the map uses and each unnamed client kind other than JetStream, as
 // "(unnamed <kind>)"; UnnamedOtherKinds counts those unnamed advisories by kind, and
-// UnknownSubjects the advisories whose subject no committed form matches.
+// UnknownSubjects the advisories whose subject no committed form matches. Observers names apart,
+// by client name, the advisories of each connection the map files as an observer's
+// (ProgramObserver): its setup and observation requests, which ByClient and every total count, as
+// the servers count them, and which no measured program made.
 type AuditTally struct {
 	ByOperation         map[string]int64 `json:"by_operation"`
 	ByClient            map[string]int64 `json:"by_client"`
@@ -1550,6 +1553,7 @@ type AuditTally struct {
 	UnknownClients      []string         `json:"unknown_clients"`
 	UnnamedOtherKinds   map[string]int64 `json:"unnamed_other_kinds"`
 	UnknownSubjects     map[string]int64 `json:"unknown_subjects"`
+	Observers           map[string]int64 `json:"observers"`
 }
 
 // AuditStepServer is one server's part of a step.
@@ -1969,11 +1973,15 @@ func (c *auditCounts) tally(byServer map[string]int64, known map[string]string) 
 	t := AuditTally{
 		ByOperation: maps.Clone(c.byOperation), ByClient: maps.Clone(c.byClient), ByServer: maps.Clone(byServer), ByAccount: maps.Clone(c.byAccount),
 		NoClient: c.noClient, NoJetStreamAccounts: maps.Clone(c.noJS), NextPulls: c.nextPulls, UnknownClients: []string{},
-		UnnamedOtherKinds: maps.Clone(c.unnamed), UnknownSubjects: maps.Clone(c.unknownSubjects),
+		UnnamedOtherKinds: maps.Clone(c.unnamed), UnknownSubjects: maps.Clone(c.unknownSubjects), Observers: map[string]int64{},
 	}
-	for name := range c.byClient {
-		if _, ok := known[name]; !ok {
+	for name, n := range c.byClient {
+		kind, ok := known[name]
+		switch {
+		case !ok:
 			t.UnknownClients = append(t.UnknownClients, name)
+		case kind == ProgramObserver:
+			t.Observers[name] = n
 		}
 	}
 	for kind := range c.unnamed {

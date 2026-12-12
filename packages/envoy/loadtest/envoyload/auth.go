@@ -11,8 +11,10 @@ package envoyload
 //   - ENVOY: one user for each generation of each measured program, holding the grant that
 //     program's kind holds in a deployment (natsgrant.Listener, Edge or Dispatch), one user for
 //     each simulated session (natsgrant.Session), and the harness's own users: harness, which
-//     reads the census bucket (bus.CensusBucket) for the settle's read of census/frontier, and
-//     harness-admin, which sets up and drives a run.
+//     reads the census bucket (bus.CensusBucket) for the settle's read of census/frontier,
+//     harness-admin, which sets up and drives a run, and, in a run that selects an observer other
+//     than core, harness-observer, which observes the run for those observers and changes nothing
+//     (NewObserverUser).
 //   - AUDIT: harness-audit, which subscribes every subject of the account and publishes only its
 //     marker, on the advisory subject.
 //   - SYS: harness-sys, which asks each server's VARZ and reads the answers on its inbox.
@@ -50,6 +52,9 @@ const (
 	ProgramSession = "session"
 	// ProgramHarness is the harness itself.
 	ProgramHarness = "harness"
+	// ProgramObserver is the connection the harness opens for the run's registered observers
+	// (NewObserverUser), which no measured program makes.
+	ProgramObserver = "observer"
 )
 
 // The harness's own users.
@@ -63,6 +68,9 @@ const (
 	HarnessAuditUser = "harness-audit"
 	HarnessSysUser   = "harness-sys"
 	HarnessNOJSUser  = "harness-nojs"
+	// HarnessObserverUser is the user of the run's observer connection (NewObserverUser) and the
+	// name that connection carries.
+	HarnessObserverUser = "harness-observer"
 )
 
 const (
@@ -78,6 +86,9 @@ const (
 	authKVStream = "KV_"
 	// sysVarzRequest is the system account's VARZ request of any server.
 	sysVarzRequest = "$SYS.REQ.SERVER.*.VARZ"
+	// observerInboxPrefix is the inbox prefix of the run's observer connection: its own, apart
+	// from every generation's (runCheck.programs refuses a generation's prefix inside it).
+	observerInboxPrefix = "_OBSERVER"
 )
 
 // harnessKVReads are the calls a reader of one bucket makes and nothing that writes it: the
@@ -239,6 +250,53 @@ func NewHarnessUsers(password string, includeNOJS bool) []AuthUserSpec {
 		users = append(users, harness(HarnessNOJSUser, AccountNOJS, natsgrant.Permissions{Publish: []string{authJSAPI + ">"}, Subscribe: []string{authInboxes}}))
 	}
 	return users
+}
+
+// NewObserverUser is the user of the run's observer connection, HarnessObserverUser in ENVOY with
+// password, made only in a run that selects an observer other than core (LoadDriver). It subscribes
+// what an observer taps: every JetStream API request ($JS.API.>), every acknowledgement
+// ($JS.ACK.>), the consumer advisories ($JS.EVENT.ADVISORY.CONSUMER.>), the inbox of each of
+// generationPrefixes, the inbox prefixes of the run's generations, which carries each answer to a
+// generation's request, and its own inbox (observerInboxPrefix). It publishes nothing but its own
+// reads of the JetStream API: the account's info, a stream's info, names, list and stored messages,
+// and a consumer's info, names and list. So it can create, change, delete, purge or pull nothing,
+// and it sends no message a session or a program receives. A generation prefix that is empty, holds
+// a wildcard or a space, or lies inside the observer's own is refused, naming it.
+func NewObserverUser(password string, generationPrefixes []string) (AuthUserSpec, error) {
+	subscribe := []string{authJSAPI + ">", "$JS.ACK.>", "$JS.EVENT.ADVISORY.CONSUMER.>", observerInboxPrefix + ".>"}
+	for _, prefix := range generationPrefixes {
+		switch {
+		case prefix == "" || strings.ContainsAny(prefix, "*> \t\r\n"):
+			return AuthUserSpec{}, fmt.Errorf("envoyload: observer user: generation inbox prefix %q is empty or holds a wildcard or a space", prefix)
+		case observerInbox(prefix):
+			return AuthUserSpec{}, fmt.Errorf("envoyload: observer user: generation inbox prefix %q lies inside the observer's own, %s", prefix, observerInboxPrefix)
+		}
+		if entry := prefix + ".>"; !slices.Contains(subscribe, entry) {
+			subscribe = append(subscribe, entry)
+		}
+	}
+	return AuthUserSpec{
+		Name:     HarnessObserverUser,
+		Password: password,
+		Account:  AccountENVOY,
+		Permissions: natsgrant.Permissions{
+			Publish: []string{
+				authJSAPI + "INFO",
+				authJSAPI + "STREAM.INFO.*", authJSAPI + "STREAM.NAMES", authJSAPI + "STREAM.LIST",
+				authJSAPI + "STREAM.MSG.GET.*", authJSAPI + "DIRECT.GET.>",
+				authJSAPI + "CONSUMER.INFO.*.*", authJSAPI + "CONSUMER.NAMES.*", authJSAPI + "CONSUMER.LIST.*",
+			},
+			Subscribe: subscribe,
+		},
+		Program:     ProgramObserver,
+		InstanceID:  HarnessObserverUser,
+		InboxPrefix: observerInboxPrefix,
+	}, nil
+}
+
+// observerInbox reports whether prefix is the observer's inbox prefix or lies inside it.
+func observerInbox(prefix string) bool {
+	return prefix == observerInboxPrefix || strings.HasPrefix(prefix, observerInboxPrefix+".")
 }
 
 // checkGeneration refuses an instance id that is not one word (authInstanceID) and a machine id
