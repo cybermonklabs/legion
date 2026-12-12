@@ -112,6 +112,8 @@ export const issueFields = /* @__PURE__ */ lazySchema("issueFields", () => ({
   parent: z.string().nullable(),
   /** Issue keys this issue waits on, of any project, sorted. */
   blocked_by: z.array(z.string()),
+  /** Equal to blocked_by on this release; absent on an earlier server. */
+  needs: z.array(z.string()).optional(),
   /** Every priority this issue advances: the ones it states itself and, marked `inherited`, the
    *  ones an issue above it states. Absent from a Dispatch older than priorities. */
   advances: z
@@ -495,9 +497,10 @@ export type CheckResultRetractedEventPayload = z.output<
  *  goes on the issue it left and one on the issue it reached, each carrying this payload;
  *  `from` and `to` are those two issues, either null and never both, and `source` is what
  *  decided the new one (`external_link`, `github_issue_link`, `branch`, `title_body`,
- *  `commit_message`, or `none` where the pull request is now credited to nobody). */
-export const IssuePullRequestAttributionEventPayloadSchema = /* @__PURE__ */ lazySchema(
-  "IssuePullRequestAttributionEventPayloadSchema",
+ *  `commit_message`, or `none` where the pull request is now credited to nobody). `reason`
+ *  names the actual deciding input, including the selected trailer where one decided it. */
+export const WrittenIssuePullRequestAttributionEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "WrittenIssuePullRequestAttributionEventPayloadSchema",
   () =>
     z
       .strictObject({
@@ -507,7 +510,17 @@ export const IssuePullRequestAttributionEventPayloadSchema = /* @__PURE__ */ laz
         from: z.string().nullable(),
         to: z.string().nullable(),
         source: z.string(),
+        reason: z.string().min(1),
       })
+      .readonly()
+);
+
+/** Retained events predate `reason`; keep their existing fields and preserve new explanations. */
+export const IssuePullRequestAttributionEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "IssuePullRequestAttributionEventPayloadSchema",
+  () =>
+    WrittenIssuePullRequestAttributionEventPayloadSchema.unwrap()
+      .partial({ reason: true })
       .readonly()
 );
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -615,8 +616,9 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // ErrRequestLostWithConnection rather than waiting out ctx. nats.go's KV calls wait on its
 // shared response subscription until its own MaxWait and fail no request its connection drops
 // (it fails only the pending flushes, and only ForceReconnect and a close clear the requests),
-// while the server dropped the request or its answer with that connection, so no answer will
-// come; the caller sends it again on the connection that came back. A close, and so the
+// and the server holds the old connection's subscriptions, the answer's route among them, until
+// it reads that connection's close, so the caller cannot tell whether an answer will come; the
+// caller sends it again on the connection that came back. A close, and so the
 // replacement that follows one, and a ForceReconnect are the exception: they clear the requests,
 // and nats.go fails the waiting call itself before it runs the callback the watch hears, with
 // nats.ErrConnectionClosed after a close and nats.ErrDisconnected after a ForceReconnect, which
@@ -633,9 +635,15 @@ func (kv KeyValue) newestMarker(key string) (uint64, error) {
 // connection is not answered either, unless its answer is ready when the loss is seen: the server
 // may have taken it before its answer was lost. A call nats.go failed with
 // nats.ErrConnectionClosed or nats.ErrDisconnected is answered, and the server may have taken it
-// too. The one difference is a ctx that can never end: Bounded runs call in the caller's goroutine
+// too. Two things differ. A ctx that can never end: Bounded runs call in the caller's goroutine
 // then, with no wait for the connection, and BoundedOn waits for it from another, since the
-// connection can still end the wait.
+// connection can still end the wait. And an answer that is ctx's end alone, once ctx has ended,
+// is ctx's end rather than an answer (endedOnly): answered is false, with ctx's error, as when
+// the wait saw ctx end first. A call handed ctx, such as a read from the stream's leader
+// (ReadFromLeader, GetFromLeader), ends with that error at the moment ctx ends, so which of the
+// two the wait sees first is chance, and its caller's refusal reads the same either way. An
+// answer that carries another cause beside ctx's error, such as `bus: NATS is reconnecting:
+// context deadline exceeded`, is answered as before.
 //
 // The watch is the one of the client that owns the connection kv was opened on (watchConnection);
 // a handle whose connection no client serves with - one a test opened on its own, or one its
@@ -730,6 +738,13 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // that are ready, so the answer is read once more before either ends the wait. ctx wins over a
 // loss seen at the same moment, and the abandoned call runs on to its own end, as Bounded's does.
 // A watch on no connection follows none, and call is then waited for as Bounded waits.
+//
+// An answer that is ctx's end alone, once ctx has ended, is no answer (answerOrEnd, endedOnly): it
+// is the answer of a call handed ctx, which ends with ctx's error at the moment the wait's own
+// case for ctx's end becomes ready, so the select can take either. The wait answers false with
+// ctx's error for both, as when it sees ctx end first, so its caller's refusal reads the same
+// either way (store.Registry's claim read from the stream's leader, roleClaimToWrite). An answer
+// that carries a cause or a class of its own beside ctx's error is an answer, as any other is.
 func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func() (T, error)) (T, bool, error) {
 	var zero T
 	if err := ctx.Err(); err != nil {
@@ -760,13 +775,19 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			return answer{}, false
 		}
 	}
+	answerOrEnd := func(got answer) (T, bool, error) {
+		if ended := ctx.Err(); ended != nil && endedOnly(got.err, ended) {
+			return zero, false, ended
+		}
+		return got.value, true, got.err
+	}
 	for {
 		select {
 		case got := <-answers:
-			return got.value, true, got.err
+			return answerOrEnd(got)
 		case <-ctx.Done():
 			if got, ok := ready(); ok {
-				return got.value, true, got.err
+				return answerOrEnd(got)
 			}
 			return zero, false, ctx.Err()
 		case taken := <-watches:
@@ -778,7 +799,7 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			lost = bounded.Done()
 		case <-lost:
 			if got, ok := ready(); ok {
-				return got.value, true, got.err
+				return answerOrEnd(got)
 			}
 			// bounded ends with ctx too, and ctx wins over a loss seen at the same moment.
 			if err := ctx.Err(); err != nil {
@@ -787,6 +808,26 @@ func boundedBeside[T any](ctx context.Context, watch func() connWatch, call func
 			return zero, false, fmt.Errorf("bus: a JetStream call: %w", ErrRequestLostWithConnection)
 		}
 	}
+}
+
+// wordsOnly is the type of fmt.Errorf's error for a format with one %w: an error that adds words
+// to the one error it wraps, and no cause, class or type of its own.
+var wordsOnly = reflect.TypeOf(fmt.Errorf("%w", context.Canceled))
+
+// endedOnly reports whether err is ended, the error a ctx ended with, and nothing else: ended
+// itself, or ended under words alone (wordsOnly), such as the leader read's `read key <key> of KV
+// bucket <bucket> from its stream's leader: context deadline exceeded`. An error that carries
+// anything beside ended is not: another cause (fmt.Errorf with two %w, errors.Join,
+// reconnectingSend, reconnectWaitEnded's ErrReconnecting beside ctx's error), a type a caller can
+// read with errors.As, or an end at another error.
+func endedOnly(err, ended error) bool {
+	for err != ended {
+		if reflect.TypeOf(err) != wordsOnly {
+			return false
+		}
+		err = errors.Unwrap(err)
+	}
+	return true
 }
 
 // RequestOnConnection makes request, a JetStream request on client's connection that waits on the
