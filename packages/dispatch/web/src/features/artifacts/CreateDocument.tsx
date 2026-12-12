@@ -1,6 +1,5 @@
 import type { BarActionProps, BarActionRefusal } from "@legion/design/components/BarAction";
 import { PLUS_GLYPH } from "@legion/design/components/bar-look";
-import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -12,7 +11,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
-import { TitleForm } from "./TitleForm";
+import { TitleForm, type TitleFormAction } from "./TitleForm";
 
 export const NEW_DOCUMENT_LABEL = "New document";
 
@@ -55,12 +54,15 @@ function documentHolding(documents: readonly Artifact[], title: string): Artifac
 }
 
 /** What makes a document, for a host to draw: `start` opens the form, `close` shuts it as
- *  **Cancel** does, `open` says whether it stands open, and `form` draws the strip with `idle`, the
+ *  **Cancel** does, `open` says whether it stands open, and `form` draws the strip with `idleAction`, the
  *  control the strip holds while the form is closed, or none where that control stands outside
  *  the strip (`opener`, the Artifacts tab's control bar). */
 interface DocumentCreate {
   readonly close: () => void;
-  readonly form: (idle: ReactNode, opener?: () => HTMLElement | null) => ReactNode;
+  readonly form: (
+    idleAction: TitleFormAction | null,
+    opener?: () => HTMLElement | null
+  ) => ReactNode;
   readonly open: boolean;
   readonly start: () => void;
 }
@@ -148,11 +150,11 @@ function useDocumentCreate({
 
   return {
     close,
-    form: (idle, opener) => (
+    form: (idleAction, opener) => (
       <TitleForm
         busyLabel="Creating…"
         formLabel={NEW_DOCUMENT_LABEL}
-        idle={idle}
+        idleAction={idleAction}
         onCancel={close}
         onTitleChange={takenBy === undefined ? undefined : () => setTakenBy(undefined)}
         onTitleSubmit={submit}
@@ -164,7 +166,7 @@ function useDocumentCreate({
         refusalShownBy={refusalShownBy}
         submitLabel="Create"
       >
-        {create.unanswered === undefined ? null : (
+        {create.unanswered && (
           <div className="w-full">
             <LandedWithoutAnswer what={`Document ${create.unanswered.variables}`} />
           </div>
@@ -230,9 +232,9 @@ export function CreateDocument({
   readonly owner: DocumentOwner;
 }): ReactNode {
   const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });
-  return create.form(
-    <RefusableButton look="secondary-compact" onPress={create.start} refusal={null}>
-      {NEW_DOCUMENT_LABEL}
-    </RefusableButton>
-  );
+  return create.form({
+    label: NEW_DOCUMENT_LABEL,
+    onPress: create.start,
+    refusal: null,
+  });
 }

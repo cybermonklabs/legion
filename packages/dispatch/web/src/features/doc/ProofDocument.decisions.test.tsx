@@ -544,12 +544,13 @@ test("the open-decision link names its block as encodeBlockId writes it, in its 
   }
 });
 
-// A link's words and its `title` hold no markup, so the open-decision link reads its question's
+// A link's words and tooltip hold no markup, so the open-decision link reads its question's
 // plain-text projection: the bold goes and the issue's address reads as its key alone, as plain
 // text writes an issue reference - the reading list's `document-open-decision`. CORE-2's summary is
 // in the cache before the document draws, so the key is there at once. Drawn as the characters it
 // is, the link would read `**Ship** dispatch://CORE-2 now?`.
 test("the open-decision link reads its question's plain-text projection", async () => {
+  const user = userEvent.setup();
   const question = "**Ship** dispatch://CORE-2 now?";
   const decision: Ask = { ...blockAsk, question };
   const queryClient = createQueryClient();
@@ -569,7 +570,11 @@ test("the open-decision link reads its question's plain-text projection", async 
     await waitFor(() => expect(editors).toHaveLength(1));
     const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
     const link = await within(nav).findByRole("link", { name: "Ship CORE-2 now?" });
-    expect(link).toHaveAttribute("title", "Ship CORE-2 now?");
+    expect(link).not.toHaveAttribute("title");
+    await user.hover(link);
+    expect((await within(document.body).findByRole("tooltip")).textContent).toBe(
+      "Ship CORE-2 now?"
+    );
   } finally {
     view.unmount();
   }
@@ -579,6 +584,7 @@ test("the open-decision link reads its question's plain-text projection", async 
 // question of this document, and the link's words read it as that question. Handed no record,
 // the link keeps `#q2`.
 test("a #id in the open decision's question names the question of its document", async () => {
+  const user = userEvent.setup();
   const answers = answerQuestionOf("artifact", "artifact-1");
   const decision: Ask = { ...blockAsk, question: "Decide #q2 now?" };
   const queryClient = createQueryClient();
@@ -591,7 +597,11 @@ test("a #id in the open decision's question names the question of its document",
     await waitFor(() => expect(editors).toHaveLength(1));
     const nav = await within(view.container).findByRole("navigation", { name: "Open decisions" });
     const link = await within(nav).findByRole("link", { name: `Decide ${NAMED_QUESTION} now?` });
-    expect(link).toHaveAttribute("title", `Decide ${NAMED_QUESTION} now?`);
+    expect(link).not.toHaveAttribute("title");
+    await user.hover(link);
+    expect((await within(document.body).findByRole("tooltip")).textContent).toBe(
+      `Decide ${NAMED_QUESTION} now?`
+    );
   } finally {
     view.unmount();
     answers.restore();

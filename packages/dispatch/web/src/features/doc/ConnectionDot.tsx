@@ -1,5 +1,5 @@
+import { Tooltip } from "@legion/design";
 import { useTooltips } from "@legion/design/components/surface";
-import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import type { PendingState } from "@legion/proof-editor/transport";
 import { type ReactNode, useEffect, useState } from "react";
 import { usePageWords } from "../../components/tooltips";
@@ -8,9 +8,7 @@ import {
   connectionDotConnecting,
   connectionDotFailed,
   connectionDotOffline,
-  pageWaitingBg,
 } from "../../theme/classes";
-import { pageQuietText, pageSegmentDoneBg } from "../../theme/shell-classes";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import {
   awaitsAcknowledgement,
@@ -24,16 +22,6 @@ const DOT_CLASS_BY_STATE: Record<ConnectionState, string> = {
   connecting: connectionDotConnecting,
   failed: connectionDotFailed,
   offline: connectionDotOffline,
-};
-
-/** Each dot inside `NoTooltips`, in the new issue page's colours: connected is the passed
- *  green (`pageSegmentDoneBg` is that fill), connecting the waiting orange, failed the failed
- *  red and offline the not-run grey. The dot is decoration; its name says the state. */
-const PAGE_DOT_CLASS_BY_STATE: Record<ConnectionState, string> = {
-  connected: pageSegmentDoneBg,
-  connecting: pageWaitingBg,
-  failed: "bg-page-failed",
-  offline: "bg-page-not-run",
 };
 
 /** The document's live-connection indicator. A pending-edit notice expands it only while the
@@ -81,39 +69,38 @@ export function ConnectionDot({
       : lateForOldestAt === oldestAt || oldestAt + SEND_DEADLINE_MS <= Date.now();
   const notice = pendingNotice(connection, pending, acknowledgementLate);
   const label = connectionLabel(connection, notice);
-  // Inside `NoTooltips` the dot is named by `aria-label`, not by a `title`: that surface draws
-  // no tooltip (`components/tooltips.tsx`, the new issue page), and the indicator still has to
-  // say which state it is in. The socket's state and the count of unacknowledged edits are
-  // readings of the document, not words of the page.
+  // NoTooltips suppresses the tooltip, not the status name. The socket's state and the count
+  // of unacknowledged edits are readings of the document, not words of the page.
   return (
-    <span
-      aria-label={tooltips ? undefined : label}
-      className={
-        notice === undefined
-          ? "inline-flex shrink-0 items-center"
-          : "inline-flex items-center gap-1"
-      }
-      role="status"
-      title={tooltips ? label : undefined}
-    >
+    <Tooltip content={label}>
       <span
-        aria-hidden
-        className={`h-2.5 w-2.5 rounded-full ${(tooltips ? DOT_CLASS_BY_STATE : PAGE_DOT_CLASS_BY_STATE)[connection]}`}
-      />
-      {notice === undefined ? null : (
-        // Inside `NoTooltips` the notice is a reading of the document, a value, so it keeps
-        // `max-w-full` and breaks anywhere.
+        aria-label={tooltips ? undefined : label}
+        className={
+          notice === undefined
+            ? "inline-flex shrink-0 items-center"
+            : "inline-flex items-center gap-1"
+        }
+        role="status"
+      >
         <span
           aria-hidden
-          className={`text-xs ${tooltips ? textMutedOnSurface : `max-w-full [overflow-wrap:anywhere] ${pageQuietText}`}`}
-          {...page?.authorText}
-        >
-          {notice}
+          className={`h-2.5 w-2.5 rounded-full ${DOT_CLASS_BY_STATE[connection]}`}
+        />
+        {notice === undefined ? null : (
+          // Inside `NoTooltips` the notice is a reading of the document, a value, so it keeps
+          // `max-w-full` and breaks anywhere.
+          <span
+            aria-hidden
+            className={`type-meta text-text-muted ${tooltips ? "" : "max-w-full [overflow-wrap:anywhere]"}`}
+            {...page?.authorText}
+          >
+            {notice}
+          </span>
+        )}
+        <span className="sr-only" {...page?.authorText}>
+          {label}
         </span>
-      )}
-      <span className="sr-only" {...page?.authorText}>
-        {label}
       </span>
-    </span>
+    </Tooltip>
   );
 }

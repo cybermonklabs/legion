@@ -152,19 +152,13 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[10],
   }),
   ...answers(
-    "DocumentPane | ThreadBody | conditional | !(!document.ready || artifact === undefined || user === undefined) ? …",
+    "AnchoredThreadBody | ThreadBody | conditional | !(!document.ready || artifact === undefined || user === undefined) ? …",
     { reason: REASONS[10] }
   ),
-  ...answers("DocumentPane | ThreadBody | conditional | (paneBody === undefined) ? …", {
-    reason: REASONS[10],
-  }),
   ...answers(
-    "DocumentPane | ThreadBody | early return | if (failed || (anchoredThread !== undefined && blockFound === false)) return …",
+    "AnchoredThreadBody | ThreadBody | conditional | !(failed || blockFound === false) ? …",
     { reason: REASONS[10] }
   ),
-  ...answers("DocumentPane | ThreadBody | conditional | !(paneBody === undefined) ? …", {
-    reason: REASONS[10],
-  }),
   ...answers(
     'ThreadPane | ThreadBody | early return | if (row.kind === "agent") return …',
     cells(`${HOST} · the column moves to another row, then back`)
@@ -188,11 +182,23 @@ export const coverage: readonly CoverageEntry[] = [
     "ThreadBodyPane | ThreadBodyContent | address prop | <ThreadBodyContent {...pane}>",
     cells(`${HOST} · the column moves to another row, then back`)
   ),
+  ...answers("DocumentPane | ThreadBodyContent | conditional | if (failed)", {
+    reason: REASONS[10],
+  }),
   ...answers(
-    "DocumentPane | ThreadBodyContent | conditional | if (failed || (anchoredThread !== undefined && blockFound === false))",
+    "AnchoredThreadBody | ThreadBodyContent | conditional | (failed || blockFound === false) ? …",
     { reason: REASONS[10] }
   ),
+  ...answers("AnchoredThreadBody | ThreadBodyContent | address prop | thread={thread}", {
+    reason: REASONS[10],
+  }),
+  ...answers('AnchoredThreadBody | ThreadBodyContent | key | <ThreadBodyContent key="fallback">', {
+    reason: REASONS[10],
+  }),
   ...answers("ThreadDocumentBody | ThreadBodyContent | address prop | thread={thread}", {
+    reason: REASONS[10],
+  }),
+  ...answers('ThreadDocumentBody | ThreadBodyContent | key | <ThreadBodyContent key="fallback">', {
     reason: REASONS[10],
   }),
   ...answers(
@@ -232,18 +238,24 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[10],
   }),
   ...answers(
-    'ThreadPane | ThreadDocumentBody | early return | if (row.kind === "agent") return …',
+    'ThreadPane | AnchoredThreadBody | early return | if (row.kind === "agent") return …',
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers(
-    'ThreadPane | ThreadDocumentBody | early return | if (row.kind === "ask") return …',
+    'ThreadPane | AnchoredThreadBody | early return | if (row.kind === "ask") return …',
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers(
-    "ThreadPane | ThreadDocumentBody | conditional | if (inDocument && !anchor.orphaned && blockId !== null && blockId !== undefined)",
+    "ThreadPane | AnchoredThreadBody | conditional | if (inDocument && !anchor.orphaned && blockId !== null && blockId !== undefined)",
     { reason: REASONS[10] }
   ),
-  ...answers("ThreadPane | ThreadDocumentBody | address prop | thread={row}", {
+  ...answers("ThreadPane | AnchoredThreadBody | address prop | anchor={anchor}", {
+    reason: REASONS[10],
+  }),
+  ...answers("ThreadPane | AnchoredThreadBody | address prop | blockId={blockId}", {
+    reason: REASONS[10],
+  }),
+  ...answers("ThreadPane | AnchoredThreadBody | address prop | thread={row}", {
     reason: REASONS[10],
   }),
   ...answers("InboxBody | ReadingPane | conditional | !(subject === undefined) ? …", {

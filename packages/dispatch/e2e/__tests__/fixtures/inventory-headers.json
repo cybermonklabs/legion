@@ -90,7 +90,11 @@
     {
       "component": "AskBlockCard",
       "file": "features/doc/AskBlockCard.tsx",
-      "classification": "card"
+      "classification": "card",
+      "replacedBy": {
+        "component": "DrawnAskHeader",
+        "file": "features/ask-body/AskHeader.tsx"
+      }
     },
     { "component": "InboxCardRow", "file": "features/inbox/Inbox.tsx", "classification": "row" },
     { "component": "ShortRowFrame", "file": "features/inbox/Inbox.tsx", "classification": "row" },

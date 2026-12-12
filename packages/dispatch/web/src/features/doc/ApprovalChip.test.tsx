@@ -142,12 +142,16 @@ test("renders each approval state's label", () => {
   }
 });
 
-test("a stale approval's label and title carry both the approved and latest version", () => {
+test("a stale approval's label and tooltip carry both the approved and latest version", async () => {
+  const user = userEvent.setup();
   const view = renderChip(artifact({ latest_version: 5, state: "stale", version: 2 }), "list");
   try {
     const chip = screen.getByRole("button", { name: "Approved v2 · changed since" });
-    expect(chip.title).toContain("version 2");
-    expect(chip.title).toContain("is 5");
+    expect(chip).not.toHaveAttribute("title");
+    await user.hover(chip);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(
+      "Approved at version 2; the latest version is 5"
+    );
   } finally {
     view.unmount();
   }
@@ -1091,14 +1095,20 @@ function pathOf(target: Artifact): string {
   return buildIssuePath({ key: "CORE-1", kind: "artifact", slug: target.slug });
 }
 
-/** The reader going back: the browser's Back button, or anything that calls `navigate(-1)`. */
-function GoBack(): ReactNode {
+/** The reader going back, as the browser's Back button or anything else that calls `navigate(-1)`
+ *  does it: the router's own `navigate(-1)`, with no control drawn on the page, and the address
+ *  the router stands at, for the case's checks and their failure messages. */
+interface RouterDriver {
+  readonly back: () => void;
+  readonly pathname: string;
+}
+
+/** Hands `driver` the router it is drawn in, at each of its renders, and draws nothing. */
+function DrivenRouter({ driver }: { driver: { current?: RouterDriver } }): ReactNode {
   const navigate = useNavigate();
-  return (
-    <button onClick={() => navigate(-1)} type="button">
-      Go back
-    </button>
-  );
+  const { pathname } = useLocation();
+  driver.current = { back: () => navigate(-1), pathname };
+  return null;
 }
 
 /** The header of whichever of `documents` the route names: as on an issue's page, one header is
@@ -1140,11 +1150,12 @@ test("a change request refused on one document posts none of its reason on the d
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+  const router: { current?: RouterDriver } = {};
   const view = render(
     <MemoryRouter initialEntries={[pathOf(releaseNotes), pathOf(designNotes)]} initialIndex={1}>
       <QueryClientProvider client={queryClient}>
         <HeaderOfRoute documents={[designNotes, releaseNotes]} />
-        <GoBack />
+        <DrivenRouter driver={router} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1160,9 +1171,22 @@ test("a change request refused on one document posts none of its reason on the d
       "Could not request changes. Try again."
     );
 
-    await user.click(screen.getByRole("button", { name: "Go back" }));
+    // Back through the same router, before any read of the page: where the router stands is read
+    // first, so a Request changes dialog left open over the page it went back to is told apart
+    // from a Back that went nowhere, and neither waits on a heading such a dialog would hide.
+    await act(async () => router.current?.back());
+    const retained = screen.queryByRole("dialog", { name: "Request changes" });
+    const retainedReason = (
+      retained === null ? null : within(retained).queryByLabelText("Reason")
+    ) as HTMLTextAreaElement | null;
+    const where = `after Back the router is at ${router.current?.pathname}`;
+    const afterBack =
+      retained === null
+        ? `${where}, with no Request changes dialog open`
+        : `${where}, with the Request changes dialog still open, holding "${retainedReason?.value}"`;
+    expect(router.current?.pathname, afterBack).toBe(pathOf(releaseNotes));
+    expect(retained, afterBack).toBeNull();
     await screen.findByRole("heading", { name: "Release notes" });
-    expect(screen.queryByRole("dialog", { name: "Request changes" })).toBeNull();
 
     createArtifactReview.mockResolvedValue({
       actor: { id: "alice", kind: "user" },

@@ -103,9 +103,16 @@ interface ThreadTurn {
   /** The reading Go sent with `body`, which the turn draws rather than parsing the markdown
    *  again (`MarkdownBody`). */
   readonly tree?: DisplayTree;
-  /** Drawn under the body: an Agent reply the session took as a turn of its live conversation
-   *  says so there. */
-  readonly note?: ReactNode;
+  /** What the turn says under the body of a message to an agent session that the session took
+   *  as a turn of its live conversation, or that a stop withdrew before it ran (`LiveTurnNote`). */
+  readonly note?: LiveTurn;
+}
+
+/** A message's place in an agent session's live conversation: the session, whose live view the
+ *  note links, and whether a stop withdrew the message rather than the session taking it. */
+interface LiveTurn {
+  readonly sessionId: string;
+  readonly withdrawn: boolean;
 }
 
 /** The text a thread in a document is anchored to, which a card and the pane's fall-back show in
@@ -170,7 +177,9 @@ function ThreadTurnView({
           tree={turn.tree}
         />
       </div>
-      {turn.note}
+      {turn.note === undefined ? null : (
+        <LiveTurnNote sessionId={turn.note.sessionId} withdrawn={turn.note.withdrawn} />
+      )}
     </div>
   );
 }
@@ -497,7 +506,7 @@ function commentTurn(comment: CommentWithTrees): ThreadTurn {
   };
 }
 
-function messageTurn(message: MessageWithTrees, note?: ReactNode): ThreadTurn {
+function messageTurn(message: MessageWithTrees, note?: LiveTurn): ThreadTurn {
   return {
     author: message.author,
     body: message.body,
@@ -722,12 +731,7 @@ function AgentThreadBody({
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);
     const accepted = message.deliveries?.some((attempt) => attempt.accepted_as === "user_turn");
-    return messageTurn(
-      message,
-      withdrawn || accepted ? (
-        <LiveTurnNote sessionId={sessionId} withdrawn={withdrawn} />
-      ) : undefined
-    );
+    return messageTurn(message, withdrawn || accepted ? { sessionId, withdrawn } : undefined);
   };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
   // The warning of a session whose capabilities hold no delivery mode; undefined for one that

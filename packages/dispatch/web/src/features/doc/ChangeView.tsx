@@ -1,5 +1,4 @@
 import { DisclosureToggle } from "@legion/design/components/DisclosureToggle";
-import { card, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useMemo, useState } from "react";
 import { diffAddedBg, diffAddedText, diffRemovedBg, diffRemovedText } from "../../theme/classes";
 import {
@@ -219,7 +218,7 @@ export function ChangeView({ after, before }: ChangeViewProps): ReactNode {
     });
   return (
     <div
-      className={`[overflow-wrap:anywhere] space-y-2 rounded-lg p-4 text-sm leading-6 ${card}`}
+      className="[overflow-wrap:anywhere] space-y-2 rounded-card bg-surface p-4 type-prose"
       data-testid="change-view"
     >
       {rows.map((row) => {
@@ -230,14 +229,14 @@ export function ChangeView({ after, before }: ChangeViewProps): ReactNode {
               key={row.key}
               label={`${row.open ? "Hide" : "Show"} ${row.count} unchanged blocks`}
               onToggle={() => toggle(row.run)}
-              textClassName={textSecondaryOnSurface}
+              textClassName="text-text-muted"
             />
           );
         }
         if (row.kind === "heading") {
           return (
             <pre
-              className={`whitespace-pre-wrap ${textSecondaryOnSurface}`}
+              className="whitespace-pre-wrap text-text-muted"
               data-testid="change-section"
               key={row.key}
             >

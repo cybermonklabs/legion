@@ -4,10 +4,10 @@
  *
  * A thread that needs no document is drawn whole under its subject line (`ThreadBodyPane`); a
  * thread whose document the column can open is drawn in that document, at the block it belongs
- * to (`ThreadDocumentBody`) - a comment thread anchored to text of a document, an issue's or a
- * project's, below its block, a decision block's ask in the block itself. A document that cannot
- * be opened, and an anchor that cannot be placed, fall back to the thread alone with the text it
- * is anchored to.
+ * to: a comment thread anchored to text of a document, an issue's or a project's, below its
+ * block (`AnchoredThreadBody`), a decision block's ask in the block itself
+ * (`ThreadDocumentBody`). A document that cannot be opened, and an anchor that cannot be placed,
+ * fall back to the thread alone with the text it is anchored to.
  */
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
@@ -15,15 +15,15 @@ import { inlineWarningText } from "@legion/design/theme/classes";
 import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
-import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
-import { DocumentPane, PaneFrame } from "./PaneDocument";
+import { DocumentPane, PaneDocument, PaneFrame, useDocumentAtBlock } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
 import { ThreadBody } from "./ThreadBody";
 
@@ -101,66 +101,120 @@ function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
 }
 
 /**
- * A thread drawn in its own document: the live document, opened at the section that holds the
- * thread's block, with the quote highlighted.
- *
- * The two shapes differ in what the block carries. A comment thread anchored to text of a
- * document, an issue's or a project's, is drawn inside the document column directly below its
- * block, through the node view's own slot (`anchoredThread`); a decision block's ask needs none,
- * because the block draws the question, its answer and its thread itself (`AskBlockCard`).
- *
- * It falls back to the thread alone, with its quote, when the document cannot be opened - and,
- * for a thread the column must place itself, when the document holds no such block: an orphaned
- * anchor, or one naming a block that has gone, leaves the thread nowhere to be drawn.
+ * A decision block's ask drawn in its own document: the live document, opened at the section
+ * that holds the block, where the block draws the question, its answer and its thread itself
+ * (`AskBlockCard`). It falls back to the thread alone, with its quote, when the document cannot
+ * be opened.
  */
 function ThreadDocumentBody({
-  anchoredThread,
   artifactId,
   blockId,
-  body,
   issueKey,
   loadingName,
   questionDocument,
   thread,
 }: {
-  anchoredThread: ProofDocumentProps["anchoredThread"];
   artifactId: string;
   blockId: string;
-  body: Extract<ThreadPaneBody, "ask" | "document">;
   issueKey: string | null;
   /** The document the skeleton says it is opening. */
   loadingName: string;
-  /** The issue document of a decision block's ask, which the head's **Open page** opens once
-   *  the column shows it; undefined for every other thread. */
+  /** The issue document of the ask, which the head's **Open page** opens once the column shows
+   *  it; undefined for a project document's. */
   questionDocument: QuestionDocument | undefined;
   thread: MyReplyThreadRow;
 }): ReactNode {
   return (
     <DocumentPane
-      anchoredThread={anchoredThread}
       artifactId={artifactId}
       blockId={blockId}
       issueKey={issueKey}
       item={thread.thread_id}
       label="Selected thread"
       loadingName={loadingName}
-      paneBody={body}
+      paneBody="ask"
     >
       {(document) => [
-        // Only the document's own page may take its section fragment, never an issue comment.
         <ThreadPaneHead
           key="head"
           questionDocument={document.showsDocument ? questionDocument : undefined}
-          sectionBlockId={
-            thread.kind === "comment" && thread.document === undefined
-              ? undefined
-              : document.sectionBlockId
-          }
+          sectionBlockId={document.sectionBlockId}
           thread={thread}
         />,
-        <ThreadBodyContent body={body} fallback key="fallback" quote thread={thread} />,
+        <ThreadBodyContent body="ask" fallback key="fallback" quote thread={thread} />,
       ]}
     </DocumentPane>
+  );
+}
+
+/**
+ * A comment thread anchored to text of a document, an issue's or a project's, drawn in that
+ * document: the live document, opened at the section that holds the thread's block with the
+ * quote highlighted, and the thread (`children`) inside the document column directly below its
+ * block, through the node view's own slot (`ProofDocumentProps.anchoredThread`).
+ *
+ * It falls back to the thread alone, with its quote, when the document cannot be opened or holds
+ * no such block: an anchor naming a block that has gone leaves the thread nowhere to be drawn.
+ */
+function AnchoredThreadBody({
+  anchor,
+  blockId,
+  children,
+  thread,
+}: {
+  anchor: NonNullable<MyReplyThreadRow["anchor"]>;
+  /** The anchor's block, which the document must draw for the thread to be drawn under it. */
+  blockId: string;
+  children: ReactNode;
+  thread: MyReplyThreadRow;
+}): ReactNode {
+  const document = useDocumentAtBlock({
+    artifactId: anchor.artifact_id,
+    blockId,
+    // An issue's document is read with its issue, as the issue page reads it, so a closed
+    // issue's document opens closed here too.
+    issueKey: thread.issue?.key ?? null,
+    item: thread.thread_id,
+    markId: anchor.mark_id,
+  });
+  const { artifact, blockFound, failed, user } = document;
+  // A project document's row names its document; the anchor names none, so an issue's document
+  // is named by its issue.
+  const loadingName =
+    thread.document?.name ??
+    (thread.issue === undefined ? "the document" : `${thread.issue.key}'s document`);
+  return (
+    <PaneFrame
+      content={document.content}
+      label="Selected thread"
+      scroller={document.scroller}
+      sectionBar={document.sectionBar}
+    >
+      <ThreadPaneHead
+        key="head"
+        // Only the document's own page may take its section fragment, never an issue comment.
+        sectionBlockId={thread.document === undefined ? undefined : document.sectionBlockId}
+        thread={thread}
+      />
+      {failed || blockFound === false ? (
+        <ThreadBodyContent body="document" fallback key="fallback" quote thread={thread} />
+      ) : (
+        <div data-inbox-pane-body="document">
+          {!document.ready || artifact === undefined || user === undefined ? (
+            <LoadingSkeleton label={`Opening ${loadingName}`} />
+          ) : (
+            <PaneDocument
+              anchoredThread={{ blockId, markId: anchor.mark_id }}
+              artifact={artifact}
+              document={document}
+              user={user}
+            >
+              {children}
+            </PaneDocument>
+          )}
+        </div>
+      )}
+    </PaneFrame>
   );
 }
 
@@ -181,10 +235,8 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
   if (decision) {
     return (
       <ThreadDocumentBody
-        anchoredThread={undefined}
         artifactId={ask.block_artifact.id}
         blockId={ask.block_id}
-        body="ask"
         issueKey={ask.issue_key}
         loadingName={thread.document?.name ?? "the document"}
         questionDocument={
@@ -214,34 +266,15 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
   // issue's (the row carries `issue`) or a project's (the row carries `document`).
   const inDocument = row.kind === "comment" && anchor !== undefined;
   if (inDocument && !anchor.orphaned && blockId !== null && blockId !== undefined) {
+    // The column this thread is drawn in is the document's, which the pane places at the
+    // anchored block. So this thread does not open at its first unread message: bounded, the
+    // later of two writers would win, and the opening of the row would be decided by when its
+    // replies are drawn. A thread the pane shows on its own, and the fall-back it draws where
+    // the document holds no such block, open at theirs as they do today (`ThreadBodyContent`).
     return (
-      <ThreadDocumentBody
-        anchoredThread={{
-          blockId,
-          // The column this thread is drawn in is the document's, which the pane places at the
-          // anchored block. So this thread does not open at its first unread message: bounded,
-          // the later of two writers would win, and the opening of the row would be decided by
-          // when its replies are drawn. A thread the pane shows on its own, and the fall-back
-          // it draws where the document holds no such block, open at theirs as they do today
-          // (`ThreadBodyContent`).
-          children: <ThreadBody thread={thread} />,
-          markId: anchor.mark_id,
-        }}
-        artifactId={anchor.artifact_id}
-        blockId={blockId}
-        body="document"
-        // An issue's document is read with its issue, as the issue page reads it, so a closed
-        // issue's document opens closed here too.
-        issueKey={row.issue?.key ?? null}
-        // A project document's row names its document; the anchor names none, so an issue's
-        // document is named by its issue.
-        loadingName={
-          row.document?.name ??
-          (row.issue === undefined ? "the document" : `${row.issue.key}'s document`)
-        }
-        questionDocument={undefined}
-        thread={row}
-      />
+      <AnchoredThreadBody anchor={anchor} blockId={blockId} thread={row}>
+        <ThreadBody thread={thread} />
+      </AnchoredThreadBody>
     );
   }
   // A thread in a document whose anchor cannot be placed - orphaned, or naming no block - is the

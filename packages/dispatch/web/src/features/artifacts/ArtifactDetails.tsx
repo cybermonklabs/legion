@@ -1,3 +1,4 @@
+import { Button } from "@legion/design";
 import { MultiSelect } from "@legion/design/components/MultiSelect";
 import {
   borderDefault,
@@ -34,30 +35,30 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
   return (
     <section aria-label="Blob version comparison" className="space-y-2">
       <div className="grid grid-cols-2 gap-2">
-        <div className={`rounded-lg p-3 ${borderDefault} ${surfaceMutedBg}`}>
-          <p className={`text-xs font-medium ${textMutedOnSurfaceMuted}`}>
+        <div className={`rounded-card p-3 ${borderDefault} ${surfaceMutedBg}`}>
+          <p className={`type-meta font-medium ${textMutedOnSurfaceMuted}`}>
             From · Version {before.number}
           </p>
-          <p className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
+          <p className={`mt-1 type-body ${textSecondaryOnSurface}`}>
             {formatArtifactBytes(before.size)}
           </p>
-          <p className={`mt-1 break-all text-xs ${textMutedOnSurfaceMuted}`}>
+          <p className={`mt-1 break-all type-meta ${textMutedOnSurfaceMuted}`}>
             SHA-256 {before.sha256}
           </p>
         </div>
-        <div className={`rounded-lg p-3 ${borderDefault} ${surfaceMutedBg}`}>
-          <p className={`text-xs font-medium ${textMutedOnSurfaceMuted}`}>
+        <div className={`rounded-card p-3 ${borderDefault} ${surfaceMutedBg}`}>
+          <p className={`type-meta font-medium ${textMutedOnSurfaceMuted}`}>
             To · Version {after.number}
           </p>
-          <p className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
+          <p className={`mt-1 type-body ${textSecondaryOnSurface}`}>
             {formatArtifactBytes(after.size)}
           </p>
-          <p className={`mt-1 break-all text-xs ${textMutedOnSurfaceMuted}`}>
+          <p className={`mt-1 break-all type-meta ${textMutedOnSurfaceMuted}`}>
             SHA-256 {after.sha256}
           </p>
         </div>
       </div>
-      {identical ? <p className={`text-sm ${textMutedOnSurface}`}>Identical blobs.</p> : null}
+      {identical ? <p className={`type-body ${textMutedOnSurface}`}>Identical blobs.</p> : null}
     </section>
   );
 }
@@ -83,7 +84,7 @@ function CompareVersionSelect({
     versions.map((version) => [String(version.number), versionLabel(version)])
   );
   return (
-    <div className={`text-xs font-medium ${textSecondaryOnSurface}`}>
+    <div className={`type-meta font-medium ${textSecondaryOnSurface}`}>
       <span aria-hidden="true">{label}</span>
       <MultiSelect
         emptyMessage="No version matches that."
@@ -95,7 +96,7 @@ function CompareVersionSelect({
         optionLabel={(number) => labels.get(number) ?? `Version ${number}`}
         options={versions.map((version) => String(version.number))}
         searchLabel="Search versions"
-        triggerClassName={`mt-1 block min-h-11 w-full rounded border px-2 py-2 text-left text-sm ${inputClasses(true)}`}
+        triggerClassName={`mt-1 block min-h-11 w-full rounded-control border px-2 py-2 text-left type-body ${inputClasses(true)}`}
         value={value === undefined ? undefined : String(value)}
       />
     </div>
@@ -138,24 +139,24 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
     <div className="space-y-4">
       <section aria-label={`Versions for ${artifact.name}`} className="space-y-2">
         <div className="flex items-center justify-between gap-3">
-          <h3 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Versions</h3>
+          <h3 className={`type-body font-semibold ${textSecondaryOnSurface}`}>Versions</h3>
           {versions.length > namedVersions.length ? (
-            <button
-              className={`min-h-11 text-sm font-medium ${linkText}`}
-              onClick={() => setShowAllVersions((current) => !current)}
-              type="button"
+            <Button
+              className={`min-h-11 ${linkText}`}
+              onPress={() => setShowAllVersions((current) => !current)}
+              variant="ghost"
             >
               {showAllVersions ? "Show named versions" : "Show all versions"}
-            </button>
+            </Button>
           ) : null}
         </div>
         {displayedVersions.length === 0 ? (
-          <p className={`text-sm ${textMutedOnSurface}`}>No named versions yet.</p>
+          <p className={`type-body ${textMutedOnSurface}`}>No named versions yet.</p>
         ) : (
           <ul className="space-y-1">
             {displayedVersions.map((version) => (
               <li
-                className="flex flex-wrap items-center justify-between gap-2 text-sm"
+                className="flex flex-wrap items-center justify-between gap-2 type-body"
                 key={version.number}
               >
                 <span className={textSecondaryOnSurface}>{versionLabel(version)}</span>
@@ -166,7 +167,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 >
                   Download version {version.number}
                 </a>
-                <span className={`w-full break-all text-xs ${textMutedOnSurface}`}>
+                <span className={`w-full break-all type-meta ${textMutedOnSurface}`}>
                   <Timestamp at={version.created_at} />
                   {version.size === undefined ? null : ` · ${formatArtifactBytes(version.size)}`}
                   {artifact.kind === "doc" ? null : ` · SHA-256 ${version.sha256 ?? "unavailable"}`}
@@ -180,15 +181,17 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
       {versions.length >= 2 ? (
         <section aria-label={`Compare versions for ${artifact.name}`} className="space-y-2">
           <div className="flex items-center justify-between gap-3">
-            <h3 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Compare versions</h3>
-            <button
+            <h3 className={`type-body font-semibold ${textSecondaryOnSurface}`}>
+              Compare versions
+            </h3>
+            <Button
               aria-expanded={compareOpen}
-              className={`min-h-11 text-sm font-medium ${linkText}`}
-              onClick={() => setCompareOpen((current) => !current)}
-              type="button"
+              className={`min-h-11 ${linkText}`}
+              onPress={() => setCompareOpen((current) => !current)}
+              variant="ghost"
             >
               {compareOpen ? "Hide comparison" : "Show comparison"}
-            </button>
+            </Button>
           </div>
           {compareOpen ? (
             <>
@@ -210,9 +213,9 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
               </div>
               {artifact.kind === "doc" ? (
                 compared === "failed" ? (
-                  <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
+                  <p className={`type-body ${dangerText}`}>Could not load versions to compare.</p>
                 ) : compared === "loading" ? (
-                  <p className={`text-sm ${textMutedOnSurface}`}>Loading versions to compare…</p>
+                  <p className={`type-body ${textMutedOnSurface}`}>Loading versions to compare…</p>
                 ) : (
                   // The exact characters a change swaps: the reading list's `change-view-diff`.
                   <ChangeView after={compared.after} before={compared.before} />
@@ -220,7 +223,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
               ) : beforeBlob !== undefined && afterBlob !== undefined ? (
                 <BlobVersionComparison after={afterBlob} before={beforeBlob} />
               ) : (
-                <p className={`text-sm ${textMutedOnSurface}`}>Select two versions to compare.</p>
+                <p className={`type-body ${textMutedOnSurface}`}>Select two versions to compare.</p>
               )}
             </>
           ) : null}

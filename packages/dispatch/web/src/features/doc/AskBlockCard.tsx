@@ -1,5 +1,3 @@
-import { textPrimaryOnSurface } from "@legion/design/theme/classes";
-import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useLayoutEffect } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
@@ -120,7 +118,7 @@ export function AskBlockCard({
             ) : null}
           </AskHeader>
           {malformed ? (
-            <p className={`mb-2 text-sm font-medium ${dangerText}`}>{facts.malformedReason}</p>
+            <p className="mb-2 type-body font-medium text-danger">{facts.malformedReason}</p>
           ) : null}
         </>,
         host.header
@@ -129,7 +127,7 @@ export function AskBlockCard({
         <>
           {malformed ? (
             detached ? null : (
-              <p className={`mt-3 text-sm ${textMutedOnSurfaceMuted}`}>
+              <p className="mt-3 type-body text-text-muted">
                 Fix the block text; the decision re-activates once it parses.
               </p>
             )
@@ -156,7 +154,7 @@ export function AskBlockCard({
             <AttributeRecord ask={ask} facts={facts} />
           )}
           {inBody ? (
-            <p className={`mt-3 text-sm ${textMutedOnSurfaceMuted}`} data-dispatch-ask-text-only="">
+            <p className="mt-3 type-body text-text-muted" data-dispatch-ask-text-only="">
               This question is text: it must be opened as an ask before anyone can answer it.
             </p>
           ) : null}
@@ -248,15 +246,13 @@ function AttributeRecord({
           on its own card; a block with no ask row behind it has none, and its `#id`s stay text. */}
       <AskOptionList
         options={facts.options}
-        rowClassName={surfaceBg}
+        rowClassName="bg-surface"
         selected={facts.selected}
         source={textSourceOf("ask", ask?.id, ask?.issue_key)}
       />
-      {otherText === "" ? null : (
-        <p className={`text-sm font-medium ${textPrimaryOnSurface}`}>Other</p>
-      )}
+      {otherText === "" ? null : <p className="type-body font-medium text-text">Other</p>}
       {facts.answerText === "" ? null : (
-        <p className={`text-sm ${textMutedOnSurfaceMuted}`} data-dispatch-ask-answer="">
+        <p className="type-body text-text-muted" data-dispatch-ask-answer="">
           {facts.answerText}
         </p>
       )}

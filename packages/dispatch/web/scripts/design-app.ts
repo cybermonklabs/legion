@@ -50,13 +50,6 @@ export const designApp: DesignApp = {
       askStates
     ),
     header(
-      "AskBlockCard",
-      "features/doc/AskBlockCard.tsx",
-      "card",
-      ["issue", "urgency", "kind", "who", "time", "status", "actions"],
-      writeStates
-    ),
-    header(
       "InboxCardRow",
       "features/inbox/Inbox.tsx",
       "row",

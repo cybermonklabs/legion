@@ -1,17 +1,14 @@
+import { Button, FieldControl } from "@legion/design";
 import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { useFormFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
-import {
-  dangerText,
-  inputClasses,
-  linkHoverText,
-  linkText,
-} from "@legion/design/theme/shell-classes";
+import { dangerText, linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import {
   type FormEvent,
   type ReactNode,
   type Ref,
   type RefCallback,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -69,6 +66,7 @@ function TitleFields({
     readonly titleBox: Ref<HTMLInputElement>;
   }): ReactNode {
   const [draft, setDraft] = useState("");
+  const titleId = useId();
   return (
     <form
       aria-label={formLabel}
@@ -82,14 +80,14 @@ function TitleFields({
       }
       ref={formRef}
     >
-      <label className="block min-w-48 flex-1">
+      <label className="block min-w-48 flex-1" htmlFor={titleId}>
         <span className="sr-only">Title</span>
-        <input
-          aria-label="Title"
-          className={`block min-h-11 w-full rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
+        <FieldControl
+          className="block min-h-11"
+          id={titleId}
           onChange={(event) => {
             const typed = event.target.value;
-            if (onTitleSubmit !== undefined) setDraft(typed);
+            if (onTitleSubmit) setDraft(typed);
             onTitleChange?.(typed);
           }}
           placeholder="Title"
@@ -107,16 +105,16 @@ function TitleFields({
       >
         {submitLabel}
       </RefusableButton>
-      <button
-        className={`min-h-11 shrink-0 text-sm font-medium ${linkText} ${linkHoverText}`}
+      <Button
+        className={`min-h-11 shrink-0 ${linkText} ${linkHoverText}`}
         disabled={pending}
         onClick={onCancel}
-        type="button"
+        variant="ghost"
       >
         Cancel
-      </button>
+      </Button>
       {problem === undefined ? null : (
-        <p className={`w-full text-sm ${dangerText}`} role="alert">
+        <p className={`w-full type-body ${dangerText}`} role="alert">
           {problem}
         </p>
       )}
@@ -124,8 +122,15 @@ function TitleFields({
   );
 }
 
+/** The strip's closed-state action; its control and refusal are drawn by the foundation. */
+export interface TitleFormAction {
+  readonly label: string;
+  readonly onPress: () => void;
+  readonly refusal: string | null;
+}
+
 /**
- * The strip one title control holds, in both its states: closed it shows `idle`, the single
+ * The strip one title control holds, in both its states: closed it shows `idleAction`, the single
  * button the host offers; open it takes the line it is on and shows the form that types a title
  * and submits it. The control that makes a document (`CreateDocument`) and the one that corrects
  * a title (`CorrectTitle`) write the same form, and differ only in what it is called, the words
@@ -138,7 +143,7 @@ function TitleFields({
  * Opening the form puts the focus in the Title box, so a keyboard reader types at once; a form
  * drawn open takes no focus. Closing it gives the focus back to the control that opened the
  * form - `opener`'s, where that control stands outside the strip (the Artifacts tab's control
- * bar), else `idle`, the strip's first button - where the focus was inside the form as it left,
+ * bar), else `idleAction`, the strip's first button - where the focus was inside the form as it left,
  * or after a press of the reader's in the form, where Safari's pointer press of Cancel or Save
  * leaves it: on the page's main element or the nearest element above the form with a
  * `tabindex`, or on the page's body where there is none (`useFormFocusHandOff`). The reader's own
@@ -151,7 +156,7 @@ function TitleFields({
  */
 export function TitleForm({
   children,
-  idle,
+  idleAction,
   open,
   opener,
   ...fields
@@ -159,16 +164,16 @@ export function TitleForm({
   readonly children?: ReactNode;
   /** The control the strip holds while the form is closed: none where the control that opens it
    *  stands outside the strip (`opener`). */
-  readonly idle: ReactNode;
+  readonly idleAction: TitleFormAction | null;
   readonly open: boolean;
   /** Where the control that opened the form stands outside the strip, the way to find it as the
-   *  form closes: the focus goes back to it rather than to `idle`. */
+   *  form closes: the focus goes back to it rather than to `idleAction`. */
   readonly opener?: () => HTMLElement | null;
 } & TitleFieldsProps &
   TitleControl): ReactNode {
   const strip = useRef<HTMLDivElement>(null);
   const titleBox = useRef<HTMLInputElement>(null);
-  // The control that opened the form is read once the close is drawn, which is when `idle` is on
+  // The control that opened the form is read once the close is drawn, which is when `idleAction` is on
   // the page again.
   const formLeft = useFormFocusHandOff(() => opener?.() ?? strip.current?.querySelector("button"));
   const wasOpen = useRef(open);
@@ -185,7 +190,17 @@ export function TitleForm({
       className={`flex min-w-0 flex-wrap items-center gap-2 empty:hidden ${open ? "w-full" : "shrink-0"}`}
       ref={strip}
     >
-      {open ? <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} /> : idle}
+      {open ? (
+        <TitleFields {...fields} formRef={formLeft} titleBox={titleBox} />
+      ) : idleAction === null ? null : (
+        <RefusableButton
+          look="secondary-compact"
+          onPress={idleAction.onPress}
+          refusal={idleAction.refusal}
+        >
+          {idleAction.label}
+        </RefusableButton>
+      )}
       {children}
     </div>
   );
