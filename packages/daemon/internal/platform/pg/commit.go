@@ -208,6 +208,7 @@ type commitHooksKey struct{}
 // transaction from committing. A TransactRaw called on a context whose scope's body still runs
 // joins that transaction (join).
 type commitScope struct {
+	first             []func()
 	hooks             []func()
 	unknown           []func()
 	tx                pgx.Tx
@@ -251,6 +252,13 @@ func scopeOf(ctx context.Context) *commitScope {
 func OnCommit(ctx context.Context, fn func()) {
 	scope := writingScope(ctx, "pg.OnCommit")
 	scope.hooks = append(scope.hooks, fn)
+}
+
+// OnCommitFirst registers fn ahead of every OnCommit hook, in registration order.
+// It follows OnCommit's commit, unknown-outcome, savepoint and caller rules.
+func OnCommitFirst(ctx context.Context, fn func()) {
+	scope := writingScope(ctx, "pg.OnCommitFirst")
+	scope.first = append(scope.first, fn)
 }
 
 // OnCommitOutcomeUnknown runs fn once if the commit of ctx's TransactRaw loses its reply while the
@@ -413,17 +421,21 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	hooks := scope.hooks
+	if len(scope.first) != 0 {
+		hooks = append(scope.first, scope.hooks...)
+	}
 
 	err = tx.Commit(committing)
 	stop()
 	switch {
 	case err == nil:
-		runHooks(scope.hooks)
+		runHooks(hooks)
 		return nil
 	case commitErrorKind(err) != commitAmbiguous:
 		return err
 	default:
-		return settleLostReply(ctx, pool, xid, scope.hooks, scope.unknown, err)
+		return settleLostReply(ctx, pool, xid, hooks, scope.unknown, err)
 	}
 }
 
@@ -473,9 +485,9 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	if err != nil {
 		return err
 	}
-	registered, uncertain := 0, 0
+	registered, first, uncertain := 0, 0, 0
 	if scope != nil {
-		registered, uncertain = len(scope.hooks), len(scope.unknown)
+		registered, first, uncertain = len(scope.hooks), len(scope.first), len(scope.unknown)
 	}
 	written := write(ctx, savepoint)
 	ending, stop := commitContext(ctx)
@@ -483,7 +495,7 @@ func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write f
 	var ended error
 	if written != nil {
 		if scope != nil {
-			scope.hooks, scope.unknown = scope.hooks[:registered], scope.unknown[:uncertain]
+			scope.hooks, scope.first, scope.unknown = scope.hooks[:registered], scope.first[:first], scope.unknown[:uncertain]
 		}
 		ended = savepoint.Rollback(ending)
 	} else {
