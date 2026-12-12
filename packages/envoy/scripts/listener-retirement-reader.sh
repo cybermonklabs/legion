@@ -559,12 +559,13 @@ upload_evidence() {
     name="listener-retirement-run-$evidence_stamp-$k-of-${#parts[@]}.jsonl"
     if dispatch artifact --issue "$issue" --name "$name" --path "$part" \
         --summary "listener-retirement-reader.sh: the complete input and output of the run ending $(date -u -d "@$until_at" +%Y-%m-%dT%H:%M:%SZ), part $k of ${#parts[@]}" \
-        >"$work/evidence.out" 2>"$work/evidence.err"; then
+        >"$work/evidence.out" 2>&1; then
       jq -cn --arg name "$name" --arg uri "$(grep -o -m 1 'dispatch://[^ ;)]*' "$work/evidence.out" || true)" \
         --arg sha256 "$(sha256sum "$part" | cut -d' ' -f1)" --argjson bytes "$(wc -c <"$part")" \
         '{name: $name, uri: $uri, sha256: $sha256, bytes: $bytes}' >>"$work/evidence-$issue.jsonl"
     else
-      error="dispatch artifact --name $name: $(first_line "$work/evidence.err")"
+      cat "$work/evidence.out" >&2
+      error="dispatch artifact --name $name: $(first_line "$work/evidence.out")"
       break
     fi
   done
@@ -583,7 +584,7 @@ upload_evidence "$role_issue"
 # run reads. A write that fails makes the series UNKNOWN.
 write_failed=()
 write_series() {
-  local series=$1 issue=$2 document=$3 read token
+  local series=$1 issue=$2 document=$3 read token rc=0
   read=$(jq -r .read "$work/$series.json")
   token=$(jq -r '.token // ""' "$work/$series.json")
   jq -r -L "$here/lib" --arg series "$series" --slurpfile doc "$work/$series.json" --slurpfile evidence "$work/evidence-$issue.json" '
@@ -604,18 +605,22 @@ write_series() {
       + ([$s.sources[] | "- Source: \(.source): \(.covered[0] | todate) to \(.covered[1] // .covered[0] | if . == null then "never" else todate end): \(.detail | printable)\n"] | join(""))
       + "- Evidence: the run whole, sha256:\($e.sha256), \($e.bytes) bytes, in " + ([$e.parts[] | "\(.name) (sha256:\(.sha256))"] | join(", ")) + "\n"
       + (if ($findings | length) == 0 then "- Findings: none\n" else "- Findings:\n\n```text\n" + ($findings | join("\n")) + "\n```\n" end)
-      + "\n```json\n\($record | tojson)\n```\n"
+      + "\n```json\n\($record | tojson)\n```"
     | gsub(" +\n"; "\n")' "$work/judgement.json" >"$work/$series.md"
   if [ "$read" = absent ]; then
     dispatch artifact --issue "$issue" --name "$document" --summary "listener-retirement-reader.sh: the $series series' first record" \
-      --content-file "$work/$series.md" >"$work/$series.write" 2>"$work/$series.write.err"
+      --content-file "$work/$series.md" >"$work/$series.write" 2>&1 || rc=$?
   elif [ -n "$token" ]; then
     dispatch artifact --issue "$issue" --name "$document" --force --precondition-json "{\"document\":\"$token\"}" \
-      --summary "listener-retirement-reader.sh: a run of the $series series" --content-file "$work/$series.md" >"$work/$series.write" 2>"$work/$series.write.err"
+      --summary "listener-retirement-reader.sh: a run of the $series series" --content-file "$work/$series.md" >"$work/$series.write" 2>&1 || rc=$?
   else
-    printf 'the document could not be read back, so no upload can name the version it replaces\n' >"$work/$series.write.err"
-    false
+    printf 'the document could not be read back, so no upload can name the version it replaces\n' >"$work/$series.write"
+    rc=1
   fi
+  if [ "$rc" != 0 ]; then
+    cat "$work/$series.write" >&2
+  fi
+  return "$rc"
 }
 # A series whose issue could not take the run whole gets no record of it: its next run judges the
 # window again, from the record before.
@@ -629,7 +634,7 @@ for series in role session; do
   elif write_series "$series" "${!issue}" "${!document}"; then
     echo "RECORD: $series: appended to ${!issue}'s ${!document}"
   else
-    echo "UNKNOWN: $series: the record could not be written to ${!issue}'s ${!document}: $(first_line "$work/$series.write.err")"
+    echo "UNKNOWN: $series: the record could not be written to ${!issue}'s ${!document}: $(first_line "$work/$series.write")"
     write_failed+=("$series")
   fi
 done
