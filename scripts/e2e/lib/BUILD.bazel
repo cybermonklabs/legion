@@ -27,6 +27,7 @@ bun_test(
         ["**"],
         exclude = ["**/*.test.ts"],
     ) + [
+        "//:go_work",
         "//:reads_scripts_e2e_lib",
         "//docs/site:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",

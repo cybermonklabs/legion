@@ -148,6 +148,11 @@
 #     image the build fetches. A `FROM` naming an earlier stage of the same Dockerfile is not a
 #     reference. A `FROM` on a variable the Dockerfile declares with no default anywhere is not
 #     one either: whoever runs the build passes that value, so no image can be read here;
+#   * a `COPY --from=` argument naming an external image. A named or numbered stage already
+#     declared in the same Dockerfile is not a reference;
+#   * a workflow, job or step `env:` value that reads as a reference. A harness receives such a
+#     value as the image to start, as DISPATCH_E2E_PG_IMAGE does; a value holding an expression
+#     names no literal to read here;
 #   * the image a `docker pull`, `docker run` or `docker create` fetches, in a `run:` script or a
 #     shell file. Every literal reference the command holds is read. A command holding none must
 #     name a variable this check can follow: one the same file assigns a literal reference to, or
@@ -1314,12 +1319,12 @@ def expand(text: str, defaults: dict[str, str]) -> str:
 
 
 def scan_dockerfile(path: Path, lines: list[str]) -> None:
-    """Rules 4, 5 and 6 over a Dockerfile: every FROM, read with the ARG defaults substituted
-    into it. A FROM naming an earlier stage of the same Dockerfile is not a reference, and
-    neither is a FROM on a variable the Dockerfile declares with no default anywhere."""
+    """Image reads of FROM and COPY --from, excluding existing named or numbered stages.
+    FROM reads ARG defaults; an ARG without a default is supplied by the build caller."""
     defaults: dict[str, str] = {}
     declared: set[str] = set()
     stages: set[str] = set()
+    stage_count = 0
     for line, command in shell_lines("\n".join(lines), 1):
         words = command.split()
         if not words:
@@ -1333,8 +1338,19 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
             if equals:
                 defaults[name] = unquote(value)
             continue
+        if verb == "COPY":
+            for word in words[1:]:
+                if word.startswith("--from="):
+                    image = unquote(word.removeprefix("--from="))
+                    if image.lower() in stages or (
+                        image.isascii() and image.isdecimal() and int(image) < stage_count
+                    ):
+                        continue
+                    note(path, line, image, "this COPY --from")
+            continue
         if verb != "FROM":
             continue
+        stage_count += 1
         rest = [word for word in words[1:] if not word.startswith("--")]
         if not rest:
             problems.append(
@@ -1385,9 +1401,18 @@ SERVICE_IMAGE_IF = re.compile(
 )
 
 
+def note_env(path: Path, env: object, scope: str) -> None:
+    if not isinstance(env, dict):
+        return
+    for name, value in env.items():
+        if isinstance(value, str) and "${{" not in value and reads_as_reference(value):
+            note(path, key_line(env, name), value, f"the {name} variable of this {scope}'s env")
+
+
 def scan_workflow(path: Path, lines: list[str]) -> None:
-    """Rules 4–7 over a workflow or a composite action: runner and service images, buildx
-    driver-opts image=, pull-test-images inputs, and run: scripts."""
+    """Rules 4–7 over a workflow or a composite action: runner and service images, workflow,
+    job and step env values, buildx driver-opts image=, pull-test-images inputs, and run:
+    scripts."""
     try:
         parsed = yaml.load("\n".join(lines), Loader=LineLoader)
     except yaml.YAMLError as error:
@@ -1395,6 +1420,7 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
         return
     if not isinstance(parsed, dict):
         return
+    note_env(path, parsed.get("env"), "workflow")
     holders = []
     jobs = parsed.get("jobs")
     if isinstance(jobs, dict):
@@ -1403,6 +1429,7 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
     if isinstance(runs, dict):
         holders.append(runs)
     for holder in holders:
+        note_env(path, holder.get("env"), "job")
         images: list[tuple[int, object, str]] = []
         container = holder.get("container")
         how = "this job's container image"
@@ -1431,6 +1458,7 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
         for step in holder.get("steps", []) or []:
             if not isinstance(step, dict):
                 continue
+            note_env(path, step.get("env"), "step")
             with_ = step.get("with")
             if isinstance(with_, dict):
                 options = with_.get("driver-opts")

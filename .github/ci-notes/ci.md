@@ -2444,9 +2444,11 @@ build and pack steps are envoy-go-build's, and its shell-script tests envoy-go-c
 step runs in legs by area, beside a job of the other steps
 ([below](#why-envoys-go-tests-run-in-legs)).
 
-No job of envoy-go installs Bun.
-pmdoc's Go tests read the browser editor's answers from testdata/engine-answers.json, which
-envoy-go-build's `//packages/envoy/internal/dispatch/pmdoc/gen:check` holds current.
+Jobs that start host Go builds of the Markdown engine install Bun through
+`.github/actions/install-llvm`, which also builds the bundle and exports the pinned cgo toolchain.
+The natslive job needs it for `callout_check_stack_test`'s real Dispatch stack.
+The skip-counter harness prepares both its checkout and its temporary control worktree with
+`packages/envoy/scripts/markdown-engine.sh`; no commit contains that worktree's bundle.
 
 ## Why envoy-go leg 5 installs Quint
 
@@ -2796,8 +2798,8 @@ Postgres and no upload).
 ## Why envoy-go-alone pulls no test image
 
 envoy-go-alone runs no row that starts a container, so it has no "Pull test container images" step
-and does not set `TESTCONTAINERS_RYUK_DISABLED` (no job of envoy-go installs Bun; see "No job of
-envoy-go installs Bun" above). Its Bazel step passes no `--config` that sets a build tag, so the
+and does not set `TESTCONTAINERS_RYUK_DISABLED`.
+Its Bazel step passes no `--config` that sets a build tag, so the
 NATS rig's container half, built only under `natslive`, is not compiled, and the starters of the
 two rigs an untagged build can link, internal/testpg's `URL` and internal/tests3's `Start`, have
 no caller in the rows' packages. At main the pull took 7 to 8 s of each run (jobs 140853846659 and
@@ -3386,6 +3388,8 @@ Only this build downloads LLVM's 2 GB release archive.
 Bazel and `.github/actions/install-llvm` download that last layer alone, about 166 MB on amd64.
 The Envoy Docker build copies the same `/opt/llvm`; its pull also reads the Debian base it
 already shares with its runtime stage.
+The tree image check reads the Docker `COPY --from` reference too, so the Envoy image cannot copy
+an LLVM digest absent from `.github/ci-images.yaml`.
 
 ## One clang for every Markdown engine build
 
