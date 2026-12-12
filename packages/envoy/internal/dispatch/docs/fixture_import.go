@@ -96,9 +96,11 @@ type ImportedIdentity struct {
 }
 
 // ImportedBlockAsk is the ask an ask block of the imported text has: the block's id, the ask's
-// chosen id, and its state as the source holds it, with its author, and the answer or resolution
-// that decided it. An open ask is opened by the import's settlement; an answered or resolved one is
-// stored before the text (preImportBlockAsks).
+// chosen id, and its state as the source holds it, with the answer or resolution that decided it.
+// An open ask is opened by the import's settlement, whose author is whom settlement credits - the
+// writer of the seed that introduced the block, the latest version's first author, or the
+// artifact's creator where it lists none (seedImportedBody) - so its Author is not read; an
+// answered or resolved one is stored before the text (preImportBlockAsks) in the name of its Author.
 type ImportedBlockAsk struct {
 	BlockID    string
 	ID         string
@@ -327,9 +329,10 @@ func (l *Ledger) flushImport(ctx context.Context) error {
 //
 // Every selected body is held to its fixed digest first, before anything parses it
 // (verifyImportedSources). Each selected Markdown version's text is then derived from its verified
-// source and the map (deriveImportedMarkdown) and held to its recorded size. The ask blocks of the
-// latest selected text are read by the server's own parser, and each readable one has to have its
-// ask in the request (importedAskBlocks). Only then is anything written: the artifact's row, or the
+// source and the map (deriveImportedMarkdown) and held to its recorded size; an import that selects
+// any Markdown selects its latest version too. The ask blocks of the latest selected text are read
+// by the server's own parser, and each readable one has to have its ask in the request
+// (importedAskBlocks). Only then is anything written: the artifact's row, or the
 // reconciliation of a primary's scaffold (primaryScaffold); the answered and resolved asks
 // (preImportBlockAsks); the latest text, once (seedImportedBody); every version, in ascending
 // number, the latest at the head the text's write leaves (importedVersionInsert); the latest
@@ -372,6 +375,12 @@ func (s *Service) ImportFixture(ctx context.Context, request FixtureImport) (Fix
 	latestText, seeds := derived[latest.Number]
 	if request.Primary && !seeds {
 		return FixtureImported{}, importRefusal("the primary's latest version %d is not selected: its scaffold holds a live empty document, which cannot stand for an absent body", latest.Number)
+	}
+	// The block index of a document that stores any Markdown reads its latest version's text
+	// (indexOwedDocument), which an unselected latest version holds none of: such a document would
+	// stay owed its index for good.
+	if !seeds && len(derived) > 0 {
+		return FixtureImported{}, importRefusal("the latest version %d is not selected and an earlier version's Markdown is: the document's block index reads the latest version's text, which would be absent for good; select the latest version, or no Markdown version", latest.Number)
 	}
 	blocks, err := importedAskBlocks(latest.Number, latestText, seeds, request.BlockAsks)
 	if err != nil {

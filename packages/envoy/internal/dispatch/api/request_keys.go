@@ -141,8 +141,9 @@ const (
 	keyedBodyInMemory = 1 << 20
 	// keyedBodyMax is the largest body an upload route reads: an upload's file and a megabyte of
 	// fields (uploadArtifactFor). The handoff write reads handoffRequestLimit, the inline and the
-	// file round trips markdownRoundTripLimit and fileRoundTripLimit, and every other route a JSON
-	// body of at most maxJSONRequestBytes (routeBody).
+	// file round trips markdownRoundTripLimit and fileRoundTripLimit, the fixture import test hook
+	// fixtureImportBodyMax, and every other route a JSON body of at most maxJSONRequestBytes
+	// (routeBody).
 	keyedBodyMax = maxArtifactBlobSize + 1<<20
 	// keyedBookkeeping bounds the layer's work around the handler - the claim before it, and each
 	// statement recording its answer after it - which runs on past a client that went away, since
@@ -589,11 +590,12 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 // routeBody is the largest body a route reads and the 413 it answers one past that with: an
 // upload's file and a megabyte of fields (uploadArtifactFor) for an upload route, a handoff
 // write's own limit (handoffRequestLimit) for that one, each round trip's (markdownRoundTripLimit,
-// fileRoundTripLimit) for those two, and a JSON body (decodeJSON) for every other. The
-// limit is the most the keyed layer spools before its handler runs - a body past it is
-// refused whatever its key, so the layer answers the 413 itself rather than spool it - and
-// the most an early answer discards before it is written (drainBeforeAnswer). One answer serves
-// all three layers and the handler, so none of them can disagree with another.
+// fileRoundTripLimit) for those two, the fixture import's (fixtureImportBodyMax) for that test
+// hook, and a JSON body (decodeJSON) for every other. The limit is the most the keyed layer spools
+// before its handler runs - a body past it is refused whatever its key, so the layer answers the
+// 413 itself rather than spool it - and the most an early answer discards before it is written
+// (drainBeforeAnswer). One answer serves all three layers and the handler, so none of them can
+// disagree with another.
 func routeBody(method, pattern string) (limit int64, tooLarge *apiError) {
 	switch route := method + " " + pattern; {
 	case keyedUploads[route]:
@@ -604,6 +606,8 @@ func routeBody(method, pattern string) (limit int64, tooLarge *apiError) {
 		return markdownRoundTripLimit, errMarkdownRoundTripTooLarge
 	case route == fileRoundTripRoute:
 		return fileRoundTripLimit, errFileRoundTripTooLarge
+	case route == fixtureImportRoute:
+		return fixtureImportBodyMax, errFixtureImportTooLarge
 	default:
 		return maxJSONRequestBytes, errJSONTooLarge
 	}

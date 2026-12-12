@@ -3,6 +3,7 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,13 +16,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The fixture import's tests. Each runs on a server whose document service carries its test hooks
-// and which holds no file store (Deps.Files nil), as every proof runtime of the import does, and
-// names, in a Control line, the production line whose removal makes it fail.
+// The fixture import's tests. Each runs, unless it says otherwise, on a server whose document
+// service carries its test hooks and which holds no file store (Deps.Files nil), as every proof
+// runtime of the import does, and names, in a Control line, the production line whose removal
+// makes it fail.
 
 const fixtureImportPath = "/api/v1/artifacts/_test/import"
 
@@ -152,8 +155,15 @@ func importIssueEvents(t *testing.T, database *store.Store, issueKey, eventType 
 // naming, and to leaving no row of its artifact and no event on its issue.
 func requireRefusedImport(t *testing.T, handler http.Handler, database *store.Store, input fixtureImportInput, status int, code apicode.Code, naming ...string) {
 	t.Helper()
+	requireRefusedImportBody(t, handler, database, input, input, status, code, naming...)
+}
+
+// requireRefusedImportBody is requireRefusedImport for body, the JSON the request sends in place of
+// input, whose issue and artifact the refusal must leave untouched.
+func requireRefusedImportBody(t *testing.T, handler http.Handler, database *store.Store, input fixtureImportInput, body any, status int, code apicode.Code, naming ...string) {
+	t.Helper()
 	before := importIssueEvents(t, database, *input.Issue, "")
-	response := importFixture(t, handler, input)
+	response := dispatchRequest(t, handler, http.MethodPost, fixtureImportPath, body, "alice")
 	refusal := decodeBody[refusedAnswer](t, response)
 	if response.Code != status || refusal.Code != code.Name() {
 		t.Fatalf("import %s: status=%d body=%s, want %d %s", input.Artifact.Slug, response.Code, response.Body.String(), status, code.Name())
@@ -179,8 +189,16 @@ func importedActorNames(actors []model.Actor) []string {
 	return names
 }
 
+// importedOptional is a nullable value as a test failure prints it: "null", or the value.
+func importedOptional[T any](value *T) string {
+	if value == nil {
+		return "null"
+	}
+	return fmt.Sprint(*value)
+}
+
 // requireVersionsAsImported holds the document's versions, read through the API, to want's
-// numbers, authors, names, summaries and dates exactly.
+// numbers, authors, names, summaries, sizes, types, file hashes and dates exactly.
 func requireVersionsAsImported(t *testing.T, handler http.Handler, artifactID string, want []fixtureImportVersion) {
 	t.Helper()
 	got := documentVersions(t, handler, artifactID)
@@ -191,10 +209,16 @@ func requireVersionsAsImported(t *testing.T, handler http.Handler, artifactID st
 		source := want[index]
 		authors, wantAuthors := importedActorNames(version.Authors), importedActorNames(source.Authors)
 		if version.Number != source.Number || !slices.Equal(authors, wantAuthors) || version.Named != source.Named ||
-			deref(version.Summary) != deref(source.Summary) || !version.CreatedAt.Equal(source.CreatedAt) {
-			t.Errorf("version %d reads %d by %v named=%t summary=%q at %s; want %d by %v named=%t summary=%q at %s",
-				index, version.Number, authors, version.Named, deref(version.Summary), version.CreatedAt,
-				source.Number, wantAuthors, source.Named, deref(source.Summary), source.CreatedAt)
+			importedOptional(version.Summary) != importedOptional(source.Summary) || !version.CreatedAt.Equal(source.CreatedAt) {
+			t.Errorf("version %d reads %d by %v named=%t summary=%s at %s; want %d by %v named=%t summary=%s at %s",
+				index, version.Number, authors, version.Named, importedOptional(version.Summary), version.CreatedAt,
+				source.Number, wantAuthors, source.Named, importedOptional(source.Summary), source.CreatedAt)
+		}
+		if importedOptional(version.Size) != importedOptional(source.Size) || importedOptional(version.MIME) != importedOptional(source.MIME) ||
+			importedOptional(version.SHA256) != importedOptional(source.SHA256) {
+			t.Errorf("version %d holds size=%s mime=%s sha256=%s; want size=%s mime=%s sha256=%s", version.Number,
+				importedOptional(version.Size), importedOptional(version.MIME), importedOptional(version.SHA256),
+				importedOptional(source.Size), importedOptional(source.MIME), importedOptional(source.SHA256))
 		}
 	}
 }
@@ -286,7 +310,9 @@ func TestFixtureImportIsUnmountedWithoutTheTestHookSwitch(t *testing.T) {
 
 // Mounted on a server whose document service carries no test hooks, the hook answers 404
 // TEST_HOOKS_OFF, and writes nothing.
-// Control: docs/fixture_import.go RequireTestHooks's `if s.hooks == nil { return ErrTestHooksOff }`.
+// Control: remove both guards, docs/fixture_import.go RequireTestHooks's `if s.hooks == nil { return ErrTestHooksOff }`
+// and ImportFixture's `if s.hooks == nil { return FixtureImported{}, ErrTestHooksOff }`: the import then commits its
+// artifact before SettleImported refuses. Either guard alone still answers 404 TEST_HOOKS_OFF and writes nothing.
 func TestFixtureImportAnswersTestHooksOffWithoutTheDocumentHooks(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true, settle: time.Hour})
@@ -295,9 +321,26 @@ func TestFixtureImportAnswersTestHooksOffWithoutTheDocumentHooks(t *testing.T) {
 	requireRefusedImport(t, handler, database, input, http.StatusNotFound, apicode.TestHooksOff)
 }
 
+// On a server that holds a file store, with both test-hook switches on, the hook answers 404
+// TEST_HOOKS_OFF saying it keeps bodies in rows, before it reads the body, and writes nothing: such
+// a server reads a row without its bytes from the store by its hash. Every other test of this file
+// is the paired case, a server with no file store that imports.
+// Control: api/fixture_import.go importArtifactFixture's `if s.deps.Files != nil` refusal.
+func TestFixtureImportRefusesAServerWithAFileStore(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{
+		testHooks: true, documentTestHooks: true, settle: time.Hour, files: filestest.NewMemory(),
+	})
+	issue := createArtifactIssue(t, handler)
+	content := []byte("bytes a file store would also hold")
+	input := fixtureArtifact(issue.Key, "file", "shot.bin", "shot-bin", fileVersion(1, content, importTime(2, 0), true))
+	requireRefusedImport(t, handler, database, input, http.StatusNotFound, apicode.TestHooksOff, "keeps bodies in rows", "file store")
+}
+
 // The copy keeps the artifact's mapped id, slug, name, kind, creator and creation time, and each
-// version's number (with the source's gaps), authors, name, summary and date; a selected text is
-// derived from its source and the map, and the receipt keeps the two digests apart.
+// version's number (with the source's gaps), authors, name, summary, size, type, file hash and
+// date; a selected text is derived from its source and the map, and the receipt keeps the two
+// digests apart.
 // Control: docs/new_document.go QueueNewArtifact's `artifact.ID = row.ID` (and importedVersionInsert's created_at argument).
 func TestFixtureImportKeepsTheSourcesIdentitiesNumbersAuthorsAndDates(t *testing.T) {
 	t.Parallel()
@@ -392,9 +435,10 @@ func TestFixtureImportServesTheSelectedVersionAndNotTheUnselectedOne(t *testing.
 	requireVersionRefused(t, handler, input.Artifact.ID, 1, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
 }
 
-// A copy whose latest version is unselected has no body: its text reads refuse it with
-// DOCUMENT_BODY_ABSENT naming the version, never as empty text. A selected empty text and selected
-// empty bytes are bodies, and read as the empty text and the empty file they are (the paired case).
+// A copy whose latest version is unselected, and which selects no Markdown, has no body: its text
+// reads refuse it with DOCUMENT_BODY_ABSENT naming the version, never as empty text, and each
+// numbered read refuses its version. A selected empty text and selected empty bytes are bodies, and
+// read as the empty text and the empty file they are (the paired case).
 // Control: docs/fixture_import.go importedVersionInsert's `if isText { text = &markdown }` (storing "" for every version).
 func TestFixtureImportAnUnselectedBodyIsAbsentAndAnEmptyOneIsNot(t *testing.T) {
 	t.Parallel()
@@ -402,7 +446,7 @@ func TestFixtureImportAnUnselectedBodyIsAbsentAndAnEmptyOneIsNot(t *testing.T) {
 	issue := createArtifactIssue(t, handler)
 
 	absent := fixtureArtifact(issue.Key, "doc", "absent.md", "absent-md",
-		selectedText(1, "", importTime(2, 0), fixtureAlice),
+		unselectedText(1, 12, importTime(2, 0), fixtureAlice),
 		unselectedText(2, 12, importTime(3, 0), fixtureAlice))
 	requireImported(t, handler, absent)
 	for _, read := range []apiRead{
@@ -411,8 +455,9 @@ func TestFixtureImportAnUnselectedBodyIsAbsentAndAnEmptyOneIsNot(t *testing.T) {
 	} {
 		requireRefusedAt(t, handler, read, apicode.DocumentBodyAbsent, "body is absent", absent.Artifact.ID, "version 2")
 	}
-	requireVersionRefused(t, handler, absent.Artifact.ID, 2, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
-	requireVersionMarkdown(t, handler, absent.Artifact.ID, 1, "")
+	for _, number := range []int{1, 2} {
+		requireVersionRefused(t, handler, absent.Artifact.ID, number, apicode.FileStoreUnconfigured, apicode.FileStoreUnconfigured)
+	}
 
 	empty := fixtureArtifact(issue.Key, "doc", "empty.md", "empty-md", selectedText(1, "", importTime(2, 0), fixtureAlice))
 	requireImported(t, handler, empty)
@@ -427,6 +472,27 @@ func TestFixtureImportAnUnselectedBodyIsAbsentAndAnEmptyOneIsNot(t *testing.T) {
 	if file.Code != http.StatusOK || file.Body.Len() != 0 {
 		t.Errorf("the selected empty bytes: status=%d body=%q, want 200 and the empty file", file.Code, file.Body.String())
 	}
+}
+
+// An import that selects an earlier version's Markdown and leaves the latest version unselected is
+// refused 400 ARTIFACT_INPUT naming the latest version, and writes nothing: the document's block
+// index reads the latest version's text, which it would find absent on every pass. The same import
+// with its latest version selected too imports (the paired case).
+// Control: docs/fixture_import.go ImportFixture's `if !seeds && len(derived) > 0` refusal.
+func TestFixtureImportRefusesAnUnselectedLatestVersionBesideASelectedText(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	first := storedSource(t, handler, "# Notes\n\nThe first version.\n")
+	input := fixtureArtifact(issue.Key, "doc", "notes.md", "notes-md",
+		selectedText(1, first, importTime(2, 0), fixtureAlice),
+		unselectedText(2, 30, importTime(3, 0), fixtureAlice))
+	requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.ArtifactInput, "latest version 2 is not selected")
+
+	latest := storedSource(t, handler, "# Notes\n\nThe second version.\n")
+	input.Versions[1] = selectedText(2, latest, importTime(3, 0), fixtureAlice)
+	requireImported(t, handler, input)
+	requireVersionMarkdown(t, handler, input.Artifact.ID, 2, latest)
 }
 
 // A selected body whose bytes are not the fixed digest its source answered is refused before
@@ -449,7 +515,8 @@ func TestFixtureImportRefusesAWrongSourceDigestBeforeWritingAnything(t *testing.
 
 // A selection the request's versions do not hold is refused, writing nothing: a source digest on
 // an unselected version, an ask named where the import selects no text, and an ask named for a
-// block the selected text does not hold.
+// block the selected text does not hold. The open asks name no author, which an open ask needs none
+// of, so each refusal is the selection's own.
 // Control: docs/fixture_import.go importedAskBlocks's `if _, readable := blocks[entry.BlockID]; !readable`.
 func TestFixtureImportRefusesASelectionOutsideItsVersions(t *testing.T) {
 	t.Parallel()
@@ -463,18 +530,20 @@ func TestFixtureImportRefusesASelectionOutsideItsVersions(t *testing.T) {
 		http.StatusBadRequest, apicode.ArtifactInput, "no body")
 
 	noText := fixtureArtifact(issue.Key, "doc", "b.md", "b-md", unselectedText(1, 15, importTime(2, 0), fixtureAlice))
-	noText.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: uuid.NewString(), State: "open", Author: fixtureAlice}}
+	noText.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: uuid.NewString(), State: "open"}}
 	requireRefusedImport(t, handler, database, noText, http.StatusBadRequest, apicode.ArtifactInput, "selects no text")
 
 	elsewhere := fixtureArtifact(issue.Key, "doc", "c.md", "c-md", selectedText(1, "# Plain\n\nNo ask here.\n", importTime(2, 0), fixtureAlice))
-	elsewhere.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: uuid.NewString(), State: "open", Author: fixtureAlice}}
+	elsewhere.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: uuid.NewString(), State: "open"}}
 	requireRefusedImport(t, handler, database, elsewhere, http.StatusBadRequest, apicode.ArtifactInput, `block "q1"`)
 }
 
 // With no file store, a file's selected version and its unselected version holding the same hash
 // stay apart: the selected bytes read from their own row, and the unselected version is refused
-// before a matching If-None-Match could answer it 304.
-// Control: api/artifact_files.go's `if content == nil && (s.deps.Files == nil || sha == nil)` ahead of the conditional read.
+// before a matching If-None-Match could answer it 304. Both versions keep their recorded size, type
+// and file hash.
+// Control: api/artifact_files.go's `if content == nil && (s.deps.Files == nil || sha == nil)` ahead of the conditional read;
+// for the metadata, docs/fixture_import.go importedVersionInsert's `version.MIME, version.Size, version.SHA256` arguments.
 func TestFixtureImportKeepsAnUnselectedFileAbsentBesideASelectedOneOfTheSameHash(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := fixtureImportServer(t)
@@ -484,6 +553,7 @@ func TestFixtureImportKeepsAnUnselectedFileAbsentBesideASelectedOneOfTheSameHash
 		fileVersion(1, content, importTime(2, 0), true),
 		fileVersion(2, content, importTime(3, 0), false))
 	requireImported(t, handler, input)
+	requireVersionsAsImported(t, handler, input.Artifact.ID, input.Versions)
 	base := "/api/v2/artifacts/" + input.Artifact.ID + "/versions/"
 	served := dispatchRequest(t, handler, http.MethodGet, base+"1", nil, "alice")
 	if served.Code != http.StatusOK || served.Body.String() != string(content) || served.Header().Get("ETag") == "" {
@@ -532,8 +602,10 @@ func TestFixtureImportALaterUploadContinuesAfterTheLastImportedVersion(t *testin
 	if len(got) != 3 {
 		t.Fatalf("the copy holds %d versions after the upload, want the two imported and the upload's", len(got))
 	}
+	upload6 := got[2]
 	requireVersionsAsImported(t, handler, input.Artifact.ID, append(slices.Clone(versions), fixtureImportVersion{
-		Number: 6, Authors: []model.Actor{fixtureAlice}, CreatedAt: got[2].CreatedAt,
+		Number: 6, Authors: []model.Actor{fixtureAlice}, Size: upload6.Size, MIME: upload6.MIME, SHA256: upload6.SHA256,
+		CreatedAt: upload6.CreatedAt,
 	}))
 	if got[2].CreatedAt.Before(started.Add(-time.Minute)) {
 		t.Errorf("the upload's version is dated %s, want its own write's time, after the imported %s", got[2].CreatedAt, got[1].CreatedAt)
@@ -559,7 +631,7 @@ func TestFixtureImportSettlementAddsNoVersion(t *testing.T) {
 	answered, open := uuid.NewString(), uuid.NewString()
 	input.BlockAsks = []fixtureImportBlockAsk{
 		{BlockID: "a1", ID: answered, State: "answered", Author: fixtureAlice, Answer: &answer},
-		{BlockID: "q1", ID: open, State: "open", Author: fixtureAlice},
+		{BlockID: "q1", ID: open, State: "open"},
 	}
 	receipt := requireImported(t, handler, input)
 	opened := map[string]docs.ImportedBlockAskState{}
@@ -625,7 +697,7 @@ func TestFixtureImportStillRefusesAReadingWithoutAnAnsweredAsk(t *testing.T) {
 	issue := createArtifactIssue(t, handler)
 	version, _ := readingSource(t, handler, documents, sourceIssue(t, handler).Key)
 	input := fixtureArtifact(issue.Key, "doc", "transport.md", "transport-md", version)
-	input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "a1", ID: uuid.NewString(), State: "open", Author: fixtureAlice}}
+	input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "a1", ID: uuid.NewString(), State: "open"}}
 	requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.InvalidAskBlock, "has no answer yet")
 }
 
@@ -669,7 +741,7 @@ func TestFixtureImportListsAReferenceOutsideTheMapUnresolved(t *testing.T) {
 	input := fixtureArtifact(issue.Key, "doc", "refs.md", "refs-md", selectedText(1, source, importTime(2, 0), fixtureAlice))
 	input.IDs = []fixtureImportIdentity{{Kind: "comment", Source: mapped, Target: copied}}
 	askID := uuid.NewString()
-	input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: askID, State: "open", Author: fixtureAlice}}
+	input.BlockAsks = []fixtureImportBlockAsk{{BlockID: "q1", ID: askID, State: "open"}}
 	receipt := requireImported(t, handler, input)
 
 	derived := strings.Replace(source, mapped, copied, 1)
@@ -685,4 +757,86 @@ func TestFixtureImportListsAReferenceOutsideTheMapUnresolved(t *testing.T) {
 	if ask := readBlockAsk(t, handler, askID); !strings.Contains(ask.Question, mapped) || strings.Contains(ask.Question, copied) {
 		t.Errorf("the ask's question reads %q, want the source's words with %s unchanged", ask.Question, mapped)
 	}
+}
+
+// A project's own document imports as an issue's does: owned by the project alone, at the
+// project's reference key, keeping its id, versions and dates, its text the selected version's.
+// Control: api/fixture_import.go fixtureImportInput.target's `case input.Project != nil && input.Issue == nil && *input.Project != "":`.
+func TestFixtureImportCopiesAProjectsOwnDocument(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := fixtureImportServer(t)
+	createArtifactIssue(t, handler)
+	project := "TEST"
+	text := storedSource(t, handler, "# Runbook\n\nThe project's own document.\n")
+	versions := []fixtureImportVersion{
+		unselectedText(1, 20, importTime(2, 0), fixtureBob),
+		selectedText(2, text, importTime(3, 0), fixtureAlice),
+	}
+	input := fixtureArtifact(project, "doc", "runbook.md", "runbook-md", versions...)
+	input.Issue, input.Project = nil, &project
+	receipt := requireImported(t, handler, input)
+	if receipt.Artifact.ID != input.Artifact.ID || receipt.Artifact.RefKey != project+"/runbook-md" {
+		t.Errorf("the receipt names the copy %+v, want id %s at %s/runbook-md", receipt.Artifact, input.Artifact.ID, project)
+	}
+	copied := readDocument(t, handler, input.Artifact.ID)
+	if copied.IssueKey != nil || copied.Project != project || copied.Slug != "runbook-md" || !copied.CreatedAt.Equal(input.Artifact.CreatedAt) {
+		t.Errorf("the copy reads issue %s project %q slug %s at %s; want no issue, project %s, runbook-md at %s",
+			importedOptional(copied.IssueKey), copied.Project, copied.Slug, copied.CreatedAt, project, input.Artifact.CreatedAt)
+	}
+	requireVersionsAsImported(t, handler, input.Artifact.ID, versions)
+	if markdown := documentMarkdown(t, handler, input.Artifact.ID); markdown != text {
+		t.Errorf("the copy's text reads %q, want the selected version's %q", markdown, text)
+	}
+}
+
+// A creation time that is not after every statement the store holds about the copy's address -
+// here a document of the same slug, made and removed before, whose creation time the import names -
+// is refused 400 ARTIFACT_INPUT naming the address, and nothing is written. The same import at a
+// slug no statement names takes that time (the paired case).
+// Control: docs/new_document.go creationTime's `if !orders { return time.Time{}, importRefusal(...) }`.
+func TestFixtureImportRefusesACreationTimeTheStoreCannotOrder(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	earlier := readDocument(t, handler, emptyDocument(t, handler, issue.Key, "notes.md").ID)
+	removedDocument(t, handler, earlier.ID)
+	text := storedSource(t, handler, "# Notes\n\nImported over a removed address.\n")
+	input := fixtureArtifact(issue.Key, "doc", "notes.md", "notes-md", selectedText(1, text, importTime(2, 0), fixtureAlice))
+	input.Artifact.CreatedAt = earlier.CreatedAt
+	requireRefusedImport(t, handler, database, input, http.StatusBadRequest, apicode.ArtifactInput,
+		"is not after every statement", issue.Key+"/notes-md")
+
+	input.Artifact.Slug, input.Artifact.Name = "other-md", "other.md"
+	requireImported(t, handler, input)
+	if copied := readDocument(t, handler, input.Artifact.ID); !copied.CreatedAt.Equal(earlier.CreatedAt) {
+		t.Errorf("the copy at a fresh address is dated %s, want the named %s", copied.CreatedAt, earlier.CreatedAt)
+	}
+}
+
+// The hook reads its body strictly at every depth: a member a version does not declare is refused
+// 400 INVALID_JSON naming it, and nothing is written. The same body without it imports (the paired
+// case).
+// Control: api/fixture_import.go decodeFixtureImport's `strict.DisallowUnknownFields()`.
+func TestFixtureImportRefusesAnUndeclaredNestedMember(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := fixtureImportServer(t)
+	issue := createArtifactIssue(t, handler)
+	text := storedSource(t, handler, "# Notes\n\nRead strictly.\n")
+	input := fixtureArtifact(issue.Key, "doc", "notes.md", "notes-md", selectedText(1, text, importTime(2, 0), fixtureAlice))
+	encoded, err := json.Marshal(input)
+	if err != nil {
+		t.Fatalf("encode the import: %v", err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(encoded, &body); err != nil {
+		t.Fatalf("decode the import: %v", err)
+	}
+	versions, ok := body["versions"].([]any)
+	if !ok || len(versions) != 1 {
+		t.Fatalf("the encoded import holds versions %#v, want one", body["versions"])
+	}
+	versions[0].(map[string]any)["bogus"] = true
+	requireRefusedImportBody(t, handler, database, input, body, http.StatusBadRequest, apicode.InvalidJSON, "the hook does not take", `"bogus"`)
+
+	requireImported(t, handler, input)
 }

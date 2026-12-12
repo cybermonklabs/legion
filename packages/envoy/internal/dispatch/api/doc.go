@@ -365,14 +365,20 @@
 //
 // A selected body is checked against its fixed digest before anything parses it, and a selected
 // Markdown text is derived on the server from that source and the map, keeping its length. An
-// unselected version keeps NULL Markdown and bytes, so its reads refuse it as absent. Answered and
-// resolved asks are stored before the text, and the request settles the document with the open
-// asks' chosen ids.
+// unselected version keeps NULL Markdown and bytes, so its reads refuse it as absent. An import
+// that selects any Markdown selects its latest version too. Answered and resolved asks are stored
+// before the text in the name of the author the request gives them. An open ask needs no author:
+// its author is whom settlement credits, the writer of the seed that introduced its block.
+//
+// The import commits before the request settles the document with the open asks' chosen ids. A
+// settlement failure after the commit answers 500 TEST_HOOK_FAILED with the import committed, and
+// the caller restores its database before importing again.
 //
 // It returns 201 with the receipt: allocated, created and allocated-not-created ids, the opened
 // block asks, the references and pointers left as the source wrote them, and each version's source
 // and stored digests. It returns 404 TEST_HOOKS_OFF where the document service carries no test
-// hooks, and 400 ARTIFACT_INPUT for a request whose content it refuses.
+// hooks, and where the server holds a file store, since the import keeps every body in its
+// version's row. It returns 400 ARTIFACT_INPUT for a request whose content it refuses.
 //
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //

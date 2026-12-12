@@ -28,6 +28,16 @@ import (
 // the request's own goroutine, so the open asks of its ask blocks take the ids the request
 // allocated (docs.Service.SettleImported), and answers its receipt.
 
+// fixtureImportPattern is the import hook's /api/v1 pattern and fixtureImportRoute that route: with
+// the handoff write and the two markdown round trips, a JSON route whose body limit is its own
+// rather than maxJSONRequestBytes (routeBody), so the drain, the keyed layer and
+// decodeFixtureImport answer a body too large for it alike. Its /api/v2/_test route takes the same
+// limit, copied from the /api/v1 one (testHookRoutes).
+const (
+	fixtureImportPattern = "/api/v1/artifacts/_test/import"
+	fixtureImportRoute   = http.MethodPost + " " + fixtureImportPattern
+)
+
 // fixtureImportBodyMax is the most bytes a fixture import's body is read to: the base64 of the
 // largest file a version stores (maxArtifactBlobSize, which base64 grows by a third), with room for
 // the selected Markdown bodies and the metadata beside it.
@@ -99,12 +109,15 @@ type fixtureImportIdentity struct {
 }
 
 // fixtureImportBlockAsk is the ask an ask block of the latest selected text has: its chosen id and
-// its state as the source holds it, with its author and the answer or resolution that decided it.
+// its state as the source holds it, with the answer or resolution that decided it. An answered or
+// resolved ask names its author, in whose name it is stored before the text. An open ask's author
+// is whom settlement credits, the writer of the seed that introduced its block, so an open ask
+// needs none and one it names is not read.
 type fixtureImportBlockAsk struct {
 	BlockID    string               `json:"block_id" required:"true"`
 	ID         string               `json:"id" required:"true"`
 	State      string               `json:"state" required:"true"`
-	Author     model.Actor          `json:"author" required:"true"`
+	Author     model.Actor          `json:"author"`
 	Answer     *model.AskAnswer     `json:"answer"`
 	Resolution *model.AskResolution `json:"resolution"`
 }
@@ -136,14 +149,15 @@ type fixtureImportedArtifact struct {
 }
 
 // importArtifactFixture is POST /api/v1/artifacts/_test/import. It authenticates the caller and
-// answers 404 TEST_HOOKS_OFF where the document service carries no test hooks, before it reads the
-// body, which the hook reads strictly, every member at every depth declared. It then takes the
-// owner's lock, holds the request's shape (fixtureImportInput.request), writes the import
-// (docs.Service.ImportFixture) and commits, settles the document with the asks' chosen ids
-// (docs.Service.SettleImported), and answers 201 with the receipt (fixtureImportReceiptOf). A
-// refusal of the request's content is 400 ARTIFACT_INPUT naming it, a refusal of the text is the
-// refusal an ordinary write of it answers, and a settlement that opened another ask than the one
-// the request chose, after the commit, is 500 TEST_HOOK_FAILED.
+// answers 404 TEST_HOOKS_OFF where the document service carries no test hooks, or where the server
+// holds a file store (Deps.Files), before it reads the body, which the hook reads strictly, every
+// member at every depth declared. It then takes the owner's lock, holds the request's shape
+// (fixtureImportInput.request), writes the import (docs.Service.ImportFixture) and commits,
+// settles the document with the asks' chosen ids (docs.Service.SettleImported), and answers 201
+// with the receipt (fixtureImportReceiptOf). A refusal of the request's content is 400
+// ARTIFACT_INPUT naming it, a refusal of the text is the refusal an ordinary write of it answers,
+// and a settlement that opened another ask than the one the request chose, after the commit, is
+// 500 TEST_HOOK_FAILED.
 func (s *server) importArtifactFixture(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireDocumentTestHooks(w, r); !ok {
 		return
@@ -155,6 +169,14 @@ func (s *server) importArtifactFixture(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := hooks.RequireTestHooks(); err != nil {
 		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	// The import keeps every body it copies in its version's row, and an unselected version's row
+	// holds none, which a server with no file store refuses to read; a server with one reads a row
+	// without its bytes from the store by its hash, and would serve an unselected version wherever
+	// the store holds bytes under that hash.
+	if s.deps.Files != nil {
+		writeError(w, r, apicode.TestHooksOff, "a fixture import keeps bodies in rows and refuses a server with a file store")
 		return
 	}
 	var input fixtureImportInput
@@ -398,14 +420,15 @@ func (version fixtureImportVersion) imported() (docs.ImportedVersion, error) {
 
 // imported is the block ask as the document service takes it: an open ask decided by nothing, an
 // answered one by an answer naming who gave it and when and no resolution, a resolved one by its
-// resolution.
+// resolution. An answered or resolved ask names its author; an open one needs none, since the
+// author of the ask settlement opens is whom settlement credits.
 func (ask fixtureImportBlockAsk) imported() (docs.ImportedBlockAsk, error) {
 	id, err := importedUUID("block_asks.id", ask.ID)
 	if err != nil {
 		return docs.ImportedBlockAsk{}, err
 	}
-	if ask.BlockID == "" || ask.Author.Kind == "" || ask.Author.ID == "" {
-		return docs.ImportedBlockAsk{}, errorf(apicode.ArtifactInput, "the block ask %s names its block_id and its author", id)
+	if ask.BlockID == "" {
+		return docs.ImportedBlockAsk{}, errorf(apicode.ArtifactInput, "the block ask %s names its block_id", id)
 	}
 	switch ask.State {
 	case asks.StateOpen:
@@ -422,6 +445,9 @@ func (ask fixtureImportBlockAsk) imported() (docs.ImportedBlockAsk, error) {
 		}
 	default:
 		return docs.ImportedBlockAsk{}, errorf(apicode.ArtifactInput, "the ask of block %q is %q; an ask is open, answered or resolved", ask.BlockID, ask.State)
+	}
+	if ask.State != asks.StateOpen && (ask.Author.Kind == "" || ask.Author.ID == "") {
+		return docs.ImportedBlockAsk{}, errorf(apicode.ArtifactInput, "the %s ask of block %q names its author, in whose name it is stored", ask.State, ask.BlockID)
 	}
 	return docs.ImportedBlockAsk{
 		BlockID: ask.BlockID, ID: id, State: ask.State, Author: ask.Author, Answer: ask.Answer, Resolution: ask.Resolution,

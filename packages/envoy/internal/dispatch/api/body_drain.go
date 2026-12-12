@@ -64,7 +64,8 @@ func expectsContinue(r *http.Request) bool {
 
 // errUploadTooLarge is an upload route's answer to a body past its limit, errHandoffTooLarge the
 // handoff write's, errMarkdownRoundTripTooLarge and errFileRoundTripTooLarge the two round trips',
-// and errJSONTooLarge every other route's (routeBody, decodeJSON).
+// errFixtureImportTooLarge the fixture import test hook's, and errJSONTooLarge every other route's
+// (routeBody, decodeJSON).
 var (
 	errUploadTooLarge = errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB")
 	errJSONTooLarge   = errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", maxJSONRequestBytes)
