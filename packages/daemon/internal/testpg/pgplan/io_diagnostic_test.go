@@ -2,6 +2,7 @@ package pgplan
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -40,6 +41,26 @@ func TestIODiagnosticControlsSeeCatalogAndClaims(t *testing.T) {
 	}
 	d := &ioDiagnostic{t: t, observer: observer, label: "smoke"}
 	if err := d.control(ctx, target, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestIODiagnosticProbeMatchesTheMeasuredWrite(t *testing.T) {
+	t.Parallel()
+	if os.Getenv("LEGION_WAKE_IO_DIAG") != "1" {
+		t.Fatal("the I/O diagnostic hook is not enabled")
+	}
+	ctx := context.Background()
+	template := liveTemplate(t,
+		"alter table claims add column failure text not null default ''",
+		"insert into claims(token, project, tree, issue, state) values ('fixture', 'p', 'T', 'I', 'working')")
+	meter := New(t, "claims", WritesOn(writesOn(template)))
+	pool := onePool(t, Copy(t, template), nil)
+	inTx(t, pool, meter, func(tx pgx.Tx) {
+		exec(t, tx, "update claims set failure = $2 where token = $1", "fixture", "changed")
+	})
+	statement := onlyStatement(t, meter)
+	if _, err := meter.MeasureWriteTwice(ctx, statement, Generic); err != nil {
 		t.Fatal(err)
 	}
 }
