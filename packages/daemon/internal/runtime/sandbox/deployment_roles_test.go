@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -73,7 +74,7 @@ func keyedReviewerAtADroppedStep(t *testing.T) rigOption {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, next := keyRetainedPlan(t, st, "reviewer", "review", "check", "checker")
+	_, next := keyRetainedPlan(t, st, record.PlanStep{Role: "reviewer", Type: "review"}, "check", "checker")
 	if next[0].Agent != "reviewer" || next[1].Agent != "implementer-2" {
 		t.Fatalf("retained/fresh names = %s/%s, want reviewer/implementer-2", next[0].Agent, next[1].Agent)
 	}

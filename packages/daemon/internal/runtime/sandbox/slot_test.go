@@ -262,7 +262,7 @@ func TestATestersCanonicalSlotKeepsItsAppWhenAnotherRoleNameIsRetained(t *testin
 	st := keptPodStore(t)
 	records := record.NewStore()
 	ctx := t.Context()
-	version, next := keyRetainedPlan(t, st, "checker", "testing", "test", "tester")
+	version, next := keyRetainedPlan(t, st, record.PlanStep{Role: "checker", Type: "testing"}, "test", "tester")
 	if next[0].Agent != "checker" || next[1].Agent != "implementer-2" {
 		t.Fatalf("retained/fresh names = %s/%s, want checker/implementer-2", next[0].Agent, next[1].Agent)
 	}
@@ -340,13 +340,13 @@ func TestATestersCanonicalSlotKeepsItsAppWhenAnotherRoleNameIsRetained(t *testin
 }
 
 // keyRetainedPlan stores in st two versions of a plan of testTree, and answers the second version
-// and its steps as NameAgents named them. The first version runs key k at a step of firstRole, of
-// the type firstType, and then a retiring key, which takes the name implementer. The second
-// removes that task, which deletes its steps, and runs k at a testing step of laterRole in task
-// laterTask beside a fresh implementation key in task work. So k keeps the name of firstRole,
-// which the first version gave it (Store.KeyNames), and the fresh key takes implementer-2, since
-// the retiring key holds implementer. The callers check those names.
-func keyRetainedPlan(t *testing.T, st *store.Store, firstRole, firstType, laterTask, laterRole string) (record.PlanVersion, []record.PlanStep) {
+// and its steps as NameAgents named them. The first version runs key k at a step of first's role
+// and type, and then a retiring key, which takes the name implementer. The second removes that
+// task, which deletes its steps, and runs k at a testing step of laterRole in task laterTask beside
+// a fresh implementation key in task work. So k keeps the name of first's role, which the first
+// version gave it (Store.KeyNames), and the fresh key takes implementer-2, since the retiring key
+// holds implementer. The callers check those names.
+func keyRetainedPlan(t *testing.T, st *store.Store, first record.PlanStep, laterTask, laterRole string) (record.PlanVersion, []record.PlanStep) {
 	t.Helper()
 	records := record.NewStore()
 	ctx := t.Context()
@@ -361,7 +361,7 @@ func keyRetainedPlan(t *testing.T, st *store.Store, firstRole, firstType, laterT
 		original := record.PlanTask{Issue: testTree, Generation: 1, Task: "original", PlanVersion: 1,
 			BlockText: "Original work.", State: record.TaskWaiting}
 		earlier := record.NameAgents(nil, nil, nil, []record.PlanStep{
-			{Issue: testTree, Generation: 1, Task: original.Task, Position: 1, Role: firstRole, Type: firstType, AgentKey: "k"},
+			{Issue: testTree, Generation: 1, Task: original.Task, Position: 1, Role: first.Role, Type: first.Type, AgentKey: "k"},
 			{Issue: testTree, Generation: 1, Task: original.Task, Position: 2, Role: "implementer", Type: "implementation", AgentKey: "retired"},
 		})
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{original}, earlier); err != nil {
