@@ -290,12 +290,11 @@ func (b *bucketFlags) missing() bool {
 }
 
 // openBucket is the S3 client of the bucket b names, signed with the credentials
-// aws-actions/configure-aws-credentials leaves in the environment for the job's role (the
-// writer's for the upload, the reader's for the daily comparison), and the close of its request
-// record. The client sends each request through s3record's Transport, which records it where it
-// leaves the job, with its method and the bytes of its answer, for the reading of the cache's
-// cost (bazel-replay costs). It is the one place that builds the bucket's client: the upload and
-// the daily comparison reach the bucket through the bucket.Bucket it answers alone.
+// aws-actions/configure-aws-credentials leaves in the environment for the upload job's role,
+// and the close of its request record. The client sends each request through s3record's Transport,
+// which records it where it leaves the job, with its method and the bytes of its answer, for the
+// reading of the cache's cost (bazel-replay costs). The upload reaches the bucket through the
+// bucket.Bucket this function answers.
 func openBucket(b bucketFlags) (bucket.Bucket, func() error, error) {
 	creds, err := bucket.EnvironmentCredentials()
 	if err != nil {
