@@ -238,3 +238,89 @@ func TestACountingHandleCountsEachSendOfAnUpdateNoStreamTook(t *testing.T) {
 		})
 	}
 }
+
+// A write or delete through a counting handle whose context ended before its first send sends
+// nothing, since nats.go answers the context's end before it publishes (nats.go v1.55.0
+// jetstream/publish.go:281-287), so it counts nothing on the handle's series and leaves the key
+// as it was. Two contexts end so: a caller canceled before the call, and a caller whose deadline
+// is nearer than noStreamMargin, whose first send's context ends at once (writtenWithin). Each of
+// CreateWithin, UpdateWithin, PutWithin and DeleteWithin is driven under both; kvchunk.Write
+// writes and deletes its chunks through CreateWithin and DeleteWithin on the handle it counts
+// through. The same put under a live context counts its one send: the control that the series
+// counts at all.
+func TestACountingHandleCountsNoSendItsContextHadEndedFor(t *testing.T) {
+	t.Parallel()
+	base := modernNoStreamBucket(t, "kv_within_counted_ended")
+	contexts := []struct {
+		name, key string
+		ended     func(t *testing.T) context.Context
+	}{
+		{"canceled", "canceled", func(t *testing.T) context.Context {
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			cancel()
+			return ctx
+		}},
+		{"deadline inside the margin", "margin", func(t *testing.T) context.Context {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), noStreamMargin/2)
+			t.Cleanup(cancel)
+			return ctx
+		}},
+	}
+	writes := []struct {
+		method string
+		seeded bool
+		write  func(ctx context.Context, kv KeyValue, key string, current uint64) error
+	}{
+		{"CreateWithin", false, func(ctx context.Context, kv KeyValue, key string, _ uint64) error {
+			_, err := kv.CreateWithin(ctx, key, []byte("created"))
+			return err
+		}},
+		{"UpdateWithin", true, func(ctx context.Context, kv KeyValue, key string, current uint64) error {
+			_, err := kv.UpdateWithin(ctx, key, []byte("updated"), current)
+			return err
+		}},
+		{"PutWithin", true, func(ctx context.Context, kv KeyValue, key string, _ uint64) error {
+			_, err := kv.PutWithin(ctx, key, []byte("put"))
+			return err
+		}},
+		{"DeleteWithin", true, func(ctx context.Context, kv KeyValue, key string, _ uint64) error {
+			return kv.DeleteWithin(ctx, key)
+		}},
+	}
+	for _, write := range writes {
+		for _, ended := range contexts {
+			t.Run(write.method+" "+ended.name, func(t *testing.T) {
+				key := "ended." + write.method + "." + ended.key
+				var current uint64
+				if write.seeded {
+					current = modernNoStreamSeed(t, base, key, "current")
+				}
+				series := &sentCount{}
+				err := write.write(ended.ended(t), base.CountingSends(series), key, current)
+				if err == nil {
+					t.Fatalf("%s under a context that had ended must fail, as nats.go sends nothing", write.method)
+				}
+				if got := series.count.Load(); got != 0 {
+					t.Fatalf("the series counted %d sends of %s under a context that had ended (%v), want 0: nothing was sent", got, write.method, err)
+				}
+				if !write.seeded {
+					if entry, readErr := base.Legacy().Get(key); !errors.Is(readErr, nats.ErrKeyNotFound) {
+						t.Fatalf("%s under an ended context stored %v (%v), want the key absent", write.method, entry, readErr)
+					}
+					return
+				}
+				history, readErr := base.ReadHistory(testwait.Context(t), key)
+				if readErr != nil || len(history) != 1 {
+					t.Fatalf("the key holds %d entries (%v), want the seed alone", len(history), readErr)
+				}
+			})
+		}
+	}
+	t.Run("live control", func(t *testing.T) {
+		series := &sentCount{}
+		revision, err := base.CountingSends(series).PutWithin(testwait.Context(t), "ended.control", []byte("put"))
+		if err != nil || revision == 0 || series.count.Load() != 1 {
+			t.Fatalf("a put under a live context must be stored and count its one send: revision %d, error %v, counted %d", revision, err, series.count.Load())
+		}
+	})
+}
