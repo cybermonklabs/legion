@@ -42,7 +42,15 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, token := range []claim.Token{merger, missing} {
+	foreignProject, err := claim.NewToken("foreign", issue, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignIssue, err := claim.NewToken(r.project, "FOREIGN-1", claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []claim.Token{merger, missing, foreignProject, foreignIssue} {
 		text := "FIRST-SCOPE-" + string(token)
 		if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), text, nil, "scope-"+string(token)); err != nil {
 			t.Fatal(err)
@@ -58,6 +66,14 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 			t.Fatalf("%s has %d queued first-message starts, want none", token, queued)
 		}
 		assertNoFirstMessageClaim(t, r, token)
+		var allClaims int
+		if err := r.st.Pool().QueryRow(testwait.Context(t), `select count(*) from claims where token = $1`, string(token)).Scan(&allClaims); err != nil {
+			t.Fatalf("read all projects' claims for %s: %v", token, err)
+		}
+		if allClaims != 0 {
+			t.Fatalf("%s has %d claims across all projects, want none", token, allClaims)
+		}
+		assertNoFirstMessageClaim(t, r, tester)
 	}
 
 	// A valid future tester, published through the same listener and read by the same checks,
