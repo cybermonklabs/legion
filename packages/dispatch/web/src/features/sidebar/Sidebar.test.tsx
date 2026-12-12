@@ -298,7 +298,7 @@ test("Unpin hands the focus on at its press", async () => {
     expect(document.activeElement).toBe(prior);
     await act(async () => saved.resolve({ unread_replies: 0 }));
   } finally {
-    saved.resolve({ unread_replies: 0 });
+    await act(async () => saved.resolve({ unread_replies: 0 }));
     stopFocusFixup();
     restoreWidth();
   }
