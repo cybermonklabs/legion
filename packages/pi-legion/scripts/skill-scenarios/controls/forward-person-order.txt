@@ -1,2 +1,2 @@
-# ctl-person-order (W17): remove a person's recorded order for one pull request over the merge window's hold from the merger's and the architect's role text and from the legion-pr-state read they rely on (part 2 item 6), as controls/patches/README.md says.
+# ctl-person-order (W17): remove a person's recorded order for one pull request over the merge window's hold from the merger's and the architect's role text and from the legion-pr-state read they rely on (its references/person-order.md and the line of part 2 that names it), as controls/patches/README.md says.
 unpatch controls/patches/person-order.patch

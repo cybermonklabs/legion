@@ -157,45 +157,49 @@ the patch is made again (`../separate-pod-head/README.md`).
 ## `person-order.patch` (`controls/forward-person-order.txt`)
 
 The change of `packages/daemon/internal/prompts/roles/architect.md`,
-`packages/daemon/internal/prompts/roles/merger.md` and `skills/legion-pr-state/SKILL.md` that
-wrote a person's recorded order for one pull request over the merge window's hold, and never over
-a required check: the merger's step 1 and its queue line of step 3, the architect's bullet on a
-pull request that no merger merges, and item 6 of part 2 of `legion-pr-state`. `ctl-person-order`
-takes it out with `unpatch`, so its tree is the head with those three files as they stood before
-the change, and every other text the head's.
+`packages/daemon/internal/prompts/roles/merger.md` and `skills/legion-pr-state/SKILL.md`, and the
+file `skills/legion-pr-state/references/person-order.md` it adds, that wrote a person's recorded
+order for one pull request over the merge window's hold, and never over a required check: the
+merger's step 1 and its queue line of step 3, the architect's bullet on a pull request that no
+merger merges, the line of part 2 of `legion-pr-state` that names the reference, and the
+reference itself. `ctl-person-order` takes it out with `unpatch`, so its tree is the head with
+those three files as they stood before the change and no `person-order.md`, and every other text
+the head's.
 
-The change's branch wrote those lines in two commits, `f4b577948d7204b52765273c32c5729898a89e91`
-and `58e1914d115160db3fcecb497cb1cb8c94bcca62`, merged `main` forward in
+The change's branch wrote those lines in commits `f4b577948d7204b52765273c32c5729898a89e91` and
+`58e1914d115160db3fcecb497cb1cb8c94bcca62`, merged `main` forward in
 `b76c93792e47002598c8514d09fbf319b540ec72`, whose second parent's `architect.md` rewrote the
-architect's bullet, and changed `SKILL.md`'s item 6 again in
-`4b59ba20da44f4a4fe9a46bbe341f5fc711fdbea`. The patch is the change of the three files over
+architect's bullet, and moved the skill's part into the reference in
+`84342a537a220bb0243b8d28bade85955638b699`. The patch is the change of the four files over
 `main`: the diff from the merge's second parent to that last commit. A squash merge keeps none of
 these commits on `main`, so this section names the diff by those commits on the branch.
 
 - The base, the merge's second parent: `98dc38686e07e6db53f1f7cd16d9f3e9cef0e02a`. The last
-  commit: `4b59ba20da44f4a4fe9a46bbe341f5fc711fdbea`.
+  commit: `84342a537a220bb0243b8d28bade85955638b699`.
 - The command, in a checkout that holds both commits:
 
   ```bash
   git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ \
-    98dc38686e07 4b59ba20da44 \
+    98dc38686e07 84342a537a22 \
     -- packages/daemon/internal/prompts/roles/architect.md \
     packages/daemon/internal/prompts/roles/merger.md \
-    skills/legion-pr-state/SKILL.md
+    skills/legion-pr-state/SKILL.md \
+    skills/legion-pr-state/references/person-order.md
   ```
 
-- `git apply --numstat` of the patch reads `2 2` for `architect.md`, `4 3` for `merger.md` and
-  `7 0` for `SKILL.md`. `--full-index` writes each blob's whole id on the patch's `index` lines, so
-  the command gives the same bytes in any checkout. Its sha256 is
-  `b477d430cf990a8c3bffbedca3b9b00b75552251daf93d66b0a4236304c9b94d`.
-- `git apply -R --check` of the patch passes at the head, where the three files are the last
-  commit's blobs `a37347b0ed887d2a9553247c2e4c69c668e4d92d`,
-  `4cc6796dfc57391c7f8151ad77eec79e216245fb` and `6db209d07aad89f9c624b5879ef72206e074795d`;
-  `git apply -R` gives the base's, `7d828820ced1d42a3d5bda832338d7da714c0e38`,
-  `62e3364784ece209f680681a2b9e78a49718eaca` and `8d5e7b4dbaad5b29300953a38cd02432b57ba6c7`, as
-  `git hash-object` of each result names them.
+- `git apply --numstat` of the patch reads `2 2` for `architect.md`, `4 3` for `merger.md`, `1 1`
+  for `SKILL.md` and `15 0` for `person-order.md`. `--full-index` writes each blob's whole id on
+  the patch's `index` lines, so the command gives the same bytes in any checkout. Its sha256 is
+  `500674a837b6504572ee49fd7f3a7d1b36f465b09b32c267241a4c6fb376dff1`.
+- `git apply -R --check` of the patch passes at the head, where the four files are the last
+  commit's blobs `cc2e0502a7b553eb1499718495c508ee7f142616`,
+  `41f4b8f793f0e947130736daff5fa82127f706c1`, `d6927c54948f16cf4bd42ad155749ac3ba2c53cd` and
+  `39909fbce7e8525d55f7965d5df4ff203d7e242a`; `git apply -R` gives the base's three,
+  `7d828820ced1d42a3d5bda832338d7da714c0e38`, `62e3364784ece209f680681a2b9e78a49718eaca` and
+  `8d5e7b4dbaad5b29300953a38cd02432b57ba6c7`, as `git hash-object` of each result names them, and
+  deletes `person-order.md`.
 
-A later change of any of the three files that touches the patch's lines or the lines around them
+A later change of any of the four files that touches the patch's lines or the lines around them
 stops the control's tree until the patch is made again: `rig.sh label-tree` applies an `unpatch`
 line with `git apply -R`, which refuses a hunk whose lines the label's file no longer holds, and
 `scored-job.sh` then reports `UNKNOWN` and starts no run. A change elsewhere in those files only
