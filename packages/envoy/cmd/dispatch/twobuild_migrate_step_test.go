@@ -152,7 +152,7 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 	ready := startLaneReadStream(t, b.b, "/readyz", 25*time.Millisecond)
 	ready.waitForAnswer(t)
 	ask, answered := openEarlierAsk(t, old, issue)
-	requireAskTick(t, b, ask, answered)
+	requireAskTick(t, b, ask, answered, answered)
 	ready.finish(t, 0)
 	requireReadyz(t, b.b.url(""), time.Second)
 }
@@ -160,15 +160,17 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 // The candidate reads ready though the earlier build opens an ask after the migrate step, while
 // the candidate waits to register. The ask's facts and marking are the decisions tick's;
 // the independent block-index pass may create its bare node first (requireAskTick). The ask is
-// written before the candidate's first /readyz 200, so this test sets no tick-start bound, and
-// requireFirstAskTick has no 201 to judge an earlier tick's read that missed the ask by.
+// written before the candidate's first /readyz 200, while the held registry keeps the candidate
+// from registering and so from starting its decisions tick, so this test sets no tick-start
+// bound. It passes the earlier build's 201, so a read after the 201, by a tick before the stating
+// one, that missed the ask in a pass that can find it fails the test (requireFirstAskTick).
 func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *testing.T) {
 	b, old, issue := mixedDecisionPair(t)
 	reads := startLaneReadStream(t, old, laneReadProjects, 25*time.Millisecond)
 	reads.waitForAnswer(t)
 	unlock := holdServingRegistry(t, b.database)
 	b.b = b.launchCurrent(t, releaseDSN(t, b.databaseURL(t), "application_name", candidateTickApplication), nil)
-	ask, _ := openEarlierAsk(t, old, issue)
+	ask, answered := openEarlierAsk(t, old, issue)
 	testwait.Eventually(t, "the candidate's registration waiting on the held registry", func() bool {
 		return migrateRead[bool](t, b.database, `select exists (select from pg_stat_activity
 			where datname = current_database() and application_name = $1
@@ -182,7 +184,7 @@ func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *tes
 	}
 	unlock()
 	waitReadyz(t, b.b)
-	requireAskTick(t, b, ask, time.Time{})
+	requireAskTick(t, b, ask, answered, time.Time{})
 	reads.finish(t, 0)
 }
 
@@ -265,12 +267,13 @@ func markedAsk(t *testing.T, db *store.Store, ask string) bool {
 // no earlier than the witness. It then requires the first tick whose actual batch membership
 // includes ask to be its facts writer. An empty asks-pass read before the bare node exists is
 // not eligible, even if it ran after the older build's commit.
-// Where answered is set, the insert trigger and the older build's 201 bracket that commit; no
-// tick before the stating one may have read the asks owed after the 201, in a pass that can find
-// the ask, without it (requireFirstAskTick); and the stating tick must start within one interval
-// after the 201. The wait still allows two intervals so that a late writer's evidence is present
-// when that tighter bound fails.
-func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) {
+// Where answered (the test's time after the older build's 201) is set, the insert trigger and
+// the 201 bracket that commit, and no tick before the stating one may have read the asks owed
+// after the 201, in a pass that can find the ask, without it (requireFirstAskTick). Where
+// boundFrom (that 201 again, or zero for no bound) is set, the stating tick must start within
+// one interval after it. The wait still allows two intervals so that a late writer's evidence is
+// present when that tighter bound fails.
+func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered, boundFrom time.Time) {
 	t.Helper()
 	opened := readAskWrite(t, b.database, ask, "INSERT")
 	if opened.Marked {
@@ -323,12 +326,12 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) 
 	if !firstTick.Equal(started) {
 		t.Errorf("the first eligible tick did not state ask %s: first read it on tick %s, facts and marking were written by tick %s", ask, firstTick, started)
 	}
-	if !answered.IsZero() {
+	if !boundFrom.IsZero() {
 		t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, float64(marked.At.Sub(opened.At).Microseconds())/1000)
 		t.Logf("the tick that stated ask %s started %.1f ms after the earlier build opened it", ask, float64(started.Sub(opened.At).Microseconds())/1000)
-		t.Logf("the tick that stated ask %s started %s after the earlier build's 201; the 201 was %s after its insert trigger", ask, started.Sub(answered), answered.Sub(opened.At))
-		if started.Sub(answered) > docs.BlockIndexReconcileInterval {
-			t.Errorf("the tick that stated ask %s started %s after the earlier build's 201, want at most one %s tick interval", ask, started.Sub(answered), docs.BlockIndexReconcileInterval)
+		t.Logf("the tick that stated ask %s started %s after the earlier build's 201; the 201 was %s after its insert trigger", ask, started.Sub(boundFrom), boundFrom.Sub(opened.At))
+		if started.Sub(boundFrom) > docs.BlockIndexReconcileInterval {
+			t.Errorf("the tick that stated ask %s started %s after the earlier build's 201, want at most one %s tick interval", ask, started.Sub(boundFrom), docs.BlockIndexReconcileInterval)
 		}
 	}
 	for line := range strings.Lines(output) {
