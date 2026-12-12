@@ -237,10 +237,20 @@ harness_test(
 # to its argument refusals, which sources the loopback-DSN guard and the baseline library first, one
 # reads R3 lines of the longtx export, and one validates the meaning catalog generator's real
 # output (fixtures/).
+# The command's guard, --timeout, is 20 s. Bun's default of 5 s ended nine rows in CI, with three
+# other tests running beside this one on the runner (run 48955840994, job 150578038378), so their
+# CI times are unknown. Their dev-box readings are 1.0 s to 3.4 s ("a head requires its base run
+# to meet cache pressure and statement-pair rules"), and the rows that finished in that run took
+# about 2.5 times their dev-box reading (4.4 s against 1.8 s, 1.36 s against 0.52 s), so the
+# slowest row's CI time is about 8.5 s, and 20 s is more than twice it. Rows with a guard of
+# their own keep it.
 bun_test(
     name = "bun_test",
     srcs = ["short-transactions.test.ts"],
-    bun_args = ["scripts/short-transactions.test.ts"],
+    bun_args = [
+        "--timeout=20000",
+        "scripts/short-transactions.test.ts",
+    ],
     data = [
         "fixtures/meaning-catalog-generated.json",
         "short-transactions.sh",
