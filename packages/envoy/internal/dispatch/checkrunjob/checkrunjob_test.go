@@ -1,7 +1,6 @@
 package checkrunjob
 
 //ci:reads .github/workflows/ci-job-envoy-go.yaml envoyGoJobs reads it under ../../../../.., the workflow file of the rows of TestJobOfReadsTheEnvoyGoFile, TestAStripOfEveryNameFailsTheAloneRow and TestJobOfCalledReadsLargePRLanes
-//ci:reads .github/workflows/large-pr-lanes.yaml repositoryFile reads it under ../../../../.., the caller file of TestJobOfCalledReadsLargePRLanes
 //ci:reads .github/workflows/ci.yaml repositoryFile reads it under ../../../../.., the workflow file of TestJobOfReadsCIYamlBesideItsJobsNamedByAnExpression
 
 import (
@@ -654,15 +653,35 @@ func TestJobOfReadsNoJobOfAFileThatIsNoWorkflow(t *testing.T) {
 	}
 }
 
-// JobOfCalled over the repository's own large-pr-lanes.yaml, whose job approval calls ci.yaml,
-// and ci-job-envoy-go.yaml, the file ci.yaml's envoy-go calls: a check run of its
-// pull_request_review run maps as a check run of a run of ci.yaml, after `approval / `, and a name
-// that does not start so maps to no job, the name of a run of ci.yaml itself among them.
+// largePRLanes is a caller of ci.yaml in the shape of a large pull request's approval workflow,
+// whose pull_request_review run names each check run of ci.yaml's jobs under `approval / `: its
+// jobs ci-ok and lead, named by expressions, call no workflow, and approval calls ci.yaml.
+const largePRLanes = `name: Large PR lanes
+on:
+  pull_request_review:
+    types: [submitted]
+jobs:
+  ci-ok:
+    name: ${{ github.event.review.state == 'approved' && 'ci-ok' || 'ci-ok (not run)' }}
+    runs-on: ubuntu-24.04
+  lead:
+    name: ${{ github.event.review.state == 'approved' && 'lead' || 'lead (not run)' }}
+    runs-on: ubuntu-24.04
+  approval:
+    needs: lead
+    if: needs.lead.outputs.run == 'true'
+    uses: ./.github/workflows/ci.yaml
+`
+
+// JobOfCalled over largePRLanes, whose job approval calls ci.yaml, and ci-job-envoy-go.yaml, the
+// file ci.yaml's envoy-go calls: a check run of its pull_request_review run maps as a check run of
+// a run of ci.yaml, after `approval / `, and a name that does not start so maps to no job, the
+// name of a run of ci.yaml itself among them.
 func TestJobOfCalledReadsLargePRLanes(t *testing.T) {
 	t.Parallel()
-	caller := ReadCaller(repositoryFile(t, ".github/workflows/large-pr-lanes.yaml"))
+	caller := ReadCaller([]byte(largePRLanes))
 	if caller != (Caller{Job: "approval"}) {
-		t.Fatalf(".github/workflows/large-pr-lanes.yaml reads as %+v: want its job approval, which calls %s", caller, CICall)
+		t.Fatalf("largePRLanes reads as %+v: want its job approval, which calls %s", caller, CICall)
 	}
 	jobs := envoyGoJobs(t)
 	for _, r := range []row{

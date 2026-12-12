@@ -14,7 +14,6 @@ go_test(
     data = [
         "//:.github/workflows/ci.yaml",  # keep
         "//:.github/workflows/ci-job-envoy-go.yaml",  # keep
-        "//:.github/workflows/large-pr-lanes.yaml",  # keep
         "//:go_work",  # keep
     ],
     embed = [":checkrunjob"],
