@@ -105,7 +105,7 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-infra-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.work', 'go.work.sum', 'packages/daemon/go.mod', 'packages/daemon/go.sum', 'packages/envoy/go.mod', 'packages/envoy/go.sum', 'packages/envoy/infra/go.mod', 'packages/envoy/infra/go.sum', 'tools/go.mod', 'tools/go.sum') }}
           restore-keys: ${{ format('go-envoy-infra-{0}-{1}-', runner.os, runner.arch) }}
-      - name: Pull the NATS, Postgres and Dispatch script test container images
+      - name: Pull the NATS, Postgres and Dispatch and broker script test container images
         uses: ./.github/actions/pull-test-images
         with:
           consts: |
@@ -115,6 +115,7 @@ jobs:
             packages/envoy/infra/aws/dispatch_scripts_live_test.go PgvectorImage
             packages/envoy/infra/aws/dispatch_scripts_live_test.go PostgresClientImage
             packages/envoy/infra/aws/dispatch_scripts_live_test.go AWSCLIImage
+            packages/envoy/infra/aws/secretsbroker_scripts_live_test.go BrokerPostgresImage
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
