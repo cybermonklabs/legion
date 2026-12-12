@@ -2,22 +2,41 @@ import { readFileSync } from "node:fs";
 
 import { expect, type Page } from "@playwright/test";
 
+import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
+import { expectTimeout } from "./expect-timeout";
+import { installEditorBoxProbe } from "./layout-editor-box";
+import { readEqualFrame } from "./layout-equal-frame";
+import { measureHeaderFrame, measureIssueGeometry } from "./layout-issue-measure";
 import {
-  LAYOUT_WIDTHS,
-  type LayoutBreachKind,
-  type LayoutReading,
-  measureLayout,
-} from "./layout-measure";
-import type { LayoutRoute, LayoutSeed, LayoutState } from "./layout-routes";
+  judgeGrowth,
+  judgeHeaderFrame,
+  judgeIssueGeometry,
+  judgeListParts,
+  judgeReading,
+  judgeWidths,
+  type LayoutFailure,
+  placeText,
+  type ReadingPlace,
+  roundHundredths,
+} from "./layout-judges";
+import { measureLayout } from "./layout-measure";
+import {
+  exerciseSidebar,
+  installBodyProof,
+  nextBodyInput,
+  preserveDocumentComments,
+} from "./layout-proof";
+import { COMMENT_PRESERVATION_WIDTHS, layoutReadsOf, requiredGroupsOf } from "./layout-reads";
+import type { LayoutCase, LayoutRoute, LayoutSeed, LayoutState } from "./layout-routes";
+import { boxesStill, drainLayoutRequests, settleForComparison } from "./layout-settle";
+import { armWrites, disarmWrites } from "./layout-sockets";
+import { fixLayoutTime } from "./layout-time";
+import { measureWidths, type WidthReading } from "./layout-width-measure";
 import {
   type RouteAnsweredRequests,
   trackDocumentRequests,
   waitForRouteSettled,
 } from "./review-routes";
-
-/** The fewest elements a page's own region (`[data-testid="main-content"]`) holds once it has
- *  drawn, unless the route names a floor of its own (`minElements`) with why. */
-export const MIN_ELEMENTS = 100;
 
 const HEIGHT = 900;
 
@@ -315,7 +334,7 @@ async function expectPinnedFacesLoaded(page: Page): Promise<void> {
 const ROOT_FACE = { family: "Inter", weight: 400 } as const;
 
 /** Fails unless the page's current document draws its text in the pinned faces: a layout
- *  reading's check (`measureSettledPage`), made once the page has settled, when the text it
+ *  reading's check (`checkLayout`), made once the page has settled, when the text it
  *  measures has drawn. It waits for `document.fonts.ready`, then fails on:
  *  - no layout sheet in the document;
  *  - a pinned face with no `FontFace` in the document, as when the sheet never reached the page;
@@ -390,107 +409,123 @@ export async function pinFontFaces(page: Page): Promise<void> {
   await expectPinnedFacesLoaded(page);
 }
 
-/** One reading: a route, in one of its states or as it loads, at one width. */
-export interface ReadingPlace {
-  readonly route: string;
-  readonly state?: string;
-  readonly width: number;
-}
-
-/** One failure of a reading, with the fields that name it and the message a row prints. */
-export type LayoutFailure = { readonly message: string } & (
-  | {
-      /** The viewport was not the width asked for, or the page's own region drew too little. */
-      readonly type: "viewport" | "too-few-elements";
-      readonly place: ReadingPlace;
-    }
-  | {
-      /** A breach of the rule, or a group the route must mark and the page does not: `count`
-       *  of them of one kind on one element. */
-      readonly type: "breach";
-      readonly place: ReadingPlace;
-      readonly kind: LayoutBreachKind;
-      readonly element: string;
-      readonly count: number;
-    }
-);
-
-/** What a reading must hold beyond its breaches: the groups the page must mark, and the fewest
- *  elements its own region holds (`MIN_ELEMENTS` unless the route says why it draws fewer). */
-export interface ReadingNeeds {
-  readonly groups?: readonly string[];
-  readonly minElements?: number;
-}
-
-/** Judges one reading of `place`. Failures, in this order: a viewport of another width, a page
- *  whose own region drew too little, and each breach and each missing required group, those of
- *  one kind on one element counted as one failure. Nothing is accepted: every breach fails. */
-export function judgeReading(
+/** Reads the elements of the list the reader sets in their place, in the load of `place` that
+ *  `load` names (`measureWidths`' `parts`), and judges them (`judgeListParts`). */
+async function readListParts(
+  page: Page,
   place: ReadingPlace,
-  reading: LayoutReading,
-  { groups = [], minElements = MIN_ELEMENTS }: ReadingNeeds = {}
-): LayoutFailure[] {
-  const where = `${place.route}${place.state === undefined ? "" : ` in ${place.state}`} at ${place.width}`;
-  const failures: LayoutFailure[] = [];
-  if (reading.viewport !== place.width) {
-    failures.push({
-      message: `${where}: the page read a ${reading.viewport}px viewport`,
-      place,
-      type: "viewport",
-    });
+  list: NonNullable<LayoutRoute["readerSetList"]>,
+  load: string
+): Promise<LayoutFailure[]> {
+  const reading = await page.evaluate(measureWidths, {
+    parts: { row: list.row, within: list.list },
+  });
+  return judgeListParts(place, load, reading, list.row);
+}
+
+/** The prefix of the keys the Inbox keeps the list's width under, one per reader
+ *  (`useListWidth` in `PaneDivider.tsx`, `userPreferenceStorageKey`). */
+const LIST_WIDTH_KEY_PREFIX = userPreferenceStorageKey("", "inbox.list-width");
+
+/**
+ * The second load of the width rule's `c-width` reading of the list the reader sets: the row
+ * drags the divider, as a reader does, to its widest position (`aria-valuemax`), then reads that
+ * the list stands at that position and the pane beside it at `paneWidth`, each within 1 px, and
+ * that the browser kept the width for the reader as that one value, which makes no server write.
+ * The list's margin box is the grid track the divider sets: its box bleeds 20 px into the inset
+ * beside it (`-ml-5`), so its border box is wider than the track. Then it reads the list's own
+ * elements as the first load does (`readListParts`), and clears the kept width, so the next load
+ * opens the list at the width it opens at again.
+ */
+async function readWidestList(
+  page: Page,
+  place: ReadingPlace,
+  list: NonNullable<LayoutRoute["readerSetList"]>
+): Promise<LayoutFailure[]> {
+  const fail = (message: string): LayoutFailure => ({
+    message: `${placeText(place)}, with the list dragged to its widest: ${message}`,
+    place,
+    type: "width-rule",
+  });
+  const divider = page.locator(list.divider);
+  try {
+    const valueMax = await divider.getAttribute("aria-valuemax");
+    const valueNow = await divider.getAttribute("aria-valuenow");
+    const [max, now] = [valueMax, valueNow].map((value) =>
+      value === null || value.trim() === "" ? Number.NaN : Number(value)
+    );
+    if (!Number.isFinite(max) || !Number.isFinite(now))
+      return [
+        fail(
+          `${list.divider} has aria-valuemax ${JSON.stringify(valueMax)} and aria-valuenow ${JSON.stringify(valueNow)}, not two numbers`
+        ),
+      ];
+    // One read is enough: the line was just found with both its aria values, so it stands drawn.
+    const line = await divider.boundingBox();
+    if (line === null) return [fail(`${list.divider} has no box`)];
+    const x = line.x + line.width / 2;
+    const y = line.y + Math.min(line.height / 2, 200);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    // Past the widest position, where the line stops, as a reader's drag overshoots it.
+    await page.mouse.move(x + max - now + 40, y, { steps: 8 });
+    await page.mouse.up();
+    // The drag is done when the line says so (`PaneDivider`'s `aria-valuenow`); whether the list
+    // and the pane follow it is read after, so a list that ignores the reader's width is named.
+    await expect(
+      divider,
+      `the divider drag moves the line to its widest, ${max} px`
+    ).toHaveAttribute("aria-valuenow", String(max), { timeout: expectTimeout });
+    await boxesStill(page, "main *", "the Inbox stopped moving after the drag", false);
+    // One read is enough: `boxesStill` saw two frames in which no box in the page moved.
+    const drawn = await page.evaluate(
+      ({ divider, list, prefix }) => {
+        const listElement = document.querySelector(list);
+        const pane = document.querySelector(divider)?.nextElementSibling;
+        if (listElement === null || pane == null) return undefined;
+        const style = getComputedStyle(listElement);
+        return {
+          list:
+            listElement.getBoundingClientRect().width +
+            (Number.parseFloat(style.marginLeft) || 0) +
+            (Number.parseFloat(style.marginRight) || 0),
+          pane: pane.getBoundingClientRect().width,
+          stored: Object.keys(localStorage)
+            .filter((key) => key.startsWith(prefix))
+            .map((key) => localStorage.getItem(key) ?? ""),
+        };
+      },
+      { divider: list.divider, list: list.list, prefix: LIST_WIDTH_KEY_PREFIX }
+    );
+    if (drawn === undefined)
+      return [fail(`${list.list} or the pane beside ${list.divider} is not drawn`)];
+    const failures: LayoutFailure[] = [];
+    if (Math.abs(drawn.list - max) > 1)
+      failures.push(
+        fail(
+          `${list.list} is ${roundHundredths(drawn.list)} px wide with its margins, where the divider stands at ${max} px`
+        )
+      );
+    if (Math.abs(drawn.pane - list.paneWidth) > 1)
+      failures.push(
+        fail(
+          `the pane beside ${list.divider} is ${roundHundredths(drawn.pane)} px wide, not ${list.paneWidth} px`
+        )
+      );
+    if (drawn.stored.length !== 1 || drawn.stored[0] !== String(max))
+      failures.push(
+        fail(`the browser kept the list width as ${JSON.stringify(drawn.stored)}, not one "${max}"`)
+      );
+    failures.push(
+      ...(await readListParts(page, place, list, `with the list dragged to its widest, ${max} px`))
+    );
+    return failures;
+  } finally {
+    await page.evaluate((prefix) => {
+      for (const key of Object.keys(localStorage))
+        if (key.startsWith(prefix)) localStorage.removeItem(key);
+    }, LIST_WIDTH_KEY_PREFIX);
   }
-  if (reading.contentElements < minElements) {
-    failures.push({
-      message:
-        `${where}: the page's own region drew ${reading.contentElements} elements, fewer than ` +
-        `${minElements}, so it is blank, a sign-in page or a skeleton, and reads as no pass`,
-      place,
-      type: "too-few-elements",
-    });
-  }
-  const found = [
-    ...reading.breaches.map((breach) => ({
-      kind: breach.kind,
-      locator: breach.locator,
-      said: `at ${breach.where}: ${breach.detail}; text "${breach.text}"`,
-    })),
-    ...groups
-      .filter((group) => !reading.groups.includes(group))
-      .map((group) => ({
-        kind: "group-missing" as const,
-        locator: group,
-        said: `no element shows an entry of a data-layout-group="${group}"`,
-      })),
-  ];
-  const byElement = new Map<
-    string,
-    { count: number; kind: LayoutBreachKind; element: string; said: string }
-  >();
-  for (const breach of found) {
-    const key = `${breach.kind} ${breach.locator}`;
-    const held = byElement.get(key);
-    byElement.set(key, {
-      count: (held?.count ?? 0) + 1,
-      element: breach.locator,
-      kind: breach.kind,
-      said: held?.said ?? breach.said,
-    });
-  }
-  for (const { count, element, kind, said } of byElement.values()) {
-    failures.push({
-      count,
-      element,
-      kind,
-      message: `${where}: ${kind} ${element}${count === 1 ? "" : ` (${count} of them)`} ${said}`,
-      place,
-      type: "breach",
-    });
-  }
-  console.log(
-    `LAYOUT route=${place.route} state=${place.state ?? "-"} width=${place.width} ` +
-      `elements=${reading.elements} content=${reading.contentElements} breaches=${found.length}`
-  );
-  return failures;
 }
 
 /** How many times a load is issued again after the browser cancels it with
@@ -547,75 +582,192 @@ async function loadSettled(
   await waitForRouteSettled(page, route, requests);
 }
 
-/** Reads the settled page: the pinned faces it draws loaded in the document that is current now
- *  (`expectDrawnInPinnedFaces`), then `measureLayout`. */
-async function measureSettledPage(page: Page): Promise<LayoutReading> {
+/** Waits for drawn pinned faces in the current document (`expectDrawnInPinnedFaces`). */
+async function waitForLayoutFonts(page: Page): Promise<void> {
   await expectDrawnInPinnedFaces(page);
-  return await page.evaluate(measureLayout);
 }
 
-/** The groups a reading of `route` must mark: the route's own, and in a state the state's too,
- *  since a state draws on the page its route loads. */
-export function requiredGroupsOf(
-  route: Pick<LayoutRoute, "requiredGroups">,
-  state?: Pick<LayoutState, "requiredGroups">
-): string[] {
-  return [...(route.requiredGroups ?? []), ...(state?.requiredGroups ?? [])];
-}
-
-/** A route row's time budget, which follows `checkLayout`'s readings: one per width as the page
- *  loads, and one per width in each of its states. Six seconds a reading is twice what one cost
- *  on CI (2.9 s on the agents row of D's branch, run 45301444362, whose 20 readings ran out of
- *  Playwright's 60 s); a route of few readings keeps that 60 s. */
-export function layoutRowTimeoutMs(route: Pick<LayoutRoute, "states">): number {
-  const readings = LAYOUT_WIDTHS.length * (1 + (route.states?.length ?? 0));
-  return Math.max(60_000, readings * 6_000);
-}
-
-/** Reads `route` at every width of `LAYOUT_WIDTHS`: the page loaded fresh and settled, and then,
- *  for each of its states, loaded fresh again, settled, acted on and settled again. Fails once,
- *  after every reading, with every failure `judgeReading` found. */
-export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSeed): Promise<void> {
+/** Executes the same reading list that emission, recording readers and the timeout model use. */
+export async function checkLayout(
+  page: Page,
+  layoutCase: LayoutCase,
+  seed: LayoutSeed
+): Promise<void> {
+  const { route } = layoutCase;
   await route.prepare?.(page.context());
+  await route.setup?.(page);
   await installLayoutSheet(page);
-  // The page answers from routes, so its settle wait reads requests by the document that sent
-  // them (`trackDocumentRequests` says why), from before the first load.
+  await installBodyProof(page);
+  await installEditorBoxProbe(page);
   const requests = await trackDocumentRequests(page);
-  // A minute after the seed, held there: a relative time ("just now", "2 minutes ago", "3 weeks
-  // ago") widens its column with the gap between the seed and the read, which moves with the
-  // run's pace on the stack and with the recording's age in a replay. `setFixedTime` keeps the
-  // page's timers running while `Date` reads the one moment for the whole row.
-  await page.clock.setFixedTime(new Date(Date.parse(seed.seededAt) + 60_000));
+  const { inFlight } = requests;
+  await fixLayoutTime(page, Date.parse(seed.seededAt) + 60_000);
   const address = route.path(seed);
-  const minElements = route.minElements?.count;
   const failures: LayoutFailure[] = [];
-  for (const width of LAYOUT_WIDTHS) {
-    // This reading starts at a new width. Do not resize under the pointer left by the last click.
+  // Keyed by the reading's state name (`ReadingPlace.state`), so each sidebar disclosure and the
+  // comment-preservation reading keep their own baselines beside the plain load's.
+  const overlaysAt1440 = new Map<string | undefined, WidthReading["overlays"]>();
+  const widthsAt2560 = new Map<string | undefined, WidthReading>();
+  // Set before each navigation is attempted, so a load whose ready wait fails still drains.
+  let documentNeedsDrain = false;
+  // The writes the current reading's held documents made (`armWrites`), each named by its load
+  // on a body-only input, where the reading loads a candidate and a reference.
+  let readingWrites: string[] = [];
+  let heldLoad: string | undefined;
+  const takeHeldWrites = () => {
+    for (const write of disarmWrites(page))
+      readingWrites.push(heldLoad === undefined ? write : `${heldLoad}: ${write}`);
+  };
+  const load = async (width: number, body?: number) => {
     await page.mouse.move(0, 0);
+    await nextBodyInput(page, body);
     await page.setViewportSize({ height: HEIGHT, width });
+    // One drain covers reads the left document started before and after this resize.
+    if (documentNeedsDrain) await drainLayoutRequests(inFlight);
+    documentNeedsDrain = true;
+    // A held document stays held until this navigation leaves it, and its writes stay with the
+    // reading. The next document's own load, its issue read mark among it, precedes its `open`.
+    takeHeldWrites();
     await loadSettled(page, route, address, requests);
-    const plain = { route: route.name, width };
+    await waitForLayoutFonts(page);
+  };
+  // From the reader's way in until the next navigation or the reading's end the page writes
+  // nothing: no HTTP write and no document update, only presence (`armWrites`).
+  const openRoute = async (bodyOnly: boolean, loadName?: string) => {
+    if (route.open === undefined) return;
+    heldLoad = loadName;
+    armWrites(page);
+    await route.open(page, seed, { bodyOnly });
+  };
+  const unmodified = async (place: ReadingPlace, state?: LayoutState) => {
     failures.push(
-      ...judgeReading(plain, await measureSettledPage(page), {
-        groups: requiredGroupsOf(route),
-        minElements,
+      ...judgeReading(place, await page.evaluate(measureLayout), {
+        groups: requiredGroupsOf(route, state),
+        minElements: route.minElements?.count,
       })
     );
-    for (const state of route.states ?? []) {
-      await loadSettled(page, route, address, requests);
-      await state.act(page, seed);
-      await waitForRouteSettled(page, route, requests);
-      const acted = { route: route.name, state: state.name, width };
+    const baseline = place.width === 3840 ? widthsAt2560.get(place.state) : undefined;
+    const widths = await page.evaluate(measureWidths, {
+      expectColumn: route.noColumn === undefined,
+      grownFrom:
+        baseline === undefined
+          ? undefined
+          : Object.fromEntries(baseline.blocks.map(({ key, width }) => [key, width])),
+    });
+    if (place.width === 1440) overlaysAt1440.set(place.state, widths.overlays);
+    failures.push(...judgeWidths(place, widths, overlaysAt1440.get(place.state)));
+    if (place.width === 2560) widthsAt2560.set(place.state, widths);
+    if (baseline !== undefined) failures.push(...judgeGrowth(place, baseline, widths));
+    if (route.newIssuePage === true) {
       failures.push(
-        ...judgeReading(acted, await measureSettledPage(page), {
-          groups: requiredGroupsOf(route, state),
-          minElements,
-        })
+        ...judgeIssueGeometry(place, await page.evaluate(measureIssueGeometry, { controls: true }))
       );
+      if (layoutCase.scrollbar === "classic" && [1280, 1440].includes(place.width)) {
+        expect(
+          widths.frames?.clientWidth,
+          "the unmodified row requires a classic scrollbar"
+        ).toBeLessThan(place.width);
+        if (route.documentComments === true) {
+          const frames = widths.frames;
+          expect(frames, "simultaneous sidebar/comment inputs").toBeDefined();
+          if (frames === undefined) throw new Error("No simultaneous P/B reading");
+          expect(frames.comment, "the real comment drawer remains open").toBeGreaterThan(0);
+          expect(
+            frames.page.right - frames.page.left,
+            "the retained drawer must leave P >= 768"
+          ).toBeGreaterThanOrEqual(768);
+        }
+      }
+    }
+  };
+  for (const read of layoutReadsOf(layoutCase)) {
+    const state = "state" in read ? read.state : undefined;
+    const place: ReadingPlace = {
+      route: route.name,
+      state: state?.name ?? (read.kind === "route" ? undefined : read.kind),
+      width: read.width,
+    };
+    try {
+      if (read.kind === "route") {
+        await load(read.width);
+        await openRoute(false);
+        await state?.act(page, seed);
+        await waitForRouteSettled(page, route, requests);
+        if (route.newIssuePage === true) await settleForComparison(page, inFlight);
+        await unmodified(place, state);
+        // The list the reader sets is read in its own elements in two loads of its state at
+        // 3840 px: this one, at the width it opens at, and a fresh one with it dragged to its
+        // widest (the width rule's `c-width` reading).
+        const list = route.readerSetList;
+        if (list !== undefined && state?.name === list.state && read.width === 3840) {
+          failures.push(
+            ...(await readListParts(page, place, list, "with the list at the width it opens at"))
+          );
+          await load(read.width);
+          await openRoute(false);
+          await state.act(page, seed);
+          await waitForRouteSettled(page, route, requests);
+          failures.push(...(await readWidestList(page, place, list)));
+        }
+        if (route.newIssuePage === true && state === undefined) {
+          // A phone's marked comment is a modal, so its disclosure ordering is handled below.
+          if (!(route.documentComments === true && read.width <= 761)) {
+            await exerciseSidebar(page, async (name) => {
+              await settleForComparison(page, inFlight);
+              await unmodified({ ...place, state: name });
+            });
+          }
+          if (route.documentComments === true && COMMENT_PRESERVATION_WIDTHS.includes(read.width)) {
+            await preserveDocumentComments(page, seed);
+            await settleForComparison(page, inFlight);
+            const preserved = { ...place, state: "comments-preserved" };
+            await unmodified(preserved);
+            // At 900 px the drawer, open at its default width, leaves P below 768 px in a wider
+            // window: the header follows P there, not the window.
+            if (read.width === 900)
+              failures.push(
+                ...judgeHeaderFrame(preserved, await page.evaluate(measureHeaderFrame))
+              );
+          }
+        }
+        continue;
+      }
+      await readEqualFrame({
+        page,
+        seed,
+        route,
+        place,
+        read,
+        state,
+        inFlight,
+        load,
+        openRoute,
+        failures,
+      });
+    } catch (error) {
+      failures.push({
+        message: `${placeText(place)}: ${String(error)}`,
+        place,
+        type: "read-error",
+      });
+    } finally {
+      state?.after?.(page);
+      takeHeldWrites();
+      const writes = readingWrites;
+      readingWrites = [];
+      if (writes.length > 0) {
+        failures.push({
+          message: `${placeText(place)}: the page wrote while the route held it to none: ${writes.join("; ")}`,
+          place,
+          type: "write",
+        });
+      }
     }
   }
+  // The last document is left when the row ends; its reads finish before the HAR is kept.
+  if (documentNeedsDrain) await drainLayoutRequests(inFlight);
   expect(
-    failures.map((failure) => failure.message),
-    "layout breaches, missing required groups, and pages that drew too little"
+    failures.map(({ message }) => message),
+    "layout breaches and readings that did not complete"
   ).toEqual([]);
 }

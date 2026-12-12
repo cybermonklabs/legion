@@ -43,11 +43,11 @@ const MarginDrawsSlotContext = createContext(false);
 export type MarginDrawerCause = "reader" | "automatic";
 
 /**
- * The margin as a drawer: on the issue page the panel opens over the right of the page, the
- * Details drawer, instead of keeping a column of its own, so the page's own column is the window
- * less the navigation rail. The shell holds whether it is open, as it holds every other
- * preference of the margin's, and a page opens or closes it through `setOpen`. Undefined
- * wherever the margin is a column, which is every other page.
+ * The new issue page's Details drawer opens beside the column above 761 px. The shell gives
+ * `main` a right margin equal to its width. At 761 px and below it opens as a full-screen sheet
+ * with a shade. The shell holds whether it is open, as it holds every other preference of the
+ * margin's, and a page opens or closes it through `setOpen`. On every other page, where the
+ * margin uses a column, this context is undefined.
  */
 export interface MarginDrawer {
   /** The live explicit-close choice of this following, including before the page's read answers. */

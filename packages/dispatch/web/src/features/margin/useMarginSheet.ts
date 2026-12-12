@@ -21,6 +21,7 @@ import { useMarginDrawer } from "../issue-page/margin-slot";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
+import { DETAILS_SHEET_QUERY } from "./details-sheet-query";
 import type { MarginSheetModel } from "./MarginSheet";
 import {
   MARGIN_REPLY_SEND_KEY,
@@ -202,10 +203,24 @@ export function useMarginSheet(
   const marginRef = useRef<HTMLElement>(null);
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
   const viewer = useQuery(whoAmIQuery());
+  // Where the new issue page's address opens no document, the document on screen can still be
+  // another than the spec: the editor a row of the outline is edited in (`StagedDocument`), which
+  // stands at the row's own address, such as the Conversation. The registered document names it
+  // while it reports a layout, and only where it is one of this issue's documents: a hidden editor
+  // takes its layout back, and another issue's document, left registered behind the route, is no
+  // artifact of this issue. Otherwise the margin shows the spec, and an address that opens a
+  // document still chooses that document. Only the new page has Details (`drawer`). Today's page
+  // keeps each tab's document mounted and hidden once it was opened, and a document shown again
+  // reports its layout without registering again, so there the registered document need not be
+  // the one on screen.
+  const stagedArtifact =
+    drawer !== undefined && placementsReported && documentBridge !== undefined
+      ? issue.data?.artifacts?.find((artifact) => artifact.id === documentBridge.artifactId)
+      : undefined;
   const visibleArtifact =
     documentRoute === undefined
       ? routeArtifactSlug === undefined
-        ? primarySpec(issue.data)
+        ? (stagedArtifact ?? primarySpec(issue.data))
         : artifactAtAddress(issue.data?.artifacts, routeArtifactSlug)
       : documentArtifact.data;
   const visibleArtifactId = visibleArtifact?.id;
@@ -370,6 +385,11 @@ export function useMarginSheet(
     }
   }, [openReview, ownerId]);
   const selectedBlockFocus = useRef<string | undefined>(undefined);
+  // A thread opens in the Thread dialog at the widths where the sheet that draws that dialog
+  // does (`MarginSheet`'s `isPhoneViewport`): in the new issue page's Details at Details' sheet
+  // width (`DETAILS_SHEET_QUERY`), above which Details stands beside the page, and at the
+  // phone's width everywhere else.
+  const inDrawer = drawer !== undefined;
   // Distinguishes a card the reader picked from this navigation's address mark; see the module
   // doc of `components/focus-place.ts`.
   const pickedRoute = useRef<string | undefined>(undefined);
@@ -395,7 +415,10 @@ export function useMarginSheet(
         setExpandedThreadKey(undefined);
         return;
       }
-      if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
+      if (
+        ownerId !== undefined &&
+        window.matchMedia(inDrawer ? DETAILS_SHEET_QUERY : PHONE_VIEWPORT_QUERY).matches
+      ) {
         // A phone thread lives in the Thread dialog, never expanded inline (`onToggleThread`
         // keeps the same rule). A document item URL opens the review panel so the highlighted
         // card is reachable, but leaves the thread collapsed.
@@ -410,7 +433,7 @@ export function useMarginSheet(
       }
       setExpandedThreadKey(thread.key);
     },
-    [openReview, openThread, owner, ownerId, routeItemKey, showMarginItem]
+    [inDrawer, openReview, openThread, owner, ownerId, routeItemKey, showMarginItem]
   );
   const onToggleThread = useCallback(
     (key: string) => {
@@ -433,14 +456,26 @@ export function useMarginSheet(
           documentBridge?.focusMark(markId);
         }
       }
-      if (ownerId !== undefined && window.matchMedia(PHONE_VIEWPORT_QUERY).matches) {
+      if (
+        ownerId !== undefined &&
+        window.matchMedia(inDrawer ? DETAILS_SHEET_QUERY : PHONE_VIEWPORT_QUERY).matches
+      ) {
         openReview(ownerId);
         openThread(key);
         return;
       }
       setExpandedThreadKey((current) => (current === key ? undefined : key));
     },
-    [documentBridge, focusBlock, openReview, openThread, ownerId, selectItem, threadsByKey]
+    [
+      documentBridge,
+      focusBlock,
+      inDrawer,
+      openReview,
+      openThread,
+      ownerId,
+      selectItem,
+      threadsByKey,
+    ]
   );
   const sheetExpanded = ownerId !== undefined && expandedOwnerId === ownerId;
   const toggleSheet = useCallback(

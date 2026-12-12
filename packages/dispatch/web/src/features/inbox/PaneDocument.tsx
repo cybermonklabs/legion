@@ -29,12 +29,8 @@ import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
-import {
-  DOCUMENT_DRAWN_ATTRIBUTE,
-  liveTextQueryOptions,
-  ProofDocument,
-  type ProofDocumentProps,
-} from "../doc/ProofDocument";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/editor-attributes";
+import { liveTextQueryOptions, ProofDocument, type ProofDocumentProps } from "../doc/ProofDocument";
 import { moveTheBox, putTheBoxAt, thePageLeftItThere } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { holdSection, type SectionHold } from "./pane-placement";

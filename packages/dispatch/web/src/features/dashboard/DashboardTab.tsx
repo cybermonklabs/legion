@@ -171,6 +171,7 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
               asks={asks.data}
               coverage={coverage.data}
               issue={issue.data}
+              page={page}
               results={results.data}
               viewer={viewer.data?.login}
             />

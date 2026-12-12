@@ -1,0 +1,33 @@
+{
+  "broadcast": "ad024173-a95e-4621-92c3-dac43f6d2b73",
+  "deliveryQuery": "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z",
+  "issue": "CORE-1",
+  "issueArtifactSlug": "requirements-md",
+  "machine": "build-host",
+  "person": "alice",
+  "pipelineAt": "2026-10-02T12:00:00Z",
+  "readMarks": {
+    "agents": {
+      "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01": [
+        "2c048a61-bd19-465b-9cd2-efd6020fb99f"
+      ]
+    },
+    "documents": {
+      "b8fbf2b0-b0a3-4f57-a2c7-8c44f85e0f58": 1
+    }
+  },
+  "priority": "every-change-that-reaches-the-build-fleet-is-verified-before-a-person-reads-it",
+  "project": "CORE",
+  "projectDocumentSlug": "runbook",
+  "agentArtifactSlug": "layout-stress-screenshot-of-the-issue-header-at-1280-png",
+  "agentSession": "019a5200-0008-7a00-8000-000000000008",
+  "inboxApproval": "234bd2d1-ca3d-433c-8bdc-37031a113037",
+  "issueThread": "ed7c8f60-b5bc-4ada-b276-ed7d4568674e",
+  "documentComment": "a31e1e81-07a5-4dd3-a307-d7504064e45b",
+  "documentCommentOther": "23e1d65c-d660-4073-9fd4-531b1406923d",
+  "documentMark": "a31e1e81-07a5-4dd3-a307-d7504064e45b",
+  "documentCommentNode": "verification-md#b-c-routes",
+  "wholeTextStatement": "spec#b-r-layout-text",
+  "wholeTextDecision": "spec#b-d-layout-text",
+  "seededAt": "2026-12-11T07:29:11.729Z"
+}

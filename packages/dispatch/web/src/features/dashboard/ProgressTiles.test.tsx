@@ -40,7 +40,14 @@ async function questionsList(
     <MemoryRouter>
       <AppProviders client={client}>
         <Publisher published={published} />
-        <Tiles asks={ASKS} coverage={undefined} issue={ISSUE} results={undefined} viewer={READER} />
+        <Tiles
+          asks={ASKS}
+          coverage={undefined}
+          issue={ISSUE}
+          page="today"
+          results={undefined}
+          viewer={READER}
+        />
       </AppProviders>
     </MemoryRouter>
   );

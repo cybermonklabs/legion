@@ -36,6 +36,7 @@ import {
   MarginComposerSlot,
   MarginKeptDrafts,
 } from "./CommentsTab";
+import { DETAILS_SHEET_QUERY } from "./details-sheet-query";
 import { marginReplySendKey } from "./margin-context";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
@@ -145,7 +146,7 @@ export interface MarginSheetModel {
     /** Back and Escape: refused while the thread's reply is out, until the send's deadline.
      *  Otherwise they close the thread and discard no reply, draft or refusal, as a Conversation
      *  phone thread's Back does: a send past its deadline goes on, and opening the thread again
-     *  brings back what its reply kept. */
+     *  brings back what its reply kept (`useMarginSheet.closeThread`). */
     closeThread: () => void;
     expanded: boolean;
     /** That reply is out: Back holds. */
@@ -264,7 +265,7 @@ export function MarginSheet({
     tab,
   } = model;
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
-  const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const isPhoneViewport = useMediaQuery(drawer ? DETAILS_SHEET_QUERY : PHONE_VIEWPORT_QUERY);
   // Below `xl` the margin is a sheet at the foot of the screen, except in Details, which is the
   // same box at every width.
   const compactSheet = isCompactViewport && !drawer;

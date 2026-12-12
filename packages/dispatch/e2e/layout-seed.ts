@@ -35,7 +35,8 @@
  *    the first holding fourteen roles (the machine page's window strip, the Agents page's rows,
  *    its roles list and its chosen agents);
  *  - a live session with a replayed conversation and an uploaded picture, for the two agent
- *    pages the review layers exclude (`agentSession`, `agentArtifactSlug`).
+ *    pages the review layers exclude (`agentSession`, `agentArtifactSlug`);
+ *  - a conversation comment for the new page's open thread and, if needed, a reference to hover.
  *
  *  Every write goes through `e2e/api.ts`, as `e2e/workspace.ts` writes: a person's as alice, a
  *  session's under the agent bearer with the session's title stamped in `origin`. Two writes take
@@ -61,6 +62,7 @@ import {
   createProject,
   editArtifact,
   getIssue,
+  listComments,
   listIssueArtifacts,
   listPriorities,
   patchIssue,
@@ -75,12 +77,12 @@ import {
   userHeaders,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { STRESS_LABELS, WHOLE_TEXT } from "./layout-issue-routes";
 import {
   AGENT_PICTURE,
   AGENT_REPLY_OPENING,
   ARCHITECTURE_REPO,
   type LayoutSeed,
-  STRESS_LABELS,
 } from "./layout-routes";
 import { seedReviewRoutes } from "./review-seed";
 import { dateIssueBack, setNextIssueNumber } from "./seed";
@@ -322,7 +324,17 @@ export async function seedLayoutStress({
 }): Promise<LayoutSeed> {
   const review = await seedReviewRoutes({ boundMs });
   const issue = review.issue;
-  await setLiveSessions([...workspaceSessions, ...stressSessions, excludedLongSession]);
+  // Every session the rows draw is seen once, now. A session seeded with no `last_seen` is "live
+  // now" on every read (`fake-envoy.ts`'s `asSeen`), but the rows pin the page's date a minute
+  // past the seed (`seededAt`), so its "seen" text would move with the real time between the seed
+  // and each load, and two loads of one pair could draw "seen just now" and "seen in 1 minute".
+  const seenAt = Date.now();
+  await setLiveSessions(
+    [...workspaceSessions, ...stressSessions, excludedLongSession].map((session) => ({
+      ...session,
+      last_seen: session.last_seen ?? seenAt,
+    }))
+  );
   await seedSessionGroup();
   await seedGithub(issue);
   await putArchitectureSource("CORE", { branch: "main", repo: ARCHITECTURE_REPO });
@@ -419,17 +431,60 @@ export async function seedLayoutStress({
   if (verification === undefined) {
     throw new Error(`seedLayoutStress: ${issue} has no verification.md to add a check to`);
   }
-  await editArtifact(verification.id, {
-    ops: [
-      {
-        after: "block:c-ready",
-        markdown:
-          `:::check{#c-long-path serves="dispatch://${issue}/artifact/${review.issueArtifactSlug}#b-r2" surface="cli" run="bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh" negative_control="Point it at a skeleton and it fails."}\n` +
-          "Before READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n:::",
-        op: "insert",
-      },
-    ],
+  // Whole-text nodes belong in the primary spec, which the actual Conversation and Verification
+  // tree reads.
+  const primary = (await getIssue(issue)).artifacts?.find((artifact) => artifact.primary);
+  if (primary === undefined) throw new Error("The whole-text fixture has no primary spec");
+  await editArtifact(
+    primary.id,
+    {
+      ops: [
+        {
+          after: "end",
+          op: "insert",
+          markdown: `:::requirement{#r-layout-text}\n${WHOLE_TEXT}\n:::\n\n:::decision{#d-layout-text shaped="dispatch://${issue}/spec#b-r-layout-text"}\n${WHOLE_TEXT}\n:::\n`,
+        },
+      ],
+    },
+    sessionActor(stressSession(0))
+  );
+  // The recording seed makes these writes; browser readers only open controls and type drafts.
+  // The two threads the preservation route reads stand on the Verification document's two checks:
+  // the outline draws blocks only of the primary spec, the plan and the Verification document
+  // (`useIssueTree.ts`'s `treeDocumentIds`), and the new page draws a document only for a block
+  // row a reader edits (`StagedDocument`), so a thread on any other document has no row to open.
+  // That document is not the primary spec, so opening it sends no read mark (`useSpecMarks`).
+  const documentComment = await createComment(issue, {
+    anchor: { artifact: verification.slug, quote: "Every route of the router is reviewed" },
+    body: "Keep this anchored thread and its Reply control beside the document.",
   });
+  const documentCommentOther = await createComment(
+    issue,
+    {
+      anchor: { artifact: verification.slug, quote: "Each page is read once it is drawn" },
+      body: "Keep the second anchored thread mounted through every sidebar disclosure.",
+    },
+    { login: "bob" }
+  );
+  const documentMark = documentComment.anchor?.mark_id;
+  if (typeof documentMark !== "string" || documentMark === "")
+    throw new Error("The real document comment has no persisted anchor mark");
+  // The claim holder's edit opens no delayed human-edit notice between paired loads.
+  await editArtifact(
+    verification.id,
+    {
+      ops: [
+        {
+          after: "block:c-ready",
+          markdown:
+            `:::check{#c-long-path serves="dispatch://${issue}/artifact/${review.issueArtifactSlug}#b-r2 dispatch://${issue}/spec#b-r-layout-text" surface="cli" run="bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh" negative_control="Point it at a skeleton and it fails."}\n` +
+            `Before READY, against production, bash packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh\n\n${WHOLE_TEXT}\n:::`,
+          op: "insert",
+        },
+      ],
+    },
+    sessionActor(stressSession(0))
+  );
 
   // The Conversation tab: an answered ask whose question holds a table of pull requests wider
   // than a phone's column. An ask's card draws its question whole, where a comment's card draws
@@ -605,6 +660,16 @@ export async function seedLayoutStress({
   );
   const agentArtifactSlug = await uploadAgentPicture(live.session_id, AGENT_PICTURE);
 
+  // The review corpus already seeds both Pipeline tables. Its workflow issue has no
+  // conversation comment with a reference, so give Conversation and Threads a root to read.
+  const comments = await listComments(issue);
+  const hasReference = comments.some((comment) => comment.body?.includes("dispatch://"));
+  const thread = await createComment(issue, {
+    body: hasReference
+      ? "The layout audit reads this thread."
+      : `The layout audit reads dispatch://${parent.key} beside this issue.`,
+  });
+
   // The priorities table's Newest event: a priority second in the order, so the table draws its
   // row at every width, whose one issue last moved `AGED_BY` before the seed ends.
   const aged = await createPriority({
@@ -669,6 +734,15 @@ export async function seedLayoutStress({
     agentArtifactSlug,
     agentSession: live.session_id,
     inboxApproval: approvalRequest.ask.id,
+    issueThread: thread.id,
+    documentComment: documentComment.id,
+    documentCommentOther: documentCommentOther.id,
+    documentMark,
+    // The editable row is the check the first thread's quote stands in (`review-seed.ts`'s
+    // verification.md), not the anchor's block, which names the check's inner paragraph.
+    documentCommentNode: `${verification.slug}#b-c-routes`,
+    wholeTextStatement: `${primary.slug}#b-r-layout-text`,
+    wholeTextDecision: `${primary.slug}#b-d-layout-text`,
     // A clock read, after every write: the rows pin the page clock a minute past it.
     seededAt: new Date().toISOString(),
   };

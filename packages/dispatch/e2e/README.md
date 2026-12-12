@@ -166,7 +166,8 @@ It checks that the layout sheet reaches the next document without another `pinFo
 
 `header-ask-card.e2e.ts`'s `title editing and its pull request keep separate press targets`
 checks the new issue header at 760, 761, 767, 768, 1279, 1280 and 1440 px, with a mouse and
-with touch.
+with touch, and at a 900 px window beside the document-comment drawer at its default 384 px width.
+The drawer case requires a 516 px page frame P before running the same press-target checks.
 It checks the Edit title box and its whole touch square against the PR anchor, then presses
 the anchor's top strip with real pointer input and observes native navigation.
 At 761 px the state controls precede the PR; that boundary case does not assume the link
@@ -176,6 +177,11 @@ when the strip press opens the title editor; a fresh page then checks pointer pr
 Edit title and the title's words, and Enter on Edit title and on the native PR anchor.
 The GitHub destination's HTTP response is supplied locally; the anchor and its address stay
 unchanged.
+At the drawer case's exact 516 px P, both of its loads, with a mouse and with touch, also take
+the layout rows' broad header reading (`judgeHeaderFrame` in `layout-judges.ts`): Pin's and
+Close issue's labels and marks, the identity row's tree on one line, the heights of Edit title
+and the waiting count, the PR line's top padding and the state line's column gap.
+That reading is soft too, so its failure still leaves the press-target checks to run.
 
 `header-ask-card.e2e.ts`'s `today's header draws no project crumb under a finger at 390 px, and
 its priority keeps its chevron at every width while the card's head drops it` opens today's issue

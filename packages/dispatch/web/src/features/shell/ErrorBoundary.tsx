@@ -9,6 +9,10 @@ import {
 
 interface ErrorBoundaryProps {
   children: ReactNode;
+  /** The layout of a box around the error card, where the region's caller needs one: the issue
+   *  page's frame gives it the rail's room and the page's inset. Only the card is wrapped, and
+   *  only while it is drawn; the children never are. */
+  fallbackClassName?: string;
   /** A page identity: navigating to a different page clears an error from the old one. */
   resetKey?: string;
   /** What stopped rendering, named for the reader: `this page`, `the margin`, `Dispatch`. */
@@ -46,7 +50,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     if (message === undefined) {
       return this.props.children;
     }
-    return (
+    const card = (
       <section
         className={`rounded-xl border p-4 ${calloutDangerBorder}`}
         data-testid="error-boundary"
@@ -69,5 +73,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         </button>
       </section>
     );
+    const { fallbackClassName } = this.props;
+    return fallbackClassName === undefined ? card : <div className={fallbackClassName}>{card}</div>;
   }
 }

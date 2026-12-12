@@ -4,7 +4,7 @@
  *  nothing and imports nothing, and every helper is declared inside it. It reads sideways only: a
  *  box cut at its bottom, or one that scrolls down, is no breach of the rule.
  *
- *  It reports four kinds of breach:
+ *  It reports scrolling, clipping and group breaches:
  *  - `page-scroll`: the document is wider than the viewport, so the page scrolls sideways. One
  *    breach for each outermost element that runs past the viewport's right edge with no ancestor
  *    to hold it - an element inside a box that clips or scrolls is that box's, never the page's,
@@ -86,13 +86,16 @@ export interface LayoutBreach {
  *  and the page does not. */
 export type LayoutBreachKind = LayoutBreach["kind"] | "group-missing";
 
-/** The viewport widths the layout rule holds a page to: a phone, a tablet, the wide layout's
- *  first width (`WIDE_LAYOUT_MIN_PX` in `e2e/review-routes.ts`), a laptop and a desktop. The rule
- *  holds at every width from 360 to 1920 px; these are the widths the test samples. */
-export const LAYOUT_WIDTHS = [360, 900, 1280, 1440, 1920] as const;
+/** 360 and 900 px sample phone and tablet layouts. At 1280, 1440, 1920, 2560 and 3840 px the
+ *  check measures space, column insets and capped blocks. It compares exempt boxes at 1440 and
+ *  3840 px. See `ISSUE_PAGE_WIDTHS` in `layout-issue-routes.ts` for the new issue page's extra
+ *  samples. */
+export const LAYOUT_WIDTHS = [360, 900, 1280, 1440, 1920, 2560, 3840] as const;
 
 export interface LayoutReading {
-  /** The width of the viewport the page was read at, in CSS pixels. */
+  /** The width of the window the page was read in, in CSS pixels: `window.innerWidth`, which a
+   *  classic scrollbar does not take from, so a row that draws one reads the width it asked for.
+   *  The breaches below read the root's client width, the room the page has beside the scrollbar. */
   readonly viewport: number;
   /** How many elements under `body` it read. */
   readonly elements: number;
@@ -106,6 +109,7 @@ export interface LayoutReading {
 
 export function measureLayout(): LayoutReading {
   const root = document.documentElement;
+  // The room the page draws in: the window less a classic scrollbar, where one is drawn.
   const viewport = root.clientWidth;
   const PICTURE = "img, picture, video, canvas";
   const PICTURE_OR_ICON = `${PICTURE}, svg`;
@@ -557,5 +561,11 @@ export function measureLayout(): LayoutReading {
 
   const content = document.querySelector("[data-testid='main-content']");
   const contentElements = content === null ? 0 : content.querySelectorAll("*").length;
-  return { breaches, contentElements, elements: all.length, groups: [...groups], viewport };
+  return {
+    breaches,
+    contentElements,
+    elements: all.length,
+    groups: [...groups],
+    viewport: window.innerWidth,
+  };
 }

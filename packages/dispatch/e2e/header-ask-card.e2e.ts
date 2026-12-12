@@ -2,12 +2,13 @@
  * The header and the ask card in the reviewed design (c-fixes and
  * c-quality): one row for each clause of R2 (rows 1 to 8, including the chosen priority/urgency
  * colour and status icon set), row 9 and row 10 on the Inbox's reading column, the row that the
- * audits open every surface of R1, the eight audits of the design's Part 5 (22.3), the two rows
- * that the header's refusals are the page's word list's, the four inventory rows of Parts 1 and
- * 2, one test for each member, the five rows of the builds and the case of the header's count,
- * and the states with timing that the part adds, one test for each. Each row seeds its own
- * (`header-ask-card-seed.ts`) and reads with a mouse at 1440, 1024 and 390 px unless it names
- * fewer; a row that reads with a finger opens a context with touch.
+ * audits open every surface of R1, the eight audits of the design's Part 5 (22.3) and the control
+ * of the spacing audit's one exemption, the two rows that the header's refusals are the page's
+ * word list's, the four inventory rows of Parts 1 and 2, one test for each member, the five rows
+ * of the builds and the case of the header's count, and the states with timing that the part
+ * adds, one test for each. Each row seeds its own (`header-ask-card-seed.ts`) and reads with a
+ * mouse at 1440, 1024 and 390 px unless it names fewer; a row that reads with a finger opens a
+ * context with touch.
  * Each row and audit that reads 390 px carries `@phone`, and the `iphone` project reads it at
  * 390 px alone, with touch (`widths`).
  * @stack real each row seeds its issues, questions and approval requests through the server and
@@ -45,6 +46,7 @@ import {
 import { issueStatuses, statusLabel } from "../web/src/features/project/board-model";
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
+import { framePageInset, frameRailOffset } from "../web/src/theme/shell-classes";
 import { answerAsk, getArtifact, getAsk, getIssue, patchIssue } from "./api";
 import { expectBylineNameWhole } from "./ask-header-reader";
 import { recordClipboard } from "./clipboard";
@@ -105,6 +107,7 @@ import {
   seedGatedRequestOfTwo,
   seedGatedTree,
   seedHandOnInFlight,
+  seedHeaderDocumentComment,
   seedHeaderState,
   seedHoverRefs,
   seedInheritedRepository,
@@ -154,9 +157,18 @@ import {
 } from "./inbox-pane";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
-import { issueSidebar, sidebarFold } from "./issue-page";
-import { focusRow, focusThePage, nodeRow, nodeRows, rowAct } from "./issue-page-g";
+import { issueSidebar, marginShell, sidebarFold } from "./issue-page";
+import {
+  focusRow,
+  focusThePage,
+  nodeRow,
+  nodeRows,
+  openBlockDocument,
+  rowAct,
+} from "./issue-page-g";
 import { answerTo, keptAges, keptWrites, pendingWrites, watchWrites } from "./keyed-writes";
+import { measureHeaderFrame } from "./layout-issue-measure";
+import { judgeHeaderFrame } from "./layout-judges";
 import { PHONE_LAYOUT_WIDTH, SPLIT_WIDTH } from "./reading-pane";
 import { settledState, settledValue } from "./settled";
 import {
@@ -4192,10 +4204,22 @@ test("no badge of the head overlaps the title @phone", async ({ page }) => {
 });
 
 /** The spacing scale (the design's Part 3, 15.1): every gap, padding and margin of the audited
- *  parts is one of these. 2 px is none of them: the design allows it only to set a 16 px mark
- *  level with the first 20 px line of the words beside it (Part 5, 21.2 rule 2), which the
- *  spacing check reads apart (`findings`). */
+ *  parts is one of these, but for the boxes the shell owns (`SHELL_BOXES`). 2 px is none of them:
+ *  the design allows it only to set a 16 px mark level with the first 20 px line of the words
+ *  beside it (Part 5, 21.2 rule 2), which the spacing check reads apart (`findings`). */
 const SCALE = [0, 4, 8, 12, 16, 24, 32];
+
+/** The boxes of the new issue page that the shell owns, which the spacing check leaves out: the
+ *  page's inset (`framePageInset`), the inline padding the page frame P resolves once for every
+ *  box of the page - 14 px below a 48rem frame and 24 px from it - and the rail's room
+ *  (`frameRailOffset`), the start margin by which a box of P keeps clear of the icon rail, 56 px
+ *  where the shell draws the rail. Neither is a step a part of the page chooses. Each is left out
+ *  only on a box that carries its class, and only in the properties that class sets: `px-` the
+ *  left and right padding, and `ms-` the start margin, the left one on this left-to-right page. */
+const SHELL_BOXES: readonly { readonly className: string; readonly sets: readonly string[] }[] = [
+  { className: framePageInset, sets: ["paddingLeft", "paddingRight"] },
+  { className: frameRailOffset, sets: ["marginLeft"] },
+];
 
 /** The steps the spacing check's sidebar reading rounds the room under a label to: the scale
  *  that reading was written against, 2 px among them, so it rounds each room as it did. */
@@ -4523,6 +4547,7 @@ async function findings(
       roomSteps,
       roots,
       scale,
+      shellBoxes,
       sizes,
       typed,
     }) => {
@@ -4661,7 +4686,16 @@ async function findings(
               (element.classList.contains(`m${side}-auto`) ||
                 element.classList.contains(`m${side === "l" || side === "r" ? "x" : "y"}-auto`));
             const value = style[property];
-            if (auto || value === "normal" || value === "auto") continue;
+            // The boxes the shell owns (`shellBoxes`): on a box that carries the page's inset or
+            // the rail's room, the properties that class sets hold the shell's value and are left
+            // out. Every other property of that box, and those properties of every other box,
+            // are read.
+            const shells = shellBoxes.some(
+              ({ className, sets }) =>
+                sets.includes(property) &&
+                className.split(" ").every((token) => element.classList.contains(token))
+            );
+            if (auto || value === "normal" || value === "auto" || shells) continue;
             const step = Math.abs(Math.round(Number.parseFloat(value)));
             if (scale.includes(step) || (step === 2 && alignsAMark(element, property))) continue;
             report(`${nameOf(element)}: ${property} ${value}`);
@@ -5137,6 +5171,7 @@ async function findings(
       roomSteps: ROOM_STEPS,
       roots: AUDITED,
       scale: SCALE,
+      shellBoxes: SHELL_BOXES,
       sizes: SIZES,
       typed: TYPED_PARTS,
     }
@@ -5255,6 +5290,47 @@ for (const width of WIDTHS) {
       }
     });
   }
+
+  // The control of the spacing check's one exemption (`SHELL_BOXES`). The new page's title, a box
+  // of its header that carries neither of the shell's classes, given 14 px of its own - the
+  // page's inset below 48rem, which the check leaves out where the shell sets it - as its left
+  // padding and its left margin, is still found off the scale in both, and nothing else of the
+  // page is.
+  // SLOW(>=2s): a root issue and two children seeded, then the new page loaded and let go quiet.
+  test(`audit: the spacing check leaves out the shell's inset and rail room and nothing else at ${width}${tags}`, async ({
+    page,
+  }) => {
+    const key = await seedRootIssue();
+    await at(page, width);
+    await gotoIssuePage(page, `/issues/${key}?issue_page=new`);
+    await page.waitForLoadState("networkidle");
+    const title = page.locator("[data-issue-header] h1");
+    await expect(title, "the new page's header draws one title").toHaveCount(1);
+    expect(
+      await title.evaluate(
+        (element, shell) =>
+          shell
+            .map(({ className }) => className)
+            .filter((className) =>
+              className.split(" ").every((token) => element.classList.contains(token))
+            ),
+        SHELL_BOXES
+      ),
+      "the title carries a class of the shell's boxes, which the check leaves out"
+    ).toEqual([]);
+    await title.evaluate((element) => {
+      element.style.paddingLeft = "14px";
+      element.style.marginLeft = "14px";
+    });
+    expect(
+      await findings(page, "spacing"),
+      `the new issue page at ${width} px, its title given 14 px of left padding and margin`
+    ).toEqual(
+      ["paddingLeft", "marginLeft"].map((property) =>
+        expect.stringMatching(new RegExp(`^h1\\b.* in \\[data-issue-header\\]: ${property} 14px$`))
+      )
+    );
+  });
 
   test(`audit: no surface scrolls sideways at ${width}${tags}`, async ({ page }) => {
     // R1's fourteen surfaces and the Inbox's two more lists, each loaded and let go quiet before
@@ -10954,7 +11030,7 @@ test("row 39: the sidebar's About names who opened the issue and when", async ({
 // Step 9's review, fix 1: at 1024 px the new page's Conversation drew the Contents pane over the
 // thread - two columns of text painted on one another, neither readable - because the row that
 // holds the pane and the body turned into a row of columns at 1280 px while the pane is drawn
-// from 1024 px up (`contents-frame.tsx`'s `CONTENTS_PANE_QUERY`). The rules are 21.2's 10 (no
+// from 1024 px up (`page-frame.tsx`'s `useContentsPaneFit`). The rules are 21.2's 10 (no
 // text is covered) and 1 (one grid), and the spec's R2 for this width.
 test("row 40: at 1024 px the Contents pane stands beside the Conversation, never over it", async ({
   page,
@@ -14331,11 +14407,72 @@ test("a gate chip's advertised press square opens Reviews at every sampled point
   }
 });
 
+/** Opens the document-comment drawer and reads the header at the 516 px page frame it leaves. */
+async function openHeaderCommentDrawer(
+  page: Page,
+  documentComment: {
+    readonly commentId: string;
+    readonly markId: string;
+    readonly nodeId: string;
+  },
+  {
+    address,
+    named,
+    touch,
+    width,
+  }: { address: string; named: string; touch: boolean; width: number }
+): Promise<void> {
+  // The document is drawn by editing its task, as in the layout routes' anchored-comment
+  // case. Press its persisted mark, not the property sidebar's fold, to open the drawer.
+  const drawn = await openBlockDocument(
+    page,
+    documentComment.nodeId,
+    `${named}: editing the task draws its document`
+  );
+  const mark = drawn.locator(`[data-id="${documentComment.markId}"]`).first();
+  await expect(mark, `${named}: the comment's persisted mark is drawn`).toBeVisible();
+  if (touch) await mark.tap();
+  else await mark.click();
+  const drawer = marginShell(page);
+  await expect(drawer, `${named}: the document mark opens the comment drawer`).toBeVisible();
+  await expect(
+    drawer.locator(`[data-margin-item="${documentComment.commentId}"]`),
+    `${named}: the drawer holds the anchored comment`
+  ).toBeVisible();
+  await page
+    .locator("[data-issue-header]")
+    .getByRole("heading", { level: 1 })
+    .scrollIntoViewIfNeeded();
+  await nextFrames(page);
+  const drawerBox = await boxOf(drawer, `${named}: the comment drawer`);
+  expect(drawerBox.width, `${named}: the drawer keeps its default 384 px width`).toBe(384);
+  const frame = await boxOf(page.locator("[data-page-frame]"), `${named}: page frame P`);
+  expect(frame.width, `${named}: the drawer leaves a 516 px page frame P`).toBe(516);
+  // The layout rows' broad header reading (`judgeHeaderFrame`) at this same P. It is soft,
+  // so a failed reading still leaves this row's native geometry and press checks to run.
+  const broad = judgeHeaderFrame(
+    {
+      route: address,
+      state: touch ? "comment-drawer-open-touch" : "comment-drawer-open-mouse",
+      width,
+    },
+    await page.evaluate(measureHeaderFrame)
+  );
+  expect
+    .soft(
+      broad.map(({ message }) => message),
+      `${named}: the header's labels, icons, tree, heights, padding and gap follow P`
+    )
+    .toEqual([]);
+}
+
 // The PR link keeps its native anchor and destination; only that destination's HTTP response
 // is supplied locally. Its top two pixels are the strip a 36 px Edit title covered below a
 // one-line title in the narrow layout. At 761 px the state controls precede the PR, so the same
 // top-strip press also guards that boundary without assuming a horizontal overlap there.
-// SLOW(>=2s): two pointer contexts, seven widths, native link navigations and three title edits.
+// At 900 px the document-comment drawer at its default width leaves a 516 px page frame P.
+// SLOW(>=2s): a document and anchored comment seeded, then two pointer contexts, eight widths,
+// the drawer opened on both loads at 900 px, native link navigations and three title edits.
 test("title editing and its pull request keep separate press targets", async ({
   baseURL,
   browser,
@@ -14355,6 +14492,7 @@ test("title editing and its pull request keep separate press targets", async ({
   expect(href, "the stored link is the seeded GitHub pull request").toMatch(
     /^https:\/\/github\.com\/acme\/hac-ledger-[^/]+\/pull\/21$/
   );
+  const documentComment = await seedHeaderDocumentComment(seed.issueKey);
 
   for (const touch of [false, true]) {
     const context = await browser.newContext({ baseURL, hasTouch: touch });
@@ -14367,11 +14505,19 @@ test("title editing and its pull request keep separate press targets", async ({
         })
       );
       const page = await context.newPage();
-      for (const width of [760, 761, 767, 768, 1279, 1280, 1440]) {
+      for (const width of [760, 761, 767, 768, 900, 1279, 1280, 1440]) {
         const named = `${width} px with ${touch ? "touch" : "a mouse"}`;
-        const address = `/issues/${seed.issueKey}?issue_page=new`;
+        const address =
+          width === 900
+            ? `/issues/${seed.issueKey}/conversation?issue_page=new`
+            : `/issues/${seed.issueKey}?issue_page=new`;
+        const openPage = async () => {
+          await gotoIssuePage(page, address);
+          if (width !== 900) return;
+          await openHeaderCommentDrawer(page, documentComment, { address, named, touch, width });
+        };
         await at(page, width);
-        await gotoIssuePage(page, address);
+        await openPage();
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await nextFrames(page);
         const header = page.locator("[data-issue-header]");
@@ -14469,7 +14615,7 @@ test("title editing and its pull request keep separate press targets", async ({
         }
         // Reload even after a swallowed press, so the mutation cannot prevent the remaining
         // native mouse/touch and keyboard checks from running on the real issue page.
-        await gotoIssuePage(page, address);
+        await openPage();
         for (const activation of ["Edit title", "the title's words", "Enter"] as const) {
           if (activation === "Enter") {
             await edit.focus();

@@ -12,12 +12,16 @@ import {
   pagePaperBg,
   pageRowBorder,
 } from "../../theme/classes";
-import { pageInkText, pageMutedText } from "../../theme/shell-classes";
+import {
+  framePageInset,
+  frameRailOffset,
+  pageInkText,
+  pageMutedText,
+} from "../../theme/shell-classes";
 import type { RefusedRow } from "../issue/IssueSidebar";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import { pageChrome } from "../issue/text-marks";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
@@ -27,6 +31,7 @@ import { IssueIdentityRow } from "./IssueIdentityRow";
 import { IssuePropertiesRow } from "./IssuePropertiesRow";
 import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { HEADER_SCROLLS_QUERY, useIdentityBlock } from "./identity-block";
+import { useFrameQuery } from "./page-frame";
 import { PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import { openSidebarRow } from "./sidebar-reach";
@@ -110,7 +115,7 @@ export function IssueHeader({
   const { condensed, scrolled, slim } = useIdentityBlock(block);
   // Whether the header draws the phone's order, the status before the title (the design's 11.1,
   // "Order"): the one width the header already reads, the width it scrolls away at.
-  const narrowHeader = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const narrowHeader = useFrameQuery(HEADER_SCROLLS_QUERY);
   // Whether this header is the slim band and nothing else: the page has scrolled past the
   // block and the band stays, which it does from 761 px up alone (`HEADER_SCROLLS_QUERY`). At
   // 760 px and below the whole header scrolls away, so the band never stands there and the
@@ -157,11 +162,11 @@ export function IssueHeader({
   // Pin and Close issue, at the right of the tree: `data-issue-action="pin"` is the pin's
   // contract with `Shift+P` (`useHeaderKeys.ts`), which presses this control.
   //
-  // Below 768 px each is its mark alone, with its words in its name and drawn nowhere
-  // (`max-md:sr-only`, as the Inbox's own controls shrink): drawn, "Pin" and "Close issue" took
-  // more room than the row has at 390 px, so the two fell onto a row of their own under the
-  // tree (step 9's review, fix 7; the design's Part 5, 21.2 rule 9). Each keeps the 44 px press
-  // square `ds-control` draws around it under a finger (`pageHeaderAct`).
+  // Below a 768 px frame each is its mark alone, with its words in its name and drawn nowhere
+  // (`sr-only layout-md:not-sr-only`, as the Inbox's own controls shrink): drawn, "Pin" and
+  // "Close issue" took more room than the row has at 390 px, so the two fell onto a row of their
+  // own under the tree (step 9's review, fix 7; the design's Part 5, 21.2 rule 9). Each keeps the
+  // 44 px press square `ds-control` draws around it under a finger (`pageHeaderAct`).
   const controls = (
     <>
       <button
@@ -178,8 +183,8 @@ export function IssueHeader({
         type="button"
         {...pageChrome}
       >
-        <PinIcon className="md:hidden" pinned={state.pinned} />
-        <span className="max-md:sr-only">
+        <PinIcon className="layout-md:hidden" pinned={state.pinned} />
+        <span className="sr-only layout-md:not-sr-only">
           {state.pinned ? CONTROL_LABELS.unpin : CONTROL_LABELS.pin}
         </span>
       </button>
@@ -192,8 +197,8 @@ export function IssueHeader({
           type="button"
           {...pageChrome}
         >
-          <CloseIssueIcon className="md:hidden" />
-          <span className="max-md:sr-only">
+          <CloseIssueIcon className="layout-md:hidden" />
+          <span className="sr-only layout-md:not-sr-only">
             {pendingStatus === "done" ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue}
           </span>
         </button>
@@ -211,9 +216,9 @@ export function IssueHeader({
   // The room the block keeps in the page's flow while it draws its slim band, the band's one
   // line, and its edge: its lower line once the page has scrolled, and the soft shadow under it
   // too once it is stuck. The comments over the two boxes below say why.
-  const flowRoom = bandOnly ? "min-[761px]:min-h-[var(--issue-identity-whole,0px)]" : "";
+  const flowRoom = bandOnly ? "@min-[761px]/frame:min-h-[var(--issue-identity-whole,0px)]" : "";
   const bandLine = bandOnly
-    ? "min-[761px]:flex-row min-[761px]:items-baseline min-[761px]:gap-x-3"
+    ? "@min-[761px]/frame:flex-row @min-[761px]/frame:items-baseline @min-[761px]/frame:gap-x-3"
     : "";
   const edge = condensed
     ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
@@ -244,9 +249,9 @@ export function IssueHeader({
           filled the screen, which the change exists to prevent.
 
           The band takes no padding under its last row. The line under it (`IssuePropertiesRow`)
-          holds the gap: 4 px with a mouse from 768 px up, and 12 px below that width or under
-          any coarse pointer, so the line clears Edit title's box and its touch square without
-          changing the band's height. */}
+          holds the gap: 4 px with a mouse from a 768 px frame up, and 12 px below that width or
+          under any coarse pointer, so the line clears Edit title's box and its touch square
+          without changing the band's height. */}
       {/* The box that holds the block's place in the page's flow. While the block draws its slim
           band the box keeps the height the block draws whole (`useIdentityBlock`), so the page
           under it stays where the reader left it: a block that shrank in the flow would move the
@@ -257,9 +262,11 @@ export function IssueHeader({
           it. It takes no press, so a press in the room under the slim band reaches what the page
           draws there, and the block takes its own presses again. It stands over the page's sticky
           columns as the block did (`z-20`). */}
-      <div className={`pointer-events-none z-20 min-[761px]:sticky min-[761px]:top-0 ${flowRoom}`}>
+      <div
+        className={`pointer-events-none z-20 @min-[761px]/frame:sticky @min-[761px]/frame:top-0 ${flowRoom}`}
+      >
         <div
-          className={`pointer-events-auto flex min-w-0 flex-col px-4 pt-2 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-8 min-[761px]:pt-2 ${pagePaperBg} ${pageInkText} ${bandLine} ${edge}`}
+          className={`pointer-events-auto flex min-w-0 flex-col pt-2 @min-[761px]/frame:sticky @min-[761px]/frame:top-0 ${frameRailOffset} ${framePageInset} ${pagePaperBg} ${pageInkText} ${bandLine} ${edge}`}
           data-identity-block=""
           ref={block}
         >
@@ -329,7 +336,10 @@ export function IssueHeader({
       />
       {/* What the page says in answer to a write of the reader's, under the line it came from:
           drawn only while there is one, so the header is its three lines otherwise. */}
-      <div className="flex min-w-0 flex-col gap-1 px-4 empty:hidden min-[761px]:px-8">
+      <div
+        className={`flex min-w-0 flex-col gap-1 empty:hidden ${frameRailOffset} ${framePageInset}`}
+        data-issue-header-inset="refusals"
+      >
         {/* A refusal a sidebar row holds, while the page has folded that sidebar away (from 761
             to 1279 px, `SidebarFold`): its words under the state line, named by its row
             ("Repository: …"), with no Retry, which nothing here can press, as today's header

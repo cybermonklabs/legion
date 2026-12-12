@@ -3,9 +3,9 @@ import type { SyntheticEvent } from "react";
 import { hasFocusVisibleRing } from "../../theme/classes";
 
 /** The frame `main` gives a badge-select wrapper, which every surface #3729 draws keeps: the
- *  44 px tap target, 32 px from `md`. This part's design governs the Inbox's card, both issue
- *  headers and the sidebar, and not the project Board's cards or the project List's rows, so
- *  its own control height is a look of its own below (`badgeSelectDesignWrapper`) and never
+ *  44 px tap target, 32 px from `layout-md`. This part's design governs the Inbox's card, both
+ *  issue headers and the sidebar, and not the project Board's cards or the project List's rows,
+ *  so its own control height is a look of its own below (`badgeSelectDesignWrapper`) and never
  *  the shared default (the merge's rule 2: a look goes on a shared component as a prop, never
  *  as the component's own). */
 const badgeSelectFrame = "relative inline-flex min-h-11 shrink-0 items-center rounded-sm";
@@ -13,18 +13,18 @@ const badgeSelectFrame = "relative inline-flex min-h-11 shrink-0 items-center ro
 /** The "tinted badge with a control over it" wrappers (the priority on a Board card and in a
  *  List row): the wrapper is the tap target and draws the keyboard focus ring. Under it is the
  *  shared list's single pick whose trigger shows the badge (`badgeSelectTrigger`). */
-export const badgeSelectWrapper = `${badgeSelectFrame} md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
+export const badgeSelectWrapper = `${badgeSelectFrame} layout-md:min-h-8 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 
 /** The same wrapper in this part's own look, on the surfaces its design draws (the ask card's
  *  "Asked of" line and its Snooze): the design language's one control height (Part 3, 15.1),
- *  28 px from 768 px up and 36 px below it, with `ds-control`'s 44 px press square under a
+ *  28 px from `layout-md` and 36 px below it, with `ds-control`'s 44 px press square under a
  *  finger (`badgeSelectDesignTrigger`), and the keyboard focus ring. */
-export const badgeSelectDesignWrapper = `relative inline-flex h-7 shrink-0 items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
+export const badgeSelectDesignWrapper = `relative inline-flex h-9 shrink-0 items-center rounded-sm layout-md:h-7 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 /** The same wrapper in the new issue page's header properties line and its sidebar's rows, at
- *  the design language's one control height: 28 px from 768 px up and 36 px below it (the
+ *  the design language's one control height: 28 px from `layout-md` and 36 px below it (the
  *  design's Part 3, 15.1). It holds a value - a person, a priority - so it narrows to its line
  *  rather than keep its width, and the value inside breaks anywhere (`min-w-0 max-w-full`). */
-export const badgeSelectHeaderWrapper = `relative inline-flex h-7 min-w-0 max-w-full items-center rounded-sm max-md:h-9 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
+export const badgeSelectHeaderWrapper = `relative inline-flex h-9 min-w-0 max-w-full items-center rounded-sm layout-md:h-7 has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 /** The visible badge; the caller appends its tone's `bg` and `text`. */
 export const badgeSelectBadge =
   "inline-flex items-center rounded-sm px-2 py-0.5 text-xs font-semibold";
@@ -49,7 +49,7 @@ export const badgeSelectTruncatedBadge =
  *  there the badge ends a long name in an ellipsis (`badgeSelectTruncatedBadge`), with the whole
  *  name as its title, rather than wrap, since a `title` can give back what it cut. */
 const badgeSelectPageFrame =
-  "relative inline-flex min-h-7 min-w-0 max-w-full items-center rounded-sm max-md:min-h-9";
+  "relative inline-flex min-h-9 min-w-0 max-w-full items-center rounded-sm layout-md:min-h-7";
 export const badgeSelectPageWrapper = `${badgeSelectPageFrame} has-focus-visible:ring-2 ${hasFocusVisibleRing}`;
 export const badgeSelectPageBadge = `${badgeSelectBadge} max-w-full [overflow-wrap:anywhere]`;
 /** The trigger of a list laid over the badge, filling its wrapper's tap target and leaving the
@@ -58,16 +58,18 @@ const badgeSelectTriggerFrame =
   "flex cursor-pointer items-center self-stretch rounded-sm outline-none disabled:cursor-not-allowed";
 /** The trigger of a list laid over the badge in `badgeSelectWrapper` (the priority on a Board
  *  card and in a List row): it shows the badge. Below 1280 px every button is at least 44 px
- *  tall (`styles.css`), and from `md` the wrapper is 32 px: there the trigger overhangs it by
- *  6 px above and below rather than make its line 12 px taller, so the line is the height it
+ *  tall (`styles.css`), and from `layout-md` the wrapper is 32 px: there the trigger overhangs it
+ *  by 6 px above and below rather than make its line 12 px taller, so the line is the height it
  *  was when a native select lay over the badge, and the trigger is still the 44 px target that
- *  select was. This is `main`'s trigger, which the surfaces #3729 draws keep. */
-export const badgeSelectTrigger = `${badgeSelectTriggerFrame} md:max-xl:-my-1.5`;
+ *  select was. The overhang holds at any pointer. It reads `layout-md` as the wrapper does, so
+ *  inside a frame narrower than the window the two switch at one width. This is `main`'s
+ *  trigger, which the surfaces #3729 draws keep. */
+export const badgeSelectTrigger = `${badgeSelectTriggerFrame} layout-md:max-xl:-my-1.5`;
 /** The same trigger in this part's own look, on the surfaces its design draws: the trigger is
  *  the button itself, so `ds-control` is on it, and below 1280 px with a finger the 44 px floor
- *  every button takes gives way to the design language's one control height, 28 px from `md`
- *  and 36 px below it, which it takes from the wrapper it stretches to; the 44 px press square
- *  is its `::after`, which takes no room in the line (`styles.css`, and the audit of every
+ *  every button takes gives way to the design language's one control height, 28 px from
+ *  `layout-md` and 36 px below it, which it takes from the wrapper it stretches to; the 44 px press
+ *  square is its `::after`, which takes no room in the line (`styles.css`, and the audit of every
  *  control's height). It drew 44 px tall before, overhanging its own line by 8 px. */
 export const badgeSelectDesignTrigger = `ds-control ${badgeSelectTriggerFrame}`;
 /** The same trigger in `badgeSelectPageWrapper` and in `badgeSelectHeaderWrapper`, each of

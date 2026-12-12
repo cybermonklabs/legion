@@ -18,9 +18,9 @@ import {
 import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { authorText, pageChrome } from "../issue/text-marks";
 import { buildIssuePath } from "../refs/page-routes";
-import { useMediaQuery } from "../shell/useDialog";
 import { FILTER_ROW_ATTRIBUTE, HEADER_SCROLLS_QUERY } from "./identity-block";
 import { presetPath } from "./issue-address";
+import { useFrameQuery } from "./page-frame";
 import {
   CONTROL_LABELS,
   FILTER_SIGNAL_WORDS,
@@ -35,9 +35,9 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * The view row (R2, R11, R20, and the prototype's view tabs): seven controls, Dashboard - the
  * page's opening view, which draws no signal (dispatch://INFRA-5702/spec#b-r-new-page) - and
  * Conversation - the page with no view on - then Spec, Verification, Plan, Decisions and Threads;
- * the four filters draw signals, Threads draws its count where it has one
- * (dispatch://INFRA-5704/spec#b-r-control), and Dashboard and Conversation draw none. Keys sits at
- * the right end.
+ * the four filters draw signals, Threads draws its count where it has one, and Dashboard and
+ * Conversation draw none. The Outline control follows them wherever the caller draws it
+ * (`outline`), and Keys sits at the right end.
  *
  * The row is one line at every width (the architect's ruling 5, the 1440 and 390 px pictures).
  * At 760 px and below the row is the one control and Outline,
@@ -64,9 +64,10 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
  * five, before Dashboard, and the small controls measured up to 47 px wider than the row at
  * 1025 px with a view on - it is one control naming the one on, with its signal if drawn, which
  * opens the shared display menu of the seven (`DisplayMenu`), one radio each, the one on
- * checked; below 1024 px the Outline control stands beside it (R2, R14). One query and its
- * negation decide the two (`ONE_CONTROL_QUERY`), so no width answers both shapes or neither, and
- * the row is one line at every width. The menu is placed, named and dismissed by the rules every
+ * checked. One query and its negation decide the two (`ONE_CONTROL_QUERY`), so no width answers
+ * both shapes or neither, and the row is one line at every width. In either shape the Outline
+ * control stands after the views wherever the caller draws it: beside the one control, or after
+ * the row of seven (R2, R14). The menu is placed, named and dismissed by the rules every
  * panel of Dispatch follows (`PanelTrigger`). Enter, Space, Down and Up open it with the focus on
  * the view that is on. A view chosen in it - by a press, or by Up and Down, which choose the
  * previous or the next view as a radio group does - closes it and gives the focus back to the
@@ -83,8 +84,10 @@ export function IssuePresets({
 }: {
   active: Preset;
   issueKey: string;
-  /** The Outline control, beside the one control below 1024 px where the Contents pane is not
-   *  drawn (R14), and undefined wherever no Outline control is drawn. */
+  /** The Outline control, drawn after the views in either shape of the row. The caller draws it
+   *  where the outline is drawn and the Contents pane does not fit the body frame B
+   *  (`slots/view-row.tsx`, `useContentsPaneFit`), so exactly one of the two stands (R14); it is
+   *  undefined wherever no Outline control is drawn. */
   outline?: ReactNode;
   /** What each filter control draws after its name (`presets.ts`'s `filterSignals`). Dashboard
    *  draws no signal, since what waits on the reader is counted in the header
@@ -102,9 +105,9 @@ export function IssuePresets({
   const { pathname } = useLocation();
   const openKeys = useShortcutHelpOpener();
   // The row of seven is drawn exactly where the one control is not.
-  const row = !useMediaQuery(ONE_CONTROL_QUERY);
+  const row = !useFrameQuery(ONE_CONTROL_QUERY);
   // Where the header scrolls away, the row holds the one control and Outline alone.
-  const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const phone = useFrameQuery(HEADER_SCROLLS_QUERY);
   const [open, setOpen] = useState(false);
   const toggles = useRef<Partial<Record<Preset, HTMLButtonElement | null>>>({});
   // The ids a control's name and signal are read by; one prefix per drawn row, since two issue
@@ -189,7 +192,7 @@ export function IssuePresets({
             takes it once it opens. */}
         {/* biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only keeps a press on the control inside it from moving the focus, and the control is the keyboard's way in. */}
         <div
-          className="relative flex min-w-0 max-[761px]:flex-1 min-[761px]:shrink"
+          className="relative flex min-w-0 @max-[761px]/frame:flex-1 @min-[761px]/frame:shrink"
           data-testid="issue-presets"
           onMouseDown={keepFocusOnPress}
         >
@@ -323,6 +326,9 @@ export function IssuePresets({
           );
         })}
       </div>
+      {/* After the seven, as after the one control. Unlike Keys it takes no margin: its 34 px box
+          is the toggles' own height above the rule, so the row grows no taller where it stands. */}
+      {outline}
       <span className="flex-1" />
       <div className="mb-[7px]">{atTheEnd}</div>
     </div>
@@ -375,15 +381,14 @@ function step(key: string, at: number, count: number): number | undefined {
  * before the name, the name (14 px: Conversation 88 px, Spec 34, Verification 76, Plan 28,
  * Decisions 64), the label's 6 px and 12 px and the room (Spec 23 px, Verification 91, Plan 61,
  * Decisions 110), and 2 px between controls. Dashboard, which holds no room, adds its name and
- * those 32 px. With Keys (50 px) and the row's two 8 px gaps the row needs 798 px and
- * Dashboard's, which the 1168 px the row has at 1280 px (less the 56 px rail and the 28 px
- * insets) and the 1328 px it has at 1440 px hold on one line. Below 1280 px the one control's
- * widest name and room, Decisions', take 230 px of the 362 px it has at 390 px; the menu is the
- * shared panel, 256 px wide (`PANEL_FRAME`), and its widest choice, Decisions with its room,
- * takes 222 px of the 246 px inside its padding and rule - the choice's 16 px of padding, its
- * 16 px radio and two 8 px gaps besides the name and the room - so no choice wraps when the
- * signals arrive. Threads, the last control of the row, holds no room (`Signal`), so these
- * widths leave it out.
+ * those 32 px. With Keys (50 px) and the row's two 8 px gaps the row needs 798 px plus Dashboard's
+ * width. The controls fit on one line from a frame width of 1280 px. Below that, the single
+ * control's widest name and room, Decisions', take 230 px of the 362 px it has at 390 px; the
+ * menu is the shared panel, 256 px wide (`PANEL_FRAME`), and its widest choice, Decisions with
+ * its room, takes 222 px of the 246 px inside its padding and rule - the choice's 16 px of
+ * padding, its 16 px radio and two 8 px gaps besides the name and the room - so no choice wraps
+ * when the signals arrive. Threads, the last control of the row, holds no room (`Signal`), so
+ * these widths leave it out.
  */
 const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
   decisions: "min-w-[14.5ch]",

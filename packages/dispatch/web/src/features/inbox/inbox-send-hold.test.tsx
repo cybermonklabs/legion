@@ -41,6 +41,7 @@ import type {
   InboxRow,
   MyRepliesResponse,
 } from "../../api/types";
+import type { AskFrame } from "../ask-body/AskCompletionCard";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
@@ -146,16 +147,17 @@ function InboxAnswerRead({ read }: { read: () => Promise<InboxRow[]> }) {
   return null;
 }
 
-/** Draws `open`'s card in the Inbox's reading column, on the row the reader is on, picks or types
+/** Draws `open`'s card in the Inbox's reading column, on the row the reader is on, in `frame` -
+ *  the card's own, or a decision block's, which the block's shell stands around - picks or types
  *  an answer, and presses Answer with Enter. `answerAsk` is what Dispatch answers the answer's
- *  request with (`answerAskAnswers`). `frame` draws it as a decision block's card. */
+ *  request with (`answerAskAnswers`). */
 async function answerWithEnter(
   answerAsk: (id: string, input: AnswerAskInput) => Promise<Ask>,
   user: UserEvent,
   read?: () => Promise<InboxRow[]>,
   Recorded?: Commits<null>["Recorded"],
   open = answeredAsk({ answer: null, state: "open" }),
-  frame?: "block"
+  frame: AskFrame = "card"
 ) {
   answerAskAnswers().mockImplementation((id, input) => answerAsk(id, input));
   const card = (

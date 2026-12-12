@@ -3,7 +3,6 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { pageGuideLineBg } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { authorText, pageChrome } from "../issue/text-marks";
 import { useAgentText } from "../refs/AgentName";
@@ -12,7 +11,7 @@ import type { PointMark } from "./current-point";
 import { useDocumentAdmissions } from "./document-admission";
 import { documentOfNode } from "./issue-artifacts";
 import type { TreeNode } from "./issue-tree";
-import { NodeRow } from "./NodeRow";
+import { LevelGuides, NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
 import type { DrawnRow } from "./tree-fold";
@@ -196,21 +195,13 @@ function BranchMore({
   return (
     <div
       aria-level={level}
-      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 max-[761px]:pl-[calc(var(--row-depth)*17px+22px)] ${pageQuietText}`}
+      className={`relative flex min-w-0 pl-[calc(var(--row-depth)*23px+26px)] text-xs leading-7 @max-[761px]/frame:pl-[calc(var(--row-depth)*17px+22px)] ${pageQuietText}`}
       data-branch-more=""
       role="treeitem"
       style={{ "--row-depth": depth } as CSSProperties}
       tabIndex={-1}
     >
-      {Array.from({ length: depth }, (_unused, guide) => (
-        <span
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-          key={guide}
-          style={{ "--guide": guide } as CSSProperties}
-        />
-      ))}
+      <LevelGuides depth={depth} />
       <button
         className="dispatch-inline-link font-medium underline decoration-page-hair underline-offset-[3px]"
         onClick={onOpen}

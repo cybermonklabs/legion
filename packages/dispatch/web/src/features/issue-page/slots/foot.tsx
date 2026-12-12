@@ -56,14 +56,12 @@ export function OutlineEndSlot({ issue, route }: SlotProps): ReactNode {
  * (`IssueOutlinePage.tsx`), so the box's wrapper stands at the screen's foot however short the
  * outline is, and stays there while a long one scrolls under it.
  *
- * The wrapper is the outline's measure, at most 1,000 px in the middle of the column. At 760 px
- * and below it stands 10 px from each side of the screen: the column's own inset there is 16 px
- * (`PAGE_INSET`'s `px-4`), so the wrapper reaches 6 px past it on each side (`-mx-1.5`). It
- * draws no padding: the 8 px under the box and the fade above it are the box's own section
- * (`pageComposer.foot`), so nothing of the box shows while it is hidden. Its layer is over the
- * outline's rows and under the view row and Details. It is an element of the foot's page layer
- * (`useFootInset`), so the shell's floats - the update banner, the status corner - keep clear
- * of it while it has a box on the screen, riding above it.
+ * The wrapper fills the column. On a narrow body frame it extends 4 px into the page's inset
+ * (`framePageInset`, which the page frame chooses) on each side. It draws no padding: the 8 px
+ * under the box and the fade above it belong to `pageComposer.foot`, so nothing of the box shows
+ * while it is hidden. Its layer is over the outline's rows and under the view row and Details.
+ * It is an element of the foot's page layer (`useFootInset`), so the shell's floats - the update
+ * banner, the status corner - keep clear of it while it has a box on the screen, riding above it.
  *
  * The wrapper is the column's last item, at `order: 1`, so the spacer that `styles.css` draws at
  * `order: 0` in a column holding end room lands above it. While a float lies over the outline,
@@ -91,7 +89,7 @@ export function FootSlot({ issue, route }: SlotProps): ReactNode {
   useFootInset(wrapper, shown && !threads, "page");
   return threads ? null : (
     <div
-      className="sticky bottom-0 z-[15] order-1 mx-auto mt-auto w-full max-w-[1000px] min-w-0 max-[761px]:-mx-1.5 max-[761px]:w-auto"
+      className="sticky bottom-0 z-[15] order-1 mt-auto w-full min-w-0 @max-[761px]/frame:-mx-1 @max-[761px]/frame:w-auto"
       ref={wrapper}
     >
       <IssueComposer

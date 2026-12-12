@@ -157,7 +157,7 @@ function renderPage(
   })
 ) {
   client.setQueryData(["whoami"], { kind: "user", login: READER });
-  return { client, ...drawBoxPage(client, reads, place, root) };
+  return { client, ...drawBoxPage(client, reads, { place, root }) };
 }
 
 /** Holds the page's frames: each `requestAnimationFrame` callback waits until `run`, which runs

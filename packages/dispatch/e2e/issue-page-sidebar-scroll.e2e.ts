@@ -8,7 +8,14 @@ import {
 } from "../web/src/features/issue-page/identity-block";
 import { createIssue, createProject, patchIssue } from "./api";
 import { settledScrollTop } from "./frames";
-import { contentsPane, gotoIssue, issueSidebar, sidebarFold, viewportAt } from "./issue-page";
+import {
+  contentsPane,
+  gotoIssue,
+  issueSidebar,
+  outlineControl,
+  sidebarFold,
+  viewportAt,
+} from "./issue-page";
 import { expectIssuePageDrawn, focusThePage, nodeRows } from "./issue-page-g";
 import { historyHeading, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
@@ -173,15 +180,19 @@ test("from 1280 px a tall sidebar scrolls independently while a wheel over the b
   }
 });
 
-// From 1280 px the sidebar, and from 1024 px on Conversation the Contents pane, stick under the
-// band in the row below the header's properties line and the view row, so at the page's top that
-// row stands lower than the band. Each column ends at the window's foot and never below it: what
-// a column holds below the window cannot be seen, and the history's Show more brings its focus
-// into the sidebar's own box. Each reading is the column's own box, not `placeOf`'s, which cuts
-// it to the window. The sidebar is read before the pane at each width, and the widths where it
-// stands beside the body before 1024 px, so a wrong sidebar height fails first on the sidebar.
+// From 1280 px the sidebar, and on Conversation the Contents pane wherever it stands, stick under
+// the band in the row below the header's properties line and the view row, so at the page's top
+// that row stands lower than the band. The pane stands only where the body frame B reaches 64rem
+// and keeps the body's 600 px (`useContentsPaneFit`): from 1024 to 1279 px, where B is the
+// window, and from 1376 px, where B is the window less the sidebar's 22rem column. At 1280 px B
+// is under 64rem, so the page draws no pane there and the view row's Outline control stands in
+// its place. Each column ends at the window's foot and never below it: what a column holds below
+// the window cannot be seen, and the history's Show more brings its focus into the sidebar's own
+// box. Each reading is the column's own box, not `placeOf`'s, which cuts it to the window. The
+// sidebar is read before the pane at each width, and the widths where it stands beside the body
+// before 1024 px, so a wrong sidebar height fails first on the sidebar.
 // SLOW(>=2s): nine issues, then four loads, each read at the page's top, part way down and stuck.
-test("from 1280 px the sidebar and from 1024 px the Contents pane end inside the window at the page's top, part way down the properties line and stuck under the band", async ({
+test("from 1280 px the sidebar and wherever it stands the Contents pane end inside the window at the page's top, part way down the properties line and stuck under the band", async ({
   page,
 }) => {
   // Eight blockers, so the sidebar is taller than its column at 1920x1080 as well.
@@ -203,11 +214,27 @@ test("from 1280 px the sidebar and from 1024 px the Contents pane end inside the
     const sidebar = page.locator(`[${COLUMNS_ROW_ATTRIBUTE}] > aside[data-issue-sidebar-slot]`);
     const beside = size.width >= 1280;
     await expect(sidebar, `${at} the sidebar's own column`).toHaveCount(beside ? 1 : 0);
-    await expect(contentsPane(page), `${at} Conversation draws no Contents pane`).toBeVisible();
+    const pane = size.width >= 1024 && (size.width < 1280 || size.width >= 1376);
+    if (pane) {
+      await expect(contentsPane(page), `${at} Conversation draws no Contents pane`).toBeVisible();
+      await expect(
+        outlineControl(page),
+        `${at} the view row draws the Outline control beside the Contents pane`
+      ).toHaveCount(0);
+    } else {
+      await expect(
+        outlineControl(page),
+        `${at} the view row draws no Outline control in the Contents pane's place`
+      ).toBeVisible();
+      await expect(
+        contentsPane(page),
+        `${at} Conversation draws the Contents pane where it does not fit the body frame`
+      ).toHaveCount(0);
+    }
     if (beside) await expect(issueSidebar(page)).toContainText(`Blocker ${blockers - 1}:`);
     const columns: (readonly [string, Locator])[] = [
       ...(beside ? [["the sidebar", sidebar] as const] : []),
-      ["the Contents pane", contentsPane(page)] as const,
+      ...(pane ? [["the Contents pane", contentsPane(page)] as const] : []),
     ];
     // The sidebar's column is as tall as its bound only where what it holds is taller, and a
     // shorter one ends wherever its groups end; the pane's height is its own whatever it holds.

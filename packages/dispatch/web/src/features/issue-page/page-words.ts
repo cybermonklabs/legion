@@ -998,7 +998,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   /** Draws a pinned version of the open document against the document as it stands (R16). */
   diff_vs_current: "Diff vs current",
   /** The one panel of the issue's properties, which opened over the right of the page: the
-   *  shell's drawer still says it where a document's threads stand (R14). The properties
+   *  shell's drawer still says it where a document's threads stand (R14), beside the column
+   *  above 761 px and as a full-screen sheet with a shade at 761 px and below. The properties
    *  themselves stand in the sidebar now (the design's Part 2, 11.2). */
   details: "Details",
   /** The agents subscribed to the issue, which the header's "⋯" lists with Unsubscribe (the
@@ -1160,14 +1161,6 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   release_claim: "Release",
   /** Turns a suggestion down, beside Accept. */
   reject: "Reject",
-  /** Opens, in place, the rest of the words a row cut at six lines, and closes them again: an
-   *  agent's words and an answered question are cut where more than 20 words would be hidden,
-   *  and the control says how many, "more · 80 words" (the architect's ruling 1 on R1, the
-   *  prototype's `CUT_LINES`). The count is the node's own and carries
-   *  `AUTHOR_TEXT_ATTRIBUTE`. */
-  read_more: "more",
-  read_less: "less",
-  read_more_words: "words",
   /** What reopening does, as the control's own words rather than a tooltip (R11). */
   reopen_into_backlog: "Reopen into Backlog",
   /** Reopens a resolved comment's thread, in the panel's facts of the focused row. */

@@ -141,15 +141,13 @@ export function BodySlot({ issue, route }: SlotProps): ReactNode {
   const isClosed = issue.closed_at !== null;
   return (
     <NoTooltips>
-      {/* The outline's measure, the prototype's `#pane`: at most 1000 px, in the middle of the
-          column. On a phone it stands 12 px from each edge of the window, the content edge the
-          design gives a phone: the column's own inset is 16 px, and the 10 px it gave back on
-          the left drew a selected row's frame about 5 px from the edge (the design's Part 5,
-          21.2 rules 1 and 9; the triage's item 54). Its `data-issue-body` is the body's own
-          mark, which tells it from a view drawn in its place (`StageSlot`): a view draws a tree
-          named as the outline is. */}
+      {/* On a narrow frame the outline stands 4 px into the column's padding at each side, so
+          the bullets have room and a selected row's frame keeps clear of the window's edge (the
+          design's Part 5, 21.2 rules 1 and 9; the triage's item 54). `data-issue-body`
+          distinguishes it from a view drawn in its place (`StageSlot`): a view can draw a tree
+          with the same name. */}
       <div
-        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mx-1 max-[761px]:w-auto"
+        className="flex w-full min-w-0 flex-col @max-[761px]/frame:-mx-1 @max-[761px]/frame:w-auto"
         data-issue-body=""
         ref={box}
       >

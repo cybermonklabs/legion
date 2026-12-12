@@ -27,7 +27,7 @@ import { modelRequests } from "./fake-model-helpers";
 import { drawer, openDrawerRow, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
-import { expandedState, settledState } from "./settled";
+import { expandedState } from "./settled";
 
 /** The deployment Rewrite and Define's model group names in the harness (`e2e/run-server.sh`),
  *  which every one of their calls to the stand-in carries as its model. */
@@ -86,9 +86,10 @@ function blockSpec(question: string): string {
   return `${SPEC}\n:::ask{#${BLOCK} urgency="high" multiple="false"}\n${fixtureQuestion(question)}\n\n- Run it first: Audit before the move.\n${MARKUP_OPTION_LINE}\n:::\n`;
 }
 
-/** The surfaces an open question is answered on: the six card surfaces, and the two views
- *  main added to an issue's page since, which draw the same ask card - the Dashboard tab's
- *  waiting list, and the new issue page's opened thread record. */
+/** The surfaces an open question is answered on: the six card surfaces, and the two views of an
+ *  issue's page that host the same framed card - the Dashboard tab's waiting list
+ *  (`issue-page/AskRowCard.tsx`), and the new issue page's opened thread record
+ *  (`issue-page/threads/ThreadRecord.tsx`). */
 export type Surface =
   | "inbox row"
   | "reading pane"
@@ -109,8 +110,8 @@ export const SURFACES: readonly Surface[] = [
   "decision block",
 ];
 
-/** The two views of an issue's page, which draw the one ask card with its head, the urgency word
- *  beside the kind (`issue-page/AskRowCard.tsx`, `issue-page/threads/ThreadRecord.tsx`). */
+/** The two views of an issue's page, which host the same framed card with its head, the urgency
+ *  word beside the kind, and its split button and keys. */
 export const ISSUE_PAGE_SURFACES: readonly Surface[] = ["dashboard tab", "thread record"];
 
 /** One question, seeded for one surface. */
@@ -224,11 +225,14 @@ export interface Hand {
 export type SurfaceScreen = "desktop" | "phone";
 
 /** Opens `surface` on `seeded`'s question on `screen`, at 1440 px unless it is the phone's, and
- *  waits for its card. The Inbox drawer opens one row at a time as a card, leaving the other
- *  rows compact. Below the split width the Inbox page's reading view draws the card in place
+ *  waits for its card. An Inbox row is the Inbox drawer's row, opened as its card
+ *  (`openDrawerRow`): the drawer opens one row at a time as a card, leaving the other rows
+ *  compact, and it is the one Inbox that draws a row as its own card, since below the split
+ *  width the Inbox page's row names the ask alone and its reading view draws the card in place
  *  of its list. On a phone the drawer covers the screen; the margin is a sheet over the
- *  document, which this opens. The thread record is the new issue page's, which this turns on for alice in the
- *  page's context before it loads. A surface that draws no card on `screen` fails here, named. */
+ *  document, which this opens. The thread record is the new issue page's, which this turns on
+ *  for alice in the page's context before it loads. A surface that draws no card on `screen`
+ *  fails here, named. */
 export async function openSurface(
   page: Page,
   surface: Surface,
@@ -582,26 +586,17 @@ export async function askBack(card: Locator, text: string): Promise<void> {
   await sendAskBack(card);
 }
 
-/** Opens Reaches on a framed card, or the asker's recipient popover on a direct-body host. Which
- *  host draws the card is read once the card shows its byline, which only a framed card draws
- *  (`AskBody`'s `sourceLine`), or the asker's panel trigger, which only a direct-body host draws
- *  (`AskAsker`). Reaches is named "Recipients" until the subscriber read it counts has answered
- *  and "Reaches N" from then (`AskRecipients`' `counted`), so it is found by either name, and
- *  whether it is open is read once it shows. */
+/** Opens the Reaches disclosure in `card` - an ask card's `data-ask-card` article, or a decision
+ *  block's frame around one - unless it stands open, and hands back its Recipients region. Every
+ *  host draws the ask in that card (`inbox/AskCard.tsx`, the ask body's one host), whose Reaches
+ *  stands at the left of its answer's line of controls. Reaches is named "Recipients" until the
+ *  subscriber read it counts has answered and "Reaches N" from then (`AskRecipients`'
+ *  `counted`), so it is found by either name, and whether it is open is read once it shows. */
 export async function openAskRecipients(card: Locator): Promise<Locator> {
   await expect(card).toBeVisible();
-  const trigger = card.locator('[data-control="panel-trigger"]');
-  const host = await settledState("the ask card's host", [
-    ["framed", card.locator("[data-ask-byline]").first()],
-    ["direct body", trigger],
-  ]);
-  if (host === "framed") {
-    const recipients = card.getByRole("region", { name: "Recipients" });
-    const reaches = recipients.getByRole("button", { name: /^(?:Reaches|Recipients)\b/u });
-    await expect(reaches).toBeVisible();
-    if ((await expandedState("the card's Reaches", reaches)) === "shut") await reaches.click();
-    return recipients;
-  }
-  await trigger.click();
-  return card.page().getByRole("dialog").getByRole("region", { name: "Recipients" });
+  const recipients = card.getByRole("region", { name: "Recipients" });
+  const reaches = recipients.getByRole("button", { name: /^(?:Reaches|Recipients)\b/u });
+  await expect(reaches).toBeVisible();
+  if ((await expandedState("the card's Reaches", reaches)) === "shut") await reaches.click();
+  return recipients;
 }

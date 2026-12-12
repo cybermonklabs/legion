@@ -1,8 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 
-import { NEAR_BAND } from "./clamp-measurer";
 import { HandoffBodyLoader } from "./handoff-body-loader";
+
+/** How far past the history's scrollport, above and below, an open handoff is read: one screen. */
+const NEAR_BAND = "100% 0px";
 
 /**
  * The handoff entries of one history within one screen of the view of the box Details scrolls in

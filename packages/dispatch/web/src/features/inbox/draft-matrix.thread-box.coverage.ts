@@ -22,7 +22,7 @@ const REASONS = {
   10: "10. A thread in a document is drawn inside the document's page where its block is found, and in the document body's fall-back, in the page's place, where the document fails to read or to open, where its block is gone, and where the row's anchor names no block - orphaned, or a selection across blocks - which reads no document at all (`ThreadPane`, `DocumentPane`, `ProofDocument`, keyed by the document). Moving from the document to the fall-back, or from the fall-back back to the document, draws the box afresh at the same thread, as the move to another row and back does. Moving from one fall-back to another - a block that has gone, then the row read again saying its anchor is orphaned; a read that failed, then a row naming no block - keeps the box mounted at its thread, with the card and the column around it: every fall-back is the one element `ThreadDocumentBody` hands `DocumentPane` (`fallback`), drawn at one place of the pane's frame, and only the line saying the text changed comes or goes above the thread. A version or an admission that hides the document's page keeps the box mounted at its thread. Whether the document's editor shares the reader's presence (`ProofDocument`'s `awareness`: never in a pane, and not in the compact layout) is read as the editor is made, and it changes only the presence and cursors the editor shares and draws, so it moves no box.",
   11: "11. A box answers its thread's root; a read that no longer holds the root draws no box, since there is no message left to answer, and a read that holds it again draws the box at the same thread, as the move to another row and back does.",
   12: "12. The Inbox page draws a thread box once for its selected row: in ReadingPane beside the list from the split width (columns), or below it in the reading view in the list's place. The drawer draws the box only in its one open card (mode === cards && id === openInDrawer). Closing that card or drawer, leaving the route, an empty or loading or failed list, or a column with no selection ends the box as moving to another row does; returning uses the same thread send name. ROUTES in route-data.ts names the InboxPage paths / and /credentials/*; route-table.tsx supplies their one component and AppShell maps those paths, so the route census keys name those literal paths without requiring handwritten routes. The list stays mounted hidden under the reading view, never over the drawer's card.",
-  13: "13. Below the split width the Inbox page lists PhoneAskRow and PhoneThreadRow, which draw no box. The row opened from that list is read through the same ReadingPane under PhoneReadingView; crossing the split width remounts that row's box as moving away and back does. PhoneInboxBar, its narrowing fields, the absent first band heading and the address-owned search text (filter.q) are chrome and move no box. While rows are marked, the selection bar replaces the phone bar and hosts the item's controls without changing its open row or draft. The drawer (pane=false) keeps one row open, whose ThreadRowCard holds its own thread box at every width; opening another card, collapsing it, closing Peek (inboxDrawerOpen) or losing its row unmounts the box, and the same ThreadBody restores its own draft on return. The other mode, usePaneSelection and useReadingViewLanding branches pick, focus or scroll, write the address and history state (inboxOverList and inboxDefaultPick), show the list beside the pane, or end rowLeft; none changes the send address. AppShell's other forms belong to the sign-in matrix.",
+  13: "13. Below the split width the Inbox page lists PhoneAskRow and PhoneThreadRow, which draw no box. The row opened from that list is read through the same ReadingPane under PhoneReadingView; crossing the split width remounts that row's box as moving away and back does. PhoneInboxBar, its narrowing fields, the absent first band heading and the address-owned search text (filter.q) are chrome and move no box. While rows are marked, the selection bar replaces the phone bar and hosts the item's controls without changing its open row or draft. The drawer (pane=false) keeps one row open, whose ThreadRowCard holds its own thread box at every width; opening another card, collapsing it, closing Peek (inboxDrawerOpen) or losing its row unmounts the box, and the same ThreadBody restores its own draft on return. InboxRowShell's selected sets only its one <li>'s aria-current, data-inbox-selected and muted ground: it mounts, keys and moves none of the row's children, and the drawer's open row (OpenCardRow), whose ThreadRowCard holds the box, passes selected={false} at every width. The other mode, usePaneSelection and useReadingViewLanding branches pick, focus or scroll, write the address and history state (inboxOverList and inboxDefaultPick), show the list beside the pane, or end rowLeft; none changes the send address. AppShell's other forms belong to the sign-in matrix.",
   21: "21. A row removed without the reader's act closes its reading view and shows the plain-text line This item left your Inbox. The line holds no box; returning to the thread restores its own draft as in (12).",
   14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as a read without the root takes it (11): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
   15: "15. A decision block's thread opens its document inside the ask's own card, which draws the question and answers it (`ThreadPane`'s `AskThreadPane`, `DocumentPane`'s `around`, `inbox/AskCard.tsx` and `ask-body/AskBody.tsx`; the design's Part 2, 9.6 row 3). Each host hands the pane the card it draws around the document, or none, by the kind of row it draws, so no row moves its document between the card and the bare pane; and the card draws the document it is handed in every state it has - under its record once its ask is settled (`completed`), in its frame and out of it (`framed`, `inBlock`) - so none of those takes the document's threads off the screen. The card is keyed by its ask, so another ask draws it afresh, which is the move to another row (12), and the box drawn with it is that row's.",
@@ -31,6 +31,7 @@ const REASONS = {
   18: "18. In Done an ask the reader answered or replied to opens as its card with their record of it (`ReadingPane`'s `DoneAskPane`, and in the drawer its card row, `AnsweredCardRow`; the panels design, 6.5): the ask's card draws the ask's own thread under the record, so the column draws no `ThreadPane` for it, as it draws none for an ask row (`row.kind === \"ask\"`). Which of the two a row opens is fixed by its row, so the move between them is the move to another row (12); and Done's loading line, drawn while either of its reads is out (`showDone && doneLoading`), unmounts the box as the Inbox's own loading line does (12).",
   19: "19. Row keys select the next or previous row in the reading column or view. Leaving a thread unmounts its box at its own draft address. In Dismissed, an undrawn loaded target is drawn before focus moves to it, as the window's lifetime rule (20) covers.",
   20: "20. DismissedWindow draws a window of loaded rows keyed by rowId. Passing out of the window unmounts a box; returning mounts it at the same thread's send name. The loaded count bounds every index. Changing view leaves the row, while the scroller and scroll margin change its position, not its draft address.",
+  22: "22. `ProofDocument` reads the width when the editor syncs. The `awareness` option controls whether the editor draws collaborators' cursors. It does not change a draft address or decide where the thread's composer mounts. Resizing does not restart the editor or its transport.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -149,10 +150,6 @@ export const coverage: readonly CoverageEntry[] = [
     "ProofDocument | ThreadBody | conditional | <article hidden={version !== undefined || admissionHidesEditor}>",
     { reason: REASONS[10] }
   ),
-  ...answers(
-    "ProofDocument | - | form | (!page || (globalThis.document.documentElement.clientWidth > 0 && window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)) ? …",
-    { reason: REASONS[10] }
-  ),
   ...answers("PaneDocument | ThreadBody | key | <ProofDocument key={artifact.id}>", {
     reason: REASONS[10],
   }),
@@ -170,6 +167,10 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("DocumentPane | ThreadBody | conditional | !(paneBody === undefined) ? …", {
     reason: REASONS[10],
   }),
+  ...answers(
+    "ProofDocument | - | form | (!page || (globalThis.document.documentElement.clientWidth > 0 && window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)) ? …",
+    { reason: REASONS[22] }
+  ),
   // The ask's card, which a decision block's thread opens its document inside.
   ...answers("DocumentPane | ThreadBody | conditional | (around === undefined) ? …", {
     reason: REASONS[15],
@@ -616,6 +617,13 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | - | form | if (mode === "list") return …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | (mode === "reading") ? …', { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "cards") return …', { reason: REASONS[13] }),
+  // On a closed phone row, which draws no copy control, the copy key opens the row's reading view
+  // at its own Copy reference (`openFocused`), and a row's press opens the drawer's card or the
+  // page's reading column (`selectRow`): each is the move to a row, as (13) says.
+  ...answers(
+    'InboxBody | - | form | if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) return …',
+    { reason: REASONS[13] }
+  ),
   ...answers('InboxBody | - | form | (mode === "cards") ? …', { reason: REASONS[13] }),
   // The selection bar's hand-off reads the row open in the reading view below the column's width
   // (`barOpenRow`) to choose where its landing goes, as the reading mode's branch above does: it
@@ -632,10 +640,6 @@ export const coverage: readonly CoverageEntry[] = [
   // The names' effect keeps the open row named past its press's own name until the selection is
   // handed on from it (`openRowTaken`), for that hand-off alone: it draws nothing either.
   ...answers("InboxBody | - | form | (taken) ? …", { reason: REASONS[13] }),
-  ...answers(
-    'InboxBody | - | form | if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) return …',
-    { reason: REASONS[13] }
-  ),
   ...answers("InboxBody | - | form | if (phonePage) return …", { reason: REASONS[13] }),
   ...answers('InboxBody | - | form | if (mode === "list" && row?.kind === "thread") return …', {
     reason: REASONS[13],

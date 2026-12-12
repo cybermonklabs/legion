@@ -17,15 +17,21 @@ import { expect, type Locator } from "./test";
  * instant, but what the page does on it - a panel placed again beside its moved anchor
  * (`AnchoredPanel.tsx`), the place a list keeps (`ViewportAnchor.tsx`) - lands in the frames
  * after it, so the square is read once two reads agree (`settledValue`).
+ * Each settled reading places the target again because later body growth can move it between
+ * readings.
  */
 export async function expectPressSquare(locator: Locator): Promise<void> {
   await expect(locator).toBeVisible();
-  await locator.evaluate((element) => {
-    element.scrollIntoView({ block: "center", inline: "nearest" });
-  });
-  const result = await settledValue(`${locator}'s press square`, () => readSquare(locator), {
-    intervals: [0],
-  });
+  const result = await settledValue(
+    `${locator}'s press square`,
+    async () => {
+      await locator.evaluate((element) => {
+        element.scrollIntoView({ block: "center", inline: "nearest" });
+      });
+      return readSquare(locator);
+    },
+    { intervals: [0] }
+  );
   expect(result.squareWidth).toBeGreaterThanOrEqual(43.5);
   expect(result.squareHeight).toBeGreaterThanOrEqual(43.5);
   expect(result.boxHeight).toBeGreaterThanOrEqual(result.ownBox ? 43.5 : 35.5);

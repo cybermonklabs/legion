@@ -6232,11 +6232,11 @@ test("the project List's header filters draw no count while the closed issues th
 // to its issue reads "Reaches 2" while the issue's subscriber read
 // (`GET /api/v1/issues/{key}/subscribers`) is out, and "Reaches 3" once it answers. The card counts
 // the subscriber read's rows as none while it has no answer
-// (`subscribersQuery.data ?? EMPTY_SUBSCRIBERS`, features/inbox/AskRecipients.tsx:290), so it
+// (`subscribersQuery.data ?? EMPTY_SUBSCRIBERS`, features/inbox/AskRecipients.tsx:301), so it
 // holds the count back until that read has answered (`const counted = !readsSubscribers ||
-// (!subscribersQuery.isPending && !subscribersQuery.isError)`, :311), and its Reaches control
-// reads "Recipients" until then (:417). The Recipients list stands under that control on the
-// framed card (`openAskRecipients`), which finds it by either name, as this row does.
+// (!subscribersQuery.isPending && !subscribersQuery.isError)`, :322), and its Reaches control
+// reads "Recipients" until then (:420). The Recipients list stands in the card's Reaches
+// disclosure (`openAskRecipients`), which finds it by either name, as this row does.
 // Its engines: the clause of the `webkit` and `firefox` projects that names the rows
 // INFRA-3135's round-26 tester pinned (e2e/README.md, "The Playwright configuration").
 test("an Inbox card's Reaches draws no count while the subscribers it counts are out @firefox @webkit", async ({

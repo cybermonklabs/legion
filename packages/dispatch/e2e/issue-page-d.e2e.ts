@@ -2,7 +2,6 @@
  *  preference, and the view row's counts are the server's coverage, results and block reads of the
  *  seeded issue */
 import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
-import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
 import {
@@ -20,6 +19,8 @@ import {
   filterRow,
   gotoIssue,
   iconRail,
+  issueColumnAllocation,
+  issueColumnWidth,
   issuePage,
   issueRead,
   issueSidebar,
@@ -51,7 +52,7 @@ import { asUser } from "./users";
 
 /**
  * The new issue page's frame (part D): the icon
- * rail, Details over the page, the Contents pane and the Outline sheet, the view row and its
+ * rail, responsive property sidebar, retained comment drawer, Contents pane and Outline sheet, the view row and its
  * chords, the frame's skeleton, and the guards that today's shell is what every other reader
  * and every other page still gets. Every row but the preference-off guard turns the new page on
  * (`phase`, `withIssuePage`).
@@ -134,9 +135,184 @@ async function boxOf(
   return box;
 }
 
+/**
+ * Fails the row where anything drawn inside `locator` reaches past its box's end edge, the side a
+ * box scrolls to, naming each: every descendant element's border box, and the text each holds
+ * where it does not clip that text itself. What an element that clips holds is drawn inside that
+ * element alone, so the element is read in its place. An element that draws nothing -
+ * `display: none`, hidden, or cut to a pixel for a screen reader - is skipped, as the layout
+ * rule's instrument skips it (`layout-measure.ts`). The start edge is not read: a ghost control
+ * that starts a line hangs its own 8 px of padding past it by design (`dsGhostControlStart`), and
+ * a box's `scrollWidth` never counted that side either.
+ *
+ * The box's `scrollWidth` is not the measure: under a coarse pointer each design control hangs a
+ * 44 px press square off itself, an `::after` that takes no room in the layout and draws nothing
+ * (`styles.css`'s `ds-control`). Where such a control stands at the box's end edge - the pin that
+ * ends a History entry - the `scrollWidth` of a box whose overflow is visible counts the part of
+ * the square past that edge, though nothing is drawn there and nothing scrolls.
+ */
+async function assertDrawnInside(locator: Locator, what: string): Promise<void> {
+  const { end, past } = await locator.evaluate((box) => {
+    const edge = box.getBoundingClientRect().right;
+    const passes = (right: number) => right > edge + 0.5;
+    const name = (element: Element) =>
+      `${element.tagName.toLowerCase()} "${
+        element.getAttribute("aria-label") ??
+        element.getAttribute("data-sidebar-row") ??
+        element.getAttribute("data-sidebar-group") ??
+        (element.textContent ?? "").trim().slice(0, 40)
+      }"`;
+    const insideAClip = (element: Element) => {
+      for (let at = element.parentElement; at !== null && at !== box; at = at.parentElement) {
+        if (getComputedStyle(at).overflowX !== "visible") return true;
+      }
+      return false;
+    };
+    const found: string[] = [];
+    for (const element of box.querySelectorAll("*")) {
+      if (
+        element.getClientRects().length === 0 ||
+        !element.checkVisibility({ visibilityProperty: true }) ||
+        insideAClip(element)
+      ) {
+        continue;
+      }
+      const style = getComputedStyle(element);
+      const own = element.getBoundingClientRect();
+      if (
+        (own.width <= 1 && own.height <= 1) ||
+        style.clip === "rect(0px, 0px, 0px, 0px)" ||
+        style.clipPath === "inset(50%)"
+      ) {
+        continue;
+      }
+      if (passes(own.right)) found.push(`${name(element)} ends at ${own.right} px`);
+      if (style.overflowX !== "visible") continue;
+      for (const node of element.childNodes) {
+        if (node.nodeType !== Node.TEXT_NODE || (node.textContent ?? "").trim() === "") continue;
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const right = Math.max(
+          ...[...range.getClientRects()].filter((rect) => rect.width > 0).map((rect) => rect.right)
+        );
+        if (passes(right)) {
+          found.push(
+            `the text "${(node.textContent ?? "").trim().slice(0, 40)}" of ${name(element)} ends at ${right} px`
+          );
+        }
+      }
+    }
+    return { end: edge, past: found };
+  });
+  expect(past, `${what} draws past its end edge at ${end} px: ${past.join("; ")}`).toEqual([]);
+}
+
+/**
+ * Fails the row where `locator`'s box scrolls sideways as the layout rule's instrument counts a
+ * box's scroll (`layout-measure.ts`'s `box-scroll`): its `overflow-x` is `auto` or `scroll`, and
+ * what it holds is wider than it. A box whose overflow is visible scrolls nothing: what passes it
+ * is drawn on the page, whose own sideways scroll `assertPageFits` reads, and that box's
+ * `scrollWidth` counts the press squares `assertDrawnInside` says are no measure.
+ */
+async function assertBoxScrollsNot(locator: Locator, what: string): Promise<void> {
+  // One read is enough: each caller reads the box after the row waited for its page to settle,
+  // and an overflow style that does not scroll leaves nothing to wait for.
+  const box = await locator.evaluate((element) => ({
+    client: element.clientWidth,
+    overflow: getComputedStyle(element).overflowX,
+    scroll: element.scrollWidth,
+  }));
+  if (box.overflow !== "auto" && box.overflow !== "scroll") return;
+  expect(
+    box.scroll,
+    `${what} scrolls sideways: ${box.scroll} px of content in ${box.client} px`
+  ).toBeLessThanOrEqual(box.client);
+}
+
+/**
+ * Each box inside `locator` that a reader can scroll sideways, named with how far it scrolls and
+ * its two widths: `locator`'s own box and every descendant whose `overflow-x` is `auto` or
+ * `scroll`, the boxes the layout rule's instrument counts a scroll of (`layout-measure.ts`'s
+ * `box-scroll`). The measure is a scroll: each box is scrolled as far toward its end edge as it
+ * goes, its `scrollLeft` read, and the box put back where it stood. A box whose overflow is
+ * visible is no scroll container and reads 0, though its `scrollWidth` counts the press squares
+ * `assertDrawnInside` says are no measure; a box that scrolls reads how far it went.
+ */
+async function sidewaysScrolls(locator: Locator): Promise<string[]> {
+  // One read is enough: each caller reads the boxes after the row waited for its page to settle,
+  // and hands the answer to an assertion that names each box it holds.
+  return locator.evaluate((outer) => {
+    const name = (element: Element) =>
+      `${element.tagName.toLowerCase()} "${
+        element.getAttribute("aria-label") ??
+        element.getAttribute("data-sidebar-row") ??
+        element.getAttribute("data-sidebar-group") ??
+        (element.textContent ?? "").trim().slice(0, 40)
+      }"`;
+    const scrolls: string[] = [];
+    for (const box of [outer, ...outer.querySelectorAll("*")]) {
+      const overflow = getComputedStyle(box).overflowX;
+      if (box !== outer && overflow !== "auto" && overflow !== "scroll") continue;
+      const stood = box.scrollLeft;
+      box.scrollTo({ behavior: "instant", left: box.scrollWidth });
+      const reach = box.scrollLeft;
+      box.scrollTo({ behavior: "instant", left: stood });
+      if (reach > 0) {
+        scrolls.push(
+          `${name(box)} scrolls ${reach} px sideways: ${box.scrollWidth} px of content in ${box.clientWidth} px`
+        );
+      }
+    }
+    return scrolls;
+  });
+}
+
+/**
+ * Fails the row where a box inside the property groups scrolls sideways at `width`, naming each
+ * (`sidewaysScrolls`). Then the reading's control, on every run: the People group, which the
+ * sidebar draws even where its values are empty, is made to scroll sideways by inline styles -
+ * `overflow-x: auto` and a child wider than it - and the same reading has to name that group and
+ * no other box. The styles are then taken away. A reading that reads nothing passes the groups
+ * and fails here.
+ */
+async function assertGroupsScrollNot(page: Page, width: number): Promise<void> {
+  const groups = issueSidebar(page);
+  const scrolls = await sidewaysScrolls(groups);
+  expect(
+    scrolls,
+    `a box inside the property groups scrolls sideways at ${width} px: ${scrolls.join("; ")}`
+  ).toEqual([]);
+
+  const people = groups.locator('[data-sidebar-group="People"]');
+  await people.evaluate((group) => {
+    const wide = document.createElement("div");
+    wide.setAttribute("data-e2e-wide", "");
+    wide.style.height = "1px";
+    wide.style.width = `${group.clientWidth + 200}px`;
+    group.append(wide);
+    group.style.overflowX = "auto";
+  });
+  const altered = await sidewaysScrolls(groups);
+  expect(
+    altered,
+    `the reading did not name the People group alone, made to scroll sideways at ${width} px: ${altered.join("; ")}`
+  ).toEqual([expect.stringMatching(/^section "People" scrolls [1-9]\d* px sideways: /u)]);
+  // The group draws no inline style of its own, so taking the property away restores it.
+  await people.evaluate((group) => {
+    group.querySelector(":scope > [data-e2e-wide]")?.remove();
+    group.style.removeProperty("overflow-x");
+  });
+}
+
+/** The Contents pane's width beside a measured B: a quarter of B, clamped to 280-420 px. Written
+ *  out here, not taken from the app's `computeContentsPaneFit`, so the rows check that rule. */
+function contentsWidthAt(body: number): number {
+  return Math.min(420, Math.max(280, Math.round(body * 0.25)));
+}
+
 // c-frame (1): the frame's half of the checkpoint's "one panel of properties holds no
 // conversation list @phone".
-test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
+test("the frame draws an icon rail, the responsive sidebar and the Contents pane @phone", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -200,10 +376,12 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await issueRead(page);
     await expectOpeningLanded(page);
 
-    // The page's column: the window less the rail.
+    // P includes the rail's room; each inset box and B's row deduct that rail once.
+    // The viewport width available to the page, without the scrollbar.
+    const viewport = await page.evaluate(() => document.documentElement.clientWidth);
     const column = await boxOf(issuePage(page), "the page");
-    expect(column.x, "the page does not start at the rail's edge").toBe(56);
-    expect(column.width, "the page's column is not 1384 px wide").toBe(1384);
+    expect(column.x, "the rail-inclusive page does not start at P's left edge").toBe(0);
+    expect(column.width, "the page does not fill P with the comment drawer shut").toBe(viewport);
 
     // The sidebar in place of Details: 11.4 takes the panel away ("The Details panel, closed by
     // default… Every field it held has a place above"), and 11.2 puts every property it held in
@@ -220,10 +398,18 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     const sidebar = await boxOf(issueSidebar(page), "the sidebar");
     const body = await boxOf(page.locator("[data-issue-body]").first(), "the page's body");
     expect(sidebar.x, "the sidebar does not stand beside the body").toBeGreaterThan(body.x);
+    const bodyColumn = await boxOf(page.getByTestId("issue-column"), "the body column");
+    expect(sidebar.x, "the sidebar covers the body's column").toBeGreaterThanOrEqual(
+      bodyColumn.x + bodyColumn.width
+    );
+    await expect(
+      page.locator("[data-issue-sidebar-slot]").getByLabel("Resize margin"),
+      "the property sidebar has a resize handle"
+    ).toHaveCount(0);
     expect(
       (await boxOf(issuePage(page), "the page")).width,
       "the sidebar took a column off the page"
-    ).toBe(1384);
+    ).toBe(viewport);
     // Leaving the issue and coming back draws the groups again, with nothing over the page.
     await iconRail(page)
       .getByRole("link", { name: /^Inbox/ })
@@ -237,16 +423,33 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await expect(marginShell(page), "coming back to the issue found a drawer open").toBeHidden();
     await expect(issueSidebar(page), "coming back to the issue found no sidebar").toBeVisible();
 
-    // The pane: 260 px against the rail with no view on; under a view, no pane and the stage
-    // has the column's 1328 px.
+    // Contents takes a quarter of measured B, clamped to 280-420 px, against the rail.
     const pane = await boxOf(contentsPane(page), "the Contents pane");
-    expect(pane.x, "the pane is not against the rail").toBe(56);
-    expect(pane.width, "the pane is not 260 px wide").toBe(260);
-    // What is left for the body: the page's 1384 px less the pane's 260 px, less the sidebar's
-    // own column of 352 px - which the design gives it beside the body from 1280 px up (11.2) -
-    // and less the page's inset of 32 px on each side. The stage was 1068 px while the sidebar
-    // stood in no column of its own.
-    expect(await stageWidth(page), "the stage beside the pane is not 708 px").toBe(708);
+    const bodyFrame = await boxOf(page.locator("[data-body-frame]"), "the body frame B");
+    expect(pane.x, "the pane is not against the rail").toBe(rail.width);
+    expect(pane.width, "the pane does not fit measured B").toBe(contentsWidthAt(bodyFrame.width));
+    // What is left for the body: the window less the rail, the Contents pane, the sidebar's own
+    // column - which the design gives it beside the body from 1280 px up (11.2) - and 24 px per
+    // side.
+    const sidebarColumn = await boxOf(
+      page.locator("aside[data-issue-sidebar-slot]"),
+      "the sidebar's column"
+    );
+    expect(sidebarColumn.width, "the sidebar reserves exactly 22rem").toBe(22 * 16);
+    const sidebarFit = await page.locator("aside[data-issue-sidebar-slot]").evaluate((element) => {
+      const style = getComputedStyle(element);
+      return {
+        position: style.position,
+        shrink: style.flexShrink,
+        scroll: style.overflowY,
+        maxHeight: style.maxHeight,
+      };
+    });
+    expect(sidebarFit).toMatchObject({ position: "sticky", shrink: "0", scroll: "auto" });
+    expect(sidebarFit.maxHeight).not.toBe("none");
+    expect(await stageWidth(page), "the stage does not fill the column beside the pane").toBe(
+      issueColumnWidth(await issueColumnAllocation(page))
+    );
     // It is sticky under the identity's height, and its foot stays at the window's foot even
     // before the row that holds it has reached that band.
     const paneFit = await settledValue("the Contents pane's foot", () =>
@@ -260,19 +463,26 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     expect(Math.round(paneFit.bottom), "the pane does not end at the window's foot").toBe(
       paneFit.screen
     );
-    // At 1240 px and below it is 240 px wide.
+    // A resize changes the share from measured B, not from a presumed sidebar subtraction.
     await page.setViewportSize(viewportAt(1240));
     await expect
-      .poll(async () => (await boxOf(contentsPane(page), "the Contents pane")).width, {
-        message: "the pane is not 240 px wide at 1240 px",
+      .poll(async () => {
+        const body = await boxOf(page.locator("[data-body-frame]"), "B at 1240 px");
+        const resized = await boxOf(contentsPane(page), "Contents at 1240 px");
+        return resized.width - contentsWidthAt(body.width);
       })
-      .toBe(240);
+      .toBe(0);
     await page.setViewportSize(viewportAt(1440));
     await gotoIssue(page, presetPath(key, "spec"));
     await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
-    // The sidebar stands beside the body under a view too, so the stage is the column's 1328 px
-    // less its 360 px (the design's 11.2).
-    expect(await stageWidth(page), "the stage under a view is not 968 px").toBe(968);
+    // The sidebar stands beside the body under a view too, so the stage is the window less the
+    // rail, the sidebar's column and 24 px per side. No Contents pane under a view.
+    const viewAllocation = await issueColumnAllocation(page);
+    expect(viewAllocation.sidebar, "the sidebar keeps its 22rem beside a view").toBe(22 * 16);
+    expect(viewAllocation.contents, "a view reserves no Contents room").toBe(0);
+    expect(await stageWidth(page), "the stage under a view does not fill the column").toBe(
+      issueColumnWidth(viewAllocation)
+    );
 
     // The rail follows `md`: drawn at 768 px, not at 767 px, where the compact bar's "Open
     // navigation" is not drawn either: the one at 768 px is the rail's own.
@@ -340,11 +550,11 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await expect(issueSidebar(page), "the phone draws no sidebar").toBeVisible();
     await expect(sidebarFold(page), "the phone folds the sidebar's groups away").toHaveCount(0);
     const phoneSidebar = await boxOf(issueSidebar(page), "the sidebar");
-    const phoneBody = await boxOf(page.locator("[data-issue-body]").first(), "the page's body");
+    const phoneBody = await boxOf(page.locator("[data-body-frame]"), "the allocated body");
     expect(
       Math.round(phoneSidebar.y),
       "the sidebar does not stand after the body at 390 px"
-    ).toBeGreaterThanOrEqual(Math.round(phoneBody.y));
+    ).toBeGreaterThanOrEqual(Math.round(phoneBody.y + phoneBody.height));
     await focusThePage(page);
     await page.keyboard.press("Shift+M");
     await expect(
@@ -364,8 +574,8 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.keyboard.press("Escape");
     await expect(sheet).toBeHidden();
 
-    // At each of R10's widths, Details closed and open, nothing is wider than the window, the
-    // rail and the view row are whole, and no scrolling box of the frame scrolls sideways.
+    // At each width, with the sidebar's groups closed and open where they fold, the frame's
+    // rail, view row, sidebar and Contents remain whole and never scroll sideways.
     for (const width of WIDTHS) {
       await page.setViewportSize(viewportAt(width));
       await gotoIssue(page, `/issues/${key}/conversation`);
@@ -387,11 +597,14 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
           await assertNoSidewaysScroll(contentsPane(page), `the pane at ${width} px`);
         }
         if (open) {
-          await assertNoSidewaysScroll(marginShell(page), `Details at ${width} px`);
-          await assertNoSidewaysScroll(
-            marginShell(page).getByTestId("margin-sheet"),
-            `Details' scrolling box at ${width} px`
-          );
+          // What the groups and the slot draw, the slot's own scroll and, above, the page's:
+          // not the boxes' `scrollWidth`, which counts the press squares (`assertDrawnInside`).
+          await assertDrawnInside(issueSidebar(page), `the property groups at ${width} px`);
+          const slot = page.locator("[data-issue-sidebar-slot]");
+          await assertDrawnInside(slot, `the sidebar slot at ${width} px`);
+          await assertBoxScrollsNot(slot, `the sidebar slot at ${width} px`);
+          // At the narrowest width, no box inside the groups scrolls sideways either.
+          if (width === 320) await assertGroupsScrollNot(page, width);
           await closeDetails(page);
         }
       }
@@ -699,21 +912,17 @@ test("the controls are toggles with an address each, one line at every width, an
 
 // "760 px and below" starts at 760 px itself, where `HEADER_SCROLLS_QUERY` (`(max-width:
 // 760px)`) matches, the header scrolls away and the view row is the band that stays (decision
-// 72 of the parts). Tailwind builds `max-[760px]:` as `@media not all and (min-width:
-// 760px)`, which is under 760 px alone, so the row's classes are `max-[761px]:`; with
-// `max-[760px]:` the row has no sticky box at 760 px, and this row fails on "the view row has no
-// sticky box at 760 px", and with the one control's `max-[760px]:flex-1` it fails on "the one
-// control does not fill the row at 760 px".
+// 72 of the parts). Tailwind builds `@max-[761px]/frame:` as `@container frame (width < 761px)`.
+// An upper bound of 760 px instead leaves no sticky view row at exactly 760 px and stops
+// the one control from filling its row.
 test("at 760 px the header scrolls away and the view row stays at the top of a scrolled page", async ({
   browser,
 }) => {
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(760));
     await gotoIssue(page, `/issues/${key}/conversation`);
-    expect(
-      await page.evaluate((query) => window.matchMedia(query).matches, HEADER_SCROLLS_QUERY),
-      `${HEADER_SCROLLS_QUERY} does not match at 760 px`
-    ).toBe(true);
+    const frame = await boxOf(page.locator("[data-page-frame]"), "the page frame");
+    expect(frame.width, "the frame does not measure 760 px").toBe(760);
     // The band whose height `useIdentityBlock` publishes at this width is the row's nearest
     // sticky box (`identity-block.ts`'s `stickyAncestor`), and with none it publishes 0. The
     // hook is mounted by the identity block, which no slot of this part draws, so the row reads

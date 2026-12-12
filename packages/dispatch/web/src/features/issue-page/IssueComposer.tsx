@@ -25,7 +25,6 @@ import { AgentName } from "../refs/AgentName";
 import type { RefPickerWords } from "../refs/ref-picker";
 import { EVENT_FRESH } from "../refs/reference-target";
 import type { AgentStateWords } from "../refs/SessionName";
-import { useMediaQuery } from "../shell/useDialog";
 import {
   FOOT_BOX_ATTRIBUTE,
   FOOT_BOX_TEST_ID,
@@ -36,6 +35,7 @@ import type { TreeNode } from "./issue-tree";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 import { conversationItem, replyItemOf, statementTargetOf } from "./outline-writer";
 import { type Landing, type OutlineWriter, useOutlineWriter } from "./outline-writer-context";
+import { useFrameQuery } from "./page-frame";
 import {
   ANSWER_LINES,
   BOX_PICKER_LINES,
@@ -237,7 +237,7 @@ export function IssueComposer({
 }): ReactNode {
   const writer = useOutlineWriter();
   const shown = useComposerShown({ documentOpen, viewOn });
-  const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
+  const phone = useFrameQuery(HEADER_SCROLLS_QUERY);
   const section = useRef<HTMLElement | null>(null);
   const queryClient = useQueryClient();
   const sentHere = useLeavingWatch<{ readonly line: HTMLElement }>();

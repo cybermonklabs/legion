@@ -185,7 +185,7 @@ export function reviewFlag(page: Page): Locator {
 
 /** What `seedDecisionsLayout` wrote beside the whole issue. */
 export interface DecisionsLayoutSeed {
-  /** A question of 160 words alice answered, which the view cuts at six lines. */
+  /** A question of 160 words alice answered, drawn whole in the shared ask card. */
   readonly answered: string;
   readonly key: string;
   /** The slug of the issue's spec, which `rowLayouts` reads to tell a statement from a block. */

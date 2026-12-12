@@ -82,6 +82,7 @@ import { DocumentRefPicker } from "./DocumentRefPicker";
 import { defineKey, documentPlace, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
+import { DOCUMENT_DRAWN_ATTRIBUTE } from "./editor-attributes";
 import type { Highlight } from "./highlight";
 import {
   blockOffsets,
@@ -103,23 +104,6 @@ import { VersionView } from "./VersionView";
 /** Define's key in a document's edit view, where `d` types a letter: free in browsers, macOS and
  *  Dispatch (⌘⌥D is the Dock's); Y is Google Docs' Define key. */
 const DEFINE_IN_EDITOR_KEYS = "$mod+Alt+y";
-
-/**
- * The mark the drawn document carries once its editor has built every one of its blocks, which
- * the `<article>` below stamps.
- *
- * The build draws the document a batch of blocks at a time
- * (`@legion/proof-editor`'s `progressive-build.ts`), so a document already holding blocks says
- * nothing about a block it has not reached yet. A reader of the drawn document that has to tell
- * a block this document does not hold from one the build is still on its way to - the Inbox's
- * column, which falls back where the block it was opened at is not there
- * (`inbox/PaneDocument.tsx`) - waits for this mark before it decides.
- *
- * Until that first draw, the article carries `data-document-pending`, including while it is
- * empty and the editor is still mounting. Review waits for visible pending documents above
- * it. A hidden article, a failed load or a blocked admission holds no such wait.
- */
-export const DOCUMENT_DRAWN_ATTRIBUTE = "data-document-drawn";
 
 /** The one block of `root` whose id starts with `prefix`, or undefined where none does or two
  *  or more do (`uniquePrefixMatch`). The editor's own rendered blocks are the answer, the same
@@ -1157,10 +1141,14 @@ export function ProofDocument({
               void createEditor(parent, {
                 // Cursor labels are outside the compact acceptance bar. Even with inline labels,
                 // yCursor's edge widget disrupts the mobile browser's post-update text selection.
-                // The rule follows the compact layout's own query, COMPACT_VIEWPORT_QUERY, not the
-                // window's pixels: that query is in rem, so the layout and the rule switch at one
-                // width at any default font size. A pane publishes no presence at all: the reader
-                // is skimming a document from a list, not working in it, and the width rule would
+                // So the rule is the device's and reads the window, not the frame the document
+                // stands in: beside the issue page's property sidebar a 1280 px window leaves a
+                // body frame narrower than 80rem, and that window is no phone's. The rule follows
+                // the compact layout's own query, COMPACT_VIEWPORT_QUERY, not the window's pixels:
+                // that query is in rem, so the layout and the rule switch at one width at any
+                // default font size. It is read here, at sync, so a resize does not restart the
+                // editor or its transport. A pane publishes no presence at all: the reader is
+                // skimming a document from a list, not working in it, and the width rule would
                 // read the window rather than the column and send it.
                 awareness:
                   !page ||
@@ -1459,7 +1447,7 @@ export function ProofDocument({
       {page && version === undefined && openDecision !== undefined ? (
         <nav
           aria-label="Open decisions"
-          className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
+          className={`flex min-h-11 items-center gap-2 ${tooltips ? "layout-md:h-7 layout-md:min-h-0" : "layout-md:min-h-7"}`}
         >
           <span
             className={`inline-flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${countChip}`}
@@ -1484,6 +1472,9 @@ export function ProofDocument({
             {(question) => (
               <a
                 className={`block min-w-0 max-w-[90ch] ${tooltips ? "truncate" : "break-words"} text-sm font-medium underline ${tooltips ? `${linkText} ${linkHoverText}` : pageInkText}`}
+                // A control: the one link to the open decision keeps its width as a control does,
+                // while the document's own text above and below takes the column's whole width.
+                data-keeps-width=""
                 // The one value that breaks at its spaces and nowhere else, which the wrap
                 // reading of `shared-controls.tooltips.test.tsx` knows by this mark.
                 data-open-decision-link=""
@@ -1514,7 +1505,7 @@ export function ProofDocument({
           {openBlockAsks.length > 1 ? (
             <button
               aria-label="Next open decision"
-              className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full md:min-h-7 md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
+              className={`ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-full layout-md:min-h-7 layout-md:min-w-7 ${tooltips ? `${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}` : controlOnPage}`}
               onClick={() =>
                 setOpenDecisionIndex((current) => (current + 1) % openBlockAsks.length)
               }
@@ -1550,6 +1541,10 @@ export function ProofDocument({
         aria-label="Document"
         className={`dispatch-doc relative${hasBlockReferences ? " pr-12" : ""}`}
         {...{ [DOCUMENT_DRAWN_ATTRIBUTE]: editorHandle !== undefined || undefined }}
+        // Until the first draw that mark answers, the article carries `data-document-pending`,
+        // including while it is empty and the editor is still mounting. Review waits for visible
+        // pending documents above it. A hidden article, a failed load or a blocked admission
+        // holds no such wait.
         data-document-pending={
           (editorHandle === undefined &&
             version === undefined &&

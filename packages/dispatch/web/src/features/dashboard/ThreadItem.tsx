@@ -5,7 +5,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type FieldsetHTMLAttributes, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, myRepliesKey } from "../../api/queries";
@@ -186,13 +186,25 @@ function ThreadLink({ to }: { to: string }): ReactNode {
   );
 }
 
+/** What a reply box takes as the reader reaching for it (`useReachedAgents`): its focus, a pointer
+ *  that moves over it, and a touch. */
+type ReachHandlers = Pick<
+  FieldsetHTMLAttributes<HTMLFieldSetElement>,
+  "onFocus" | "onPointerMove" | "onTouchStart"
+>;
+
 /** The agents a reply's mentions offer, from the client's cache of `GET /api/v1/agents`: the read
- *  is enabled only once the reader reaches for the reply control - by focus, pointer or touch -
- *  so drawing it sends none (R8). */
-function useReachedAgents(): { agents: typeof EMPTY_AGENTS; reach: () => void } {
+ *  is enabled only once the reader reaches for the reply control - by focus, a pointer moved over
+ *  it, or touch (`reachedBy`, on the box around the control) - so drawing it sends none (R8). A
+ *  pointer the box is drawn under has not reached for it: where an opened record takes the place
+ *  of the list row the reader pressed, the record's reply box can stand where the row stood, and
+ *  the browser sends `pointerenter` to it as it lays the record out under the still pointer, but
+ *  `pointermove` only once the pointer itself moves. */
+function useReachedAgents(): { agents: typeof EMPTY_AGENTS; reachedBy: ReachHandlers } {
   const [reached, setReached] = useState(false);
   const agents = useQuery({ ...agentsQuery(), enabled: reached }).data ?? EMPTY_AGENTS;
-  return { agents, reach: () => setReached(true) };
+  const reach = () => setReached(true);
+  return { agents, reachedBy: { onFocus: reach, onPointerMove: reach, onTouchStart: reach } };
 }
 
 export { useReachedAgents };
@@ -232,7 +244,7 @@ function ReplyThread({
   thread?: ReplyTarget["thread"];
 }): ReactNode {
   const queryClient = useQueryClient();
-  const { agents, reach } = useReachedAgents();
+  const { agents, reachedBy } = useReachedAgents();
   // Quote reply (`threads/quote-reply.ts`): the thread's words go into its reply
   // box, while the root takes a reply and none of the box's is out.
   const { sending } = useSending(replySendKey(root.id));
@@ -269,12 +281,7 @@ function ReplyThread({
           parentKind={parentKind}
         />
       ) : (
-        <fieldset
-          className="m-0 min-w-0 border-0 p-0"
-          onFocus={reach}
-          onPointerEnter={reach}
-          onTouchStart={reach}
-        >
+        <fieldset className="m-0 min-w-0 border-0 p-0" {...reachedBy}>
           <MentionComposer
             agentNames="cache"
             agents={agents}

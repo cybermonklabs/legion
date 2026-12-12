@@ -23,7 +23,6 @@ import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { focusIsLoose, focusOnDocument } from "../shell/roving";
-import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
@@ -47,6 +46,7 @@ import {
 } from "./outline-writer";
 import { useOutlineWriter } from "./outline-writer-context";
 import { editNote, NoteOwnAct, noteAfterDraw, type OwnAct } from "./own-act";
+import { useContentsPaneFit } from "./page-frame";
 import { CONTROL_LABELS, nodeStateWord } from "./page-words";
 import { type Press, trackPress, usePressFocus } from "./press-focus";
 import { FailedReadLine } from "./slots/failed-read-line";
@@ -112,10 +112,11 @@ import { moveToRow, useTreeKeymap } from "./useTreeKeymap";
  * line at the foot takes the reader to what they wrote once its read has drawn it, its branch
  * unfolded (`outline-writer-context.ts`'s `Landing`).
  *
- * Below 1024 px the page with no filter on is read one node at a time: the path down to the node
- * the reader is on is a breadcrumb, and the outline draws that node and one level below it, and
- * every path the frontier holds open whatever its depth; a branch's fold control there zooms
- * into it. From 1024 px up the outline draws three levels below the node it is rooted at.
+ * Where the Contents pane does not stand beside the body (`useContentsPaneFit`), the page with no
+ * filter on is read one node at a time: the path down to the node the reader is on is a
+ * breadcrumb, and the outline draws that node and one level below it, and every path the frontier
+ * holds open whatever its depth; a branch's fold control there zooms into it. Elsewhere the
+ * outline draws three levels below the node it is rooted at.
  */
 export function IssueTree({
   addressActs,
@@ -266,9 +267,14 @@ export function IssueTree({
   // it, so the reader reads it where they are, and the next key, move or leaving the tree lets
   // it go. `row` is undefined where the key was pressed with no row focused.
   const [report, setReport] = useState<{ readonly line: string; readonly row?: string }>();
-  // A filter's rows are drawn whole at every width: they are its own kinds alone, a level or two
-  // deep, and the one-node-at-a-time reading is the conversation's.
-  const zoomed = useMediaQuery(ZOOMED_TREE_QUERY) && rootRow;
+  // Below the width the Contents pane fits beside it (`useContentsPaneFit`) the tree is read one
+  // node at a time, one level below the node it is on, where three levels of indent and a row's
+  // own words do not fit together. It is the pane's own decision, so no width - a zoomed browser,
+  // a fractional device-pixel ratio - draws the pane beside a tree read one node at a time, or
+  // neither. A filter's rows are drawn whole at every width: they are its own kinds alone, a
+  // level or two deep, and the one-node-at-a-time reading is the conversation's.
+  const fit = useContentsPaneFit();
+  const zoomed = fit !== undefined && !fit.stands && rootRow;
   const setFocusedNode = useSetFocusedNode();
   const writer = useOutlineWriter();
   const navigate = useNavigate();
@@ -358,8 +364,9 @@ export function IssueTree({
   // node opens it on that node's parent, so the node the address named is one of the rows.
   const on = zoom ?? (target === undefined ? root.id : (reveal?.at(-2) ?? root).id);
   // A reader who zoomed into a node reads the tree from there: the node is the tree's root,
-  // the path above it the breadcrumb, and everything below it folded as it was. Below 1024 px
-  // the tree is always rooted somewhere, the issue itself until the reader zooms (`on`).
+  // the path above it the breadcrumb, and everything below it folded as it was. Where the tree is
+  // read one node at a time (`zoomed`) it is always rooted somewhere, the issue itself until the
+  // reader zooms (`on`).
   const rootedAt = zoomed ? on : zoom;
   const rootedPath = (rootedAt === undefined || rootedAt === root.id
     ? undefined
@@ -1753,13 +1760,6 @@ export function useReleaseFocus({
     [editing, letGo]
   );
 }
-
-/** The widths the tree is read one node at a time at, one level below the node it is on: below
- *  1024 px, where three levels of indent and a row's own words do not fit together. It is
- *  the exact negation of the width the Contents pane is drawn from (`contents-frame.tsx`'s
- *  `CONTENTS_PANE_QUERY`), so no width - a zoomed browser, a fractional device-pixel ratio -
- *  draws the pane beside a tree read one node at a time, or neither. */
-export const ZOOMED_TREE_QUERY = "not all and (min-width: 64rem)";
 
 /** One ask the Contents list makes of the outline (`outline-request.tsx`): the node to go to,
  *  where there is one, and whether Focus branch is on as it asks. `seq` is one past the last

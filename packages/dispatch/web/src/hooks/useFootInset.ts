@@ -114,10 +114,11 @@ import { type RefObject, useLayoutEffect } from "react";
  *     of the issues table, sticky with only a `left` - moves with a scroll on the block axis, the
  *     one end room lengthens, so the walk goes on past it to the table's box.
  *   - Does it carry `data-document-scroll`: `main` (`#main-content`), or, in the new issue page's
- *     frame, the frame's column at every width and the row that holds it at 760 px and below,
- *     where the sidebar and the page's own foot stand after the column? Then the document scrolls
- *     that content, and the scroller is the document's, that element, with no test of overflow,
- *     since its box grows with its content.
+ *     frame, the frame's column at every width and, at 760 px and below, the body row
+ *     (`data-issue-body-row`) that holds the body frame, where the sidebar and the page's own
+ *     foot stand after the body frame? Then the document scrolls that content, and the scroller
+ *     is the document's, that element, with no test of overflow, since its box grows with its
+ *     content.
  *
  *   `body` never takes room, and a walk that reaches it finds no scroller. Room in `body` lies
  *   below the shell rather than in it, so at the end of the document's scroll it lifts the shell,
@@ -133,15 +134,16 @@ import { type RefObject, useLayoutEffect } from "react";
  *   table sizes its box to it - reads the same. So `data-document-scroll` is the page's
  *   statement that the document scrolls the content of the element that carries it: `main` on
  *   every page the document scrolls outside the new issue page's frame (`app.tsx`), and in the
- *   frame the frame's column (`IssueOutlinePage.tsx`), the tallest child of the row that holds
- *   the Contents pane and the column, at every width, and that row too at 760 px and below,
- *   where the sidebar and the page's own foot stand after the column and no pane stands in it.
- *   The room goes in that column, because the Contents pane is stuck in the row, which holds it
- *   within the row's content box, and that box ends where the column does: room in `main` lies
- *   below the row, and the row's own bottom padding lies outside its content box, and either
- *   carried the pane 180px above its place at the end of the document's scroll at 1024x500. Room
- *   in the column grows the column, the row's content box and the pane's range with it. Only
- *   while an element carries the statement is that element a scroller.
+ *   frame the frame's column (`IssueOutlinePage.tsx`), the tallest child of the body frame's own
+ *   row, which holds the Contents pane and the column (`BodyFrame`), at every width; and at 760
+ *   px and below the body row (`data-issue-body-row`) too, which holds the body frame and, after
+ *   it, the sidebar and the page's own foot, and where no pane stands. The room goes in that
+ *   column, because the Contents pane is stuck in the body frame's row, which holds it within the
+ *   row's content box, and that box ends where the column does: room in `main` lies below the
+ *   row, and the row's own bottom padding lies outside its content box, and either carried the
+ *   pane 180px above its place at the end of the document's scroll at 1024x500. Room in the
+ *   column grows the column, the row's content box and the pane's range with it. Only while an
+ *   element carries the statement is that element a scroller.
  * - Why a box can scroll on the block axis two ways (`scrollsOnBlockAxis`). Its content overflows
  *   it now, with the hook's own end room left out (`scrollHeight - room > clientHeight + 1`). Or
  *   its height is set by layout rather than by its content: it is taller than its content, so end
@@ -375,10 +377,10 @@ export const CLEARANCE_PROPERTY = "--foot-clearance";
 export const FOOT_TOP_EVENT = "foot-top-change";
 
 /** The attribute by which the page states, on `<main>` or, in the new issue page's frame, on the
- *  frame's column at every width and on the row that holds it at 760 px and below, where the
- *  sidebar and the page's own foot stand after the column, that the document scrolls that
- *  element's content (`FOOT_LAYERS` says why the hook cannot tell, and why the frame's room goes
- *  in its column). */
+ *  frame's column at every width and at 760 px and below on the body row that holds the body
+ *  frame, where the sidebar and the page's own foot stand after the body frame, that the document
+ *  scrolls that element's content (`FOOT_LAYERS` says why the hook cannot tell, and why the
+ *  frame's room goes in its column). */
 export const DOCUMENT_SCROLL_ATTRIBUTE = "data-document-scroll";
 
 /** The bound of a frame that fixes a composer at the foot of the screen: a phone thread's and a

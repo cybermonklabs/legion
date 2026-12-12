@@ -607,10 +607,11 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
     kind: "user",
     login: "alice",
   });
-  // The ask card's Reaches reads the issue's subscribers for its count once it is drawn for a
-  // signed-in person (`AskRecipients`).
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const getAsk = mockAskReads([ask]);
+  // The ask's card names who the ask reaches, which reads the issue's subscribers once the
+  // sign-in says the reader is a person; nobody is subscribed here, so the card lists its
+  // followers alone.
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
   const defineWords = spyOn(api, "defineWords").mockImplementation(() => new Promise(() => {}));
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -752,7 +753,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
     window.matchMedia = originalMatchMedia;
     defineWords.mockRestore();
     getAsk.mockRestore();
-    subscribers.mockRestore();
+    getIssueSubscribers.mockRestore();
     whoAmI.mockRestore();
   }
 });

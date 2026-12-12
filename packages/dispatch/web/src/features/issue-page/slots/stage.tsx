@@ -10,7 +10,7 @@ import { issueAddress } from "../issue-address";
 import type { Preset } from "../page-words";
 import { useFollowingReaderActs } from "../reader-acts";
 import type { SlotProps } from "../slot-props";
-import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
+import { FAILED_READ_RETRY, focusUnplaced, TAB_STOP_ROW } from "../tree-focus";
 import { BodySlot } from "./body";
 import { FailedLineLeaves } from "./failed-read-line";
 import { useFollowing } from "./following";
@@ -101,7 +101,7 @@ export function StageSlot({
           <BodySlot {...props} />
         </StageBox>
       ) : (
-        <ViewStage acts={acts} key={preset}>
+        <ViewStage acts={acts} key={preset} named={address.target !== undefined}>
           <View {...props} acts={acts} onAddressDrawn={onAddressDrawn} />
         </ViewStage>
       )}
@@ -188,6 +188,18 @@ const SLOT_TREE = '[role="tree"]';
  * are drawn a focus on the tree stays there, since a press on what the tree draws outside its
  * rows focuses the tree and moves no row's focus.
  *
+ * Where the address names no node, the focus the stage takes is given unplaced
+ * (`focusUnplaced`): while the row holds it and part of the row stands in the band the page
+ * places content in, the row keeps its place, until the reader's first act, the focus leaving
+ * it or the view leaving the page, as the outline's first row keeps its own (`IssueTree.tsx`'s
+ * `openingRow`); a row the focus finds wholly off the screen is still brought on it. The row's
+ * body opens with the focus, and the
+ * page's rule for placing a focused row would scroll the page down as the view opens, which
+ * condenses its header. Where the address names a node (`named`), the
+ * tab-stop row the focus goes to is that node's where the view draws it (`SpecFilterBody.tsx`,
+ * `PlanFilterBody.tsx`), which the view's landing brings on screen, so its focus is placed as
+ * every row's is; and a take the tree's focus started again brings what it focuses on screen.
+ *
  * A failed read's line that leaves the page with the focus in it gives the focus back as every
  * stage's box does (`StageBox`), and the view draws its own measure. The stage draws one for each
  * view, keyed on it, so a view turned on is a new one, which takes the focus once.
@@ -196,6 +208,7 @@ export function ViewStage({
   acts: followingActs,
   box: given,
   children,
+  named = false,
 }: {
   /** The original following's permission for the opening take; see the module doc of
    *  `components/focus-place.ts`. A later tree-focus take is its own request. */
@@ -203,9 +216,16 @@ export function ViewStage({
   /** The box's element, for a caller that reads it too (`StageSlot`); else the stage's own. */
   box?: RefObject<HTMLDivElement | null>;
   children: ReactNode;
+  /** Whether the address names a node, which the view lands on (`IssueAddress.target`); a view
+   *  drawn without the stage's address opens on none. */
+  named?: boolean;
 }): ReactNode {
   const own = useRef<HTMLDivElement>(null);
   const box = given ?? own;
+  // Read as the take places the focus and not as a cause of taking it, which the stage does once
+  // for the view, so an address that names a node by then is read as it stands.
+  const naming = useRef(named);
+  naming.current = named;
   const watchFocus = useDelayedFocus();
   useEffect(() => {
     const stage = box.current;
@@ -227,10 +247,21 @@ export function ViewStage({
     // see the module doc of `components/focus-place.ts`.
     let acts: AbortController;
     let following: AbortSignal | undefined;
+    // What holds the focus the take gave unplaced (`focusUnplaced`), which the next placing and
+    // the stage leaving the page end.
+    let unplaced: AbortController | undefined;
+    // Puts the focus on `to`, and brings it on screen too once `bring`; unplaced where the
+    // address names no node.
     const place = (to: HTMLElement): void => {
       const signal = acts.signal;
       if (signal.aborted) return;
-      focusForFollowing(following ?? signal, to, { preventScroll: true });
+      unplaced?.abort();
+      unplaced = undefined;
+      if (bring || naming.current) {
+        focusForFollowing(following ?? signal, to, { preventScroll: true });
+      } else {
+        unplaced = focusUnplaced(to, following ?? signal);
+      }
       if (bring) {
         requestAnimationFrame(() => {
           if (!signal.aborted && document.activeElement === to) bringOnScreen(to);
@@ -299,6 +330,7 @@ export function ViewStage({
       acts.abort();
       stage.removeEventListener("focusin", treeFocused);
       for (const frame of ending) cancelAnimationFrame(frame);
+      unplaced?.abort();
     };
   }, [box, followingActs, watchFocus]);
   return <StageBox box={box}>{children}</StageBox>;

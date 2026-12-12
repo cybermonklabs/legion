@@ -14,12 +14,11 @@ import {
   type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { withIssuePage } from "./issue-page-option";
-import { resetDatabase } from "./seed";
-import { asUser } from "./users";
+import { settledValue } from "./settled";
 
 /**
  * How a browser row opens the new issue page and reads its frame: the
- * page's root, the view row, the icon rail, Details and the Contents pane and sheet.
+ * page's root, P/B measurement hosts, view row, icon rail, responsive sidebar and comment drawer.
  *
  * A browser row adds the helpers only its own rows read in a file of its own,
  * `e2e/issue-page-<part>.ts`; a helper the rows of more than one file read is kept here, once.
@@ -36,12 +35,16 @@ import { asUser } from "./users";
  *   `DisplayMenu.tsx`).
  * - **The icon rail** `nav[data-testid="icon-rail"]`, the shell's navigation on the new page
  *   from 768 px up (`IconRail.tsx`).
- * - **Details**, the shell's margin as a drawer over the right of the page,
- *   `[data-testid="desktop-margin-shell"]`, `hidden` while closed, which is how every load opens
- *   it; its head's Close is `[data-testid="details-close"]` (`features/margin/Margin.tsx`).
- * - **The Contents pane** `aside[data-testid="issue-contents"]` from 1024 px up with no view on,
- *   and below 1024 px the `button` named `CONTROL_LABELS.outline` beside the view control, which
- *   opens the same slot in `[data-testid="issue-outline-sheet"]` (`contents-frame.tsx`).
+ * - **The property sidebar** `[data-issue-sidebar-slot]`, beside the body from 1280 px,
+ *   folded above it from 761 to 1279 px, and after it through 760 px.
+ *   The middle-band button and Shift+M change no horizontal allocation.
+ * - **The retained comment drawer** `[data-testid="desktop-margin-shell"][data-details]`,
+ *   opened by a document mark rather than a property opener.
+ *   It remains resizable above 761 px and a full-screen modal sheet through 761 px.
+ *   Its Close is `[data-testid="details-close"]` (`features/margin/Margin.tsx`).
+ * - **The Contents pane** `aside[data-testid="issue-contents"]` and Outline sheet
+ *   `[data-testid="issue-outline-sheet"]` share the real Contents slot.
+ *   The layout proof measures their allocation independently of the window.
  */
 
 /** The size every row's page opens at. The `iphone` project runs each `@phone` row too, so a
@@ -51,6 +54,61 @@ const DESKTOP = { height: 900, width: 1440 } as const;
 /** A viewport of `width`: the desktop height from 768 px up, a phone's below. */
 export function viewportAt(width: number): { height: number; width: number } {
   return { height: width >= 768 ? 900 : 844, width };
+}
+
+/** Independently measured horizontal allocations, never read from the column being judged. */
+export interface IssueColumnAllocation {
+  readonly clientWidth: number;
+  readonly rail: number;
+  readonly sidebar: number;
+  readonly comment: number;
+  readonly contents: number;
+  /** The expected shell inset, selected by P rather than the narrower B or the column's padding. */
+  readonly inset: number;
+}
+
+/** Reads occupied boxes once the allocation settles. Only the beside-body sidebar and desktop
+ *  comment drawer take horizontal room; the fold and phone sheet do not. */
+export function issueColumnAllocation(page: Page): Promise<IssueColumnAllocation> {
+  return settledValue("the issue column's independent allocations", () =>
+    page.evaluate(() => {
+      const root = document.documentElement;
+      const frame = document.querySelector("[data-page-frame]");
+      if (frame === null) throw new Error("The issue column has no page frame P");
+      const widthOf = (selector: string): number => {
+        const element = document.querySelector(selector);
+        return element?.checkVisibility({ visibilityProperty: true })
+          ? element.getBoundingClientRect().width
+          : 0;
+      };
+      const rem = Number.parseFloat(getComputedStyle(root).fontSize);
+      return {
+        clientWidth: root.clientWidth,
+        comment:
+          window.innerWidth > 761
+            ? widthOf('[data-testid="desktop-margin-shell"][data-details]')
+            : 0,
+        contents: widthOf('aside[data-testid="issue-contents"]'),
+        inset: (frame.getBoundingClientRect().width >= 48 * rem ? 1.5 : 0.875) * rem,
+        rail: widthOf('[data-testid="icon-rail"]'),
+        sidebar: window.matchMedia("(min-width: 80rem)").matches
+          ? widthOf("[data-issue-sidebar-slot]")
+          : 0,
+      };
+    })
+  );
+}
+
+/** The client width less each occupied region once and the P-derived inset on each side. */
+export function issueColumnWidth({
+  clientWidth,
+  comment,
+  contents,
+  inset,
+  rail,
+  sidebar,
+}: IssueColumnAllocation): number {
+  return clientWidth - rail - sidebar - comment - contents - 2 * inset;
 }
 
 /** Whether the page is at a phone's width for the issue page and its dialogs: below 768 px,
@@ -76,6 +134,8 @@ export async function phase<T>(
   seed: () => Promise<T>,
   body: (page: Page, seeded: T) => Promise<void>
 ): Promise<void> {
+  // Route inventory readers import the locators without loading real-stack helpers.
+  const [{ resetDatabase }, { asUser }] = await Promise.all([import("./seed"), import("./users")]);
   const row = test.info();
   if (phasedRows.has(row)) {
     await resetDatabase();
@@ -184,7 +244,7 @@ export function iconRail(page: Page): Locator {
   return page.getByTestId("icon-rail");
 }
 
-/** The shell's margin: Details on the new page, and the column it always was on every other. */
+/** The shell's retained comment margin, separate from the issue's property sidebar. */
 export function marginShell(page: Page): Locator {
   return page.getByTestId("desktop-margin-shell");
 }
@@ -260,12 +320,12 @@ export async function closeDetails(page: Page): Promise<void> {
   await expect(issueSidebar(page), "the sidebar did not fold away").toBeHidden();
 }
 
-/** The Contents pane at the page's left, from 1024 px up with no view on. */
+/** The Contents pane where its quarter share fits beside the body (`useContentsPaneFit`). */
 export function contentsPane(page: Page): Locator {
   return page.getByTestId("issue-contents");
 }
 
-/** The Outline control beside the view control, below 1024 px with no view on. */
+/** The Outline control where Contents does not fit beside the conversation. */
 export function outlineControl(page: Page): Locator {
   return page.getByRole("button", { exact: true, name: CONTROL_LABELS.outline });
 }

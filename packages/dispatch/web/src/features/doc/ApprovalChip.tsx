@@ -24,6 +24,7 @@ import {
   backdrop40,
   focusBorder,
   growingField,
+  pageCompactControlSize,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
@@ -784,7 +785,7 @@ export function ApprovalChip({
               aria-label={actionNames?.approve}
               className={
                 size === "compact"
-                  ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 md:min-h-0 md:py-px ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
+                  ? `inline-flex min-h-6 shrink-0 items-center rounded-[7px] border px-2.5 text-xs leading-5 font-medium refused:cursor-not-allowed refused:opacity-50 ${pageCompactControlSize} ${pageInkBorder} ${pageInkFill} ${focusVisibleRing}`
                   : // In the sidebar Approve is a ghost control, not a second primary standing
                     // in one window with the card's own (the design's Part 5, 22.5 fault 5 and
                     // 21.2 rule 3; the triage's item 31, which read it filled blue there), at

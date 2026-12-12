@@ -206,7 +206,8 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  * `NoTooltips`, which draws the outline in that page's colours (`pageApprovalPill`).
  *
  * `control` is the size of a host whose pill is a button: it then takes the design language's
- * one control height, 28 px and 36 px below 768 px, with the 44 px press square every control
+ * one control height, 36 px and 28 px from `layout-md` (the width of the frame it stands in on
+ * the new issue page, the window's elsewhere), with the 44 px press square every control
  * of that language carries (`ds-control`, Part 3, 15.1). That height is a floor and not a cap:
  * a label the column is too narrow for wraps, as this pill's labels do, and a capped box left
  * those two lines of words across its one-line border at 1440 px (step 9's review, fix 21; the
@@ -221,7 +222,7 @@ export function approvalPillClassName(
 ): string {
   const height =
     size === "control"
-      ? "ds-control min-h-7 py-1 max-md:min-h-9"
+      ? "ds-control min-h-9 py-1 layout-md:min-h-7"
       : size === "compact"
         ? "min-h-6 py-0 leading-[18px]"
         : "py-1";

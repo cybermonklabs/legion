@@ -2,6 +2,7 @@ import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "re
 import { flushSync } from "react-dom";
 import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
+import { useFrameQuery } from "./page-frame";
 
 /**
  * How tall the band that stays at the top of the screen is right now, on the document element,
@@ -14,9 +15,8 @@ import { DETAILS_ATTRIBUTE } from "./margin-slot";
  */
 export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";
 
-/** The widths the header scrolls away at and the filter row stays: the prototype's own media
- *  query, which the header's and the filter row's `max-[761px]:` classes repeat, Tailwind's
- *  `max-[761px]:` being a width under 761 px. */
+/** The frame widths where the header scrolls away and the filter row stays.
+ *  Tailwind's `@max-[761px]/frame` classes apply strictly below 761 px. */
 export const HEADER_SCROLLS_QUERY = "(max-width: 760px)";
 
 /** The mark the filter row's own element carries (`IssuePresets.tsx`), by which the band is found
@@ -100,9 +100,8 @@ export const CLEARANCE = 8;
  * scrolls the page for nothing; one under the foot's box is scrolled up until its bottom clears
  * the box where it fits between the two, and to the top band otherwise.
  *
- * Details' drawer (`margin/Margin.tsx`) is a layer over the page, the block included, with a
- * scroll box of its own: a target inside it is brought into that box, and the page under it,
- * which scrolling could not move the target by, stays where the reader had it.
+ * Details' drawer has its own scroll box. A target inside it is brought into that box
+ * without moving the document.
  */
 export function bringOnScreen(element: HTMLElement): void {
   if (element.closest(`aside[${DETAILS_ATTRIBUTE}]`) !== null) {
@@ -185,6 +184,7 @@ export function useIdentityBlock(
   ref: RefObject<HTMLElement | null>,
   restoringTo?: number
 ): { condensed: boolean; scrolled: boolean; slim: boolean } {
+  const narrow = useFrameQuery(HEADER_SCROLLS_QUERY);
   const [stuck, setStuck] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   // Whether the block is drawn whole for one commit to be measured where it would draw its slim
@@ -193,12 +193,7 @@ export function useIdentityBlock(
   // A page restored past 0 is a page the block draws its line on, and one restored past
   // `CONDENSED_AFTER` its shadow too, at the widths where it stays. The measurement below takes
   // over as soon as the reader scrolls again.
-  const restored =
-    restoringTo === undefined
-      ? undefined
-      : window.matchMedia(HEADER_SCROLLS_QUERY).matches
-        ? 0
-        : restoringTo;
+  const restored = restoringTo === undefined ? undefined : narrow ? 0 : restoringTo;
   const condensed = restored === undefined ? stuck : restored > CONDENSED_AFTER;
   const slim = condensed && !measuring;
   // What the last commit drew, read by the observers below, which run between commits: the slim
@@ -217,7 +212,6 @@ export function useIdentityBlock(
   useLayoutEffect(() => {
     const block = ref.current;
     if (block === null) return;
-    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
     const sizes = new ResizeObserver(() => publish(false));
     const published = document.documentElement.style;
     let watched: Element | null = null;
@@ -274,7 +268,7 @@ export function useIdentityBlock(
         if (row !== null) sizes.observe(row);
         watched = row;
       }
-      const stays = narrow.matches ? stickyAncestor(row) : block;
+      const stays = narrow ? stickyAncestor(row) : block;
       const box = stays?.getBoundingClientRect();
       band = box === undefined ? 0 : Math.round(box.height);
       published.setProperty(IDENTITY_HEIGHT_PROPERTY, `${band}px`);
@@ -289,7 +283,8 @@ export function useIdentityBlock(
       placeColumns();
     };
     const resized = () => publish(true);
-    const narrowed = () => publish(false);
+    // A change of the frame's width across `HEADER_SCROLLS_QUERY` runs this effect again
+    // (`narrow`), which publishes afresh.
     // While the band is slim, a change the whole block would draw and the band does not is
     // measured before the browser paints it. A change of what the block holds is read in the
     // microtask after the commit that drew it: text, elements and `WHOLE_TREE_ATTRIBUTE` are
@@ -310,7 +305,6 @@ export function useIdentityBlock(
     });
     holds.current = holdings;
     sizes.observe(block);
-    narrow.addEventListener("change", narrowed);
     document.fonts?.addEventListener("loadingdone", measureIfSlim);
     window.addEventListener("resize", resized);
     window.addEventListener("scroll", followScroll, { passive: true });
@@ -320,7 +314,6 @@ export function useIdentityBlock(
       holdings.disconnect();
       holds.current = null;
       cancelAnimationFrame(frame);
-      narrow.removeEventListener("change", narrowed);
       document.fonts?.removeEventListener("loadingdone", measureIfSlim);
       window.removeEventListener("resize", resized);
       window.removeEventListener("scroll", followScroll);
@@ -328,7 +321,7 @@ export function useIdentityBlock(
       published.removeProperty(COLUMNS_DROP_PROPERTY);
       published.removeProperty(WHOLE_HEIGHT_PROPERTY);
     };
-  }, [ref]);
+  }, [narrow, ref]);
 
   // Right after a commit that turns the block slim, the block is drawn whole for one more commit
   // and measured, and the band is drawn again: React runs the three commits before the browser
@@ -354,23 +347,18 @@ export function useIdentityBlock(
 
   useEffect(() => {
     if (ref.current === null) return;
-    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
     const measure = () => {
       // How far the page has scrolled under the block: nothing where the block scrolls with it.
-      const under = narrow.matches ? 0 : whereTheReaderIs(null);
+      const under = narrow ? 0 : whereTheReaderIs(null);
       setScrolled(under > 0);
       setStuck(under > CONDENSED_AFTER);
     };
     window.addEventListener("scroll", measure, { passive: true });
-    window.addEventListener("resize", measure);
-    narrow.addEventListener("change", measure);
     measure();
     return () => {
       window.removeEventListener("scroll", measure);
-      window.removeEventListener("resize", measure);
-      narrow.removeEventListener("change", measure);
     };
-  }, [ref]);
+  }, [narrow, ref]);
 
   return { condensed, scrolled: restored === undefined ? scrolled : restored > 0, slim };
 }
