@@ -862,7 +862,6 @@ job_steps_test(
         "//:go_work",
         "//packages/contracts:files_schemas_dispatch_openapiany_all",
         "//packages/envoy:tree",
-        "//packages/envoy/internal/dispatch/pmdoc/gen:differential.sh",
         "//scripts:go-third-party-notices.sh",
         "//scripts:tree",
     ],

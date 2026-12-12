@@ -8094,22 +8094,21 @@ The real upload route writes `data.json`, and the create and edit routes write t
 Before a reader runs, the test checks each version's content headers and exact stored bytes or Markdown.
 Database-clock boundaries and version events visible on the global and per-issue feeds define the replay and count windows; no fixed sleep defines them.
 
-Each of the five arms, `head`, `census`, `replay`, `export` and `count`, runs these same 23 named cases:
+Each of the four arms, `head`, `replay`, `export` and `count`, runs these same 17 named cases:
 
 | Reader | Original case names | Cases that lose their refusal in that reader's control |
 | --- | --- | --- |
-| `census` | `json-file`, `json-empty`, `bytes`, `empty-markdown`, `version-2`, `guard` | `json-file`, `json-empty`, `bytes`, `guard` (4) |
 | `replay` | `json-file`, `json-empty`, `bytes`, `empty-markdown`, `version-2` | `json-file`, `json-empty`, `bytes` (3) |
 | `export` | `json-file`, `json-empty`, `bytes`, `data-json`, `empty-markdown`, `version-2`, `near-copy`, `near-copy-empty` | `json-file`, `json-empty`, `bytes`, `data-json`, `near-copy` (5) |
 | `count` | `json-file`, `json-empty`, `bytes`, `empty-markdown` | `json-file`, `json-empty`, `bytes` (3) |
 
 `version-2` checks all four projects, rather than a representative one.
-The readers are the production census with `--fetch-only` and `--check-no-stored-text`, compiled `loadgen replay-fetch`, the export library's `markdown` and `near-copy-replay.sh`, and a copy of coordination `count.py` beside its `window.json`.
+The readers are compiled `loadgen replay-fetch`, the export library's `markdown` and `near-copy-replay.sh`, and a copy of coordination `count.py` beside its `window.json`.
 Every reader gets a private HOME and temporary directory, this server's URL and a run-generated bearer file, with none of the caller's Dispatch configuration or other credentials.
 
 Each control removes only its reader's original attachment branch in an isolated source copy.
 The replay control builds that copy through a Go overlay; no control edits the checkout or the server's sources.
-A control must both fail the original assertion and show its reader-specific wrong output: accepted JSON text or empty text, a contaminated census guard, a leaked near-copy version, or the reader's own decoder failure.
+A control must both fail the original assertion and show its reader-specific wrong output: accepted JSON text or empty text, a leaked near-copy version, or the reader's own decoder failure.
 The count PDF fault is `UnicodeDecodeError` inside `json.load(r)`, not a required `JSONDecodeError`.
 An unexpected pass, an import or build failure, a missing case and an unrelated nonzero exit each fail the test.
 Every other original case must still pass in each control arm.

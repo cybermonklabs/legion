@@ -17,9 +17,8 @@ name: CI job envoy-go-build
 # script tests are envoy-go-checks', which a pull request runs when Bazel reaches them
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
-# Four of the job's commands run through .github/scripts/harness-pool.sh, beside its Bazel steps:
-# the pack of the release's listener archives, the Go format check, the pmdoc differential and the
-# migration lint.
+# Three of the job's commands run through .github/scripts/harness-pool.sh, beside its Bazel steps:
+# the pack of the release's listener archives, the Go format check and the migration lint.
 # Each of their steps queues its command and returns, the commands run beside each other and
 # beside the Bazel steps, no more of them at once than the runner has cores, and the step "Wait
 # for the script harnesses and judge them" before the uploads and the ci-ok report is their
@@ -33,7 +32,7 @@ name: CI job envoy-go-build
 # the later setup-go and the remaining cache restores (every pooled command inherits their PATH,
 # installed tools and caches); the operating-limits link gate, "Check that envoy-dispatch links every
 # package that declares an operating limit", after the pack and the format check are queued;
-# the migration-base step before the differential and migration lint are queued (it is the
+# the migration-base step before the migration lint is queued (it is the
 # job's one command that fetches with a depth, through .github/scripts/edited-migrations-base.sh
 # and .github/scripts/fetch-depth-if-shallow.sh, and writes GITHUB_OUTPUT, which a pooled
 # command cannot write for later steps); and every step that runs bazel, since one Bazel
@@ -66,8 +65,8 @@ on:
         description: >-
           On a workflow_dispatch run, the commit main pointed at before the push the run tests
           (ci.yaml's input of the same name, which main-bypass-check.yaml passes). The
-          migration-base step uses it as the base and hands it to the edited-migrations check,
-          the migration lint and the pmdoc differential. A dispatch on main must name it.
+          migration-base step uses it as the base and hands it to the edited-migrations check
+          and the migration lint. A dispatch on main must name it.
           A dispatch on another branch that names none compares with the branch's merge base with main.
         type: string
         required: false
@@ -100,8 +99,7 @@ jobs:
     # restoring later would overwrite its work and unpack over read-only module sources.
     # Broad changes to shared Envoy packages took 12m41s to 15m27s. The longest
     # run reached the old 15-minute job limit. Bazel tests took 177-249 s and
-    # darwin vet took 449-543 s. Half again 15m27s rounds up to 24 minutes,
-    # leaving room for the pmdoc differential's 3-minute limit.
+    # darwin vet took 449-543 s. Half again 15m27s rounds up to 24 minutes.
     timeout-minutes: 24
     env:
       JOB_TIMEOUT_MINUTES: 24 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -206,8 +204,8 @@ jobs:
       # the step's own directory and environment, beside the others and beside the Bazel steps, and
       # "Wait for the script harnesses and judge them" is their verdict and prints each one's log.
       # Each is queued after what it needs has run: the pack and the format check after the
-      # remaining cache restores, longest first, and the pmdoc differential and migration lint right
-      # after the plain step that writes their base. A multi-line script is the body of a shell
+      # remaining cache restores, longest first, and the migration lint right after the plain step
+      # that writes its base. A multi-line script is the body of a shell
       # function, pooled_<entry>, which the step exports and queues under `bash -e`, as GitHub runs
       # a step's own script: nothing of it expands before the pool runs it, and actionlint's
       # ShellCheck reads it as code (.github/ci-notes/ci.md#the-harness-pool says why).
@@ -249,35 +247,19 @@ jobs:
       # why: .github/ci-notes/ci.md#why-envoy-go-build-checks-operating-limit-declarations
       - name: Check that envoy-dispatch links every package that declares an operating limit
         run: .github/scripts/check-operating-limits-linked.sh
-      # The base the edited-migrations check, migration lint and pmdoc differential compare with:
+      # The base the edited-migrations check and migration lint compare with:
       # what this run's tree lands onto, which .github/scripts/edited-migrations-base.sh picks,
       # fetches into this checkout and prints (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against).
       # This stays a plain step: it is the job's one command that fetches with a depth
       # (edited-migrations-base.sh through fetch-depth-if-shallow.sh), and it writes GITHUB_OUTPUT
-      # for the three checks below, which a pooled command cannot write.
+      # for the checks below, which a pooled command cannot write.
       - id: migration-base
-        name: Write the migration base the edited-migrations check, migration lint and pmdoc differential compare with
+        name: Write the migration base the edited-migrations check and migration lint compare with
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
           echo "base=$base" >> "$GITHUB_OUTPUT"
-      # The pmdoc differential (gen/differential.sh): Go's reading of pmdoc's corpus against the
-      # browser editor's, the base against the head, and the head's display reads against the
-      # editor's read-only engine. A nonzero GATE count fails the step.
-      # It runs in this job because Bun is installed here and the migration-base step above
-      # fetches the base and passes it as an output. It stays a step, not a Bazel target: it
-      # builds pmdoc at a second revision from git, with the host go. The job's targets reach every
-      # file it reads (pmdoc's sources and corpus, gen/, packages/proof-editor/src), so a change to
-      # any of them runs the job and this step.
-      # Both builds compile pmdoc and its dependencies cold: GOWORK=off uses the module's own
-      # versions, which differ from the workspace's. The differential took 48 s on two CPUs;
-      # 3 minutes (--minutes 3) leaves room for the two cold compiles on a slower runner.
-      - name: Compare pmdoc's reading with the browser editor's
-        env:
-          BASE: ${{ steps.migration-base.outputs.base }}
-        run: ../../../../../.github/scripts/harness-pool.sh start --minutes 3 pmdoc-differential bash gen/differential.sh --base "$BASE" --out "$RUNNER_TEMP/pmdoc-differential" --rendering-reported
-        working-directory: packages/envoy/internal/dispatch/pmdoc
       # Squawk lints each migration the change adds under packages/envoy, and none the base already
       # holds (.github/scripts/squawk-migrations.sh says which files and in which transaction mode;
       # .squawk.toml names each rule it turns off and why). The image is .github/ci-images.yaml's

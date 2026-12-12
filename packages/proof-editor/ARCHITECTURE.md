@@ -22,7 +22,9 @@
 
 - `packages/dispatch`, the web app, which writes no class into the editor's DOM and brings each editor gap here (`packages/dispatch/ARCHITECTURE.md`).
 
-- The pmdoc fixture generator (`packages/envoy/internal/dispatch/pmdoc/gen`), whose fixtures, made with the headless engine, are what the Dispatch server's Go parser of the same documents (`packages/envoy/internal/dispatch/pmdoc`) is tested against.
+- The Dispatch server's `packages/envoy/internal/dispatch/mdengine`, which runs the engine bundle (`src/engine-bundle.ts`) in V8 for `packages/envoy/internal/dispatch/pmdoc`'s reads and writes.
+
+- The pmdoc fixture generator (`packages/envoy/internal/dispatch/pmdoc/gen`), which writes, with the headless engine, the fixtures and engine answers that pmdoc's Go tests read.
 
 ## Dependency rules
 

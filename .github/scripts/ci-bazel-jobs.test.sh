@@ -350,8 +350,8 @@ def named_paths(text, directory=None, working_dir=None):
     """Each tracked file a text names. A path built from the text's own directory (directory, for
     an action's or a script's own lines) is joined to it, so $GITHUB_ACTION_PATH/../../scripts/x.sh
     in .github/actions/a/action.yml names .github/scripts/x.sh. Where working_dir is given (a step's
-    working-directory:), a relative path is also resolved against it (so `gen/differential.sh` in
-    packages/envoy/internal/dispatch/pmdoc names packages/envoy/internal/dispatch/pmdoc/gen/differential.sh).
+    working-directory:), a relative path is also resolved against it (so `scripts/x.sh` in
+    packages/y names packages/y/scripts/x.sh).
     Any other path-like word names the longest end of it, cut at a slash, that git tracks (so
     ../../.github/scripts/x.py names .github/scripts/x.py), and a tracked dot-file at the root
     named alone names itself."""
