@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -66,11 +67,7 @@ func recordStreamPosition(ctx context.Context, tx pgx.Tx) error {
 // message, never after it. A give-up records its message's position too, so a consumer made again
 // later starts past it.
 func (p streamPosition) record(ctx context.Context, tx pgx.Tx) error {
-	if _, err := tx.Exec(ctx, `insert into consumer_positions (consumer, stream_seq, stream_time) values ($1, $2, $3)
-		on conflict (consumer) do update set
-			stream_seq = greatest(consumer_positions.stream_seq, excluded.stream_seq),
-			stream_time = greatest(consumer_positions.stream_time, excluded.stream_time)`,
-		p.consumer, int64(p.seq), p.time.Truncate(time.Microsecond)); err != nil {
+	if err := record.RecordStreamPosition(ctx, pg.FromRaw(tx, pg.ClassFacts), p.consumer, p.seq, p.time); err != nil {
 		return fmt.Errorf("record the position of durable consumer %s at stream sequence %d: %w", p.consumer, p.seq, err)
 	}
 	if !p.openFailure {
@@ -99,8 +96,10 @@ func (p *streamPosition) clearFailure(ctx context.Context, pool store.TxPool) er
 // has applied none.
 func storedStreamTime(ctx context.Context, pool store.TxPool, consumer string) (time.Time, bool, error) {
 	var at time.Time
-	err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `select stream_time from consumer_positions where consumer = $1`, consumer).Scan(&at)
+	err := readTyped(ctx, pool, func(ctx context.Context, tx pg.Tx) error {
+		var err error
+		at, err = record.StoredStreamPosition(ctx, tx, consumer)
+		return err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
@@ -109,4 +108,16 @@ func storedStreamTime(ctx context.Context, pool store.TxPool, consumer string) (
 		return time.Time{}, false, fmt.Errorf("read the stored position of durable consumer %s: %w", consumer, err)
 	}
 	return at, true, nil
+}
+
+func writeTyped(ctx context.Context, pool store.TxPool, fn func(context.Context, pg.Tx) error) error {
+	return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return fn(ctx, pg.FromRaw(tx, pg.ClassFacts))
+	})
+}
+
+func readTyped(ctx context.Context, pool store.TxPool, fn func(context.Context, pg.Tx) error) error {
+	return store.TransactWith(pg.InClass(ctx, pg.ClassFacts), pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		return fn(ctx, pg.FromRaw(tx, pg.ClassFacts))
+	})
 }
