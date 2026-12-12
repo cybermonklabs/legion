@@ -387,7 +387,7 @@ func TestPollHoldReleaseAppliesNoPositionShortOfTheTarget(t *testing.T) {
 	}
 
 	if short := positions.shortOf(target); len(short) > 0 {
-		t.Fatalf("the poll applied %d position(s) short of target %d (ack floors %v), want none: each runs a whole pass and releases nothing",
+		t.Fatalf("counted %d position(s) short of target %d (ack floors %v), want none: the poll must apply no short position while held, and the counter must omit closing positions",
 			len(short), target, short)
 	}
 	if reached := positions.count(); reached == 0 {
