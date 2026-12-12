@@ -4145,21 +4145,11 @@ func TestSubscribeHandlerLogsTheRegistrationsHostAndClientInstance(t *testing.T)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("a registration naming port 1 answered %d %s, want its 400", recorder.Code, recorder.Body.String())
 	}
-	line, ok := logtest.LineWhere(logtest.JSONLines(t, logs.String()), func(line map[string]any) bool {
-		return line["msg"] == "listener subscribe"
-	})
-	if !ok {
-		t.Fatalf("the route logged no \"listener subscribe\" line:\n%s", logs.String())
-	}
-	for key, want := range map[string]string{
+	wantRecord(t, logs.String(), "listener subscribe", map[string]any{
 		"session_id":         "ses_placed",
 		"host":               "box-a.example",
 		"client_instance_id": "0123456789abcdef0123456789abcdef",
-	} {
-		if line[key] != want {
-			t.Errorf("the \"listener subscribe\" line holds %s %#v, want %q:\n%s", key, line[key], want, logs.String())
-		}
-	}
+	})
 }
 
 // The production reading of "how many sessions are still on the core path" is taken from these
