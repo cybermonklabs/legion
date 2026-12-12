@@ -30,6 +30,9 @@ class CheckoutTest(unittest.TestCase):
         self.helper = self.runfiles / "_main/bazel/tools/with-tools.sh"
         self.helper.parent.mkdir(parents=True)
         shutil.copyfile(HERE.parent / "tools/with-tools.sh", self.helper)
+        checkout_runner = self.runfiles / "_main/bazel/sh/checkout.sh"
+        checkout_runner.parent.mkdir(parents=True)
+        shutil.copy2(HERE / "checkout.sh", checkout_runner)
         native = self.checkout / "scripts/native.py"
         native.write_text('''#!/usr/bin/env python3
 import argparse, os, pathlib, signal, sys
@@ -52,18 +55,21 @@ arguments.output.write_text(arguments.value)
         }
 
     def run_checkout(self, *arguments, tools=False, **environment):
+        command = ["bash", str(HERE / "checkout.sh")]
+        if tools:
+            command = ["bash", str(self.helper)]
+            environment["LEGION_WRAPPED_TEST"] = "_main/bazel/sh/checkout.sh"
         return subprocess.run(
-            ["bash", str(HERE / "checkout.sh"), "--in", "child", "scripts/native.py",
-             *(["--with-declared-tools"] if tools else []), *arguments],
+            [*command, "--in", "child", "scripts/native.py", *arguments],
             cwd=self.root, env={**self.environment, **environment},
             text=True, capture_output=True, timeout=10,
         )
 
-    def test_opt_in_refuses_a_missing_declared_helper_before_starting_the_native_command(self):
-        self.helper.unlink()
+    def test_tool_wrapper_refuses_a_missing_declared_executable_before_starting_the_native_command(self):
+        (self.runfiles / "_main/bazel/sh/checkout.sh").unlink()
         result = self.run_checkout(tools=True)
         self.assertEqual(result.returncode, 2)
-        self.assertIn("requires //bazel/tools:with-tools.sh in data", result.stderr)
+        self.assertIn("no runfile _main/bazel/sh/checkout.sh", result.stderr)
         self.assertFalse(self.started.exists())
 
     def test_expanded_native_values_remain_literal_instead_of_becoming_shell_syntax(self):

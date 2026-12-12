@@ -445,14 +445,14 @@ for arg in "$@"; do
   esac
 done
 [[ " $* " == *" --output=streamed_jsonproto "* ]] || exit 2
-{ IFS= read -r public; IFS= read -r inner; } < "$STUB_QUERY"
 case "$query" in
   'tests("//...")'|'set(//scripts/sessions:bun_test)')
-    printf '%s\n' "$public"
-    if [ "${STUB_INCLUDE_INNER:-false}" = true ]; then printf '%s\n' "$inner"; fi
+    jq -c 'select(.rule.name == "//scripts/sessions:bun_test" or env.STUB_INCLUDE_INNER == "true")' "$STUB_QUERY"
     ;;
-  'set(//scripts/sessions:bun_test_inner)')
-    if [ "${STUB_MISSING_INNER:-false}" != true ]; then printf '%s\n' "$inner"; fi
+  set\(*\))
+    if [ "${STUB_MISSING_INNER:-false}" != true ]; then
+      jq -c --arg query "$query" 'select(.rule.name as $name | $query[4:-1] | split(" ") | index($name))' "$STUB_QUERY"
+    fi
     ;;
   *) echo "stand-in bazel: unexpected query $query" >&2; exit 2 ;;
 esac
@@ -518,6 +518,47 @@ check "an absent referenced rule exits 2" "$(is "$status" 2)"
 check "it identifies the public rule and missing executable" \
   "$(contains "$(cat "$work/err")" "service_test //scripts/sessions:bun_test: executable //scripts/sessions:bun_test_inner is missing from bazel query")"
 check "an unresolved executable does not claim native coverage" "$(is "$list" "")"
+
+echo "case: a service-owned tool wrapper follows the declared executable, preserving public args"
+jq -sc '
+  .[0].rule.attribute |= map(if .name == "test" then .stringValue = "//scripts/sessions:bun_test_tools"
+    elif .name == "args" then .stringListValue[-1] = "scripts/sessions/__tests__/message-wait-usage.test.ts"
+    else . end)
+  | . + [{type:"RULE", rule:{name:"//scripts/sessions:bun_test_tools", ruleClass:"sh_test", attribute:[
+      {name:"srcs", type:"LABEL_LIST", stringListValue:["//bazel/tools:with-tools.sh"]},
+      {name:"data", type:"LABEL_LIST", stringListValue:["//scripts/sessions:bun_test_inner"]},
+      {name:"env", type:"STRING_DICT", stringDictValue:[
+        {key:"LEGION_WRAPPED_TEST", value:"$(rlocationpath :bun_test_inner)"}]}]}}]
+  | .[]' "$data/service-wrapper/query.jsonl" > "$work/service-tools.jsonl"
+status=0
+list=$(SERVICE_QUERY="$work/service-tools.jsonl" service_list --from-bep "$data/service-wrapper" 2> "$work/err") || status=$?
+check "nested wrappers retain readable execution evidence" "$(is "$status" 0)"
+check "the service's argument selects the native row through tools" \
+  "$(has "$list" "bun${tab}scripts/sessions/__tests__/message-wait-usage.test.ts${tab}sessions-script/sessions-script${tab}//scripts/sessions:bun_test (leg 1)")"
+check "the tool or native defaults do not broaden selection" \
+  "$(lacks "$list" "^bun${tab}scripts/sessions/__tests__/message-wait.test.ts${tab}")"
+check "neither helper is claimed as a separate execution" "$(lacks "$list" "bun_test_(inner|tools)")"
+
+echo "case: a tool-only wrapper uses its executable reference rather than arbitrary data"
+jq -c 'if .rule.name == "//scripts/sessions:bun_test" then
+  .rule.ruleClass = "sh_test"
+  | .rule.attribute = ([.rule.attribute[] | select(.name != "test")
+      | if .name == "data" then .stringListValue += ["//scripts/sessions:unrelated_test"] else . end] + [
+      {name:"srcs", type:"LABEL_LIST", stringListValue:["//bazel/tools:with-tools.sh"]},
+      {name:"env", type:"STRING_DICT", stringDictValue:[
+        {key:"LEGION_WRAPPED_TEST", value:"$(rlocationpath :bun_test_inner)"}]}])
+  else . end' "$data/service-wrapper/query.jsonl" > "$work/tool-only.jsonl"
+status=0
+list=$(SERVICE_QUERY="$work/tool-only.jsonl" service_list --from-bep "$data/service-wrapper" 2> "$work/err") || status=$?
+check "a tool-only public result resolves its native tests" "$(is "$status:$(count "$list" "^bun${tab}")" "0:2")"
+check "the tool-only helper is not an execution" "$(lacks "$list" "bun_test_inner")"
+jq -c 'if .rule.name == "//scripts/sessions:bun_test" then
+  .rule.attribute |= map(select(.name != "env")) else . end' \
+  "$work/tool-only.jsonl" > "$work/tool-no-reference.jsonl"
+status=0
+list=$(SERVICE_QUERY="$work/tool-no-reference.jsonl" service_list --from-bep "$data/service-wrapper" 2> "$work/err") || status=$?
+check "tool data cannot substitute for a missing executable reference" "$(is "$status" 2)"
+check "a missing tool executable reference claims no coverage" "$(is "$list" "")"
 
 # --------------------------------------------------------------------------------- --compare
 

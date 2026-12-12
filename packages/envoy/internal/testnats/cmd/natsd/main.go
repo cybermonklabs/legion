@@ -4,6 +4,13 @@
 // runtime, so neither script can run the NATS image. e2e-refill.sh also stops, kills and restarts
 // it under a running listener, and a restart reads back the JetStream store the directory holds.
 //
+// With -core-only it disables JetStream and keeps core NATS publish/subscribe; that mode cannot
+// be combined with -envoy-stream or -callout-keys.
+//
+// With -envoy-stream it provisions ENVOY_NOTIFICATIONS with one replica and no byte limit
+// after NATS accepts connections. Wait for "natsd: provisioned ENVOY_NOTIFICATIONS" before
+// starting a client that needs the stream. -envoy-stream cannot be used with -callout-keys.
+//
 // With -callout-keys <dir> it runs the configuration testnats.StartWithCallout runs instead, on
 // options of its own, so it keeps nats-server's short first PING as a deployed hub does: every
 // client but the auth service's own user is sent to the auth service (packages/envoy/scripts/
@@ -29,6 +36,12 @@
 // stack's server takes the address and the port while this one is down. Nothing removes such a
 // claim's file: once the script has exited the address is free, and the next claim on this machine
 // sweeps the file. Off Linux the address is 127.0.0.1, which every server there shares.
+//
+// With no -a, -claim-dir <directory> selects the registry for both claiming and releasing
+// addresses; an empty value keeps testport.ClaimDir(). On Linux the directory must be owned by
+// the current user with mode 0700 and is created with that mode when absent. It changes neither
+// -claim-for ownership nor the rule that natsd releases only its own claim. An explicit -a
+// bypasses the registry.
 package main
 
 import (
@@ -49,6 +62,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // readyPace is how often the wait for the server to accept connections asks again; it bounds
@@ -79,6 +93,7 @@ func run(args []string) error {
 func runWithContext(ctx context.Context, args []string, ready func(*natsserver.Server)) error {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
+	envoyStream := flags.Bool("envoy-stream", false, "provision the Envoy notification stream before reporting it ready")
 	claimFor := flags.Int("claim-for", 0, "with no -a, claim the address for this process id (a script's own, which outlasts a restart) rather than for natsd's own; the claim is free once that process exits, and a later claim sweeps its file")
 	claimDir := flags.String("claim-dir", "", "keep address claims in this owned directory instead of the shared claim directory")
 	coreOnly := flags.Bool("core-only", false, "run core NATS without JetStream")
@@ -93,6 +108,12 @@ func runWithContext(ctx context.Context, args []string, ready func(*natsserver.S
 	}
 	if *coreOnly && *calloutDir != "" {
 		return fmt.Errorf("-core-only cannot be combined with -callout-keys")
+	}
+	if *envoyStream && *calloutDir != "" {
+		return errors.New("-envoy-stream cannot be used with -callout-keys")
+	}
+	if *envoyStream && *coreOnly {
+		return errors.New("-envoy-stream cannot be used with -core-only")
 	}
 	host, release, err := listenHost(opts.Host, *claimFor, *claimDir)
 	if err != nil {
@@ -122,7 +143,16 @@ func runWithContext(ctx context.Context, args []string, ready func(*natsserver.S
 		close(stopped)
 	}()
 	// Cancellation is already armed before Start, so it also stops a server still reading its
-	// JetStream store. The readiness wait exits when that server shuts down.
+	// JetStream store. Every return waits for shutdown before releasing the address claim.
+	defer srv.WaitForShutdown()
+	defer srv.Shutdown()
+	go func() {
+		select {
+		case <-ctx.Done():
+			srv.Shutdown()
+		case <-stopped:
+		}
+	}()
 	go srv.Start()
 	accepted := make(chan struct{})
 	go func() {
@@ -137,20 +167,33 @@ func runWithContext(ctx context.Context, args []string, ready func(*natsserver.S
 	}()
 	select {
 	case <-accepted:
+		if *envoyStream {
+			config, err := testnatsstream.Provision([]string{srv.ClientURL()}, testnatsstream.Settings{
+				Replicas: 1, Environment: testnats.SeedOnly(""),
+			})
+			if err != nil {
+				return err
+			}
+			fmt.Printf("natsd: provisioned %s\n", config.Name)
+		}
 		if ready != nil {
 			ready(srv)
 		}
 		select {
 		case <-ctx.Done():
 		case <-stopped:
+			if ctx.Err() != nil {
+				return nil
+			}
 			return fmt.Errorf("the server on %s:%d shut down unexpectedly", opts.Host, opts.Port)
 		}
 	case <-ctx.Done():
 	case <-stopped:
+		if ctx.Err() != nil {
+			return nil
+		}
 		return fmt.Errorf("the server on %s:%d shut down before it accepted a connection", opts.Host, opts.Port)
 	}
-	srv.Shutdown()
-	srv.WaitForShutdown()
 	return nil
 }
 

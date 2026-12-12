@@ -204,6 +204,7 @@ PYTHON_UNITTEST = "//bazel/sh:python-unittest.sh"
 HARNESS_RUNNER = "//bazel/sh:harness.sh"
 CHECKOUT_RUNNER = "//bazel/sh:checkout.sh"
 JOB_STEPS = "//bazel/sh:job-steps.sh"
+WITH_TOOLS_RUNNER = "//bazel/tools:with-tools.sh"
 RUNNERS = {BUN_RUNNER, PYTHON_UNITTEST, HARNESS_RUNNER, CHECKOUT_RUNNER, JOB_STEPS}
 
 BUN_FILE = re.compile(r"\.test\.tsx?$")
@@ -885,9 +886,9 @@ def from_run(directory, checkout):
 def query_rules(text):
     """Requested rules and their native executable views, from streamed Bazel query records.
 
-    service_test's test attribute names its executable; its own args are what svcinit runs,
-    not the inner test's defaults. Referenced rules supply source/runfiles evidence only:
-    fetching one must not add it to the requested or executed label set.
+    service_test's test attribute and with_tools_test's LEGION_WRAPPED_TEST name their executable.
+    Each wrapper forwards its own effective args, not its inner test's defaults. Referenced
+    rules supply evidence only; fetching one never adds a requested or executed label.
     """
     def read(query):
         found = {}
@@ -897,12 +898,20 @@ def query_rules(text):
             if target.get("type") != "RULE" or not rule:
                 continue
             attributes = {a["name"]: a for a in rule.get("attribute", [])
-                          if a["name"] in ("srcs", "data", "args", "test")}
+                          if a["name"] in ("srcs", "data", "args", "test", "env")}
             record = {"kind": rule.get("ruleClass"), **{
                 key: attributes.get(key, {}).get("stringListValue", []) for key in ("srcs", "data", "args")
             }}
             if record["kind"] == "service_test":
                 record["test"] = attributes.get("test", {}).get("stringValue")
+            elif record["srcs"] == [WITH_TOOLS_RUNNER]:
+                environment = {entry["key"]: entry["value"]
+                               for entry in attributes.get("env", {}).get("stringDictValue", [])}
+                selected = re.fullmatch(r"\$\(rlocationpath ([^)]+)\)", environment.get("LEGION_WRAPPED_TEST", ""))
+                reference = selected[1] if selected else None
+                if reference and reference.startswith(":"):
+                    reference = rule["name"].partition(":")[0] + reference
+                record["test"] = reference
             found[rule["name"]] = record
         return found
 
@@ -912,11 +921,11 @@ def query_rules(text):
         while True:
             missing = {}
             for label, rule in loaded.items():
-                if rule["kind"] != "service_test":
+                if "test" not in rule:
                     continue
                 reference = rule["test"]
                 if not reference:
-                    raise Failed(f"service_test {label} has no test executable reference")
+                    raise Failed(f"{rule['kind']} {label} has no test executable reference")
                 if reference not in loaded:
                     missing[reference] = label
             if not missing:
@@ -925,7 +934,7 @@ def query_rules(text):
             absent = sorted(set(missing) - fetched.keys())
             if absent:
                 reference = absent[0]
-                raise Failed(f"service_test {missing[reference]}: executable {reference} is missing from bazel query")
+                raise Failed(f"{loaded[missing[reference]]['kind']} {missing[reference]}: executable {reference} is missing from bazel query")
             loaded.update(fetched)
     except bazel_patterns.QueryFailed as error:
         raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
@@ -934,13 +943,14 @@ def query_rules(text):
 
     def executable(label, chain=()):
         if label in chain:
-            raise Failed("cyclic service_test executable reference: " + " -> ".join((*chain, label)))
+            raise Failed("cyclic test executable reference: " + " -> ".join((*chain, label)))
         if label not in resolved:
             rule = loaded[label]
-            if rule["kind"] != "service_test":
+            if "test" not in rule:
                 resolved[label] = (label, rule)
             else:
                 native_label, native = executable(rule["test"], (*chain, label))
+                rule["executable_labels"] = [rule["test"], *loaded[rule["test"]].get("executable_labels", [])]
                 resolved[label] = (native_label, {
                     **native,
                     "args": rule["args"],
@@ -949,7 +959,7 @@ def query_rules(text):
         return resolved[label]
 
     for label, rule in rules.items():
-        if rule["kind"] == "service_test":
+        if "test" in rule:
             rule["native_label"], rule["native"] = executable(label)
     return rules
 
@@ -994,9 +1004,9 @@ def checkout_command(rule):
 def holds(label, rule, modes, checkout):
     """(kind, test) of each test the target holds, under each (tags, race) its unit runs it."""
     kind = rule["kind"]
-    if kind == "service_test":
+    if kind == "service_test" or rule["srcs"] == [WITH_TOOLS_RUNNER]:
         if "native" not in rule:
-            raise Failed(f"service_test {label} has no resolved test executable evidence")
+            raise Failed(f"{kind} {label} has no resolved test executable evidence")
         return holds(rule["native_label"], rule["native"], modes, checkout)
     srcs, data, args = rule["srcs"], rule["data"], rule["args"]
     files = [path for path in (path_of(item) for item in srcs + data) if path]

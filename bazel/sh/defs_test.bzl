@@ -2,7 +2,7 @@
 
 load("@bazel_skylib//lib:unittest.bzl", "TOOLCHAIN_TYPE", "asserts", "unittest")
 load("//bazel/go:services.bzl", "NON_GO_SCRUBBED_SERVICE_VARS", "SERVICES", "non_go_service_env", "non_go_service_env_error", "service_env")
-load(":defs.bzl", "test_tags")
+load("//bazel/tools:defs.bzl", "test_tags")
 
 # Match the Go macro unit tests: Skylib's test rule has no data attribute, so put the pins in
 # its runfiles through a private attribute and the DefaultInfo returned by _end.

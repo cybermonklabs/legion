@@ -418,7 +418,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--run_under=//bazel/tools:with_tools",
         "--test_env=DISPATCH_E2E_LEGACY_WEB_DIST",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
@@ -536,7 +535,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--run_under=//bazel/tools:with_tools",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
@@ -580,7 +578,6 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
-        "--run_under=//bazel/tools:with_tools",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
@@ -1409,7 +1406,7 @@
       "execution": "bazel",
       "command": "test",
       "startup_flags": ["--host_jvm_args=-Xmx1g"],
-      "flags": ["--config=race", "--test_timeout=4200", "--run_under=//bazel/tools:with_tools"],
+      "flags": ["--config=race", "--test_timeout=4200"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race-api.yaml",
         "job": "envoy-go-race-api-legs",
@@ -1798,7 +1795,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--run_under=//bazel/tools:with_tools"],
+      "flags": [],
       "executor": {
         "workflow": ".github/workflows/ci-job-pi-legion.yaml",
         "job": "pi-legion",

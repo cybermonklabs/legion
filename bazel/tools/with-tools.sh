@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Resolve tool_attributes' runfiles, then replace this process with the test.
-# Only a suite's own flags select this wrapper; tests without tool env pass through.
+# The program of with_tools_test: resolve declared tools and replace this process with the
+# executable named by LEGION_WRAPPED_TEST, with this target's arguments.
 set -euo pipefail
 
 runfiles=${TEST_SRCDIR:-${RUNFILES_DIR:-}}
@@ -78,4 +78,7 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
     publish "$LEGION_BUN_CHECKOUT_INSTALL" "$root"
 fi
 
-exec "$@"
+# exec preserves XML_OUTPUT_FILE, standard output and the working directory.
+wrapped=$(resolve "${LEGION_WRAPPED_TEST:?with_tools_test names the wrapped test in LEGION_WRAPPED_TEST}")
+unset LEGION_WRAPPED_TEST
+exec "$wrapped" "$@"

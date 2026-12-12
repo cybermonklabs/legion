@@ -175,6 +175,7 @@ class GoWorkspaceProxyTest(unittest.TestCase):
                    GOWORK=str(self.seed / "go.work"), GOENV=str(self.case / "untrusted-go-env"),
                    GOTOOLCHAIN="auto", GOPROXY="https://invalid.example,direct", GOPRIVATE="*", GONOPROXY="*")
         env.update(overrides)
+        env["LEGION_WRAPPED_TEST"] = "go"
         return subprocess.run(["bash", str(HERE / "with-tools.sh"), *args], cwd=checkout, env=env,
                               capture_output=True, text=True, timeout=120)
 
@@ -196,16 +197,16 @@ class GoWorkspaceProxyTest(unittest.TestCase):
                                    capture_output=True, text=True, timeout=120)
         self.assertNotEqual(unwrapped.returncode, 0, unwrapped.stdout)
         self.assertIn("legion_invalid_experiment", unwrapped.stderr)
-        result = self.runtime(copied / MEMBERS[0], "go", "build", "-overlay", str(overlay), "-o", str(binary), "./cmd")
+        result = self.runtime(copied / MEMBERS[0], "build", "-overlay", str(overlay), "-o", str(binary), "./cmd")
         self.assertEqual(result.returncode, 0, result.stderr)
         ran = subprocess.run([str(binary)], check=True, capture_output=True, text=True)
         self.assertEqual(ran.stderr.strip(), "depenvoyoverlay")
-        result = self.runtime(copied, "go", "list", "-m", "all")
+        result = self.runtime(copied, "list", "-m", "all")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("example.com/dep v1.1.0", result.stdout)
-        result = self.runtime(copied / MEMBERS[0], "go", "test", "-overlay", str(overlay), "./cmd")
+        result = self.runtime(copied / MEMBERS[0], "test", "-overlay", str(overlay), "./cmd")
         self.assertEqual(result.returncode, 0, result.stderr)
-        result = self.runtime(copied, "go", "env", "GOWORK", "GOCACHE", "GOMODCACHE", "GOTOOLCHAIN", "GOPROXY", "GONOPROXY")
+        result = self.runtime(copied, "env", "GOWORK", "GOCACHE", "GOMODCACHE", "GOTOOLCHAIN", "GOPROXY", "GONOPROXY")
         self.assertEqual(result.returncode, 0, result.stderr)
         values = result.stdout.splitlines()
         self.assertEqual(values[0], str(copied / "go.work"))
@@ -235,7 +236,7 @@ class GoWorkspaceProxyTest(unittest.TestCase):
         thread.start()
         try:
             network = f"http://127.0.0.1:{server.server_port}"
-            result = self.runtime(self.workspace, "go", "mod", "download", "example.com/absent@v1.0.0",
+            result = self.runtime(self.workspace, "mod", "download", "example.com/absent@v1.0.0",
                                   GOPROXY=network + ",direct", HTTP_PROXY=network, HTTPS_PROXY=network, NO_PROXY="")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("example.com/absent/@v/v1.0.0", result.stderr)

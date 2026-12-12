@@ -296,7 +296,7 @@ def prepared_native_target(label, rule, coverage, checkout, rows, native):
         return False
     if label in {f"//.github/ci/jobs:{name}_steps" for name in native}:
         return True
-    if rule["kind"] == "service_test":
+    if "native" in rule:
         label, rule = rule["native_label"], rule["native"]
     command = coverage.checkout_command(rule)
     if command is not None and ("native-command", command) in rows:
@@ -821,12 +821,24 @@ ALWAYS_RUN_STEPS = {
 }
 
 
+def wrapper_declarations_query(unheld, population, coverage):
+    """Unassigned tests and assigned wrappers, whose exact executable edges the reader follows."""
+    runner = re.escape(coverage.WITH_TOOLS_RUNNER)
+    return (
+        f"let population = {population} in set({' '.join(sorted(unheld))}) + "
+        'kind("service_test", $population) + '
+        rf'attr(srcs, "^\[{runner}\]$", $population)'
+    )
+
+
 def every_test_target_in_a_unit():
     units = ci_units()
     expressions = [f"tests({expression(entry['patterns'])})" for job in units.values() for entry in job.values()]
     if not expressions:
         problems.append(".github/ci/configurations.json names no configured population")
         return
+    # Only a wrapper's declared executable is held by the public target. A test in arbitrary
+    # data is an input, not another execution; query_rules follows the exact executable chain.
     population = " + ".join(expressions)
     unheld, error = query(f"tests(//...) except ({population})")
     if unheld is None:
@@ -836,16 +848,16 @@ def every_test_target_in_a_unit():
     unheld = set(unheld)
     # Read assigned wrappers too, not just the labels left outside the configured populations.
     # query_rules follows only their test edges and refuses missing executable declarations.
-    wrappers = f'kind("service_test", ({population}))'
-    rules = coverage.query_rules(f"set({' '.join(sorted(unheld))}) + {wrappers}") if unheld else {}
-    executables = {rule["test"] for rule in rules.values() if rule["kind"] == "service_test"}
+    rules = coverage.query_rules(wrapper_declarations_query(unheld, population, coverage)) if unheld else {}
+    executables = {rule["test"] for rule in rules.values() if "test" in rule}
     native_held = {
         label for label in unheld - executables
         if label in rules and prepared_native_target(label, rules[label], coverage, checkout, native_rows, native)
     }
     wrapped_held = {
-        rule["native_label"] for label, rule in rules.items()
-        if rule["kind"] == "service_test" and (label not in unheld or label in native_held)
+        executable for label, rule in rules.items()
+        if "native" in rule and (label not in unheld or label in native_held)
+        for executable in rule["executable_labels"]
     }
     for label in sorted(unheld - native_held - wrapped_held):
         held = ALWAYS_RUN_STEPS.get(label)
@@ -878,7 +890,7 @@ def service_wrapper_unit_coverage():
         unheld = {public, inner, orphan} - ({public} if configured else set())
         patterns = [public] if configured else ["//.github/ci/jobs:fixture_steps"]
         expressions = f"tests({expression(patterns)})"
-        declaration_query = f"set({' '.join(sorted(unheld))}) + kind(\"service_test\", ({expressions}))"
+        declaration_query = wrapper_declarations_query(unheld, expressions, coverage)
         by_label = {record["rule"]["name"]: record for record in evidence}
 
         def query_records(text, output):
@@ -933,6 +945,42 @@ def service_wrapper_unit_coverage():
         if attr["name"] == "test":
             attr["stringValue"] = orphan
     control("only the actual executable edge counts", other_edge, True, {inner})
+
+    tool_records = deepcopy(records)
+    tool_rule = tool_records[0]["rule"]
+    tool_rule["ruleClass"] = "sh_test"
+    tool_rule["attribute"] = [
+        attr for attr in tool_rule["attribute"] if attr["name"] != "test"
+    ] + [
+        {"name": "srcs", "stringListValue": [coverage.WITH_TOOLS_RUNNER]},
+        {"name": "env", "stringDictValue": [
+            {"key": "LEGION_WRAPPED_TEST", "value": f"$(rlocationpath {inner})"},
+        ]},
+    ]
+    control("assigned tool wrapper", tool_records, True, {orphan})
+    control("unassigned tool wrapper", tool_records, False, {public, inner, orphan})
+    control("missing tool wrapper", tool_records[1:], True, {inner, orphan})
+    control("missing tool executable", [tool_records[0], tool_records[2]], True, set(),
+            refused=f"executable {inner} is missing from bazel query")
+
+    no_tool_reference = deepcopy(tool_records)
+    no_tool_reference[0]["rule"]["attribute"] = [
+        attr for attr in no_tool_reference[0]["rule"]["attribute"] if attr["name"] != "env"]
+    control("missing tool test edge", no_tool_reference, True, set(),
+            refused=f"sh_test {public} has no test executable reference")
+
+    malformed_tool_reference = deepcopy(tool_records)
+    for attr in malformed_tool_reference[0]["rule"]["attribute"]:
+        if attr["name"] == "env":
+            attr["stringDictValue"][0]["value"] = inner
+    control("malformed tool test edge", malformed_tool_reference, True, set(),
+            refused=f"sh_test {public} has no test executable reference")
+
+    other_tool_edge = deepcopy(tool_records)
+    for attr in other_tool_edge[0]["rule"]["attribute"]:
+        if attr["name"] == "env":
+            attr["stringDictValue"][0]["value"] = f"$(rlocationpath {orphan})"
+    control("only the actual tool executable edge counts", other_tool_edge, True, {inner})
 
     # A native fallback matches the wrapper's effective command, not its executable's defaults.
     native_records = deepcopy(records)

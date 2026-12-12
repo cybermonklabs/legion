@@ -74,17 +74,17 @@ Without either opt-in, `tests3` keeps its container route.
 
 ## Declared tools and service inputs
 
-`//bazel/tools:defs.bzl` exports `tool_attributes(names)`, returning `data` and `env` for a target.
-Merge those fields into the target and put `--run_under=//bazel/tools:with_tools` in that suite's Bazel flags.
-The wrapper is not a global setting.
-The Go `go_test` and `go_test_part`, shell `harness_test` and `step_test`, and Bun `bun_test` and `bun_script_test` macros accept `tools = [...]` and merge those fields for the caller.
-When `data` is omitted, a Go part with no `tools` drops only data added solely for its base target's tools and keeps caller-owned data.
-A part naming tools keeps the base data.
-Explicit `data` replaces inherited data, with the package's `all_files`, `//:bazel_pins` and the part's own tool data added.
-Tool activation is never inherited; each part activates only the tools it names.
-Service-wrapped Go bases keep the same part-data rules and service wrapper; inherited attributes come from the inner Go test, except tags from the public target.
-Declaring `tools` supplies runfiles and environment metadata; the suite must still pass `--run_under=//bazel/tools:with_tools` to activate them, or a checkout harness passes `--with-declared-tools` immediately after its script.
-That `bazel/sh/checkout.sh` option runs the declared `//bazel/tools:with-tools.sh` runfile around the unchanged native command; the database-skips, callout-check and Stage 1 targets use it so the job's outer Go CPU recorder remains in place.
+`with_tools_test(name, test, tools)` in `//bazel/tools:defs.bzl` makes an `sh_test` that resolves the named tools and execs the wrapped test with the public target's arguments.
+Its runfiles include the wrapped test, caller `data` and `tool_attributes(names).data`.
+The Go `go_test` and `go_test_part`, shell `harness_test` and `step_test`, and Bun `bun_test` and `bun_script_test` macros accept `tools = [...]` and compose this executor for the caller.
+No `--run_under` tool flag is needed; a job's existing CPU recorder remains outside the target.
+The public wrapper carries `args`, `env`, `env_inherit`, tags, size, timeout, flakiness and shard count.
+The inner Go test retains its source, caller data and run attributes, with `manual` as its only tag when it has no services.
+The executor sets `GO_TEST_RUN_FROM_BAZEL=1` for Go binaries so their working directory remains the package's runfiles directory.
+A Go part reads inherited attributes from that inner test and tags from the public target, except `daily-compare`, which each part declares itself.
+Omitted `data` inherits caller-owned base data; explicit `data` replaces it, with the package's `all_files` and `//:bazel_pins` added.
+Tools belong to the wrapper, not the base Go declaration, so each part activates only the tools it names.
+Service-owning targets start their services first, then run the same tool executor before the native command.
 The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`, `omp_release` and `postgresql`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
@@ -118,7 +118,7 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
   Downloads occur only during repository materialization; no second version or URL lock table is maintained.
   Targets still declare their own source and overlay inputs.
 
-  With `--run_under=//bazel/tools:with_tools`, `LEGION_TOOL_DIRS` resolves `LEGION_GO_WORKSPACE_PROXY` from the proxy's `ROOT` runfile to its directory.
+  The shared executor resolves `LEGION_GO_WORKSPACE_PROXY` from the proxy's `ROOT` runfile to its directory.
   The wrapper selects only that `file://` proxy, sets `GOTOOLCHAIN=local`, `GOENV=off` and `GOSUMDB=off`, and clears private/direct-proxy exemptions.
   Each invocation gets a fresh writable `GOMODCACHE` and `GOPATH` under `TEST_TMPDIR`, outside the real checkout.
   An existing writable `GOCACHE` remains a derived action cache; otherwise the wrapper gives it a directory under the same temporary root.
@@ -153,7 +153,7 @@ The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`
   Default installer users still discard the archive.
   `@omp_release` copies those local bytes without downloading, extracting or repacking them, checks their SHA-256 against the worker Dockerfile and reads the release layout from `.omp-pin`.
   A missing archive or a digest mismatch fails repository materialization before native tests.
-  `with_tools` supplies its declared release directory as a percent-encoded `SKILL_SCENARIOS_OMP_RELEASES=file://…` URI, including spaces, reserved characters and non-ASCII path bytes.
+  The shared executor supplies its declared release directory as a percent-encoded `SKILL_SCENARIOS_OMP_RELEASES=file://…` URI, including spaces, reserved characters and non-ASCII path bytes.
   The rig still verifies the selected OMP binary against the original archive through that existing seam.
   Native developer runs without this tool keep their existing release source and installer behavior.
 
@@ -166,7 +166,9 @@ Tool declaration alone does not install or start a service.
 The CI configuration accepts `LEGION_RUNNER_TOOLS`, `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` as test inputs.
 `setup-bazel` writes the runner identity with the one Go runtime-input writer.
 The configured `bazel-test` action has no named-service identity inputs; forwarding prepared service identities through it remains pending.
-Direct callers can use the same Go writer for service identities.
+Direct callers can use the same Go writer for service identities, either as assignments or with `services --bazelrc <absolute-path>`.
+The latter writes `test:ci --test_env=NAME=value` lines atomically; pass the file with `bazel --bazelrc=<absolute-path> test --config=ci`.
+An `env_inherit` value would override that file, so the API targets inherit only `LEGION_RUNNER_TOOLS`, not either service key.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
 `LEGION_RUNNER_TOOLS` also covers native shell utilities (including `env`, `id`, `timeout`, `realpath`, `cat` and `tail`), `jj`, Node, tmux, the `LEGION_TEST_OMP` executable and dedicated install payload, Python and libpq, and stable Docker engine settings including its build commit.
@@ -184,7 +186,7 @@ The optional `setup-bazel` input `require-tools` takes space-separated tool name
 For a target-owned container, `runtime-inputs services --docker-images-json '{"judge":"example/judge@sha256:<64 lowercase hex digits>"}'` inspects the pinned platform image and hashes its configuration defaults.
 Combine it with `--settings-json '{"judge":{"cpus":"2","memory":"4g","read_only":true}}'` to include run settings under the same logical name; supply no credentials or connection addresses.
 The configured action does not accept `docker-images` or service-settings inputs.
-Shared named-service identity wiring and scheduled cache-enabled/fresh comparisons await the shared tool's published interface.
+The shared writer and two-BEP comparator are available; configured named-service wiring and scheduled comparison registration remain pending.
 
 The Go, shell and Bun test macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
 No target currently uses that opt-out.
@@ -287,17 +289,14 @@ Score starts no server and keeps its 1,000,000-ms guard.
 Before an owning non-Go target's runner starts, the wrapper sets known unowned job-service variables to empty strings unless the caller explicitly sets those unowned variables in `env`.
 Caller `env` cannot replace a service-owned variable, including an alias or a default variable that aliases replaced.
 `env_inherit` cannot override an owned or scrubbed service variable.
-The shared wrapper puts caller, service and declared-tool environment variables only on the public target; `$(rlocationpath)` values resolve against its declared `data`.
+The public service wrapper owns caller and service environment variables and merges the tool executable's `RunEnvironmentInfo` once.
+Caller `$(rlocationpath)` values resolve against the public wrapper's declared `data`; the tool executable supplies its own runfiles and environment.
 Bun `before` scripts pass unchanged when `service_test` owns the environment.
 Without services, `sh_test` expands Make variables, so the Bun macro doubles script dollars for that expansion.
 
 Service ownership and tool activation are separate.
 For example, `services = ["postgres"]` starts a server, while `tools = ["postgresql"]` declares the client programs a test may run.
-A suite using those tools activates the shared helper through `checkout.sh --with-declared-tools` or passes:
-
-```sh
-bazel test --run_under=//bazel/tools:with_tools //path/to/package:test_target
-```
+Declaring those tools activates the shared executor automatically.
 
 ### Native NATS fixtures
 
@@ -317,6 +316,8 @@ Startup, client reads and removal use the budgets documented in `nats-server.ts`
 JetStream remains enabled by default, and `-store_dir` selects its persistent store as before.
 `-core-only` disables JetStream while retaining core NATS publish/subscribe.
 Combining `-core-only` with `-callout-keys` is refused.
+`-envoy-stream` provisions `ENVOY_NOTIFICATIONS` before it prints the provisioning-ready line.
+It cannot be combined with `-core-only` or `-callout-keys`.
 The services `//bazel/nats:server` and `//bazel/nats:server_core` select the default and core-only modes, respectively.
 
 `-claim-dir <directory>` selects the directory used to claim and release an automatically chosen loopback address when `-a` is absent.

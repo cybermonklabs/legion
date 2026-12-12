@@ -44,6 +44,7 @@ class OmpReleaseTest(unittest.TestCase):
         runfiles = self.root / "runfiles with spaces #?% caf\u00e9\n"
         self.output = runfiles / "omp" / "releases"
         relative = self.materialize()
+        (runfiles / "bash").symlink_to("/bin/bash")
         environment = {
             **os.environ,
             "TEST_SRCDIR": str(runfiles),
@@ -53,10 +54,11 @@ class OmpReleaseTest(unittest.TestCase):
             "LEGION_OMP_RELEASES": "omp/releases/ROOT",
             "LEGION_CHECKOUT_STATE_TOOL": "",
             "LEGION_BUN_CHECKOUT_INSTALL": "",
+            "LEGION_WRAPPED_TEST": "bash",
         }
         result = subprocess.run(
             [
-                "bash", str(Path(__file__).with_name("with-tools.sh")), "bash", "-c",
+                "bash", str(Path(__file__).with_name("with-tools.sh")), "-c",
                 'exec curl --fail --silent --show-error "$SKILL_SCENARIOS_OMP_RELEASES/$1"',
                 "archive-uri", str(relative),
             ],

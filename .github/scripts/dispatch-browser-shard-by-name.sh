@@ -15,7 +15,7 @@ out="$RUNNER_TEMP/bazel-test/$job-shard-$shard"
 mkdir -p "$out"
 legacy_flags=()
 [ "$lane" != full ] || legacy_flags+=(--test_env=DISPATCH_E2E_LEGACY_WEB_DIST)
-bazel test --config=ci --run_under=//bazel/tools:with_tools \
+bazel test --config=ci \
   "${legacy_flags[@]}" --test_env=DISPATCH_E2E_PG_CONNECTIONS \
   --test_env=GITHUB_WORKSPACE --test_env=RUNNER_TEMP --test_env=PLAYWRIGHT_BROWSERS_PATH \
   --test_env=LC_ALL --test_env=LANG --nozip_undeclared_test_outputs \

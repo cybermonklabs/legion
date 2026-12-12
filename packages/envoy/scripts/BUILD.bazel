@@ -249,14 +249,12 @@ harness_test(
     name = "database_skips_test",
     timeout = "long",
     src = "database-skips.test.sh",
-    args = ["--with-declared-tools"],
     checkout = True,
     data = [
         ":database_skips_go_srcs",
         ":files",
         "//:go_work",
         "//bazel:bazel_patterns.py",
-        "//bazel/tools:with-tools.sh",
         "//packages/envoy/cmd/cipherd:all_files",
         "//packages/envoy/internal/cipher/api:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
@@ -277,14 +275,14 @@ harness_test(
 
 # The packages database-skips.test.sh's cases run go test over: their go_test targets, each of
 # which holds its test files, its library and every package both import (their visibility names
-# this package).
+# this package). The API's is api_test_inner, the go_test its api_test runs with its tools.
 go_srcs(
     name = "database_skips_go_srcs",
     testonly = True,
     deps = [
         "//packages/envoy/cmd/cipherd:cipherd_test",
         "//packages/envoy/internal/cipher/api:api_test",
-        "//packages/envoy/internal/dispatch/api:api_test",
+        "//packages/envoy/internal/dispatch/api:api_test_inner",
         "//packages/envoy/internal/fold:fold_test",
         "//packages/envoy/internal/holdrecord:holdrecord_test",
     ],
@@ -719,7 +717,6 @@ harness_test(
     timeout = "long",
     src = "callout-check.sh",
     args = [
-        "--with-declared-tools",
         "--binaries",
         "$${TEST_SRCDIR}/_main/packages/envoy/scripts/callout-binaries",
         "--nats-claim-dir",
@@ -729,7 +726,6 @@ harness_test(
     data = [
         ":callout_binaries",
         ":files",
-        "//bazel/tools:with-tools.sh",
         "//scripts/e2e/lib:all_files",
     ],
     services = ["postgres"],

@@ -1,6 +1,5 @@
 load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "step_test")
-load("//bazel/tools:defs.bzl", "tool_attributes")
 
 # The package's `test` script is four `bun run`s, and each is a target of this file: the
 # contracts build (the harness lane's `before`), the web lane (bun_test), the sign-out file's lane
@@ -290,11 +289,11 @@ _CI_IDENTITY = [
 # (.github/ci-notes/dispatch-browser.md#the-third-lane-references).
 _SHARDS = 6
 
-_SHARD_TOOLS = tool_attributes([
+_SHARD_TOOLS = [
     "bun",
     "bun_checkout",
     "postgresql",
-])
+]
 
 [
     step_test(
@@ -310,7 +309,7 @@ _SHARD_TOOLS = tool_attributes([
             "$${DISPATCH_E2E_PG_CONNECTIONS}",
             str(_SHARDS),
         ],
-        data = _SHARD_TOOLS.data + [
+        data = [
             ":e2e_data",
             "//:dispatch_browser_runtime_inputs",
             "//.github/scripts:dispatch-browser-samples.sh",
@@ -321,13 +320,13 @@ _SHARD_TOOLS = tool_attributes([
             "//scripts/e2e/lib:process-tree.sh",
         ],
         directory = "packages/dispatch",
-        env = _SHARD_TOOLS.env,
         env_inherit = _CI_IDENTITY,
         tags = [
             "cpu:4",
             "external",
             "no-sandbox",
         ],
+        tools = _SHARD_TOOLS,
     )
     for lane in [
         "full",
@@ -344,7 +343,8 @@ _SHARD_TOOLS = tool_attributes([
 [
     step_test(
         name = "e2e_" + project.replace("-", "_"),
-        timeout = "moderate",
+        # why: .github/ci-notes/dispatch-browser.md#alone-budget
+        timeout = "long" if project == "chromium-alone" else "moderate",
         command = [
             "../../.github/scripts/dispatch-browser-alone-suite.sh",
             project,
