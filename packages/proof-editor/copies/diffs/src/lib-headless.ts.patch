@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-headless.ts
 +++ b/src/lib-headless.ts
-@@ -13,131 +13,360 @@
+@@ -13,131 +13,361 @@
   * `createProofEditor`'s own shape.
   */
  
@@ -34,6 +34,7 @@
 +import type { Options as RemarkStringifyOptions } from "remark-stringify";
  import remarkStringify from "remark-stringify";
  import { unified } from "unified";
++import { registerAssembly } from "./assembly-identity.js";
 +import { autolinkHandlers } from "./autolink-address.js";
 +import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 +import { dispatchMarkHandler } from "./dispatch-marks.js";
@@ -463,11 +464,14 @@
    const serializer = SerializerState.create(
      schema as never,
      serializeProcessor as never
-@@ -147,21 +376,28 @@ export async function createHeadlessProof(
+@@ -147,21 +377,31 @@ export async function createHeadlessProof(
      return serializer(doc);
    };
  
 -  return { schema, parseMarkdown, serializeMarkdown };
++  // A browser check reads which assembly the live editor's parse and write belong to
++  // (./assembly-identity.ts).
++  registerAssembly(serializeMarkdown, options);
 +  return { schema, parseMarkdown, parseSyntax, serializeMarkdown };
  }
  
