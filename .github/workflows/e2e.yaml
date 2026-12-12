@@ -46,6 +46,11 @@ on:
         description: The scripts/e2e proof to run, with or without its .sh (child-adoption, say)
         type: string
         required: true
+      race:
+        description: Build the proof's daemon test driver with the Go race detector
+        type: boolean
+        required: false
+        default: false
   pull_request:
     types: [labeled]
   schedule:
@@ -235,6 +240,9 @@ jobs:
           EVIDENCE_VARIABLE: ${{ matrix.evidence_variable }}
         run: |
           set -o pipefail
+          if [ '${{ inputs.race }}' = 'true' ]; then
+            export LEGION_E2E_RACE=1
+          fi
           mkdir -p "$EVIDENCE_DIR"
           if [ -n "$EVIDENCE_VARIABLE" ]; then
             export "$EVIDENCE_VARIABLE=$EVIDENCE_DIR"
