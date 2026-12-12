@@ -4,6 +4,7 @@ package deliveryrank
 // from outside this package: the API imports this package, so only an outside test can serve it.
 var (
 	WalkRankColumns = walkRankColumns
+	WalkStatuses    = walkStatuses
 	ReadRankInputs  = readRankInputs
 	AdvancedKeys    = advancedKeys
 )

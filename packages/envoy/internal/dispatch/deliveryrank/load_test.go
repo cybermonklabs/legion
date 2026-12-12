@@ -252,24 +252,28 @@ func snapshot(t *testing.T, db *store.Store) pgx.Tx {
 	return tx
 }
 
+// walkFixture is the walk's projects and issues: REV-1 waits under its parent REV-3, and REV-5
+// waits on REV-2, lending its P0 to it.
+const walkFixture = `insert into projects (key, name, default_assignee) values ('REV', 'Revision', 'alice'), ('OTH', 'Other', 'alice');
+	insert into project_rank_orders (project_key, rank_order) values ('REV', 'priority_first');
+	insert into issues (key, project_key, number, title, created_by, rank, priority, status) values
+	  ('REV-1', 'REV', 1, 'subject', '{"kind":"user","id":"alice"}', 'b', null, 'todo'),
+	  ('REV-2', 'REV', 2, 'other candidate', '{"kind":"user","id":"alice"}', 'c', 2, 'todo'),
+	  ('REV-3', 'REV', 3, 'parent', '{"kind":"user","id":"alice"}', 'd', 1, 'todo'),
+	  ('REV-4', 'REV', 4, 'another parent', '{"kind":"user","id":"alice"}', 'e', 3, 'todo'),
+	  ('REV-5', 'REV', 5, 'dependent lender', '{"kind":"user","id":"alice"}', 'f', 0, 'todo'),
+	  ('OTH-1', 'OTH', 1, 'dependent elsewhere', '{"kind":"user","id":"alice"}', 'a', 0, 'todo');
+	update issues set parent_key = 'REV-3' where key = 'REV-1';
+	insert into issue_links (issue_key, kind, target_key) values ('REV-5', 'blocked_by', 'REV-2')`
+
 // walkRankColumns walks every column of the tables the load reads: the issues, the projects and
 // the rank setting (TestEveryRankInputAdvancesItsRevision). It changes each column on a fixture
 // and loads the decision's inputs before and after. A change that moves what the load orders by
-// must advance the revision of an issue or a project of the read. A blocked_by link added and
-// removed, from each of its two issues, must too. The walk must see rank, priority, status and
-// parent_key move the inputs, so a walk that changes nothing fails.
+// must advance the revision of the issue or the project it changed. A blocked_by link added and
+// removed, from each of its two issues, must advance its dependent's. The walk must see rank,
+// priority, status and parent_key move the inputs, so a walk that changes nothing fails.
 func walkRankColumns(t *testing.T, db *store.Store) {
-	seed(t, db, `insert into projects (key, name, default_assignee) values ('REV', 'Revision', 'alice'), ('OTH', 'Other', 'alice');
-		insert into project_rank_orders (project_key, rank_order) values ('REV', 'priority_first');
-		insert into issues (key, project_key, number, title, created_by, rank, priority, status) values
-		  ('REV-1', 'REV', 1, 'subject', '{"kind":"user","id":"alice"}', 'b', null, 'todo'),
-		  ('REV-2', 'REV', 2, 'other candidate', '{"kind":"user","id":"alice"}', 'c', 2, 'todo'),
-		  ('REV-3', 'REV', 3, 'parent', '{"kind":"user","id":"alice"}', 'd', 1, 'todo'),
-		  ('REV-4', 'REV', 4, 'another parent', '{"kind":"user","id":"alice"}', 'e', 3, 'todo'),
-		  ('REV-5', 'REV', 5, 'dependent lender', '{"kind":"user","id":"alice"}', 'f', 0, 'todo'),
-		  ('OTH-1', 'OTH', 1, 'dependent elsewhere', '{"kind":"user","id":"alice"}', 'a', 0, 'todo');
-		update issues set parent_key = 'REV-3' where key = 'REV-1';
-		insert into issue_links (issue_key, kind, target_key) values ('REV-5', 'blocked_by', 'REV-2')`)
+	seed(t, db, walkFixture)
 	ctx := t.Context()
 	// Each table's row the walk changes, and the revision key that row's change must advance.
 	where := map[string]string{"issues": "key = 'REV-1'", "projects": "key = 'REV'", "project_rank_orders": "project_key = 'REV'"}
@@ -281,8 +285,8 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 	tasks := change{set: "tasks_done = 1, tasks_total = 2, tasks_version = 1"}
 	changes := map[string]change{
 		"issues.parent_key": {set: "parent_key = 'REV-4'"}, "issues.priority": {set: "priority = 0"}, "issues.rank": {set: "rank = 'a0'"},
-		// A candidate's own status orders nothing; a lender's does: a finished dependent lends no priority.
-		"issues.status": {set: "status = 'done'", where: "key = 'REV-5'", owner: "issue REV-5"},
+		// A blocker's status moves the inputs: a finished blocker takes no priority from its dependents.
+		"issues.status": {set: "status = 'done'", where: "key = 'REV-2'", owner: "issue REV-2"},
 		"issues.number": {set: "number = 1000"}, "issues.created_by": {set: `created_by = '{"kind":"user","id":"bob"}'`},
 		"issues.search":     {set: "search = to_tsvector('simple', 'walk')"},
 		"issues.claimed_by": claim, "issues.claimed_at": claim,
@@ -381,6 +385,40 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 					name, !reflect.DeepEqual(added, removed), advanced, dependent)
 			}
 		}()
+	}
+}
+
+// walkStatuses moves REV-2, which the load reads and which blocks REV-5, which it also reads,
+// through the statuses Dispatch writes, one after another (TestEveryRankInputAdvancesItsRevision).
+// The load reads of a status only whether it is done (closureQuery, the prerequisites, the
+// lenders): a move between two unfinished statuses moves no input and advances no revision, and a
+// move into or out of done moves the inputs, since a finished blocker takes no priority from its
+// dependents, and advances REV-2's revision alone.
+func walkStatuses(t *testing.T, db *store.Store) {
+	seed(t, db, walkFixture)
+	ctx := t.Context()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	for _, step := range []struct {
+		status string
+		moves  bool
+	}{{"in_progress", false}, {"needs_review", false}, {"done", true}, {"todo", true}} {
+		before, beforeRevisions := readRankInputs(t, tx, "REV", []string{"REV-1", "REV-2", "REV-4"})
+		if _, err := tx.Exec(ctx, `update issues set status = $1 where key = 'REV-2'`, step.status); err != nil {
+			t.Fatalf("set REV-2 %s: %v", step.status, err)
+		}
+		after, afterRevisions := readRankInputs(t, tx, "REV", []string{"REV-1", "REV-2", "REV-4"})
+		moved, advanced := !reflect.DeepEqual(before, after), advancedKeys(beforeRevisions, afterRevisions)
+		if step.moves && (!moved || !slices.Equal(advanced, []string{"issue REV-2"})) {
+			t.Errorf("REV-2 to %s: inputs moved %t, the revisions of %v advanced; want both, the revision of issue REV-2 alone",
+				step.status, moved, advanced)
+		}
+		if !step.moves && (moved || len(advanced) != 0) {
+			t.Errorf("REV-2 to %s: inputs moved %t, the revisions of %v advanced; want neither", step.status, moved, advanced)
+		}
 	}
 }
 

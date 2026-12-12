@@ -32,6 +32,7 @@ import (
 // one, so the second half can see a revision move.
 func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 	t.Run("columns", func(t *testing.T) { deliveryrank.WalkRankColumns(t, storetest.Open(t)) })
+	t.Run("statuses", func(t *testing.T) { deliveryrank.WalkStatuses(t, storetest.Open(t)) })
 	t.Run("dispatch writers", func(t *testing.T) {
 		db := storetest.Open(t)
 		handler := serveDispatch(t, db)
