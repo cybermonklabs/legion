@@ -32,10 +32,7 @@ import (
 func appliedFactKinds(t *testing.T) []string {
 	t.Helper()
 	kinds := map[string]bool{}
-	bySource := map[string]map[string]bool{
-		"../workflow/engine.go": {},
-		"admit.go":              {},
-	}
+	bySource := map[string]map[string]bool{}
 	collect := func(file, receiver, function string) {
 		t.Helper()
 		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
@@ -64,6 +61,9 @@ func appliedFactKinds(t *testing.T) []string {
 				for _, typ := range types {
 					if sel, ok := typ.(*ast.SelectorExpr); ok && sel.X.(*ast.Ident).Name == "intake" {
 						kinds[sel.Sel.Name] = true
+						if bySource[file] == nil {
+							bySource[file] = map[string]bool{}
+						}
 						bySource[file][sel.Sel.Name] = true
 					}
 				}
@@ -81,8 +81,8 @@ func appliedFactKinds(t *testing.T) []string {
 		list = append(list, kind)
 	}
 	sort.Strings(list)
-	// Each scan must retain its own known kinds, including those the other scan also finds.
-	// A deliberate removal from a handler needs the corresponding baseline update.
+	// Each scan must find exactly its own baseline, including kinds the other scan also finds.
+	// Add a new handled kind to its scan's list; remove a deliberately dropped one from that list.
 	baselines := map[string]string{
 		"../workflow/engine.go": `
 			BackwardMove BasePush BasisChangesRead CatchUpApplied CheckBound CheckLookEnded CheckReport
@@ -107,9 +107,15 @@ func appliedFactKinds(t *testing.T) []string {
 		if len(actual) == 0 {
 			t.Fatalf("%s fact-kind scan found no kinds", file)
 		}
-		for _, kind := range strings.Fields(baseline) {
+		known := strings.Fields(baseline)
+		for _, kind := range known {
 			if !actual[kind] {
-				t.Fatalf("%s fact-kind scan lost %s", file, kind)
+				t.Fatalf("%s fact-kind scan lost %s: take it off that scan's baseline only if the handler no longer handles it", file, kind)
+			}
+		}
+		for kind := range actual {
+			if !slices.Contains(known, kind) {
+				t.Fatalf("%s fact-kind scan found %s, which its baseline lacks: add it", file, kind)
 			}
 		}
 	}
