@@ -135,8 +135,6 @@ func (t *typedTx) admit(s Statement) error {
 		return errNoClass
 	case s.err != nil:
 		return s.err
-	case t.readOnly && s.kind == KindWrite:
-		return fmt.Errorf("%w: %s", ErrStatementClass, s.kind)
 	default:
 		return nil
 	}
