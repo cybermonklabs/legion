@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# The `prepack` of both Oh My Pi plugins (packages/pi-envoy, packages/pi-legion), and the one place
-# that says which of the repository's skills/ each ships. npm and bun run `prepack` with the package
+# The `prepack` of both Oh My Pi plugins (packages/pi-envoy, packages/pi-legion), which says which
+# of the repository's skills/ each ships: a pi-envoy skill joins the list in `plugin` below, and a
+# Legion skill joins a row of packages/pi-shared/src/role-skills.json, which `plugin` reads for
+# pi-legion. npm and bun run `prepack` with the package
 # root as the working directory, so the manifest is $PWD/package.json: the script reads the plugin's
 # name and its one extension entry from there, builds that entry into dist/, writes the notices of
-# every package the bundle inlines, stages its skills into dist/skills (`omp.skills`; `postpack`
-# removes them), and takes group and other write from every shipped path, whatever the umask.
+# every package the bundle inlines, stages its skills into dist/skills (pi-envoy's `omp.skills`,
+# pi-legion's `legion.skills`; `postpack` removes them), and takes group and other write from every
+# shipped path, whatever the umask.
 #
 #   scripts/pi-plugin-prepack.sh                                    as a plugin's prepack
 #   scripts/pi-plugin-prepack.sh --stage-skills <package name> <dest dir>
@@ -16,7 +19,7 @@
 # tarball (`files` ships dist/ only), so the script refuses any other list, naming the one it found
 # and the one it requires.
 #
-# The partition lives here, keyed by package name, rather than in a manifest field the daemon's
+# The partition is keyed by package name here, rather than in a manifest field the daemon's
 # boot gate would then have to know: the Envoy plugin ships what every session uses, the reviewer's
 # pair among them since both harnesses install it, the Legion plugin what a Legion pane's
 # prompts load. The two lists must partition skills/ exactly, which
@@ -38,16 +41,14 @@ plugin() {
   @sjawhar/pi-envoy)
     entry=envoy
     skills=(
-      agent-secrets approval-review asd-ste100 dispatch dispatch-first dispatch-writing-specs
-      envoy outside-message plain-words thermonuclear-code-quality thermonuclear-deep-review
+      agent-secrets asd-ste100 asking-well dispatch-first dispatch-writing-specs
+      envoy plain-words thermonuclear-code-quality thermonuclear-deep-review using-dispatch
     )
     ;;
   @sjawhar/pi-legion)
     entry=legion
-    skills=(
-      legion-architect legion-controller legion-oracle legion-retro legion-worker
-      simplify-settled-diff
-    )
+    mapfile -t skills < <(jq -r '[.[] | objects | .legion] | add | unique | .[]' "$root/packages/pi-shared/src/role-skills.json")
+    [ "${#skills[@]}" -gt 0 ] || refuse "no Legion skill is named in $root/packages/pi-shared/src/role-skills.json"
     ;;
   *)
     refuse "unknown plugin package '$1'; the plugins this script packs are @sjawhar/pi-envoy and @sjawhar/pi-legion"
@@ -67,6 +68,7 @@ stage_skills() {
   done
 }
 
+command -v jq >/dev/null 2>&1 || refuse "jq is required"
 if [ "${1:-}" = --stage-skills ]; then
   [ $# -eq 3 ] || refuse "usage: $me --stage-skills <package name> <dest dir>"
   name=$2
@@ -77,7 +79,7 @@ fi
 [ $# -eq 0 ] || refuse "usage: $me (as a plugin's prepack, from its root) | $me --stage-skills <package name> <dest dir>"
 
 [ -f package.json ] || refuse "no package.json in $PWD; run from a plugin's root, as npm and bun run prepack"
-command -v jq >/dev/null 2>&1 || refuse "jq is required"
+
 name=$(jq -r '.name' package.json)
 plugin "$name"
 required="[\"dist/$entry.js\"]"
@@ -90,13 +92,21 @@ fi
 # argument would describe only the last bundle, so each gets its own here.
 metafiles=$(mktemp -d)
 trap 'rm -rf "$metafiles"' EXIT
+# The packages this tarball carries whole (`bundledDependencies`, and every package they depend
+# on): no bundle inlines them, so each one's licence is named to the notices by its manifest, and
+# their modes are set below. A list that cannot be made refuses the pack.
+bun "$root/scripts/bundled-dependencies.ts" "$PWD" >"$metafiles/bundled" ||
+  refuse "could not list the packages $name's tarball bundles (scripts/bundled-dependencies.ts)"
+mapfile -d '' -t bundled <"$metafiles/bundled"
+notice_inputs=()
+for dir in "${bundled[@]}"; do notice_inputs+=(--input "$dir/package.json"); done
 if [ "$name" = "@sjawhar/pi-envoy" ]; then
   bun build extensions/envoy.ts --outdir dist --target bun --format esm --external @oh-my-pi/pi-ai --external @oh-my-pi/pi-coding-agent --external @oh-my-pi/pi-tui --external @oh-my-pi/pi-utils --metafile="$metafiles/envoy.json"
   "$root/packages/envoy-client/scripts/build-dispatch-cli.sh" dist "$metafiles/dispatch.json"
-  bun "$root/scripts/third-party-notices.ts" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
+  bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/envoy.json" "$metafiles/dispatch.json" dist/THIRD_PARTY_NOTICES
 else
   bun run build --metafile="$metafiles/extension.json"
-  bun "$root/scripts/third-party-notices.ts" "$metafiles/extension.json" dist/THIRD_PARTY_NOTICES
+  bun "$root/scripts/third-party-notices.ts" "${notice_inputs[@]}" "$metafiles/extension.json" dist/THIRD_PARTY_NOTICES
 fi
 rm -rf dist/skills
 stage_skills dist/skills
@@ -121,3 +131,11 @@ for shipped in "${listed[@]}"; do
   [ -e "$shipped" ] || refuse "$name's files entry \"$shipped\" is not a path in $PWD; list only paths that exist, so their packed modes can be set"
 done
 chmod -R go-w,a+rX -- "${listed[@]}" "${always[@]}"
+# The packages this tarball carries whole (`bundled`, above) ship with the modes they have in the
+# install store, which `files` does not name and the loop above therefore does not reach. Each
+# loses group and other write here too, so the published modes of a community skill's files and its
+# scripts are the same whoever packs. The store is this checkout's own, and the change only drops
+# write for others.
+if [ "${#bundled[@]}" -gt 0 ]; then
+  chmod -R go-w,a+rX -- "${bundled[@]}"
+fi
