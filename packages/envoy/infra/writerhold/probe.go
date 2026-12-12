@@ -110,15 +110,16 @@ func (op *Operator) probeToken() (string, error) {
 
 // dialProbe dials url once, presenting token as the probe's credential in CONNECT's password
 // (natscred.ServiceUser), and answers the dial's error: nil when the server admitted it, one
-// wrapping nats.ErrAuthorization when it refused it. Only Probe and the probe's first run read it;
-// a test's probeDial stands in for it.
+// wrapping nats.ErrAuthorization when it refused it. url may list several servers joined by
+// commas, as the held-row probe gives the hub's client URLs. Only Probe and the probe's first run
+// read it; a test's probeDial stands in for it.
 func (op *Operator) dialProbe(ctx context.Context, url, token string) error {
 	if op.probeDial != nil {
 		return op.probeDial(ctx, url, token)
 	}
 	timeout := ProbeTimeout
 	options := probeOptions(token, timeout)
-	dialer, observed := op.observer.Options(dialobserve.Probe, []string{url}, timeout)
+	dialer, observed := op.observer.Options(dialobserve.Probe, connectURLs(url), timeout)
 	options = append(options, observed...)
 	nc, err := nats.Connect(url, options...)
 	dialer.Connected(err)
@@ -126,6 +127,19 @@ func (op *Operator) dialProbe(ctx context.Context, url, token string) error {
 		nc.Close()
 	}
 	return err
+}
+
+// connectURLs are the servers nats.Connect dials for url: its comma-separated parts, each trimmed
+// of spaces, the empty ones left out (nats.go's processUrlString). The probe's observer checks
+// these exact initial URLs.
+func connectURLs(url string) []string {
+	var urls []string
+	for part := range strings.SplitSeq(url, ",") {
+		if part = strings.TrimSpace(part); part != "" {
+			urls = append(urls, part)
+		}
+	}
+	return urls
 }
 
 func probeOptions(token string, timeout time.Duration) []nats.Option {

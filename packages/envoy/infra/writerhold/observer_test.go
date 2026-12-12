@@ -114,34 +114,41 @@ type observedTestResult struct {
 	result  dialobserve.Result
 }
 
-// This runs the real two dial sites against a local nats-server. Its controls are
-// removing either dial hook, ending at a queued reconnect callback, or ignoring
-// the refused handshake: each loses a required window or its exact server answer.
+// This runs the real two dial sites against local nats-servers. Its controls are
+// removing either dial hook, ending at a queued reconnect callback, ignoring the
+// refused handshake, or giving the probe's observer the comma-joined URL list the
+// held-row probe dials as one URL: each loses a required window or its exact
+// server answer.
 func TestDialObserverRecordsRealReconnectAndRefusedAuthorization(t *testing.T) {
 	ctx := rowContext(t)
 	// The accepted token is made at run time: the test needs a token the server admits, not a
 	// particular one.
 	accepted := strings.ReplaceAll(t.Name(), "/", "-")
-	opts := &natsserver.Options{Host: "127.0.0.1", Port: -1, NoSigs: true, NoLog: true,
-		Users: []*natsserver.User{{Username: natscred.ServiceUser, Password: accepted}}}
-	srv, err := natsserver.NewServer(opts)
-	if err != nil {
-		t.Fatal(err)
+	start := func() (*natsserver.Server, string) {
+		opts := &natsserver.Options{Host: "127.0.0.1", Port: -1, NoSigs: true, NoLog: true,
+			Users: []*natsserver.User{{Username: natscred.ServiceUser, Password: accepted}}}
+		srv, err := natsserver.NewServer(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		go srv.Start()
+		t.Cleanup(func() { srv.Shutdown(); srv.WaitForShutdown() })
+		if !srv.ReadyForConnections(30 * time.Second) {
+			t.Fatal("server did not start")
+		}
+		u, err := url.Parse(srv.ClientURL())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return srv, u.Host
 	}
-	go srv.Start()
-	t.Cleanup(func() { srv.Shutdown(); srv.WaitForShutdown() })
-	if !srv.ReadyForConnections(30 * time.Second) {
-		t.Fatal("server did not start")
-	}
-	u, err := url.Parse(srv.ClientURL())
-	if err != nil {
-		t.Fatal(err)
-	}
+	srv, host := start()
+	other, otherHost := start()
 	results := make(chan observedTestResult, 32)
 	events := make(chan dialobserve.Event, 32)
 	var mu sync.Mutex
 	active := false
-	observer := &dialobserve.Observer{Addresses: map[string]struct{}{u.Host: {}}}
+	observer := &dialobserve.Observer{Addresses: map[string]struct{}{host: {}, otherHost: {}}}
 	observer.Start = func(a dialobserve.Attempt) func(dialobserve.Result) {
 		mu.Lock()
 		if active {
@@ -240,13 +247,18 @@ waitReconnect:
 		}
 		break
 	}
-	if err := op.dialProbe(ctx, srv.ClientURL(), "refused"); !errors.Is(err, nats.ErrAuthorization) {
+	// The held-row probe dials the hub's client URLs joined by commas (probeRefused); each dial
+	// of that list is a window of its own, at a declared address.
+	if err := op.dialProbe(ctx, srv.ClientURL()+","+other.ClientURL(), "refused"); !errors.Is(err, nats.ErrAuthorization) {
 		t.Fatalf("probe result: %v", err)
 	}
 	for {
 		probe := next()
 		if probe.attempt.Kind != dialobserve.Probe {
 			continue
+		}
+		if probe.attempt.Unattributed != "" || (probe.attempt.Address != host && probe.attempt.Address != otherHost) {
+			t.Fatalf("unobserved probe dial: %+v", probe)
 		}
 		if probe.result.Answer != dialobserve.AnswerError || probe.result.Error == "" || probe.attempt.Connection == initial.attempt.Connection {
 			t.Fatalf("refused probe: %+v", probe)
