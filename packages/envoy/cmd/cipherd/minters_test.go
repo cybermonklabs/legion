@@ -170,7 +170,9 @@ func TestRequestMachineMintsAnAzureLoginAtTheLocalStacksStandInCluster(t *testin
 	)
 	cluster := secretstest.NewKubernetes(t, secretstest.KubernetesOptions{Issuer: issuer})
 	machine := newRequestMachine(config.Config{
-		Secrets: awsSecretsConfig(t, policytest.Prefix), AzureLoginSecret: "AZURE_LOGIN", AzureIssuer: issuer,
+		Secrets:                       awsSecretsConfig(t, policytest.Prefix),
+		PolicyConfiguration:           policy.Configuration{AzureLoginSecret: "AZURE_LOGIN"},
+		AzureIssuer:                   issuer,
 		AirlockTestKubernetesAddress:   cluster.Address,
 		AirlockTestKubernetesTokenFile: cluster.TokenFile,
 		AirlockTestKubernetesCAFile:    cluster.CAFile,
