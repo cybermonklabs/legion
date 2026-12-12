@@ -709,6 +709,10 @@ python3 .github/scripts/storage_hold_proofs.py topology --head <head>
 python3 .github/scripts/storage_hold_proofs.py lower --head <head>
 ```
 
+Use `--checkout <repository>` to read the requested head from another local repository.
+That repository must contain the requested head and its `.github/go-legs.yaml` blob.
+The default is the current directory.
+
 | CLI mode | Check ID |
 |---|---|
 | `topology` | `storage-v-held-topology` |
@@ -722,8 +726,12 @@ Each command reads each test from the record of the job that runs it at that hea
 
 Each named test must read one pass, with no failure and no skip.
 An absent, skipped or failed test, or a missing run, record or events file, exits nonzero.
+Native file counts include the events parsed before any refusal.
 No record stands for another.
-The `--run`, `--evidence` and `--offline` options work as they do for `writer_hold_proofs.py` above, and an offline exit 0 is a parser check, not CI proof.
+The `--run`, `--evidence` and `--offline` options work as they do for `writer_hold_proofs.py` above.
+Offline exit 0 reports `evidence_kind: "offline-parser-check"`, `state: "parser-passed"` and `ci_proof: false`.
+It is a parser check, not CI proof.
+The reader refuses a nonempty `--evidence` directory with a JSON verdict and changes none of its contents.
 
 ## Stated residuals
 

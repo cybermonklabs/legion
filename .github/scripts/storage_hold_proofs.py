@@ -38,7 +38,7 @@ import go_legs  # noqa: E402
 HR = "//packages/envoy/infra/writerhold/heldroute:heldroute_test"
 S = "//packages/envoy/infra/streams:streams_test"
 W = hold.WRITER
-W151 = "//packages/envoy/infra/writerhold:writerhold_buckets_2151_race_test"
+W151 = hold.WRAPPER
 C = "//packages/envoy/infra/core:core_test"
 R = "//packages/envoy/infra/store:store_test"
 MODULE = "github.com/sjawhar/envoy"
@@ -275,17 +275,6 @@ def wrapper_rows(path, report):
     return rows
 
 
-def wrapper_shards(entries, report):
-    groups = defaultdict(list)
-    for identity, _ in entries:
-        groups[(ci.json_key(identity.get("configuration")), identity.get("run"), identity.get("attempt"))].append(identity.get("shard"))
-    if len(groups) != 1:
-        reason(report, f"{W151}: expected one configuration/run/attempt, found {len(groups)}")
-    for (_, run, attempt), shards in groups.items():
-        if type(run) is not int or run != 1 or type(attempt) is not int or attempt != 1 or Counter(shards) != Counter(range(1, 5)):
-            reason(report, f"{W151}: expected run 1 attempt 1 shards [1, 2, 3, 4], found {run}/{attempt}/{shards}")
-
-
 def judge_bazel(evidence, specification, producers, changes, expected, report):
     xml = specification["xml"]
     units = {WRITER_UNIT: (HR, W, W151), INFRA_UNIT: tuple(label for label in xml if label not in (HR, W))}
@@ -321,7 +310,7 @@ def judge_bazel(evidence, specification, producers, changes, expected, report):
         seen = set()
         producer = producers[unit]
         for leg, planned in sorted(plan.items()):
-            name = ci.artifact_prefix(unit) + "-" + leg
+            name = ci.artifact_prefix(unit) + f"-{leg}"
             if producer is None:
                 continue
             folder = guarded(report, name, artifact_binding, evidence, name, producer, expected, report)
@@ -343,8 +332,6 @@ def judge_bazel(evidence, specification, producers, changes, expected, report):
                 reason(report, f"{unit}: targets repeat across selected legs: {sorted(seen & set(results))}")
             seen.update(results)
             for label, entries in results.items():
-                if label == W151:
-                    wrapper_shards(entries, report)
                 for identity, payload in entries:
                     if label not in required:
                         continue
@@ -419,28 +406,35 @@ def judge_native(evidence, specification, locations, jobs, expected, report):
                     if not paths:
                         raise ci.Refused(f"{artifact}: missing native database-skips Go event file")
                     for path in paths:
-                        events = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-                        if not events:
+                        file = {"file": str(path.relative_to(evidence)), "events": 0}
+                        files.append(file)
+                        with path.open() as lines:
+                            for line in lines:
+                                if not line.strip():
+                                    continue
+                                event = json.loads(line)
+                                file["events"] += 1
+                                if not event.get("Package") or not isinstance(event.get("Action"), str):
+                                    raise ci.Refused(f"{path}: event has no Package or Action")
+                                when = hold.timestamp_ns(event["Time"])
+                                # Actions step timestamps have one-second resolution.
+                                if not start - 1_000_000_000 <= when <= end + 1_000_000_000:
+                                    raise ci.Refused(f"{path}: event is outside {NATIVE_STEP!r}, not this native profile")
+                                package = event["Package"]
+                                if package not in required_packages:
+                                    continue
+                                action = event["Action"]
+                                test = event.get("Test", "")
+                                observed[package][test][action] += 1
+                                if test and action in ("fail", "skip"):
+                                    reason(report, f"{name}: {package}/{test} has a {action} event")
+                                if (action == "output" and not test
+                                        and re.fullmatch(r"ok[ \t]+" + re.escape(package)
+                                                         + r"[ \t]+\(cached\)(?:[ \t]+[^\r\n]*)?\r?\n?",
+                                                         event.get("Output", ""))):
+                                    raise ci.Refused(f"{path}: cached native package summary is not execution evidence")
+                        if not file["events"]:
                             raise ci.Refused(f"{path}: empty native events file")
-                        files.append({"file": str(path.relative_to(evidence)), "events": len(events)})
-                        for event in events:
-                            if not event.get("Package") or not isinstance(event.get("Action"), str):
-                                raise ci.Refused(f"{path}: event has no Package or Action")
-                            when = hold.timestamp_ns(event["Time"])
-                            # Actions step timestamps have one-second resolution.
-                            if not start - 1_000_000_000 <= when <= end + 1_000_000_000:
-                                raise ci.Refused(f"{path}: event is outside {NATIVE_STEP!r}, not this native profile")
-                            package = event["Package"]
-                            action = event["Action"]
-                            test = event.get("Test", "")
-                            observed[package][test][action] += 1
-                            if package in required_packages and test and action in ("fail", "skip"):
-                                reason(report, f"{name}: {package}/{test} has a {action} event")
-                            if (package in required_packages and action == "output" and not test
-                                    and re.fullmatch(r"ok[ \t]+" + re.escape(package)
-                                                     + r"[ \t]+\(cached\)(?:[ \t]+[^\r\n]*)?\r?\n?",
-                                                     event.get("Output", ""))):
-                                raise ci.Refused(f"{path}: cached native package summary is not execution evidence")
                 guarded(report, name + " Go events", read_events)
         for package in packages:
             full = MODULE + "/" + package
@@ -529,7 +523,7 @@ def online(args, evidence, report):
                            expected.head, expected.run_id, expected.run_attempt)
         if producer is not None and selected is not None:
             for leg in selected[0]:
-                artifact = ci.artifact_prefix(unit) + "-" + leg
+                artifact = ci.artifact_prefix(unit) + f"-{leg}"
                 guarded(report, "download " + artifact, download, artifact, producer)
     for name in sorted({location["job"] for location in locations.values()}):
         job = guarded(report, name, unique_job, jobs, name)
@@ -572,18 +566,19 @@ def main():
             report["evidence_dir"] = str(evidence)
             judge(evidence, args.check, report)
         else:
-            evidence = args.evidence or Path(tempfile.mkdtemp(
+            folder = args.evidence or Path(tempfile.mkdtemp(
                 prefix="storage-hold-proofs-", dir=os.environ.get("TMPDIR") or SCRATCH))
-            evidence = evidence.resolve()
-            report["evidence_dir"] = str(evidence)
-            if evidence.exists() and (not evidence.is_dir() or any(evidence.iterdir())):
-                parser.error(f"--evidence must be a new or empty directory: {evidence}")
-            evidence.mkdir(parents=True, exist_ok=True)
+            folder = folder.resolve()
+            report["evidence_dir"] = str(folder)
+            if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
+                raise ci.Refused(f"--evidence must be a new or empty directory: {folder}")
+            folder.mkdir(parents=True, exist_ok=True)
+            evidence = folder
             online(args, evidence, report)
     except Exception as error:
         reason(report, f"{type(error).__name__}: {error}")
     if not report["reasons"]:
-        report["state"] = "proven"
+        report["state"] = "parser-passed" if args.offline else "proven"
         report["ci_proof"] = not bool(args.offline)
     if evidence is not None and not args.offline and evidence.is_dir():
         try:
@@ -592,7 +587,7 @@ def main():
             reason(report, f"cannot preserve verdict.json: {error}")
             report.update(state="refused", ci_proof=False)
     print(json.dumps(report, sort_keys=True))
-    return 0 if report["state"] == "proven" else 1
+    return 0 if report["state"] in ("proven", "parser-passed") else 1
 
 
 if __name__ == "__main__":

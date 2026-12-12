@@ -232,7 +232,10 @@ func fileImports(file *ast.File) map[string]string {
 // names.
 func TestTheTopologyDeclaresEveryStoreEnvoyNames(t *testing.T) {
 	t.Parallel()
-	e := evaluator{module + "/topology": constantsOf(goFiles(t, ".", false))}
+	e := evaluator{
+		module + "/topology":   constantsOf(goFiles(t, ".", false)),
+		module + "/cievidence": constantsOf(goFiles(t, filepath.Join(moduleRoot, "cievidence"), false)),
+	}
 	sources := []struct {
 		dir       string
 		recursive bool

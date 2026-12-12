@@ -630,6 +630,21 @@ harness_test(
     ],
 )
 
+# Job test: storage held-route parser verdicts, named populations and streamed native events.
+harness_test(
+    name = "storage_hold_proofs_test",
+    src = "storage-hold-proofs.test.sh",
+    data = [
+        "ci_unit_results.py",
+        "go_build_tags.py",
+        "go_legs.py",
+        "storage_hold_proofs.py",
+        "test-lib.sh",
+        "writer_hold_proofs.py",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
 # Job test: ci-ok's verdict and measured producer/receipt placement.
 harness_test(
     name = "ci_ok_test",

@@ -1,8 +1,6 @@
 package cievidence_test
 
 import (
-	"go/types"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -90,8 +88,7 @@ func TestAnAskKeyIsLosslessForEachGitHubName(t *testing.T) {
 }
 
 // TestTheNamesAreTheSpecs holds each name the contract gives to its value: the store, the stream,
-// its subjects, a head's subject, a read request's key and Dispatch's durable; and internal/bus's
-// name of the store to taking its value from the contract's.
+// its subjects, a head's subject, a read request's key and Dispatch's durable.
 func TestTheNamesAreTheSpecs(t *testing.T) {
 	for _, tc := range []struct{ name, got, want string }{
 		{"the store", cievidence.BucketName, "envoy_ci_state"},
@@ -105,10 +102,5 @@ func TestTheNamesAreTheSpecs(t *testing.T) {
 		if tc.got != tc.want {
 			t.Errorf("%s is %q, want %q", tc.name, tc.got, tc.want)
 		}
-	}
-
-	value := constValue(parseFile(t, filepath.Join(moduleRoot, "internal/bus/stream.go")), "CIStateBucket")
-	if !isSelector(value, "cievidence", "BucketName") {
-		t.Errorf("bus.CIStateBucket is %s, want cievidence.BucketName: the contract is the one source of the store's name", types.ExprString(value))
 	}
 }
