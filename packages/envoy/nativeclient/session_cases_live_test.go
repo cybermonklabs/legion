@@ -99,11 +99,12 @@ func (c *tappedConn) Write(b []byte) (int, error) {
 	return n, err
 }
 
-// wireMessage is one message a connection carried: its subject, and its body, the payload after any
-// headers.
+// wireMessage is one message a connection carried: its subject, its reply subject ("" for none),
+// its headers as they crossed ("" for none), and its body, the payload after any headers.
 type wireMessage struct {
-	subject string
-	body    []byte
+	subject, reply string
+	header         string
+	body           []byte
 }
 
 // messagesOf is every message the tapped connections carried the way sent says (what the session
@@ -141,7 +142,24 @@ func readMessages(stream []byte) []wireMessage {
 		}
 		fields := strings.Fields(string(stream[:end]))
 		stream = stream[end+2:]
-		if len(fields) < 3 || !slices.Contains([]string{"PUB", "HPUB", "MSG", "HMSG"}, strings.ToUpper(fields[0])) {
+		verb := ""
+		if len(fields) > 0 {
+			verb = strings.ToUpper(fields[0])
+		}
+		// A PUB line names its subject, an optional reply and its size, and an HPUB line a header
+		// size before the size; a MSG or HMSG line names a subscription id before its reply.
+		var least, replyAt int
+		switch verb {
+		case "PUB":
+			least, replyAt = 3, 2
+		case "HPUB":
+			least, replyAt = 4, 2
+		case "MSG":
+			least, replyAt = 4, 3
+		case "HMSG":
+			least, replyAt = 5, 3
+		}
+		if least == 0 || len(fields) < least {
 			continue
 		}
 		total, err := strconv.Atoi(fields[len(fields)-1])
@@ -149,10 +167,14 @@ func readMessages(stream []byte) []wireMessage {
 			return messages
 		}
 		headers := 0
-		if strings.HasPrefix(strings.ToUpper(fields[0]), "H") {
+		if strings.HasPrefix(verb, "H") {
 			headers, _ = strconv.Atoi(fields[len(fields)-2])
 		}
-		messages = append(messages, wireMessage{subject: fields[1], body: stream[headers:total]})
+		m := wireMessage{subject: fields[1], header: string(stream[:headers]), body: stream[headers:total]}
+		if len(fields) > least {
+			m.reply = fields[replyAt]
+		}
+		messages = append(messages, m)
 		stream = stream[total+2:]
 	}
 }
@@ -701,13 +723,20 @@ func TestLibsVClocksThePresenceIsWrittenAgainOnlyWhenTheHeldClockReachesItsPerio
 
 // libs-v-clocks-go, the catch-up read on controlled clocks: the real service answers the session's
 // first read, and every message it sends for that request, its frames and its answer, is lost on
-// the way back (the proxy holds each for good). The read's answer wait R (Periods.CatchupAnswer) is
-// armed on the session's clock as the request goes. Once the service has ended that read
-// (readsEnded), the clock moves: to a second short of R, it fires nothing and no second request
-// goes; to R, it fires: the attempt is lost, and the next goes under a new request id from the same
-// durable cursor, which the real service answers, and the host gets each copy once, in order.
-// Catches: an answer wait on the wall clock, which no move of the session's clock ends, a read
-// asked again before R, and a retry under the lost attempt's request id.
+// the way back (the proxy holds each). The read's answer wait R (Periods.CatchupAnswer) is armed on
+// the session's clock as the request goes. Once the service has ended that read (readsEnded), the
+// clock moves: to a second short of R, it fires nothing and no second request goes; to R, it
+// fires: the attempt is lost, and the next goes under a new request id from the same durable
+// cursor. With that request held back on its way, libs-v-protocol-go's "an answer that names an
+// ended attempt's request id and arrives after a new attempt": the proxy lets the ended attempt's
+// frames and answer go on, and they change nothing, as "the late answer of the ended attempt
+// changes nothing" says. Each frame is counted as one of an ended request, the answer as one on a
+// reply token the new attempt's send ended, the host is shown nothing, the position stays and no
+// third request goes. Once the new request goes on, the real service answers it, and the host
+// gets each copy once, in order. Catches: an answer wait on the wall clock, which no move of the
+// session's clock ends, a read asked again before R, a retry under the lost attempt's request id,
+// and a session that accepts the ended attempt's late answer as the pending attempt's, which ends
+// the new attempt with the old one's result.
 func TestLibsVClocksALostCatchupReadIsAskedAgainOnlyOnceTheHeldClockReachesR(t *testing.T) {
 	t.Parallel()
 	r := newLiveRig(t, true)
@@ -735,12 +764,48 @@ func TestLibsVClocksALostCatchupReadIsAskedAgainOnlyOnceTheHeldClockReachesR(t *
 	if n := len(tap.requestsSent(t, read)); n != 1 {
 		t.Fatalf("the session sent %d catch-up requests before the answer wait ended, want one", n)
 	}
+	again := proxy.Withhold(read, "")
 	r.clock.Set(lostAt)
-	r.hostShown(0, copyLine(seqs[0], 1), copyLine(seqs[1], 2))
+	testwait.Receive(t, "the second read's request held back", again.Held())
 	sent := tap.catchupRequests(t, read, 2)
-	if len(sent) < 2 || sent[1].RequestID == first.RequestID || first.MailboxSeq == nil || sent[1].MailboxSeq == nil || *sent[1].MailboxSeq != *first.MailboxSeq {
+	if sent[1].RequestID == first.RequestID || first.MailboxSeq == nil || sent[1].MailboxSeq == nil || *sent[1].MailboxSeq != *first.MailboxSeq {
 		t.Fatalf("the session sent the catch-up requests %q, want a second under a new request id from the first's cursor", requestLines(sent))
 	}
+
+	lost.Release()
+	_, _, prefix := r.subjects()
+	unmatched := func() []string {
+		var on []string
+		for _, c := range r.counts.all() {
+			if c.Reason == nativeclient.CountReplyUnmatched && strings.HasPrefix(c.Detail, prefix+".") {
+				on = append(on, c.Detail)
+			}
+		}
+		return on
+	}
+	r.until("the ended attempt's late answer taken or dropped", func() bool {
+		return len(unmatched()) > 0 || len(tap.requestsSent(t, read)) > 2 || len(r.host.calls.all()) > 0
+	})
+	if n := len(tap.requestsSent(t, read)); n != 2 {
+		t.Fatalf("after the ended attempt's late answer the session sent %d catch-up requests, want the two: the late answer ended the pending attempt", n)
+	}
+	if calls := r.host.calls.all(); len(calls) != 0 {
+		t.Fatalf("the ended attempt's late frames and answer showed the host %q", shown(calls))
+	}
+	var stale []string
+	for _, c := range r.counts.all() {
+		if c.Reason == nativeclient.CountStaleFrame {
+			stale = append(stale, c.Detail)
+		}
+	}
+	if want := []string{first.RequestID, first.RequestID}; len(unmatched()) != 1 || !slices.Equal(stale, want) {
+		t.Fatalf("the session counted the replies %q under its prefix as naming no request and the frames of requests %q as stale, want the late answer once and both frames of %s", unmatched(), stale, first.RequestID)
+	}
+	if v := r.view(s, "the session's view", func(nativeclient.ContextView) bool { return true }); !v.Reading || v.MailboxSeq != 0 || v.ReadSeq != 0 {
+		t.Fatalf("after the ended attempt's late answer the session's view is %+v, want the second read in flight from mailbox_seq 0", v)
+	}
+	again.Release()
+	r.hostShown(0, copyLine(seqs[0], 1), copyLine(seqs[1], 2))
 }
 
 // libs-v-clocks-go, a catch-up read answered unavailable on controlled clocks: the real service

@@ -71,8 +71,11 @@ func TestALiveMessageTheDecoderRefusesIsDroppedAndCountedWithItsReason(t *testin
 }
 
 // Rule 1, frame acceptance: a frame is taken only from a mailbox the context may read, its own or
-// another of its session. The bug it catches is a client that hands the host a frame of another
-// session's mailbox, or of a role mailbox the session does not hold, because its headers decode.
+// another of its session; any other is dropped and counted, is not dead-lettered and moves no
+// position. The bug it catches is a client that hands the host a frame of another session's
+// mailbox, or of a role mailbox the session does not hold, because its headers decode, or that
+// takes it as a permanent refusal, whose dead letter and position write record mail the context
+// may not read.
 func TestAFrameOfAMailboxTheContextMayNotReadIsDroppedAndCounted(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, activatedAt(3))
@@ -85,6 +88,8 @@ func TestAFrameOfAMailboxTheContextMayNotReadIsDroppedAndCounted(t *testing.T) {
 	}
 	effects := r.live(republished(t, copyHeader(t, otherSession, streamA, 4), otherSession, 4, 3, envelopeBody(t, 4)))
 	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.SendDeadLetter](t, effects)
+	none[nativeclient.WritePosition](t, effects)
 	wantCounts(t, effects, nativeclient.CountWrongMailbox)
 
 	role, err := native.RoleMailboxSubject("INFRA", "controller")
@@ -100,6 +105,8 @@ func TestAFrameOfAMailboxTheContextMayNotReadIsDroppedAndCounted(t *testing.T) {
 	}
 	effects = r.live(serviceFrame(t, roleCopy.Map(), role, 4, streamA, id, 3, envelopeBody(t, 4)))
 	none[nativeclient.Deliver](t, effects)
+	none[nativeclient.SendDeadLetter](t, effects)
+	none[nativeclient.WritePosition](t, effects)
 	wantCounts(t, effects, nativeclient.CountWrongMailbox)
 
 	// The control: a sibling context's mailbox of the same session is one the context may read.

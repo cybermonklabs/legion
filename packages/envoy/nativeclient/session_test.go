@@ -184,10 +184,13 @@ func TestAPositionWriteComparesAndSetsOnTheRevisionTheSessionHolds(t *testing.T)
 	}
 }
 
-// A position write whose answer was lost, though the bucket stored it, is confirmed by the read
-// that follows its retry's refusal: the key holds the write, so the machine is told it is durable
-// and the bucket stores nothing more. Catches: a session that stores the same position twice, or
-// that never confirms it and so stalls the context.
+// A position write whose answer was lost, though the bucket stored it, reads the key by its direct
+// get and goes again at once on the revision its first attempt named: the bucket refuses that
+// write, and the read, which found the first attempt's position, confirms it, so the machine is
+// told it is durable and the bucket stores nothing more. Catches: a session that writes again
+// before it reads, or on the revision it read, which stores the same position twice; one that
+// waits for a retry period before it writes again; and one that never confirms the write and so
+// stalls the context.
 func TestAPositionWriteWhoseAnswerWasLostIsConfirmedByTheReadThatFollows(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
@@ -195,14 +198,18 @@ func TestAPositionWriteWhoseAnswerWasLostIsConfirmedByTheReadThatFollows(t *test
 	r.bucket.loseAnswer = true
 	r.bucket.mu.Unlock()
 	r.connect(3, 3)
-	r.clock.AwaitArmedAt(t, "the position write's retry", t0.Add(sessionPeriods.Retry))
-	r.clock.Advance(sessionPeriods.Retry)
-	r.countOf(nativeclient.CountPositionConflict, 1)
+	if c := r.countOf(nativeclient.CountPositionConflict, 1); c.Detail != "revision 8" {
+		t.Fatalf("the conflict names %q, want the revision copy 3's first attempt named, 8", c.Detail)
+	}
 	r.frame(r.liveCopyFor(4, 3))
 	r.hostCall(2)
 	p, at, stores := r.positionAtLeast(4)
 	if p.MailboxSeq != 4 || at != 10 || stores != 3 {
 		t.Fatalf("the bucket holds %+v at %d after %d stores; want copy 3's write stored once (9) and copy 4's next (10), after the confirmation (8)", p, at, stores)
+	}
+	want := []string{"read", "write at 7", "write at 8", "read", "write at 8", "write at 9"}
+	if got := r.bucket.taken(); !slices.Equal(got, want) {
+		t.Fatalf("the bucket took %q, want %q: the start's read and confirmation, copy 3's write whose answer was lost, the read after it, copy 3's write again on revision 8, which the bucket refuses, and copy 4's write", got, want)
 	}
 }
 

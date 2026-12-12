@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsdial"
+	"github.com/sjawhar/envoy/positions"
 )
 
 // A Session drives a session's Machine on a real NATS connection: the library's own session.
@@ -44,7 +45,9 @@ import (
 // compare-and-set on the revision it read; a refusal there means another revision is newer, and
 // it reads again. A scope change's new context starts at revision 0, the revision of a key that
 // holds nothing. Every later position write is a compare-and-set on the revision the session holds
-// (positions.UpdateNative), and a refusal there reads the key again too.
+// (positions.UpdateNative), and a refusal there reads the key again too. A write whose answer is
+// lost reads the key by its direct get and goes again on the revision its first attempt named
+// (writePosition).
 
 // The defaults of a SessionConfig's own periods.
 const (
@@ -844,10 +847,18 @@ func (s *Session) hostAnswered(cid string, ticket uint64, outcome HostOutcome, e
 	s.step(HostAnswer{Now: s.now(), Context: cid, Ticket: ticket, Outcome: outcome})
 }
 
-// writePosition writes the position of e by a compare-and-set on the revision the session holds. A
-// refusal for a revision the key moved past reads the key again: a key that holds e's position
-// already, because an earlier attempt's answer was lost, confirms the write; any other is a failed
-// write the machine asks again, at the revision read.
+// writePosition writes the position of e by a compare-and-set on the revision the session holds.
+// A write whose answer is lost (a positions.Outage: no answer within StoreAnswer, or the
+// connection gone) may have landed or not. The session then reads the key by its direct get and
+// sends the write again conditional on the first attempt's revision, never on the revision it
+// read: where the first attempt landed, a replica that has applied it answers its new revision,
+// and a write on that revision would store the same position a second time. On the first
+// attempt's revision the bucket refuses the second attempt where the first landed and stores it
+// where it did not, so the write takes one revision of the key either way. A refusal for a
+// revision the key moved past confirms the write when a read finds e's position: the read after
+// the loss, or else one made on the refusal, since a replica that had not yet applied the first
+// attempt answers the read after the loss with the record before it. Any other refusal is a
+// failed write the machine asks again, at the revision read.
 func (s *Session) writePosition(e WritePosition) {
 	c := s.contexts[e.Context]
 	if c == nil || c.link == nil {
@@ -856,14 +867,19 @@ func (s *Session) writePosition(e WritePosition) {
 	}
 	l, revision := c.link, c.revision
 	s.tasks.Go(func() {
-		ctx, cancel := clock.WithShownTimeout(s.clock, s.ctx, s.storeAnswer)
-		defer cancel()
-		stored, err := l.WritePosition(ctx, e.Position, revision)
+		stored, err := s.storePosition(l, e.Position, revision)
 		var read positionRead
 		var readErr error
+		// held says the read after a lost answer found e's position.
+		held := false
+		if lost := (*positions.Outage)(nil); errors.As(err, &lost) {
+			read, readErr = s.loadPosition(l)
+			held = readErr == nil && read.holds(e.Position)
+			stored, err = s.storePosition(l, e.Position, revision)
+		}
 		conflict := errors.Is(err, jetstream.ErrKeyRevisionMismatch)
-		if conflict {
-			read, readErr = l.ReadPosition(ctx)
+		if conflict && !held {
+			read, readErr = s.loadPosition(l)
 		}
 		s.post(func() {
 			c := s.contexts[e.Context]
@@ -888,6 +904,22 @@ func (s *Session) writePosition(e WritePosition) {
 			s.step(PositionWriteFailed{Now: s.now(), Context: e.Context, Write: e.Write})
 		})
 	})
+}
+
+// storePosition writes p on l by a compare-and-set on revision, within one StoreAnswer on the
+// session's clock.
+func (s *Session) storePosition(l link, p native.NativePosition, revision uint64) (uint64, error) {
+	ctx, cancel := clock.WithShownTimeout(s.clock, s.ctx, s.storeAnswer)
+	defer cancel()
+	return l.WritePosition(ctx, p, revision)
+}
+
+// loadPosition reads the context's position on l by its direct get, within one StoreAnswer on the
+// session's clock.
+func (s *Session) loadPosition(l link) (positionRead, error) {
+	ctx, cancel := clock.WithShownTimeout(s.clock, s.ctx, s.storeAnswer)
+	defer cancel()
+	return l.ReadPosition(ctx)
 }
 
 // arm arms timer t for at on the clock, in place of any time it was armed for.

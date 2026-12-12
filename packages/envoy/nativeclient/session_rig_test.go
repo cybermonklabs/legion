@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/positions"
 	"github.com/sjawhar/envoy/publish"
 )
 
@@ -81,12 +82,14 @@ func awaitRecorded[T, V any](t *testing.T, what string, r *recorded[T], match fu
 }
 
 // fakeBucket is the positions bucket the rig's connections share: the context's key, its value
-// and revision, and how many stores it took.
+// and revision, how many stores it took, and each read and write the session sent it, in order.
 type fakeBucket struct {
 	mu       sync.Mutex
 	value    []byte
 	revision uint64
 	stores   int
+	// ops is each read ("read") and each write ("write at <revision>") in the order they came.
+	ops []string
 	// loseAnswer makes the next store an outage of a store that took: the value is stored, and the
 	// answer the writer gets is lost.
 	loseAnswer bool
@@ -118,9 +121,17 @@ func (b *fakeBucket) held(t *testing.T) (native.NativePosition, uint64, int) {
 	return p, b.revision, b.stores
 }
 
+// taken is each read and write the bucket took so far, in order (fakeBucket.ops).
+func (b *fakeBucket) taken() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.ops)
+}
+
 func (b *fakeBucket) read() nativeclient.PositionRead {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.ops = append(b.ops, "read")
 	if b.value == nil {
 		return nativeclient.PositionRead{Revision: b.revision}
 	}
@@ -141,6 +152,7 @@ func (b *fakeBucket) write(p native.NativePosition, revision uint64) (uint64, er
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.ops = append(b.ops, fmt.Sprintf("write at %d", revision))
 	if revision != b.revision {
 		return 0, fmt.Errorf("write at revision %d, the key at %d: %w", revision, b.revision, jetstream.ErrKeyRevisionMismatch)
 	}
@@ -149,7 +161,7 @@ func (b *fakeBucket) write(p native.NativePosition, revision uint64) (uint64, er
 	b.stores++
 	if b.loseAnswer {
 		b.loseAnswer = false
-		return 0, errors.New("the store's answer was lost")
+		return 0, &positions.Outage{Op: fmt.Sprintf("write at revision %d", revision), Err: errors.New("the store's answer was lost")}
 	}
 	return b.revision, nil
 }
