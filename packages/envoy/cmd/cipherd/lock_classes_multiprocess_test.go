@@ -491,9 +491,10 @@ func excludeStoretestBootstrap(t *testing.T, builds lockReleases, build releaseB
 	})
 }
 
-// excludeBudgetSpend runs build's own budget executable (buildBudgetSpend) on a database of its
-// own, which that release's boot migrates, while the other release holds the request count's key:
-// its one Spend must wait behind that holder and pay once the holder lets go.
+// excludeBudgetSpend runs build's own budget executable (buildBudgetSpend) on a fresh database of
+// its own, which that executable migrates with its release's Store.Migrate, while the other release
+// holds the request count's key: its one Spend must wait behind that holder and pay once the holder
+// lets go.
 func excludeBudgetSpend(t *testing.T, builds lockReleases, build releaseBuild, site deployedLock) {
 	t.Helper()
 	ctx := testwait.Context(t)

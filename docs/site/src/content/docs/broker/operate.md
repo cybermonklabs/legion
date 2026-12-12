@@ -541,6 +541,8 @@ write each `@` in a password, a user name or a query value as `%40`, and a `/` i
 `%2F`.
 A database name holding an `@` is refused however it is written, and so is a host holding a `:`
 that is neither a socket directory nor an IP address (`host=db:5432`; give the port as `port=`).
+A URL that sets `description_cache_capacity=0` is refused too: the audit projection sends each FETCH in one round trip
+from pgx's cache of statement descriptions, so leave that parameter unset or above 0.
 
 A secret owned by a service rather than a person needs that service registered.
 `BROKER_SERVICES` lists each service with the Kubernetes service accounts its pods run as,
