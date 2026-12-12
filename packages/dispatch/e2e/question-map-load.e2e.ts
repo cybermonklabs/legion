@@ -476,7 +476,8 @@ test("question-map requests for each event, by event class, and the entry chunk 
       // runs again. On a running clock, Playwright's clock runs the page's due timers one real
       // task each and holds every newer timer until that batch ends, so a batch of query stale
       // timeouts that come due together can hold the refresh that draws the comment past the
-      // wait below. Stepped, the timers run in the order they fall due.
+      // wait below. Stepped, that batch runs inside `runFor`, and the wait below only ends a
+      // window whose comment never draws.
       const closingTurn = page.locator(`[data-turn="comment:${closing.id}"]`);
       for (let turn = 0; turn < SETTLE_TURNS && !(await closingTurn.isVisible()); turn += 1) {
         await page.clock.runFor(ADMISSION_TURN_MS);
