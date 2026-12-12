@@ -1,11 +1,12 @@
 -- A claim's work revision orders phase completion against later invalidation.
 -- A delivery and its completion record name the revision they belong to.
 --
--- Each check is added NOT VALID, so PostgreSQL holds every row written after this migration to it
--- and reads none of the rows already there. A check added valid would read the whole table under
--- the migration's exclusive lock, inside the daemon's 30 s boot (internal/daemon's bootTimeout),
--- and INFRA's claims table is 3.5 GB. A row already there takes the column's default, 0, which
--- meets its check.
+-- Each check is added NOT VALID, in an ALTER TABLE of its own, so PostgreSQL holds every row
+-- written after this migration to it and reads none of the rows already there. A check added valid
+-- would read the whole table under the migration's exclusive lock, inside the daemon's 30 s boot
+-- (internal/daemon's bootTimeout), and INFRA's claims heap is 3.49 GB. A row already there takes
+-- the column's default, 0, which meets its check, so a VALIDATE CONSTRAINT, which reads the table,
+-- runs outside the boot or not at all.
 --
 -- A release that does not read the revision leaves these columns unchanged. It cannot
 -- invalidate a certificate when it replaces a process or interrupts work, so remove this
@@ -21,11 +22,10 @@
 alter table claims
   add column work_revision bigint not null default 0,
   add column work_revision_op text not null default '',
-  add column completed_phase_revision bigint not null default 0,
-  add constraint claims_work_revision_check check (work_revision >= 0) not valid,
-  add constraint claims_completed_phase_revision_check check (completed_phase_revision >= 0) not valid;
+  add column completed_phase_revision bigint not null default 0;
+alter table claims add constraint claims_work_revision_check check (work_revision >= 0) not valid;
+alter table claims add constraint claims_completed_phase_revision_check check (completed_phase_revision >= 0) not valid;
 
-alter table pending_task_deliveries
-  add column phase_assignment_revision bigint not null default 0,
-  add constraint pending_task_deliveries_phase_assignment_revision_check
-    check (phase_assignment_revision >= 0) not valid;
+alter table pending_task_deliveries add column phase_assignment_revision bigint not null default 0;
+alter table pending_task_deliveries add constraint pending_task_deliveries_phase_assignment_revision_check
+  check (phase_assignment_revision >= 0) not valid;
