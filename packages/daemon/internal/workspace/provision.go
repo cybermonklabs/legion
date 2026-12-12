@@ -95,10 +95,17 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		return Workspace{}, err
 	}
 	source.steps = request.Steps
+	source.origin = request.Origin
+	source.env = request.Origin.trust(source.env)
 	defer func() {
 		_ = source.remove()
 	}()
-	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, GitHubURL(request.Repo), source); err != nil {
+	if err := ensureRepoClone(ctx, run, clock.Real(), workspace.Clone, request.Origin.URL(request.Repo), source); err != nil {
+		return Workspace{}, err
+	}
+	// Before the clone's own fetch, which reads origin's URL from the clone's configuration, so a
+	// clone made under another origin fetches from this one.
+	if err := configureOrigin(ctx, run, workspace.Clone, request.Repo, request.Origin); err != nil {
 		return Workspace{}, err
 	}
 	if err := ensureFetchConfiguration(ctx, run, workspace.Clone, source); err != nil {

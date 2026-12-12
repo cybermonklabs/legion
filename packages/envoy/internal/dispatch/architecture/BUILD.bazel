@@ -44,6 +44,7 @@ go_test(
         "push_test.go",
         "ticker_lease_test.go",
         "ticker_test.go",
+        "write_recipients_test.go",
     ],
     args = [
         "-test.skip",
@@ -58,6 +59,7 @@ go_test(
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/architecture/notes",
@@ -78,6 +80,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

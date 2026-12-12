@@ -48,15 +48,16 @@ const SessionExclusiveVariable = "OMP_SESSION_EXCLUSIVE"
 const SessionExclusiveValue = "1"
 
 // launchSecrets are every secret the daemon hands a launch in its spec (daemon.launchSecrets: the
-// Envoy bearer, the deployment's private-name rule file and the pane NATS nkey seed, each when the
-// daemon has one), which a runtime gives the agent as a file of the launch's own behind a
-// `<NAME>_FILE` pointer it sets per launch. Each is refused here whether or not this daemon has
-// it: a pane_env value would otherwise stand in for the secret of a daemon that named none, and
-// be refused at every launch the day the daemon names one. LEGION_PRIVATE_NAME_RULES is
-// leakguard.RulesSecret, written out so that this package does not import the leak guard and the
-// rule engine behind it for one name; internal/daemon's
-// TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the two spellings together.
-var launchSecrets = []string{"ENVOY_TOKEN", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
+// Envoy bearer, the git origin's CA bundle, the deployment's private-name rule file and the pane
+// NATS nkey seed, each when the daemon has one), which a runtime gives the agent as a file of the
+// launch's own behind a `<NAME>_FILE` pointer it sets per launch. Each is refused here whether or
+// not this daemon has it: a pane_env value would otherwise stand in for the secret of a daemon
+// that named none, and be refused at every launch the day the daemon names one.
+// LEGION_PRIVATE_NAME_RULES is leakguard.RulesSecret and LEGION_GIT_ORIGIN_CA is
+// workspace.GitOriginCASecret, written out so that this package imports neither the leak guard nor
+// the workspace package for one name; internal/daemon's
+// TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable holds the spellings together.
+var launchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED"}
 
 // urlPassword is a URL whose userinfo carries a password, `scheme://user:password@`, anywhere in
 // a value: a database URL, a NATS URL with credentials, one of a comma-separated list of either.
@@ -73,9 +74,11 @@ var urlPassword = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s/?#@:]*:[^\s
 // is one the runtime sets after the operator's variables on every Claude Code pane, or on every
 // resumed Oh My Pi pane (SessionExclusiveVariable), where the operator's value would be overridden
 // without a word, a launch secret's pointer, which every launch sets to a file of its own and
-// the runtime then refuses at every launch, and the table of every role's identity
+// the runtime then refuses at every launch, the table of every role's identity
 // (RoleIdentitiesVariable), which every workflow launch sets for the push step of `legion jj` and
-// which an operator's value would forge. A value that is a URL carrying a password is refused
+// which an operator's value would forge, and the git base URL (GitBaseURLVariable), which every
+// launch of a daemon with `git_base_url` is told and which an operator's value would put beside a
+// CA bundle it was not configured with. A value that is a URL carrying a password is refused
 // too: a pane variable is a value on tmux's command line, which every process on the host can
 // read, and a secret reaches a pane as a file. The reason names the variable's role and never the
 // value.
@@ -89,6 +92,8 @@ func PaneVariableRefusal(name, value string) string {
 		return "the runtime sets it on every resumed Oh My Pi pane itself, after the operator's variables"
 	case name == RoleIdentitiesVariable:
 		return "every launch sets it (the identities of the issue's roles, which the push step reads)"
+	case name == GitBaseURLVariable:
+		return "the daemon tells every launch its git base URL itself (git_base_url in legion.yaml)"
 	}
 	for _, secret := range launchSecrets {
 		if name == secret+"_FILE" {
@@ -100,3 +105,7 @@ func PaneVariableRefusal(name, value string) string {
 	}
 	return ""
 }
+
+// GitBaseURLVariable is the variable every launch of a daemon with `git_base_url` is told the git
+// base URL in (workspace.GitBaseURLVariable, which is this one).
+const GitBaseURLVariable = "LEGION_GIT_BASE_URL"

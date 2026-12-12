@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -2029,7 +2030,7 @@ func TestAdoptWorkingCopyStartsTheIncomingRoleOnAFreshCommitOverADescribedOne(t 
 			// wrapper looking jj up on PATH never finds this one again.
 			record := filepath.Join(t.TempDir(), "jj-commands")
 			bin := t.TempDir()
-			if err := execfile.Write(filepath.Join(bin, "jj"), []byte("#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$2\" >> "+record+"\nPATH=\"${PATH#*:}\" exec "+jj+" \"$@\"\n"), 0o700); err != nil {
+			if err := execfile.Write(filepath.Join(bin, "jj"), []byte("#!/bin/sh\nprintf '%s %s\\n' \"$1\" \"$2\" >> "+shellprefix.Literal(record)+"\nPATH=\"${PATH#*:}\" exec "+shellprefix.Literal(jj)+" \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -2181,14 +2182,16 @@ func TestAdoptWorkingCopyNamesTheStaleGitLockItFailedOn(t *testing.T) {
 		extra  []string
 	}{
 		{
-			name:   "jj's own index write",
-			script: func(jj, _ string) string { return "#!/bin/sh\nPATH=\"${PATH#*:}\" exec " + jj + " \"$@\"\n" },
-			extra:  []string{"jj --ignore-working-copy metaedit", "Failed to reset Git HEAD state"},
+			name: "jj's own index write",
+			script: func(jj, _ string) string {
+				return "#!/bin/sh\nPATH=\"${PATH#*:}\" exec " + shellprefix.Literal(jj) + " \"$@\"\n"
+			},
+			extra: []string{"jj --ignore-working-copy metaedit", "Failed to reset Git HEAD state"},
 		},
 		{
 			name: "a git jj ran",
 			script: func(_, lock string) string {
-				return "#!/bin/sh\necho \"fatal: Unable to create '" + lock + "': File exists.\" >&2\nexit 1\n"
+				return "#!/bin/sh\nprintf '%s\\n' " + shellprefix.Literal("fatal: Unable to create '"+lock+"': File exists.") + " >&2\nexit 1\n"
 			},
 		},
 	} {
@@ -2304,7 +2307,7 @@ func TestAdoptWorkingCopyFailureOverOneLineKeepsItsStartAndItsLockNote(t *testin
 	}
 	bin := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\necho 'Error: the working copy is stale' >&2\nhead -c %d /dev/zero | tr '\\0' x >&2\n"+
-		"echo >&2\necho \"fatal: Unable to create '%s': File exists.\" >&2\nexit 1\n", 2*shimwire.MaxFrameBytes, lock)
+		"echo >&2\nprintf '%%s\\n' %s >&2\nexit 1\n", 2*shimwire.MaxFrameBytes, shellprefix.Literal("fatal: Unable to create '"+lock+"': File exists."))
 	if err := execfile.Write(filepath.Join(bin, "jj"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -2391,7 +2394,13 @@ func TestThePinnedJJCarriesTheChunkedPackPatch(t *testing.T) {
 	head := fixture.Run(repository, "git", "rev-parse", "HEAD")
 	// jj must read the commit from the pack: the patched mapping reads the variable as it opens a
 	// pack, and a loose copy of the commit is read with no pack opened at all.
-	packs, err := filepath.Glob(filepath.Join(repository, ".git", "objects", "pack", "*.pack"))
+	entries, err := os.ReadDir(filepath.Join(repository, ".git", "objects", "pack"))
+	var packs []string
+	for _, entry := range entries {
+		if matched, _ := filepath.Match("*.pack", entry.Name()); matched {
+			packs = append(packs, entry.Name())
+		}
+	}
 	if err != nil || len(packs) != 1 {
 		t.Fatalf("git repack -ad left the packs %v (%v), want exactly one", packs, err)
 	}

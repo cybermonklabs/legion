@@ -2,10 +2,9 @@
 
 // The runtime a live proof uses when it needs a real Oh My Pi pane and the host has no tmux. A
 // Legion pod on a worker image from before dispatch://INFRA-3257 carries no tmux and may not have
-// one added for a test (a tool the worker image lacks is an image change,
-// skill://legion-worker/references/tools.md), and LINUX's worker-lean image, which copies the
-// worker image's /usr/local/bin and not its /usr/bin, carries none either. So
-// provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
+// one added for a test (a tool the worker image lacks is an image change), and LINUX's worker-lean
+// image, which copies the worker image's /usr/local/bin and not its /usr/bin, carries none either.
+// So provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
 // starts each worker as a child process group of the test process instead of as a pane on the
 // daemon's private tmux server, wherever it runs.
 //

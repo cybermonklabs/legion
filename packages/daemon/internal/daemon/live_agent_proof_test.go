@@ -60,6 +60,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/testexec"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -236,21 +237,35 @@ func indentOutput(text string) string {
 
 // ---- what the run builds before the daemon boots -------------------------------------------------
 
+// proofCheckoutEnv and proofLegionEnv are a driver built in one box and run in another (an issue
+// pod, whose memory rules send every build of this package to a build Job): the checkout the run
+// packs the panes' plugins from, since the path compiled into the driver is the build Job's, and
+// the `legion` that Job built from the same commit. Unset, the driver's own checkout and a
+// `legion` built here.
+const (
+	proofCheckoutEnv = "LEGION_E2E_CHECKOUT_ROOT"
+	proofLegionEnv   = "LEGION_E2E_LEGION_BINARY"
+)
+
 // proofCheckoutRoot is the repository this driver was built from, found from this file's own
 // compiled path: the driver runs from a temporary directory, so nothing about its working
-// directory names the checkout. Under Bazel the compiled path is relative to the workspace
+// directory names the checkout. A driver run on another machine is told its checkout through
+// proofCheckoutEnv. Under Bazel the compiled path is relative to the workspace
 // (rules_go trims it), so it names no directory, and the root is four directories above the
 // checkout's directory of this package (testcheckout), which the test's runfiles link to.
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
-	_, source, _, ok := goruntime.Caller(0)
-	if !ok {
-		t.Fatal("locate this driver's source")
-	}
-	up := filepath.Join("..", "..", "..", "..")
-	root := filepath.Join(filepath.Dir(source), up)
-	if !filepath.IsAbs(root) {
-		root = testcheckout.In(t, up)
+	root := os.Getenv(proofCheckoutEnv)
+	if root == "" {
+		_, source, _, ok := goruntime.Caller(0)
+		if !ok {
+			t.Fatal("locate this driver's source")
+		}
+		up := filepath.Join("..", "..", "..", "..")
+		root = filepath.Join(filepath.Dir(source), up)
+		if !filepath.IsAbs(root) {
+			root = testcheckout.In(t, up)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
 		t.Fatalf("%s is not the checkout root: %v", root, err)
@@ -259,10 +274,20 @@ func proofCheckoutRoot(t *testing.T) string {
 }
 
 // buildProofLegion builds the `legion` every pane's shim and every operator command of a live
-// proof is, from this checkout.
+// proof is, from this checkout, or takes the one a build Job built from it (proofLegionEnv).
 func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()
 	binary := filepath.Join(work, "legion")
+	if prebuilt := os.Getenv(proofLegionEnv); prebuilt != "" {
+		body, err := os.ReadFile(prebuilt)
+		if err != nil {
+			t.Fatalf("%s names %s, which cannot be read: %v", proofLegionEnv, prebuilt, err)
+		}
+		if err := testexec.WriteFile(binary, body, 0o755); err != nil {
+			t.Fatalf("copy %s to %s: %v", prebuilt, binary, err)
+		}
+		return binary
+	}
 	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
 	build.Dir = filepath.Join(root, "packages", "daemon")
 	build.Env = append(os.Environ(), "GOFLAGS=")
@@ -412,6 +437,19 @@ const standinModelID = "-model"
 
 // standinModel is the one model a stand-in serves, as a selector.
 func standinModel(provider string) string { return provider + "/" + provider + standinModelID }
+
+// standinProviderEntry is the models.yml entry of the stand-in provider name at baseURL: its one
+// model, standinModel(name), with a context window a composed role prompt fits in, and declared to
+// take text input alone where inputText says so.
+func standinProviderEntry(name, baseURL string, inputText bool) string {
+	input := ""
+	if inputText {
+		input = "        input: [text]\n"
+	}
+	return fmt.Sprintf("  %s:\n    baseUrl: %s\n    api: anthropic-messages\n    apiKey: a-literal-key-no-endpoint-checks\n"+
+		"    models:\n      - id: %s\n        name: %s\n%s        contextWindow: 200000\n        maxTokens: 8192\n",
+		name, baseURL, name+standinModelID, name, input)
+}
 
 // modelStandin is what both proofs' provider endpoints hold: the provider name the run's
 // models.yml gives this one, the URL a pane reaches it at, and the body of every model request
@@ -578,51 +616,42 @@ func standinResponseID() string {
 // are joined by it. A caller with no such list, streamAnthropicText and streamAnthropicToolUse
 // among them, calls this as a statement and drops the id.
 func streamAnthropicBlocks(w http.ResponseWriter, served, stop string, blocks ...anthropicBlock) string {
-	stream, id := openAnthropicStream(w, served)
-	stream.finish(stop, blocks...)
+	event, id := anthropicHead(w, served)
+	anthropicTail(event, stop, blocks...)
 	return id
 }
 
-// anthropicStream is one Anthropic Messages answer being written, each event flushed to the pane
-// as it is written.
-type anthropicStream struct {
-	w       http.ResponseWriter
-	flusher http.Flusher
-}
-
-// openAnthropicStream starts one answer: the event stream's status, and a message_start carrying
-// an id of its own (standinResponseID) and served, the model the answer names. It answers the
-// stream and that id.
-func openAnthropicStream(w http.ResponseWriter, served string) (anthropicStream, string) {
+// anthropicHead opens a streamed answer of the model served through its message_start, under an
+// id of its own (standinResponseID), and answers the writer of its later events and that id. A
+// stand-in that holds an answer open between its start and its blocks writes the two halves
+// itself (anthropicTail).
+func anthropicHead(w http.ResponseWriter, served string) (func(name, data string), string) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.WriteHeader(http.StatusOK)
 	flusher, _ := w.(http.Flusher)
-	stream := anthropicStream{w: w, flusher: flusher}
+	event := func(name, data string) {
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, data)
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}
 	id := standinResponseID()
-	stream.event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":%q,"type":"message","role":"assistant",`+
+	event("message_start", fmt.Sprintf(`{"type":"message_start","message":{"id":%q,"type":"message","role":"assistant",`+
 		`"model":%q,"content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1000,"output_tokens":1}}}`,
 		id, served))
-	return stream, id
+	return event, id
 }
 
-// event writes one event of the stream and flushes it.
-func (s anthropicStream) event(name, data string) {
-	fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", name, data)
-	if s.flusher != nil {
-		s.flusher.Flush()
-	}
-}
-
-// finish writes the rest of the message: each block opened and written whole at its own index,
-// and the message stopped for stop.
-func (s anthropicStream) finish(stop string, blocks ...anthropicBlock) {
+// anthropicTail writes the rest of an answer anthropicHead opened: each block opened and written
+// whole at its own index, then the stop.
+func anthropicTail(event func(name, data string), stop string, blocks ...anthropicBlock) {
 	for index, block := range blocks {
-		s.event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, index, block.open))
-		s.event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":%s}`, index, block.delta))
-		s.event("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, index))
+		event("content_block_start", fmt.Sprintf(`{"type":"content_block_start","index":%d,"content_block":%s}`, index, block.open))
+		event("content_block_delta", fmt.Sprintf(`{"type":"content_block_delta","index":%d,"delta":%s}`, index, block.delta))
+		event("content_block_stop", fmt.Sprintf(`{"type":"content_block_stop","index":%d}`, index))
 	}
-	s.event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":16}}`, stop))
-	s.event("message_stop", `{"type":"message_stop"}`)
+	event("message_delta", fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q,"stop_sequence":null},"usage":{"output_tokens":16}}`, stop))
+	event("message_stop", `{"type":"message_stop"}`)
 }
 
 // standinPingInterval is how often a stream a stand-in keeps open writes a ping
@@ -637,15 +666,15 @@ const standinPingInterval = 15 * time.Second
 // writes it. served is the model the answer names. A request its client gives up first ends the
 // stream with nothing more written.
 func keepAnthropicStream(w http.ResponseWriter, req *http.Request, served, text string, end <-chan struct{}) {
-	stream, _ := openAnthropicStream(w, served)
+	event, _ := anthropicHead(w, served)
 	ping := time.NewTicker(standinPingInterval)
 	defer ping.Stop()
 	for {
 		select {
 		case <-ping.C:
-			stream.event("ping", `{"type":"ping"}`)
+			event("ping", `{"type":"ping"}`)
 		case <-end:
-			stream.finish("end_turn", anthropicText(text))
+			anthropicTail(event, "end_turn", anthropicText(text))
 			return
 		case <-req.Context().Done():
 			return

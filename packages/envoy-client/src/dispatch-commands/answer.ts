@@ -15,7 +15,7 @@ import {
 } from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
 import { askId, normalizeUUID } from "./refs";
-import { askOwnerDetails } from "./results";
+import { askOwnerDetails, withWriteRecipients } from "./results";
 
 /** The details a result names `ask`'s owner by, and the owner's `dispatch://` reference: an
  *  issue's key, or a project document's slug. A document ask's document is read once, for both. */
@@ -103,12 +103,15 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
   if (answer === null) throw new Error(`Dispatch answered ask ${answered.id} with no answer`);
   const selected = answer.selected ?? [];
   const where = answered.issue_key === null ? "" : ` on ${answered.issue_key}`;
-  return {
-    text: [
-      `Answered ask ${answered.id}${where} as ${actorActText(`user ${answer.user}`, answer.act)}.`,
-      ...(selected.length === 0 ? [] : [`Selected: ${selected.join(", ")}`]),
-      ...(answer.text === null ? [] : [`Text: ${JSON.stringify(answer.text)}`]),
-    ].join("\n"),
-    details: { ...owner.details, state: answered.state },
-  };
+  return withWriteRecipients(
+    {
+      text: [
+        `Answered ask ${answered.id}${where} as ${actorActText(`user ${answer.user}`, answer.act)}.`,
+        ...(selected.length === 0 ? [] : [`Selected: ${selected.join(", ")}`]),
+        ...(answer.text === null ? [] : [`Text: ${JSON.stringify(answer.text)}`]),
+      ].join("\n"),
+      details: { ...owner.details, state: answered.state },
+    },
+    answered
+  );
 }

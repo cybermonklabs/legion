@@ -65,7 +65,7 @@ func TestATaskOfARoleOffItsPhaseLeavesTheWorkingCopysAuthor(t *testing.T) {
 		// adoption.
 		{name: "an update: delivery restored from the store on the planner's claim", claim: plannerClaim(),
 			act: func(h *harness) {
-				ask := Delivery{ID: updateTaskID(testRound), Task: UpdateTask(claim.RolePlanner, testRound, testReasons, epoch.Add(time.Hour)),
+				ask := Delivery{ID: updateTaskID(testRound), Task: UpdateTask(testRound, testReasons, epoch.Add(time.Hour)),
 					Phase: phase.Implementing, Generation: 5, QueuedAt: h.clock.Now()}
 				if err := h.store.PutDelivery(h.ctx, h.token, ask); err != nil {
 					h.t.Fatalf("store the older daemon's ask: %v", err)

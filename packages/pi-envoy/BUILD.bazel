@@ -14,6 +14,7 @@ _PACK_DATA = _PACKAGE + [
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
+    "//scripts:bundled-dependencies.ts",
     "//scripts:pi-plugin-prepack.sh",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
@@ -53,6 +54,7 @@ bun_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -63,6 +65,7 @@ bun_script_test(
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
+    tags = ["x86_64"],
 )
 
 # Job pi-envoy (unit pi-envoy/pi-envoy): the release's pack (scripts/pack-check.sh): the tarball
@@ -74,6 +77,7 @@ bun_script_test(
         "scripts/pack-check.sh",
     ],
     data = _PACK_DATA,
+    tags = ["x86_64"],
 )
 
 # The session-stall job's suites of this package: each starts the Envoy stack of
@@ -214,4 +218,10 @@ filegroup(
         ":all_files",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The guides' layout target reads this package's architecture.
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )
