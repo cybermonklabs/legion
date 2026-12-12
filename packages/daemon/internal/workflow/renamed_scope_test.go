@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -49,7 +50,7 @@ func TestARenamedRepositorysPullRequestFactRunsExclusive(t *testing.T) {
 			defer restore()
 			fact := intake.PullRequestSynchronized{Repo: "cybermonklabs/legion", Number: 42, Branch: "legion/LEGION-209", Before: "own-head",
 				HeadSHA: "new-head", Base: "main", UpdatedAt: time.Now().UTC()}
-			if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "github", "synchronize-"+t.Name(), fact, engine, admissionStub{}); err != nil ||
+			if result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "github", "synchronize-"+t.Name(), fact, engine, admissionStub{}); err != nil ||
 				result.Refusal != nil {
 				t.Fatalf("ApplyFact = %+v, %v", result.Refusal, err)
 			}

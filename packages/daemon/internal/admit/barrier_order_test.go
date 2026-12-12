@@ -55,8 +55,8 @@ func TestARankObservationDuringARankReadIsNotLost(t *testing.T) {
 	const holder = "LEGION-9"
 	dsn := testpg.Clone(t, "legion_admit_test")
 	direct := openOutcomePool(t, dsn)
-	reading := testpg.ForProject(openOutcomePool(t, dsn), testpg.Project).(*store.Pool)
-	observing := testpg.ForProject(openOutcomePool(t, dsn), testpg.Project).(*store.Pool)
+	reading := testpg.ForProject(openOutcomePool(t, dsn)).(*store.Pool)
+	observing := testpg.ForProject(openOutcomePool(t, dsn)).(*store.Pool)
 	a := quiet(t, 1)
 	seedQuietRoot(t, direct, holder, "C", phase.Implementing)
 	seedWaiting(t, direct, rankFirst, "A")
