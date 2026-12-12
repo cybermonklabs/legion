@@ -27,7 +27,9 @@ var _ = declareRoute(routeDecl{
 		"suggestion and its replacement. A write that exceeds either limit and increases its size returns 413 " +
 		"CAP_EXCEEDED with the bound and both sizes. A quote mark returns 413 CAP_EXCEEDED if it increases " +
 		fmt.Sprintf("mark IDs and authors past the document’s %s mark limit.", docs.MaxAnchorSizeText()),
-	Handler:    (*server).createComment,
+	Recovery: func(s *server) recoveryRoute {
+		return bindRecoveryRoute(recoveryHandle[commentRecovery]{server: s}, s.createComment, s.replayComment, nil)
+	},
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/comments"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

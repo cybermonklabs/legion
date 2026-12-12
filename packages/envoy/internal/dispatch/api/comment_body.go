@@ -170,12 +170,16 @@ func (s *server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCommentV2(w, r, id) {
 		return
 	}
-	var answer commentBodyV2
-	err := pgx.BeginTxFunc(r.Context(), s.deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
-		answer, err = readCommentBody(r.Context(), tx, id)
-		return err
-	})
+	tx, err := s.deps.Store.Pool.Snapshot(r.Context())
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(r.Context())
+	answer, err := readCommentBody(r.Context(), tx, id)
+	if err == nil {
+		err = tx.Commit(r.Context())
+	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

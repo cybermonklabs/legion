@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "attempts": {},
+    "method": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "place": {
+      "type": "string"
+    },
+    "sqlstate": {
+      "type": "string"
+    },
+    "statement": {
+      "type": "string"
+    },
+    "transaction": {
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

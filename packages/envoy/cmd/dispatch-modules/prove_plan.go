@@ -34,6 +34,25 @@ const (
 // scratchDir is module m's scratch claim.
 func scratchDir(m string) string { return scratchRoot + "/" + m + "p" }
 
+// internalTo is the directory whose tree alone may import the package in dir, where an internal
+// element of dir's path keeps every package under scratchRoot from importing it (Go's internal
+// rule: a path holding .../a/internal/... is importable only from a's tree), and ok is true. The
+// bar is judged from scratchRoot alone, so a package it bars is no target of any row, wherever the
+// row's file sits.
+func internalTo(dir string) (parent string, ok bool) {
+	elems := strings.Split(dir, "/")
+	for i := len(elems) - 1; i > 0; i-- {
+		if elems[i] != "internal" {
+			continue
+		}
+		parent = strings.Join(elems[:i], "/")
+		if !under(scratchRoot, parent) {
+			return parent, true
+		}
+	}
+	return "", false
+}
+
 // proofPlanner plans the proof's rows over the checkout: its notes, its walk and its package
 // clauses.
 type proofPlanner struct {
@@ -46,8 +65,9 @@ type proofPlanner struct {
 	closures  map[string][]string
 	// pkgs are the walk's packages, by directory.
 	pkgs map[string]tables.Package
-	// targets are the real targets, each a package that Go can import (a non-test .go file and a
-	// package clause other than main), with its package name.
+	// targets are the real targets, each a package that a fixture can import (a non-test .go file,
+	// a package clause other than main, and no internal element that bars the fixtures), with its
+	// package name.
 	targets map[string]string
 	// targetDirs are the directories of targets, sorted.
 	targetDirs []string
@@ -79,11 +99,14 @@ func newProofPlanner(repo repository) (*proofPlanner, error) {
 	for _, pkg := range pkgs {
 		pl.pkgs[pkg.Dir] = pkg
 		name, ok := pl.packageName(pkg)
+		parent, internal := internalTo(pkg.Dir)
 		switch {
 		case !ok:
 			pl.notTargets[pkg.Dir] = "holds test files only, and Go imports no such directory"
 		case name == "main":
 			pl.notTargets[pkg.Dir] = "is a main package, and Go imports no command"
+		case internal:
+			pl.notTargets[pkg.Dir] = "is internal to " + parent + ", and Go imports it from no package outside that tree"
 		default:
 			pl.targets[pkg.Dir] = name
 		}

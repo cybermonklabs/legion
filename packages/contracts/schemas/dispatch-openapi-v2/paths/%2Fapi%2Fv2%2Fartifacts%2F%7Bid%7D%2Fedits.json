@@ -152,7 +152,8 @@
       "TARGET_NOT_FOUND": 404,
       "TARGET_SPANS_BLOCKS": 400,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

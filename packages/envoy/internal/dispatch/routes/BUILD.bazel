@@ -75,6 +75,7 @@ go_test(
         "served_origins_test.go",
         "unreadable_key_set_test.go",
         "whoami_test.go",
+        "write_attempts_test.go",
     ],
     embed = [":routes"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no

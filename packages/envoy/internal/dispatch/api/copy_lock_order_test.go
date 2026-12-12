@@ -17,6 +17,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -199,6 +200,10 @@ func (effect lockEffect) String() string {
 // function literal.
 type lockFunction struct {
 	name   string
+	object *types.Func
+	site   string
+	path   string
+	sig    *types.Signature
 	pkg    string
 	body   *ast.BlockStmt
 	source moduleSource
@@ -209,8 +214,11 @@ type lockFunction struct {
 }
 
 type lockGraph struct {
-	root string
-	info *types.Info
+	root         string
+	packages     map[string]*types.Package
+	testPackages map[string]bool
+	serverDeps   []string
+	info         *types.Info
 	// constants is the module's string constants (stringConstants), which a statement's SQL is
 	// read through.
 	constants map[string]string
@@ -226,16 +234,25 @@ type lockGraph struct {
 	stored map[*types.Var][]*lockFunction
 	// concrete are this module's named types that are not interfaces, the candidates for an
 	// interface method call.
-	concrete        []types.Type
-	implementations map[*types.Func][]*lockFunction
+	concrete []types.Type
+	// Parallel guards share the graph and may resolve new interface calls.
+	implementationsMu sync.Mutex
+	implementations   map[interfaceDispatch][]*lockFunction
+}
+
+type interfaceDispatch struct {
+	method   *types.Func
+	receiver types.Type
 }
 
 // listedPackage is the part of `go list -json` the guards read. DepOnly marks a package go list
-// read only as a dependency of the patterns it was given.
+// read only as a dependency of the patterns it was given, and Deps lists every package it
+// imports, directly or not.
 type listedPackage struct {
 	ImportPath string
 	Dir        string
 	GoFiles    []string
+	Deps       []string
 	Export     string
 	Module     *struct{ Main bool }
 	DepOnly    bool
@@ -244,13 +261,14 @@ type listedPackage struct {
 // moduleImporter type-checks this module's packages from source, recording their syntax and type
 // information, and imports every other package from its export data.
 type moduleImporter struct {
-	fset     *token.FileSet
-	listed   map[string]listedPackage
-	exported types.Importer
-	checked  map[string]*types.Package
-	info     *types.Info
-	sources  []moduleSource
-	problems []error
+	fset      *token.FileSet
+	importing map[string]bool
+	listed    map[string]listedPackage
+	exported  types.Importer
+	checked   map[string]*types.Package
+	info      *types.Info
+	sources   []moduleSource
+	problems  []error
 }
 
 func (m *moduleImporter) Import(path string) (*types.Package, error) {
@@ -258,8 +276,15 @@ func (m *moduleImporter) Import(path string) (*types.Package, error) {
 		return pkg, nil
 	}
 	listed, ok := m.listed[path]
+	if m.importing[path] {
+		return nil, fmt.Errorf("import cycle involving %s", path)
+	}
 	if !ok || listed.Module == nil || !listed.Module.Main {
 		return m.exported.Import(path)
+	}
+	if m.importing != nil {
+		m.importing[path] = true
+		defer delete(m.importing, path)
 	}
 	var files []*ast.File
 	for _, name := range listed.GoFiles {
@@ -268,7 +293,7 @@ func (m *moduleImporter) Import(path string) (*types.Package, error) {
 			return nil, err
 		}
 		files = append(files, file)
-		m.sources = append(m.sources, moduleSource{path: filepath.Join(listed.Dir, name), file: file, positions: m.fset})
+		m.sources = append(m.sources, moduleSource{path: filepath.Join(listed.Dir, name), importPath: path, file: file, positions: m.fset})
 	}
 	config := types.Config{Importer: m, Error: func(err error) { m.problems = append(m.problems, err) }}
 	pkg, _ := config.Check(path, m.fset, files, m.info)
@@ -276,9 +301,8 @@ func (m *moduleImporter) Import(path string) (*types.Package, error) {
 	return pkg, nil
 }
 
-// sharedCopyLockGraph is the graph the guard's tests read, built once per test binary: building it
-// runs go list and type-checks the Dispatch server. A failed build's error is kept and reported by
-// each test that asks for the graph.
+// sharedCopyLockGraph is built once per test binary: it runs go list and type-checks Dispatch's
+// packages, including test support and the guard fixtures. Each test reports any build error.
 var sharedCopyLockGraph = sync.OnceValues(buildCopyLockGraph)
 
 func copyLockGraph(t *testing.T) *lockGraph {
@@ -294,15 +318,22 @@ func copyLockGraph(t *testing.T) *lockGraph {
 // `go test -overlay` does not reach: a mutation probe of the guard edits the file itself.
 func buildCopyLockGraph() (*lockGraph, error) {
 	root, modules, err := listModule(&types.Info{
+		Types:      map[ast.Expr]types.TypeAndValue{},
 		Defs:       map[*ast.Ident]types.Object{},
 		Uses:       map[*ast.Ident]types.Object{},
 		Selections: map[*ast.SelectorExpr]*types.Selection{},
-	}, "./cmd/dispatch")
+	}, "./internal/dispatch/...", "./cmd/dispatch", "./internal/dispatch/api/testdata/writeguards")
 	if err != nil {
 		return nil, err
 	}
-	if _, err := modules.Import("github.com/sjawhar/envoy/cmd/dispatch"); err != nil {
-		return nil, fmt.Errorf("type-check the Dispatch server: %w", err)
+	modules.importing = map[string]bool{}
+	for _, path := range slices.Sorted(maps.Keys(modules.listed)) {
+		if modules.listed[path].DepOnly {
+			continue
+		}
+		if _, err := modules.Import(path); err != nil {
+			return nil, fmt.Errorf("type-check %s: %w", path, err)
+		}
 	}
 	if len(modules.problems) > 0 {
 		return nil, fmt.Errorf("type-check the Dispatch server: %w", errors.Join(modules.problems...))
@@ -359,7 +390,7 @@ func listModule(info *types.Info, patterns ...string) (string, *moduleImporter, 
 	if err != nil {
 		return "", nil, err
 	}
-	command := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module,DepOnly"}, patterns...)...)
+	command := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module,DepOnly,Deps"}, patterns...)...)
 	command.Dir = root
 	var stderr strings.Builder
 	command.Stderr = &stderr
@@ -403,6 +434,9 @@ func listModule(info *types.Info, patterns ...string) (string, *moduleImporter, 
 func newLockGraph(root string, modules *moduleImporter, constants map[string]string) *lockGraph {
 	graph := &lockGraph{
 		root:            root,
+		packages:        modules.checked,
+		serverDeps:      modules.listed[guardModule+"cmd/dispatch"].Deps,
+		testPackages:    map[string]bool{},
 		info:            modules.info,
 		sources:         modules.sources,
 		constants:       constants,
@@ -410,9 +444,16 @@ func newLockGraph(root string, modules *moduleImporter, constants map[string]str
 		declared:        map[*types.Func]*lockFunction{},
 		literals:        map[*ast.FuncLit]*lockFunction{},
 		stored:          map[*types.Var][]*lockFunction{},
-		implementations: map[*types.Func][]*lockFunction{},
+		implementations: map[interfaceDispatch][]*lockFunction{},
 	}
 	for _, pkg := range modules.checked {
+		// A test support package is a source root too, but its doubles cannot implement an
+		// interface in the running server. Keep its files and omit it from dispatch targets.
+		if slices.Contains(modules.listed[pkg.Path()].Deps, "testing") &&
+			!slices.Contains(graph.serverDeps, pkg.Path()) {
+			graph.testPackages[pkg.Path()] = true
+			continue
+		}
 		for _, name := range pkg.Scope().Names() {
 			typeName, ok := pkg.Scope().Lookup(name).(*types.TypeName)
 			if !ok || typeName.IsAlias() || types.IsInterface(typeName.Type()) {
@@ -421,6 +462,21 @@ func newLockGraph(root string, modules *moduleImporter, constants map[string]str
 			if named, ok := typeName.Type().(*types.Named); ok && named.TypeParams().Len() == 0 {
 				graph.concrete = append(graph.concrete, named, types.NewPointer(named))
 			}
+		}
+	}
+	// A generic declaration has no method set for a particular interface until it is
+	// instantiated. The checked source tells us which instantiations exist in this module.
+	instances := map[*types.Named]bool{}
+	for _, value := range modules.info.Types {
+		typ := value.Type
+		if ptr, ok := typ.(*types.Pointer); ok {
+			typ = ptr.Elem()
+		}
+		if named, ok := typ.(*types.Named); ok && named.TypeArgs().Len() != 0 &&
+			modules.checked[named.Obj().Pkg().Path()] != nil && !graph.testPackages[named.Obj().Pkg().Path()] &&
+			!types.IsInterface(named) && !instances[named] {
+			instances[named] = true
+			graph.concrete = append(graph.concrete, named, types.NewPointer(named))
 		}
 	}
 	for _, source := range modules.sources {
@@ -440,7 +496,7 @@ func (g *lockGraph) addFile(source moduleSource) {
 	for _, declared := range source.file.Decls {
 		switch decl := declared.(type) {
 		case *ast.GenDecl:
-			g.addLiterals(source, pkg, decl, "package "+pkg)
+			g.addLiterals(source, pkg, decl, "package "+pkg, source.importPath)
 		case *ast.FuncDecl:
 			if decl.Body == nil {
 				continue
@@ -449,22 +505,25 @@ func (g *lockGraph) addFile(source moduleSource) {
 			if !ok {
 				continue
 			}
-			fn := &lockFunction{name: functionName(object), pkg: pkg, body: decl.Body, source: source}
+			name := functionName(object)
+			fn := &lockFunction{name: name, site: name, path: object.Pkg().Path(), sig: object.Signature(), pkg: pkg, body: decl.Body, source: source, object: object}
 			g.add(fn)
 			g.named[fn.name] = fn
 			g.declared[object] = fn
-			g.addLiterals(source, pkg, decl.Body, fn.name)
+			g.addLiterals(source, pkg, decl.Body, fn.name, fn.path)
 		}
 	}
 }
 
 // addLiterals registers every function literal inside node, naming each after where it is.
-func (g *lockGraph) addLiterals(source moduleSource, pkg string, node ast.Node, where string) {
+func (g *lockGraph) addLiterals(source moduleSource, pkg string, node ast.Node, where, path string) {
 	ast.Inspect(node, func(node ast.Node) bool {
 		if lit, ok := node.(*ast.FuncLit); ok {
+			sig, _ := g.info.TypeOf(lit.Type).(*types.Signature)
 			fn := &lockFunction{
 				name: fmt.Sprintf("the function literal at %s in %s", g.line(source, lit), where),
-				pkg:  pkg, body: lit.Body, source: source,
+				site: where, path: path, sig: sig,
+				pkg: pkg, body: lit.Body, source: source,
 			}
 			g.add(fn)
 			g.literals[lit] = fn
@@ -564,7 +623,7 @@ func (g *lockGraph) functionValue(value ast.Expr) []*lockFunction {
 	case *ast.SelectorExpr:
 		if selection, ok := g.info.Selections[v]; ok {
 			if fn, ok := selection.Obj().(*types.Func); ok && selection.Kind() != types.FieldVal {
-				return g.funcTargets(fn)
+				return g.funcTargetsAt(fn, selection.Recv())
 			}
 		} else if fn, ok := g.info.Uses[v.Sel].(*types.Func); ok {
 			return g.funcTargets(fn)
@@ -586,19 +645,33 @@ func (g *lockGraph) literal(lit *ast.FuncLit) []*lockFunction {
 // funcTargets is the module's bodies a call of fn runs: its own, or, for an interface method,
 // every method of this module's types that implements it.
 func (g *lockGraph) funcTargets(fn *types.Func) []*lockFunction {
+	var receiver types.Type
+	if recv := fn.Signature().Recv(); recv != nil {
+		receiver = recv.Type()
+	}
+	return g.funcTargetsAt(fn, receiver)
+}
+
+func (g *lockGraph) funcTargetsAt(fn *types.Func, receiver types.Type) []*lockFunction {
 	fn = fn.Origin()
-	receiver := fn.Signature().Recv()
-	if receiver == nil || !types.IsInterface(receiver.Type()) {
+	if recv := fn.Signature().Recv(); receiver != nil && !types.IsInterface(receiver) && recv != nil && types.IsInterface(recv.Type()) {
+		receiver = recv.Type()
+	}
+	if receiver == nil || !types.IsInterface(receiver) {
 		if body, ok := g.declared[fn]; ok {
 			return []*lockFunction{body}
 		}
 		return nil
 	}
-	if implementations, ok := g.implementations[fn]; ok {
-		return implementations
+	key := interfaceDispatch{fn, receiver}
+	g.implementationsMu.Lock()
+	cached, ok := g.implementations[key]
+	g.implementationsMu.Unlock()
+	if ok {
+		return cached
 	}
 	var implementations []*lockFunction
-	iface, _ := receiver.Type().Underlying().(*types.Interface)
+	iface, _ := receiver.Underlying().(*types.Interface)
 	for _, candidate := range g.concrete {
 		if iface == nil || !types.Implements(candidate, iface) {
 			continue
@@ -612,7 +685,12 @@ func (g *lockGraph) funcTargets(fn *types.Func) []*lockFunction {
 			implementations = append(implementations, body)
 		}
 	}
-	g.implementations[fn] = implementations
+	g.implementationsMu.Lock()
+	defer g.implementationsMu.Unlock()
+	if cached, ok := g.implementations[key]; ok {
+		return cached
+	}
+	g.implementations[key] = implementations
 	return implementations
 }
 
@@ -668,6 +746,7 @@ func (g *lockGraph) calls(fn *lockFunction) [][]*lockFunction {
 func (g *lockGraph) callees(call *ast.CallExpr) []*lockFunction {
 	var callees []*lockFunction
 	var named *types.Func
+	var receiver types.Type
 	fun := ast.Unparen(call.Fun)
 	switch generic := fun.(type) {
 	case *ast.IndexExpr:
@@ -690,6 +769,7 @@ func (g *lockGraph) callees(call *ast.CallExpr) []*lockFunction {
 			switch object := selection.Obj().(type) {
 			case *types.Func:
 				named = object
+				receiver = selection.Recv()
 			case *types.Var:
 				callees = append(callees, g.stored[object.Origin()]...)
 			}
@@ -704,7 +784,11 @@ func (g *lockGraph) callees(call *ast.CallExpr) []*lockFunction {
 	}
 	async := false
 	if named != nil {
-		callees = append(callees, g.funcTargets(named)...)
+		if receiver != nil {
+			callees = append(callees, g.funcTargetsAt(named, receiver)...)
+		} else {
+			callees = append(callees, g.funcTargets(named)...)
+		}
 		async = named.Name() == "Go" ||
 			(named.Name() == "AfterFunc" && named.Pkg() != nil && slices.Contains(afterFuncPackages, named.Pkg().Path()))
 	}

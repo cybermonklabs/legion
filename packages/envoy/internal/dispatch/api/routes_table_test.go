@@ -198,7 +198,7 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 		if route.Description == "" {
 			t.Fatalf("route %q has no description", key)
 		}
-		if route.Handler == nil {
+		if route.handler() == nil {
 			t.Fatalf("route %q has no handler", key)
 		}
 		switch route.Auth {
@@ -236,6 +236,10 @@ var testHookNames = []string{
 	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
 	"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
 	"POST /api/v1/writes/_test/slow",
+	"POST /api/v1/writes/_test/conflicts",
+	"DELETE /api/v1/writes/_test/conflicts/{id}",
+	"GET /api/v1/writes/_test/attempts",
+	"POST /api/v1/artifacts/_test/recovery-holds",
 	"POST /api/v1/settings/new-issue/_test",
 	"GET /api/v1/messages/_test/queued",
 }

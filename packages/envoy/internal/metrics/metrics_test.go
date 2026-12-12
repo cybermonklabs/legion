@@ -17,6 +17,22 @@ func scrape(t *testing.T, r *Registry) string {
 	return recorder.Body.String()
 }
 
+func TestADeclaredSeriesRendersZero(t *testing.T) {
+	t.Parallel()
+	registry := New()
+	counter := registry.NewCounter("envoy_test_writes_total", "Writes.")
+	route := [2]string{"route", "PATCH /items/{id}"}
+	counter.Declare(route)
+	if got := scrape(t, registry); !strings.Contains(got, "\nenvoy_test_writes_total{route=\"PATCH /items/{id}\"} 0\n") {
+		t.Fatalf("the series is not visible at zero:\n%s", got)
+	}
+	counter.Inc(route)
+	counter.Declare(route)
+	if got := scrape(t, registry); !strings.Contains(got, "\nenvoy_test_writes_total{route=\"PATCH /items/{id}\"} 1\n") {
+		t.Fatalf("the series did not retain its increment:\n%s", got)
+	}
+}
+
 // An optional gauge whose function reports no value still names itself (HELP and TYPE), so the
 // series is known to the scraper, but writes no sample line: the reader sees the value as missing,
 // never as a number the function could not stand behind. A value it does report, zero included,

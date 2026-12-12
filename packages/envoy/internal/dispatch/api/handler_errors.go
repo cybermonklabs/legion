@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // How a handler's error becomes a response: one function, writeHandlerError, that every route's
@@ -140,6 +141,13 @@ func deletedPostError(kind refs.ItemKind) *apiError {
 }
 
 func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err error) {
+	var ownConflict bool
+	if r != nil {
+		if answer, _ := r.Context().Value(answeredWriteErrorKey{}).(*answeredWriteError); answer != nil {
+			ownConflict = store.AttemptFrom(r.Context()).RefusedWith(err)
+			w = errorStatusWriter{ResponseWriter: w, answer: answer, err: err, ownConflict: ownConflict}
+		}
+	}
 	// Only what the operator reads changes for a request its own client closed: its line says
 	// 499 and no ERROR line calls it a server fault (accesslog.ClosedByClient).
 	closed := accesslog.ClosedByClient(w, err)
@@ -167,7 +175,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		}
 		writeError(w, r, apiErr.code, apiErr.message)
 		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
-		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
+		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed && !ownConflict {
 			logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err, "code", name)
 		}
 		return
@@ -385,7 +393,9 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 			return
 		}
 		writeError(w, r, apicode.DocSchemaInternal, err.Error())
-		logHandlerError(r, slog.LevelError, "dispatch: API document outside Proof schema", err)
+		if !ownConflict {
+			logHandlerError(r, slog.LevelError, "dispatch: API document outside Proof schema", err)
+		}
 		return
 	}
 	if errors.Is(err, docs.ErrIssueClosed) {
@@ -409,7 +419,7 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	writeError(w, r, apicode.InternalError, "internal server error")
-	if !closed {
+	if !closed && !ownConflict {
 		logHandlerError(r, slog.LevelError, "dispatch: API handler failed", err)
 	}
 }
@@ -461,16 +471,22 @@ func init() {
 func handlerSite() string {
 	var callers [32]uintptr
 	frames := runtime.CallersFrames(callers[:runtime.Callers(1, callers[:])])
+	var previousFunction string
 	writing := false
 	for {
 		frame, more := frames.Next()
 		switch {
 		case handlerErrorWriters[frame.Function]:
 			writing = true
+		case writing &&
+			strings.HasSuffix(previousFunction, ".(*server).refuseStatusChangeKey") &&
+			strings.Contains(frame.Function, ".bindRecoveryRoute["):
+			// bindRecoveryRoute's adapter passes refuseKeyed's refusal to refuseStatusChangeKey.
 		case writing:
 			function := frame.Function[strings.LastIndexByte(frame.Function, '/')+1:]
 			return function + ":" + strconv.Itoa(frame.Line)
 		}
+		previousFunction = frame.Function
 		if !more {
 			return ""
 		}

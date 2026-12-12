@@ -40,9 +40,11 @@
 // Use --version 1 or --version 2 to select one document. With --version, use --out <path> to write
 // or compare a different file. Use --out - to write to standard output.
 //
-// Each decoded v2 operation lists the refusal codes and statuses that can reach it in
-// x-refusal-codes. The components.x-refusal-codes map lists the codes for the version once. Test
-// hook operations list no refusal codes.
+// Operations bound by the v2 rules list declared and mounted-layer refusal codes, with HTTP
+// statuses, in x-refusal-codes. Codes that no layer of the mount writes are omitted. Each code the
+// v2 document can answer appears once under components.x-refusal-codes. Other writes list
+// WRITE_CONFLICT: 503, plus PROJECT_SCOPE for project-scoped v2 operations, including test-hook
+// writes. Legacy delivery and Legion reads, and test-hook reads, list no refusal codes.
 //
 // The contracts package generates TypeScript types from the assembled OpenAPI documents. Import v1
 // types from @legion/contracts and v2 types from @legion/contracts/dispatch-api-v2. Do not write a
@@ -63,8 +65,8 @@
 //
 // # Rules for API v2
 //
-// The shared delivery and Legion rows do not list operation refusal codes. They do not refuse
-// unknown query keys or require an Idempotency-Key for PUT or DELETE.
+// The shared delivery and Legion rows do not refuse unknown query keys or require an
+// Idempotency-Key for PUT or DELETE.
 //
 // The v2 route rules apply to decoded routes. The shared delivery and Legion rows and the test
 // hooks keep their v1 shape.
@@ -440,6 +442,24 @@
 // A keyed run for the exact method and path waits after claiming its key. If its context ends
 // first, the hook returns 503 SLOW_WRITE_CUT_OFF and the handler does not run.
 // An invalid body returns 400.
+//
+// POST /api/v1/writes/_test/conflicts arms a write conflict on the current process.
+//
+// The body {method, path, sqlstate, attempts, transaction, place, statement} selects an exact
+// request path, SQLSTATE 40001 or 40P01, and one attempt from 1 through 3 or "every".
+// The transaction defaults to 1. Before-statement faults also name their SQL fragment.
+// It returns 201 with {"id": "<case id>"}.
+//
+// DELETE /api/v1/writes/_test/conflicts/{id} clears that process's case and returns 204.
+//
+// GET /api/v1/writes/_test/attempts?method=&path= reads that process's finished handler attempts.
+//
+// It returns {"attempts": [...]} with each attempt's refusals, launches and room recovery times.
+//
+// POST /api/v1/artifacts/_test/recovery-holds delays a failed room eviction on this process.
+//
+// The body {artifact_id, delay_ms} sets the delay, up to the keyed handler's limit.
+// Zero clears an unused hold. A successful change returns 204.
 //
 // POST /api/v1/settings/new-issue/_test overrides the new issue settings on this process.
 //

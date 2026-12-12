@@ -227,7 +227,8 @@
       "SIGN_IN_REQUIRED": 403,
       "STATE_INVALID": 400,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

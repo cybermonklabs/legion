@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 			artifactUploadText + " " + artifactUploadPreconditionText + " " + artifactUploadAnswerText + " " +
 			artifactUploadRefusals("") + " 404 PROJECT_NOT_FOUND for a project that does " +
 			"not exist.",
-		Handler:  s.uploadProjectArtifactV2,
+		Recovery: bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadProjectArtifactV2, s.replayUpload(s.uploadBodyV2), nil),
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
 		// A project document has no issue state to report, so its write advice is the document
@@ -21,7 +21,6 @@ var _ = declareRow(func(s *server) routeRow {
 			Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathProject,
-		Replay:   replayKeptOrRecovered(s, s.replayUpload(s.uploadBodyV2)),
 		Refusals: documentContentRefusals(uploadBodyRefusals(projectMissingRefusal, documentPreconditionRefusal)...),
 	}
 })

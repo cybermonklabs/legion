@@ -177,7 +177,7 @@ type storedVersion struct {
 // history itself breaks is in the report.
 func CheckStoredOrder(ctx context.Context, db StoredOrderDB, artifactID string, since time.Time) (StoredOrderReport, error) {
 	report := StoredOrderReport{ArtifactID: artifactID}
-	tx, err := db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := store.SnapshotOn(ctx, db)
 	if err != nil {
 		return report, fmt.Errorf("begin stored-order check: %w", err)
 	}

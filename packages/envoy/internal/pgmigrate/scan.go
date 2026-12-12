@@ -41,7 +41,7 @@ func misplacedMarker(name, sql string) error {
 // one standard_conforming_strings, because a backslash inside a plain literal, and inside the
 // N'…' that is one under another name, escapes the byte after it only when the setting is off,
 // and because U&'…' is refused outright when it is off. The readers of this repository's own
-// migration files (readMigration, misplacedMarker, readReplaces) ask for the setting on, the
+// migration files (readMigration, misplacedMarker, readReplaces, MigrationTokens) ask for the setting on, the
 // default, since those files are written with it on. redactedQuery, which reads another session's
 // query text and is told neither setting, reads that text whole under both.
 
@@ -71,10 +71,11 @@ func (k sqlTokenKind) opaque() bool {
 	return false
 }
 
-// sqlToken is one token scanSQL reads.
+// sqlToken is one token scanSQL reads, including the decoded name of a quoted identifier.
 type sqlToken struct {
 	kind       sqlTokenKind
 	start, end int
+	identifier string
 }
 
 // scanSQL reads text token by token as Postgres reads it with standard_conforming_strings on,
@@ -91,6 +92,44 @@ func scanSQL(text string, visit func(sqlToken) error) error {
 		}
 	}, nil)
 	return failure
+}
+
+// MigrationToken is one non-trivia span from the migration lexer. Identifier is its SQL name
+// when the token is a word or quoted identifier. Word reports whether it can be a keyword.
+type MigrationToken struct {
+	Start, End                 int
+	Identifier                 string
+	Word, String, DollarString bool
+}
+
+// MigrationTokens reads tokens with standard_conforming_strings on. Unlike scanSQL, it reports
+// the first lexical refusal: callers deriving facts from a migration must not use a partial read.
+func MigrationTokens(text string) ([]MigrationToken, error) {
+	var tokens []MigrationToken
+	at := lexSQL(text, true, func(t sqlToken) {
+		if t.kind == sqlSpace || t.kind == sqlComment {
+			return
+		}
+		token := MigrationToken{Start: t.start, End: t.end}
+		switch t.kind {
+		case sqlWord:
+			token.Word = true
+			token.Identifier = strings.ToLower(text[t.start:t.end])
+		case sqlQuotedIdentifier:
+			token.Identifier = t.identifier
+		case sqlString:
+			token.String = true
+		case sqlUnicodeEscape:
+			token.String = text[t.start+2] == '\''
+		case sqlDollarString:
+			token.String, token.DollarString = true, true
+		}
+		tokens = append(tokens, token)
+	}, nil)
+	if at >= 0 {
+		return nil, fmt.Errorf("cannot read SQL token at byte %d", at)
+	}
+	return tokens, nil
 }
 
 // WithoutComments is text with each comment blanked: every byte of it becomes a space but a line

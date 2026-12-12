@@ -138,6 +138,7 @@
       "STATUS_WRITE_INPUT": 400,
       "TOKEN_REVOKED": 401,
       "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503,
       "WRITE_ID_TAKEN": 409
     },
     "x-write-scope": "project"

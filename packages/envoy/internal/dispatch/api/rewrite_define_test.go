@@ -234,8 +234,9 @@ func keptRewrite(t *testing.T) string {
 // clock.Real()), how long its documents settle after an edit (zero is the test server's own), the
 // model group's deployment, its model id ("" is standInModel's reviewer), the share of the
 // deployment's pacer the model group calls through (nil paces nothing) with its call bound, the
-// stand-in's rules before its defaults, and the model the provider says served each reply (""
-// is the deployment the request names, as the stand-in answers; else servedAs).
+// stand-in's rules before its defaults, the model the provider says served each reply (""
+// is the deployment the request names, as the stand-in answers; else servedAs), and whether the
+// server mounts its test hooks (the write-conflict hooks among them).
 type rewriteRigOptions struct {
 	clock       clock.Clock
 	settle      time.Duration
@@ -244,6 +245,7 @@ type rewriteRigOptions struct {
 	timeout     time.Duration
 	rules       []modeltest.Rule
 	served      string
+	testHooks   bool
 	defineBound time.Duration
 }
 
@@ -276,6 +278,7 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
+		testHooks:   options.testHooks,
 		defineBound: options.defineBound,
 	})
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
@@ -1591,6 +1594,59 @@ func TestAKeyedDefineThatFailsAfterItsModelCallKeepsItsFailure(t *testing.T) {
 	}
 	if calls := rig.defineCalls(); calls != 2 {
 		t.Fatalf("the Define under a new key left %d model calls in all, want 2: it ran and called the model", calls)
+	}
+}
+
+// A conflict after Define called its model leaves the handler's failure under the key, not
+// WRITE_CONFLICT: neither another attempt nor a repeat may call the model again.
+func TestAKeyedDefineWhoseInsertConflictsKeepsItsFailureWithoutAnotherModelCall(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"/api/v1/definitions", "/api/v2/definitions"} {
+		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{testHooks: true})
+			askID := rig.ask(rewriteQuestion + " The store holds it.")
+			fault := armTestConflict(t, rig.handler, http.MethodPost, path, "40001", 1,
+				store.BeforeStatement, 1, "insert into definitions")
+			send := func() *httptest.ResponseRecorder {
+				t.Helper()
+				return keyedRequest(t, rig.handler, http.MethodPost, path,
+					map[string]any{"ask_id": askID, "words": []string{"store"}}, "alice", "define-conflict")
+			}
+			first := send()
+			if calls := rig.defineCalls(); calls != 1 {
+				t.Fatalf("the conflicted Define called the model %d times; a second model call must not run", calls)
+			}
+			if first.Code != http.StatusInternalServerError || replayed(first) || strings.Contains(first.Body.String(), "WRITE_CONFLICT") {
+				t.Fatalf("Define after its insert conflicted: %d %s (replayed %v), want the handler's 500",
+					first.Code, first.Body.String(), replayed(first))
+			}
+			trace := readTestAttempts(t, rig.handler, http.MethodPost, path)
+			if len(trace) != 1 || trace[0].CaseID != fault || trace[0].SQLState != "40001" ||
+				len(trace[0].DurableReasons) == 0 || len(trace[0].Launches) != 0 {
+				t.Fatalf("Define's attempts = %+v, want one conflict after durable work, without a detached launch", trace)
+			}
+			var status int
+			var response []byte
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select status, response from request_keys
+				where login = 'alice' and idempotency_key = 'define-conflict'`).Scan(&status, &response); err != nil {
+				t.Fatal(err)
+			}
+			if status != first.Code || string(response) != first.Body.String() {
+				t.Fatalf("the key kept %d %s, want %d %s", status, response, first.Code, first.Body.String())
+			}
+			if again := send(); again.Code != first.Code || !replayed(again) || again.Body.String() != first.Body.String() {
+				t.Fatalf("Define's repeat: %d %s (replayed %v), want its kept failure %s",
+					again.Code, again.Body.String(), replayed(again), first.Body.String())
+			}
+			if calls := rig.defineCalls(); calls != 1 {
+				t.Fatalf("the conflicted Define and its repeat made %d model calls, want 1", calls)
+			}
+			if definitions := countRows(t, rig.database, `select count(*) from definitions`); definitions != 0 {
+				t.Fatalf("the conflicted Define committed %d definitions, want none", definitions)
+			}
+		})
 	}
 }
 

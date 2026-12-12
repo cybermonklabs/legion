@@ -19,7 +19,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"line is not applied, nor one written over a wording the asking agent changed meanwhile; the ask then stays as it " +
 			"was, and ask.rewrite_failed carries why. An applied rewrite keeps each option's id, and is a quiet ask.edited " +
 			"from Dispatch holding the old wording, who asked, and whether the agent's answer was read; ask.rewriting, " +
-			"ask.edited and ask.rewrite_failed reach no session as a card. Each request is recorded rewrite_requested. A " +
+			"ask.edited and ask.rewrite_failed reach no session as a card. An attempt that has read the ask and its " +
+			"project records the request as rewrite_requested after its transaction ends, even on error, unless it ends " +
+			"in its own transaction conflict. A request whose attempts all conflict answers 503 WRITE_CONFLICT, " +
+			"starts no rewrite and records no row. A " +
 			"question that is not open is 409 ASK_NOT_OPEN, an approval request 409 ASK_KIND_FIXED, an id no ask has 404 " +
 			"NOT_FOUND; it needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +

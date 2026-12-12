@@ -453,6 +453,7 @@ go_test(
         "version_line_feeds_test.go",
         "waits_on_person_test.go",
         "websocket_test.go",
+        "write_attempt_recovery_test.go",
         "write_corpus_reads_test.go",
         "write_corpus_test.go",
         "write_hold_test.go",

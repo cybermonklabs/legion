@@ -108,6 +108,10 @@
       }
     },
     "x-auth": "any",
+    "x-refusal-codes": {
+      "PROJECT_SCOPE": 403,
+      "WRITE_CONFLICT": 503
+    },
     "x-test-hook": true,
     "x-write-scope": "project"
   },
@@ -163,6 +167,10 @@
       }
     },
     "x-auth": "any",
+    "x-refusal-codes": {
+      "PROJECT_SCOPE": 403,
+      "WRITE_CONFLICT": 503
+    },
     "x-test-hook": true,
     "x-write-scope": "project"
   }

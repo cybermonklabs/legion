@@ -286,7 +286,7 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 			where a.datname = current_database() and $1 = any(pg_blocking_pids(a.pid))
 			  and l.database = (select oid from pg_database where datname = current_database())
 			  and l.relation = 'events'::regclass and l.mode = 'AccessShareLock' and l.granted)
-	`, holder.Conn().PgConn().PID()).Scan(&holdsLog); err != nil {
+	`, storetest.InnerConn(holder).PgConn().PID()).Scan(&holdsLog); err != nil {
 		t.Fatalf("read the waiting tick's event log lock: %v", err)
 	}
 	if !holdsLog {
@@ -345,7 +345,7 @@ func TestTheBlockIndexTickCommitsWhileAnEventLogResetWaits(t *testing.T) {
 	if _, err := resetter.Exec(ctx, `set local lock_timeout = 0`); err != nil {
 		t.Fatalf("let the reset's exclusive lock wait for the tick: %v", err)
 	}
-	resetPID := resetter.Conn().PgConn().PID()
+	resetPID := storetest.InnerConn(resetter).PgConn().PID()
 	lockCtx, cancelLock := context.WithCancel(ctx)
 	locked, lockDone := make(chan error, 1), make(chan struct{})
 	go func() {

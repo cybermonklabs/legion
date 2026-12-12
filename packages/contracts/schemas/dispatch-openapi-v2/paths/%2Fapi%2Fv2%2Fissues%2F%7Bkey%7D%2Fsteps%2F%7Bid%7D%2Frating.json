@@ -119,7 +119,8 @@
       "STEP_OTHER_ISSUE": 409,
       "STEP_WRITER": 403,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

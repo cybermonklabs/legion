@@ -264,7 +264,8 @@
       "TOKEN_REVOKED": 401,
       "TURN_REQUIRES_ASK": 400,
       "UNAUTHORIZED": 401,
-      "VISIBILITY_NOT_ADMITTED": 400
+      "VISIBILITY_NOT_ADMITTED": 400,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }
