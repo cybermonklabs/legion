@@ -361,6 +361,7 @@ packages/envoy:
       - natsurl
       - natsdial
       - publish
+      - nativeclient
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest

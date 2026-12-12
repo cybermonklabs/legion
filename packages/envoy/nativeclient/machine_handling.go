@@ -1,0 +1,319 @@
+package nativeclient
+
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// Handling: a context gives the host one copy or gap at a time, in order, and the next waits until
+// the position write of the last is confirmed. A notice of the machine's own goes first; then,
+// while a read is in progress, the frames its attempts accepted; otherwise the buffered live
+// frames, by the activation rule. A frame at or behind read_seq is a duplicate, dropped without
+// moving the position; it raises repeats, which a write makes durable within a second.
+
+// pump moves the context as far as its state allows, then sends the read it waits for.
+func (m *Machine) pump(c *contextState, now time.Time) {
+	for {
+		m.route(c, now)
+		if !m.next(c, now) {
+			break
+		}
+	}
+	m.sendRead(c, now)
+}
+
+// next takes one step of the context's work, and says whether it took one.
+func (m *Machine) next(c *contextState, now time.Time) bool {
+	state := entryLive
+	if c.reading {
+		state = entryChained
+	}
+	i := c.first(state)
+	if i >= 0 {
+		if e := c.buf[i]; e.gap == nil && e.frame.Sequence <= c.pos.ReadSeq {
+			m.remove(c, i)
+			m.duplicate(c, now)
+			return true
+		}
+	}
+	if !c.idle() {
+		return false
+	}
+	if len(c.notices) > 0 {
+		m.takeNotice(c, now)
+		return true
+	}
+	if !c.reading {
+		if i < 0 {
+			return false
+		}
+		return m.takeLive(c, now, i)
+	}
+	if i >= 0 {
+		m.takeChained(c, now, i)
+		return true
+	}
+	if a := c.attempt; a != nil && a.closed {
+		c.attempt = nil
+		if a.result != nil {
+			m.finishRead(c, a.result)
+		}
+		return true
+	}
+	return false
+}
+
+func (m *Machine) takeNotice(c *contextState, now time.Time) {
+	n := c.notices[0]
+	c.notices = c.notices[1:]
+	switch n.kind {
+	case noticeGap:
+		m.reportGap(c, n.gap, nil)
+	case noticeReplaced:
+		c.replaceQueued = false
+		if c.replacing != "" {
+			m.reportGap(c, Gap{Kind: native.GapKindStreamReplaced, MailboxStreamID: c.replacing}, nil)
+		}
+	case noticeRegistered:
+		m.admit(c, now, n.reg)
+	}
+}
+
+// takeChained takes the next item of the read: its retention gap, which goes before its first copy
+// above the watermark, or the next frame its attempts accepted.
+func (m *Machine) takeChained(c *contextState, now time.Time, i int) {
+	e := c.buf[i]
+	if e.gap != nil {
+		m.remove(c, i)
+		c.gapQueued = false
+		if !c.gapReported {
+			c.gapReported = true
+			m.reportGap(c, *e.gap, nil)
+		}
+		return
+	}
+	f := &e.frame
+	if f.Subject != c.mailbox && c.activated() {
+		m.remove(c, i)
+		m.count(c, CountNotInView, f.Subject)
+		return
+	}
+	if f.Item.Type == native.ItemTypeCopy && c.gapDue && !c.gapReported && !c.gapQueued && f.Sequence > c.pos.AccountedSeq {
+		c.gapReported = true
+		m.reportGap(c, Gap{Kind: native.GapKindRetention, MailboxStreamID: c.pos.MailboxStreamID, FirstSeq: f.Sequence}, nil)
+		return
+	}
+	m.remove(c, i)
+	m.handle(c, e)
+}
+
+// takeLive takes the first buffered live frame. Before the activation point it only starts the
+// next merged read. After it, a frame of the context's own mailbox is handled when its
+// Nats-Last-Sequence is mailbox_seq; one above it marks a gap, which a catch-up read fills before
+// any later frame is handled.
+func (m *Machine) takeLive(c *contextState, now time.Time, i int) bool {
+	e := c.buf[i]
+	f := &e.frame
+	switch {
+	case !c.activated():
+		m.startRead(c, now)
+	case f.Subject != c.mailbox:
+		m.remove(c, i)
+		m.count(c, CountNotInView, f.Subject)
+	case f.LastSequence != c.pos.MailboxSeq:
+		m.startRead(c, now)
+	default:
+		m.remove(c, i)
+		m.handle(c, e)
+	}
+	return true
+}
+
+// handle gives a copy to the host, reports a gap marker as a gap, and passes a marker.
+func (m *Machine) handle(c *contextState, e *entry) {
+	switch e.frame.Item.Type {
+	case native.ItemTypeCopy:
+		c.tickets++
+		c.item = &item{ticket: c.tickets, frame: &e.frame, copy: e.copy}
+		m.emit(Deliver{Context: c.id, Ticket: c.tickets, Copy: *e.copy})
+	case native.ItemTypeGap:
+		m.reportGap(c, Gap{
+			Kind:            e.frame.Item.Gap.Kind,
+			MailboxStreamID: e.frame.MailboxStreamID,
+			MailboxSubject:  e.frame.Subject,
+			MailboxSeq:      e.frame.Sequence,
+		}, &e.frame)
+	default:
+		m.advance(c, &e.frame)
+	}
+}
+
+func (m *Machine) reportGap(c *contextState, g Gap, f *native.Frame) {
+	c.tickets++
+	c.item = &item{ticket: c.tickets, frame: f, gap: &g}
+	m.emit(ReportGap{Context: c.id, Ticket: c.tickets, Gap: g})
+}
+
+// redeliver gives the host again the copy or gap it answered wait or error for, under a new ticket.
+func (m *Machine) redeliver(c *contextState) {
+	it := c.item
+	if it == nil || !c.hostWaiting {
+		return
+	}
+	c.hostWaiting = false
+	c.tickets++
+	it.ticket = c.tickets
+	if it.copy != nil {
+		m.emit(Deliver{Context: c.id, Ticket: it.ticket, Copy: *it.copy})
+		return
+	}
+	m.emit(ReportGap{Context: c.id, Ticket: it.ticket, Gap: *it.gap})
+}
+
+// advance moves the position past frame f: read_seq always, mailbox_seq for the context's own
+// mailbox, and source_seq for a copy, under its source stream. A marker that is the context's
+// activation point sets it.
+func (m *Machine) advance(c *contextState, f *native.Frame) {
+	own := f.Subject == c.mailbox
+	c.pos.ReadSeq = max(c.pos.ReadSeq, f.Sequence)
+	if own {
+		c.pos.MailboxSeq = max(c.pos.MailboxSeq, f.Sequence)
+	}
+	if cp := f.Item.Copy; cp != nil && cp.SourceSeq != nil {
+		if cp.SourceStreamID != c.pos.SourceStreamID {
+			c.pos.SourceStreamID, c.pos.SourceSeq = cp.SourceStreamID, *cp.SourceSeq
+		} else {
+			c.pos.SourceSeq = max(c.pos.SourceSeq, *cp.SourceSeq)
+		}
+	}
+	if own && !c.act.known && f.Item.Type == native.ItemTypeMarker && f.Item.Marker == c.act.marker &&
+		(c.act.marker != native.MarkerRegistration || f.Sequence > c.act.after) {
+		c.act = activation{known: true, point: f.Sequence}
+	}
+}
+
+// hostAnswer takes the host's answer for the item with it. applied passes a copy as handled;
+// already_applied passes it as a repeat and raises repeats; a gap passes with outcome gap. wait and
+// error move nothing, and the same item goes to the host again after Periods.Retry.
+func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outcome HostOutcome) {
+	it := c.item
+	if it == nil || it.ticket != ticket {
+		m.count(c, CountStaleAnswer, "host")
+		return
+	}
+	if outcome != HostApplied && outcome != HostAlreadyApplied {
+		c.hostWaiting = true
+		m.arm(c, TimerHost, now.Add(m.periods.Retry))
+		return
+	}
+	c.item = nil
+	c.hostWaiting = false
+	m.disarm(c, TimerHost)
+	switch {
+	case it.copy != nil:
+		m.advance(c, it.frame)
+		if outcome == HostAlreadyApplied {
+			c.pos.Repeats++
+			m.queueWrite(c, native.OutcomeRepeat)
+			return
+		}
+		m.queueWrite(c, native.OutcomeHandled)
+	case it.frame != nil:
+		m.advance(c, it.frame)
+		m.queueWrite(c, native.OutcomeGap)
+	case it.gap.Kind == native.GapKindStreamReplaced:
+		if m.replace(c, now) {
+			m.queueWrite(c, native.OutcomeGap)
+		}
+	}
+}
+
+// replace restarts the view under the new identity once the host holds the stream_replaced gap:
+// mailbox_seq and read_seq at 0, from the new stream's first copy, the watermark void, and the
+// activation point the rebuild_complete marker fan-out writes after its rebuild.
+func (m *Machine) replace(c *contextState, now time.Time) bool {
+	id := c.replacing
+	if id == "" {
+		return false
+	}
+	c.replacing = ""
+	c.pos.MailboxStreamID = id
+	c.pos.MailboxSeq, c.pos.ReadSeq = 0, 0
+	c.pos.AccountedSeq, c.pos.AccountedAt = 0, time.Time{}
+	c.act = activation{marker: native.MarkerRebuildComplete}
+	m.startRead(c, now)
+	return true
+}
+
+// queueWrite writes the position with outcome, once no other write is in flight.
+func (m *Machine) queueWrite(c *contextState, outcome native.PositionOutcome) {
+	c.pos.Outcome = outcome
+	c.writeQueued = true
+	m.flushWrite(c)
+}
+
+// flushWrite sends the write the context owes when none is in flight: an item's, or else a write
+// of the record last written with the repeats and watermark it lacks. That second write moves no
+// sequence and keeps the outcome, so a duplicate behind the position changes neither.
+func (m *Machine) flushWrite(c *contextState) {
+	if c.writing != nil {
+		return
+	}
+	var rec native.NativePosition
+	switch {
+	case c.writeQueued:
+		c.writeQueued = false
+		rec = c.pos
+	case c.hasRecord():
+		rec = c.written
+		rec.Repeats = c.pos.Repeats
+		if rec.MailboxStreamID == c.pos.MailboxStreamID && rec.RegistrationSeq == c.pos.RegistrationSeq {
+			rec.AccountedSeq, rec.AccountedAt = c.pos.AccountedSeq, c.pos.AccountedAt
+		}
+		if rec == c.written {
+			return
+		}
+	default:
+		return
+	}
+	c.writes++
+	c.writing = &write{id: c.writes, rec: rec}
+	c.written = rec
+	m.emit(WritePosition{Context: c.id, Write: c.writes, Position: rec})
+	if rec.Repeats == c.pos.Repeats {
+		m.disarm(c, TimerRepeats)
+	}
+}
+
+// positionWritten takes a write's confirmation, also one that comes after a report of its failure:
+// the record is durable either way.
+func (m *Machine) positionWritten(c *contextState, id uint64) {
+	if c.writing == nil || c.writing.id != id {
+		m.count(c, CountStaleAnswer, "position")
+		return
+	}
+	c.writing = nil
+	c.writeHold = false
+	m.disarm(c, TimerWrite)
+	m.flushWrite(c)
+}
+
+func (m *Machine) positionWriteFailed(c *contextState, now time.Time, id uint64) {
+	if c.writing == nil || c.writing.id != id || c.writeHold {
+		m.count(c, CountStaleAnswer, "position")
+		return
+	}
+	c.writeHold = true
+	m.arm(c, TimerWrite, now.Add(m.periods.Retry))
+}
+
+// duplicate counts a frame at or behind the position and raises repeats, which the write in
+// flight's confirmation, or a write one second from now, makes durable.
+func (m *Machine) duplicate(c *contextState, now time.Time) {
+	m.count(c, CountDuplicate, "")
+	c.pos.Repeats++
+	if c.writing == nil && !m.isArmed(c, TimerRepeats) {
+		m.arm(c, TimerRepeats, now.Add(repeatsFlush))
+	}
+}
