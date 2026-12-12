@@ -244,7 +244,7 @@ jobs:
       - name: Wait for the S3-compatible server
         id: file-store
         # why: .github/ci-notes/dispatch-browser.md#why-the-stores-readiness-wait-writes-reads-and-deletes-an-object
-        timeout-minutes: 3 # Port wait 120 s + 24 s after readiness = 144 s < 180 s.
+        timeout-minutes: 3 # Overall step cap, including collection preparation and readiness checks.
         run: .github/scripts/dispatch-browser-wait-for-store.sh
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         if: inputs.ci-ok-changes != '' && inputs.lane != 'pull-request'
@@ -367,7 +367,7 @@ jobs:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:07fa0af15ce30a7a27920cc57e375b40c610038821083c51aab244a429a3f57a
       options: --user 1001 --ipc=host --init
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
-    timeout-minutes: 18 # 300 + 6 × 120 + 408 + 5 + 62 = 1495 s, plus unmeasured contracts placement; ceiling 1080 s.
+    timeout-minutes: 18 # 360 + 6 × 120 + 435 + 10 + 62 = 1587 s, plus unmeasured contracts placement; ceiling 1080 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
     env:
       CONFIGURED_GROUP: dispatch-browser/alone
@@ -454,8 +454,8 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }})
         if: inputs.ci-ok-changes != ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        # chromium-alone: 224 x 1.15 = 258 s -> 5 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
-        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 5 || 3 }}
+        # chromium-alone: 293 x 1.15 = 337 s -> 6 min; the other legs: 141 x 1.15 = 162 s -> 3 min.
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 6 || 3 }}
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}
@@ -468,7 +468,7 @@ jobs:
       - name: Browser-test dispatch dashboard (${{ matrix.project }}), the leg's target by name
         if: inputs.ci-ok-changes == ''
         # why: .github/ci-notes/dispatch-browser.md#alone-browser-budget
-        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 5 || 3 }}
+        timeout-minutes: ${{ matrix.project == 'chromium-alone' && 6 || 3 }}
         shell: bash
         env:
           DISPATCH_E2E_PG_CONNECTIONS: ${{ needs.binaries.outputs.connections }}

@@ -51,6 +51,14 @@ body: |-
   and source provenance.
   Listed declarations remain locatable when their shape no longer matches a current schema;
   absent or ambiguous declarations, stale locators and unlisted matches still fail.
+  `scripts/e2e/issue-create-clients.sh` runs the root `bun run contracts` in its private control
+  copy before the controls, after the `signin-scopes` patch and after that patch is reversed, where
+  it ran `gen-api.ts` and the removed `gen:go` script.
+  The copy inventory lists the hand-written Dispatch and broker readers of the issue-create
+  clients proof and of the daemon's deployment-role and message-key tests under their own
+  contracts, lists the pull-request attribution event payload and the `/auth/whoami` reader on
+  their incidental pairs, and keeps incidental matches on private proxy, outbox, input-reply and
+  NATS acknowledgement formats.
 time: 2026-12-11T09:38:33Z
 custom:
   Issue: contracts-command

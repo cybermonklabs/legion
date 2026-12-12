@@ -58,8 +58,8 @@ harness_test(
 )
 
 # Job test: the browser lane's run reads. Its negative control traces the read with strace
-# (ptrace), its stand-in gh kills the script's wrapper, its own grandparent, through
-# /proc/$PPID/stat, and it judges real-clock waits: no-sandbox, and exclusive, so Bazel runs it
+# (ptrace), its timeout stand-in runs the real timeout and waits for it, then kills its direct
+# parent, the script's bash wrapper, and it judges real-clock waits: no-sandbox, and exclusive,
 # alone.
 harness_test(
     name = "dispatch_browser_run_reads_test",
@@ -1098,6 +1098,23 @@ harness_test(
     ],
 )
 
+# Job test: the committed memory-guard-kill-retry declaration through the stable-proof CLI, over
+# configured-plan, complete BEP, invocation-identity and JUnit fixture artifacts.
+harness_test(
+    name = "memory_guard_proof_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        ".github/scripts",
+        "memory_guard_proof_test",
+    ],
+    data = glob(["testdata/ci-unit-results/**"]) + [
+        "ci_unit_results.py",
+        "memory_guard_proof_test.py",
+        "//:.github/ci/stable-proofs.json",
+        "//bazel:bazel_patterns.py",
+    ],
+)
+
 # Job tooling-checks: every changelog fragment renders (release-push.sh fold-check over the
 # packages .github/changelog-packages lists). Not a harness: the check, over the fragments each
 # listed package's HEAD holds (it lists them with git), so it runs in the checkout. It renders them
@@ -1236,7 +1253,7 @@ filegroup(
 
 filegroup(
     name = "reads_dispatch_harness",
-    # dispatch's e2e/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
+    # dispatch's web/src/__tests__/reference-lane.ts reads each lane's arm: e2e/__tests__/shard-split.test.ts
     # holds it, and the web lane's surface-lists.test.ts reads the references lane's files with it.
     srcs = ["dispatch-browser-shard-suite.sh"],
     visibility = ["//packages/dispatch:__pkg__"],
@@ -1253,7 +1270,7 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
-# ci_unit_results.py, which the native stable-proof job of envoy-infra-build runs,
+# ci_unit_results.py, which the native stable-proof jobs of envoy-infra-build and daemon-go run,
 # go_build_tags.py and go-vet-tool.sh, which the darwin vets of the Go modules run (their
 # go_vet_darwin targets), and ci_ok_classes.py with its jq program, which bazel/coverage-list.py
 # reads ci-ok's classes with.

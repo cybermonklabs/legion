@@ -286,9 +286,9 @@ type routeDecl struct {
 	// box sign-in's token, which holds `person` and `approve` (brokerSignInApproveScopes) and is
 	// refused 403 BROWSER_SIGN_IN_REQUIRED on the routes that create or approve a credential
 	// (CreatesCredential, refuseLimitedToken); and a Dispatch sign-in's token, which holds the ones
-	// of `person` and `p0` its person approved; no other broker-issued token holds `p0`. The
-	// shared token, a pod's service-account token, a project-scoped session's token and a
-	// broker-issued token that names a service and no person hold none of them.
+	// of `person`, `p0` and `issue-create` its person approved; no other broker-issued token holds
+	// `p0` or `issue-create`. The shared token, a pod's service-account token, a project-scoped
+	// session's token and a broker-issued token that names a service and no person hold none of them.
 	//
 	// The scope `read` a read-only token holds is never one of these: a scope here is one the
 	// caller must hold, and no person holds that one. The limited-token gate (refuseLimitedToken)
