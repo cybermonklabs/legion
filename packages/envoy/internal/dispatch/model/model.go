@@ -36,7 +36,6 @@ const (
 	ScopeP0 = "p0"
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
 	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules.
-	// Readers retain this scope before sign-in and token APIs can grant it.
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 
@@ -62,7 +61,6 @@ const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 // Scopes is every OAuth scope a person's own credential can hold (ScopeLegionStatus is not one),
 // in the order a credential holding all of them carries them: the whole set a person's browser
 // sign-in holds. A personal token holds the set its row names, which may leave any of them out.
-// The token APIs accept only their own tokenWords; reading a new scope does not enable minting it.
 // Read it, never write it — every such credential shares this one slice, as every surface shares
 // DISPATCH_SCOPES in @legion/contracts.
 var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0, ScopeIssueCreate}
