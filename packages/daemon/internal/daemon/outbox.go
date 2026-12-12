@@ -144,27 +144,28 @@ type outbox struct {
 	// controller (podlessWaitNotice).
 	idleReleases bool
 	// readPullRequest reads one pull request from GitHub (one GET /pulls/{number}) and answers the
-	// implement App's client of its repository with it; applyMergeability applies what that read
-	// says about merging the head, reading the base's rules with that client on a conflicting
-	// answer, under the event id it is handed, and answers the fact it applied, which can be a
-	// later GraphQL answer than the read's; and mergeStateWait is how long a read row waits
-	// before it reads again. The two rows that read a pull request use them: the merge-queue read
-	// (mergeQueueRead) and the second read of a conflicting head (conflictConfirm), whose every
-	// read is bounded by issueRead. queueMergeStateFollow hands a pull request, as the row's own
-	// read of the record held it, to the merge-state reader to follow GitHub's merge
-	// state for, which the second read does when its last attempt read no answer. All four are the
-	// workflow runtime's own
-	// (workflowRuntime.readPullRequest, workflowRuntime.applyMergeability,
-	// workflowRuntime.mergeStateWait, workflowRuntime.queueMergeStateFollow), set by attach after
-	// newOutbox, so the outbox reads GitHub and applies its answer as the per-issue read does, a
-	// whole-daemon test cuts the wait through the runtime's own field (mergeStateRetry), and the
-	// reads that follow the second read are the runtime's ladder's own. A test that builds the
-	// outbox by hand leaves them nil, and a read row then fails with an error that names the
-	// missing read.
-	readPullRequest       func(context.Context, record.PullRequest) (githubrest.Client, githubPullRequest, error)
-	applyMergeability     func(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error)
-	mergeStateWait        func() time.Duration
-	queueMergeStateFollow func(follow *record.PullRequest)
+	// implement App's client of its repository with it. The merge-queue read uses applyMergeability,
+	// its head-bound prepare-and-apply callback. The conflict confirm follows an open head with
+	// followHead, then readMergeabilityAnswer can replace the REST answer with a whole GraphQL
+	// answer. A merged answer is recorded by the row and ends it; otherwise applyMergeabilityAnswer
+	// applies the mergeability fact, reading the base's rules with the client on a conflicting
+	// answer. Each row keeps its own fact source and event ids.
+	//
+	// mergeStateWait is the wait before another attempt. queueMergeStateFollow hands the
+	// conflict confirm's pull request to the merge-state reader when its last attempt read no
+	// answer. These are the workflow runtime's own methods, set by attach after newOutbox.
+	// Both rows bound their REST read by issueRead, and a whole-daemon test cuts the wait through
+	// the runtime's mergeStateRetry. A test that builds the outbox by hand leaves the callbacks
+	// nil, and a read row then fails with an error that names the missing read.
+	readPullRequest func(context.Context, record.PullRequest) (githubrest.Client, githubPullRequest, error)
+	// followHead lets a conflict confirm follow GitHub's newer open head before its first
+	// mergeability judgement there. The merge-queue read deliberately never calls it.
+	followHead              func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest) (record.PullRequest, error)
+	applyMergeability       func(ctx context.Context, github githubrest.Client, pr record.PullRequest, pull githubPullRequest, readAt time.Time, eventID string) (intake.PullRequestMergeability, error)
+	readMergeabilityAnswer  func(context.Context, record.PullRequest, githubPullRequest, time.Time) (githubPullRequest, time.Time)
+	applyMergeabilityAnswer func(context.Context, githubrest.Client, record.PullRequest, githubPullRequest, time.Time, string) (intake.PullRequestMergeability, error)
+	mergeStateWait          func() time.Duration
+	queueMergeStateFollow   func(follow *record.PullRequest)
 	// readLinkedPullRequest is the read of a pull request an issue links, in its own repository
 	// (workflowRuntime.readLinkedPullRequest), and linkHead the decoder's index taking that pull
 	// request's head branch and the repository GitHub answered it in once the read's fact has
