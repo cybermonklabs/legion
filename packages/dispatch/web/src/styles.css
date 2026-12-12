@@ -1119,6 +1119,32 @@ html:has([data-issue-page])
   min-height: 6rem;
 }
 
+/* A level of a document nested deeper than its column leaves room for stops indenting
+   (`nesting-room.css` in `@legion/proof-editor`, which gates the library's own list and quote
+   indents). In a document a list item also takes Tailwind Typography's own indent (`prose`'s
+   `ul > li` and `ol > li`, `padding-inline-start: 0.375em`), so its text starts 1.875em past the
+   content of the level that holds it: the list's 1.5em (`.milkdown ul, .milkdown ol` in the
+   library's `lib.css`) and the item's 0.375em. This gate counts the item's indent too, and takes
+   it away with the list's where the item's text would have less than twenty characters of room,
+   so such an item starts its text where the level that holds it starts its text. The item's
+   percentages are of its list's content box, whose width the gate does not change. Where the item
+   has the room, both values are the ones the item had without this rule. (0,3,2) outranks the
+   library's gate (0,2,2). */
+.dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
+  margin-left: clamp(-1.5em, calc((100% - 0.375em - 20ch) * 1000), 0px);
+  padding-left: clamp(0px, calc((100% - 0.375em - 20ch) * 1000), 0.375em);
+}
+
+/* A decision block's frame indents its content by its left border and padding (`border-l-4` and
+   `px-4`, `askBlockShell` in `features/doc/typed-block-drawing.ts`), 4px and 1rem. Where the box
+   that holds the frame leaves less than that and twenty characters, the frame steps back over
+   both as the library's quote does, so its content starts where the content of the level that
+   holds it starts, and its accent lies over that level's own indent. The percentage is of the
+   holder's content box. The rule is unlayered, so it outranks the frame's utilities. */
+.dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {
+  margin-left: clamp(calc(-4px - 1rem), calc((100% - 4px - 1rem - 20ch) * 1000), 0px);
+}
+
 /* A document's own headings are content, not the page's identity. `@legion/proof-editor` sizes
    `h1` at 2em, so an issue specification that opens with a heading repeating the issue title
    printed that title twice, the second time at nearly twice the size of the page title 40px

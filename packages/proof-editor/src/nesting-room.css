@@ -1,0 +1,32 @@
+/*
+ * The room a nested list or quote leaves its text. A list item and a quote indent their content
+ * as `lib.css` says (`.milkdown ul`, `.milkdown ol`, `.milkdown blockquote`) while the box that
+ * holds them leaves room for that indent and twenty characters of text. Past that point a level
+ * indents no further: its content starts where the content of the level that holds it starts. So a
+ * document nested deeper than its column is wide keeps its text inside the column, and no word
+ * breaks inside its letters; a document whose levels all have that room draws as it did before.
+ *
+ * The gate is the width of the box that holds the element, read through a percentage: a margin's
+ * percentage resolves against its containing block's width, so `(100% - room) * 1000` is far above
+ * zero where that box leaves the room and far below zero where it does not, and `clamp()` turns it
+ * into no step back or the whole indent. Nothing else changes: the gate opens no formatting
+ * context, so a paragraph's margins still collapse through its list or quote, which a container
+ * query would stop, since a query container starts a formatting context of its own.
+ *
+ * A list keeps its own 1.5em of padding, so its item's containing block is the list's content box,
+ * whose width does not depend on the gate: an item with no room steps back over that padding with
+ * a negative margin, and its marker stands in the indent of the level that holds it. A quote with
+ * no room steps back over its 4px bar and 16px padding, which then lie over the bar and padding of
+ * the level that holds it. A host that indents an item further (Dispatch gives it Tailwind
+ * Typography's `padding-inline-start`) states its own gate, with that indent in the room.
+ *
+ * The slots a host renders its own cards into are `not-prose`, as Typography marks them, and keep
+ * their own layout.
+ */
+.milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
+  margin-left: clamp(-1.5em, calc((100% - 20ch) * 1000), 0px);
+}
+
+.milkdown .editor blockquote:not(:where(.not-prose, .not-prose *)) {
+  margin-left: clamp(-20px, calc((100% - 20px - 20ch) * 1000), 0px);
+}
