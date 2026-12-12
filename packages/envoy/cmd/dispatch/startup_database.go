@@ -352,8 +352,10 @@ func explainMigrateError(err error) error {
 }
 
 // dashboardPublishTimeout bounds the boot's publish of its dashboard build and the prune after it.
-// A first publish writes the whole build, 45 files and 5.4 MB for the dashboard of 2026-10-27; a
-// restart on a stored build writes nothing.
+// A build has 345 files and about 28 MB; a first publish writes 217 to 312 files and 14 to 19 MB.
+// It holds the graph arrival gate through that write, until commit;
+// measured upper bounds on the hold were 0.94 to 2.53 s across seven first publishes.
+// A restart on a stored build writes no assets.
 const dashboardPublishTimeout = 60 * time.Second
 
 // publishDashboard stores the dashboard build at webDistDir in the database

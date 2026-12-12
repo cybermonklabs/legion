@@ -4,6 +4,8 @@ go_library(
     name = "pgmigrate",
     srcs = [
         "edits.go",
+        "graph_migrations.go",
+        "graph_protocol.go",
         "identity.go",
         "lock.go",
         "nontransactional.go",
@@ -24,6 +26,7 @@ go_library(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//:go-pgquery",
+        "@org_golang_google_protobuf//reflect/protoreflect",
     ],
 )
 
@@ -32,6 +35,9 @@ go_test(
     srcs = [
         "context_cut_test.go",
         "edits_test.go",
+        "graph_accounting_test.go",
+        "graph_protocol_test.go",
+        "graph_reader_test.go",
         "identity_test.go",
         "lock_cut_test.go",
         "lock_lull_test.go",
@@ -53,6 +59,11 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],  # keep
     embed = [":pgmigrate"],
+    embedsrcs = [
+        "testdata/graph_inheritance_route.sql",
+        "testdata/graph_protocol_marker.sql",
+        "testdata/graph_view_route.sql",
+    ],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
@@ -72,6 +83,12 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_pganalyze_pg_query_go_v6//:pg_query_go",
         "@com_github_wasilibs_go_pgquery//parser",
+        "@org_golang_google_protobuf//encoding/protowire",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protodesc",
         "@org_golang_google_protobuf//reflect/protoreflect",
+        "@org_golang_google_protobuf//reflect/protoregistry",
+        "@org_golang_google_protobuf//types/descriptorpb",
+        "@org_golang_google_protobuf//types/dynamicpb",
     ],
 )

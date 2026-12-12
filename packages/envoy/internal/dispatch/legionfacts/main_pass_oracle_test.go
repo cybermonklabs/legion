@@ -26,9 +26,15 @@ package legionfacts
 // legionProjectsQuery) and the server registry's read (processes.Live) as this head sends them,
 // each in the place of 6fe28d84's text, which a recording writes and which is replaced again after
 // it. The registry reads keyword registration from server_process_keyword_spec_vectors (missing
-// reads as 0) and whether it registered a row in server_process_excerpts_owed_by_document. These
-// registrations have their own tables so their migrations take no lock on server_processes.
-// Neither read is one of the eight rewritten reads, so the comparison counts each among the rest.
+// reads as 0), whether it registered a row in server_process_excerpts_owed_by_document, and the
+// graph transaction protocol its build advertises (graph_transaction_protocol, migration
+// 20261210183001; an earlier row reads 0, the column's default). Live reads the protocol into
+// Process.GraphTransactionProtocol because a later graph publication waits until every live process
+// advertises 1, which only the release whose graph close is active does. The two registrations have
+// tables of their own so their migrations take no lock on server_processes; the protocol is a column
+// of server_processes, which its migration adds with a constant default and so without rewriting the
+// table. Neither read is one of the eight rewritten reads, so the comparison counts each among the
+// rest.
 
 import (
 	"bytes"

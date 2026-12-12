@@ -66,6 +66,8 @@ go_test(
         "restating_write_test.go",
         "store_writers_test.go",
         "supertag_check_test.go",
+        "transaction_catalog_contract_test.go",
+        "transaction_schema_test.go",
         "wider_than_parent_test.go",
         "writer_encoder_test.go",
     ],
