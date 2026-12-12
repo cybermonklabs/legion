@@ -110,6 +110,7 @@ func dispatchTriggers() []triggerListing {
 		{"issue_components", "issue_components_issue_resolved_moved_exclusive", "priority_members_mark_exclusive", "priorities"},
 		{"refs_forms_owed", "refs_forms_owed_decisions_relay", "refs_decisions_forms_relay", "references"},
 		{"refs_forms_owed", "refs_forms_owed_store_relay", "refs_store_forms_relay", "references"},
+		{"refs_forms_owed", "refs_forms_owed_result_relay", "refs_result_forms_relay", "references"},
 		{"projects", "projects_question_revisions_changed", "projects_question_revisions", "question map"},
 	}
 	add := func(table, name, function, class string) {
