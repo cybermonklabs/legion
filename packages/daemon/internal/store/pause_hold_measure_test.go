@@ -44,6 +44,22 @@ type pauseMeasurement struct {
 	Millis  float64         `json:"milliseconds"`
 }
 
+// pauseHoldMeasurements names each statement form the pause-hold read sends,
+// so the growth check and the artifact reference them by name, not position.
+type pauseHoldMeasurements struct {
+	Sweep          pauseMeasurement `json:"sweep"`
+	Issue          pauseMeasurement `json:"issue"`
+	IdleOwed       pauseMeasurement `json:"idle_owed"`
+	IdleHeldOutbox pauseMeasurement `json:"idle_held_outbox"`
+}
+
+func (m pauseHoldMeasurements) each(fn func(name string, pm pauseMeasurement)) {
+	fn("sweep", m.Sweep)
+	fn("issue", m.Issue)
+	fn("idle-owed", m.IdleOwed)
+	fn("idle-held-outbox", m.IdleHeldOutbox)
+}
+
 func measurePauseStatement(t *testing.T, st *Store, q pauseStatement) pauseMeasurement {
 	t.Helper()
 	var raw []byte
@@ -211,13 +227,13 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	}
 	seed(1000, 999+base)
 	checkFixtureProjects()
-	measure := func() ([]PausePodHold, []PausePodHold, pods.IdleView, pods.IdleView, []pauseMeasurement) {
+	measure := func() ([]PausePodHold, []PausePodHold, pods.IdleView, pods.IdleView, pauseHoldMeasurements) {
 		trace.statements = nil
-		sweep, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt.Add(3*time.Minute), pausedAt.Add(time.Hour), nil, nil)
+		sweep, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt.Add(3*time.Minute), pausedAt.Add(time.Hour), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		filtered, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt.Add(3*time.Minute), pausedAt.Add(time.Hour), nil, []string{"LEGION-300"})
+		filtered, err := st.PausePodHoldsSince(ctx, "LEGION", pausedAt.Add(3*time.Minute), pausedAt.Add(time.Hour), []string{"LEGION-300"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,9 +243,8 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		if len(statements) != 4 {
 			t.Fatalf("captured %d statements, want sweep, issue and both idle pause cases", len(statements))
 		}
-		plans := make([]pauseMeasurement, 0, len(statements))
-		for i, statement := range statements {
-			plan := measurePauseStatement(t, st, statement)
+		measureOne := func(i int) pauseMeasurement {
+			plan := measurePauseStatement(t, st, statements[i])
 			relations := make(map[string]bool)
 			for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, plan.Plan)) {
 				relations[node.Relation] = true
@@ -239,9 +254,14 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 					t.Fatalf("captured statement %d is not the whole pause read: plan has no %s", i, required)
 				}
 			}
-			plans = append(plans, plan)
+			return plan
 		}
-		return sweep, filtered, view, heldView, plans
+		return sweep, filtered, view, heldView, pauseHoldMeasurements{
+			Sweep:          measureOne(0),
+			Issue:          measureOne(1),
+			IdleOwed:       measureOne(2),
+			IdleHeldOutbox: measureOne(3),
+		}
 	}
 	counts := func() map[string]int64 {
 		t.Helper()
@@ -258,11 +278,11 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 	if _, err := st.Pool().Exec(ctx, "create extension if not exists pageinspect"); err != nil {
 		t.Fatal(err)
 	}
-	levels := func(measurements []pauseMeasurement) map[string]int64 {
+	levels := func(m pauseHoldMeasurements) map[string]int64 {
 		t.Helper()
 		result := make(map[string]int64)
-		for _, measurement := range measurements {
-			for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, measurement.Plan)) {
+		m.each(func(_ string, pm pauseMeasurement) {
+			for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, pm.Plan)) {
 				if node.Index == "" {
 					continue
 				}
@@ -275,7 +295,7 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 				}
 				result[node.Index] = level
 			}
-		}
+		})
 		return result
 	}
 	beforeCounts := counts()
@@ -314,21 +334,32 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		beforeHeld.PauseUnused != afterHeld.PauseUnused || !reflect.DeepEqual(beforeHeld.PauseRolesOnly, afterHeld.PauseRolesOnly) {
 		t.Fatal("irrelevant history changed the hold or idle pause answers")
 	}
-	allowances := make([]int64, 4)
-	for i, name := range []string{"sweep", "issue", "idle-owed", "idle-held-outbox"} {
-		for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, before[i].Plan)) {
+	type allowanceEntry struct {
+		name   string
+		before pauseMeasurement
+		after  pauseMeasurement
+		probes int
+	}
+	entries := []allowanceEntry{
+		{"sweep", before.Sweep, after.Sweep, len(beforeSweep)},
+		{"issue", before.Issue, after.Issue, len(beforeFiltered)},
+		{"idle-owed", before.IdleOwed, after.IdleOwed, 1},
+		{"idle-held-outbox", before.IdleHeldOutbox, after.IdleHeldOutbox, 1},
+	}
+	for _, e := range entries {
+		var allowance int64
+		for _, node := range pgplan.Nodes(t, pgplan.OnePlan(t, e.before.Plan)) {
 			if node.Index == "" {
 				continue
 			}
 			growth := afterLevels[node.Index] - beforeLevels[node.Index]
 			if growth > 0 {
-				probes := min(int64(node.IndexSearches), int64([]int{len(beforeSweep), len(beforeFiltered), 1, 1}[i]))
-				allowances[i] += probes * growth
+				allowance += min(int64(node.IndexSearches), int64(e.probes)) * growth
 			}
 		}
-		t.Logf("%s: before %d blocks %.3f ms; after %d blocks %.3f ms; allowance %d", name, before[i].Buffers, before[i].Millis, after[i].Buffers, after[i].Millis, allowances[i])
-		if after[i].Buffers > before[i].Buffers+allowances[i] {
-			t.Errorf("%s read grew from %d to %d shared blocks, allowance %d", name, before[i].Buffers, after[i].Buffers, allowances[i])
+		t.Logf("%s: before %d blocks %.3f ms; after %d blocks %.3f ms; allowance %d", e.name, e.before.Buffers, e.before.Millis, e.after.Buffers, e.after.Millis, allowance)
+		if e.after.Buffers > e.before.Buffers+allowance {
+			t.Errorf("%s read grew from %d to %d shared blocks, allowance %d", e.name, e.before.Buffers, e.after.Buffers, allowance)
 		}
 	}
 	if dir := os.Getenv("LEGION_GO_JOB_ARTIFACTS"); dir != "" {
@@ -336,7 +367,21 @@ func TestThePausePodHoldsReadGrowsOnlyByItsProbes(t *testing.T) {
 		if err := st.Pool().QueryRow(ctx, "show server_version").Scan(&version); err != nil {
 			t.Fatal(err)
 		}
-		data, err := json.MarshalIndent(map[string]any{"before": before, "after": after, "before_counts": beforeCounts, "after_counts": afterCounts, "before_levels": beforeLevels, "after_levels": afterLevels, "allowances": allowances, "postgres_version": version, "production_counts": productionCounts, "before_holds": beforeSweep, "after_holds": afterSweep, "before_issue_holds": beforeFiltered, "after_issue_holds": afterFiltered, "before_idle": beforeView, "after_idle": afterView, "before_held_idle": beforeHeld, "after_held_idle": afterHeld}, "", "  ")
+		allowanceMap := make(map[string]int64, len(entries))
+		for _, e := range entries {
+			allowanceMap[e.name] = e.after.Buffers - e.before.Buffers
+		}
+		data, err := json.MarshalIndent(map[string]any{
+			"before": before, "after": after,
+			"before_counts": beforeCounts, "after_counts": afterCounts,
+			"before_levels": beforeLevels, "after_levels": afterLevels,
+			"allowances":       allowanceMap,
+			"postgres_version": version, "production_counts": productionCounts,
+			"before_holds": beforeSweep, "after_holds": afterSweep,
+			"before_issue_holds": beforeFiltered, "after_issue_holds": afterFiltered,
+			"before_idle": beforeView, "after_idle": afterView,
+			"before_held_idle": beforeHeld, "after_held_idle": afterHeld,
+		}, "", "  ")
 		if err != nil {
 			t.Fatal(err)
 		}
