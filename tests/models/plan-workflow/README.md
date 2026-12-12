@@ -1,6 +1,6 @@
-# The plan workflow — dispatch://INFRA-3570/spec, approved version 49
+# The plan workflow — dispatch://INFRA-3570/spec, approved version 50
 
-A Quint model targeting dispatch://INFRA-3570/spec at its newest approved version, v49.
+A Quint model targeting dispatch://INFRA-3570/spec at its newest approved version, v50.
 The only production text is `approved`.
 It represents tasks, canonical child workflows, qualified needs, steps and sessions, attestation, returns, CI fixes, merges, retros, later plans, retained work and external interruption.
 The issue is dispatch://INFRA-6542, approved spec v44, Verification v42 and execution plan v77.
@@ -28,7 +28,7 @@ No model-to-daemon refinement check is claimed.
 Version 37 remains only in the fixed-action tests of historical findings 1–7.
 No production run selects v37 or any of the four deleted variants.
 All prior measurements, revisions, traces, plans and links remain in the historical sections below.
-Those results do not transfer to v49 or to this candidate.
+Those results do not transfer to v50 or to this candidate.
 
 ## Run it
 
@@ -465,7 +465,7 @@ No history-only action is added, and no measured state-count increase is claimed
 ## The approved text
 
 `plan_form.isV40`, `workflow.v40` and `v40Rule` are retained helper names.
-The approved target is root v49. These retained helper names do not select a second production text.
+The approved target is root v50. These retained helper names do not select a second production text.
 The `v-`, `v2-`, `v3-` and `v4-` rule prefixes retain historical rule identity, not runtime variants.
 The three main modules and generated facades bind only `approved`.
 The detailed v40 return/replay/fix explanations remain below as source history.
@@ -964,7 +964,7 @@ No input corpus plan was rewritten as a new foreign-composition example.
 
 ## The root spec's requirements
 
-The clause map retains the original root-v44 inventory and adds the R32 delta of dispatch://INFRA-3570/spec at approved version 45, the R33 delta at approved version 48 and the V49 delta of R13, R24 and R27 at approved version 49, the current target.
+The clause map retains the original root-v44 inventory and adds the R32 delta of dispatch://INFRA-3570/spec at approved version 45, the R33 delta at approved version 48, the V49 delta of R13, R24 and R27 at approved version 49, and the V50 delta of R6 and two sentences of the Design part “Where it runs” at approved version 50, the current target.
 The original v44 source body SHA-256 remains `3a447d2d8ed45f03de7021f179a880539be0fa64b738bcb782f0db4edf2a5fac`.
 Its 812 stable IDs retain their original slices: 555 requirement clauses and 257 operational Design clauses.
 A split clause retains its parent sentence's conditions. Read the cited sentence when the quote starts mid-sentence.
@@ -976,11 +976,13 @@ The 169 original supplemental Design IDs also retain their v44 line anchors.
 R32 uses the separate `V45.R32` namespace below: 24 new normative clause IDs and eight consequence-mapping row IDs.
 R33 uses the separate `V48.R33` namespace below: 22 new normative clause IDs, with no consequence-mapping rows.
 The V49 delta uses the separate `V49.R13`, `V49.R24` and `V49.R27` namespaces below: 15 new normative clause IDs for the sentences that v49 adds or changes in three paragraphs, with no consequence-mapping rows.
+The V50 delta uses the separate `V50.R6` and `V50.D-RUN` namespaces below: one requirement clause ID for the sentence that v50 adds to R6, and two operational Design clause IDs for the two sentences that it changes in the pod-line paragraph, with no consequence-mapping rows.
 These additions do not renumber the original 981 rows or change the original counter's expected counts.
 The existing original-row counter checks those 981 rows only. R32's 32 rows are counted separately.
 R33's 22 rows are counted separately from both.
-The V49 delta's 15 rows are counted separately from all three.
+The V49 delta's 15 rows are counted separately from all three, and the V50 delta's 3 rows separately from all four.
 Root v49 replaces the original rows `R13.L111.S11.C1`–`R13.L111.S18`, `R24.L165.S4`–`R24.L165.S5` and `R27.L181.S8.C1`–`R27.L181.S9`.
+Root v50 replaces the supplemental rows `D-RUN.L301.S4` and `D-RUN.L301.S6`, and adds one sentence to R6 after the sentence of `R6.L63.S8.C1`–`R6.L63.S8.C2`.
 They stay verbatim and in order as v44 source history, with a note before each of their tables.
 Design prefixes identify “Waits in a circle” (D-WAITS), “When an issue is done, and a defect after the last step” (D-DONE), and “One work graph, issue and task views” (D-GRAPH).
 Action/helper symbols are in workflow.qnt unless prefixed otherwise.
@@ -1049,6 +1051,9 @@ Finding codes refer to the source limitations below. They are not permitted gaps
 | `R5.L59.S5` — The first default is today's sequence up to the owner's acceptance, with the tester and the reviewer together (R25). | enter / acquire / settle | onlyAllowedStarts | group-reported | examples.defaultPlan pins tester+reviewer at position 2. |
 
 ### R6
+
+Root v50 adds one sentence to R6, at line 65, after its sentence S8: `V50.R6.L65.S9` in “V50 — a fresh agent for another backend or role (R6), and the pod line's prompt parts” below.
+The rows below keep their exact text and mapping at root v50: `R6.L63.S1`–`R6.L63.S8.C2` are sentences S1–S8 of line 65, and `R6.L63.S9` is its sentence S10.
 
 | Exact clause ID and quote | Actual action/helper | Independent property | Planted fault | Source verdict / external proof |
 | --- | --- | --- | --- | --- |
@@ -1787,7 +1792,7 @@ The Design assigns R32's implementation to its child after #7710. This mapping a
 
 Source: dispatch://INFRA-3570/spec#b-w-issue-create@v48, lines 231, 233 and 235 of the approved root-v48 source copy.
 That version's served content SHA-256 is `79d6d011bc62753d968f56d933cf90ee0a195bdfed4bd66fec548e5efb4194e2`.
-Root v49 leaves R33's text unchanged, so these 22 clauses carry forward to the current target with this v48 source citation and hash as their provenance.
+Roots v49 and v50 leave R33's text unchanged, so these 22 clauses carry forward to the current target with this v48 source citation and hash as their provenance.
 Dispatch's enforcement of who can create an issue, by credential, scope, route, client and grant, is an external permission boundary.
 The model has no Dispatch credential, `issue-create` scope, HTTP create route or client-authorization state.
 No action of the model creates an issue: `initialGraph` fixes `graph.issues` from the input composition and the plan's inline sub-workflows (`issueDefs`).
@@ -1854,7 +1859,7 @@ Neither check is claimed to have run or passed, and no implementation, deploymen
 
 Source: dispatch://INFRA-3570/spec at approved version 49, lines 113 (R13), 167 (R24's stale-pass paragraph) and 183 (R27) of the approved root-v49 source copy.
 That version's served content SHA-256 is `a0782bc7283a6c1e3252be873f80b8a553f14250b4d2365d4248911ba1bbfe04`.
-Root v49 is the model's current target.
+Root v50 keeps these three paragraphs unchanged, at the same lines, so these 15 clauses carry forward to the current target with this v49 source citation and hash as their provenance.
 The architect's direction, dispatch://INFRA-6542/comment/3fb079c9-7711-45ba-b760-290dd31aabaa, names these three paragraphs as the only change at v49, and the rows they replace as external mechanisms.
 
 Whether a commit is a forward merge is a Git classification outside the model.
@@ -1922,6 +1927,38 @@ The first table below names the original rows that each group of new rows replac
 | `V49.R27.L183.S8.C1` — A forward merge of main (R13) is no change of the task's work | No model input; the model's changes of work are those of `V49.R13.L113.S13.C4` | — | Replaces `R27.L181.S8.C1`, which read a merge that resolved a conflict the same way as a change. The classification is external. [v49-merge] fifth run, cases one to three. |
 | `V49.R27.L183.S8.C2` — a pass that counts at the head before it counts at the head after it, whether or not it resolved a conflict | External `before_merge` check pass at the merged-forward head | — | Replaces `R27.L181.S8.C2`–`R27.L181.S8.C4`: no `git show --remerge-diff` read, and no rerun of the checks whose behavior or inputs changed. The original R27 rows keep each `before_merge` check decision external. [v49-merge] fifth run, case three: the check of the task that no CI job runs does not run again, and its pass at the old head counts at the new head. |
 | `V49.R27.L183.S8.C3` — and no testing or review round starts again for it (dispatch://INFRA-1098/ask/f35102ef-7458-48f3-929a-775fbdcc09a4) | No model input: no step of the task starts again (`V49.R13.L113.S11.C2`) | — | Replaces `R27.L181.S9`, which held only where nothing changed and cited dispatch://INFRA-6534/ask/03b6f9b1-46cf-4d57-87a2-97e6037e006c. [v49-merge] fifth run, cases one to three, and its control that asks the reviewer for a review of the merged-forward head. |
+
+### V50 — a fresh agent for another backend or role (R6), and the pod line's prompt parts
+
+Source: dispatch://INFRA-3570/spec at approved version 50, lines 65 (R6) and 315 (the pod-line paragraph of the Design part “Where it runs”) of the approved root-v50 source copy.
+That version's served content SHA-256 is `36784676175636e07eabd3ae8c71bf5acbb55cded3de08d3c8f7c8449f595355`.
+Root v50 is the model's current target.
+The architect's direction, dispatch://INFRA-6542/comment/ec7f7b9f-47e5-4e1d-a76d-bffd390a98c4, names R6's new sentence as the only requirement that v50 changes; R6's `From:` line gains one ask, which is not a normative clause.
+Root v50 also changes two sentences of the pod-line paragraph, which the supplemental rows `D-RUN.L301.S4` and `D-RUN.L301.S6` map, and the deployment's guidance for owners, which this map does not cover.
+
+The model states keys, agents and two ways in which a step gets a fresh agent for its key.
+`loseSession` gives one after a lost session and tells the owner (`session-lost`), as the rows `R6.L63.S7`–`R6.L63.S8.C2` map.
+The substitution of an attester that made a commit in the change it judges gives the other (`v-substitute`, row `R6.L63.S9`).
+The model has no backend, no session's system prompt and no role prompt: a session is a number (`agent`, `subst`), and a step's role is its `StepDef.role`.
+So neither condition of R6's new sentence is an input of the model, and no action starts a fresh agent for it.
+The two pod-line sentences name prompt files of the daemon, which are outside the model, as the original rows say.
+This delta adds no model action, property, planted fault, bound or check.
+
+[v50-own-pod] is the `v-own-pod` check of root Verification v39, dispatch://INFRA-3570/artifact/verification-md@v39, whose approved content SHA-256 is `c2bcd5ad0e97ff9aa78757767f4947fabc745ff2ed76fdc85ecd47dd1ab0b01e`.
+It plants its marker in `roles/pod.md`, where Verification v35's [v-own-pod] planted it in `go/architect-common.md` and `go/worker-common.md`.
+The original rows keep their [v-own-pod] citations of Verification v35; the two `V50.D-RUN` rows cite [v50-own-pod].
+No check of root Verification v39 names R6's new sentence.
+No run or pass of either check is claimed.
+
+The three IDs below form the v50 inventory delta.
+`L` is the root-v50 source line of each paragraph, and `S` numbers the sentences of each line from 1.
+`V50.R6.L65.S9` is R6's sentence S9 at root v50; its sentence S10 is the original `R6.L63.S9`.
+
+| New clause ID and exact source text | Boundary or actual model action | Property / planted fault | Source mapping or agreed external proof |
+| --- | --- | --- | --- |
+| `V50.R6.L65.S9` — Where the next step of a keyed agent runs on another backend than its session, or under another role on a backend whose resumed session keeps the system prompt of its first launch, as Claude Code does, Legion also starts a fresh agent for that key and tells the owner of the task, so that the step gets the prompt of its role (R4). | Gap: the model has no backend, no session's system prompt and no role prompt; its fresh agent for a key, with the owner's notice, follows only a lost session (`loseSession`) | — | New at v50. The model's fresh agent for a key after a lost session maps to `R6.L63.S8.C1`–`R6.L63.S8.C2` (`identity`; `lost-session-notice`); neither condition of this sentence starts it. No check of root Verification v39 names this sentence. |
+| `V50.D-RUN.L315.S4` — A reply that waits ends with a line that starts with `WAITING`, as the role prompts in `packages/daemon/internal/prompts/roles` say. | External prompt text | — | Replaces `D-RUN.L301.S4`, which named `worker-common.md` in `packages/daemon/internal/prompts/go`. Agreed check [v50-own-pod]. |
+| `V50.D-RUN.L315.S6` — That part is `roles/pod.md`, which the prompt of every role that works in an issue holds. | External composer | — | Replaces `D-RUN.L301.S6`, which named `architect-common.md` for an owner and a sub-owner and `worker-common.md` for the agent of a step. Agreed check [v50-own-pod]. |
 
 
 ### D-WAITS
@@ -2215,6 +2252,8 @@ The following source-line IDs extend that inventory without renumbering any of i
 They identify exact additional source sentences in the same approved body.
 Worked example plans and current-code descriptions are context, not replacement rules.
 Each table cell carrying a fix outcome is an operational clause. Its Returns cell is recorded separately.
+Root v50 replaces rows `D-RUN.L301.S4` and `D-RUN.L301.S6` below with `V50.D-RUN.L315.S4` and `V50.D-RUN.L315.S6` in “V50 — a fresh agent for another backend or role (R6), and the pod line's prompt parts” above.
+The other `D-RUN.L301` rows keep their exact text at root v50, where that paragraph is line 315.
 
 | Source ID and exact operational text | Actual action/helper | Independent monitor | Fault | Evidence or limitation |
 | --- | --- | --- | --- | --- |
@@ -2631,7 +2670,7 @@ Historical tables retain their measured sources and do not supply these results.
 | --- | --- |
 | Five fast job definitions, with fifteen generated fixture facades in nineteen fixture legs | Candidate outcomes and hosted checker times for the configured jobs. Every ordinary hold must check all 34 properties. F-INTERRUPTION-DEFECT remains pre-v40 measured evidence. |
 | Deep setups and family | Final-head 34-property grouped holds, states, elapsed times and measured limits. No standalone approved-text expected loss. |
-| Configured 512 family shards | Measure at the final v49 candidate; a shard part that passes four hours splits the family further. Keep every plan; no new cutoff or successful result is claimed. |
+| Configured 512 family shards | Measure at the final v50 candidate; a shard part that passes four hours splits the family further. Keep every plan; no new cutoff or successful result is claimed. |
 | Three standalone corpus parts | Final-head grouped 34-property results, states, elapsed times and measured limits. |
 | Other ten corpus plans | New approved-source sizing and samples. Historical bounds establish no new cutoff. |
 | sim_deep.qnt | Final-head grouped 34-property sampled hold, trace on failure, elapsed time and limit; no TLC expected-loss fallback. |
@@ -2822,6 +2861,7 @@ No run, pass or merged implementation of it is claimed.
 [c-controller-exchange]: dispatch://INFRA-4117/artifact/verification-md#b-c-controller-exchange@v41
 [c-issue-create-other-writes]: dispatch://INFRA-4117/artifact/verification-md#b-c-issue-create-other-writes@v41
 [v49-merge]: dispatch://INFRA-3570/artifact/verification-md@v38#b-v-merge
+[v50-own-pod]: dispatch://INFRA-3570/artifact/verification-md@v39#b-v-own-pod
 
 
 ## Historical results
@@ -2965,7 +3005,7 @@ the guards, so that a state where nothing can happen is visible to an invariant.
 
 ##### The approved text
 
-`plan_form.isV40` and `workflow.v40` take their names from root spec version 40 and identify `approved`, which states root spec version 49.
+`plan_form.isV40` and `workflow.v40` take their names from root spec version 40 and identify `approved`, which states root spec version 50.
 `v40Rule` applies its rules unless a test drops one.
 The `v-`, `v2-`, `v3-` and `v4-` prefixes are retained rule names, not runtime variants.
 `v37` is a test-only text in `workflow_test.qnt` for findings 1 to 7.
