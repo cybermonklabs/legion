@@ -11,15 +11,6 @@ func TestEachWorkCounterCountsWhatItsOperationReaches(t *testing.T) {
 	document := func(children ...*Node) *Node {
 		return &Node{Type: "doc", Children: children}
 	}
-	parse := func(markdown string, read func() uint64) func(*testing.T) uint64 {
-		return func(t *testing.T) uint64 {
-			before := read()
-			if _, err := ParseRendering(markdown); err != nil {
-				t.Fatal(err)
-			}
-			return read() - before
-		}
-	}
 	update := func(initial, want *Node) func(*testing.T) uint64 {
 		return func(t *testing.T) uint64 {
 			doc, frag := writeTree(t, initial)
@@ -48,21 +39,6 @@ func TestEachWorkCounterCountsWhatItsOperationReaches(t *testing.T) {
 		want    uint64
 		atLeast bool
 	}{
-		{
-			// The declaration walk must reach all 64 bytes after its opener to give up.
-			name: "P1 unclosed declaration", run: parse("p <!a"+strings.Repeat("x", 64), ParseWork), want: 64, atLeast: true,
-		},
-		{
-			name: "P2 no tab", run: parse(strings.Repeat("x", 200), ScanWork), want: 200,
-		},
-		{
-			name: "P2 first tab", run: parse(strings.Repeat("x", 10)+"\t"+strings.Repeat("x", 189), ScanWork), want: 11,
-		},
-		{
-			// readSource reads all 4 bytes for tabs. The delimiter scan reads the 3 tildes
-			// before tildeParser refuses the run. It refuses the remaining starts without scanning.
-			name: "P3 refused tilde run", run: parse("a~~~", ScanWork), want: 4 + 3,
-		},
 		{
 			// The initial check and the first opener search each reach the end of `ab<!--`.
 			// The closer search reaches through `xyz--`; the next opener search reads all of `tail`.

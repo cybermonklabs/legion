@@ -74,8 +74,124 @@ type engineReading struct {
 // readMarkdown reads markdown through the engine under options and takes the document service's
 // steps on its tree (this file's doc says which). A refusal of the engine's strict reader is
 // ErrSchema, or the sentinel its kind names (engineRefusal), its line counted from options.at.
+//
+// A lone carriage return ends a line, as a line feed does, so markdown holding one is read with
+// each written as a line feed in place, which moves no offset. Where that reading is refused, the
+// markdown is read as it was before lone carriage returns ended lines, each one text
+// (loneCRsAsText), so a text stored then reads as it did; that reading spends the budget as it
+// stood before the first, and where it is refused too the first reading's refusal stands.
 func readMarkdown(markdown string, options readOptions) (reading engineReading, err error) {
 	defer recoverPanic(&reading, &err, "reading markdown")
+	lineFeeds, held := loneCRsToLineFeeds(markdown)
+	if !held {
+		return readEngineSource(markdown, options, 0)
+	}
+	var before WriteBudget
+	if options.budget != nil {
+		before = *options.budget
+	}
+	reading, err = readEngineSource(lineFeeds, options, 0)
+	if err == nil {
+		return reading, nil
+	}
+	text, placeholder := loneCRsAsText(markdown)
+	if placeholder == 0 {
+		return reading, err
+	}
+	var spent WriteBudget
+	if options.budget != nil {
+		spent = *options.budget
+		*options.budget = before
+	}
+	if legacy, legacyErr := readEngineSource(text, options, placeholder); legacyErr == nil {
+		return legacy, nil
+	}
+	if options.budget != nil {
+		*options.budget = spent
+	}
+	return reading, err
+}
+
+// loneCRsToLineFeeds is markdown with each lone carriage return - one no line feed follows -
+// written as a line feed, and whether it held one.
+func loneCRsToLineFeeds(markdown string) (string, bool) {
+	index := 0
+	for index < len(markdown) {
+		next := strings.IndexByte(markdown[index:], '\r')
+		if next < 0 {
+			return markdown, false
+		}
+		index += next
+		if index+1 == len(markdown) || markdown[index+1] != '\n' {
+			break
+		}
+		index += 2
+	}
+	if index == len(markdown) {
+		return markdown, false
+	}
+	written := []byte(markdown)
+	for ; index < len(written); index++ {
+		if written[index] == '\r' && (index+1 == len(written) || written[index+1] != '\n') {
+			written[index] = '\n'
+		}
+	}
+	return string(written), true
+}
+
+// loneCRsAsText is markdown with each lone carriage return written as a control character the
+// markdown holds nowhere, nor the JSON escape of, which the engine reads as text and
+// readEngineSource writes back as the carriage return, and that character; 0 where the markdown
+// holds every candidate.
+func loneCRsAsText(markdown string) (string, byte) {
+	var placeholder byte
+	for candidate := byte(0x01); candidate <= 0x08; candidate++ {
+		if strings.IndexByte(markdown, candidate) < 0 && !strings.Contains(markdown, fmt.Sprintf(`\u%04x`, candidate)) {
+			placeholder = candidate
+			break
+		}
+	}
+	if placeholder == 0 {
+		return "", 0
+	}
+	written := []byte(markdown)
+	for index := range written {
+		if written[index] == '\r' && (index+1 == len(written) || written[index+1] != '\n') {
+			written[index] = placeholder
+		}
+	}
+	return string(written), placeholder
+}
+
+// restoreLoneCRs writes placeholder back as the carriage return it stands for in every string of
+// result (loneCRsAsText): the document's, the syntax tree's and the question blocks'.
+func restoreLoneCRs(result *mdengine.ReadResult, placeholder byte) {
+	escaped := fmt.Sprintf(`\u%04x`, placeholder)
+	result.Doc = bytes.ReplaceAll(result.Doc, []byte(escaped), []byte(`\r`))
+	restore := func(value *string) {
+		if value != nil {
+			*value = strings.ReplaceAll(*value, string(rune(placeholder)), "\r")
+		}
+	}
+	if result.Syntax != nil {
+		walkSyntax(result.Syntax, func(node *mdengine.SyntaxNode) bool {
+			for _, field := range []*string{node.Value, node.Name, node.URL, node.Alt, node.Title, node.Lang, node.Meta, node.Label, node.Identifier} {
+				restore(field)
+			}
+			for _, value := range node.Attributes {
+				restore(value)
+			}
+			return true
+		})
+	}
+	for index := range result.AskBlocks {
+		restore(&result.AskBlocks[index].ID)
+	}
+}
+
+// readEngineSource is readMarkdown of markdown that holds no lone carriage return but where
+// placeholder, a character loneCRsAsText wrote for one, stands.
+func readEngineSource(markdown string, options readOptions, placeholder byte) (engineReading, error) {
 	policy := options.policy
 	if policy == (mdengine.ReadPolicy{}) {
 		policy = serverRead
@@ -119,6 +235,9 @@ func readMarkdown(markdown string, options readOptions) (reading engineReading, 
 				options.at.line+lineOf(markdown, at), "; an upload of data rather than prose can go up as a file of another content type")
 		}
 		return engineReading{}, namedRefusal(refusalAt(err, options.at.line, inserted >= 0), markdown, options.at.line)
+	}
+	if placeholder != 0 {
+		restoreLoneCRs(&result, placeholder)
 	}
 	if inserted >= 0 {
 		unshift(&result, inserted)
@@ -201,14 +320,25 @@ func refusalAt(err error, firstLine int, inserted bool) error {
 // blockHTMLReason is why a block of HTML cannot be stored, after the line that opens it.
 const blockHTMLReason = "opens a block of HTML, which the document holds nowhere; escape the < to write it as text"
 
+// attributeReadRefusal names an attribute whose reader refused its value. A block[] value is
+// refused as ErrBlockPointer too; the installed schema distinguishes it from an ask attribute,
+// whose refusal has the same form.
+var attributeReadRefusal = regexp.MustCompile(`^(typed block "([^"]*)" attribute "([^"]*)": )(.*)$`)
+
 // namedRefusal is engineRefusal of err, with the refusals the strict reader answers as facts for
-// this package to word: a table row wider than its table (wideRow), and an HTML block on its line
-// (ErrBlockHTML) naming that line as markdown writes it, firstLine being the number its first line
-// has in what the caller wrote.
+// this package to word: a table row wider than its table (wideRow), an attribute's block reference
+// (ErrBlockPointer), and an HTML block on its line (ErrBlockHTML) naming that line as markdown
+// writes it, firstLine being the number its first line has in what the caller wrote.
 func namedRefusal(err error, markdown string, firstLine int) error {
 	var refusal *mdengine.Refusal
 	if !errors.As(err, &refusal) {
 		return engineRefusal(err)
+	}
+	if match := attributeReadRefusal.FindStringSubmatch(refusal.Message); match != nil {
+		attributes, _ := BlockTypeAttributes(match[2])
+		if attributes.Get(match[3]).Kind == BlockAttributeBlockList {
+			return &engineReadRefusal{refusal: refusal, err: fmt.Errorf("%w: %s%w: %s", ErrSchema, match[1], ErrBlockPointer, match[4])}
+		}
 	}
 	if refusal.Kind == "wideRow" {
 		var row struct {
@@ -276,6 +406,7 @@ func decodeEngineTree(raw json.RawMessage, within string, budget *WriteBudget) (
 	if err := json.Unmarshal(raw, &encoded); err != nil {
 		return nil, fmt.Errorf("pmdoc: decode the Markdown engine's tree: %w", err)
 	}
+	dropUnwritten(&encoded)
 	doc, err := encoded.toNode(0)
 	if err != nil {
 		return nil, err
@@ -293,6 +424,38 @@ func decodeEngineTree(raw json.RawMessage, within string, budget *WriteBudget) (
 		return nil, err
 	}
 	return doc, nil
+}
+
+// dropUnwritten takes off node, and every node and mark under it, the attributes the editor's
+// schema fills with null where the markdown wrote none: a typed block's attributes and a record
+// mark's (the `proof` and `dispatch` marks a span of raw HTML writes). This package holds such a
+// block or mark with the attributes its markdown wrote alone, as it reads them from a write; a
+// block id, which the read answers null where the markdown names none, is left for
+// decodeEngineTree.
+func dropUnwritten(node *jsonNode) {
+	if node == nil {
+		return
+	}
+	if IsTypedBlock(node.Type) {
+		for name, value := range node.Attrs {
+			if value == nil && name != BlockIDAttr {
+				delete(node.Attrs, name)
+			}
+		}
+	}
+	for _, mark := range node.Marks {
+		if !strings.HasPrefix(mark.Type, "proof") && !strings.HasPrefix(mark.Type, "dispatch") {
+			continue
+		}
+		for name, value := range mark.Attrs {
+			if value == nil {
+				delete(mark.Attrs, name)
+			}
+		}
+	}
+	for _, child := range node.Content {
+		dropUnwritten(child)
+	}
 }
 
 // tableShape is a node of the engine's tree with its type and its children alone, which is all

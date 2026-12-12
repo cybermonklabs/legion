@@ -290,7 +290,42 @@ export function remarkServerRefusals(checks: ServerChecks, blockSchema: BlockSch
     visit(tree, false);
     if (paragraph !== undefined) throw new Error(paragraph);
     refuseLabelMatches(tree);
+    if (blockSchema !== undefined) refuseMisplaced(tree, blockSchema);
   };
+}
+
+/** A block type as the service names it in a refusal, with its article (pmdoc's blockName). */
+function blockName(type: string): string {
+  const name = type.replaceAll("_", " ");
+  return /^[aeiou]/.test(name) ? `an ${name}` : `a ${name}`;
+}
+
+/**
+ * Refuses the first typed block, in document order, of a type whose `parents` the block schema
+ * names that stands in no block of one of those types: at the document's level, in a quote, a
+ * list item, a footnote definition or a typed block of another type. Such a type is in no node
+ * group, so Milkdown cannot build the block holding it and would drop that block, text and all;
+ * the service refuses it in its own words (pmdoc's misplacedBlock).
+ */
+function refuseMisplaced(tree: BlockNode, blockSchema: BlockSchema): void {
+  const parentsOf = new Map<string, readonly string[]>();
+  for (const type of blockSchema.types) {
+    if ((type.parents?.length ?? 0) > 0) parentsOf.set(type.name, type.parents ?? []);
+  }
+  if (parentsOf.size === 0) return;
+  const visit = (node: BlockNode): void => {
+    for (const child of node.children ?? []) {
+      const parents = child.type === "containerDirective" ? parentsOf.get(child.name ?? "") : undefined;
+      if (parents !== undefined && !(node.type === "containerDirective" && parents.includes(node.name ?? ""))) {
+        const id = JSON.stringify(child.attributes?.id ?? "");
+        throw new Error(
+          `typed block ${JSON.stringify(child.name ?? "")} ${id} stands only at the end of ${parents.map(blockName).join(" or ")}, after that block's own content`
+        );
+      }
+      if (BLOCK_CONTAINERS[child.type] === true) visit(child);
+    }
+  };
+  visit(tree);
 }
 
 /**

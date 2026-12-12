@@ -121,7 +121,7 @@ func TestParseReadsACodeLanguageAsTheBrowserDecodesIt(t *testing.T) {
 		"```a\\qb\nx\n```\n":         `a\qb`,
 		"```a&bogus;b\nx\n```\n":     "a&bogus;b",
 		"```a b\\*c\nx\n```\n":       "a",
-		"```c++\nx\n```\n":          "c++",
+		"```c++\nx\n```\n":           "c++",
 	} {
 		doc, err := Parse(markdown)
 		if err != nil {

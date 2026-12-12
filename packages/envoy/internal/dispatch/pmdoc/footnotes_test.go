@@ -347,7 +347,7 @@ func TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase(t
 	for _, test := range []struct {
 		name, markdown string
 		// labels is each reference the reading holds, in document order, with its label as written.
-		labels []string
+		labels   []string
 		rendered string
 	}{
 		{
@@ -399,4 +399,3 @@ func TestFootnoteReferencesResolveToAnEqualLabelFirstAndThenToOneEqualUpToCase(t
 		})
 	}
 }
-

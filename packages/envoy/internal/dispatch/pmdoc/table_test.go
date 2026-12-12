@@ -14,11 +14,13 @@ import (
 
 // The document service holds every table it stores to its header's width: the strict reader
 // refuses a body row holding text in a cell past the header (wideRow), and Parse drops a row's
-// empty cells past the header and pads a short row with empty cells. Each shape here - headers
-// wider or narrower than their delimiter rows, escaped and doubly escaped pipes, code spans,
-// tables after text, lazy and indented lines - every corpus document, and 21,174 seeded random
-// tables of code spans, escaped pipes, backslashes and marks in a quote, a list or neither, each
-// followed by a paragraph of the same, is read so or refused for a wide row alone.
+// empty cells past the header and pads a short row with empty cells. A table of a header alone
+// reads as the header and exactly one body row of no cell, as testdata/fixtures.json's
+// `table-header-only` pins. Each shape here - headers wider or narrower than their delimiter rows,
+// escaped and doubly escaped pipes, code spans, tables after text, lazy and indented lines - every
+// corpus document, and 21,174 seeded random tables of code spans, escaped pipes, backslashes and
+// marks in a quote, a list or neither, each followed by a paragraph of the same, is read so or
+// refused for a wide row alone.
 func TestEveryTableReadsAsWideAsItsHeader(t *testing.T) {
 	t.Parallel()
 	shapes := []string{
@@ -124,6 +126,9 @@ func TestEveryTableReadsAsWideAsItsHeader(t *testing.T) {
 			}
 			tables++
 			width := len(node.Children[0].Children)
+			if len(node.Children) == 2 && len(node.Children[1].Children) == 0 {
+				return true
+			}
 			for _, row := range node.Children {
 				if len(row.Children) != width {
 					t.Errorf("%s, %q: a row of %d cells in a table of %d", name, markdown, len(row.Children), width)
@@ -427,4 +432,3 @@ func TestParseEndsACellAtAPipeAfterAnEvenRunOfBackslashes(t *testing.T) {
 		})
 	}
 }
-
