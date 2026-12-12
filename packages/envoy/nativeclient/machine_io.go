@@ -281,7 +281,7 @@ type SendReceipt struct {
 	Request native.RoleReceiptRequest
 }
 
-// ReadLease reads the lease of the role a role mailbox is of, envoy.roles.v1.read.session.<sid>,
+// ReadLease reads the lease of the role a role mailbox is of, envoy.roles.v1.read.session.<sid>.<ctx>,
 // with Request, that mailbox's role and project, as its body. The driver answers with LeaseAnswer
 // naming Attempt.
 type ReadLease struct {

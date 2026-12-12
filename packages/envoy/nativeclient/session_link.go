@@ -1,0 +1,265 @@
+package nativeclient
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsdial"
+	"github.com/sjawhar/envoy/positions"
+	"github.com/sjawhar/envoy/presence"
+)
+
+// A Session reaches NATS through one link for each context: the context's own connection, whose
+// inbox prefix is the context's reply prefix (native.SessionReplyPrefix), so every reply it takes,
+// nats.go's own request replies among them, comes under that prefix, which the context's grant
+// lets it subscribe. natsLink is the real link over nats.go; a test hands the session a link of its
+// own through dialFunc.
+
+// messageBuffer is how many messages a connection holds for its session, from the moment it
+// subscribes, before the session takes them: nats.go drops a message a full buffer cannot take, as
+// a slow consumer's, and the machine reads again what a dropped frame or answer leaves it missing.
+const messageBuffer = 8192
+
+// link is one context's connection as a Session drives it.
+type link interface {
+	// Subscribe subscribes each of subjects, in order, and confirms the subscriptions with a flush
+	// under ctx. The messages they take wait, in the order the connection took them, until
+	// Forward hands them on.
+	Subscribe(ctx context.Context, subjects []string) error
+	// Forward hands deliver each message the subscriptions took, in the order the connection took
+	// them, until deliver reports false or the link is closed, and then returns.
+	Forward(deliver func(*nats.Msg) bool)
+	// Publish sends msg.
+	Publish(msg *nats.Msg) error
+	// ReadPosition reads the context's position (readPosition).
+	ReadPosition(ctx context.Context) (positionRead, error)
+	// WritePosition writes the context's position p by a compare-and-set on revision
+	// (positions.UpdateNative) and returns the revision the bucket stored it at.
+	WritePosition(ctx context.Context, p native.NativePosition, revision uint64) (uint64, error)
+	// WritePresence writes the session's presence record p (presence.Write).
+	WritePresence(ctx context.Context, p native.Presence) error
+	// Close closes the connection.
+	Close()
+}
+
+// linkEvents are what a link tells its session as they happen, each on a goroutine of the
+// link's own: lost, once, when the connection closes, and failed for each asynchronous error the
+// connection reports, a permissions violation among them.
+type linkEvents struct {
+	lost   func()
+	failed func(error)
+}
+
+// dialFunc dials the connection of context cid under ctx.
+type dialFunc func(ctx context.Context, cid string, events linkEvents) (link, error)
+
+// natsLink is a context's nats.go connection.
+type natsLink struct {
+	conn     *nats.Conn
+	sid, cid string
+	// msgs is where every subscription of the link puts its messages, so they keep the one order
+	// the connection took them in; stop ends Forward.
+	msgs chan *nats.Msg
+	stop chan struct{}
+	once sync.Once
+	// muxFamily is the subject prefix of nats.go's own request replies on this connection, which
+	// its request mux takes: the replies of each position and presence write and of each position
+	// read, under the context's reply prefix.
+	muxFamily string
+}
+
+// dialNATS is the dial of cfg's servers through natsdial, under cfg.Plan on clk: the caller's
+// options, then the context's reply prefix as the connection's inbox prefix. The connection does
+// not reconnect by itself (natsdial); the session recovers on its own period.
+func dialNATS(cfg *SessionConfig, clk Clock) dialFunc {
+	return func(ctx context.Context, cid string, events linkEvents) (link, error) {
+		prefix, err := native.SessionReplyPrefix(cfg.Session, cid)
+		if err != nil {
+			return nil, fmt.Errorf("nativeclient: %w", err)
+		}
+		opts := append(slices.Clip(cfg.NATS), nats.CustomInboxPrefix(prefix))
+		conn, err := natsdial.Connect(ctx, cfg.Servers, cfg.Plan, natsdial.Options{
+			Clock:    clk,
+			Resolver: cfg.Resolver,
+			Dialer:   cfg.Dialer,
+			NATS:     opts,
+		})
+		if err != nil {
+			return nil, err
+		}
+		l := &natsLink{conn: conn, sid: cfg.Session, cid: cid, msgs: make(chan *nats.Msg, messageBuffer), stop: make(chan struct{})}
+		inbox := conn.NewRespInbox()
+		l.muxFamily = inbox[:strings.LastIndexByte(inbox, '.')+1]
+		var lostOnce sync.Once
+		lost := func() { lostOnce.Do(events.lost) }
+		// The caller's own handlers, which its options may have set, still run after the session's.
+		closed, failed := conn.ClosedHandler(), conn.ErrorHandler()
+		conn.SetClosedHandler(func(c *nats.Conn) {
+			lost()
+			if closed != nil {
+				closed(c)
+			}
+		})
+		conn.SetErrorHandler(func(c *nats.Conn, sub *nats.Subscription, err error) {
+			events.failed(err)
+			if failed != nil {
+				failed(c, sub, err)
+			}
+		})
+		if conn.IsClosed() {
+			lost()
+		}
+		return l, nil
+	}
+}
+
+func (l *natsLink) Subscribe(ctx context.Context, subjects []string) error {
+	for _, subject := range subjects {
+		if _, err := l.conn.ChanSubscribe(subject, l.msgs); err != nil {
+			return fmt.Errorf("nativeclient: subscribe to %s: %w", subject, err)
+		}
+	}
+	if err := l.conn.FlushWithContext(ctx); err != nil {
+		return fmt.Errorf("nativeclient: confirm the subscriptions: %w", err)
+	}
+	return nil
+}
+
+func (l *natsLink) Forward(deliver func(*nats.Msg) bool) {
+	for {
+		select {
+		case <-l.stop:
+			return
+		case msg := <-l.msgs:
+			if strings.HasPrefix(msg.Subject, l.muxFamily) {
+				// nats.go's request mux takes this reply; the context's subscription of the whole
+				// reply prefix sees it too.
+				continue
+			}
+			if !deliver(msg) {
+				return
+			}
+		}
+	}
+}
+
+func (l *natsLink) Publish(msg *nats.Msg) error {
+	return l.conn.PublishMsg(msg)
+}
+
+func (l *natsLink) ReadPosition(ctx context.Context) (positionRead, error) {
+	return readPosition(ctx, l.conn, l.sid, l.cid)
+}
+
+func (l *natsLink) WritePosition(ctx context.Context, p native.NativePosition, revision uint64) (uint64, error) {
+	return positions.UpdateNative(ctx, l.conn, p, revision)
+}
+
+func (l *natsLink) WritePresence(ctx context.Context, p native.Presence) error {
+	_, err := presence.Write(ctx, l.conn, l.sid, p)
+	return err
+}
+
+func (l *natsLink) Close() {
+	l.once.Do(func() {
+		close(l.stop)
+		l.conn.Close()
+	})
+}
+
+// positionRead is what a read of a context's position found: the position its key holds and that
+// position's value as the bucket holds it, both nil when the key holds none, and the key's
+// revision, the sequence of its last message, 0 when its subject holds nothing.
+type positionRead struct {
+	Position *native.NativePosition
+	Value    []byte
+	Revision uint64
+}
+
+// holds says the read found p, byte for byte as its writer encodes it.
+func (r positionRead) holds(p native.NativePosition) bool {
+	value, err := native.EncodeNativePosition(p)
+	return err == nil && r.Value != nil && string(value) == string(r.Value)
+}
+
+// positionsStream is the stream behind the positions bucket, which a direct get names.
+const positionsStream = "KV_" + native.PositionsBucket
+
+// The headers of a direct get's answer the read takes (nats-server's direct get), and the header
+// that marks a KV delete or purge marker (nats.go v1.55.0 jetstream/kv.go).
+const (
+	statusHeader      = "Status"
+	descriptionHeader = "Description"
+	notFoundStatus    = "404"
+	noRespondersCode  = "503"
+	kvOperationHeader = "KV-Operation"
+)
+
+// readPosition reads session sid's context cid's position on conn: one direct get of the exact
+// key, $JS.API.DIRECT.GET.KV_envoy_session_positions.<key subject>, the key subject from
+// native.NativePositionKeySubject, which the context's grant names alone, so the read follows the
+// key builder wherever it puts the key. A key with no message, or whose last message is a delete
+// or purge marker, holds no position.
+//
+// It is the one read of a position. Any replica answers a direct get, and a follower's answer can
+// be older than the leader's. Whether a committed write can lower a position or change its
+// mailbox_stream_id is still open, so the session acts on what this read finds only through a
+// compare-and-set on its revision, and a change of that rule changes this function alone.
+func readPosition(ctx context.Context, conn *nats.Conn, sid, cid string) (positionRead, error) {
+	key, err := native.NativePositionKeySubject(sid, cid)
+	if err != nil {
+		return positionRead{}, fmt.Errorf("nativeclient: %w", err)
+	}
+	msg, err := conn.RequestWithContext(ctx, directGetPrefix+key, nil)
+	if errors.Is(err, nats.ErrNoResponders) {
+		return positionRead{}, fmt.Errorf("nativeclient: read the position %s: no stream answered: %w", key, err)
+	}
+	if err != nil {
+		return positionRead{}, fmt.Errorf("nativeclient: read the position %s: %w", key, err)
+	}
+	return positionAnswer(key, msg)
+}
+
+// directGetPrefix is the direct get of the positions stream, which the key subject ends.
+const directGetPrefix = "$JS.API.DIRECT.GET." + positionsStream + "."
+
+// positionAnswer is what msg, the answer to the direct get of key subject key, says the key holds:
+// a 404 status is a key with no message, and a message whose header names a KV operation is a
+// delete or purge marker, which holds no position but has a revision.
+func positionAnswer(key string, msg *nats.Msg) (positionRead, error) {
+	op := "nativeclient: read the position " + key
+	if len(msg.Data) == 0 {
+		switch status := msg.Header.Get(statusHeader); status {
+		case notFoundStatus:
+			return positionRead{}, nil
+		case noRespondersCode:
+			return positionRead{}, fmt.Errorf("%s: no stream answered: %w", op, nats.ErrNoResponders)
+		case "":
+		default:
+			return positionRead{}, fmt.Errorf("%s: the stream answered %s %s", op, status, msg.Header.Get(descriptionHeader))
+		}
+	}
+	if stream, subject := msg.Header.Get(native.HeaderNatsStream), msg.Header.Get(native.HeaderNatsSubject); stream != positionsStream || subject != key {
+		return positionRead{}, fmt.Errorf("%s: the answer names %q of %q", op, subject, stream)
+	}
+	revision, err := strconv.ParseUint(msg.Header.Get(native.HeaderNatsSequence), 10, 64)
+	if err != nil || revision == 0 {
+		return positionRead{}, fmt.Errorf("%s: the answer names no revision: %q", op, msg.Header.Get(native.HeaderNatsSequence))
+	}
+	if msg.Header.Get(kvOperationHeader) != "" {
+		return positionRead{Revision: revision}, nil
+	}
+	p, err := native.DecodeNativePosition(msg.Data)
+	if err != nil {
+		return positionRead{}, fmt.Errorf("%s: %w", op, err)
+	}
+	return positionRead{Position: &p, Value: msg.Data, Revision: revision}, nil
+}

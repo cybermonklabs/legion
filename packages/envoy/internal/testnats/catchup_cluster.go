@@ -53,6 +53,64 @@ type CatchupClusterConfig struct {
 	DaemonTokens []string
 	// SessionIDs are the session ids each given a session user in the session account.
 	SessionIDs []string
+	// NativeSessions are sessions of SessionIDs whose user the cluster also grants what a native
+	// session's connection reaches beyond catch-up (NativeSession). They stand in for the session
+	// grant the session-credentials work renders; with none, each session reaches catch-up alone.
+	NativeSessions []NativeSession
+}
+
+// NativeSession is a session of a catch-up cluster whose user may also write its own presence
+// key and each of its contexts' position keys, read each of those position keys by its exact-key
+// direct get, send each context's role receipts and lease reads, and subscribe to the session's
+// agent-stream control subject. The store account exports what these reach as services
+// (nativeServices), which the session account imports, each as a same-name wildcard import.
+type NativeSession struct {
+	SessionID string
+	// Contexts are the session's contexts the grant names.
+	Contexts []string
+	// ClientInstanceID is the client instance whose presence key the grant names, "" for the
+	// missing-instance key.
+	ClientInstanceID string
+}
+
+// The subject families a native session's grant reaches beyond catch-up: the positions stream's
+// direct get, and the role service's requests.
+const (
+	nativeDirectGet   = "$JS.API.DIRECT.GET.KV_" + native.PositionsBucket + "."
+	nativeRoleService = "envoy.roles.v1."
+)
+
+// nativeServices are the store account's service exports a native session reaches beyond
+// catch-up: the positions and presence buckets' key subjects, the positions stream's direct get
+// and the role service.
+func nativeServices() []string {
+	return []string{
+		"$KV." + native.PositionsBucket + ".>",
+		"$KV." + native.PresenceBucket + ".>",
+		nativeDirectGet + ">",
+		nativeRoleService + ">",
+	}
+}
+
+// grant is what n's user may publish and subscribe to beyond catch-up, each key subject from the
+// key builders of listenerwire/native.
+func (n NativeSession) grant(t testing.TB) (publish, subscribe []string) {
+	t.Helper()
+	presence, err := native.PresenceKeySubject(n.SessionID, n.ClientInstanceID)
+	if err != nil {
+		t.Fatalf("a catch-up cluster's native session: %v", err)
+	}
+	publish = append(publish, presence)
+	for _, ctx := range n.Contexts {
+		position, err := native.NativePositionKeySubject(n.SessionID, ctx)
+		if err != nil {
+			t.Fatalf("a catch-up cluster's native session: %v", err)
+		}
+		publish = append(publish, position, nativeDirectGet+position,
+			nativeRoleService+"receipt.session."+n.SessionID+"."+ctx,
+			nativeRoleService+"read.session."+n.SessionID+"."+ctx)
+	}
+	return publish, []string{contracts.AgentStreamControlSubject(n.SessionID)}
 }
 
 // CatchupUser is one nkey user of a catch-up cluster, with the inbox prefix its grant lets it take
@@ -123,7 +181,8 @@ type CatchupCluster struct {
 //     (envoy.catchup.v1.*.session.<sid>.>) and subscribes only to its own live subjects and its own
 //     reply prefixes (native.SessionLivePrefix and native.SessionInboxPrefix, then <sid>.>). It
 //     imports each export as a same-name wildcard service import, its local subject (to) the
-//     export's own, and the live subjects as a stream.
+//     export's own, and the live subjects as a stream. A session of config.NativeSessions also
+//     takes NativeSession's grant, through the services nativeServices names.
 //
 // Each user authenticates with an nkey of its own. A test opens a connection as any of them with
 // Connect, or with the user's Options.
@@ -270,14 +329,34 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 		daemon := c.daemons[token]
 		store = append(store, userEntry(daemon.Public, []string{read}, []string{daemon.InboxPrefix + ".>"}))
 	}
+	natives := map[string]NativeSession{}
+	for _, n := range config.NativeSessions {
+		if _, ok := c.sessions[n.SessionID]; !ok {
+			t.Fatalf("the catch-up cluster's native session %q is none of its session ids", n.SessionID)
+		}
+		if _, ok := natives[n.SessionID]; ok {
+			t.Fatalf("a catch-up cluster's native sessions name %q twice", n.SessionID)
+		}
+		natives[n.SessionID] = n
+	}
+	if len(natives) > 0 {
+		for _, service := range nativeServices() {
+			exports = append(exports, fmt.Sprintf("{ service: %q }", service))
+			imports = append(imports, fmt.Sprintf("{ service: { account: %q, subject: %q }, to: %q }", CatchupStoreAccount, service, service))
+		}
+	}
 	var sessions []string
 	for _, sid := range config.SessionIDs {
 		publish := make([]string, len(sessionRequests))
 		for i, under := range sessionRequests {
 			publish[i] = under + sid + ".>"
 		}
-		sessions = append(sessions, userEntry(c.sessions[sid].Public, publish,
-			[]string{native.SessionLivePrefix + sid + ".>", native.SessionInboxPrefix + sid + ".>"}))
+		subscribe := []string{native.SessionLivePrefix + sid + ".>", native.SessionInboxPrefix + sid + ".>"}
+		if n, ok := natives[sid]; ok {
+			more, also := n.grant(t)
+			publish, subscribe = append(publish, more...), append(subscribe, also...)
+		}
+		sessions = append(sessions, userEntry(c.sessions[sid].Public, publish, subscribe))
 	}
 	return fmt.Sprintf(`accounts {
   %q {

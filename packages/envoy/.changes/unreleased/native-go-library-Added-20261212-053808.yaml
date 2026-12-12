@@ -19,6 +19,15 @@ body: |-
   reports gaps as gaps, dead-letters a permanent refusal before its position
   moves, delivers a held role's copies in stored order with ordered role
   receipts, and retires every context of a session that ends.
+  `nativeclient.Start` runs that machine as a `Session` on a real connection:
+  it dials through `natsdial` with the context's reply prefix as its inbox,
+  confirms the context's position, read by its exact-key direct get, at the
+  stream's leader, subscribes only the context's live subject, the session's
+  agent-stream control subject and its reply prefix, takes a reply only on a
+  request's own token as the answer that request expects, writes each position
+  by a compare-and-set on the revision it holds, writes its presence, dials
+  again after a lost connection on its own period, and ends or suspends the
+  session, every period on a clock its caller can hold.
 time: 2026-12-12T05:38:08Z
 custom:
     Issue: native-go-library

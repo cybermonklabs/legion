@@ -1,0 +1,448 @@
+package nativeclient_test
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/nativeclient"
+)
+
+// The Session's own logic, on a fake connection and a fake clock: what it subscribes, which reply
+// it takes, which control it takes, how it writes a position, how its timers and its reconnect run
+// on its clock, how it ends and suspends, and how it puts a role request on the wire.
+
+// A session subscribes exactly the context's live subject, the session's agent-stream control
+// subject and the context's reply prefix, confirms its position at the revision it read before it
+// tells the machine, and only then sends its tail request, under the reply prefix, and its
+// presence. Catches: a session that subscribes one subject more (a wildcard of the session, a
+// notification topic) or one less, that acts on a position it never confirmed, or that takes its
+// replies on nats.go's own inbox.
+func TestStartSubscribesItsThreeSubjectsAndConfirmsItsPositionBeforeItsTail(t *testing.T) {
+	t.Parallel()
+	start := positionAt(contextID(t, "scope-o"), 2, 2)
+	r := startSessionRig(t, start, nil)
+	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
+	if got, want := r.link().subscribed(), []string{r.live, controlSubject(), r.replyPrefix + ".>"}; !slices.Equal(got, want) {
+		t.Fatalf("the session subscribed %q, want exactly %q", got, want)
+	}
+	held, revision, stores := r.bucket.held(t)
+	if stores != 1 || revision != 8 || held != *start {
+		t.Fatalf("before its tail the bucket took %d stores, holding %+v at revision %d; want the position read at 7 written again once, at 8", stores, held, revision)
+	}
+	r.replyToken(tail.msg.Reply)
+	if id := r.tailRequest(tail); len(id) != 32 {
+		t.Fatalf("the tail request's id %q is not 128 bits of hex", id)
+	}
+	p := awaitRecorded(t, "the session's presence", r.presence, func(all []native.Presence) (native.Presence, bool) {
+		if len(all) > 0 {
+			return all[0], true
+		}
+		return native.Presence{}, false
+	})
+	if p.SessionID != session || p.ClientInstanceID != "instance-1" {
+		t.Fatalf("the session wrote the presence %+v, want session %s's instance-1", p, session)
+	}
+	if got := r.s.Token(); got.AdmissionProfile != rigToken.AdmissionProfile || r.s.Context() != r.ctx {
+		t.Fatalf("the session exposes token %+v and context %s, want %+v and %s", got, r.s.Context(), rigToken, r.ctx)
+	}
+}
+
+// A reply is taken only on the token of a request in flight, only as the answer that request
+// expects and only when it names the request's id; anything else under the reply prefix is dropped
+// and counted, and the request still waits for its answer. Catches: a session that takes any
+// message under its reply prefix as an answer (an injected publish acknowledgement among them),
+// that takes an answer of another type or request, or that takes a second answer on a token
+// already answered.
+func TestAReplyIsTakenOnlyOnItsRequestsTokenAsTheAnswerItExpects(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
+	pubAck := []byte(`{"stream":"KV_envoy_presence","seq":3}`)
+
+	r.inject(&nats.Msg{Subject: r.replyPrefix + ".0123456789abcdef0123456789abcdef", Data: pubAck})
+	if c := r.countOf(nativeclient.CountReplyUnmatched, 1); c.Context != r.ctx {
+		t.Fatalf("the unmatched reply was counted for %s, not %s", c.Context, r.ctx)
+	}
+	r.inject(&nats.Msg{Subject: tail.msg.Reply, Data: pubAck})
+	r.countOf(nativeclient.CountReplyRefused, 1)
+	answerOn(r, tail, listenerwire.CatchupTailAnswer{
+		RequestID: "ffffffffffffffffffffffffffffffff",
+		Result:    &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 2, TailAt: t0},
+	}, listenerwire.EncodeCatchup[listenerwire.CatchupTailAnswer])
+	r.countOf(nativeclient.CountReplyRefused, 2)
+
+	r.answerTail(tail, 2)
+	r.requestOf(listenerwire.CatchupVerbCatchup, 1)
+	r.answerTail(tail, 2)
+	r.countOf(nativeclient.CountReplyUnmatched, 2)
+	if n := r.countsOf("stale_answer"); n != 0 {
+		t.Fatalf("the machine counted %d stale answers: a reply that named no request reached it", n)
+	}
+}
+
+// The agent-stream control subject takes a message with no reply subject only as the exact watch
+// control, and a replay, history or interrupt request only with a reply subject; the host's
+// answer to a request goes to its reply subject. Catches: a session that takes any message on its
+// control subject (an injected publish acknowledgement), that requires a reply for watch, that
+// takes a request with no reply subject, or that loosens the control's shape.
+func TestAControlIsTakenAsAReplylessWatchOrAsARequestWithAReply(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		data, reply string
+		want        *nativeclient.AgentStreamControl
+	}{
+		{`{"v":1,"type":"watch"}`, "", &nativeclient.AgentStreamControl{Kind: nativeclient.ControlWatch}},
+		{`{"v":1,"type":"watch"}`, "_INBOX.r", &nativeclient.AgentStreamControl{Kind: nativeclient.ControlWatch}},
+		{`{"v":1,"type":"replay"}`, "_INBOX.r", &nativeclient.AgentStreamControl{Kind: nativeclient.ControlReplay}},
+		{`{"v":1,"type":"history","before":"c1"}`, "_INBOX.r", &nativeclient.AgentStreamControl{Kind: nativeclient.ControlHistory, Before: "c1"}},
+		{`{"v":1,"type":"interrupt","turnId":"turn-1"}`, "_INBOX.r", &nativeclient.AgentStreamControl{Kind: nativeclient.ControlInterrupt, TurnID: "turn-1"}},
+		{`{"v":1,"type":"replay"}`, "", nil},
+		{`{"v":1,"type":"history","before":"c1"}`, "", nil},
+		{`{"stream":"KV_envoy_presence","seq":3}`, "", nil},
+		{`{"v":1,"type":"watch","extra":true}`, "", nil},
+		{`{"V":1,"TYPE":"watch"}`, "", nil},
+		{`{"v":2,"type":"watch"}`, "", nil},
+		{`{"v":1,"type":"history"}`, "_INBOX.r", nil},
+		{`{"v":1,"type":"interrupt","turnId":""}`, "_INBOX.r", nil},
+		{`{"v":1,"type":"watch"} {}`, "", nil},
+		{``, "", nil},
+	} {
+		got, err := nativeclient.DecodeControl(&nats.Msg{Data: []byte(row.data), Reply: row.reply})
+		switch {
+		case row.want == nil && err == nil:
+			t.Errorf("%s with reply %q decoded as %+v, want it refused", row.data, row.reply, got)
+		case row.want != nil && (err != nil || got != *row.want):
+			t.Errorf("%s with reply %q decoded as %+v (%v), want %+v", row.data, row.reply, got, err, *row.want)
+		}
+	}
+
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r.host.answer = []byte(`{"history":[]}`)
+	r.inject(&nats.Msg{Subject: controlSubject(), Data: []byte(`{"stream":"KV_envoy_presence","seq":3}`)})
+	r.countOf(nativeclient.CountControlRefused, 1)
+	r.inject(&nats.Msg{Subject: controlSubject(), Data: []byte(`{"v":1,"type":"replay"}`)})
+	r.countOf(nativeclient.CountControlRefused, 2)
+	r.inject(&nats.Msg{Subject: controlSubject(), Data: []byte(`{"v":1,"type":"watch"}`)})
+	if c := r.hostCall(1).control; c == nil || c.Kind != nativeclient.ControlWatch {
+		t.Fatalf("the host's first call is %+v, want the watch control", c)
+	}
+	r.inject(&nats.Msg{Subject: controlSubject(), Reply: "_INBOX.dispatch.replay", Data: []byte(`{"v":1,"type":"replay"}`)})
+	if c := r.hostCall(2).control; c == nil || c.Kind != nativeclient.ControlReplay {
+		t.Fatalf("the host's second call is %+v, want the replay control", c)
+	}
+	if answer := r.publishedOn("_INBOX.dispatch.replay", 1); string(answer.msg.Data) != `{"history":[]}` {
+		t.Fatalf("the replay's answer is %q, want the host's", answer.msg.Data)
+	}
+}
+
+// Every position write is a compare-and-set on the revision the session holds: the first after
+// the start at the revision its confirmation stored, each next at the revision the last stored. A
+// write the bucket refuses because another writer moved the key reads the key again and goes again
+// after Periods.Retry at the revision read. Catches: a session that writes without a revision, or
+// at 0, which overwrites what another writer stored, or that never reads again after a refusal and
+// so never writes again.
+func TestAPositionWriteComparesAndSetsOnTheRevisionTheSessionHolds(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r.connect(3, 3)
+	first, revision, stores := r.positionAtLeast(3)
+	if revision != 9 || stores != 2 || first.MailboxSeq != 3 || first.Outcome != native.OutcomeHandled {
+		t.Fatalf("after copy 3 the bucket holds %+v at revision %d after %d stores; want mailbox_seq 3 handled at revision 9, the confirmation at 8 and this write", first, revision, stores)
+	}
+
+	foreign := *positionAt(r.ctx, 2, 2)
+	foreign.Repeats = 99
+	if moved := r.bucket.put(t, foreign); moved != 10 {
+		t.Fatalf("the foreign write moved the key to %d, want 10", moved)
+	}
+	r.frame(r.liveCopyFor(4, 3))
+	r.hostCall(2)
+	if c := r.countOf(nativeclient.CountPositionConflict, 1); c.Detail != "revision 9" {
+		t.Fatalf("the conflict names %q, want the revision the session held, 9", c.Detail)
+	}
+	if p, at, _ := r.bucket.held(t); at != 10 || p.Repeats != 99 {
+		t.Fatalf("the refused write left %+v at %d, want the foreign write at 10", p, at)
+	}
+	r.clock.AwaitArmedAt(t, "the position write's retry", t0.Add(sessionPeriods.Retry))
+	r.clock.Advance(sessionPeriods.Retry)
+	p, at, _ := r.positionAtLeast(4)
+	if at != 11 || p.MailboxSeq != 4 || p.Repeats == 99 {
+		t.Fatalf("after the retry the bucket holds %+v at %d, want copy 4's position written at revision 10, stored at 11", p, at)
+	}
+}
+
+// A position write whose answer was lost, though the bucket stored it, is confirmed by the read
+// that follows its retry's refusal: the key holds the write, so the machine is told it is durable
+// and the bucket stores nothing more. Catches: a session that stores the same position twice, or
+// that never confirms it and so stalls the context.
+func TestAPositionWriteWhoseAnswerWasLostIsConfirmedByTheReadThatFollows(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r.bucket.mu.Lock()
+	r.bucket.loseAnswer = true
+	r.bucket.mu.Unlock()
+	r.connect(3, 3)
+	r.clock.AwaitArmedAt(t, "the position write's retry", t0.Add(sessionPeriods.Retry))
+	r.clock.Advance(sessionPeriods.Retry)
+	r.countOf(nativeclient.CountPositionConflict, 1)
+	r.frame(r.liveCopyFor(4, 3))
+	r.hostCall(2)
+	p, at, stores := r.positionAtLeast(4)
+	if p.MailboxSeq != 4 || at != 10 || stores != 3 {
+		t.Fatalf("the bucket holds %+v at %d after %d stores; want copy 3's write stored once (9) and copy 4's next (10), after the confirmation (8)", p, at, stores)
+	}
+}
+
+// The machine's timers and the session's own presence period run on the session's clock: the
+// presence write comes again only when the clock reaches its period, and the heartbeat the machine
+// arms fires only when the clock reaches it, its tail check going out then. Catches: a session
+// that arms a timer or a period on the wall clock, so a test waits on a real period, or that drops
+// the machine's timers.
+func TestTheTimersAndPeriodsRunOnTheSessionsClock(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r.connect(2)
+	r.readDone()
+	if n := len(r.presence.all()); n != 1 {
+		t.Fatalf("the session wrote its presence %d times before its period, want once at its start", n)
+	}
+	r.clock.AwaitArmedAt(t, "the presence period", t0.Add(rigPresence))
+	r.clock.Advance(rigPresence)
+	awaitRecorded(t, "the second presence write", r.presence, func(all []native.Presence) (int, bool) { return len(all), len(all) == 2 })
+	r.clock.AwaitArmedAt(t, "the heartbeat", t0.Add(sessionPeriods.Heartbeat))
+	if n := len(r.published.all()); n != 2 {
+		t.Fatalf("the session published %d requests before its heartbeat, want its tail and its read", n)
+	}
+	r.clock.Advance(sessionPeriods.Heartbeat - rigPresence)
+	r.requestOf(listenerwire.CatchupVerbTail, 2)
+}
+
+// Each catch-up request id, and each reply subject's token, is 128 random bits as 32 lowercase hex
+// characters, and 10,000 of them hold no repeat. Catches: an id derived from the session, the
+// context and a counter, which another session can send first.
+func TestRequestIDsAre128RandomBits(t *testing.T) {
+	t.Parallel()
+	seen := make(map[string]bool, 10000)
+	for range 10000 {
+		id := nativeclient.NewRequestID()
+		if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+			t.Fatalf("the request id %q is not 32 lowercase hex characters", id)
+		}
+		if seen[id] {
+			t.Fatalf("the request id %q came twice in 10,000", id)
+		}
+		seen[id] = true
+	}
+}
+
+// A lost connection is dialled again after the reconnect period, on the session's clock; the new
+// connection subscribes the same three subjects and the machine reads its tail again, and an
+// answer to the old connection's request is dropped as one that names no request. Catches: a
+// session that waits for nats.go to reconnect (it does not), that reconnects on the wall clock,
+// that skips the tail read after a reconnect, or that takes an answer of the lost connection.
+func TestALostConnectionIsDialledAgainAndReadsItsTailAgain(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	first := r.link()
+	old := r.requestOf(listenerwire.CatchupVerbTail, 1)
+	first.drop()
+	r.clock.AwaitArmedAt(t, "the reconnect", t0.Add(rigReconnect))
+	r.clock.Advance(rigReconnect)
+	second := awaitRecorded(t, "the second connection", r.links, func(all []*fakeLink) (*fakeLink, bool) {
+		if len(all) == 2 {
+			return all[1], true
+		}
+		return nil, false
+	})
+	tail := r.requestOf(listenerwire.CatchupVerbTail, 2)
+	if tail.link != second {
+		t.Fatal("the tail request after the reconnect went on the lost connection")
+	}
+	if got, want := second.subscribed(), []string{r.live, controlSubject(), r.replyPrefix + ".>"}; !slices.Equal(got, want) {
+		t.Fatalf("the new connection subscribed %q, want %q", got, want)
+	}
+	r.answerTail(old, 2)
+	r.countOf(nativeclient.CountReplyUnmatched, 1)
+	r.answerTail(tail, 2)
+	r.requestOf(listenerwire.CatchupVerbCatchup, 1)
+}
+
+// The session's end sends the retirement, asks again after an unavailable answer, reports both
+// answers with their send and answer times on the session's clock, and closes the connection.
+// Catches: a session end that hides an unavailable answer, that returns before the final answer,
+// or that leaves the connection open.
+func TestEndSessionReportsEachRetirementAnswerAndCloses(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r.requestOf(listenerwire.CatchupVerbTail, 1)
+	type ended struct {
+		report nativeclient.EndReport
+		err    error
+	}
+	done := make(chan ended, 1)
+	go func() {
+		report, err := r.s.EndSession(testwait.Context(t))
+		done <- ended{report, err}
+	}()
+	first := r.requestOf(listenerwire.CatchupVerbRetire, 1)
+	retry := uint64(1000)
+	answerOn(r, first, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(first), Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+	r.clock.AwaitArmedAt(t, "the retirement's retry", t0.Add(time.Second))
+	r.clock.Advance(time.Second)
+	second := r.requestOf(listenerwire.CatchupVerbRetire, 2)
+	answerOn(r, second, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(second), Result: &listenerwire.CatchupRecordResult{RecordSeq: 40}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
+	got := testwait.Receive(t, "the session's end", done)
+	if got.err != nil {
+		t.Fatalf("EndSession: %v", got.err)
+	}
+	reports := got.report.Retirements
+	if len(reports) != 2 || reports[0].Answer.Refusal == nil || reports[1].Answer.Result == nil ||
+		!reports[0].SentAt.Equal(t0) || !reports[1].SentAt.Equal(t0.Add(time.Second)) || !reports[1].AnsweredAt.Equal(t0.Add(time.Second)) {
+		t.Fatalf("the end reported %+v, want the unavailable answer to the retirement sent at t0, then the result of the one sent a second later", reports)
+	}
+	if !r.link().isClosed() {
+		t.Fatal("the session's end left its connection open")
+	}
+}
+
+// A suspension retires nothing: the session closes its connection with the context still
+// registered. Catches: a suspension that sends a retirement.
+func TestSuspendSendsNoRetirementAndClosesTheConnection(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r.requestOf(listenerwire.CatchupVerbTail, 1)
+	if err := r.s.Suspend(testwait.Context(t)); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if !r.link().isClosed() {
+		t.Fatal("the suspension left the connection open")
+	}
+	retire, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbRetire), session, r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range r.published.all() {
+		if p.msg.Subject == retire {
+			t.Fatal("the suspension sent a retirement")
+		}
+	}
+	if _, err := r.s.View(testwait.Context(t)); err == nil {
+		t.Fatal("a suspended session still answers View")
+	}
+}
+
+// A role receipt goes to the role service's receipt subject of the context, and a lease read to
+// its read subject, each as its native body; the answer is taken only on the request's token, of
+// its type and, for a receipt, naming its receipt_seq. A role read stays off the wire and is
+// reported failed to the machine. Catches: a receipt on another subject or body, an answer of
+// another receipt taken, or a role read put on the wire with no declared form.
+func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	request := native.RoleReceiptRequest{Role: "triage", Project: "INFRA", ReceiptSeq: 30, HolderGeneration: 1, HolderEpoch: 2}
+	if !nativeclient.Apply(r.s, nativeclient.SendReceipt{Context: r.ctx, Attempt: 1, Request: request}) {
+		t.Fatal("the session took no effect")
+	}
+	receipt := r.publishedOn("envoy.roles.v1.receipt.session."+session+"."+r.ctx, 1)
+	if want, _ := native.EncodeRoleReceiptRequest(request); string(receipt.msg.Data) != string(want) {
+		t.Fatalf("the receipt's body is %s, want %s", receipt.msg.Data, want)
+	}
+	r.replyToken(receipt.msg.Reply)
+	answerOn(r, receipt, native.RoleReceiptAnswer{Outcome: native.ReceiptOutcomeSuccess, ReceiptSeq: 31, Position: 31}, native.EncodeRoleReceiptAnswer)
+	if c := r.countOf(nativeclient.CountReplyRefused, 1); c.Detail == "" {
+		t.Fatal("the refused receipt answer names nothing")
+	}
+	answerOn(r, receipt, native.RoleReceiptAnswer{Outcome: native.ReceiptOutcomeSuccess, ReceiptSeq: 30, Position: 30}, native.EncodeRoleReceiptAnswer)
+	if c := r.countOf("stale_answer", 1); c.Detail != "receipt" {
+		t.Fatalf("the machine's first stale answer is %+v, want the receipt it holds none of", c)
+	}
+
+	read := native.RoleLeaseReadRequest{Role: "triage", Project: "INFRA"}
+	nativeclient.Apply(r.s, nativeclient.ReadLease{Context: r.ctx, Attempt: 2, Request: read})
+	lease := r.publishedOn("envoy.roles.v1.read.session."+session+"."+r.ctx, 1)
+	if want, _ := native.EncodeRoleLeaseReadRequest(read); string(lease.msg.Data) != string(want) {
+		t.Fatalf("the lease read's body is %s, want %s", lease.msg.Data, want)
+	}
+	answerOn(r, lease, native.RoleLeaseRead{Result: native.LeaseResultNoLease}, native.EncodeRoleLeaseRead)
+	if c := r.countOf("stale_answer", 2); c.Detail != "lease" {
+		t.Fatalf("the machine's second stale answer is %+v, want the lease read", c)
+	}
+
+	before := len(r.published.all())
+	cursor := uint64(10)
+	nativeclient.Apply(r.s, nativeclient.SendRoleCatchup{Context: r.ctx, Project: "INFRA", Role: "triage", Request: listenerwire.CatchupCatchupRequest{RequestID: "00000000000000000000000000000abc", MailboxSeq: &cursor}})
+	r.countOf(nativeclient.CountRoleReadUnsent, 1)
+	if c := r.countOf("stale_answer", 3); c.Detail != string(listenerwire.CatchupVerbCatchup) {
+		t.Fatalf("the machine's third stale answer is %+v, want the failed role read", c)
+	}
+	if after := len(r.published.all()); after != before {
+		t.Fatalf("the role read put %d messages on the wire", after-before)
+	}
+}
+
+// A direct get's answer is read as the key's position and revision, a 404 as no key, and a delete
+// marker as no position at its revision. Catches: a read that takes a 404 or a marker as a
+// position, or an answer of another key as this one's.
+func TestADirectGetAnswerIsReadAsTheKeysPositionAndRevision(t *testing.T) {
+	t.Parallel()
+	ctx := contextID(t, "scope-o")
+	key, err := native.NativePositionKeySubject(session, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := native.EncodeNativePosition(*positionAt(ctx, 2, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := func(subject string, data []byte, more ...string) *nats.Msg {
+		h := nats.Header{"Nats-Stream": {"KV_" + native.PositionsBucket}, "Nats-Subject": {subject}, "Nats-Sequence": {"12"}, "Nats-Time-Stamp": {"2026-12-01T12:00:00Z"}}
+		for i := 0; i+1 < len(more); i += 2 {
+			h.Set(more[i], more[i+1])
+		}
+		return &nats.Msg{Header: h, Data: data}
+	}
+	read, err := nativeclient.PositionAnswer(key, stored(key, value))
+	if err != nil || read.Position == nil || *read.Position != *positionAt(ctx, 2, 2) || read.Revision != 12 {
+		t.Fatalf("a stored position read as %+v (%v), want it at revision 12", read, err)
+	}
+	if read, err := nativeclient.PositionAnswer(key, &nats.Msg{Header: nats.Header{"Status": {"404"}, "Description": {"Message Not Found"}}}); err != nil || read.Position != nil || read.Revision != 0 {
+		t.Fatalf("a 404 read as %+v (%v), want no key", read, err)
+	}
+	if read, err := nativeclient.PositionAnswer(key, stored(key, nil, "KV-Operation", "DEL")); err != nil || read.Position != nil || read.Revision != 12 {
+		t.Fatalf("a delete marker read as %+v (%v), want no position at revision 12", read, err)
+	}
+	other, err := native.NativePositionKeySubject(session, contextID(t, "scope-n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read, err := nativeclient.PositionAnswer(key, stored(other, value)); err == nil {
+		t.Fatalf("another key's message read as %+v", read)
+	}
+	if read, err := nativeclient.PositionAnswer(key, &nats.Msg{Header: nats.Header{"Status": {"503"}}}); err == nil {
+		t.Fatalf("no responders read as %+v", read)
+	}
+}
+
+// liveCopyFor is the republished copy at seq of the rig's context's own mailbox, after last.
+func (r *sessionRig) liveCopyFor(seq, last uint64) message {
+	r.t.Helper()
+	return republished(r.t, copyHeader(r.t, r.mailbox, streamA, seq), r.mailbox, seq, last, envelopeBody(r.t, seq))
+}
+
+// retireRequest is the request id of retirement request p.
+func (r *sessionRig) retireRequest(p published) string {
+	r.t.Helper()
+	var req listenerwire.CatchupRetireRequest
+	if err := json.Unmarshal(p.msg.Data, &req); err != nil {
+		r.t.Fatalf("the retirement request does not decode: %v", err)
+	}
+	return req.RequestID
+}
