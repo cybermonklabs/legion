@@ -214,6 +214,7 @@ go_test(
         "handoff_test.go",
         "hash_gate_test.go",
         "held_for_children_lines_test.go",
+        "held_merge_close_test.go",
         "held_task_test.go",
         "held_work_test.go",
         "helpers_test.go",

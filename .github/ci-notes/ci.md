@@ -1227,7 +1227,7 @@ A `ci_check` that needs those steps waits for the matching stable aggregate in t
 ## The stable proof names and what each one covers
 
 A job named for a runner share (`<job>-share`) reads a result for whichever tests its change selected, so no check may name one as proof of a fixed set of tests.
-Two native jobs give the OpenAPI comparison and the complete component-input tests a name that does not move.
+Three native jobs give the OpenAPI comparison, the complete component-input tests and the daemon's held-merge-close tests a name that does not move.
 Each job's display name is `unit <workflow>/<unit>`.
 The canonical check name is `<ci.yaml caller> / unit <workflow>/<unit>`, without a `[n]` leg count.
 Here `<workflow>/<unit>` names the proof subject, not necessarily a single configuration in `.github/ci/configurations.json`.
@@ -1237,19 +1237,27 @@ The optional `refuse_name_filters` and `refuse_test_env` fields declare its comm
 `plan --proof <id>` and `evaluate --proof <id>` take the proof's check name and unit from that declaration.
 
 OpenAPI has no Bazel unit.
-The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`.
+The component subject consumes the declared unit `envoy-infra-build/envoy-infra-build`, and the held-merge-close subject the declared unit `daemon-go/legs`.
 `.github/scripts/ci_unit_results.py` decides each result as a step of that job.
-The component job runs it through `.github/actions/ci-unit-result`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
-Neither posts a check run: the job's own check is the result, in the suite of its own run.
+The component and held-merge-close jobs run it through `.github/actions/ci-unit-result`, and the OpenAPI job runs its `openapi` subcommand after it downloads the receipt artifact.
+None posts a check run: the job's own check is the result, in the suite of its own run.
 
 | Check | It passes only when | Source command or targets |
 | --- | --- | --- |
 | `envoy-go-build / unit envoy-go-build/openapi` | completed, exit-zero receipts from this run and attempt establish `dispatch openapi --check` execution over both API versions | the step "Check the OpenAPI document is generated from the route table" of `ci-job-envoy-go-build.yaml`, which runs the `//packages/envoy/cmd/dispatch:dispatch` binary through `ci_unit_results.py record-openapi` |
 | `envoy-infra-build / unit envoy-infra-build/component-inputs` | every planned leg of the unit `envoy-infra-build/envoy-infra-build` passed, and `//packages/envoy/infra/gcp:gcp_test` and `//packages/envoy/infra/provider:provider_test` each reported every case required of it in `.github/ci/stable-proofs.json` as passed | the unit `.github/workflows/ci-job-envoy-infra-go.yaml#envoy-infra-build/envoy-infra-build` |
+| `daemon-go / unit daemon/held-merge-close` | every planned leg of the unit `daemon-go/legs` passed, and `//packages/daemon/internal/workflow:workflow_test` reported every case required of it in `.github/ci/stable-proofs.json` as passed | the unit `.github/workflows/ci-job-daemon-go.yaml#daemon-go/legs` |
 
 The component proof reads assertion-bearing tests, not a substitute selector.
 Both targets must already be in the configured plan.
 It requires exact subtests, so a parent-only result cannot stand in for the two credential forms or the other-secret mounts.
+
+The held-merge-close proof reads the workflow tests of a merged child held with its task stopped, and the two tests of the close and merge paths beside them.
+Its target must already be in the configured plan of `daemon-go/legs`.
+Its producer, `daemon-go-legs`, is a matrix: each leg reads the same plan, and the job's output is that plan's state.
+A run whose changes job failed has no configured plan to read, so its plan step reads none and its proof job is skipped and proves nothing.
+On a pull request, `.github/ci/pull-request-held-back.json` holds back legs 1 and 3 of `daemon-go-legs`, and the planner deselects them, so the proof is planned there only when leg 2's share holds `workflow_test`.
+While `workflow_test` sorts into the last third of the unit's population, leg 3's share holds it, so a pull request's plan is absent and its proof job is skipped; the merge group requests every leg, and its run gives the proof's result.
 
 OpenAPI's `needs: envoy-go-build` waits until the producer can upload its receipt.
 The producer's overall result is not native evidence.
@@ -1259,7 +1267,7 @@ The producer must execute again in the consumer's attempt.
 So when `unit envoy-go-build/openapi` fails while `envoy-go-build-share` passed, as when its download of `ci-unit-openapi` failed, "Re-run failed jobs" and `gh run rerun --failed` re-run only the consumer, which then refuses the earlier attempt's receipt.
 To recover, re-run `envoy-go-build-share` together with the consumer, or the whole run.
 `ci-ok` reads `needs.envoy-go-build.result`, the called workflow's combined result, so it stays red until then.
-Both stable jobs skip cancelled workflows, but still evaluate evidence after a failed dependency.
+Every stable job skips cancelled workflows, but still evaluates evidence after a failed dependency.
 
 A result has one of four states.
 `proven`: the job succeeds.
@@ -1273,7 +1281,7 @@ An OpenAPI receipt from another run or attempt is refused; configured-plan evide
 So are unfinished commands and receipts whose commands do not together check both API versions.
 
 `absent`: the unit was not selected, or the selection omitted a required target of the proof.
-The component job is skipped when its plan is absent.
+The component and held-merge-close jobs are skipped when their plan is absent.
 A skipped check carries no pass, and it fails nothing.
 
 A plan step reports `planned` or `absent` without judging execution, and succeeds for both.
@@ -1298,7 +1306,7 @@ A row counts as passed when it holds at least one test and every test/project ha
 A failed attempt followed by a passing retry remains supported.
 Every declared case must be reported passed, and a required target planned but omitted from execution is refused.
 
-The component proof's guarantee is its case list in `.github/ci/stable-proofs.json`: every required case must pass, so a test-name filter can drop only tests outside the list.
+Each declared proof's guarantee is its case list in `.github/ci/stable-proofs.json`: every required case must pass, so a test-name filter can drop only tests outside the list.
 Its command-line check closes only the filter spellings it names.
 They are `--test_filter`, a `--test_arg` whose flag is `test.run` or `test.skip` after its leading dashes, and a `--test_env` of `TESTBRIDGE_TEST_ONLY` alone or with a nonempty value, which rules_go's wrapper turns into `-test.run`.
 A go_test's `args` attribute, where `bazel/go/defs.bzl#go_test_part` passes `-test.run` or `-test.skip`, never reaches the command line, so that check cannot see it.
@@ -1315,10 +1323,11 @@ It proves test units only: each nonempty leg must contain a successful Bazel `te
 The action's `state` output reports the plan state in plan mode and the evaluation state in evaluate mode.
 Evaluate mode succeeds only for `proven`.
 
-What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove neither name.
+What a result does not prove: a neighbouring unit, `ci-ok`, a physical share and a skipped check each prove none of these names.
 A new test of the component's packages is outside the proof until its name is added to the appropriate target of `.github/ci/stable-proofs.json#component-inputs`.
 A listed test or subtest that is renamed or removed fails the proof, and so `ci-ok`, in each run that selects both targets, until its entry there is changed.
 A change to the test files of only one of the two packages selects only that package's target, so the change's own run skips the proof and can pass, and the failure comes in the next run that selects both: a later pull request's or merge group's, or the daily scheduled run, which selects every job whole.
+A new test of the daemon's workflow package is outside the held-merge-close proof until its name is added to `.github/ci/stable-proofs.json#held-merge-close`, and a listed test that is renamed or removed fails that proof in each run that selects `workflow_test`.
 The refusal names the list and its file.
 
 ## The two-build job builds the previous release and runs both halves against
@@ -2560,8 +2569,8 @@ waits for a runner of its own on the run's critical path.
 `envoy-go-race-api-database-skips` still waits for its modelled legs to count their combined
 database skips, because the package's tests can fall in several selected legs.
 The native `envoy-go` unit legs count their own complete packages directly.
-`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits only
-the modelled unit-presence and existing fail-open conditions inside a split workflow.
+`unit-held-merge-close` waits for the daemon-go legs to judge a stable proof over their evidence ([above](#the-stable-proof-names-and-what-each-one-covers)), not to restate their result.
+`.github/scripts/ci-ok.test.sh` holds each caller to its combined verdict and permits inside a split workflow only the modelled unit-presence and existing fail-open conditions, and a stable proof's job in one shape: it holds no unit, waits for one job of its file, and runs on `!cancelled() && needs.<producer>.outputs.<output> == 'planned'`, where that output is the producer's ci-unit-result plan state for the proof the job evaluates.
 It also hands ci-ok.sh
 each caller's result as GitHub would make it: a failed caller fails ci-ok and names it, a failed
 caller whose leg the platform killed reads as a runner shutdown, and a caller that succeeded
