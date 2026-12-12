@@ -20,6 +20,12 @@
 -- coded by its trigger. The lock_timeout below keeps writers of embeddings from queueing behind
 -- the migration's lock request for longer than half a second; pgmigrate applies the migration
 -- again after a lock timeout.
+--
+-- The lock table below takes that lock in the migration's own text, so pgmigrate's first lock
+-- (FirstLockTables), which reads no function body, takes embeddings before the call, and the call
+-- never queues behind a routine autovacuum of it.
 set local lock_timeout = '500ms';
+
+lock table public.embeddings in share row exclusive mode;
 
 select public.meaning_codes_create_set('', null, 'embeddings', null, 1536);
