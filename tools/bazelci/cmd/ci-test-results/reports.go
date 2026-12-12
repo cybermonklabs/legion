@@ -36,7 +36,9 @@ func sameProducer(files *sourceFiles, a, b inputRef) bool {
 	return x.Key != "" && y.Key != "" && x.RunID == y.RunID && x.Attempt == y.Attempt && x.JobID == y.JobID && x.HeadSHA == y.HeadSHA
 }
 
-func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
+// findResult finds the executed result of a complete invocation, of a configured target of the
+// kind and its completed build.
+func findResult(stream *bep.Stream, id bep.ResultID, kind string) (*bep.TestResult, error) {
 	if stream.Started == nil || stream.Finished == nil || !stream.Finished.HasExitCode || !stream.LastMessage {
 		return nil, fmt.Errorf("BEP invocation is incomplete")
 	}
@@ -62,7 +64,7 @@ func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
 	}
 	configured, completed := false, false
 	for _, c := range stream.Configured {
-		if c.Label == id.Label && c.TargetKind == "go_test rule" {
+		if c.Label == id.Label && c.TargetKind == kind {
 			configured = true
 		}
 	}
@@ -72,49 +74,52 @@ func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
 		}
 	}
 	if !configured || !completed {
-		return nil, fmt.Errorf("BEP result has no configured Go test/completed target binding")
+		return nil, fmt.Errorf("BEP result has no configured %s/completed target binding", kind)
 	}
 	return r, nil
 }
 
-func verifyLogBinding(files *sourceFiles, binding *bepBinding, result *bep.TestResult) error {
-	if !sameProducer(files, binding.Stream, binding.Log) {
-		return fmt.Errorf("BEP and log have different source producers")
+// verifyOutputBinding binds an archive member to the result's testActionOutput of that name: its
+// path is the producer's testlogs layout of the output's URI, and its digest and length are those
+// Bazel supplies.
+func verifyOutputBinding(files *sourceFiles, stream, member inputRef, result *bep.TestResult, output string) error {
+	if !sameProducer(files, stream, member) {
+		return fmt.Errorf("BEP and %s have different source producers", output)
 	}
-	name, err := files.get(binding.Log)
+	name, err := files.get(member)
 	if err != nil {
 		return err
 	}
 	var selected *bep.File
 	for i := range result.Outputs {
-		if result.Outputs[i].Name == "test.log" {
+		if result.Outputs[i].Name == output {
 			if selected != nil {
-				return fmt.Errorf("BEP result has multiple test.log outputs")
+				return fmt.Errorf("BEP result has multiple %s outputs", output)
 			}
 			selected = &result.Outputs[i]
 		}
 	}
 	if selected == nil {
-		return fmt.Errorf("BEP result has no test.log output")
+		return fmt.Errorf("BEP result has no %s output", output)
 	}
 	u, err := url.Parse(selected.URI)
 	if err != nil || u.Scheme != "file" || !strings.Contains(u.Path, "/testlogs/") {
-		return fmt.Errorf("test.log URI does not match the producer's file/testlogs layout")
+		return fmt.Errorf("%s URI does not match the producer's file/testlogs layout", output)
 	}
 	_, suffix, _ := strings.Cut(u.Path, "/testlogs/")
-	expected := path.Join(path.Dir(binding.Stream.Member), "testlogs", suffix)
-	if binding.Log.Member != expected {
-		return fmt.Errorf("test.log member %q does not match producer path %q", binding.Log.Member, expected)
+	expected := path.Join(path.Dir(stream.Member), "testlogs", suffix)
+	if member.Member != expected {
+		return fmt.Errorf("%s member %q does not match producer path %q", output, member.Member, expected)
 	}
 	digest, size, err := hashFile(name)
 	if err != nil {
 		return err
 	}
 	if selected.Digest != "" && selected.Digest != digest {
-		return fmt.Errorf("test.log differs from BEP output digest")
+		return fmt.Errorf("%s differs from BEP output digest", output)
 	}
 	if selected.Length < 0 || ((selected.Length > 0 || selected.Digest != "") && selected.Length != size) {
-		return fmt.Errorf("test.log differs from BEP output length")
+		return fmt.Errorf("%s differs from BEP output length", output)
 	}
 	return nil
 }
@@ -453,7 +458,7 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 				}
 				streams[b.Stream] = stream
 			}
-			result, err = findResult(stream, b.Result)
+			result, err = findResult(stream, b.Result, "go_test rule")
 			if err != nil {
 				return nil, fmt.Errorf("report %s: %w", r.Name, err)
 			}
@@ -462,7 +467,7 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 				return nil, fmt.Errorf("same executed result supplied more than once on one comparison side")
 			}
 			seen[identity] = true
-			if err := verifyLogBinding(files, b, result); err != nil {
+			if err := verifyOutputBinding(files, b.Stream, b.Log, result, "test.log"); err != nil {
 				return nil, err
 			}
 			obs.BEP = &b.Result

@@ -14,7 +14,7 @@ import (
 )
 
 // supportedProfiles are the profiles a manifest may name, as `profiles` prints them.
-var supportedProfiles = []string{"kept-go-v9", "race-api-976", "same-suite-v1", "runs-recorded-v1"}
+var supportedProfiles = []string{"kept-go-v9", "race-api-976", "same-suite-v1", "runs-recorded-v1", "kept-bun-v1"}
 
 type readerPin struct {
 	Profile  string `json:"profile"`
@@ -44,6 +44,19 @@ var raceGroups []byte
 var racePins = []readerPin{
 	{Profile: "race-api-976", Version: "976cd88e15921d426577d38402f347fe4b63d36b", Filename: "go_legs.py", SHA256: "c85b13b768a97a2634e817ef8cfeeb39313595a164bc8a0f9180705fa8fbce25", Source: "https://github.com/cybermonklabs/legion/blob/976cd88e15921d426577d38402f347fe4b63d36b/.github/scripts/go_legs.py"},
 	{Profile: "race-api-976", Version: "976cd88e15921d426577d38402f347fe4b63d36b", Filename: "go_legs_groups.py", SHA256: "c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3", Source: "https://github.com/cybermonklabs/legion/blob/976cd88e15921d426577d38402f347fe4b63d36b/.github/scripts/go_legs_groups.py"},
+}
+
+//go:embed pinned/bun_test_reports.py
+var bunReports []byte
+
+//go:embed pinned/bun_test_record.py
+var bunRecord []byte
+
+// bunPins are the Bun reader and the record module it imports, in the order runKeptBun writes
+// bunReports and bunRecord.
+var bunPins = []readerPin{
+	{Profile: "kept-bun-v1", Version: "51558ca100860a8bfc585439cb25280db47896ab", Filename: "bun_test_reports.py", SHA256: "6a2f275c2bc823d3b46ecbf3865daf532675a48a0ceef4032393706090bb6395", Source: "https://github.com/cybermonklabs/legion/blob/51558ca100860a8bfc585439cb25280db47896ab/.github/scripts/bun_test_reports.py"},
+	{Profile: "kept-bun-v1", Version: "51558ca100860a8bfc585439cb25280db47896ab", Filename: "bun_test_record.py", SHA256: "6abf9ff10fa60992ff2bfe9d32e2b6b563bbd4ea24fc3c22fe21daccf5f5133c", Source: "https://github.com/cybermonklabs/legion/blob/51558ca100860a8bfc585439cb25280db47896ab/.github/scripts/bun_test_record.py"},
 }
 
 // readerOptions are the fixed typed options of the kept comparator. Base and Head are the

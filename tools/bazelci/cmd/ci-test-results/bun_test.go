@@ -1,0 +1,503 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/bep"
+	gh "github.com/sjawhar/legion/tools/bazelci/github"
+)
+
+const (
+	bunBaseSHA = "1111111111111111111111111111111111111111"
+	bunHeadSHA = "2222222222222222222222222222222222222222"
+	// The contracts leg: its artifact, job, bun_test target and the target's test.xml.
+	contractsLeg    = "bazel-bep-contracts-contracts-1"
+	contractsJob    = "contracts / contracts (leg 1)"
+	contractsLabel  = "//packages/contracts:bun_test"
+	contractsXML    = "testlogs/packages/contracts/bun_test/test.xml"
+	contractsConfig = "k8-fastbuild-cfg"
+	// The pi-shared wrapper job and its report, with the reader's upload step.
+	sharedJob    = "pi-shared / pi-shared"
+	sharedReport = "packages/pi-shared/test.xml"
+)
+
+// The jobs' times bracket the leg's Bazel command, which starts at legStart.
+var (
+	jobStart = time.Date(2026, 12, 8, 3, 0, 0, 0, time.UTC)
+	legStart = jobStart.Add(10 * time.Minute)
+)
+
+type bunCase struct{ name, status string }
+
+// junit is a report as bun 1.4.4's JUnit reporter writes it: a file's suite, holding each test, a
+// test named `<describe> > <test>` inside its describe's suite.
+func junit(file string, cases ...bunCase) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<testsuites name=\"bun test\" tests=\"%d\">\n  <testsuite name=%q file=%q>\n", len(cases), file, file)
+	for i, c := range cases {
+		describe, name, nested := strings.Cut(c.name, " > ")
+		if !nested {
+			name = describe
+		}
+		body := map[string]string{"pass": "", "fail": "<failure type=\"AssertionError\" />", "skip": "<skipped />"}[c.status]
+		testcase := fmt.Sprintf("<testcase name=%q classname=%q time=\"0.001\" file=%q line=\"%d\" assertions=\"1\">%s</testcase>", name, describe, file, i+1, body)
+		if nested {
+			testcase = fmt.Sprintf("<testsuite name=%q file=%q line=\"%d\">%s</testsuite>", describe, file, i+1, testcase)
+		}
+		b.WriteString("    " + testcase + "\n")
+	}
+	b.WriteString("  </testsuite>\n</testsuites>\n")
+	return b.String()
+}
+
+func sha(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return hex.EncodeToString(sum[:])
+}
+
+func event(v map[string]any) string {
+	line, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return string(line)
+}
+
+// bepResult is a testResult event and its target's events: its configured kind and completed build.
+type bepResult struct {
+	id      bep.ResultID
+	kind    string
+	payload map[string]any
+}
+
+// executed is the PASSED result of an executed run of the label whose test.xml is xml, at the
+// member, with the digest and length Bazel supplies.
+func executed(label, config, member, xml string) bepResult {
+	return bepResult{
+		id:   bep.ResultID{Label: label, Configuration: config, Run: 1, Attempt: 1},
+		kind: bunKind,
+		payload: map[string]any{"status": "PASSED", "testAttemptDurationMillis": "100", "testActionOutput": []map[string]any{
+			{"name": "test.log", "uri": "file:///b/execroot/_main/bazel-out/k8-fastbuild/" + strings.TrimSuffix(member, ".xml") + ".log"},
+			{"name": "test.xml", "uri": "file:///b/execroot/_main/bazel-out/k8-fastbuild/" + member, "digest": sha(xml), "length": strconv.Itoa(len(xml))},
+		}},
+	}
+}
+
+// bepStream is a complete invocation of `bazel test` that started at legStart, with the results.
+func bepStream(results ...bepResult) string {
+	lines := []string{event(map[string]any{"id": map[string]any{"started": map[string]any{}}, "started": map[string]any{"uuid": "u", "command": "test", "startTimeMillis": strconv.FormatInt(legStart.UnixMilli(), 10)}})}
+	for _, r := range results {
+		lines = append(lines,
+			event(map[string]any{"id": map[string]any{"targetConfigured": map[string]any{"label": r.id.Label}}, "configured": map[string]any{"targetKind": r.kind}}),
+			event(map[string]any{"id": map[string]any{"targetCompleted": map[string]any{"label": r.id.Label, "configuration": map[string]any{"id": r.id.Configuration}}}, "completed": map[string]any{"success": true}}))
+		id := map[string]any{"label": r.id.Label, "configuration": map[string]any{"id": r.id.Configuration}, "run": r.id.Run, "attempt": r.id.Attempt}
+		if r.id.Shard != 0 {
+			id["shard"] = r.id.Shard
+		}
+		lines = append(lines, event(map[string]any{"id": map[string]any{"testResult": id}, "testResult": r.payload}))
+	}
+	lines = append(lines, event(map[string]any{"id": map[string]any{"buildFinished": map[string]any{}}, "finished": map[string]any{"overallSuccess": true, "exitCode": map[string]any{"name": "SUCCESS"}}, "lastMessage": true}))
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// bunFixture is a kept-bun-v1 manifest and its sources' files as acquireSources leaves them, with
+// the live job listing of each source's attempt.
+type bunFixture struct {
+	t     *testing.T
+	dir   string
+	m     *proofManifest
+	files *sourceFiles
+}
+
+func newBunFixture(t *testing.T) *bunFixture {
+	t.Helper()
+	return &bunFixture{t: t, dir: t.TempDir(),
+		m: &proofManifest{Schema: 1, Repository: proofRepository, Profile: "kept-bun-v1", BaseSHA: bunBaseSHA, HeadSHA: bunHeadSHA,
+			RequireFiles: []string{"packages/contracts/src/a.test.ts"}, Binding: consumerBinding{Consumer: "bun-retention", Population: "the changed Bun test files"}},
+		files: &sourceFiles{paths: map[inputRef]string{}, specs: map[string]sourceInput{}, archived: map[string][]string{}, runs: map[runKey]runObservation{}, jobs: map[runKey][]jobObservation{}},
+	}
+}
+
+// artifact adds a source of the job's artifact: the archive holds each member, bound, and each
+// extra entry, which the manifest does not bind. The job's listing gives it the steps.
+func (f *bunFixture) artifact(key, name, commit string, run, job int64, jobName string, steps []gh.Step, members map[string]string, extra ...string) sourceInput {
+	f.t.Helper()
+	s := sourceInput{Key: key, RunID: run, Attempt: 1, HeadSHA: commit, JobID: job, JobName: jobName,
+		Artifact: &artifactInput{ID: job * 10, Name: name, SHA256: strings.Repeat("a", 64), Bytes: 1}}
+	for _, p := range slices.Sorted(maps.Keys(members)) {
+		file := filepath.Join(f.dir, fmt.Sprintf("member-%d", len(f.files.paths)))
+		if err := os.WriteFile(file, []byte(members[p]), 0o600); err != nil {
+			f.t.Fatal(err)
+		}
+		s.Artifact.Members = append(s.Artifact.Members, memberInput{Path: p, SHA256: sha(members[p]), Bytes: int64(len(members[p]))})
+		f.files.paths[inputRef{key, p}] = file
+		f.files.archived[key] = append(f.files.archived[key], p)
+	}
+	f.files.archived[key] = append(f.files.archived[key], extra...)
+	f.files.specs[key] = s
+	f.m.Sources = append(f.m.Sources, s)
+	attempt := runKey{run, 1}
+	f.files.jobs[attempt] = append(f.files.jobs[attempt], jobObservation{ID: job, RunID: run, RunAttempt: 1, HeadSHA: commit, Name: jobName, Status: "completed", Conclusion: "success",
+		StartedAt: jobStart, CompletedAt: jobStart.Add(30 * time.Minute), Steps: steps})
+	return s
+}
+
+// report binds the result of the source's bep.json and its test.xml at the member.
+func (f *bunFixture) report(name, side string, s sourceInput, id bep.ResultID, member string) {
+	pkg := bunLabel.FindStringSubmatch(id.Label)[1]
+	f.m.Reports = append(f.m.Reports, reportInput{Name: name, Side: side, Package: pkg, Format: "bun-junit", Configuration: "bun", Data: inputRef{s.Key, member},
+		BEP: &bepBinding{Stream: inputRef{s.Key, bunStream}, Result: id}})
+}
+
+// contracts adds the contracts leg of the commit with the results, its test.xml holding xml, and
+// binds the first result.
+func (f *bunFixture) contracts(key, side, commit string, run int64, xml string, results ...bepResult) sourceInput {
+	f.t.Helper()
+	s := f.artifact(key, contractsLeg, commit, run, 601, contractsJob, nil,
+		map[string]string{bunStream: bepStream(results...), contractsXML: xml, bunTargets: contractsLabel + "\n", "testlogs/packages/contracts/bun_test/test.log": "log\n"},
+		"test-results.jsonl")
+	f.report(key+"-contracts", side, s, results[0].id, contractsXML)
+	return s
+}
+
+func (f *bunFixture) store(side string) bunStoreRead {
+	f.t.Helper()
+	p, err := bunStore(f.m, f.files, side, filepath.Join(f.dir, side, "store"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return p
+}
+
+var contractsJUnit = junit("src/a.test.ts", bunCase{"group > works", "pass"}, bunCase{"top", "pass"})
+
+func TestBunPinsMatchTheEmbeddedReader(t *testing.T) {
+	t.Parallel()
+	for i, content := range [][]byte{bunReports, bunRecord} {
+		pin := bunPins[i]
+		if err := validateReader(pin, content); err != nil {
+			t.Error(err)
+		}
+		if want := "https://github.com/" + proofRepository + "/blob/" + pin.Version + "/.github/scripts/" + pin.Filename; pin.Source != want || !commitPattern.MatchString(pin.Version) {
+			t.Errorf("pin %s: source %s, want %s at a full commit", pin.Filename, pin.Source, want)
+		}
+	}
+}
+
+func TestBunManifestValidates(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		change func(*proofManifest)
+		want   string
+	}{
+		{"accepted", func(*proofManifest) {}, ""},
+		{"a source of another commit", func(m *proofManifest) { m.Sources[0].HeadSHA = strings.Repeat("3", 40) }, "must be an artifact of head_sha"},
+		{"a report with a log binding", func(m *proofManifest) { m.Reports[0].BEP.Log = inputRef{"head-leg", contractsXML} }, "no log or executed binding"},
+		{"a report of the other side", func(m *proofManifest) { m.Reports[0].Side = "base" }, "of the head side"},
+		{"a report whose package is not its target's", func(m *proofManifest) { m.Reports[0].Package = "packages/dispatch" }, "Bazel package of its target"},
+		{"a move with a test", func(m *proofManifest) {
+			m.Moves = []moveInput{{Test: "x", From: "packages/contracts/src/a.test.ts: top", To: "packages/contracts/src/a.test.ts: top2"}}
+		}, "needs no test"},
+		{"a move", func(m *proofManifest) {
+			m.Moves = []moveInput{{From: "packages/contracts/src/a.test.ts: top", To: "packages/contracts/src/b.test.ts: top"}}
+		}, ""},
+		{"no required file", func(m *proofManifest) { m.RequireFiles = nil }, "require_files"},
+	} {
+		f := newBunFixture(t)
+		f.contracts("head-leg", "head", bunHeadSHA, 2, contractsJUnit, executed(contractsLabel, contractsConfig, contractsXML, contractsJUnit))
+		c.change(f.m)
+		err := f.m.validate()
+		if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+			t.Errorf("%s: err = %v, want %q", c.name, err, c.want)
+		}
+	}
+}
+
+// Each refusal is an UNSUPPORTED row and leaves the leg's artifact out of the store.
+func TestBunStoreRefusesAResultThatIsNotAnExecutedBunTestResultOfItsOwnReport(t *testing.T) {
+	t.Parallel()
+	slow := executed("//packages/contracts:bun_test_slow", contractsConfig, "testlogs/packages/contracts/bun_test_slow/test.xml", contractsJUnit)
+	for _, c := range []struct {
+		name    string
+		results func(r bepResult) []bepResult
+		bind    func(f *bunFixture, s sourceInput)
+		want    string
+	}{
+		{"reused from the local cache", func(r bepResult) []bepResult { r.payload["cachedLocally"] = true; return []bepResult{r} }, nil, "missing, aborted or reused"},
+		{"reused from the remote cache", func(r bepResult) []bepResult {
+			r.payload["executionInfo"] = map[string]any{"strategy": "remote cache hit", "cachedRemotely": true}
+			return []bepResult{r}
+		}, nil, "missing, aborted or reused"},
+		{"a go_test", func(r bepResult) []bepResult { r.kind = "go_test rule"; return []bepResult{r} }, nil, "no configured sh_test rule/completed target binding"},
+		{"an sh_test not named bun_test", func(r bepResult) []bepResult {
+			r.id.Label = "//packages/contracts:lint"
+			return []bepResult{r}
+		}, nil, "//packages/contracts:lint is no bun_test target"},
+		{"a bun_test result with no report", func(r bepResult) []bepResult { return []bepResult{r, slow} }, nil, "no report binds it"},
+		{"one name under two configurations", func(r bepResult) []bepResult {
+			other := r
+			other.id.Configuration = "k8-opt-cfg"
+			return []bepResult{r, other}
+		}, nil, "differ only in their configuration"},
+		{"a test.xml at another path", func(r bepResult) []bepResult { return []bepResult{r} }, func(f *bunFixture, s sourceInput) {
+			other := "testlogs/packages/contracts/bun_test_other/test.xml"
+			s.Artifact.Members = append(s.Artifact.Members, memberInput{Path: other, SHA256: sha(contractsJUnit), Bytes: int64(len(contractsJUnit))})
+			f.files.paths[inputRef{s.Key, other}] = f.files.paths[inputRef{s.Key, contractsXML}]
+			f.m.Reports[0].Data.Member = other
+		}, "does not match producer path"},
+		{"a test.xml of another digest", func(r bepResult) []bepResult {
+			r.payload["testActionOutput"].([]map[string]any)[1]["digest"] = sha("other")
+			return []bepResult{r}
+		}, nil, "test.xml differs from BEP output digest"},
+		{"a test.xml of another length", func(r bepResult) []bepResult {
+			output := r.payload["testActionOutput"].([]map[string]any)[1]
+			delete(output, "digest")
+			output["length"] = "1"
+			return []bepResult{r}
+		}, nil, "test.xml differs from BEP output length"},
+	} {
+		f := newBunFixture(t)
+		s := f.contracts("head-leg", "head", bunHeadSHA, 2, contractsJUnit, c.results(executed(contractsLabel, contractsConfig, contractsXML, contractsJUnit))...)
+		if c.bind != nil {
+			c.bind(f, s)
+		}
+		p := f.store("head")
+		var reasons []string
+		for _, u := range p.refused {
+			reasons = append(reasons, u.line())
+		}
+		if !slices.ContainsFunc(reasons, func(r string) bool { return strings.HasPrefix(r, "UNSUPPORTED head ") && strings.Contains(r, c.want) }) {
+			t.Errorf("%s: refusals %q, want one with %q", c.name, reasons, c.want)
+		}
+		if len(p.inputs) != 0 {
+			t.Errorf("%s: inputs %+v, want none", c.name, p.inputs)
+		}
+		if _, err := os.Stat(filepath.Join(f.dir, "head", "store", contractsLeg)); !os.IsNotExist(err) {
+			t.Errorf("%s: the store holds the refused artifact (%v)", c.name, err)
+		}
+	}
+}
+
+// A wrapper artifact is read whole, so one entry the manifest does not bind refuses it.
+func TestBunStoreRefusesAWrapperArtifactBoundInPart(t *testing.T) {
+	t.Parallel()
+	f := newBunFixture(t)
+	f.shared("base-shared", bunBaseSHA, 1, "packages/pi-shared/other.xml")
+	p := f.store("base")
+	if len(p.refused) != 1 || !strings.Contains(p.refused[0].Reason, `"packages/pi-shared/other.xml", which the manifest does not bind`) {
+		t.Errorf("refusals %+v, want the unbound entry", p.refused)
+	}
+}
+
+func (f *bunFixture) shared(key, commit string, run int64, extra ...string) sourceInput {
+	f.t.Helper()
+	return f.artifact(key, bunLegacyPrefix+"501", commit, run, 501, sharedJob, []gh.Step{{Name: "Set up job", Conclusion: "success"}, {Name: "Keep the bun test reports", Conclusion: "success"}},
+		map[string]string{sharedReport: junit("src/b.test.ts", bunCase{"shared works", "pass"}), sharedReport + ".run": "bun test\n", sharedReport + ".exit": `{"status": 0, "errors": 0}` + "\n"},
+		extra...)
+}
+
+func python(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Fatalf("the pinned reader needs python3: %v", err)
+	}
+}
+
+// The store holds only the bound artifacts of its side and only the members the reader reads; the
+// pinned reader accepts its jobs.json and reads both kinds of artifact from it.
+func TestBunStoreHoldsOnlyBoundArtifactsAndThePinnedReaderReadsIt(t *testing.T) {
+	t.Parallel()
+	python(t)
+	f := newBunFixture(t)
+	f.m.RequireFiles = []string{"packages/contracts/src/a.test.ts", "packages/pi-shared/src/b.test.ts"}
+	f.shared("base-shared", bunBaseSHA, 1)
+	f.contracts("base-leg", "base", bunBaseSHA, 1, contractsJUnit, executed(contractsLabel, contractsConfig, contractsXML, contractsJUnit))
+	head := junit("src/a.test.ts", bunCase{"top", "pass"})
+	f.artifact("head-leg", contractsLeg, bunHeadSHA, 2, 602, contractsJob, nil, map[string]string{bunStream: bepStream(executed(contractsLabel, contractsConfig, contractsXML, head)), contractsXML: head})
+
+	p := f.store("base")
+	if len(p.refused) != 0 || len(p.inputs) != 2 || !slices.Equal(p.packages, []string{"packages/contracts"}) {
+		t.Fatalf("refused %+v, inputs %+v, packages %v; want two inputs and the contracts package", p.refused, p.inputs, p.packages)
+	}
+	store := filepath.Join(f.dir, "base", "store")
+	var held []string
+	if err := filepath.WalkDir(store, func(name string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			relative, _ := filepath.Rel(store, name)
+			held = append(held, filepath.ToSlash(relative))
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(held)
+	want := []string{"artifacts.json", contractsLeg + "/" + bunStream, contractsLeg + "/" + contractsXML, contractsLeg + "/" + bunTargets, bunLegacyPrefix + "501/" + sharedReport, bunLegacyPrefix + "501/" + sharedReport + ".exit", bunLegacyPrefix + "501/" + sharedReport + ".run", "jobs.json"}
+	slices.Sort(want)
+	if !slices.Equal(held, want) {
+		t.Errorf("store holds\n%q\nwant\n%q", held, want)
+	}
+
+	script, err := writeBunReader(filepath.Join(f.dir, "reader", ".github", "scripts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := exec.Command("python3", "-I", "-c", "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import bun_test_reports; print(len(bun_test_reports.load_jobs(Path(sys.argv[2]))))", filepath.Dir(script), filepath.Join(store, "jobs.json"))
+	check.Env = childEnv()
+	if out, err := check.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "2" {
+		t.Fatalf("load_jobs: %v: %s, want 2 jobs", err, out)
+	}
+	root := filepath.Join(f.dir, "base", "root", "packages", "contracts")
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "BUILD.bazel"), []byte("load(\"//bazel/bun:defs.bzl\", \"bun_test\")\n\nbun_test(\n    name = \"bun_test\",\n    srcs = [\"src/a.test.ts\"],\n)\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(require []string) (int, []bunRow, []bunRefusal, error) {
+		stdout, stderr := filepath.Join(f.dir, "out.jsonl"), filepath.Join(f.dir, "out.stderr")
+		status, err := runBunReader(context.Background(), script, filepath.Join(f.dir, "base"), require, stdout, stderr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _ := os.ReadFile(stdout)
+		diagnostics, _ := os.ReadFile(stderr)
+		rows, unsupported, err := parseBunRead(status, out, diagnostics)
+		if err != nil {
+			t.Logf("stdout:\n%s\nstderr:\n%s", out, diagnostics)
+		}
+		return status, rows, unsupported, err
+	}
+	status, rows, unsupported, err := read(f.m.RequireFiles)
+	var keys []string
+	for _, r := range rows {
+		keys = append(keys, bunKey(r)+" "+r.Status)
+	}
+	slices.Sort(keys)
+	wantKeys := []string{"packages/contracts/src/a.test.ts: group > works pass", "packages/contracts/src/a.test.ts: top pass", "packages/pi-shared/src/b.test.ts: shared works pass"}
+	if err != nil || status != 0 || len(unsupported) != 0 || !slices.Equal(keys, wantKeys) {
+		t.Errorf("read: status %d, err %v, unsupported %+v, rows %q; want 0 and %q", status, err, unsupported, keys, wantKeys)
+	}
+	// A required file with no entry is the reader's unknown line, an UNSUPPORTED row.
+	status, _, unsupported, err = read(append(slices.Clone(f.m.RequireFiles), "packages/contracts/src/gone.test.ts"))
+	if err != nil || status != 1 || len(unsupported) != 1 || !strings.Contains(unsupported[0].Reason, "required file packages/contracts/src/gone.test.ts") {
+		t.Errorf("read with a missing file: status %d, err %v, unsupported %+v; want exit 1 and its unknown line", status, err, unsupported)
+	}
+}
+
+func rowLine(file, name, status string) string {
+	return event(map[string]any{"job_id": 601, "job": contractsJob, "attempt": 1, "report": contractsLeg + " " + contractsLabel, "file": file, "name": name, "status": status, "seconds": 0.001, "line": 1})
+}
+
+// An unknown line is an UNSUPPORTED row, which fails the invocation's result; an exit 1 with no
+// unknown line, a traceback or a line that is no row leaves the read incomplete.
+func TestBunReadMakesAnUnknownLineUnsupportedAndAnUnexplainedExitIncomplete(t *testing.T) {
+	t.Parallel()
+	pass := rowLine("packages/contracts/src/a.test.ts", "top", "pass")
+	unknown := `{"run": null, "unknown": "no record of the run holds an entry of the required file packages/contracts/src/a.test.ts, so whether its tests ran is unknown"}`
+	rows, unsupported, err := parseBunRead(1, []byte(pass+"\n"+unknown+"\n"), []byte("bun_test_reports: 1 record(s) UNKNOWN\n"))
+	if err != nil || len(rows) != 1 || len(unsupported) != 1 || unsupported[0].Reason != unknown {
+		t.Fatalf("rows %+v, unsupported %+v, err %v; want the row and the unknown line", rows, unsupported, err)
+	}
+	output := t.TempDir()
+	m := &proofManifest{BaseSHA: bunBaseSHA, HeadSHA: bunHeadSHA, RequireFiles: []string{"packages/contracts/src/a.test.ts"}}
+	base := bunSideRead{Side: "base", rows: rows}
+	head := bunSideRead{Side: "head", Unsupported: []bunRefusal{{Side: "head", Subject: "reader", Reason: unknown}}, rows: rows}
+	status, err := writeKeptBun(m, base, head, output, &invocation{output: output})
+	report, _ := os.ReadFile(filepath.Join(output, "report.txt"))
+	if err != nil || status != 1 || !strings.Contains(string(report), "UNSUPPORTED head reader: "+unknown+"\n") || !strings.Contains(string(report), "KEPT-BUN base_pass=1 kept=1 lost=0 unsupported=1\n") {
+		t.Errorf("status %d, err %v, report.txt:\n%s\nwant exit 1 with the UNSUPPORTED row", status, err, report)
+	}
+
+	reused := strings.TrimSuffix(pass, "}") + `, "execution": "reused-remote"}`
+	if rows, unsupported, err := parseBunRead(0, []byte(reused+"\n"), nil); err != nil || len(rows) != 0 || len(unsupported) != 1 || unsupported[0].Subject != "reused" {
+		t.Errorf("a reused row: rows %+v, unsupported %+v, err %v; want it UNSUPPORTED", rows, unsupported, err)
+	}
+	for _, c := range []struct {
+		name   string
+		status int
+		stdout string
+		stderr string
+	}{
+		{"exit 1 with no unknown line", 1, pass + "\n", ""},
+		{"a traceback", 1, unknown + "\n", "Traceback (most recent call last):\n  File \"bun_test_reports.py\"\nKeyError: 'steps'\n"},
+		{"a usage error", 2, "", "usage: bun_test_reports.py\n"},
+		{"a line that is no row", 0, "not json\n", ""},
+		{"exit 0 with an unknown line", 0, unknown + "\n", ""},
+	} {
+		if _, _, err := parseBunRead(c.status, []byte(c.stdout), []byte(c.stderr)); err == nil {
+			t.Errorf("%s: no error, want the read incomplete", c.name)
+		}
+	}
+}
+
+func bunRows(lines ...string) []bunRow {
+	var out []bunRow
+	for _, line := range lines {
+		var r bunRow
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			panic(err)
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// A base pass of a required file that fails or is absent at the head is LOST; a test of another
+// file, or that did not pass at the base, is not compared.
+func TestKeptBunLosesABasePassThatDoesNotPassAtTheHead(t *testing.T) {
+	t.Parallel()
+	a := "packages/contracts/src/a.test.ts"
+	m := &proofManifest{BaseSHA: bunBaseSHA, HeadSHA: bunHeadSHA, RequireFiles: []string{a}}
+	base := bunRows(rowLine(a, "kept", "pass"), rowLine(a, "fails", "pass"), rowLine(a, "gone", "pass"), rowLine(a, "skipped", "skip"), rowLine("packages/other/x.test.ts", "elsewhere", "pass"))
+	head := bunRows(rowLine(a, "kept", "pass"), rowLine(a, "fails", "fail"), rowLine(a, "skipped", "skip"))
+	output := t.TempDir()
+	status, err := writeKeptBun(m, bunSideRead{Side: "base", rows: base}, bunSideRead{Side: "head", rows: head}, output, &invocation{output: output})
+	report, _ := os.ReadFile(filepath.Join(output, "report.txt"))
+	want := strings.Join([]string{
+		`LOST "packages/contracts/src/a.test.ts: fails" head=fail`,
+		`LOST "packages/contracts/src/a.test.ts: gone" head=absent`,
+		`KEPT "packages/contracts/src/a.test.ts: kept"`,
+		"KEPT-BUN base_pass=3 kept=1 lost=2 unsupported=0",
+	}, "\n") + "\n"
+	if err != nil || status != 1 || string(report) != want {
+		t.Errorf("status %d, err %v, report.txt:\n%s\nwant exit 1 and\n%s", status, err, report, want)
+	}
+}
+
+// A test the manifest moves is kept by its pass at the head under its new file and name.
+func TestKeptBunKeepsAMovedTest(t *testing.T) {
+	t.Parallel()
+	a, b := "packages/contracts/src/a.test.ts", "packages/contracts/src/b.test.ts"
+	m := &proofManifest{BaseSHA: bunBaseSHA, HeadSHA: bunHeadSHA, RequireFiles: []string{a, b}}
+	base, head := bunRows(rowLine(a, "old name", "pass")), bunRows(rowLine(b, "new name", "pass"))
+	if tests, _ := keptBun(m, base, head); len(tests) != 1 || tests[0].Result != "lost" {
+		t.Fatalf("without a move: %+v, want the test lost", tests)
+	}
+	m.Moves = []moveInput{{From: a + ": old name", To: b + ": new name"}, {From: a + ": never ran", To: b + ": never ran"}}
+	output := t.TempDir()
+	status, err := writeKeptBun(m, bunSideRead{Side: "base", rows: base}, bunSideRead{Side: "head", rows: head}, output, &invocation{output: output})
+	report, _ := os.ReadFile(filepath.Join(output, "report.txt"))
+	want := strings.Join([]string{
+		`KEPT "packages/contracts/src/a.test.ts: old name" -> "packages/contracts/src/b.test.ts: new name" moved head_reports="` + contractsLeg + ` ` + contractsLabel + `"`,
+		`MOVE-UNUSED "packages/contracts/src/a.test.ts: never ran" -> "packages/contracts/src/b.test.ts: never ran": no base row of a required file passes as its from`,
+		"KEPT-BUN base_pass=1 kept=1 lost=0 unsupported=0",
+	}, "\n") + "\n"
+	if err != nil || status != 0 || string(report) != want {
+		t.Errorf("status %d, err %v, report.txt:\n%s\nwant exit 0 and\n%s", status, err, report, want)
+	}
+}

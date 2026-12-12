@@ -1,0 +1,754 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/tools/bazelci/bep"
+	gh "github.com/sjawhar/legion/tools/bazelci/github"
+)
+
+// The Bun kept profile runs the pinned Bun reader, bun_test_reports.py, offline on each side's
+// bound artifacts, and requires each test that passed at the base in a required file to pass at
+// the head, under its own file and name or the ones its move names.
+const (
+	// bunLegacyPrefix and bunLegPrefix begin a wrapper artifact's name, followed by its job's id,
+	// and a Bazel leg's, as the reader reads them.
+	bunLegacyPrefix = "bun-test-reports-"
+	bunLegPrefix    = "bazel-bep-"
+	// A leg's build events and its list of targets, at the root of its artifact.
+	bunStream  = "bep.json"
+	bunTargets = "targets.txt"
+	// bunPattern is the suffix of a report's -t pattern file beside it.
+	bunPattern = ".t"
+	// bunKind is the BEP kind of every target of the Bun macros (bazel/bun/defs.bzl).
+	bunKind = "sh_test rule"
+)
+
+// bunLabel is a label of the main repository, with its package and its name, and bunTargetName
+// the names defs.bzl gives a bun_test target: the reader reads a result of each such label.
+var (
+	bunLabel      = regexp.MustCompile(`^@{0,2}//([^:]*):(.+)$`)
+	bunTargetName = regexp.MustCompile(`^bun_test(_.+)?$`)
+)
+
+// bunNamed says the label is named as a bun_test target is, so the reader reads its results.
+func bunNamed(label string) bool {
+	m := bunLabel.FindStringSubmatch(label)
+	return m != nil && bunTargetName.MatchString(m[2])
+}
+
+// bunLegacy says the source is the wrapper artifact of its own job.
+func bunLegacy(s sourceInput) bool {
+	return s.Artifact != nil && s.Artifact.Name == bunLegacyPrefix+strconv.FormatInt(s.JobID, 10)
+}
+
+// bunLeg says the source is a Bazel leg's artifact that binds its build events.
+func bunLeg(s sourceInput) bool {
+	return s.Artifact != nil && strings.HasPrefix(s.Artifact.Name, bunLegPrefix) &&
+		slices.ContainsFunc(s.Artifact.Members, func(f memberInput) bool { return f.Path == bunStream })
+}
+
+// bunIdentity says s names a test as `<file>: <name>`: a member path cannot hold a colon, so the
+// first ": " ends the file.
+func bunIdentity(s string) bool {
+	file, name, ok := strings.Cut(s, ": ")
+	return ok && validMember(file) && name != "" && !strings.ContainsAny(s, "\r\n")
+}
+
+// bunSide is the side a commit's artifacts are read on: head_sha's on the head, base_sha's and the
+// bound measurement commit's on the base; none for any other commit.
+func (m *proofManifest) bunSide(commit string) string {
+	switch {
+	case commit == m.HeadSHA:
+		return "head"
+	case commit == m.BaseSHA, commit != "" && commit == m.Binding.MeasurementCommit:
+		return "base"
+	}
+	return ""
+}
+
+// bunJob is a job as the reader's jobs.json holds it (bun_test_reports.run_jobs).
+type bunJob struct {
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Attempt     int       `json:"attempt"`
+	Conclusion  *string   `json:"conclusion"`
+	Steps       []gh.Step `json:"steps"`
+	StartedAt   *string   `json:"started_at"`
+	CompletedAt *string   `json:"completed_at"`
+}
+
+// bunJobOf is a source's job as the live job listing of its attempt gives it. A diagnostic has no
+// listing: its job has no conclusion, steps or times, so the reader matches no artifact to it and
+// prints an unknown line that says so.
+func bunJobOf(files *sourceFiles, s sourceInput) bunJob {
+	j := bunJob{ID: s.JobID, Name: s.JobName, Attempt: s.Attempt, Steps: []gh.Step{}}
+	for _, o := range files.jobs[runKey{s.RunID, s.Attempt}] {
+		if o.ID != s.JobID {
+			continue
+		}
+		started, completed := o.StartedAt.UTC().Format(time.RFC3339), o.CompletedAt.UTC().Format(time.RFC3339)
+		j.Conclusion, j.StartedAt, j.CompletedAt = &o.Conclusion, &started, &completed
+		if o.Steps != nil {
+			j.Steps = o.Steps
+		}
+	}
+	return j
+}
+
+// bunArtifact is an artifact as the reader's artifacts.json holds it: its id, and no refusal.
+type bunArtifact struct {
+	ID      int64   `json:"id"`
+	Refusal *string `json:"refusal"`
+}
+
+// bunInput is an input a read takes: a wrapper artifact whole, or one bound executed Bazel result.
+type bunInput struct {
+	Side     string        `json:"side"`
+	Source   string        `json:"source"`
+	RunID    int64         `json:"run_id"`
+	Attempt  int           `json:"attempt"`
+	JobID    int64         `json:"job_id"`
+	Commit   string        `json:"commit"`
+	Artifact string        `json:"artifact"`
+	Report   string        `json:"report,omitempty"`
+	Result   *bep.ResultID `json:"result,omitempty"`
+}
+
+func bunInputOf(s sourceInput) bunInput {
+	return bunInput{Source: s.Key, RunID: s.RunID, Attempt: s.Attempt, JobID: s.JobID, Commit: s.HeadSHA, Artifact: s.Artifact.Name}
+}
+
+func (in bunInput) line() string {
+	line := fmt.Sprintf("REPORT side=%s run=%d/%d job=%d commit=%s artifact=%s", in.Side, in.RunID, in.Attempt, in.JobID, in.Commit, in.Artifact)
+	r := in.Result
+	if r == nil {
+		return line + " wrapper"
+	}
+	return line + fmt.Sprintf(" report=%s result=%s configuration=%s bazel_run=%d shard=%d bazel_attempt=%d executed", in.Report, r.Label, r.Configuration, r.Run, r.Shard, r.Attempt)
+}
+
+// bunRefusal is an UNSUPPORTED row: a refused source or report, an unknown line of the reader, or
+// a row the reader read from a result Bazel reused.
+type bunRefusal struct {
+	Side    string `json:"side"`
+	Subject string `json:"subject"`
+	Reason  string `json:"reason"`
+}
+
+func (u bunRefusal) line() string {
+	return fmt.Sprintf("UNSUPPORTED %s %s: %s", u.Side, u.Subject, u.Reason)
+}
+
+// bunArtifactRead is what checking one artifact gives: the inputs it supplies, the members the
+// reader reads of it, the labels whose packages' BUILD files the reader reads, and its refusals.
+type bunArtifactRead struct {
+	inputs  []bunInput
+	members []inputRef
+	labels  []string
+	refused []bunRefusal
+}
+
+// legacyInput takes a wrapper artifact whole: the reader reads every run it holds, so each of its
+// files must be bound.
+func legacyInput(files *sourceFiles, s sourceInput) bunArtifactRead {
+	r := bunArtifactRead{inputs: []bunInput{bunInputOf(s)}}
+	declared := make(map[string]bool, len(s.Artifact.Members))
+	for _, f := range s.Artifact.Members {
+		declared[f.Path] = true
+		r.members = append(r.members, inputRef{s.Key, f.Path})
+	}
+	for _, name := range files.archived[s.Key] {
+		if !declared[name] {
+			r.refused = append(r.refused, bunRefusal{Subject: s.Key, Reason: fmt.Sprintf("the artifact holds %q, which the manifest does not bind: the reader reads a wrapper artifact whole", name)})
+		}
+	}
+	return r
+}
+
+// readerKey is a result as the reader names it: its label, run, shard and attempt, with no
+// configuration, each number the build event leaves out read as 1.
+func readerKey(id bep.ResultID) bep.ResultID {
+	one := func(n int32) int32 {
+		if n == 0 {
+			return 1
+		}
+		return n
+	}
+	return bep.ResultID{Label: id.Label, Run: one(id.Run), Shard: one(id.Shard), Attempt: one(id.Attempt)}
+}
+
+// legInput checks a Bazel leg's artifact: its bep.json is a complete invocation; each result the
+// reader reads of it, the result of each label named as a bun_test target's, has one report of its
+// own and no other result of its name; each report's result is an executed result of an sh_test
+// rule so named; and each report's test.xml is that result's own output.
+func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactRead, error) {
+	r := bunArtifactRead{members: []inputRef{{s.Key, bunStream}}}
+	refuse := func(subject, format string, args ...any) {
+		r.refused = append(r.refused, bunRefusal{Subject: subject, Reason: fmt.Sprintf(format, args...)})
+	}
+	name, err := files.get(r.members[0])
+	if err != nil {
+		return r, err
+	}
+	stream, err := bep.ReadFile(name)
+	if err != nil {
+		refuse(s.Key, "%v", err)
+		return r, nil
+	}
+	var reports []reportInput
+	bound := make(map[bep.ResultID]string)
+	for _, report := range m.Reports {
+		if report.BEP.Stream != r.members[0] {
+			continue
+		}
+		if first, ok := bound[report.BEP.Result]; ok {
+			refuse(report.Name, "it binds the result that report %s binds", first)
+			continue
+		}
+		bound[report.BEP.Result] = report.Name
+		reports = append(reports, report)
+	}
+	named := make(map[bep.ResultID]bep.ResultID)
+	for _, t := range stream.TestResults {
+		if !bunNamed(t.ID.Label) {
+			continue
+		}
+		key := readerKey(t.ID)
+		if other, ok := named[key]; ok {
+			refuse(s.Key, "BEP results %+v and %+v differ only in their configuration, which the reader's name of a result leaves out", other, t.ID)
+		}
+		named[key] = t.ID
+		if _, ok := bound[t.ID]; !ok {
+			refuse(s.Key, "the reader reads the BEP result %+v, and no report binds it", t.ID)
+		}
+	}
+	archived := make(map[string]bool, len(files.archived[s.Key]))
+	for _, member := range files.archived[s.Key] {
+		archived[member] = true
+	}
+	declared := make(map[string]bool, len(s.Artifact.Members))
+	for _, f := range s.Artifact.Members {
+		declared[f.Path] = true
+	}
+	// A file the reader reads beside bep.json and each test.xml, where the artifact holds one.
+	beside := func(member string) bool {
+		if !archived[member] {
+			return false
+		}
+		if !declared[member] {
+			refuse(s.Key, "the artifact holds %s, which the reader reads and the manifest does not bind", member)
+			return false
+		}
+		r.members = append(r.members, inputRef{s.Key, member})
+		return true
+	}
+	if beside(bunTargets) {
+		content, err := files.get(inputRef{s.Key, bunTargets})
+		if err != nil {
+			return r, err
+		}
+		listed, err := os.ReadFile(content)
+		if err != nil {
+			return r, err
+		}
+		r.labels = append(r.labels, strings.Fields(string(listed))...)
+	}
+	for _, report := range reports {
+		result, err := findResult(stream, report.BEP.Result, bunKind)
+		if err == nil && !bunNamed(report.BEP.Result.Label) {
+			err = fmt.Errorf("%s is no bun_test target: an %s named bun_test or bun_test_<lane>", report.BEP.Result.Label, bunKind)
+		}
+		if err == nil {
+			err = verifyOutputBinding(files, r.members[0], report.Data, result, "test.xml")
+		}
+		if err != nil {
+			refuse(report.Name, "%v", err)
+			continue
+		}
+		r.members = append(r.members, report.Data)
+		beside(report.Data.Member + bunPattern)
+		in := bunInputOf(s)
+		in.Report, in.Result = report.Name, &report.BEP.Result
+		r.inputs = append(r.inputs, in)
+	}
+	for _, c := range stream.Configured {
+		r.labels = append(r.labels, c.Label)
+	}
+	for _, t := range stream.TestResults {
+		r.labels = append(r.labels, t.ID.Label)
+	}
+	for _, t := range stream.AnnouncedTargets {
+		r.labels = append(r.labels, t.Label)
+	}
+	for _, t := range stream.AnnouncedTests {
+		r.labels = append(r.labels, t.Label)
+	}
+	return r, nil
+}
+
+// bunStoreRead is a side's store: the inputs it holds, its refusals, and the packages whose BUILD
+// files the reader reads.
+type bunStoreRead struct {
+	inputs   []bunInput
+	refused  []bunRefusal
+	packages []string
+}
+
+// bunStore writes the side's offline reader store: jobs.json with each of its sources' jobs,
+// artifacts.json, and a directory for each accepted artifact that holds only the bound members the
+// reader reads. A refused source or report is an UNSUPPORTED row and leaves its artifact out.
+func bunStore(m *proofManifest, files *sourceFiles, side, store string) (bunStoreRead, error) {
+	var p bunStoreRead
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		return p, err
+	}
+	jobs := []bunJob{}
+	listed := make(map[int64]bool)
+	inventory := make(map[string]bunArtifact)
+	packages := make(map[string]bool)
+	for _, s := range m.Sources {
+		if m.bunSide(s.HeadSHA) != side {
+			continue
+		}
+		if !listed[s.JobID] {
+			listed[s.JobID] = true
+			jobs = append(jobs, bunJobOf(files, s))
+		}
+		var a bunArtifactRead
+		if bunLegacy(s) {
+			a = legacyInput(files, s)
+		} else {
+			var err error
+			if a, err = legInput(m, files, s); err != nil {
+				return p, err
+			}
+		}
+		for _, u := range a.refused {
+			u.Side = side
+			p.refused = append(p.refused, u)
+		}
+		if len(a.refused) > 0 {
+			continue
+		}
+		for _, ref := range a.members {
+			from, err := files.get(ref)
+			if err != nil {
+				return p, err
+			}
+			to := filepath.Join(store, s.Artifact.Name, filepath.FromSlash(ref.Member))
+			if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+				return p, err
+			}
+			if err := copyPrivate(from, to); err != nil {
+				return p, err
+			}
+		}
+		inventory[s.Artifact.Name] = bunArtifact{ID: s.Artifact.ID}
+		for _, in := range a.inputs {
+			in.Side = side
+			p.inputs = append(p.inputs, in)
+		}
+		for _, label := range a.labels {
+			if found := bunLabel.FindStringSubmatch(label); found != nil && bunTargetName.MatchString(found[2]) && validMember(found[1]) {
+				packages[found[1]] = true
+			}
+		}
+	}
+	for name, v := range map[string]any{"jobs.json": jobs, "artifacts.json": inventory} {
+		content, err := json.Marshal(v)
+		if err != nil {
+			return p, err
+		}
+		if err := writePrivate(filepath.Join(store, name), content); err != nil {
+			return p, err
+		}
+	}
+	for pkg := range packages {
+		p.packages = append(p.packages, pkg)
+	}
+	slices.Sort(p.packages)
+	return p, nil
+}
+
+func copyPrivate(from, to string) error {
+	in, err := os.Open(from)
+	if err != nil {
+		return err
+	}
+	out, err := openPrivate(to)
+	if err != nil {
+		return errors.Join(err, in.Close())
+	}
+	_, err = io.Copy(out, in)
+	return errors.Join(err, in.Close(), out.Close())
+}
+
+// bunRoot writes under root the BUILD files of each package at the commit: the reader reads there
+// the directory each bun_test target's call gives bun to run in.
+func bunRoot(ctx context.Context, src *sourceRepo, commit, root string, packages []string) error {
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return err
+	}
+	var builds []treeEntry
+	var oids []string
+	for _, pkg := range packages {
+		entries, err := src.entries(ctx, commit, pkg)
+		if err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if name := path.Base(e.Path); e.Type == "blob" && (name == "BUILD.bazel" || name == "BUILD") {
+				builds = append(builds, e)
+				oids = append(oids, e.OID)
+			}
+		}
+	}
+	if err := src.prefetch(ctx, oids); err != nil {
+		return err
+	}
+	files, err := src.buildFiles(ctx, builds)
+	if err != nil {
+		return err
+	}
+	for _, b := range files {
+		name := filepath.Join(root, filepath.FromSlash(b.path))
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			return err
+		}
+		if err := writePrivate(name, b.content); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeBunReader writes the pinned reader and the record module it imports from its own
+// directory, side by side, and names the reader.
+func writeBunReader(dir string) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	for i, source := range [][]byte{bunReports, bunRecord} {
+		if err := validateReader(bunPins[i], source); err != nil {
+			return "", err
+		}
+		if err := writePrivate(filepath.Join(dir, bunPins[i].Filename), source); err != nil {
+			return "", err
+		}
+	}
+	return filepath.Join(dir, bunPins[0].Filename), nil
+}
+
+func bunArguments(script, store, root string, require []string) []string {
+	args := []string{"python3", "-I", script, "--store", store, "--offline", "--root", root}
+	for _, f := range require {
+		args = append(args, "--require-file", f)
+	}
+	return args
+}
+
+// runBunReader runs the pinned reader offline on the store and root under dir, writing its stdout
+// and stderr to the named files. A normal exit is data, not a launch error.
+func runBunReader(ctx context.Context, script, dir string, require []string, stdout, stderr string) (int, error) {
+	for _, pin := range bunPins {
+		content, err := os.ReadFile(filepath.Join(filepath.Dir(script), pin.Filename))
+		if err == nil {
+			err = validateReader(pin, content)
+		}
+		if err != nil {
+			return -1, err
+		}
+	}
+	out, err := openPrivate(stdout)
+	if err != nil {
+		return -1, err
+	}
+	diagnostics, err := openPrivate(stderr)
+	if err != nil {
+		return -1, errors.Join(err, out.Close())
+	}
+	args := bunArguments(script, filepath.Join(dir, "store"), filepath.Join(dir, "root"), require)
+	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+	cmd.Dir, cmd.Stdout, cmd.Stderr = dir, out, diagnostics
+	cmd.Env = childEnv()
+	err = cmd.Run()
+	status := -1
+	var exit *exec.ExitError
+	if err == nil {
+		status = 0
+	} else if errors.As(err, &exit) && exit.ExitCode() >= 0 {
+		status, err = exit.ExitCode(), nil
+	} else {
+		err = fmt.Errorf("run the Bun reader: %w", errors.Join(err, ctx.Err()))
+	}
+	return status, errors.Join(err, out.Close(), diagnostics.Close())
+}
+
+// bunRow is a test's row as the reader prints it.
+type bunRow struct {
+	JobID     *int64 `json:"job_id"`
+	Report    string `json:"report"`
+	File      string `json:"file"`
+	Name      string `json:"name"`
+	Status    string `json:"status"`
+	Execution string `json:"execution"`
+}
+
+var bunStatuses = []string{"pass", "fail", "skip", "todo", "unselected"}
+
+// parseBunRead splits a read's output into its test rows and its UNSUPPORTED rows: each unknown
+// line, and each row of a result Bazel reused. The reader exits 1 exactly when it prints an
+// unknown line; an exit 1 with none, a traceback, another exit or a line that is neither leaves the
+// read incomplete.
+func parseBunRead(status int, stdout, stderr []byte) ([]bunRow, []bunRefusal, error) {
+	if bytes.Contains(stderr, []byte("Traceback (most recent call last):")) {
+		return nil, nil, fmt.Errorf("the Bun reader raised an exception")
+	}
+	if status != 0 && status != 1 {
+		return nil, nil, fmt.Errorf("the Bun reader exited %d", status)
+	}
+	var rows []bunRow
+	var unsupported []bunRefusal
+	unknown := 0
+	for i, line := range bytes.Split(stdout, []byte("\n")) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(line, &fields); err != nil {
+			return nil, nil, fmt.Errorf("the Bun reader's line %d is no JSON object: %w", i+1, err)
+		}
+		if _, ok := fields["unknown"]; ok {
+			unknown++
+			unsupported = append(unsupported, bunRefusal{Subject: "reader", Reason: string(line)})
+			continue
+		}
+		var row bunRow
+		_, file := fields["file"]
+		_, name := fields["name"]
+		if err := json.Unmarshal(line, &row); err != nil || !file || !name || !slices.Contains(bunStatuses, row.Status) {
+			return nil, nil, fmt.Errorf("the Bun reader's line %d is neither a test's row nor an unknown line", i+1)
+		}
+		if row.Execution != "" {
+			unsupported = append(unsupported, bunRefusal{Subject: "reused", Reason: string(line)})
+			continue
+		}
+		rows = append(rows, row)
+	}
+	switch {
+	case status == 1 && unknown == 0:
+		return nil, nil, fmt.Errorf("the Bun reader exited 1 and printed no unknown line")
+	case status == 0 && unknown > 0:
+		return nil, nil, fmt.Errorf("the Bun reader exited 0 and printed %d unknown lines", unknown)
+	}
+	return rows, unsupported, nil
+}
+
+// bunTest is a test that passed at the base, with its result at the head: kept where a head row of
+// it, under its own identity or the one its move names, passes and none fails, else lost.
+type bunTest struct {
+	Base     string   `json:"base"`
+	Head     string   `json:"head"`
+	Moved    bool     `json:"moved,omitempty"`
+	Result   string   `json:"result"`
+	Statuses []string `json:"head_statuses"`
+	Reports  []string `json:"head_reports"`
+}
+
+func bunKey(r bunRow) string {
+	return path.Clean(r.File) + ": " + r.Name
+}
+
+func (t bunTest) line() string {
+	name := strconv.Quote(t.Base)
+	if t.Moved {
+		name += " -> " + strconv.Quote(t.Head) + " moved"
+	}
+	if t.Result == "kept" {
+		if t.Moved {
+			return fmt.Sprintf("KEPT %s head_reports=%q", name, strings.Join(t.Reports, "|"))
+		}
+		return "KEPT " + name
+	}
+	head := "absent"
+	if len(t.Statuses) > 0 {
+		head = strings.Join(t.Statuses, ",")
+	}
+	return "LOST " + name + " head=" + head
+}
+
+// keptBun gives each test that passed at the base in a required file its result at the head, and
+// the moves whose from passed at the base in no row.
+func keptBun(m *proofManifest, base, head []bunRow) ([]bunTest, []moveInput) {
+	required := make(map[string]bool, len(m.RequireFiles))
+	for _, f := range m.RequireFiles {
+		required[f] = true
+	}
+	moves := make(map[string]string, len(m.Moves))
+	for _, mv := range m.Moves {
+		moves[mv.From] = mv.To
+	}
+	passed := make(map[string]bool)
+	for _, r := range base {
+		if r.Status == "pass" && required[path.Clean(r.File)] {
+			passed[bunKey(r)] = true
+		}
+	}
+	statuses, reports := make(map[string][]string), make(map[string][]string)
+	for _, r := range head {
+		key := bunKey(r)
+		statuses[key] = append(statuses[key], r.Status)
+		if r.Status == "pass" {
+			reports[key] = append(reports[key], r.Report)
+		}
+	}
+	var tests []bunTest
+	for _, key := range slices.Sorted(maps.Keys(passed)) {
+		t := bunTest{Base: key, Head: key, Result: "lost"}
+		if to, ok := moves[key]; ok {
+			t.Head, t.Moved = to, true
+		}
+		t.Statuses = append([]string{}, slices.Compact(slices.Sorted(slices.Values(statuses[t.Head])))...)
+		t.Reports = append([]string{}, slices.Compact(slices.Sorted(slices.Values(reports[t.Head])))...)
+		if slices.Contains(t.Statuses, "pass") && !slices.Contains(t.Statuses, "fail") {
+			t.Result = "kept"
+		}
+		tests = append(tests, t)
+	}
+	var unused []moveInput
+	for _, mv := range m.Moves {
+		if !passed[mv.From] {
+			unused = append(unused, mv)
+		}
+	}
+	return tests, unused
+}
+
+// bunSideRead is one side's read: the inputs its store held, its UNSUPPORTED rows, the reader's
+// exit status and the rows of tests it printed.
+type bunSideRead struct {
+	Side        string       `json:"side"`
+	Inputs      []bunInput   `json:"inputs"`
+	Unsupported []bunRefusal `json:"unsupported"`
+	ReaderExit  int          `json:"reader_exit"`
+	rows        []bunRow
+}
+
+// writeKeptBun writes report.txt and kept-bun.json: each side's inputs and UNSUPPORTED rows, a KEPT
+// or LOST row for each test that passed at the base, each unused move, and the count line. It
+// answers 0 only with no LOST and no UNSUPPORTED row.
+func writeKeptBun(m *proofManifest, base, head bunSideRead, output string, record *invocation) (int, error) {
+	tests, unused := keptBun(m, base.rows, head.rows)
+	var lines []string
+	unsupported, lost := 0, 0
+	for _, side := range []bunSideRead{base, head} {
+		for _, in := range side.Inputs {
+			lines = append(lines, in.line())
+		}
+		for _, u := range side.Unsupported {
+			lines = append(lines, u.line())
+		}
+		unsupported += len(side.Unsupported)
+	}
+	for _, t := range tests {
+		lines = append(lines, t.line())
+		if t.Result != "kept" {
+			lost++
+		}
+	}
+	for _, mv := range unused {
+		lines = append(lines, fmt.Sprintf("MOVE-UNUSED %q -> %q: no base row of a required file passes as its from", mv.From, mv.To))
+	}
+	lines = append(lines, fmt.Sprintf("KEPT-BUN base_pass=%d kept=%d lost=%d unsupported=%d", len(tests), len(tests)-lost, lost, unsupported))
+	model := struct {
+		BaseSHA      string        `json:"base_sha"`
+		HeadSHA      string        `json:"head_sha"`
+		RequireFiles []string      `json:"require_files"`
+		Moves        []moveInput   `json:"moves"`
+		Sides        []bunSideRead `json:"sides"`
+		Tests        []bunTest     `json:"tests"`
+		UnusedMoves  []moveInput   `json:"unused_moves"`
+	}{m.BaseSHA, m.HeadSHA, m.RequireFiles, m.Moves, []bunSideRead{base, head}, tests, unused}
+	return writeModel(output, "kept-bun-model", "kept-bun.json", model, lines, lost+unsupported, record)
+}
+
+// runKeptBun reads each side: it checks the side's sources and reports, writes its store and its
+// root of BUILD files at the side's commit, and runs the pinned reader with --require-file for each
+// required file. Then it compares the two reads.
+func runKeptBun(ctx context.Context, m *proofManifest, files *sourceFiles, src *sourceRepo, work, output string, record *invocation) (int, error) {
+	if c := m.Binding.MeasurementCommit; c != "" && slices.ContainsFunc(m.Sources, func(s sourceInput) bool { return s.HeadSHA == c }) {
+		if err := verifyMeasurement(ctx, m, src); err != nil {
+			return -1, err
+		}
+	}
+	script, err := writeBunReader(filepath.Join(work, ".github", "scripts"))
+	if err != nil {
+		return -1, err
+	}
+	record.Readers = bunPins
+	record.Arguments = bunArguments(script, filepath.Join(work, "<side>", "store"), filepath.Join(work, "<side>", "root"), m.RequireFiles)
+	if err := record.save(); err != nil {
+		return -1, err
+	}
+	var reads []bunSideRead
+	for _, side := range []string{"base", "head"} {
+		dir := filepath.Join(work, side)
+		store, err := bunStore(m, files, side, filepath.Join(dir, "store"))
+		if err != nil {
+			return -1, err
+		}
+		commit := m.BaseSHA
+		if side == "head" {
+			commit = m.HeadSHA
+		}
+		if err := bunRoot(ctx, src, commit, filepath.Join(dir, "root"), store.packages); err != nil {
+			return -1, err
+		}
+		stdout, stderr := filepath.Join(output, "bun-"+side+".jsonl"), filepath.Join(output, "bun-"+side+".stderr")
+		status, err := runBunReader(ctx, script, dir, m.RequireFiles, stdout, stderr)
+		if err != nil {
+			return -1, err
+		}
+		if err := record.inventory("bun-reader-stdout", "", filepath.Base(stdout), stdout); err != nil {
+			return -1, err
+		}
+		if err := record.inventory("bun-reader-stderr", "", filepath.Base(stderr), stderr); err != nil {
+			return -1, err
+		}
+		out, err := os.ReadFile(stdout)
+		if err != nil {
+			return -1, err
+		}
+		diagnostics, err := os.ReadFile(stderr)
+		if err != nil {
+			return -1, err
+		}
+		rows, unknown, err := parseBunRead(status, out, diagnostics)
+		if err != nil {
+			return -1, fmt.Errorf("%s read: %w; see %s", side, err, filepath.Base(stderr))
+		}
+		read := bunSideRead{Side: side, Inputs: store.inputs, Unsupported: store.refused, ReaderExit: status, rows: rows}
+		for _, u := range unknown {
+			u.Side = side
+			read.Unsupported = append(read.Unsupported, u)
+		}
+		reads = append(reads, read)
+	}
+	return writeKeptBun(m, reads[0], reads[1], output, record)
+}
