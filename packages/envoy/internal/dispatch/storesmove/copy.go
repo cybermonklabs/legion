@@ -33,10 +33,12 @@ func newMover(options Options) mover {
 // copy is the move's copy, before its swap: for each store in turn, the tuples of its table that
 // the record does not hold, in the order of their seq, m.batch at a time, each batch in a
 // transaction of its own (copyBatch) that commits its tuples, their node rows and their record
-// together, so a move that stops after any batch leaves no tuple a later move copies again. It
-// takes no table lock beyond its reads and its inserts. A tuple that commits below a seq the copy
-// has passed is the swap's to move. It answers how many tuples it moved and in how many batches,
-// and ErrStopped right after the commit of the m.stopAfter-th batch.
+// together, so a move that stops after any batch leaves no tuple a later move copies again. Each
+// batch's transaction is a graph transaction of its own, which its one write opens with every node
+// the batch writes and every from-end it appends from (writeBatch). It takes no table lock beyond
+// its reads and its inserts. A tuple that commits below a seq the copy has passed is the swap's to
+// move. It answers how many tuples it moved and in how many batches, and ErrStopped right after
+// the commit of the m.stopAfter-th batch.
 func (m mover) copy(ctx context.Context, conn *pgx.Conn) (copied, batches int, err error) {
 	for _, old := range oldStores {
 		var after int64
@@ -59,15 +61,16 @@ func (m mover) copy(ctx context.Context, conn *pgx.Conn) (copied, batches int, e
 	return copied, batches, nil
 }
 
-// copyCommitted runs one batch of the copy (copyBatch) in a transaction of its own and commits it,
-// or rolls back one that moved nothing.
+// copyCommitted runs one batch of the copy (copyBatch) in a transaction of its own, begun on the
+// move's own connection (store.BeginOn), and commits it, which seals the graph transaction the
+// batch opened, or rolls back one that moved nothing, which opened none.
 func (m mover) copyCommitted(ctx context.Context, conn *pgx.Conn, old oldStore, after int64) (int, int64, error) {
 	tx, err := store.BeginOn(ctx, conn, pgx.TxOptions{})
 	if err != nil {
 		return 0, 0, fmt.Errorf("the stores' copy: begin a batch of %s: %w", old.tuples, err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	moved, last, err := m.copyBatch(ctx, tx, old, after)
+	moved, last, err := m.copyBatch(ctx, tx, old, after, nil)
 	if err != nil || moved == 0 {
 		return 0, 0, err
 	}
@@ -78,14 +81,16 @@ func (m mover) copyCommitted(ctx context.Context, conn *pgx.Conn, old oldStore, 
 }
 
 // copyAll moves, in tx, every tuple of both stores that the record does not hold, m.batch at a
-// time, as the swap and the rehearsal do inside their one transaction. It answers how many it
+// time, as the swap does inside its one transaction. Its batches share that transaction's one graph
+// transaction: the first batch that writes registers plan, the whole plan of every batch
+// (swapPlan), so the open it sends holds every node a later batch writes. It answers how many it
 // moved.
-func (m mover) copyAll(ctx context.Context, tx pgx.Tx) (int, error) {
+func (m mover) copyAll(ctx context.Context, tx pgx.Tx, plan []store.GraphNode) (int, error) {
 	copied := 0
 	for _, old := range oldStores {
 		var after int64
 		for {
-			moved, last, err := m.copyBatch(ctx, tx, old, after)
+			moved, last, err := m.copyBatch(ctx, tx, old, after, plan)
 			if err != nil {
 				return copied, err
 			}
@@ -94,6 +99,7 @@ func (m mover) copyAll(ctx context.Context, tx pgx.Tx) (int, error) {
 			}
 			copied += moved
 			after = last
+			plan = nil
 		}
 	}
 	return copied, nil
@@ -101,7 +107,10 @@ func (m mover) copyAll(ctx context.Context, tx pgx.Tx) (int, error) {
 
 // copyBatch moves, in tx, the next m.batch tuples of old's table above the seq after that the
 // record does not hold, in the order of their seq, and answers how many it moved and the seq of the
-// last. One batch writes:
+// last. A batch that moves a tuple makes tx a graph transaction written by the move
+// (store.EnableGraphTransaction, moverWriter), which its write opens (writeBatch), registering plan
+// beside what it writes; a batch that finds no tuple sends nothing and opens nothing. One batch
+// writes:
 //
 //   - before a batch of the priority store, draws from the graph's sequence until it passes the
 //     greatest seq of priority_tuples (drawPast), so each tuple it moves takes a seq above every
@@ -116,7 +125,7 @@ func (m mover) copyAll(ctx context.Context, tx pgx.Tx) (int, error) {
 //     made_by, under its cause; and, for one whose row holds no project attribute, its issue's
 //     project as that attribute, dated the same. Its project_key is its project;
 //   - the record of the store and the old seq of each tuple it moved.
-func (m mover) copyBatch(ctx context.Context, tx pgx.Tx, old oldStore, after int64) (int, int64, error) {
+func (m mover) copyBatch(ctx context.Context, tx pgx.Tx, old oldStore, after int64, plan []store.GraphNode) (int, int64, error) {
 	tuples, seqs, err := readTupleBatch(ctx, tx, old, after, m.batch)
 	if err != nil || len(tuples) == 0 {
 		return 0, 0, err
@@ -130,7 +139,10 @@ func (m mover) copyBatch(ctx context.Context, tx pgx.Tx, old oldStore, after int
 	if err != nil {
 		return 0, 0, err
 	}
-	if err := writeBatch(ctx, tx, old, nodes, stated, tuples, seqs); err != nil {
+	if err := store.EnableGraphTransaction(tx, moverWriter); err != nil {
+		return 0, 0, fmt.Errorf("the stores' copy: make a batch of %s a graph transaction: %w", old.tuples, err)
+	}
+	if err := writeBatch(ctx, tx, old, nodes, stated, tuples, seqs, plan); err != nil {
 		return 0, 0, err
 	}
 	return len(tuples), seqs[len(seqs)-1], nil
@@ -366,8 +378,17 @@ func decodeAttributes(kind string, raw []byte) (graphstore.Attributes, error) {
 // seq, then the record of their old seqs. graphstore appends a write's relations ahead of its value
 // tuples, so the moved tuples go in as runs of one class each, relations or values, one write a
 // run, and each node's tuples keep the order of their old seq.
-func writeBatch(ctx context.Context, tx pgx.Tx, old oldStore, nodes []graphstore.Node, stated, tuples []graphstore.Tuple, seqs []int64) error {
+//
+// The write phase's first statement is the graph transaction's open where this batch is its first
+// write (graph_tx_open, store.WriteBatch.Send): graphstore registers each node row the batch writes
+// and the from-end of each tuple it appends, an `advances` tuple's issue among them, and never a
+// far end it only names. plan, registered beside them, is what the later batches of the same
+// transaction write (swapPlan), nil for a batch that commits alone.
+func writeBatch(ctx context.Context, tx pgx.Tx, old oldStore, nodes []graphstore.Node, stated, tuples []graphstore.Tuple, seqs []int64, plan []store.GraphNode) error {
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		for _, node := range plan {
+			b.RegisterGraphNode(node.Kind, node.ID)
+		}
 		if len(nodes) > 0 || len(stated) > 0 {
 			graphstore.QueueWrite(b, nodes, stated)
 		}

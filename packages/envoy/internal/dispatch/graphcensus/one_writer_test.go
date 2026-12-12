@@ -829,11 +829,21 @@ var keptStoreWriters = []string{
 	"the view workflow_tuples, which PostgreSQL updates as graph_tuples",
 }
 
+// graphProtocolFunctions are the functions of the graph transaction protocol that migration
+// 20261210183000_graph_transaction_protocol installs, by the names pgmigrate's graph_protocol.go
+// gives them. The protocol allows no other SQL function to write graph_nodes, graph_tuples or a
+// table of its own, so its functions are the database's sanctioned writers of the store:
+// graph_tx_append_tuples, through which a graph-writing migration appends, writes graph_tuples.
+// None of them is a write outside graphstore that the move keeps for the release before.
+var graphProtocolFunctions = []string{
+	"graph_tx_append_tuples", "graph_tx_close", "graph_tx_lock_nodes", "graph_tx_migration_file", "graph_tx_open", "graph_tx_seal",
+}
+
 // readStoreWritersOutsideGraphstore reads the catalogue of database for every write of the
 // store's two tables that no statement of graphstore issues, sorted: each view over graph_nodes or
-// graph_tuples that PostgreSQL can update itself, each function whose body writes either table,
-// and each trigger on either table that sets the row it runs for (before each row) or runs such a
-// function.
+// graph_tuples that PostgreSQL can update itself, each function whose body writes either table but
+// the protocol's own (graphProtocolFunctions), and each trigger on either table that sets the row
+// it runs for (before each row) or runs a function whose body writes either table.
 func readStoreWritersOutsideGraphstore(t *testing.T, ctx context.Context, database *store.Store) []string {
 	t.Helper()
 	var found []string
@@ -872,7 +882,9 @@ func readStoreWritersOutsideGraphstore(t *testing.T, ctx context.Context, databa
 		}
 		if match := writes.FindStringSubmatch(withoutLineComments(body)); match != nil {
 			written[name] = strings.ToLower(match[2])
-			found = append(found, "the function "+name+"(), which writes "+written[name])
+			if !slices.Contains(graphProtocolFunctions, name) {
+				found = append(found, "the function "+name+"(), which writes "+written[name])
+			}
 		}
 	}
 	bodies.Close()

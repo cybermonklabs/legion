@@ -18,13 +18,18 @@
 //     as views and moves nothing.
 //   - The copy (copy.go). Batches of at most DefaultBatch tuples, each one transaction, in each
 //     table's own seq order: each batch writes its tuples through graphstore under new seqs, the
-//     node rows they name as projections alone, and the record of their old seqs.
+//     node rows they name as projections alone, and the record of their old seqs. Each batch's
+//     transaction begins on that connection (store.BeginOn) and is a graph transaction of the
+//     move's own writer (moverWriter), which its write opens with every node it writes and every
+//     from-end it appends from, and its commit seals.
 //   - The swap (swap.go). One transaction under the old tables' locks copies what the record lacks,
 //     runs the census before the drop (census.go), and, where it reads no difference, drops the
 //     record and the four tables, and creates four views of the same names and columns and the two
 //     triggers that complete what the release before writes through them
-//     (graphstore.StoresMovedTriggers). An attempt that waits on a lock longer than half a second
-//     gives up and the boot tries it again, for up to SwapWindow.
+//     (graphstore.StoresMovedTriggers). Its catch-up is one graph transaction for the whole attempt,
+//     which opens, once the locks are held, with every node and from-end the catch-up writes,
+//     read under them, and which its commit seals. An attempt that waits on a lock longer than half
+//     a second gives up and the boot tries it again, for up to SwapWindow.
 //   - The census before the drop: both directions, counted and digested, for each store apart, under
 //     the swap's locks. On a difference the swap rolls back before any drop, and Move answers a
 //     *DifferenceError naming the store and the first row that differs.
@@ -76,6 +81,11 @@ const lockName = "stores-moved"
 
 // applicationName is how the move's connection appears in pg_stat_activity.
 const applicationName = "envoy-dispatch stores move"
+
+// moverWriter is the writer of every graph transaction the move writes (store.ServiceGraphWriter):
+// the service of the move itself, which its graph_transactions rows name, while each moved tuple
+// keeps the who it was written with.
+var moverWriter = store.ServiceGraphWriter("stores-moved")
 
 // DefaultBatch is how many tuples one batch of the copy moves: the batch of
 // graphcensus.backfillBatch, so a batch holds its row locks about as long as one request does.

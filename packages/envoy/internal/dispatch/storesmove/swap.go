@@ -94,13 +94,17 @@ func (m mover) swapWithRetries(ctx context.Context, conn *pgx.Conn, result *Resu
 
 // swap is one attempt of the swap, one transaction under `set local lock_timeout = '500ms'`. It
 // takes swapLocks before it reads any row, then reads pg_class again and, where priority_nodes is no
-// table any more, changes nothing (result.Census stays nil). Otherwise it draws the graph's
+// table any more, changes nothing (result.Census stays nil). Otherwise it reads, under those locks,
+// the whole plan of the graph transaction its catch-up writes (swapPlan), then draws the graph's
 // sequence past the greatest seq of priority_tuples, copies every tuple of the old tables that the
 // record does not hold, in the order of its seq, with the node rows they name, as the copy does
-// (copyAll), and takes the census before the drop (takeCensus). Where the census reads a
-// difference it rolls back and answers a *DifferenceError. Where it reads none it drops the record
-// and the four tables, creates the four views of the same names and columns over graph_nodes and
-// graph_tuples, then the two triggers, and commits. A lock wait that gives up answers a *lockWait.
+// (copyAll), its first batch opening the attempt's one graph transaction with that plan, and takes
+// the census before the drop (takeCensus). Where the census reads a difference it rolls back and
+// answers a *DifferenceError. Where it reads none it drops the record and the four tables, creates
+// the four views of the same names and columns over graph_nodes and graph_tuples, then the two
+// triggers, and commits, which seals the graph transaction where the catch-up opened one. An
+// attempt whose record holds every tuple writes no graph row and opens none. A lock wait that
+// gives up answers a *lockWait.
 func (m mover) swap(ctx context.Context, conn *pgx.Conn, result *Result) error {
 	tx, err := store.BeginOn(ctx, conn, pgx.TxOptions{})
 	if err != nil {
@@ -122,7 +126,11 @@ func (m mover) swap(ctx context.Context, conn *pgx.Conn, result *Result) error {
 	if relkind != tableKind {
 		return nil
 	}
-	copied, err := m.copyAll(ctx, tx)
+	plan, err := swapPlan(ctx, tx)
+	if err != nil {
+		return waited(err, "a lock its plan of what the record lacks met")
+	}
+	copied, err := m.copyAll(ctx, tx, plan)
 	if err != nil {
 		return waited(err, "a lock its copy of what the record lacks met")
 	}
@@ -141,6 +149,48 @@ func (m mover) swap(ctx context.Context, conn *pgx.Conn, result *Result) error {
 	}
 	result.SwapCopied, result.Census = copied, census
 	return nil
+}
+
+// swapPlan is the plan of the graph transaction the swap's catch-up writes, read once swapLocks are
+// held: each node a batch of the catch-up writes a row of, a node of an old store's kinds that a
+// tuple the record lacks comes from or points at and that the store's node table holds
+// (readNodes), and the from-end of each such tuple, the issue of an `advances` tuple among them.
+// It reads only the four old tables, which the swap holds in access exclusive mode, and the record,
+// which only the runner holding the advisory lock writes, so the catch-up writes exactly this
+// plan. The first batch of the catch-up registers it whole, so the one graph transaction of the
+// attempt opens with every node a later batch of it writes. It is empty where the record holds
+// every tuple.
+func swapPlan(ctx context.Context, tx pgx.Tx) ([]store.GraphNode, error) {
+	var plan []store.GraphNode
+	for _, old := range oldStores {
+		rows, err := tx.Query(ctx, `
+			with unrecorded as (
+				select t.from_kind, t.from_id, t.to_kind, t.to_id
+				from `+old.tuples+` t
+				where not exists (
+					select 1 from stores_moved_seqs moved where moved.store = $1 and moved.seq = t.seq)
+			)
+			select from_kind, from_id from unrecorded
+			union
+			select o.kind, o.id
+			from (select from_kind, from_id from unrecorded union select to_kind, to_id from unrecorded) named (kind, id)
+			join `+old.nodes+` o on o.kind = named.kind and o.id = named.id
+			where o.kind = any($2)
+		`, old.name, old.kinds)
+		if err != nil {
+			return nil, fmt.Errorf("the stores' swap: read the plan of what the record of %s lacks: %w", old.tuples, err)
+		}
+		nodes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.GraphNode, error) {
+			var node store.GraphNode
+			err := row.Scan(&node.Kind, &node.ID)
+			return node, err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("the stores' swap: read the plan of what the record of %s lacks: %w", old.tuples, err)
+		}
+		plan = append(plan, nodes...)
+	}
+	return plan, nil
 }
 
 // dropOldTables drops the move's record and the four tables, in the order the swap locked them.
