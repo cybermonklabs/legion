@@ -1776,8 +1776,8 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, rep
 // recorded open at another head than the handoff commit is told where the workflow records it
 // (tellPullRequestAtAnotherHead). The fact is of the task whose branch it names
 // (issueOfPullRequest), read where that task stands (TaskScope.at), so a held task is told
-// nothing; the pull request that lets it move is the one its applicable run names, and, where its
-// place has no run, the row of that branch, the task's own.
+// nothing; the pull request that lets it move is the one scopePullRequestRow reads: its applicable
+// run's, else its task's own by TaskID, else the issue's merge pull request.
 func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
 	s, ok, err := e.issueOfPullRequest(ctx, tx, record.PullRequest{Issue: fact.Issue, Repo: fact.Repo, Branch: fact.Branch})
 	if err != nil || !ok || s.at() != phase.Implementing {
@@ -1788,10 +1788,7 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil || row.HandoffCommit != fact.HandoffCommit {
 		return intake.Result{}, err
 	}
-	pr, ran, err := runPullRequestRow(ctx, e.store, tx, s)
-	if err == nil && !ran {
-		pr, err = e.store.PullRequestRowOnBranch(ctx, tx, issue.Key, fact.Branch)
-	}
+	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil || record.LetsImplementationMove(pr) {
 		return intake.Result{}, err
 	}

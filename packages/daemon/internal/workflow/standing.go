@@ -523,17 +523,14 @@ func startPullFrom(s TaskScope, row *record.PullRequest) taskPull {
 	return taskPull{}
 }
 
-// startPull decides which pull request a new run works, independently of ended runs at its place.
-// It uses the same branch and ownOnBranch reader as insertRun and nameRunsPullRequest.
+// startPull decides which pull request a new run works: the current own pull request of the
+// scope's stored task, read by its TaskID (record.Store.PullRequestRowOfTask), independently of
+// ended runs at its place. A branch that no one task holds gives no task a pull request.
 func (e *Engine) startPull(ctx context.Context, tx pgx.Tx, s TaskScope, pull taskPull) (taskPull, error) {
 	if pull.decided || pull.first || pull.legacy {
 		return pull, nil
 	}
-	branch := s.walk.Branch
-	if branch == "" {
-		branch = claim.IssueBranch(s.issue.Key)
-	}
-	pr, err := e.store.PullRequestRowOnBranch(ctx, tx, s.issue.Key, branch)
+	pr, err := e.store.PullRequestRowOfTask(ctx, tx, s.taskID)
 	if err != nil {
 		return taskPull{}, err
 	}

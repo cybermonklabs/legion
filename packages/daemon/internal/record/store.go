@@ -2148,7 +2148,7 @@ func ownOfTask(ctx context.Context, tx pgx.Tx, issue, task, readBy string) (*Pul
 // among its rows in the issue's own repository (ownRepo), marked with readBy ("" loads settled
 // heads), nil where that repository has none on branch: a row of another repository, linked or
 // not, is no task's (ofTask), and a reader waiting for the issue's own pull request on that branch
-// (workflow's pullRequestMissing) must not take it for one. The reads of a branch by its name
+// must not take it for one. The reads of a branch by its name
 // (PullRequestOnBranch, PullRequestRowOnBranch) read it, and so do the start of a run and a write
 // that names a run's pull request (insertRun, nameRunsPullRequest).
 func ownOnBranch(ctx context.Context, tx pgx.Tx, issue, branch, describe, readBy string) (*PullRequest, error) {
