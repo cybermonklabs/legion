@@ -28,7 +28,7 @@ func TestEventStoreGrantAllowsOnlyItsConsumerAndNoNotificationPublish(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = js.Publish("notifications.legion.example", []byte("stored"))
+	_, err = js.Publish("notifications.legion.example.state", []byte("stored"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestEventStoreGrantAllowsOnlyItsConsumerAndNoNotificationPublish(t *testing
 	if err != nil || string(raw.Data) != "stored" {
 		t.Fatalf("stored-message get: %v", err)
 	}
-	_, err = consumerJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: "event-store", AckPolicy: natsgo.AckExplicitPolicy, FilterSubjects: []string{"notifications.legion.>", "notifications.dispatch.>", "notifications.github.>"}})
+	_, err = consumerJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: "event-store", AckPolicy: natsgo.AckExplicitPolicy, FilterSubjects: []string{"notifications.legion.*.state", "notifications.legion.*.worker", "notifications.legion.wake", "notifications.dispatch.>", "notifications.github.>"}})
 	if err != nil {
 		t.Fatalf("create consumer: %v", err)
 	}

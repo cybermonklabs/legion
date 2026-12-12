@@ -149,6 +149,8 @@ The event-store command reads `NATS_URLS`, `CLICKHOUSE_URL`, `CLICKHOUSE_USER` a
 For a service account, set `NATS_SERVICE_TOKEN_FILE` to its projected token file and
 `ENVOY_ALLOW_REMOTE_NATS=1` when NATS is remote.
 The database schema must exist before the command starts.
+It captures Legion state, worker and wake notifications, plus Dispatch and GitHub notifications;
+it does not capture Legion agent-directed messages.
 The `stream` column combines the stream name, its persistent identity and an epoch. The epoch
 advances when a restore moves the stream's last sequence behind the writer's checkpoint or a
 delivered message differs from the stored bytes at the same sequence. Identical replays keep the

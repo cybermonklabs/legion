@@ -76,7 +76,7 @@ func TestCoveredExcludedMessagesExpireWithoutGap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: "event-store", AckPolicy: nats.AckExplicitPolicy, FilterSubjects: []string{"notifications.legion.>", "notifications.dispatch.>", "notifications.github.>"}})
+	_, err = js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: "event-store", AckPolicy: nats.AckExplicitPolicy, FilterSubjects: []string{"notifications.legion.*.state", "notifications.legion.*.worker", "notifications.legion.wake", "notifications.dispatch.>", "notifications.github.>"}})
 	if err != nil {
 		t.Fatal(err)
 	}

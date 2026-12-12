@@ -248,7 +248,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	}
 	publish := func(from, count int) {
 		t.Helper()
-		subjects := []string{"notifications.legion.test", "notifications.dispatch.test", "notifications.github.test"}
+		subjects := []string{"notifications.legion.test.state", "notifications.legion.test.worker", "notifications.legion.wake", "notifications.dispatch.test", "notifications.github.test"}
 		for i := from; i < from+count; i++ {
 			payload := []byte(fmt.Sprintf("message-%d", i))
 			if i == 4 {
@@ -269,7 +269,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	kill(child)
 	boundary := p.set("before")
 	mutant := startChild("mutant")
-	if _, err = js.Publish("notifications.legion.test", []byte("mutant-control")); err != nil {
+	if _, err = js.Publish("notifications.legion.test.state", []byte("mutant-control")); err != nil {
 		t.Fatal(err)
 	}
 	waitSignal(boundary)
@@ -406,7 +406,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	oldID := streamIncarnation(old)
 	caseStart = time.Now()
 	p.set("refuse-bus")
-	if _, err = js.Publish("notifications.legion.test", []byte("unread-before-recreation")); err != nil {
+	if _, err = js.Publish("notifications.legion.test.state", []byte("unread-before-recreation")); err != nil {
 		t.Fatal(err)
 	}
 	waitFor("unread sequence observed", 75*time.Second, func() bool {
@@ -421,7 +421,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	}
 	p.set("")
 	for _, payload := range []string{"replacement-1", "replacement-2"} {
-		if _, err = js.Publish("notifications.legion.test", []byte(payload)); err != nil {
+		if _, err = js.Publish("notifications.legion.test.state", []byte(payload)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -444,7 +444,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = js.Publish("notifications.legion.test", []byte("original-before-restore")); err != nil {
+	if _, err = js.Publish("notifications.legion.test.state", []byte("original-before-restore")); err != nil {
 		t.Fatal(err)
 	}
 	waitFor("original sequence before restore", 75*time.Second, func() bool {
@@ -459,7 +459,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, payload := range []string{"restored-3", "restored-4"} {
-		if _, err = js.Publish("notifications.legion.test", []byte(payload)); err != nil {
+		if _, err = js.Publish("notifications.legion.test.state", []byte(payload)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -479,6 +479,19 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Fatalf("restore gap count: %s", got)
 	}
 	t.Logf("restore after sequences overtook last_seen: original preserved, two new rows in epoch 1; duration %s", time.Since(caseStart))
+	if _, err = js.Publish("notifications.legion.test.agents.session", []byte("excluded-agent-message")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = js.Publish("notifications.legion.test.state", []byte("after-agent-message")); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("event after excluded agent message", 30*time.Second, func() bool {
+		v, e := query(first, "SELECT count() FROM events.bus FINAL WHERE raw='after-agent-message'")
+		return e == nil && v == "1"
+	})
+	if got := mustQuery(first, "SELECT count() FROM events.bus FINAL WHERE raw='excluded-agent-message'"); got != "0" {
+		t.Fatalf("excluded agent message was stored: %s", got)
+	}
 	t.Logf("acceptance duration: %s", time.Since(start))
 	kill(child)
 }

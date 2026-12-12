@@ -28,6 +28,7 @@ go_test(
         "checkpoint_test.go",
         "coverage_test.go",
         "dedup_test.go",
+        "filters_test.go",
         "incarnation_test.go",
         "observed_test.go",
         "recreation_test.go",

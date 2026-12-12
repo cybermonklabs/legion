@@ -45,7 +45,7 @@ func run(ctx context.Context) error {
 			}
 			continue
 		}
-		_, err = w.js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: natsgrant.EventStoreDurable, DeliverPolicy: nats.DeliverAllPolicy, AckPolicy: nats.AckExplicitPolicy, FilterSubjects: []string{"notifications.legion.>", "notifications.dispatch.>", "notifications.github.>"}, AckWait: 10 * time.Second}, nats.Context(ctx))
+		_, err = w.js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: natsgrant.EventStoreDurable, DeliverPolicy: nats.DeliverAllPolicy, AckPolicy: nats.AckExplicitPolicy, FilterSubjects: []string{"notifications.legion.*.state", "notifications.legion.*.worker", "notifications.legion.wake", "notifications.dispatch.>", "notifications.github.>"}, AckWait: 10 * time.Second}, nats.Context(ctx))
 		if err != nil {
 			slog.Error("create consumer", "error", err)
 			if !pause(ctx, time.Second) {
