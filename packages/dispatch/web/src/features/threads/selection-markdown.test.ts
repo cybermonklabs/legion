@@ -3,6 +3,7 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 
 import { loadedEngine } from "../refs/engine-state";
 import { type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { quoteMarkdown } from "./quote-reply";
 import { selectionMarkdown, selectionTree } from "./selection-markdown";
 
 // The one serializer writes the selection's tree, and the one parser reads the writing back, so
@@ -249,6 +250,49 @@ test("each list item is an item of its list, numbered from its place in the list
     "ordered_list from 4 > list_item > paragraph: fourth",
     "ordered_list from 4 > list_item > paragraph: fifth",
   ]);
+});
+
+test("quoting tight and loose source lists keeps main's loose list and tight items, with every other field", () => {
+  const shape = (node: ProseMirrorNode): unknown => {
+    const { blockId: _blockId, ...attrs } = node.attrs;
+    return {
+      type: node.type.name,
+      attrs,
+      text: node.text ?? null,
+      marks: node.marks.map((mark) => mark.toJSON()),
+      content: Array.from({ length: node.childCount }, (_, at) => shape(node.child(at))),
+    };
+  };
+  for (const gap of ["\n", "\n\n"]) {
+    const source = engine().read(
+      `## Before\n\n- **skip** and \`one\`${gap}- *stale* and \`two\`\n\nAfter.`
+    );
+    if (source === undefined) throw new Error("the engine refused the source list");
+    const root = document.createElement("div");
+    root.className = "dispatch-markdown";
+    root.append(engine().serializer.serializeFragment(source.content));
+    document.body.append(root);
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    const selected = selectionTree(range, root);
+    const written = quoteMarkdown(engine(), selected);
+    const actual = engine().read(written);
+    if (actual === undefined) throw new Error("the engine refused its quote");
+    const content = source.toJSON().content.map((block: Record<string, unknown>) =>
+      block.type === "bullet_list"
+        ? { ...block, attrs: { ...(block.attrs as object), spread: true } }
+        : block
+    );
+    const expected = engine().schema.nodeFromJSON({
+      type: "doc",
+      content: [{ type: "blockquote", content }],
+    });
+    expect(shape(actual)).toEqual(shape(expected));
+    const list = actual.firstChild?.child(1);
+    expect(list?.attrs.spread).toBe(true);
+    expect(list?.child(0).attrs.spread).toBe(false);
+    expect(list?.child(1).attrs.spread).toBe(false);
+  }
 });
 
 test("a nested list and an item's later paragraph stay in their item", () => {
