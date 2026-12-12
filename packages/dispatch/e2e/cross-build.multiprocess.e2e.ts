@@ -694,9 +694,9 @@ for (const pageProcess of dispatchProcesses) {
       );
       expect(saves.length).toBeGreaterThan(0);
       expect(saves.filter(({ upstream }) => upstream !== server)).toEqual([]);
-      const documentSaves = (await liveSocketsProxied()).filter(({ path }) =>
-        path.startsWith("/ws/doc/")
-      );
+      const documentSaves = (
+        (await (await fetch(new URL("/_proxy/sockets", baseUrl))).json()) as ProxiedSocket[]
+      ).filter(({ path }) => path.startsWith("/ws/doc/"));
       expect(documentSaves.length).toBeGreaterThan(0);
       expect(documentSaves.filter(({ upstream }) => upstream !== server)).toEqual([]);
     } finally {

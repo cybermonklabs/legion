@@ -211,7 +211,7 @@ func compatDecisionRead(t *testing.T, p *dispatchProcess, issue string) displaym
 func compatDecisionKeep(t *testing.T, builds *twoBuilds, previous, current *dispatchProcess, row compatSpelling) {
 	t.Helper()
 	issue, _ := createDocument(t, previous, "SCP", "Kept decision "+row.name, "A kept decision.\n")
-	markdown := "::::::::decision{#compat-decision}\n" + row.old + "::::::::\n\nAn unrelated paragraph.\n"
+	markdown := "::::::::decision{#compat-decision}\n" + row.old + "\nKept content before change.[^keep]\n::::::::\n\n[^keep]: Note.\n\nAn unrelated paragraph.\n"
 	answer := previous.send(t, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", jsonBody(t, map[string]any{
 		"name": "choices.md", "content": markdown, "actor": typedNodesActor(),
 	}), agentBearer())
@@ -233,6 +233,25 @@ func compatDecisionKeep(t *testing.T, builds *twoBuilds, previous, current *disp
 	if kept.Kept == nil || kept.WaitingReview {
 		t.Fatalf("class=%q B did not keep its decision: %+v", row.name, kept)
 	}
+	assertStoredSum := func(phase string) {
+		t.Helper()
+		var sum string
+		if err := builds.database.Pool.QueryRow(context.Background(), `select text_sha256 from decision_keeps where artifact_id=$1 and block_id='compat-decision'`, upload.Artifact.ID).Scan(&sum); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("KEEP-STORED class=%q phase=%s sum=%s", row.name, phase, sum)
+		if sum != before.TextSHA256 {
+			t.Errorf("class=%q phase=%s stored Keep sum changed: B=%s H=%s", row.name, phase, before.TextSHA256, sum)
+		}
+	}
+	var tree struct {
+		Content []json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal(kept.TextTree, &tree); err != nil || len(tree.Content) == 0 {
+		t.Fatalf("class=%q kept decision tree=%s: %v", row.name, kept.TextTree, err)
+	}
+	compatSameJSON(t, row.name+" decision footnote defined outside its block", tree.Content[len(tree.Content)-1],
+		json.RawMessage(`{"type":"paragraph","content":[{"type":"text","text":"Kept content before change."},{"type":"footnote_reference","attrs":{"label":"keep"}}]}`))
 	assertKept := func(phase string) {
 		t.Helper()
 		for _, reader := range []*dispatchProcess{previous, current} {
@@ -243,10 +262,20 @@ func compatDecisionKeep(t *testing.T, builds *twoBuilds, previous, current *disp
 			}
 			compatSameJSON(t, row.name+" kept decision content "+phase, json.RawMessage(got.TextTree), json.RawMessage(kept.TextTree))
 		}
+		assertStoredSum(phase)
 	}
 	assertKept("after-switch")
 	read := compatRead(t, current, upload.Artifact.ID)
 	compatEdit(t, current, upload.Artifact.ID, read.Token, "An unrelated paragraph.", "An unrelated paragraph after the switch.")
 	waitForSettled(t, builds, upload.Artifact.ID)
 	assertKept("after-H-write")
+	read = compatRead(t, current, upload.Artifact.ID)
+	compatEdit(t, current, upload.Artifact.ID, read.Token, "Kept content before change.", "Kept content after change.")
+	waitForSettled(t, builds, upload.Artifact.ID)
+	reworded := compatDecisionRead(t, current, issue)
+	t.Logf("KEEP-REWORDED class=%q B=%s H=%s", row.name, jsonBody(t, kept), jsonBody(t, reworded))
+	if reworded.Kept == nil || !reworded.WaitingReview || reworded.TextSHA256 == kept.TextSHA256 || !reflect.DeepEqual(reworded.Kept, kept.Kept) {
+		t.Errorf("class=%q reworded decision did not need review with its original Keep: B=%s H=%s", row.name, jsonBody(t, kept), jsonBody(t, reworded))
+	}
+	assertStoredSum("after-reword")
 }
