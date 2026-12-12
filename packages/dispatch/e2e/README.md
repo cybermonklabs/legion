@@ -622,10 +622,15 @@ This waits for the asks/sign-in list state, not for thread or credential reads.
 Its Answers assertion requires the exact `[data-answer-row="<askId>"]` with a Change answer control, so an earlier answer or another ask cannot supply the selected option or question.
 
 `DN-08` requires nonempty statement, person and agent identities and words, and checks that both decisions really shape that statement.
+It selects both entries by exact `node.id` and checks `decided_by.kind`: `person` for the person's decision and `session` for the agent's.
+Both entries have `kind: "agent"` because they are decision blocks; that field does not identify who decided.
 It reads both identified packets in the statement's one complete column on the current frontend.
 On the pinned base it reads the complete ordered run from the statement row's inline because line, not the cell that holds only the leading decision.
 Both words must be present and both text indexes nonnegative before the person-before-agent comparison.
-The Decisions-view guards against review controls, counts and review wording, the person's grouping, and the real replacement write and Replaced-only wording remain.
+In Decisions it requires the person's own grouping, no waiting state, no Keep or Change, no review count or level, and no review wording.
+It then sends one `retype` edit to the person's decision artifact and stored block ID, keeping every read `shaped` reference and setting `replaced: true` without rewriting the words or supplying the server-owned `decided_by`.
+The existing `readDecision` helper reads that same decision back to require unchanged node and document identities, person attribution, words and shaping references, with `replaced: true` and no waiting state.
+The final Decisions-view assertions still require "Replaced" and reject "Waiting for review", "Kept by" and "Changed by".
 
 `VT-03` keeps the complete requirement-card count and selects the ordinary fixture's second requirement, `r-two`, its serving check and that check's newest recorded result.
 It establishes their identities, nesting and whole visible text before reading all three rectangles as one settled measurement.

@@ -263,11 +263,17 @@ export const dn08: Scenario = async (page, source) => {
   if (entry?.document === undefined || entry.document === null || agentEntry === undefined) {
     throw new Error("person-first Spec fixture lost a stored shaping decision");
   }
-  expect(entry.kind).toBe("person");
+  expect(entry.kind).toBe("agent");
+  expect(entry.decided_by?.kind).toBe("person");
+  expect(entry.waiting_review).toBe(false);
+  expect(entry.replaced).toBe(false);
   expect(entry.text).toContain(person.words);
   expect(agentEntry.kind).toBe("agent");
+  expect(agentEntry.decided_by?.kind).toBe("session");
   expect(agentEntry.text).toContain(agent.words);
-  expect(entry.shaped?.map((tie) => tie.to.ref)).toContain(statement.reference);
+  const shaped = entry.shaped?.map((tie) => tie.to.ref) ?? [];
+  expect(shaped).toContain(statement.reference);
+  expect(shaped).not.toContain(undefined);
   expect(agentEntry.shaped?.map((tie) => tie.to.ref)).toContain(statement.reference);
   await openView(page, fixture, "decisions");
   const target = row(page, person.id);
@@ -307,12 +313,21 @@ export const dn08: Scenario = async (page, source) => {
   await source.request("POST", `/api/v1/artifacts/${entry.document.artifact_id}/edits`, {
     ops: [
       {
-        op: "replace",
-        find: `:::decision{#person shaped="dispatch://${fixture.key}/spec#b-r-one"}`,
-        with: `:::decision{#person shaped="dispatch://${fixture.key}/spec#b-r-one" replaced="true"}`,
+        op: "retype",
+        block: entry.document.block_id,
+        type: "decision",
+        attributes: { shaped, replaced: true },
       },
     ],
   });
+  const stored = await readDecision(source, fixture.key, entry.ref);
+  expect(stored.node).toEqual(entry.node);
+  expect(stored.document).toEqual(entry.document);
+  expect(stored.replaced).toBe(true);
+  expect(stored.decided_by).toEqual(entry.decided_by);
+  expect(stored.waiting_review).toBe(false);
+  expect(stored.text).toContain(person.words);
+  expect(stored.shaped?.map((tie) => tie.to.ref).sort()).toEqual([...shaped].sort());
   await openView(page, fixture, "decisions");
   await expect(target).toContainText("Replaced");
   await expect(target).not.toContainText(/Waiting for review|Kept by|Changed by/);
