@@ -135,8 +135,8 @@
 #
 # Run from anywhere: .github/scripts/check-private-names.sh [path...]
 # Outside Actions, where a secrets broker holds the deployment's list under the same name, run it
-# under the broker's client, so the fifth rule runs too; a run outside Actions with no list names
-# this command in its warning:
+# under the broker's client, so the fifth rule runs too; a names run outside Actions with no list
+# names this command in its warning:
 #   agent-secrets PRIVATE_NAME_TERMS -- .github/scripts/check-private-names.sh [path...]
 # CI runs it with the deployment's list over a pull request's head and its title, body, branch
 # name, commits, issue comments, reviews and review comments, with the base branch's copy of this

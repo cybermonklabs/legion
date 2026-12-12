@@ -379,6 +379,7 @@ check "names the hit" "$(contains "$out" 'docs/notes.md:1: names the private dep
 root=$(fixture terms-unset-review)
 run_check_as pull_request_review - "$root"
 check "pull_request_review, unset: exits 0 and warns" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
+check "pull_request_review, unset: names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
 run_check_as pull_request_review "" "$root"
 check "pull_request_review, empty: exits 0 and warns" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
 printf 'line one\n%s\n' "$key-7" > "$root/docs/notes.md"
