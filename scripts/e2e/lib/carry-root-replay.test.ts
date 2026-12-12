@@ -6,7 +6,6 @@ import {
   readdirSync,
   readFileSync,
   symlinkSync,
-  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -14,6 +13,7 @@ import { hostGate, hostTool, requireHostTools } from "@legion/test-fixtures/host
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary } from "@legion/test-fixtures/version-control-tools";
+import { batchSlots, object, present, put, strings } from "./carry-root-replay-fixture";
 
 type RecordValue = Record<string, unknown>;
 type Pins = {
@@ -83,23 +83,6 @@ type Manifest = {
 // One run of the driver: its exit status, its evidence directory and verdict, and its output.
 type Run = { code: number; evidence: string; verdict: RecordValue; text: string };
 
-function object(value: unknown): RecordValue {
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    throw new Error("expected a JSON object");
-  return value as RecordValue;
-}
-
-function strings(value: unknown): string[] {
-  if (!Array.isArray(value) || !value.every((item) => typeof item === "string"))
-    throw new Error("expected JSON strings");
-  return value;
-}
-
-function present<T>(value: T | null | undefined, what: string): T {
-  if (value === null || value === undefined) throw new Error(`missing ${what}`);
-  return value;
-}
-
 function readPins(path: string): Pins {
   const value = object(JSON.parse(readFileSync(path, "utf8")));
   const text = (key: string) => {
@@ -128,6 +111,12 @@ function readPins(path: string): Pins {
 }
 
 const helper = join(import.meta.dir, "carry-root-replay.py");
+// The Python lines that load the driver named by the first argument as `replay`, which only defines
+// its names; each inline Python source below starts with them.
+const loadDriver =
+  `import importlib.util,sys\n` +
+  `spec=importlib.util.spec_from_file_location('replay',sys.argv[1])\n` +
+  `replay=importlib.util.module_from_spec(spec);spec.loader.exec_module(replay)\n`;
 const fixedPins = readPins(join(import.meta.dir, "carry-root-replay.pins.json"));
 const programs = ["python3", "go", "gcc", "g++", "ld", "dpkg-query", "git", "df"];
 // The fixture's ten heads, and its own split heads: every head's root slots run in the tiny cohort.
@@ -158,26 +147,6 @@ function cgroupMemoryReason(): string {
 const host = hostGate({ programs, never: ["python3"], reason: cgroupMemoryReason() });
 const tools = Object.fromEntries(programs.map((name) => [name, hostTool(name)]));
 const work = temporaryDirectory("carry-root-replay", { removeInBackground: true });
-
-// A batch's labels in run order: a head's H, Arm1 and each sequence's T(H) and Arm3, P''s listing
-// and its three moves, or a split head's H, Arm1 and one sequence's T(H) and Arm3.
-function batchSlots(batch: string): string[] {
-  if (batch === "pprime") return ["pprime/original", "pprime/s1", "pprime/s2", "pprime/s3"];
-  const [pr, sequence] = batch.split("-s");
-  return [
-    `${pr}/H`,
-    `${pr}/Arm1`,
-    ...(sequence === undefined ? [1, 2, 3] : [Number(sequence)]).flatMap((each) => [
-      `${pr}/s${each}/T(H)`,
-      `${pr}/s${each}/Arm3`,
-    ]),
-  ];
-}
-
-function write(path: string, text: string) {
-  mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(path, text);
-}
 
 function json(path: string): RecordValue {
   return object(JSON.parse(readFileSync(path, "utf8")));
@@ -358,7 +327,7 @@ class Fixture {
     this.execution = this.commit(this.checkout, checkoutTree, [], "Fixture checkout");
     this.command(this.checkout, ["update-ref", "HEAD", this.execution]);
     this.toolsTree = this.command(this.checkout, ["rev-parse", "HEAD:tools"]);
-    write(join(this.checkout, "tools/input.txt"), "fixed producer input\n");
+    put(join(this.checkout, "tools/input.txt"), "fixed producer input\n");
     mkdirSync(join(this.checkout, "scripts/e2e/lib"), { recursive: true });
     copyFileSync(helper, this.driver);
     const oldPaths = [
@@ -499,8 +468,8 @@ class Fixture {
       slots,
     };
     this.makeCases(this.manifest);
-    write(this.pinFile, JSON.stringify(this.pins));
-    write(this.batchesFile, JSON.stringify({ split_heads: splitHeads }));
+    put(this.pinFile, JSON.stringify(this.pins));
+    put(this.batchesFile, JSON.stringify({ split_heads: splitHeads }));
   }
 
   makeCases(manifest: Manifest) {
@@ -604,9 +573,7 @@ class Fixture {
   // cgroup has none: the driver takes no input that points it at other files.
   runWithoutMemory(name: string, batch: string): Run {
     const source =
-      `import importlib.util,sys\n` +
-      `spec=importlib.util.spec_from_file_location('replay',sys.argv[1])\n` +
-      `replay=importlib.util.module_from_spec(spec);spec.loader.exec_module(replay)\n` +
+      loadDriver +
       `def unreadable(): raise replay.Failure(${JSON.stringify(plantedMemoryFailure)})\n` +
       `replay.memory_figures=unreadable\n` +
       `sys.exit(replay.main(sys.argv[2:]))\n`;
@@ -614,7 +581,7 @@ class Fixture {
   }
 
   drive(name: string, args: string[], pins = this.pins, path = this.env.PATH): Run {
-    write(this.pinFile, JSON.stringify(pins));
+    put(this.pinFile, JSON.stringify(pins));
     const evidence = join(work, `evidence-${name}`);
     const run = Bun.spawnSync([present(tools.python3, "python3"), ...args], {
       cwd: this.checkout,
@@ -646,9 +613,8 @@ class Fixture {
 
   judge(name: string, evidence: string, body: string) {
     const source =
-      `import importlib.util,json,pathlib,sys\n` +
-      `spec=importlib.util.spec_from_file_location('replay',sys.argv[1])\n` +
-      `replay=importlib.util.module_from_spec(spec);spec.loader.exec_module(replay)\n` +
+      loadDriver +
+      `import json,pathlib\n` +
       `root=pathlib.Path(sys.argv[2]); summaries=json.loads((root/'results.json').read_text())\n` +
       `records={label:json.loads((root/summary['commands_file']).read_text())['case'] for label,summary in summaries.items()}\n` +
       `pins=json.loads(pathlib.Path(sys.argv[3]).read_text()); policy=json.loads((root/'toolchain.json').read_text())['policy']\n` +
@@ -669,9 +635,8 @@ class Fixture {
 
   bracketFault(name: string, phase: string, path: string) {
     const source =
-      `import importlib.util,json,pathlib,sys\n` +
-      `spec=importlib.util.spec_from_file_location('replay',sys.argv[1])\n` +
-      `replay=importlib.util.module_from_spec(spec);spec.loader.exec_module(replay)\n` +
+      loadDriver +
+      `import json,pathlib\n` +
       `pins=json.loads(pathlib.Path(sys.argv[3]).read_text());work=pathlib.Path(sys.argv[4])\n` +
       `runner=replay.Runner(dict(__import__('os').environ))\n` +
       `runner.git(pathlib.Path(sys.argv[2]),'worktree','add','--detach',str(work),pins['Pprime'])\n` +
@@ -797,13 +762,12 @@ describe("carry-root-replay.py takes one known batch and reads its own memory fi
     const table = "4:memory:/legacy\n0::/job.slice/batch.scope\n";
     function figures(name: string, cgroups: string, files: Record<string, string>) {
       const root = join(work, `memory-${name}`);
-      write(join(root, "cgroup"), cgroups);
+      put(join(root, "cgroup"), cgroups);
       mkdirSync(join(root, "sys"), { recursive: true });
-      for (const [path, text] of Object.entries(files)) write(join(root, "sys", scope, path), text);
+      for (const [path, text] of Object.entries(files)) put(join(root, "sys", scope, path), text);
       const source =
-        `import importlib.util,json,sys\n` +
-        `spec=importlib.util.spec_from_file_location('replay',sys.argv[1])\n` +
-        `replay=importlib.util.module_from_spec(spec);spec.loader.exec_module(replay)\n` +
+        loadDriver +
+        `import json\n` +
         `try:\n` +
         ` print(json.dumps({'figures':replay.memory_figures(sys.argv[2],sys.argv[3])}))\n` +
         `except replay.Failure as error:\n` +
@@ -1061,12 +1025,14 @@ host.describe("carry-root-replay.py runs fixed batches of fresh fixture commits"
         name: string,
         named: string,
         mutate: (manifest: Manifest) => void,
-        options: Parameters<Fixture["publish"]>[1] = {},
-        inBatch = "1"
+        {
+          batch: inBatch = "1",
+          ...publish
+        }: Parameters<Fixture["publish"]>[1] & { batch?: string } = {}
       ) {
         const manifest = structuredClone(fixture.manifest);
         mutate(manifest);
-        fixture.publish(manifest, options);
+        fixture.publish(manifest, publish);
         const run = fixture.run(name, inBatch);
         expect(run.code, run.text).not.toBe(0);
         expect(run.text).toContain(named);
@@ -1113,8 +1079,7 @@ host.describe("carry-root-replay.py runs fixed batches of fresh fixture commits"
         "added-conflict-block-other-batch",
         addedBlock,
         (manifest) => carriedConflict(manifest, 2),
-        {},
-        "pprime"
+        { batch: "pprime" }
       );
       // A valid class that is not run, on a head the batches file splits, fails before any case runs.
       fault(
@@ -1124,8 +1089,7 @@ host.describe("carry-root-replay.py runs fixed batches of fresh fixture commits"
           carriedConflict(manifest, 1);
           delete slot(manifest, "1/s1/Arm3").stage_commit;
         },
-        {},
-        "1-s1"
+        { batch: "1-s1" }
       );
       fault("not-applicable-refusal", "unexpected carry refusal", (manifest) => {
         const entry = slot(manifest, "1/s1/Arm3");
@@ -1160,8 +1124,7 @@ host.describe("carry-root-replay.py runs fixed batches of fresh fixture commits"
         (manifest) => {
           manifest.slots.pop();
         },
-        {},
-        "pprime"
+        { batch: "pprime" }
       );
       fault("duplicate-slot", "duplicate slot: 1/H", (manifest) => {
         manifest.slots.push(manifest.slots[0]);
@@ -1248,17 +1211,12 @@ host.describe("carry-root-replay.py runs fixed batches of fresh fixture commits"
         },
       });
       // Stage 1's last case parent is pprime/s3, so batch pprime holds the case it drops.
-      fault(
-        "missing-stage-case",
-        "pprime/s3: commit_sha is not a direct stage parent",
-        () => {},
-        {
-          stage: (index, stage) => {
-            if (index === 1) stage.parents.pop();
-          },
+      fault("missing-stage-case", "pprime/s3: commit_sha is not a direct stage parent", () => {}, {
+        batch: "pprime",
+        stage: (index, stage) => {
+          if (index === 1) stage.parents.pop();
         },
-        "pprime"
-      );
+      });
       fault("unordered-stage-cases", stageCaseRule, () => {}, {
         stage: (index, stage) => {
           if (index === 1)
@@ -1363,7 +1321,7 @@ host.describe("carry-root-replay.py runs fixed batches of fresh fixture commits"
       });
       expect(unreachable.code).not.toBe(0);
       expect(unreachable.text).toContain(`fixture ref ${fixture.ref}`);
-      write(fixture.pinFile, JSON.stringify(fixture.pins));
+      put(fixture.pinFile, JSON.stringify(fixture.pins));
       fixture.publish();
       const hiddenToolPath = join(work, "without-cxx");
       mkdirSync(hiddenToolPath);

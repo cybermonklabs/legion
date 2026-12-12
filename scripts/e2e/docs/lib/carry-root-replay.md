@@ -26,7 +26,7 @@ Git runs with no credential helper, no askpass, no extra header, no hooks and no
 |`fixture_identity`|computes `HEAD:tools`, derives the ref, fetches `F` with depth 1 into a scratch bare repository, checks the manifest and bounded chain, then fetches that exact `F` again with depth `len(chain)+3`; requires exactly `[P′, chain[0]]` as `F`'s parents and `P′`'s pinned tree before it reads any stage, then reads every stage and requires each stage root to be exactly `P′`'s root without `.github`, listing each distinct stage tree once; requires each run slot's case commit among its stage's extra parents before it reads the case commits; and writes `run.json`, which names the batch, and `manifest.json`|
 |`read_commits`|reads a list of commits through one `git cat-file --batch`, frames each reply as bytes by its declared size, checks each reply's ID and type, keeps every parent header, a duplicate included, and names a commit that is missing, truncated or not a commit|
 |`validate_manifest`, `judge_slot`|check the manifest's identity, pins and the 83 slots, require a unique nonempty chain no longer than the run slots plus `S0`, and recompute each slot's class from its own control and reference data; each run slot must name a stage in the chain, and non-run slots publish neither a commit nor a stage|
-|`validate_index_tree`, `validate_index`|check `F`'s exact root; then each stage's 25-parent cap, `S0 -> P′`, every first-parent link and every later stage's nonempty batch, no case commit twice, every case exactly once among its assigned stage's extra parents in slot-ID order, and each case's own tree and parents|
+|`validate_index_tree`, `validate_index`|check `F`'s exact root; then each stage's 25-parent cap, `S0 -> P′`, every first-parent link and every later stage's nonempty case parents, no case commit twice, every case exactly once among its assigned stage's extra parents in slot-ID order, and each case's own tree and parents|
 |`check_split_heads`|requires each split head's six root slots, `T(H)` and `Arm3` of each sequence, to be class `run`, before any case runs|
 |`toolchain`|records the Go and native toolchains and the runner image|
 |`Cases.execute`|loads a case tree into the detached `P′` worktree, runs the commands in each module directory, and keeps the source-state brackets|
@@ -43,7 +43,7 @@ The driver does not require that grouping: it accepts any chain that passes the 
 Stages use the fixed fixture author, committer and date, and message `Replay fixture stage <i> for producer tools tree <12hex>`.
 Their IDs do not depend on the manifest.
 The chain lists them newest first, and each run slot's `stage_commit` identifies the stage whose parent list contains its case commit.
-The parent cap does not establish publication timing; the producer measures batch checks separately.
+The parent cap does not establish publication timing; the producer measures each stage's publication checks separately.
 
 The slot rules, the policy, the records and the comparisons are those of [`carry-root-replay-<batch>.sh`'s document](../carry-root-replay.md).
 The driver's comparison is the one the PILOT comparator `compare-builds.py` made: the same module-path prefixes, the same file-path rewrite, the same aggregate exit, the same multiset of diagnostic lines.
@@ -78,7 +78,7 @@ A batch argument it does not take exits 2, as above, before it writes anything.
 |the ref absent at the first fetch|`missing prerequisite: fixture ref <ref>`, with git's exit status|
 |the exact `F` absent at the second fetch, or that fetch naming another commit|`missing prerequisite: pinned fixture commit <F>`, with git's exit status, or `fixture commit changed between fetches`|
 |`P′` absent after the second fetch, or with another tree|`missing prerequisite: P' <P′>`, with git's exit status, or `P' tree differs from pin`|
-|`F`, a stage or a case commit missing, truncated or of another type in the batch read|`missing prerequisite: fixture commit <id>`, `missing prerequisite: fixture stage <id>` or `missing prerequisite: case commit <id>`, then `is missing`, `is truncated`, `is a <type>, not a commit`, `has an unreadable cat-file header` or `has no single tree header`|
+|`F`, a stage or a case commit missing, truncated or of another type in the `cat-file --batch` read|`missing prerequisite: fixture commit <id>`, `missing prerequisite: fixture stage <id>` or `missing prerequisite: case commit <id>`, then `is missing`, `is truncated`, `is a <type>, not a commit`, `has an unreadable cat-file header` or `has no single tree header`|
 |a wrong first parent, an extra, a missing or a reordered final parent|`wrong index parent`, or `wrong index parents: F must have exactly [P', chain[0]]`|
 |an extra, a missing or a changed root entry in `F`'s tree, a kept `.github`, or a `manifest.json` that is not a `100644` blob|`fixture index tree must be P' tree without .github plus manifest.json`, followed by each difference: `extra entry <name>`, `missing entry <name>`, `changed entry <name>`, `.github kept`, or `manifest.json is <mode> <kind>, not 100644 blob`|
 |an empty, duplicate, unreadable or overlong chain|`fixture chain length`, `fixture chain must contain unique stages`, or `fixture chain stage`|
@@ -109,7 +109,7 @@ A broken slot of one head fails another head's batch too, and a split head whose
 Run through the driver's own `main` with a `memory_figures` that reads neither figure, a batch fails after its first case, whose record stays, and a batch whose case failed names that case's failure first and the memory failure after it.
 The staged faults include final-parent shape, chain bounds before the second fetch, exact stage roots, a case on `S0`, an empty later stage, the stage parent cap, first-parent links, duplicate, extra or missing stage cases, and absent or wrong slot stage assignments.
 Its overlong chain holds distinct well-formed IDs, so only the length bound can refuse it, and a duplicate chain is a separate fault.
-One pinned head's message is multibyte UTF-8, so a batch reads a commit whose byte size differs from its character count.
+One pinned head's message is multibyte UTF-8, so a `cat-file --batch` read frames a commit whose byte size differs from its character count.
 It also checks that ordinary modify/delete conflicts (`[1, 2]` and `[1, 3]`) pass while an empty stage inventory or a required patch-conflict path lacking stages `1, 2, 3` fails by name.
 It skips on a host that lacks a program it needs, or a cgroup v2 directory with a memory figure the driver can read, through the host-tool gate of `@legion/test-fixtures`; the driver itself does not skip: it fails naming a missing tool.
 Two rows need python3 alone and never skip.

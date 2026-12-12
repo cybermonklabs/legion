@@ -42,6 +42,13 @@ CONDITIONS = ("1_head_edit_overlaps_patch_hunk", "2_conflict_equals_reference",
 PACKAGE_FORMAT = "{{.ImportPath}}\t{{.Dir}}\t{{if .Error}}ERR {{.Error}}{{end}}"
 DEPENDENCY_FORMAT = "{{.ImportPath}} {{with .Module}}{{.Path}} {{.Version}} {{.Sum}}{{end}}"
 MEMORY_FIGURES = ("memory.current", "memory.peak")
+# The fields toolchain.json records, in its order: the Go tools under GOTOOLDIR (after `go` itself),
+# the native tools, the runner image, and the policy's scratch paths and compiler settings.
+TOOLDIR_TOOLS = ("compile", "link", "vet", "asm", "cgo")
+NATIVE_TOOLS = ("gcc", "g++", "ld")
+IMAGE = ("ImageOS", "ImageVersion")
+SCRATCH_PATHS = ("GOCACHE", "GOMODCACHE", "GOPATH")
+COMPILER_POLICY = ("CGO_ENABLED", "CC", "CXX")
 
 
 class Failure(Exception):
@@ -314,21 +321,28 @@ def batch_table(pins, split_heads):
     need(all(isinstance(pr, str) and pr in heads for pr in split_heads) and
          len(split_heads) == len(set(split_heads)),
          "missing prerequisite: split_heads must name pinned heads, each once")
-    table = {pr: [f"{pr}/H", f"{pr}/Arm1",
-                  *(f"{pr}/s{sequence}/{arm}" for sequence in SEQUENCES for arm in ("T(H)", "Arm3"))]
-             for pr in heads}
+    table = {pr: [f"{pr}/H", f"{pr}/Arm1", *root_slots(pr)] for pr in heads}
     table["pprime"] = ["pprime/original", *(f"pprime/s{sequence}" for sequence in SEQUENCES)]
     for pr in split_heads:
-        for sequence in SEQUENCES:
-            table[f"{pr}-s{sequence}"] = [f"{pr}/H", f"{pr}/Arm1",
-                                          f"{pr}/s{sequence}/T(H)", f"{pr}/s{sequence}/Arm3"]
+        for sequence, sub in zip(SEQUENCES, sub_batches(pr)):
+            table[sub] = [f"{pr}/H", f"{pr}/Arm1", f"{pr}/s{sequence}/T(H)", f"{pr}/s{sequence}/Arm3"]
     return table
+
+
+def sub_batches(pr):
+    """A split head's sequence sub-batches, in sequence order."""
+    return [f"{pr}-s{sequence}" for sequence in SEQUENCES]
+
+
+def root_slots(pr):
+    """A head's six root slots in run order: each sequence's T(H), then its Arm3."""
+    return [f"{pr}/s{sequence}/{arm}" for sequence in SEQUENCES for arm in ("T(H)", "Arm3")]
 
 
 def check_split_heads(split_heads, classes):
     """A split head is an eight-case head: its sub-batches hold its six root slots, all of them run."""
     for pr in split_heads:
-        for label in (f"{pr}/s{sequence}/{arm}" for sequence in SEQUENCES for arm in ("T(H)", "Arm3")):
+        for label in root_slots(pr):
             need(classes[label] == "run", f"split head {pr}: {label} is {classes[label]}, not run")
 
 
@@ -347,6 +361,12 @@ def normalized(text, module, worktree=""):
 
     return [FILE.sub(path, line) for line in text.splitlines()
             if line.strip() and not line.startswith("go: downloading ")]
+
+
+def diagnostic_lines(record, kind):
+    """The normalized diagnostic lines of one command kind in a case record, each module's stderr then stdout."""
+    return [line for module, unit in record["modules"].items() for stream in ("stderr", "stdout")
+            for line in normalized(unit[kind][stream], module, record["worktree"])]
 
 
 def clean_worktree_status(status):
@@ -383,17 +403,15 @@ def snapshot(record, expected_tree, pins, policy):
     need(set(modules) == set(expected), "missing prerequisite: comparison module record")
     aggregate = {}
     for kind in KINDS:
-        vector, diagnostics = {}, []
+        vector = {}
         for module in expected:
             command = field(modules[module], kind, dict)
             command_provenance(command, policy, expected_tree, pins["Pprime"])
             vector[module] = command["exit"]
-            for stream in ("stderr", "stdout"):
-                diagnostics.extend(normalized(command[stream], module, record["worktree"]))
         failures = sorted({value for value in vector.values() if value != 0})
         aggregate[kind] = {"exit_vector": vector,
                            "aggregate_exit": 0 if not failures else failures[0] if len(failures) == 1 else failures,
-                           "diagnostics": sorted(diagnostics)}
+                           "diagnostics": sorted(diagnostic_lines(record, kind))}
     return aggregate
 
 
@@ -667,30 +685,30 @@ def fixture_identity(runner, checkout, scratch, pins, batch, evidence):
 
 
 def toolchain(runner, scratch):
-    for name in ("go", "gcc", "g++", "ld", "dpkg-query"):
+    for name in ("go", *NATIVE_TOOLS, "dpkg-query"):
         need(shutil.which(name, path=runner.env["PATH"]), "missing prerequisite: tool " + name)
     environment = runner.run(["go", "env", "-json"], scratch, required="Go toolchain acquisition")
     parsed = json.loads(environment["stdout"])
-    for name in ("GOTOOLDIR", "GOVERSION", "GOOS", "GOARCH", "GOPATH", "CGO_ENABLED", "CC", "CXX"):
+    for name in ("GOTOOLDIR", "GOVERSION", "GOOS", "GOARCH", "GOPATH", *COMPILER_POLICY):
         need(isinstance(field(parsed, name), str) and parsed[name], "missing prerequisite: go env " + name)
     binaries = {"go": Path(shutil.which("go", path=runner.env["PATH"])).resolve()}
-    binaries.update({name: Path(parsed["GOTOOLDIR"]) / name for name in ("compile", "link", "vet", "asm", "cgo")})
+    binaries.update({name: Path(parsed["GOTOOLDIR"]) / name for name in TOOLDIR_TOOLS})
     tools = {}
     for name, path in binaries.items():
         need(path.is_file(), "missing prerequisite: Go tool " + name)
         tools[name] = {"path": str(path), "sha256": digest(path)}
-    for name in ("gcc", "g++", "ld"):
+    for name in NATIVE_TOOLS:
         path = Path(shutil.which(name, path=runner.env["PATH"])).resolve()
         tools[name] = {"path": str(path), "sha256": digest(path),
                        "version": runner.run([str(path), "--version"], scratch, required="native tool " + name)}
     packages = runner.run(["dpkg-query", "-W", "gcc", "g++", "binutils", "libc6-dev"], scratch,
                           required="native toolchain package inventory")
     image = {}
-    for name in ("ImageOS", "ImageVersion"):
+    for name in IMAGE:
         need(os.environ.get(name), "missing prerequisite: provenance field " + name)
         image[name] = os.environ[name]
-    policy = POLICY | {name: runner.env[name] for name in ("GOCACHE", "GOMODCACHE", "GOPATH")}
-    policy.update({name: parsed[name] for name in ("CGO_ENABLED", "CC", "CXX")})
+    policy = POLICY | {name: runner.env[name] for name in SCRATCH_PATHS}
+    policy.update({name: parsed[name] for name in COMPILER_POLICY})
     runner.env.update(policy)
     return {"tools": tools, "go_environment": environment, "packages": packages, "image": image,
             "policy": policy}
@@ -912,7 +930,7 @@ def run_batch(checkout, scratch, pins, split_heads, batch, labels, evidence, run
     save(evidence / "setup.json", runner.records)
     runner.records = []
     cases = Cases(runner, work, pins, chain_hash)
-    failures, accounted = [], []
+    failures = []
     result_summaries, comparison_summaries, coverage_summaries = {}, {}, {}
     for label in labels:
         original_reference = label == "pprime/original"
@@ -944,7 +962,6 @@ def run_batch(checkout, scratch, pins, split_heads, batch, labels, evidence, run
                                 failures.append(label + ": transformed P' " + kind + " failed (no unchanged-failure pair)")
             else:
                 result["state"] = "accounted"
-            accounted.append(label)
         except BaseException as error:
             failed = error
             if isinstance(error, Failure):
@@ -980,7 +997,8 @@ def run_batch(checkout, scratch, pins, split_heads, batch, labels, evidence, run
                     raise checkpoint
                 # A case that failed keeps its own failure first; the checkpoint's follows it.
                 failed.add_note(str(checkpoint))
-    complete = collections.Counter(accounted) == collections.Counter(labels)
+    accounted = [label for label in labels if results[label]["state"] in ("measured", "accounted")]
+    complete = accounted == labels
     need(complete, f"incomplete batch {batch}: every slot of the batch must be accounted for exactly once")
     return {"batch": batch, "batch_slots": labels, "complete": complete, "pass": not failures,
             "slots": len(labels), "accounted_slots": len(accounted), "failures": failures,

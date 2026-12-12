@@ -3,10 +3,10 @@
 
 carry-root-replay-judge.py --y <sha> --fixture <F> --manifest-sha256 <hex> --producer <X> <dir>...
 
-It reads those directories, the batches file beside it and the driver beside it, whose batch table
-and rewrite of diagnostics it uses; loading the driver runs nothing. It runs no Go, Git or network
-command. It prints one JSON verdict and exits 0 when it accepts the cohort, 1 when it refuses it and
-2 for a usage error.
+It reads those directories, the batches file beside it and the driver beside it, whose batch table,
+toolchain field names and rewrite of diagnostics it uses; loading the driver runs nothing. It runs no
+Go, Git or network command. It prints one JSON verdict and exits 0 when it accepts the cohort, 1 when
+it refuses it and 2 for a usage error.
 """
 
 import argparse
@@ -23,13 +23,9 @@ FILES = ("run.json", "toolchain.json", "verdict.json", "results.json", "comparis
          "coverage.json", "timings.json")
 IDENTITY = (("checkout_head", "y", "--y"), ("GITHUB_SHA", "y", "--y"), ("fixture_commit", "fixture", "--fixture"),
             ("manifest_sha256", "manifest_sha256", "--manifest-sha256"), ("producer_commit", "producer", "--producer"))
-GO_TOOLS = ("go", "compile", "link", "vet", "asm", "cgo")
-NATIVE_TOOLS = ("gcc", "g++", "ld")
 GO_SDK_ENVIRONMENT = ("GOVERSION", "GOROOT", "GOOS", "GOARCH")
 NATIVE_ENVIRONMENT = ("CC", "CXX", "CGO_ENABLED", "CGO_CFLAGS", "CGO_CPPFLAGS", "CGO_CXXFLAGS",
                       "CGO_FFLAGS", "CGO_LDFLAGS")
-SCRATCH_PATHS = ("GOCACHE", "GOMODCACHE", "GOPATH")
-IMAGE = ("ImageOS", "ImageVersion")
 ACCOUNTED = ("measured", "accounted")
 MISSING = object()
 
@@ -119,7 +115,7 @@ class Batch:
         return [slot for slot, summary in self.results().items() if dig(summary, "state") == "measured"]
 
 
-def toolchain_fields(toolchain, policy_names):
+def toolchain_fields(toolchain, policy_names, driver):
     """The values of one toolchain record that every batch must share, keyed by (part, field)."""
     environment = dig(toolchain, "go_environment", "stdout")
     try:
@@ -129,9 +125,9 @@ def toolchain_fields(toolchain, policy_names):
     fields = {}
     for name in GO_SDK_ENVIRONMENT:
         fields["Go SDK", "go env " + name] = dig(environment, name)
-    for tool in GO_TOOLS:
+    for tool in ("go", *driver.TOOLDIR_TOOLS):
         fields["Go SDK", f"tools.{tool}.sha256"] = dig(toolchain, "tools", tool, "sha256")
-    for tool in NATIVE_TOOLS:
+    for tool in driver.NATIVE_TOOLS:
         for path in (("path",), ("sha256",), ("version", "stdout")):
             fields["native toolchain", ".".join(("tools", tool, *path))] = dig(toolchain, "tools", tool, *path)
     fields["native toolchain", "packages.stdout"] = dig(toolchain, "packages", "stdout")
@@ -142,14 +138,14 @@ def toolchain_fields(toolchain, policy_names):
     return fields
 
 
-def scratch_relative(batch, fields, refusals):
+def scratch_relative(batch, fields, driver, refusals):
     """Rewrite GOCACHE, GOMODCACHE and GOPATH as paths under the batch's scratch, GOCACHE's parent.
 
     A path outside that scratch is refused, and left out of the comparison between batches.
     """
     cache = fields["policy", "policy.GOCACHE"]
     scratch = PurePosixPath(cache).parent if isinstance(cache, str) and cache.startswith("/") else None
-    for name in SCRATCH_PATHS:
+    for name in driver.SCRATCH_PATHS:
         key = "policy", "policy." + name
         value = fields[key]
         if value is MISSING:
@@ -169,22 +165,22 @@ def same_toolchain(batches, driver, refusals):
     A batch that lacks a field is refused for that, and left out of that field's comparison.
     """
     recorded = [batch for batch in batches if "toolchain.json" in batch.records]
-    policy_names = list(dict.fromkeys([*driver.POLICY, *SCRATCH_PATHS, "CGO_ENABLED", "CC", "CXX"]))
+    policy_names = [*driver.POLICY, *driver.SCRATCH_PATHS, *driver.COMPILER_POLICY]
     for batch in recorded:
         policy = dig(batch.records["toolchain.json"], "policy")
         policy_names.extend(name for name in (policy if isinstance(policy, dict) else ()) if name not in policy_names)
     images = "; ".join(f"{batch.label} (" + ", ".join(
-        f"{name} {show(dig(batch.records['toolchain.json'], 'image', name))}" for name in IMAGE) + ")"
+        f"{name} {show(dig(batch.records['toolchain.json'], 'image', name))}" for name in driver.IMAGE) + ")"
         for batch in recorded)
     values = {}
     for batch in recorded:
         toolchain = batch.records["toolchain.json"]
-        fields = toolchain_fields(toolchain, policy_names)
+        fields = toolchain_fields(toolchain, policy_names, driver)
         lacking = [name for (_, name), value in fields.items() if value is MISSING]
-        lacking += ["image." + name for name in IMAGE if dig(toolchain, "image", name) is MISSING]
+        lacking += ["image." + name for name in driver.IMAGE if dig(toolchain, "image", name) is MISSING]
         if lacking:
             refusals.append(f"batch {batch.label}: toolchain.json lacks {', '.join(lacking)}")
-        scratch_relative(batch, fields, refusals)
+        scratch_relative(batch, fields, driver, refusals)
         values[batch.label] = fields
     for part, name in dict.fromkeys(key for fields in values.values() for key in fields):
         groups = {}
@@ -213,11 +209,7 @@ def observation(batch, slot, driver, refusals):
         for kind in driver.KINDS:
             seen[kind + " aggregate exit"] = summary["aggregate"][kind]["exit"]
             seen[kind + " exits"] = {module: exits[kind] for module, exits in summary["exits"].items()}
-            diagnostics = collections.Counter()
-            for module, unit in case["modules"].items():
-                for stream in ("stderr", "stdout"):
-                    diagnostics.update(driver.normalized(unit[kind][stream], module, case["worktree"]))
-            seen[kind + " normalized diagnostics"] = diagnostics
+            seen[kind + " normalized diagnostics"] = collections.Counter(driver.diagnostic_lines(case, kind))
         seen["coverage packages"] = collections.Counter(record["coverage"]["packages"])
         return seen
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
@@ -228,7 +220,7 @@ def observation(batch, slot, driver, refusals):
 
 def split_heads_agree(head, given, driver, refusals):
     """Each sub-batch of a split head measures its H and Arm1; the three measurements must agree."""
-    subs = [f"{head}-s{sequence}" for sequence in driver.SEQUENCES]
+    subs = driver.sub_batches(head)
     for slot in (f"{head}/H", f"{head}/Arm1"):
         seen = [(sub, observation(given[sub][0], slot, driver, refusals)) for sub in subs]
         if any(value is None for _, value in seen):
@@ -254,7 +246,7 @@ def cohort_form(pins, given, split_heads, driver, refusals):
     """
     whole, split = set(), set()
     for head in pins["heads"]:
-        subs = [f"{head}-s{sequence}" for sequence in driver.SEQUENCES]
+        subs = driver.sub_batches(head)
         present = [sub for sub in subs if sub in given]
         if head in given and present:
             refusals.append(f"head {head} is given both as batch {head} and as sub-batches {names(present)}; "
@@ -280,24 +272,30 @@ def cohort_form(pins, given, split_heads, driver, refusals):
 
 
 def union(batches, slots, known, whole, split, driver, refusals):
-    """Every slot and P''s listing is accounted in exactly one batch, but a split head's H and Arm1."""
+    """Every slot and P''s listing is accounted in exactly one batch, but a split head's H and Arm1.
+
+    Those two count only the batches that measured them, since each of the head's sub-batches must.
+    """
     members, holders = set(slots), collections.defaultdict(list)
+    measured_only = {f"{head}/{arm}" for head in split for arm in ("H", "Arm1")}
     for batch in batches:
         for slot, summary in batch.results().items():
+            state = dig(summary, "state")
             if slot not in members:
                 refusals.append(f"batch {batch.label}: results.json holds {slot}, which is no slot of the manifest")
-            elif dig(summary, "state") in ACCOUNTED:
-                holders[slot].append(batch.label)
+            elif state in ACCOUNTED:
+                if state == "measured" or slot not in measured_only:
+                    holders[slot].append(batch.label)
                 if batch.name in known and slot not in known[batch.name]:
                     refusals.append(f"batch {batch.label}: results.json accounts {slot}, which is no slot of "
                                     f"batch {batch.name}")
     for slot in slots:
         head = slot.split("/")[0]
-        if head in split and slot in (f"{head}/H", f"{head}/Arm1"):
-            subs = [f"{head}-s{sequence}" for sequence in driver.SEQUENCES]
+        if slot in measured_only:
+            subs = driver.sub_batches(head)
             if sorted(holders[slot]) != sorted(subs):
                 refusals.append(f"slot {slot} of split head {head} must be measured in each of its sub-batches "
-                                f"{names(subs)}; it is accounted in {names(holders[slot])}")
+                                f"{names(subs)}; it is measured in {names(holders[slot])}")
         elif head in whole or head in split:
             if not holders[slot]:
                 refusals.append(f"slot {slot} is accounted in no batch")
@@ -434,7 +432,7 @@ def judge(args, driver, split_heads):
         run, toolchain = batch.records.get("run.json"), batch.records.get("toolchain.json")
         entry = {"batch": batch.name, "directory": str(batch.directory),
                  "run_id": dig(run, "run_id"), "attempt": dig(run, "attempt")}
-        entry.update({name: dig(toolchain, "image", name) for name in IMAGE})
+        entry.update({name: dig(toolchain, "image", name) for name in driver.IMAGE})
         listed.append({name: None if value is MISSING else value for name, value in entry.items()})
     return listed, refusals
 

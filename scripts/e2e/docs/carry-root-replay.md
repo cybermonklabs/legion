@@ -86,7 +86,7 @@ Neither a stage nor `F` holds `.github/workflows`, so publishing them starts no 
 The rest of `P′`'s tree stays at its original paths for the public leak check.
 `P′` is a merge of the two pinned public commits `P0` and `main`.
 `S0` has only `P′` as parent and introduces no case.
-Each later stage has the previous stage as first parent and a nonempty batch of case commits as its remaining parents, sorted by slot ID, with at most 25 parents in total.
+Each later stage has the previous stage as first parent, then one or more case parents sorted by slot ID, with at most 25 parents in total.
 The producer's measured layout puts all `H` and `Arm1` run slots in `S1` and one module-fold case commit (`T_s(H)`, `Arm3_s`, or `T_s(P′)`) in each later stage in slot-ID order, making 52 stages including `S0` for the ten-head cohort.
 The driver does not require that grouping: it accepts any chain that meets the structural rules here, and checks no head boundary.
 `F` has exactly two parents, `[P′, Sk]`, so its first parent remains the pinned base and its publication fast-forwards `Sk`.
@@ -111,7 +111,7 @@ A slot that does not run publishes no commit and has no `stage_commit`; it stays
 `manifest.json` lists the 83 slots of a cohort: 10 `H`, 10 `Arm1`, 30 `T_s(H)`, 30 `Arm3_s` and 3 `T_s(P′)`.
 Each run slot holds its identity, `commit_sha`, `tree` and `stage_commit`, the stage of which its case commit is a direct parent.
 The top-level `chain` lists the stage commits newest first, `[Sk, …, S0]`.
-Every run case occurs exactly once across the stage batches and assignments, with no extra case parent.
+Every run case occurs exactly once across the stages' case parents and assignments, with no extra case parent.
 Each non-run slot holds the carry's refusal or its staged conflict, the pre-move control's conflicts, the native `git apply --3way` reference and the four R2 conditions, so the driver can judge the slot from the manifest alone.
 The manifest also names the producer commit, the producer's `tools/` tree, the harness hash and the pins the driver holds.
 It holds no Job name, bucket, host or build-machine path.
@@ -134,9 +134,9 @@ What is fixed here is the format above, which the driver checks, so a fixture th
    `F`'s root entries are `P′`'s root entries less `.github`, each with `P′`'s mode, kind and object ID, plus `manifest.json` as a `100644` blob, and nothing else.
    Only then does it read the stages, all of them through one `git cat-file --batch`, and every stage has exactly the same root without the manifest; a tree ID names one tree, so each distinct stage tree is listed once.
    Every run slot's `stage_commit` belongs to the chain and directly parents its `commit_sha`, which it checks from the stages alone before it reads the case commits through one more `git cat-file --batch`.
-   Each batch read frames every object by its declared size in bytes and keeps every parent header, a duplicate included.
+   Each `cat-file --batch` read frames every object by its declared size in bytes and keeps every parent header, a duplicate included.
    Every stage has at most 25 parents.
-   `S0` has only `P′` as parent; each later stage links to its predecessor as first parent and introduces a nonempty case batch.
+   `S0` has only `P′` as parent; each later stage links to its predecessor as first parent and introduces at least one case parent.
    The manifest has exactly the 83 slots, each once, and no case commit twice.
    Each stage's remaining parents equal exactly its assigned cases in slot-ID order, with no missing, duplicate or extra case or assignment.
    Each case commit's tree equals the slot's `tree`, and its own parents follow the table above.
@@ -199,7 +199,7 @@ A package that the root listing omits, a failed listing and a package error each
 |:---|:---|
 |`run.json`|the identity: the batch, the checkout's `HEAD`, the run and attempt, the fixture ref, `F`, the manifest's SHA-256, the producer commit, the chain and each stage's tree and parents, the fetch depth, and every case commit of the whole fixture with its tree, parents and stage|
 |`manifest.json`|the manifest as fetched|
-|`toolchain.json`, `setup.json`|the toolchain record and the setup commands, each batch read with the object IDs it was given on standard input|
+|`toolchain.json`, `setup.json`|the toolchain record and the setup commands, each `cat-file --batch` read with the object IDs it was given on standard input|
 |`cases/<slot>.json`|one case's full command records: argv, working directory, start, end, exit, complete stdout and stderr, the policy variables it ran under and its brackets|
 |`results.json`, `comparisons.json`, `coverage.json`|each case's class, state and failure, each pair's judgement, and each listing's coverage|
 |`timings.json`|each case's start, end and seconds, `df -k` of the job's scratch and the memory figures of the driver's own cgroup, written after the case and before the next starts|
@@ -216,7 +216,7 @@ A verdict is final for its head: the proof refuses an evidence directory that al
 
 `lib/carry-root-replay.test.ts` runs the real driver, from a copy placed under a temporary checkout, against a fixture it builds with plain git: staged commits and an index over small Go modules, with case commits of the layout above.
 It runs each of the fixture's eleven batches, each complete and passing with exactly its slots in order, and one sub-batch, and checks that the eleven batches account for every slot and `P′`'s listing exactly once.
-Its batches require the staged fixture and all case trees to be fetched from real Git objects, and one pinned head's message is multibyte UTF-8, so the batch reads must frame by bytes.
+Its batches require the staged fixture and all case trees to be fetched from real Git objects, and one pinned head's message is multibyte UTF-8, so the `git cat-file --batch` reads must frame by bytes.
 It holds a fixture that breaks each rule above, one at a time, run in a batch that holds the fault, failing by name: a wrong final parent shape, an empty, duplicate, unreadable or overlong chain, a changed stage tree, a broken first-parent link, a case on `S0`, an empty later stage, more than 25 stage parents, duplicate, extra, missing or unordered stage cases, an absent or wrong `stage_commit`, an extra, missing or changed root entry in `F`, a retained `.github` entry, a `manifest.json` that is not a `100644` blob, a case commit with the wrong parents, a tree that differs from the manifest, a wrong producer tools tree, an absent or unreachable ref, a duplicate or missing slot, an added conflict block, a refusal called not applicable, a false R2 condition, a split head whose root slot does not run, a missing provenance field, a changed diagnostic, an omitted package and a failed module acquisition read as an unchanged failure.
 An added conflict block of head 1 fails batch `pprime` too.
 With a memory reader that reads neither figure, a batch fails after its first case, whose record stays, and a batch whose case failed names that case's failure first and the memory failure after it.

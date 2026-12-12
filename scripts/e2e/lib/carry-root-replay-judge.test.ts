@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { batchSlots, object, present, put, sequences, strings } from "./carry-root-replay-fixture";
 
 type Json = Record<string, unknown>;
 // One batch's evidence directory before it is written: its JSON records by file name, each case
@@ -16,23 +17,6 @@ type Batch = {
 };
 type Verdict = { accepted: boolean; batches: Json[]; refusals: string[] };
 type Judged = { code: number; verdict: Verdict; text: string };
-
-function object(value: unknown): Json {
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    throw new Error("expected a JSON object");
-  return value as Json;
-}
-
-function strings(value: unknown): string[] {
-  if (!Array.isArray(value) || !value.every((item) => typeof item === "string"))
-    throw new Error("expected JSON strings");
-  return value;
-}
-
-function present<T>(value: T | null | undefined, what: string): T {
-  if (value === null || value === undefined) throw new Error(`missing ${what}`);
-  return value;
-}
 
 function digest(algorithm: "sha1" | "sha256", text: string): string {
   return createHash(algorithm).update(text).digest("hex");
@@ -59,7 +43,6 @@ const F = "b2".repeat(20);
 const X = "c3".repeat(20);
 const OTHER = "d4".repeat(20);
 const STAMP = "2026-12-12T10:00:00+00:00";
-const sequences = [1, 2, 3];
 const split = present(splitHeads[0], "a split head");
 const subs = sequences.map((sequence) => `${split}-s${sequence}`);
 // The batch table's order, in which the judge lists batches: heads, pprime, then sub-batches.
@@ -98,20 +81,6 @@ const manifestText = `${JSON.stringify(
   2
 )}\n`;
 const manifestSha = digest("sha256", manifestText);
-
-// A batch's labels in run order, as the driver's batch table holds them.
-function batchSlots(batch: string): string[] {
-  if (batch === "pprime") return ["pprime/original", ...sequences.map((each) => `pprime/s${each}`)];
-  const [pr, sequence] = batch.split("-s");
-  return [
-    `${pr}/H`,
-    `${pr}/Arm1`,
-    ...(sequence === undefined ? sequences : [Number(sequence)]).flatMap((each) => [
-      `${pr}/s${each}/T(H)`,
-      `${pr}/s${each}/Arm3`,
-    ]),
-  ];
-}
 
 // One batch's evidence as the driver writes it after a complete, passing run. Every case of the
 // split head carries one old `go vet` failure, whose path names the batch's own worktree, so only
@@ -421,11 +390,6 @@ function at(record: Json, ...path: string[]): Json {
   return path.reduce((value, key) => object(value[key]), record);
 }
 
-function put(path: string, text: string) {
-  mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(path, text);
-}
-
 // Writes each batch's evidence directory under the row's own directory, in the order given.
 function write(row: string, batches: Batch[]): string[] {
   return batches.map((batch, index) => {
@@ -531,7 +495,7 @@ describe("carry-root-replay-judge.py accepts a whole cohort and names each refus
     );
   });
 
-  test("accepts the eleven head and pprime batches", () => {
+  test("accepts the ten head batches and pprime", () => {
     const judged = run(write("accepted-whole", cohort(wholeCohort)));
     expect(judged.code, judged.text).toBe(0);
     expect(judged.verdict.refusals).toEqual([]);
@@ -721,6 +685,14 @@ describe("carry-root-replay-judge.py accepts a whole cohort and names each refus
     refusedWith(run(write("accounted-twice", batches)), [
       "batch 7722: results.json accounts 7733/s1/T(H), which is no slot of batch 7722",
       "slot 7733/s1/T(H) is accounted in 2 batches, 7722, 7733; each slot is accounted in exactly one",
+    ]);
+  });
+
+  test("refuses a sub-batch that reports its split head's H as accounted, not measured", () => {
+    const batches = cohort();
+    at(find(batches, `${subs[1]}`).records["results.json"] ?? {}, `${split}/H`).state = "accounted";
+    refusedWith(run(write("h-accounted", batches)), [
+      `slot ${split}/H of split head ${split} must be measured in each of its sub-batches ${subs.join(", ")}; it is measured in ${subs[0]}, ${subs[2]}`,
     ]);
   });
 
