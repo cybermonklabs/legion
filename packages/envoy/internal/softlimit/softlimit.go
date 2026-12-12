@@ -13,11 +13,10 @@
 // older than τ, the reading age, and a write that would carry the writer's unreflected bytes past
 // B_w, the most it may hold.
 //
-// A reading's age is measured on the writer's own monotonic clock from the instant the writer sent
-// its request, never from the answer's arrival, and divided by 1-ρ, where ρ is the declared rate
-// error of that clock: a clock that runs slow by ρ measures at least 1-ρ of the true time, so the age
-// the writer weighs is never younger than the true one. Go's time.Now carries the monotonic reading
-// and time.Since subtracts by it, so a step of the wall clock moves no age.
+// A reading's age is the time the writer's own monotonic clock has run since the instant the writer
+// sent its request, never since the answer's arrival: a reading exactly τ old is still valid, and
+// one older refuses. Go's time.Now carries the monotonic reading and time.Since subtracts by it, so a
+// step of the wall clock moves no age.
 //
 // A write is unreflected from its admission until a reading that started after its
 // acknowledgement (Write.Stored). A publication whose answer never came stays counted until it is
@@ -72,9 +71,6 @@ type Settings struct {
 	SoftLimit uint64
 	// ReadingAge is τ, the oldest reading a write may be admitted under.
 	ReadingAge time.Duration
-	// ClockRateError is ρ, the declared rate error of the writer's monotonic clock: at least 0 and
-	// below 1.
-	ClockRateError float64
 	// WriterBytes is B_w, the most unreflected bytes the writer holds.
 	WriterBytes uint64
 }
@@ -86,8 +82,6 @@ func (s Settings) Check() error {
 		return errors.New("softlimit: no soft limit S")
 	case s.ReadingAge <= 0:
 		return fmt.Errorf("softlimit: the reading age τ is %s, not above 0", s.ReadingAge)
-	case !(s.ClockRateError >= 0 && s.ClockRateError < 1):
-		return fmt.Errorf("softlimit: the clock rate error ρ is %v, not at least 0 and below 1", s.ClockRateError)
 	case s.WriterBytes == 0:
 		return errors.New("softlimit: no writer bytes B_w")
 	}
@@ -158,8 +152,8 @@ type Refusal struct {
 	Stream string
 	// Cause is ErrNoReading, ErrStaleReading, ErrWriterBytes or ErrSoftLimit.
 	Cause error
-	// Reading is the newest reading's bytes, and Age its age as the writer weighs it; both 0 with
-	// no reading. ReadErr is the error of the writer's last read, where it failed.
+	// Reading is the newest reading's bytes, and Age its age; both 0 with no reading. ReadErr is the
+	// error of the writer's last read, where it failed.
 	Reading uint64
 	Age     time.Duration
 	ReadErr error
@@ -186,8 +180,7 @@ func (r *Refusal) Unwrap() []error { return []error{ErrRefused, r.Cause} }
 type Fill struct {
 	Stream    string
 	SoftLimit uint64
-	// Read is whether the writer holds a reading; Bytes is its stored bytes, and Age its age as
-	// the writer weighs it.
+	// Read is whether the writer holds a reading; Bytes is its stored bytes, and Age its age.
 	Read  bool
 	Bytes uint64
 	Age   time.Duration
@@ -310,14 +303,10 @@ func (w *Writer) Unreflected() uint64 {
 	return w.unreflected
 }
 
-// ageLocked is the newest reading's age as the writer weighs it: the monotonic time since its
-// request was sent, divided by 1-ρ.
+// ageLocked is the newest reading's age: the time the writer's monotonic clock has run since its
+// request was sent.
 func (w *Writer) ageLocked() time.Duration {
-	elapsed := float64(time.Since(w.newest.sent)) / (1 - w.settings.ClockRateError)
-	if elapsed >= math.MaxInt64 {
-		return math.MaxInt64
-	}
-	return time.Duration(elapsed)
+	return time.Since(w.newest.sent)
 }
 
 // Admit admits a write of class whose stored size is size, and answers its Write, through which

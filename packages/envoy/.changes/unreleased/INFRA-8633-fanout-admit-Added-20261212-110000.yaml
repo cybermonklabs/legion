@@ -3,19 +3,20 @@ body: |-
   `internal/softlimit` is the one admission of a writer of a stream whose bytes above a soft limit
   are a reserve for settling writes. A `Writer` is one declared writer of one stream: it reads the
   stream's bytes from the stream's leader at least once a second, ages each reading on its own
-  monotonic clock from the instant it sent the request, divided by 1-ρ, and admits an ordinary
-  write only while its newest reading, its own unreflected bytes and the write's stored size with
-  NATS's stored-byte overhead (`StoredSize`) stay at or below the soft limit; a missing reading, one
-  older than the reading age and a write past its writer bytes are refused with a typed
-  `*softlimit.Refusal` (`softlimit.ErrRefused`). A write stays unreflected until a reading that
-  started after its acknowledgement, and a publication with no answer stays counted until its
-  retry under the same id takes its place or its writer reports its outcome. A settling write is
-  admitted from the reserve. `Fill` exports each stream's reading, which reaches the alert at the
-  soft limit. Fan-out's store admits every write into ENVOY_MAILBOXES and ENVOY_NOTIFICATIONS
-  through its owner's writer of that stream (`store.Config.Mailboxes` and `Notifications`, both
-  required): each fence creation and replacement settles from the reserve, so at a soft limit an
-  owner still refreshes its fences and a takeover still installs both, and each copy, marker and
-  copy stored again under a nonce is an ordinary write, but a sender notice's copy, which settles.
+  monotonic clock from the instant it sent the request, and admits an ordinary write only while
+  its newest reading, its own unreflected bytes and the write's stored size with NATS's
+  stored-byte overhead (`StoredSize`) stay at or below the soft limit; a missing reading, one older
+  than the reading age (one exactly that old is valid) and a write past its writer bytes are
+  refused with a typed `*softlimit.Refusal` (`softlimit.ErrRefused`). A write stays unreflected
+  until a reading that started after its acknowledgement, and a publication with no answer stays
+  counted until its retry under the same id takes its place or its writer reports its outcome. A
+  settling write is admitted from the reserve. `Fill` exports each stream's reading, which reaches
+  the alert at the soft limit. Fan-out's store admits every write into ENVOY_MAILBOXES and
+  ENVOY_NOTIFICATIONS through its owner's writer of that stream (`store.Config.Mailboxes` and
+  `Notifications`, both required): each fence creation and replacement settles from the reserve,
+  so at a soft limit an owner still refreshes its fences and a takeover still installs both, and
+  each copy, marker and copy stored again under a nonce is an ordinary write, but a sender notice's
+  copy, which settles.
 time: 2026-12-12T11:00:00Z
 custom:
     Issue: INFRA-8633

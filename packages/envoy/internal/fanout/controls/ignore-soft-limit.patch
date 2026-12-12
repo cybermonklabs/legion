@@ -6,7 +6,7 @@ It must fail TestPastTheMailboxSoftLimitFanoutStoresNoCopyMarkerOrFence:
 
 --- a/packages/envoy/internal/softlimit/softlimit.go
 +++ b/packages/envoy/internal/softlimit/softlimit.go
-@@ -370,8 +370,7 @@ func (w *Writer) refusalLocked(beside, size uint64) error {
+@@ -359,8 +359,7 @@ func (w *Writer) refusalLocked(beside, size uint64) error {
  		r.Cause = ErrStaleReading
  	case sum(beside, size) > w.settings.WriterBytes:
  		r.Cause = ErrWriterBytes

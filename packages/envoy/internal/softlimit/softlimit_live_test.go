@@ -26,9 +26,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// tableSettings are the bounds of the "Ordinary admission" table: S 1,000,000 B, τ 2 s, B_w 64 KiB
-// and ρ 0.01.
-var tableSettings = softlimit.Settings{SoftLimit: 1_000_000, ReadingAge: 2 * time.Second, ClockRateError: 0.01, WriterBytes: 64 << 10}
+// tableSettings are the bounds of the "Ordinary admission" table: S 1,000,000 B, τ 2 s and B_w
+// 64 KiB.
+var tableSettings = softlimit.Settings{SoftLimit: 1_000_000, ReadingAge: 2 * time.Second, WriterBytes: 64 << 10}
 
 // leader is a stream's leader as a logic row's writer reads it, in the row's synctest bubble: each
 // read answers the bytes the row set, delay after its request was sent.
@@ -161,22 +161,27 @@ func TestOrdinaryAdmissionDecidesEachCase(t *testing.T) {
 		}
 	})
 
-	logic("900,000 B sent 1.99 s ago by the monotonic clock: a write of 1 KiB is refused, ρ makes it older than τ", func(t *testing.T, l *leader, w *softlimit.Writer) {
+	logic("900,000 B sent 1.99 s ago by the monotonic clock: a write of 1 KiB is admitted", func(t *testing.T, l *leader, w *softlimit.Writer) {
 		l.set(900_000, 0)
 		read(t, w)
 		time.Sleep(1990 * time.Millisecond)
-		refuse(t, w, "write", 1<<10, softlimit.ErrStaleReading)
+		admit(t, w, "write", 1<<10)
+	})
 
-		// The same reading under a declared ρ of 0 is younger than τ.
-		exact := tableSettings
-		exact.ClockRateError = 0
-		w0, err := softlimit.New(native.MailboxStream, exact, l.read)
-		if err != nil {
-			t.Fatalf("softlimit.New: %v", err)
+	logic("900,000 B sent exactly τ ago: a write of 1 KiB is admitted, the reading still valid", func(t *testing.T, l *leader, w *softlimit.Writer) {
+		l.set(900_000, 0)
+		read(t, w)
+		time.Sleep(tableSettings.ReadingAge)
+		admit(t, w, "write", 1<<10)
+	})
+
+	logic("900,000 B sent just past τ ago: a write of 1 KiB is refused, older than τ", func(t *testing.T, l *leader, w *softlimit.Writer) {
+		l.set(900_000, 0)
+		read(t, w)
+		time.Sleep(tableSettings.ReadingAge + time.Nanosecond)
+		if r := refuse(t, w, "write", 1<<10, softlimit.ErrStaleReading); r.Age != tableSettings.ReadingAge+time.Nanosecond {
+			t.Fatalf("the refusal weighs a reading %s old, want %s", r.Age, tableSettings.ReadingAge+time.Nanosecond)
 		}
-		read(t, w0)
-		time.Sleep(1990 * time.Millisecond)
-		admit(t, w0, "write", 1<<10)
 	})
 
 	logic("990,000 B with 9,000 B unreflected: a write of 2,000 B with overhead is refused, over S", func(t *testing.T, l *leader, w *softlimit.Writer) {

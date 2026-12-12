@@ -46,8 +46,8 @@ const softLimit = 64 << 10
 
 // adapterSettings are the bounds of each writer of the adapter tests: softLimit, a reading age
 // ten times the second between the reads Run makes, so a slow read of a loaded machine refuses
-// nothing, the clock rate error of the table's rows, and writer bytes of 64 KiB.
-var adapterSettings = softlimit.Settings{SoftLimit: softLimit, ReadingAge: 10 * time.Second, ClockRateError: 0.01, WriterBytes: 64 << 10}
+// nothing, and writer bytes of 64 KiB.
+var adapterSettings = softlimit.Settings{SoftLimit: softLimit, ReadingAge: 10 * time.Second, WriterBytes: 64 << 10}
 
 // contextCap is the context cap the copy writers keep.
 const contextCap = 8
