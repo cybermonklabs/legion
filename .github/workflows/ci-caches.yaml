@@ -606,6 +606,107 @@ jobs:
           KEY: ${{ steps.vet-cache.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "$FAMILY-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
+  # Scratch only (INFRA-8855 row F1), never on a pull request: envoy-go-build's darwin vet the way
+  # the pull request that declares it runs it (--run_under=//bazel/tools:with_tools, the target's
+  # LEGION_GO_BUILD_CACHE=job, so the wrapper adds -trimpath -count=1), read in this run right
+  # after envoy-darwin-vet saved both families, before the repository's cache eviction can take
+  # them. Legs: the -trimpath family (positive), no cache (cold), the native family (negative
+  # control, which must be as cold as the cold leg). Its steps are envoy-go-build's checkout,
+  # setup-go, go-envoy restore, setup-bazel and vet step, with GOFLAGS=-x passed to the test so the
+  # log names each compile and vet, and the job's working-set count around the vet.
+  f1-vet:
+    needs: envoy-darwin-vet
+    if: (inputs.only || 'all') == 'all'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: positive, family: go-envoy-darwin-vet-trimpath, cache: go-build-darwin-trimpath }
+          - { leg: cold, family: '', cache: go-build-cold }
+          - { leg: negative, family: go-envoy-darwin-vet, cache: go-build-darwin }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
+      - id: vet-cache
+        if: matrix.family != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/${{ matrix.cache }}
+          key: ${{ matrix.family }}-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ matrix.family }}-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go-build
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          export-go-env: 'true'
+      - name: Mark the vet cache's entries unused until the vet uses them
+        env:
+          GOCACHE: ${{ runner.temp }}/${{ matrix.cache }}
+          KEY: ${{ steps.vet-cache.outputs.cache-matched-key }}
+        run: |
+          mkdir -p "$GOCACHE"
+          echo "F1 leg ${{ matrix.leg }}: restored key '${KEY:-none}'"
+          .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/f1-working-set"
+      - name: Vet envoy for darwin, its tagged tests included
+        env:
+          GOCACHE: ${{ runner.temp }}/${{ matrix.cache }}
+        uses: ./.github/actions/bazel-test
+        with:
+          workflow: ${{ job.workflow_file_path }}
+          job: envoy-go-build
+          unit: vet-darwin
+          flags: --test_timeout=1800 --run_under=//bazel/tools:with_tools --test_env=GOFLAGS=-x
+      - name: Record the leg's restored key, seconds and compile count
+        if: always()
+        env:
+          GOCACHE: ${{ runner.temp }}/${{ matrix.cache }}
+          KEY: ${{ steps.vet-cache.outputs.cache-matched-key }}
+          LEG: ${{ matrix.leg }}
+        run: |
+          .github/scripts/go-cache-working-set.sh end "$RUNNER_TEMP/f1-working-set" || true
+          dir="$RUNNER_TEMP/bazel-test/envoy-go-build-vet-darwin-1"
+          log=$(find "$dir" -name test.log -path '*go_vet_darwin*' | head -n 1)
+          bep="$dir/bep.json"
+          seconds=$(jq -r 'select(.testResult) | .testResult.testAttemptDuration // ((.testResult.testAttemptDurationMillis | tonumber) / 1000 | tostring)' "$bep" 2>/dev/null | head -n 1)
+          compiles=$(grep -c 'pkg/tool/[^/ ]*/compile ' "$log" || true)
+          vets=$(grep -c 'pkg/tool/[^/ ]*/vet ' "$log" || true)
+          printf 'F1 leg=%s key=%s passed_in=%s compiles=%s vets=%s\n' \
+            "$LEG" "${KEY:-none}" "${seconds:-unknown}" "$compiles" "$vets" | tee -a "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/f1-out"
+          cp -R "$dir" "$RUNNER_TEMP/f1-out/" 2>/dev/null || true
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: f1-vet-${{ matrix.leg }}
+          path: ${{ runner.temp }}/f1-out
+          include-hidden-files: true
+          if-no-files-found: ignore
+
   # go-envoy-linux-vet: the envoy module's linux vet, in a build cache directory of its own, on
   # ubuntu-24.04, envoy-go-build's runner.
   envoy-linux-vet:
