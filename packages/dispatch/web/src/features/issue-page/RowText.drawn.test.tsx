@@ -13,7 +13,7 @@ import { NOTHING_PUBLISHED, ReferenceNamesProvider } from "../refs/reference-nam
 import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
-import { RowText } from "./RowText";
+import { RowText, withoutDirectiveLines } from "./RowText";
 import { AppProviders } from "./slots/stage-fixtures";
 
 /**
@@ -24,6 +24,38 @@ import { AppProviders } from "./slots/stage-fixtures";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
+});
+
+test("directive removal keeps colon lines inside fenced code", () => {
+  const code = "```text\n:::requirement{#example}\n:::\n```\n";
+  expect(withoutDirectiveLines(code)).toBe(code);
+});
+
+test("directive removal drops a block's opening and closing lines and leaves no blank line", () => {
+  expect(withoutDirectiveLines("Before.\n\n:::note\nInside.\n:::\n")).toBe("Before.\n\nInside.\n");
+});
+
+test("a row draws a refused block's words without its source lines", async () => {
+  const text = "Before.\n\n:::note\nInside.\n:::\n";
+  for (const tree of [undefined, displayTree(text)]) {
+    const { unmount, view } = renderRowText(<RowText markdown={text} tree={tree} />);
+    try {
+      await waitFor(() => expect(view.container.textContent).toContain("Inside."));
+      expect(view.container.textContent).not.toContain(":::");
+    } finally {
+      unmount();
+    }
+  }
+});
+
+test("a row keeps a literal colon line that no directive opens", async () => {
+  const { unmount, view } = renderRowText(<RowText markdown={"Before.\n\n\\:::\n"} />);
+  try {
+    await waitFor(() => expect(view.container.textContent).toContain("Before."));
+    expect(view.container.textContent).toContain(":::");
+  } finally {
+    unmount();
+  }
 });
 
 /** The page's own `issue` scope, which every one of the outline's keys is registered in. */

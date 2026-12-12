@@ -156,6 +156,35 @@ test("both event views name the closed pull request and why Dispatch closed it",
   }
 });
 
+test("both event views explain attribution moves and keep retained events readable", () => {
+  for (const reason of [undefined, 'the body\'s trailer "Dispatch: CORE-2"']) {
+    for (const endpoints of [
+      { from: "CORE-1", to: "CORE-2" },
+      { from: null, to: "CORE-2" },
+      { from: "CORE-1", to: null },
+    ]) {
+      const moved: Extract<DispatchEvent, { type: "issue.pull_request_attribution_changed" }> = {
+        ...closedPullRequest,
+        actor: { kind: "system", id: "delivery-attribution" },
+        type: "issue.pull_request_attribution_changed",
+        payload: {
+          repo: "acme/widgets",
+          number: 42,
+          url: "https://github.com/acme/widgets/pull/42",
+          ...endpoints,
+          source: "title_body",
+          ...(reason === undefined ? {} : { reason }),
+        },
+      };
+      const movement = `from ${endpoints.from ?? "no issue"} to ${endpoints.to ?? "no issue"}, decided by title_body${reason === undefined ? "" : `: ${reason}`}`;
+      expect(eventDescription(moved)).toEqual([`Pull request acme/widgets#42 moved ${movement}`]);
+      expect(activityDescription(moved)).toEqual([
+        `moved pull request acme/widgets#42 ${movement}`,
+      ]);
+    }
+  }
+});
+
 test("a close line's link holds its label's characters as they are, and an unsafe URL is plain text", () => {
   const closed = {
     ...closedPullRequest,
@@ -755,6 +784,7 @@ test.each([
     project: "ACME",
     labels: [],
     blocked_by: [],
+    needs: [],
     external_links: [],
     claim: null,
     components: {

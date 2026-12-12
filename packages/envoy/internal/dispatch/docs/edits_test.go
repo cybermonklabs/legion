@@ -547,7 +547,7 @@ func TestApplyOperationInsertsParagraphAfterTableContainingCellAnchor(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "| Key | Value |\n| --- | --- |\n| A10 | old |\n\nInserted paragraph\n\nAfter.\n"
+	const want = "| Key | Value |\n| --- | ----- |\n| A10 | old   |\n\nInserted paragraph\n\nAfter.\n"
 	if markdown != want {
 		t.Fatalf("paragraph after cell anchor = %q, want %q", markdown, want)
 	}
@@ -3309,18 +3309,21 @@ func TestAListMarkerSelectionEdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := applyAlone(tree, model.EditOp{Op: "replace", Find: "- ship now", With: "- shipped"})
-	if err != nil || !strings.Contains(render(t, out), "- shipped") || !strings.Contains(render(t, out), "ship now\n") {
+	if err != nil || !strings.Contains(render(t, out), "* shipped") || !strings.Contains(render(t, out), "ship now\n") {
 		t.Fatalf("list-marker find beside an exact paragraph match = %v, want the item replaced", err)
 	}
 	// Item text that opens with punctuation like a marker's is the item's text.
-	for find, with := range map[string]string{"- -2 degrees": "- -3 degrees", "1. 1.2 release": "1. 1.3 release"} {
+	for _, row := range []struct{ find, with, written string }{
+		{"- -2 degrees", "- -3 degrees", "* -3 degrees"},
+		{"1. 1.2 release", "1. 1.3 release", "1. 1.3 release"},
+	} {
 		tree, err := parseInput("- -2 degrees\n\n1. 1.2 release\n")
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, err := applyAlone(tree, model.EditOp{Op: "replace", Find: find, With: with})
-		if err != nil || !strings.Contains(render(t, out), with) {
-			t.Fatalf("replace %q with %q = %v, want the item's text replaced", find, with, err)
+		out, err := applyAlone(tree, model.EditOp{Op: "replace", Find: row.find, With: row.with})
+		if err != nil || !strings.Contains(render(t, out), row.written) {
+			t.Fatalf("replace %q with %q = %v, want the item's text replaced", row.find, row.with, err)
 		}
 	}
 	// A find whose markup matched an unchecked item's text selected nothing by its checked box,

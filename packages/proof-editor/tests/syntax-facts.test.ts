@@ -498,3 +498,66 @@ test("recording inline source facts changes neither documents nor syntax apart f
     );
   }
 });
+
+test("HTML text attempts keep their native ranges before rollback", async () => {
+  expect(await inlineSourceOf("<span", "htmlTextAttempt")).toContainEqual({
+    type: "htmlTextAttempt", start: 0, end: 5, closed: false,
+  });
+  expect(await inlineSourceOf("<span>x", "htmlTextAttempt")).toContainEqual({
+    type: "htmlTextAttempt", start: 0, end: 6, closed: true,
+  });
+  expect(await inlineSourceOf("`<span`", "htmlTextAttempt")).toEqual([]);
+});
+
+test("autolink attempts keep their native ranges before rollback", async () => {
+  expect(await inlineSourceOf("<https:", "autolinkAttempt")).toContainEqual({
+    type: "autolinkAttempt", start: 0, end: 7, closed: false,
+  });
+  expect(await inlineSourceOf("<https://example.com>", "autolinkAttempt")).toContainEqual({
+    type: "autolinkAttempt", start: 0, end: 21, closed: true,
+  });
+  expect(await inlineSourceOf("`<https:`", "autolinkAttempt")).toEqual([]);
+});
+
+test("an image start attempt keeps its bang only when it fails", async () => {
+  expect(await inlineSourceOf("!", "imagePrefix")).toContainEqual({
+    type: "imagePrefix", start: 0, end: 1,
+  });
+  expect(await inlineSourceOf("![a](b)", "imagePrefix")).toEqual([]);
+  expect(await inlineSourceOf("\\!", "imagePrefix")).toEqual([]);
+});
+
+test("container facts visit recorded lines rather than sparse line-number holes", () => {
+  const processor = unified().use(remarkParse).use(remarkSyntaxFacts).freeze();
+  const handler = processor.data().fromMarkdownExtensions?.at(-1)?.exit?.gfmFootnoteDefinitionLabel;
+  if (handler === undefined) throw new Error("the footnote-label fact handler was not installed");
+  const sparse: (number | undefined)[] = [];
+  sparse[1_000_003] = 71;
+  sparse[50] = 0;
+  sparse[1_000_002] = undefined;
+  sparse[1_000_001] = 23;
+  let inspected = 0;
+  const recorded = new Proxy(sparse, {
+    get(target, key, receiver) {
+      if (typeof key === "string" && /^\d+$/.test(key)) inspected += 1;
+      return Reflect.get(target, key, receiver);
+    },
+    has(target, key) {
+      if (typeof key === "string" && /^\d+$/.test(key)) inspected += 1;
+      return Reflect.has(target, key);
+    },
+  });
+  const node: { type: string; data?: SyntaxFacts } = { type: "footnoteDefinition" };
+  const point = { column: 1, line: 1, offset: 0 };
+  handler.call(
+    {
+      data: {},
+      stack: [node],
+      tokenStack: [[{ type: "gfmFootnoteDefinition", _contentStarts: recorded, _contentColumns: recorded }, undefined]],
+    } as unknown as ThisParameterType<typeof handler>,
+    { type: "gfmFootnoteDefinitionLabel", start: point, end: point }
+  );
+  expect(node.data?.contentStarts).toEqual([0, 23, 71]);
+  expect(node.data?.contentColumns).toEqual([0, 23, 71]);
+  expect(inspected).toBeLessThanOrEqual(2 * Object.keys(sparse).length);
+});

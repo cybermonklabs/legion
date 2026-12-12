@@ -1,129 +1,45 @@
 package pmdoc
 
 import (
+	"context"
 	"fmt"
-	"slices"
-	"strings"
 )
 
-// codePipesOutOfCode is nodes, a table cell's inline content, with each `|` its code holds after an
-// odd run of backslashes taken out of the code: the code before it ends there, and the `|` is text
-// under the code's other marks, so every character stays and that one loses its code mark. It also
-// returns the text of each code span that held one, once a span and in order, or none when none
-// does and nodes are returned as they are. A code span is the code-marked text nodes written in
-// one: one after another under the same visible marks, so the backslashes before a `|` can end the
-// node before it.
-//
-// A table row is split into cells before inline parsing, so in a cell the serializer writes a `|`
-// as `\|`, in code too, where the reader takes the backslash out; one after an even run of
-// backslashes ends the cell; and a backslash escapes nothing in code. So code holding `\|` has no
-// spelling in a cell: written `\\|`, the cell ends between the backslashes and the `|`. Taken out
-// of the code, the `|` is text, which the serializer writes `\|` after the code's closing backtick.
-func codePipesOutOfCode(nodes []*Node) ([]*Node, []string) {
-	if !slices.ContainsFunc(nodes, func(node *Node) bool {
-		if strings.IndexByte(node.Text, '|') < 0 {
-			return false
-		}
-		_, code := codeSpanMarks(node)
-		return code
-	}) {
-		return nodes, nil
-	}
-	var out []*Node
-	var held []string
-	run, opens, heldOpens := 0, -1, -1
-	var marks []Mark
-	for index, node := range nodes {
-		written, code := codeSpanMarks(node)
-		if !code {
-			run, opens = 0, -1
-			if out != nil {
-				out = append(out, node)
-			}
-			continue
-		}
-		if opens < 0 || !marksEqual(written, marks) {
-			run, opens, marks = 0, index, written
-		}
-		from := 0
-		for at := range len(node.Text) {
-			char := node.Text[at]
-			if char == '|' && run%2 == 1 {
-				if out == nil {
-					out = append(make([]*Node, 0, len(nodes)+2), nodes[:index]...)
-				}
-				if heldOpens != opens {
-					held, heldOpens = append(held, codeSpanText(nodes, opens, marks)), opens
-				}
-				if at > from {
-					out = append(out, &Node{Type: "text", Text: node.Text[from:at], Marks: node.Marks})
-				}
-				out = append(out, &Node{Type: "text", Text: "|", Marks: withoutMark(slices.Clone(node.Marks), "inlineCode")})
-				from = at + 1
-			}
-			if char == '\\' {
-				run++
-			} else {
-				run = 0
-			}
-		}
-		switch {
-		case out == nil:
-		case from == 0:
-			out = append(out, node)
-		case from < len(node.Text):
-			out = append(out, &Node{Type: "text", Text: node.Text[from:], Marks: node.Marks})
-		}
-	}
-	if out == nil {
-		return nodes, nil
-	}
-	return out, held
-}
-
-func codeSpanMarks(node *Node) ([]Mark, bool) {
-	if node.Type != "text" || !HasMark(node, "inlineCode") {
-		return nil, false
-	}
-	return visibleMarks(node.Marks), true
-}
-
-func codeSpanText(nodes []*Node, opens int, marks []Mark) string {
-	var text strings.Builder
-	for _, node := range nodes[opens:] {
-		if written, code := codeSpanMarks(node); !code || !marksEqual(written, marks) {
-			break
-		}
-		text.WriteString(node.Text)
-	}
-	return text.String()
-}
-
 // TableCodePipes is each code span, in a cell of a table in block, a document-level block, whose
-// text holds a `|` after an odd run of backslashes, which no markdown of a cell writes
-// (codePipesOutOfCode), in document order: a cell holding two such spans is in it twice. A write a
-// caller makes that adds one is refused with it (TableCodePipe.Error); a browser edit holding one
-// is stored with the `|` written after the code (engineTables). The error is a panic (ErrPanic)
-// walking the tree, this package's bug.
+// text holds a `|` after an odd run of backslashes, which no markdown of a cell writes, in document
+// order: a cell holding two such spans is in it twice. The editor's writer owns that cell grammar,
+// so the facts come from its predicate over the unexpanded tree, where row and column are the
+// indexes table edits take. Anchor marks are stripped first because they split no written code.
 func TableCodePipes(block *Node) (cells []TableCodePipe, err error) {
 	defer recoverPanic(&cells, &err, "finding code a table cell cannot write")
+	var tables []*Node
 	Walk(block, func(node *Node) bool {
-		if node.Type != "table" {
-			return true
-		}
-		for rowIndex, row := range node.Children {
-			for column, cell := range row.Children {
-				if len(cell.Children) != 1 {
-					continue
-				}
-				_, held := codePipesOutOfCode(cell.Children[0].Children)
-				for _, code := range held {
-					cells = append(cells, TableCodePipe{Table: node, Row: rowIndex, Column: column, Code: code})
-				}
-			}
+		if node.Type == "table" {
+			tables = append(tables, node)
 		}
 		return true
 	})
+	if len(tables) == 0 {
+		return nil, nil
+	}
+	raw, err := (&Node{Type: "doc", Children: []*Node{StripAnchorMarks(block)}}).JSON()
+	if err != nil {
+		return nil, err
+	}
+	e, err := engine()
+	if err != nil {
+		return nil, err
+	}
+	facts, err := e.TableCodePipes(context.Background(), raw)
+	if err != nil {
+		return nil, err
+	}
+	for _, fact := range facts {
+		if fact.Table < 0 || fact.Table >= len(tables) {
+			return nil, fmt.Errorf("pmdoc: the engine named table %d of %d", fact.Table, len(tables))
+		}
+		cells = append(cells, TableCodePipe{Table: tables[fact.Table], Row: fact.Row, Column: fact.Column, Code: fact.Code})
+	}
 	return cells, nil
 }
 

@@ -141,9 +141,8 @@ func writtenFootnoteLabels(labels []string) []string {
 // engineTables is node with each table it holds laid out on spans, the document's budget of the
 // empty cells spans add, as tableSpans.grid lays it out: each cell a span covers written empty, the
 // header as wide as the widest row, and every cell spanning one column and one row, so the
-// serializer writes the grid as it stands and adds no cell of its own. A `|` a cell's code holds
-// after an odd run of backslashes, which no cell's Markdown writes as code, is taken out of the
-// code as text (codePipesOutOfCode). Subtrees holding no table are node's own.
+// serializer writes the grid as it stands and adds no cell of its own. Subtrees holding no table
+// are node's own.
 func engineTables(node *Node, spans *tableSpans) *Node {
 	if node.Type == "table" && len(node.Children) > 0 {
 		grid, _ := spans.grid(node)
@@ -157,22 +156,12 @@ func engineTables(node *Node, spans *tableSpans) *Node {
 		for index, row := range node.Children {
 			cells := make([]*Node, len(grid[index]))
 			for at, cell := range grid[index] {
-				attrs := cell.Attrs
-				core := attrsOf[TableCellAttrs](attrs.Core)
-				children := cell.Children
-				changed := core.Colspan != Some(1.0) || core.Rowspan != Some(1.0)
-				if changed {
+				core := attrsOf[TableCellAttrs](cell.Attrs.Core)
+				if core.Colspan != Some(1.0) || core.Rowspan != Some(1.0) {
+					attrs := cell.Attrs
 					core.Colspan, core.Rowspan = Some(1.0), Some(1.0)
 					attrs.Core = core
-				}
-				if len(children) == 1 {
-					if inline, held := codePipesOutOfCode(children[0].Children); held != nil {
-						children = []*Node{{Type: children[0].Type, Attrs: children[0].Attrs, Children: inline}}
-						changed = true
-					}
-				}
-				if changed {
-					cells[at] = &Node{Type: cell.Type, Attrs: attrs, Marks: cell.Marks, Children: children}
+					cells[at] = &Node{Type: cell.Type, Attrs: attrs, Marks: cell.Marks, Children: cell.Children}
 				} else {
 					cells[at] = cell
 				}

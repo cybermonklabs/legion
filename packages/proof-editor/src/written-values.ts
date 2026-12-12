@@ -41,7 +41,10 @@ const SHORTCUT = /^[^\t\n\r "#'.<=>`}]+$/;
 // by the spelling `typedBlockIdAttribute` in packages/contracts/src/dispatch-block-ref.ts writes.
 const ID_SHORTCUT = /^[^\t\n\r "#&'.<=>`}]+$/;
 const REFERENCES: Readonly<Record<string, string>> = {
-  "&": "&amp;", '"': "&#x22;", "\n": "&#xA;", "\r": "&#xD;",
+  "&": "&amp;",
+  '"': "&#x22;",
+  "\n": "&#xA;",
+  "\r": "&#xD;",
 };
 
 /** A directive attribute's value, encoded from its original characters in one pass. In contrast
@@ -66,7 +69,8 @@ const containerDirective: Handle = (node, parent, state, info) => {
         (SHORTCUT.test(item) ? shortcuts : quoted).push(item);
       }
       if (shortcuts.length > 0) parts.push(`.${shortcuts.map(quotedValue).join(".")}`);
-      if (quoted.length > 0 && quoted.join(" ") !== "") parts.push(`class="${quotedValue(quoted.join(" "))}"`);
+      if (quoted.length > 0 && quoted.join(" ") !== "")
+        parts.push(`class="${quotedValue(quoted.join(" "))}"`);
     }
     for (const [name, value] of Object.entries(attributes)) {
       if (name === "id" || name === "class" || typeof value !== "string") continue;
@@ -122,7 +126,13 @@ const list: Handle = (node, parent, state, info) => {
 };
 
 const extension: Options = {
-  handlers: { containerDirective, list, ...writtenFootnoteHandlers, ...codeSpanHandlers, ...quotedListSpacingHandlers },
+  handlers: {
+    containerDirective,
+    list,
+    ...writtenFootnoteHandlers,
+    ...codeSpanHandlers,
+    ...quotedListSpacingHandlers,
+  },
   join: [tableContinuationJoin, quotedListSpacingJoin],
   unsafe: [
     // A `<` in a destination written raw is escaped: a leading one would open an angle-bracket
@@ -130,7 +140,13 @@ const extension: Options = {
     { character: "<", inConstruct: "destinationRaw" },
     { character: "\r", inConstruct: ["phrasing", "titleQuote", "titleApostrophe"] },
     // GFM's protocol tokenizer is case-insensitive; its upstream unsafe pattern only covers ps.
-    { character: ":", before: "[PS]", after: "\\/", inConstruct: "phrasing", notInConstruct: ["autolink", "link", "image", "label"] },
+    {
+      character: ":",
+      before: "[PS]",
+      after: "\\/",
+      inConstruct: "phrasing",
+      notInConstruct: ["autolink", "link", "image", "label"],
+    },
   ],
 };
 

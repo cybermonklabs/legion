@@ -1052,6 +1052,58 @@ func TestTheReferencesReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(t *tes
 	})
 }
 
+// A pin to a version an earlier writer stored in its own spelling reads its containers from the
+// parse of that version's markdown as a pin to a version this writer stored does: here a paragraph
+// of two lines in a quote in a list item, at a version older than the parent tuples' history
+// (putBlocksBeforeTheStore), whose markdown writes its list item's marker `-`, where this writer
+// writes `*`, as main's renderer wrote it. The pin answers its twin's tree, one paragraph whose
+// call is a footnote reference, and not the tree of its stored text alone, a paragraph and then a
+// quote. The ranges of that version's nested blocks come from the places its parse read them at,
+// which no writing of the parse back to its markdown has to give byte for byte.
+func TestAPinToAVersionInAnEarlierWritersSpellingReadsItsContainersFromItsParse(t *testing.T) {
+	t.Parallel()
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createReferenceAPIIssue(t, handler, "CORE")
+	const words = "gannet"
+	row := blockInContainers{name: "a paragraph of two lines in a quote in a list item",
+		opener: "- The " + words + " outer item.\n\n  > ", prefix: "  > ", follows: "Its second line calls",
+		bare: "The " + words + " quoted paragraph opens.\\\nIts second line calls[^1] the note."}
+	placed := uploadBlocksInContainers(t, handler, database, issue.Key, words, []blockInContainers{row})
+	node := func(t *testing.T, reference string) graphNodeRead {
+		t.Helper()
+		return decodeBody[graphReferencesRead](t, treesRequest(t, handler,
+			"/api/v1/references?"+url.Values{"to": {reference}}.Encode(), true)).Node
+	}
+	twin := node(t, placed.twins[0])
+	if twin.Text != row.bare || twin.TextTree == nil {
+		t.Fatalf("the twin's node is %#v, want its text %q with its text_tree", twin.GraphNode, row.bare)
+	}
+	putBlocksBeforeTheStore(t, database, placed.document.ID)
+	if version := editIssueDocument(t, handler, issue.Key, placed.document.Slug, []map[string]any{
+		{"op": "replace", "find": "The " + words + " outer item.", "with": "The " + words + " outer item once more."},
+	}); version.Number != 2 {
+		t.Fatalf("the edit wrote version %d, want 2", version.Number)
+	}
+	requireParentsAfterVersionOne(t, database, placed.document.ID)
+	written := versionText(t, database, placed.document.ID, 1)
+	earlier, wroteStar := strings.CutPrefix(written, "* ")
+	if !wroteStar || !strings.Contains(earlier, row.stored()) {
+		t.Fatalf("version 1 stores %q, want this writer's `* ` before the outer item and the block's stored text %q", written, row.stored())
+	}
+	earlier = "- " + earlier
+	if _, err := database.Pool.Exec(context.Background(), `update artifact_versions set markdown = $2 where artifact_id = $1 and number = 1`,
+		placed.document.ID, earlier); err != nil {
+		t.Fatalf("store version 1 in the earlier writer's spelling: %v", err)
+	}
+	pin := node(t, placed.blocks[0]+"@v1").Pin
+	if pin == nil || pin.Version != 1 || pin.Text != row.stored() || pin.State != "unchanged" || pin.TextTree == nil {
+		t.Fatalf("the node of %s@v1 carries the pin %#v, want version 1's stored text %q, unchanged since, with its text_tree",
+			placed.blocks[0], pin, row.stored())
+	}
+	requireTreeWithoutPrefix(t, "the pin's text_tree", row, json.RawMessage(pin.TextTree), json.RawMessage(twin.TextTree), false)
+}
+
 // putBlocksBeforeTheStore puts the blocks of document artifactID back in the shape a release
 // before the node and tuple store left them in, as refs' unwriteTheStore does: no row of
 // document_blocks or block_refs names a node or a parent block, and the store holds neither the
@@ -1127,7 +1179,7 @@ func listCallingTheNoteInAListItem(words, row, name string) blockInContainers {
 		read[index], written[index] = calls+" the note.", calls+"[^1] the note."
 	}
 	return blockInContainers{name: name, opener: "- The " + words + " outer item of " + row + ".\n  ", prefix: "  ",
-		items: read, bare: "- " + strings.Join(written, "\n- ")}
+		items: read, bare: "* " + strings.Join(written, "\n* ")}
 }
 
 // requireLatestVersionOneWithNoParents fails unless the latest version of document artifactID is

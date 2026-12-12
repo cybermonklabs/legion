@@ -40,5 +40,13 @@ func (*Engine) WriteAttributes(context.Context, string, []WrittenAttribute) (str
 	return "", ErrUnavailable
 }
 
+func (*Engine) WithoutHTMLComments(context.Context, string) (HTMLCommentResult, error) {
+	return HTMLCommentResult{}, ErrUnavailable
+}
+
+func (*Engine) TableCodePipes(context.Context, json.RawMessage) ([]TableCodePipeFact, error) {
+	return nil, ErrUnavailable
+}
+
 // Close does nothing.
 func (*Engine) Close() {}

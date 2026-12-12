@@ -377,6 +377,33 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..f01650fc70ec23c25b2c44acbbb3d3ec
  }
  
  /**
+diff --git a/dev/lib/autolink.js b/dev/lib/autolink.js
+index b951120f88df46eeb96aa1137ca85fd6d8de3f6b..c6c3687389cfdb0a088c013970341bf8f19f9a66 100644
+--- a/dev/lib/autolink.js
++++ b/dev/lib/autolink.js
+@@ -25,6 +25,22 @@ export const autolink = {name: 'autolink', tokenize: tokenizeAutolink}
+  * @type {Tokenizer}
+  */
+ function tokenizeAutolink(effects, ok, nok) {
++  const self = this
++  const startOffset = self.now().offset
++  const accepted = ok
++  const rejected = nok
++  ok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('autolinkAttempt', {
++      start: startOffset, end: self.now().offset, closed: true
++    })
++    return accepted(code)
++  }
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('autolinkAttempt', {
++      start: startOffset, end: self.now().offset, closed: false
++    })
++    return rejected(code)
++  }
+   let size = 0
+ 
+   return start
 diff --git a/dev/lib/code-text.js b/dev/lib/code-text.js
 index 0f4096f7ba7d24f5e6e82cb31b55aaf7df80acd4..59170df2ed04dc160c14979a1d1e496c9fa63796 100644
 --- a/dev/lib/code-text.js
@@ -439,6 +466,32 @@ index ac7df7d79141514367f4b124db8f3076cebcd43d..c9f3f04f0447cdec6e48f93b3daf2ffd
        return ok(code)
      }
  
+diff --git a/dev/lib/html-text.js b/dev/lib/html-text.js
+index 386199fd79f026cae0c05ea860be519a47dc6960..e2b411132e8944fb70019ccf42d31dd5328b2b3e 100644
+--- a/dev/lib/html-text.js
++++ b/dev/lib/html-text.js
+@@ -29,6 +29,21 @@ export const htmlText = {name: 'htmlText', tokenize: tokenizeHtmlText}
+  */
+ function tokenizeHtmlText(effects, ok, nok) {
+   const self = this
++  const startOffset = self.now().offset
++  const accepted = ok
++  const rejected = nok
++  ok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('htmlTextAttempt', {
++      start: startOffset, end: self.now().offset, closed: true
++    })
++    return accepted(code)
++  }
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('htmlTextAttempt', {
++      start: startOffset, end: self.now().offset, closed: false
++    })
++    return rejected(code)
++  }
+   /** @type {NonNullable<Code> | undefined} */
+   let marker
+   /** @type {number} */
 diff --git a/dev/lib/label-end.js b/dev/lib/label-end.js
 index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b14ca90fa 100644
 --- a/dev/lib/label-end.js
@@ -846,6 +899,25 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..4f4cd101e0ff362490d69211f9a1792b
      return nok(code)
    }
  }
+diff --git a/dev/lib/label-start-image.js b/dev/lib/label-start-image.js
+index 4448cc9df858c62d9aeb06170dd1a1523323eeae..bf10be9da179053f138aed326c4819ba15c6e73f 100644
+--- a/dev/lib/label-start-image.js
++++ b/dev/lib/label-start-image.js
+@@ -25,6 +25,14 @@ export const labelStartImage = {
+  */
+ function tokenizeLabelStartImage(effects, ok, nok) {
+   const self = this
++  const startOffset = self.now().offset
++  const rejected = nok
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('imagePrefix', {
++      start: startOffset, end: startOffset + 1
++    })
++    return rejected(code)
++  }
+ 
+   return start
+ 
 diff --git a/dev/lib/list.js b/dev/lib/list.js
 index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..d3461fc656e862ab288b6d78665676e8562cd511 100644
 --- a/dev/lib/list.js
@@ -1205,6 +1277,33 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..c4f0598cd97f249a003296fe340d1b2e
  }
  
  /**
+diff --git a/lib/autolink.js b/lib/autolink.js
+index a73d2b5c6582704ae5e5f1120fa793769df0771b..0db826bdc30afaea09de6ea33c04af92bc717cef 100644
+--- a/lib/autolink.js
++++ b/lib/autolink.js
+@@ -20,6 +20,22 @@ export const autolink = {
+  * @type {Tokenizer}
+  */
+ function tokenizeAutolink(effects, ok, nok) {
++  const self = this;
++  const startOffset = self.now().offset;
++  const accepted = ok;
++  const rejected = nok;
++  ok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('autolinkAttempt', {
++      start: startOffset, end: self.now().offset, closed: true
++    });
++    return accepted(code);
++  };
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('autolinkAttempt', {
++      start: startOffset, end: self.now().offset, closed: false
++    });
++    return rejected(code);
++  };
+   let size = 0;
+   return start;
+ 
 diff --git a/lib/code-text.js b/lib/code-text.js
 index c31568e892015ff204b81f0693506bd1a20069c6..de3393c33e76e3b8473488ec9bbfb4045841a59e 100644
 --- a/lib/code-text.js
@@ -1267,6 +1366,32 @@ index 530ade444940b25445aa831a8161a7d5ae6cb079..e7d0aa62ca9fef45e2c0210b5d90aa73
        return ok(code);
      }
      return nok(code);
+diff --git a/lib/html-text.js b/lib/html-text.js
+index a455bb09227fc88e0e72932bdd1a3daa00885910..0c5cb4f5d27b8fd9726e8d06440c90642ba6e24e 100644
+--- a/lib/html-text.js
++++ b/lib/html-text.js
+@@ -23,6 +23,21 @@ export const htmlText = {
+  */
+ function tokenizeHtmlText(effects, ok, nok) {
+   const self = this;
++  const startOffset = self.now().offset;
++  const accepted = ok;
++  const rejected = nok;
++  ok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('htmlTextAttempt', {
++      start: startOffset, end: self.now().offset, closed: true
++    });
++    return accepted(code);
++  };
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('htmlTextAttempt', {
++      start: startOffset, end: self.now().offset, closed: false
++    });
++    return rejected(code);
++  };
+   /** @type {NonNullable<Code> | undefined} */
+   let marker;
+   /** @type {number} */
 diff --git a/lib/label-end.js b/lib/label-end.js
 index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755026181d1 100644
 --- a/lib/label-end.js
@@ -1614,6 +1739,25 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e4ebe6c253415f6c9eedc58f669ba755
      return nok(code);
    }
  }
+diff --git a/lib/label-start-image.js b/lib/label-start-image.js
+index 064080a6d43025768d6465f74321d22ed95a16ef..c46816421055a857b7116878bec049a60f5cc678 100644
+--- a/lib/label-start-image.js
++++ b/lib/label-start-image.js
+@@ -23,6 +23,14 @@ export const labelStartImage = {
+  */
+ function tokenizeLabelStartImage(effects, ok, nok) {
+   const self = this;
++  const startOffset = self.now().offset;
++  const rejected = nok;
++  nok = function (code) {
++    self.parser.constructs.inlineSourceFact?.null?.[0]?.('imagePrefix', {
++      start: startOffset, end: startOffset + 1
++    });
++    return rejected(code);
++  };
+   return start;
+ 
+   /**
 diff --git a/lib/list.js b/lib/list.js
 index dd3368ecbc8a1995cfdaab38b08738f01b4c02b1..b994a2c81df5ab4ac0b717b8f6788cbbe0e7d34d 100644
 --- a/lib/list.js

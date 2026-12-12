@@ -350,8 +350,8 @@ def named_paths(text, directory=None, working_dir=None):
     """Each tracked file a text names. A path built from the text's own directory (directory, for
     an action's or a script's own lines) is joined to it, so $GITHUB_ACTION_PATH/../../scripts/x.sh
     in .github/actions/a/action.yml names .github/scripts/x.sh. Where working_dir is given (a step's
-    working-directory:), a relative path is also resolved against it (so `gen/differential.sh` in
-    packages/envoy/internal/dispatch/pmdoc names packages/envoy/internal/dispatch/pmdoc/gen/differential.sh).
+    working-directory:), a relative path is also resolved against it (so `scripts/x.sh` in
+    packages/y names packages/y/scripts/x.sh).
     Any other path-like word names the longest end of it, cut at a slash, that git tracks (so
     ../../.github/scripts/x.py names .github/scripts/x.py), and a tracked dot-file at the root
     named alone names itself."""
@@ -815,7 +815,12 @@ def every_test_target_in_a_unit():
     if not expressions:
         problems.append(".github/ci/configurations.json names no configured population")
         return
-    unheld, error = query(f"tests(//...) except ({' + '.join(expressions)})")
+    # A with_tools_test (bazel/tools/defs.bzl), an sh_test whose one src is with-tools.sh, runs the
+    # test in its data, which is tagged manual so that no wildcard runs it alone: a unit that holds
+    # the wrapper holds that test. No other test in a held test's data counts as held.
+    held = " + ".join(expressions)
+    wrappers = r'attr(srcs, "^\[//bazel/tools:with-tools\.sh\]$", $held)'
+    unheld, error = query(f"let held = {held} in tests(//...) except ($held + tests(labels(data, {wrappers})))")
     if unheld is None:
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return

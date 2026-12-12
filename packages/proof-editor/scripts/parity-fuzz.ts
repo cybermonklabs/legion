@@ -115,6 +115,9 @@ const packages = [
       { file: "lib/attention.js", marker: "inlineSourceFact" },
       { file: "lib/code-text.js", marker: "inlineSourceFact" },
       { file: "lib/label-end.js", marker: "inlineSourceFact" },
+      { file: "lib/html-text.js", marker: "inlineSourceFact" },
+      { file: "lib/autolink.js", marker: "inlineSourceFact" },
+      { file: "lib/label-start-image.js", marker: "inlineSourceFact" },
     ],
   },
   {

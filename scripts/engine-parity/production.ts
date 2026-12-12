@@ -65,10 +65,14 @@ const { values } = parseArgs({
     root: { type: "string" },
     "base-test": { type: "string" },
     "head-test": { type: "string" },
+    "cut-base-test": { type: "string" },
+    "cut-head-test": { type: "string" },
     "browser-root": { type: "string" },
     engine: { type: "string", default: "auto" },
     budget: { type: "string", default: "170" },
     workers: { type: "string", default: "1" },
+    "replacement-reference": { type: "string" },
+    "replacement-candidate": { type: "string" },
   },
 });
 const stage = values.stage === "1" ? 1 : 2;
@@ -79,6 +83,8 @@ if (
   !values["base-test"] ||
   !values["browser-root"] ||
   (stage === 2 && !values["head-test"]) ||
+  !values["cut-base-test"] ||
+  !values["cut-head-test"] ||
   !Number.isInteger(WORKERS) ||
   WORKERS < 1
 ) {
@@ -130,7 +136,7 @@ const CLASSES = [
 type ClassName = (typeof CLASSES)[number];
 
 /** A pipeline's steps, in the order each chunk runs them. */
-const STEPS = ["base", "candidate", "browser", "compare"] as const;
+const STEPS = ["base", "candidate", "browser", "cutBase", "cutHead", "compare"] as const;
 type Step = (typeof STEPS)[number];
 
 const UUID_FIRST = "00000000-0000-0000-0000-000000000000";
@@ -380,7 +386,12 @@ interface Checkpoint {
 function identity(): Record<string, string> {
   const hashFiles = (paths: string[]) =>
     sha256(paths.map((path) => `${path}\0${readFileSync(path, "utf8")}`).join("\0"));
-  const builds = [values["base-test"], values["head-test"]]
+  const builds = [
+    values["base-test"],
+    values["head-test"],
+    values["cut-base-test"],
+    values["cut-head-test"],
+  ]
     .filter((path): path is string => path !== undefined)
     .map((path) => sha256(readFileSync(path)));
   const browserRevision = Bun.spawnSync(
@@ -397,6 +408,11 @@ function identity(): Record<string, string> {
       join(tool, "engine-dump.ts"),
       join(tool, "engine.ts"),
       join(tool, "dump_test.go"),
+      join(tool, "ops/docs_dump_test.go"),
+      join(tool, "fixtures/html-replacement.jsonl"),
+      ...[values["replacement-reference"], values["replacement-candidate"]].filter(
+        (path): path is string => path !== undefined
+      ),
       ...api.sort(),
     ]),
     classifier: hashFiles(
@@ -410,6 +426,7 @@ function identity(): Record<string, string> {
         "html-paragraph.ts",
         "table-row-line.ts",
         "autolink-ends.ts",
+        "block-cuts.ts",
       ].map((name) => join(tool, name))
     ),
     limits: `${CHUNK_BYTES}/${PAGE_BYTES}/${TEXT_ROWS}`,
@@ -570,6 +587,8 @@ async function plan(id: Record<string, string>): Promise<Checkpoint> {
       base: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       candidate: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       browser: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      cutBase: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
+      cutHead: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
       compare: { cpuSeconds: 0, startupSeconds: 0, starts: 0 },
     },
     coordinator: { cpuSeconds: 0, readSeconds: 0, readBytes: 0 },
@@ -619,7 +638,12 @@ class Server {
   ) {
     const logs = process.env.ENGINE_PARITY_STEP_LOGS;
     this.proc = Bun.spawn(command, {
-      env: { ...process.env, ...extraEnv },
+      env: {
+        ...process.env,
+        ...extraEnv,
+        DISPATCH_TEST_DATABASE_URL: undefined,
+        DISPATCH_TEST_DATABASE_URL_FROM: undefined,
+      },
       stdin: "pipe",
       stdout: "pipe",
       stderr: logs ? Bun.file(join(logs, `${log}.err`)) : "ignore",
@@ -667,10 +691,10 @@ class Pipeline {
   readonly ready: Promise<void>;
 
   constructor(readonly index: number) {
-    const goDump = (step: Step, binary: string) =>
+    const goDump = (step: Step, binary: string, test = "TestEngineParityDump") =>
       new Server(
         step,
-        [binary, "-test.run", "^TestEngineParityDump$", "-test.count=1", "-test.timeout=0"],
+        [binary, "-test.run", `^${test}$`, "-test.count=1", "-test.timeout=0"],
         { ENGINE_PARITY_SERVE: "1" },
         `${step}-${index}`
       );
@@ -703,6 +727,8 @@ class Pipeline {
         values["browser-root"] as string,
         BROWSER_READS === "all" ? [] : ["--reads", BROWSER_READS]
       ),
+      cutBase: goDump("cutBase", values["cut-base-test"] as string, "TestEngineParityBlockCuts"),
+      cutHead: goDump("cutHead", values["cut-head-test"] as string, "TestEngineParityBlockCuts"),
       compare: new Server(
         "compare",
         [
@@ -714,6 +740,12 @@ class Pipeline {
           values.root as string,
           "--counts-only",
           "--serve",
+          ...(values["replacement-reference"]
+            ? ["--replacement-reference", values["replacement-reference"]]
+            : []),
+          ...(values["replacement-candidate"]
+            ? ["--replacement-candidate", values["replacement-candidate"]]
+            : []),
         ],
         {},
         `compare-${index}`
@@ -1060,16 +1092,20 @@ async function runChunk(pipeline: Pipeline, chunk: Chunk) {
   if (chunk.fresh.length > 0) {
     const file = (name: string) => join(chunk.dir, name);
     const inputs = file("dump-inputs.jsonl");
-    const { base, candidate, browser, compare } = pipeline.servers;
+    const { base, candidate, browser, cutBase, cutHead, compare } = pipeline.servers;
     const cpu = {
       base: await base.call({ in: inputs, out: file("base.jsonl") }),
       candidate: await candidate.call({ in: inputs, out: file("candidate.jsonl") }),
       browser: await browser.call({ in: inputs, out: file("browser.jsonl") }),
+      cutBase: await cutBase.call({ in: inputs, out: file("base-cuts.jsonl") }),
+      cutHead: await cutHead.call({ in: inputs, out: file("head-cuts.jsonl") }),
       compare: await compare.call({
         inputs,
         reference: file("base.jsonl"),
         candidate: file("candidate.jsonl"),
         browser: file("browser.jsonl"),
+        cutReference: file("base-cuts.jsonl"),
+        cutCandidate: file("head-cuts.jsonl"),
         resultsOut: file("results.jsonl"),
       }),
     };

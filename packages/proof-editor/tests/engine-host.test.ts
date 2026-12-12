@@ -595,3 +595,31 @@ test("a strict read refuses the first opener past the block bound on a paragraph
     });
   }
 });
+
+test("syntax source facts after an astral character use UTF-8 byte offsets", async () => {
+  const host = createEngineHost(serverBlockSchema);
+  await host.ready;
+  const { syntax } = answered(
+    host.call({
+      op: "read", markdown: "😀 [a](b) ~~c", policy: strict, syntax: true,
+    }),
+    "doc"
+  );
+  const data = syntax?.data as { inlineSource?: unknown[] } | undefined;
+  expect(data?.inlineSource).toContainEqual({
+    type: "resourceAttempt", start: 8, end: 11, closed: true,
+  });
+  expect(data?.inlineSource).toContainEqual({
+    type: "attention", start: 12, end: 14, marker: "~", open: true, close: false,
+  });
+  const link = syntax?.children?.[0]?.children?.find((child) => child.type === "link");
+  expect(link?.from).toBe(5);
+  expect(link?.data).toEqual({
+    resource: { labelEnd: 7, destination: { start: 9, end: 10 } },
+  });
+  const escaped = answered(
+    host.call({ op: "read", markdown: "😀 \\*", policy: strict, syntax: true }),
+    "doc"
+  );
+  expect(escaped.syntax?.data).toEqual({ escapes: [5] });
+});

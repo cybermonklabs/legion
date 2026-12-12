@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -101,23 +102,17 @@ const firstParagraphBlock = "b2"
 
 // documentMarkdown uses the same block layout for every indexed version of a document. Only
 // the latest version carries citations. Unindexed historical versions contain prose alone.
-func (p *seedPlan) documentMarkdown(index, version int, random *rand.Rand, bytes int, indexed bool) string {
+func (p *seedPlan) documentMarkdown(index, version int, random *rand.Rand, bytes int, indexed bool) (string, error) {
 	document := p.documents[index]
 	latest := version == document.Versions
-	var builder strings.Builder
-	builder.Grow(bytes + 512)
-	builder.WriteString("# ")
-	builder.WriteString(p.vocabulary.phrase(random, 5))
-	builder.WriteString("\n\n")
+	blocks := []*pmdoc.Node{seedHeading(p.vocabulary.phrase(random, 5))}
 	if !indexed {
-		for paragraph := range paragraphsPerVersion {
-			if paragraph > 0 {
-				builder.WriteString("\n\n")
-			}
+		for range paragraphsPerVersion {
+			var builder strings.Builder
 			p.vocabulary.paragraph(&builder, random, bytes/paragraphsPerVersion)
+			blocks = append(blocks, seedParagraph(builder.String()))
 		}
-		builder.WriteString("\n")
-		return builder.String()
+		return writeSeedDocument(blocks)
 	}
 	var mentions []string
 	if latest {
@@ -125,45 +120,63 @@ func (p *seedPlan) documentMarkdown(index, version int, random *rand.Rand, bytes
 	}
 	headMentions := len(mentions)
 	if p.sizes.expertPress {
-		// The first two citations, including both chain links, stay in the original head.
-		// Put the rest after the tables, where they cannot move a table-row anchor.
 		headMentions = min(len(mentions), max(2, len(mentions)-document.Tail))
 	}
 	paragraphBytes := bytes / (paragraphsPerVersion + document.Tail)
-	writeParagraph := func(citation int) {
+	appendParagraph := func(citation int) {
+		var builder strings.Builder
 		if citation < len(mentions) {
 			builder.WriteString(mentions[citation])
 			builder.WriteByte(' ')
 		}
 		p.vocabulary.paragraph(&builder, random, paragraphBytes)
+		blocks = append(blocks, seedParagraph(builder.String()))
 	}
 	for paragraph := range paragraphsPerVersion {
-		if paragraph > 0 {
-			builder.WriteString("\n\n")
-		}
 		if paragraph < headMentions {
-			writeParagraph(paragraph)
+			appendParagraph(paragraph)
 		} else {
-			writeParagraph(len(mentions))
+			appendParagraph(len(mentions))
 		}
 	}
 	for range tablesPerVersion {
-		builder.WriteString("\n\n| ")
-		builder.WriteString(p.vocabulary.phrase(random, 2))
-		builder.WriteString(" | ")
-		builder.WriteString(p.vocabulary.phrase(random, 2))
-		builder.WriteString(" |\n| --- | --- |\n| ")
-		builder.WriteString(p.vocabulary.phrase(random, 3))
-		builder.WriteString(" | ")
-		builder.WriteString(p.vocabulary.phrase(random, 3))
-		builder.WriteString(" |")
+		row := func(rowType, cellType string, words int) *pmdoc.Node {
+			cells := make([]*pmdoc.Node, 2)
+			for column := range cells {
+				cells[column] = &pmdoc.Node{Type: cellType, Children: []*pmdoc.Node{
+					seedParagraph(p.vocabulary.phrase(random, words)),
+				}}
+			}
+			return &pmdoc.Node{Type: rowType, Children: cells}
+		}
+		blocks = append(blocks, &pmdoc.Node{Type: "table", Children: []*pmdoc.Node{
+			row("table_header_row", "table_header", 2),
+			row("table_row", "table_cell", 3),
+		}})
 	}
 	for paragraph := range document.Tail {
-		builder.WriteString("\n\n")
-		writeParagraph(headMentions + paragraph)
+		appendParagraph(headMentions + paragraph)
 	}
-	builder.WriteString("\n")
-	return builder.String()
+	return writeSeedDocument(blocks)
+}
+
+func seedHeading(text string) *pmdoc.Node {
+	return &pmdoc.Node{
+		Type: "heading", Attrs: pmdoc.Attrs{Core: pmdoc.HeadingAttrs{Level: pmdoc.Some(1.0)}},
+		Children: []*pmdoc.Node{{Type: "text", Text: text}},
+	}
+}
+
+func seedParagraph(text string) *pmdoc.Node {
+	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
+}
+
+func writeSeedDocument(blocks []*pmdoc.Node) (string, error) {
+	written, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: blocks})
+	if err != nil {
+		return "", fmt.Errorf("render the seeded document: %w", err)
+	}
+	return written, nil
 }
 
 // documentMentions is the references the latest version of document index writes, one per

@@ -11,4 +11,5 @@ go_test(
     name = "shellprefix_test",
     srcs = ["shellprefix_test.go"],
     embed = [":shellprefix"],
+    tags = ["x86_64"],
 )

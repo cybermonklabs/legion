@@ -101,7 +101,7 @@ var architectsRequests = []architectsRequest{
 		// The route composes the post for the phase it read, accepting, and has Dispatch check it.
 		return intake.BackwardMove{Issue: read.Key, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "the evidence does not cover the migration",
 			By: by, Generation: read.Generation, Entry: entry,
-			CheckedReason: backwardMoveReason(phase.Accepting, phase.Implementing, "the evidence does not cover the migration")}
+			CheckedReason: backwardMoveReason(phase.Accepting, phase.Implementing, claim.RoleArchitect, "the evidence does not cover the migration")}
 	}, func(issue record.Issue, _ Walk) bool { return issue.Phase == phase.Implementing }},
 	{"retry_or_escalate", phase.Held, func(by claim.Token, read record.Issue, _ record.StepEntry) intake.Fact {
 		return intake.RetryOrEscalate{Issue: read.Key, Decision: intake.RetryDecision, Reason: "go on", By: by, Generation: read.Generation}

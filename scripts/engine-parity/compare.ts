@@ -31,6 +31,7 @@
 // where that kind counts nothing: the negative control requires (c).
 import { parseArgs } from "node:util";
 import { autolinkEnds } from "./autolink-ends.ts";
+import { type BlockCutRecord, compareBlockCuts } from "./block-cuts.ts";
 import { canonicalTree, stableJSON, treeDifference } from "./canonical.ts";
 import {
   closedField,
@@ -41,8 +42,8 @@ import {
 } from "./closed.ts";
 import { Counts, type Kind, type RecordResult } from "./counts.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
-import { htmlAfterBreak } from "./html-after-break.ts";
-import { tagAlone } from "./html-paragraph.ts";
+import { htmlAfterBreak, htmlBlockLine } from "./html-after-break.ts";
+import { holdsStandaloneBR, type ReplacementConsequence, tagAlone } from "./html-paragraph.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
 import { serve } from "./serve.ts";
@@ -63,6 +64,12 @@ const { values } = parseArgs({
     "ops-inputs": { type: "string" },
     "ops-reference": { type: "string" },
     "ops-candidate": { type: "string" },
+    "replacement-reference": { type: "string" },
+    "replacement-candidate": { type: "string" },
+    "spec-reference": { type: "string" },
+    "spec-candidate": { type: "string" },
+    "cut-reference": { type: "string" },
+    "cut-candidate": { type: "string" },
     serve: { type: "boolean", default: false },
   },
 });
@@ -80,6 +87,12 @@ const stage = values.stage === "2" ? 2 : 1;
 const countsOnly = values["counts-only"];
 const { schema } = await createParityEngine(values.root, "headless");
 const vocabulary = vocabularyOf(schema);
+const replacementReference = values["replacement-reference"]
+  ? records<EditRecord>(values["replacement-reference"]).next().value
+  : undefined;
+const replacementCandidate = values["replacement-candidate"]
+  ? records<EditRecord>(values["replacement-candidate"]).next().value
+  : undefined;
 
 interface Refusal {
   classes?: string[];
@@ -117,7 +130,6 @@ interface Input {
   source: string;
   md?: string;
   tree?: JSONNode;
-  expect?: { reading?: unknown; readsBack?: unknown };
   op?: unknown;
 }
 
@@ -204,21 +216,6 @@ function readings(tree: JSONNode): { blocks: string; readings: Reading[] } {
   };
   walk(tree);
   return { blocks: shape.join(" "), readings: out };
-}
-
-/** `reading` less each strong, emphasis or strikethrough range whose delimiter run stands right
- *  beside U+000B or U+0085: a character just outside or just inside either end. */
-function lessMarksBesideControls(reading: Reading): Reading {
-  const points = [...reading.text];
-  const control = (index: number) => points[index] === "\u000b" || points[index] === "\u0085";
-  return {
-    text: reading.text,
-    marks: reading.marks.filter(
-      ([name, from, to]) =>
-        !DELIMITER_MARKS[name] ||
-        !(control(from - 1) || control(from) || control(to - 1) || control(to))
-    ),
-  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -316,20 +313,6 @@ function writerRule(
     if (replaced) return fffd;
     const requirement = writerRequirement(written);
     return requirement ? `writer keeps what the base loses: ${requirement}` : undefined;
-  }
-  if (!candidateKeeps) {
-    // R2: the writer writes U+000B and U+0085 themselves, so the character survives where the
-    // mark whose delimiter run stands beside it cannot; every other mark and all text stay.
-    const want = readings(written);
-    const have = readings(candidate);
-    const less = want.readings.map(lessMarksBesideControls);
-    if (
-      want.blocks === have.blocks &&
-      stableJSON(less) === stableJSON(have.readings) &&
-      stableJSON(less) !== stableJSON(want.readings)
-    ) {
-      return replaced ? fffd : "R2 U+000B or U+0085 written as itself, the mark beside it lost";
-    }
   }
   return undefined;
 }
@@ -903,11 +886,15 @@ function treeClasses(markdown: string, reference: DumpRecord, engineTree?: JSONN
       engine: engineTree ? nelBoundaryRanges(engineTree) : [],
     },
     html: htmlAfterBreak(pmdocTree, engineTree),
+    htmlBlockLine: htmlBlockLine(pmdocTree, engineTree),
     autolink: {
       pmdoc: autolinkEnds(markdown, pmdocTree),
       engine: autolinkEnds(markdown, engineTree),
     },
     tagAlone: tagAlone(blockHtml, pmdocTree, engineTree),
+    brReplacement: holdsStandaloneBR(pmdocTree, engineTree)
+      ? replacementConsequence(replacementReference?.edit, replacementCandidate?.edit)
+      : undefined,
     tableRowLine: tableRowLine(markdown, pmdocTree, engineTree),
   };
 }
@@ -987,11 +974,44 @@ function compareEdit(reference?: EditOutcome, candidate?: EditOutcome): [string,
   ];
 }
 
+function replacementConsequence(left?: EditOutcome, right?: EditOutcome): ReplacementConsequence {
+  if (!left || !right) return "uncompared";
+  if (left.refusal && right.refusal) return "both-refuse";
+  if (left.tree && right.tree) return "both-store";
+  if (left.refusal && right.tree?.content?.some((node) => node.type === "paragraph")) {
+    return "refusal-to-stored-paragraph";
+  }
+  if (right.refusal && left.tree?.content?.some((node) => node.type === "paragraph")) {
+    return "stored-paragraph-to-refusal";
+  }
+  return "other";
+}
+
 interface DumpFiles {
   inputs: string;
   reference: string;
   candidate: string;
   browser?: string;
+  specReference?: string;
+  specCandidate?: string;
+  cutReference?: string;
+  cutCandidate?: string;
+}
+
+function compareSpecExtract(reference?: Fact, candidate?: Fact): Outcome {
+  if (
+    !reference ||
+    !candidate ||
+    reference.refusal ||
+    candidate.refusal ||
+    reference.unsupported ||
+    candidate.unsupported
+  ) {
+    return compareFacts(reference, candidate);
+  }
+  return reference.value === candidate.value
+    ? EQUAL
+    : { kind: "c", class: "broker extract text differs" };
 }
 
 /** Compares one set of dumps of the same inputs, adding each input's result to the counts and
@@ -1000,16 +1020,32 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
   const inputs = records<Input>(files.inputs);
   const candidates = records<DumpRecord>(files.candidate);
   const browsers = files.browser ? records<DumpRecord>(files.browser) : undefined;
+  const specReferences = files.specReference ? records<DumpRecord>(files.specReference) : undefined;
+  const specCandidates = files.specCandidate ? records<DumpRecord>(files.specCandidate) : undefined;
+  const cutReferences = files.cutReference
+    ? records<BlockCutRecord>(files.cutReference)
+    : undefined;
+  const cutCandidates = files.cutCandidate
+    ? records<BlockCutRecord>(files.cutCandidate)
+    : undefined;
   for (const reference of records<DumpRecord>(files.reference)) {
     const input = inputs.next().value as Input | undefined;
     const candidate = candidates.next().value as DumpRecord | undefined;
     const browser = browsers?.next().value as DumpRecord | undefined;
+    const specReference = specReferences?.next().value as DumpRecord | undefined;
+    const specCandidate = specCandidates?.next().value as DumpRecord | undefined;
+    const cutReference = cutReferences?.next().value as BlockCutRecord | undefined;
+    const cutCandidate = cutCandidates?.next().value as BlockCutRecord | undefined;
     if (
       !input ||
       !candidate ||
       input.id !== reference.id ||
       candidate.id !== reference.id ||
-      (browsers && browser?.id !== reference.id)
+      (browsers && browser?.id !== reference.id) ||
+      (specReferences && specReference?.id !== reference.id) ||
+      (specCandidates && specCandidate?.id !== reference.id) ||
+      (cutReferences && cutReference?.id !== reference.id) ||
+      (cutCandidates && cutCandidate?.id !== reference.id)
     ) {
       console.error("compare: the dumps do not follow the inputs line for line");
       process.exit(1);
@@ -1024,7 +1060,23 @@ function compareFiles(files: DumpFiles, results?: ReturnType<typeof jsonlWriter>
     if (engine && input.md !== undefined) {
       Object.assign(result, treeClasses(input.md, reference, readTree(engine)));
     }
-    sortOutcomes(input, compareRecord(input, reference, candidate), result);
+    const outcomes = compareRecord(input, reference, candidate);
+    if (input.md !== undefined && specReference) {
+      outcomes.push([
+        "fact:spec_extract",
+        specCandidate
+          ? compareSpecExtract(specReference.facts?.spec_extract, specCandidate.facts?.spec_extract)
+          : { uncompared: "the head's broker extract was not run" },
+      ]);
+    }
+    if (cutReference && cutCandidate) {
+      const cuts = compareBlockCuts(cutReference, cutCandidate);
+      result.blockCuts = cuts.counts;
+      for (const [field, difference] of cuts.fields) {
+        outcomes.push([field, difference === undefined ? EQUAL : { kind: "c", class: difference }]);
+      }
+    }
+    sortOutcomes(input, outcomes, result);
     counts.add(group, result);
     results?.write(result);
   }
@@ -1047,6 +1099,10 @@ compareFiles(
     reference: values.reference as string,
     candidate: values.candidate as string,
     browser: values.browser,
+    specReference: values["spec-reference"],
+    specCandidate: values["spec-candidate"],
+    cutReference: values["cut-reference"],
+    cutCandidate: values["cut-candidate"],
   },
   results
 );

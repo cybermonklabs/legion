@@ -335,6 +335,9 @@ export async function createHeadlessProof(
     typedBlocks?: "none"
   ): SyntaxTree => syntaxOf(processorOf(softBreaks, rawHtml, typedBlocks !== "none"), markdown);
 
+  const readWriterSyntax = (source: string): SyntaxTree =>
+    syntaxOf(processorOf("space", "refuse", false), source);
+
   const wrapHandlers = options.wrapHandlers ?? ((handlers: Record<string, Handle>) => handlers);
 
   // The list's extensions of the Markdown syntax and of how it is written, in its order, since the
@@ -345,11 +348,10 @@ export async function createHeadlessProof(
         // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
-        // A hard break keeps its line ending before inline HTML, and after a backslash is two
-        // spaces and a line ending, as the Go renderer writes it. Whether a line of HTML would
+        // A hard break keeps its line ending before inline HTML. Whether a line of HTML would
         // change its paragraph is read off this engine's own syntax tree, without the typed-block
         // step (./hard-break-before-html.ts).
-        ...hardBreakHandlers((source) => syntaxOf(processorOf("space", "refuse", false), source)),
+        ...hardBreakHandlers(readWriterSyntax),
         // An autolink's address is written without escapes (./autolink-address.ts).
         ...autolinkHandlers,
         // Text and the delimiter-run marks, as the live editor writes them: a character beside a
@@ -364,7 +366,7 @@ export async function createHeadlessProof(
     // After remark-stringify, whose writer it wraps, so a link that opens a marked run is written
     // back as the same words, a mark over no words is written as nothing, and so is a mark whose
     // delimiter run cannot open or close beside U+000B or U+0085 (./without-empty-texts.ts).
-    .use(remarkWithoutEmptyTexts)
+    .use(remarkWithoutEmptyTexts, readWriterSyntax)
     // A letter outside the Basic Multilingual Plane beside a run is one character reference
     // (./whole-character-references.ts).
     .use(remarkWholeCharacterReferences);

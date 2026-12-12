@@ -7,10 +7,13 @@
  * paragraph and so the code, and its line ending still becomes a space; any other tag, alone on
  * its line or before more text, continues the paragraph, and every container writes its prefix on
  * the line, so the line ending reads back as the code's. In a table cell each `|` is escaped, as
- * mdast-util-gfm-table's own handler for inline code does, since this handler replaces it.
+ * mdast-util-gfm-table's own handler for inline code does, since this handler replaces it. A `|`
+ * after an odd run of backslashes has no spelling in a cell's code (./table-code-pipes.ts), so the
+ * code ends before it and the `|` is written as text, still under the code's other marks.
  */
 import type { Handle, State } from "mdast-util-to-markdown";
 import { interruptsParagraph } from "./hard-break-before-html.js";
+import { codePipeOffsets } from "./table-code-pipes.js";
 
 /** The code's value with each line ending that would let its next line open a block written as a
  *  space, as upstream writes it, but before a tag that opens none. */
@@ -20,13 +23,12 @@ function codeLines(value: string, state: State): string {
     // Only `atBreak` patterns look at a line's start; each starts its match at the line ending.
     if (!pattern.atBreak) continue;
     const expression = state.compilePattern(pattern);
-    let match: RegExpExecArray | null;
-    while ((match = expression.exec(written))) {
+    for (let match = expression.exec(written); match !== null; match = expression.exec(written)) {
       const lineStart = match.index + 1;
       if (pattern.character === "<") {
         const end = written.indexOf("\n", lineStart);
         const line = written.slice(lineStart, end < 0 ? undefined : end).replace(/^[\t ]+/, "");
-        if (!interruptsParagraph(line, true)) continue;
+        if (!interruptsParagraph(line)) continue;
       }
       // A CR LF is one line ending, which the patterns find by either character.
       const position =
@@ -39,18 +41,36 @@ function codeLines(value: string, state: State): string {
   return written;
 }
 
-const inlineCode: Handle = (node, _parent, state) => {
-  let value: string = node.value || "";
+function writtenCode(code: string, state: State): string {
+  let value = code;
   let sequence = "`";
   // A run of backticks in the code as long as the fence would close it: the fence outgrows each.
   while (new RegExp(`(^|[^\`])${sequence}([^\`]|$)`).test(value)) sequence += "`";
   // Code that is not only spaces and line endings, opening and ending with one or opening or
   // ending with a backtick, is padded with a space on each side, which the reader strips.
-  if (/[^ \r\n]/.test(value) && ((/^[ \r\n]/.test(value) && /[ \r\n]$/.test(value)) || /^`|`$/.test(value))) {
+  if (
+    /[^ \r\n]/.test(value) &&
+    ((/^[ \r\n]/.test(value) && /[ \r\n]$/.test(value)) || /^`|`$/.test(value))
+  ) {
     value = ` ${value} `;
   }
-  const written = sequence + codeLines(value, state) + sequence;
-  return state.stack.includes("tableCell") ? written.replace(/\|/g, "\\$&") : written;
+  return sequence + codeLines(value, state) + sequence;
+}
+
+const inlineCode: Handle = (node, _parent, state) => {
+  const value: string = node.value || "";
+  if (!state.stack.includes("tableCell")) return writtenCode(value, state);
+  const cellCode = (code: string) => writtenCode(code, state).replace(/\|/g, "\\$&");
+  const pipes = codePipeOffsets(value);
+  if (pipes === undefined) return cellCode(value);
+  let written = "";
+  let from = 0;
+  for (const pipe of pipes) {
+    if (pipe > from) written += cellCode(value.slice(from, pipe));
+    written += "\\|";
+    from = pipe + 1;
+  }
+  return from < value.length ? written + cellCode(value.slice(from)) : written;
 };
 
 export const codeSpanHandlers = { inlineCode };

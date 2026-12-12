@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // mustSearchSnippet is pmdoc.SearchSnippet, failing t where the Markdown engine reads no syntax
@@ -39,7 +40,7 @@ func TestASearchHitWhoseSourceTheEngineCannotReadShowsItsHeadline(t *testing.T) 
 	}
 	if engine, err := mdengine.New(mdengine.Config{}); err == nil {
 		engine.Close()
-		t.Cleanup(text.UseEngineForTest(engine))
+		testcleanup.Add(t, text.UseEngineForTest(engine))
 	}
 	rows, err := database.Pool.Query(ctx, searchRowShape, headline, source)
 	if err != nil {

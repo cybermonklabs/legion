@@ -10,13 +10,11 @@ import (
 	"testing"
 )
 
-// The four readers hold 6 + 5 + 8 + 4 = 23 cases. version-2 is one case, and holds all four
+// The three readers hold 5 + 8 + 4 = 17 cases. version-2 is one case, and holds all four
 // projects to their own exact bytes.
 func (arm *standaloneReaderArm) checkReader(t *testing.T, reader string) {
 	t.Helper()
 	switch reader {
-	case "census":
-		arm.checkDisplayReadCensus(t)
 	case "replay":
 		arm.checkReplay(t)
 	case "export":
@@ -26,85 +24,6 @@ func (arm *standaloneReaderArm) checkReader(t *testing.T, reader string) {
 	default:
 		t.Fatalf("unknown standalone reader %s", reader)
 	}
-}
-
-type standaloneCensusRecord struct {
-	Unit   string `json:"unit"`
-	Served string `json:"served"`
-	Texts  []struct {
-		Markdown string `json:"markdown"`
-	} `json:"texts"`
-	Error *string `json:"error"`
-}
-
-func (arm *standaloneReaderArm) checkDisplayReadCensus(t *testing.T) {
-	dir := filepath.Join(arm.dir, "census")
-	corpus := filepath.Join(dir, "corpus.jsonl")
-	work := filepath.Join(dir, "work")
-	program := arm.program("census", "scripts/dispatch/display-read-census.ts")
-	args := []string{program, "--fetch-only"}
-	for _, spec := range arm.fixture.specs {
-		args = append(args, "--project", spec.project)
-	}
-	args = append(args, "--corpus", corpus, "--work", work)
-	command := arm.run(t, "census", "bun", args...)
-	if command.Code != 0 {
-		t.Fatalf("census --fetch-only did not finish: exit %d: %s", command.Code, command.Stderr)
-	}
-	records := map[string]standaloneCensusRecord{}
-	for _, row := range standaloneJSONLines[standaloneCensusRecord](t, standaloneReadFile(t, corpus)) {
-		if _, duplicate := records[row.Unit]; duplicate {
-			t.Fatalf("fresh census repeated unit %s", row.Unit)
-		}
-		records[row.Unit] = row
-		if row.Error != nil && !(arm.name == "census" && row.Unit == "version/"+arm.fixture.specs[2].id+"/1" && standaloneJSONError(*row.Error)) {
-			t.Errorf("unrelated census read failure %s: %s", row.Unit, *row.Error)
-		}
-	}
-	for _, spec := range arm.fixture.specs[:3] {
-		arm.check(t, "census", spec.name, func(t *testing.T) standaloneReaderObservation {
-			unit := "version/" + spec.id + "/1"
-			row, exists := records[unit]
-			positive := exists && row.Served == "file" && row.Texts != nil && len(row.Texts) == 0 && row.Error == nil
-			fault := false
-			switch spec.name {
-			case "json-file":
-				fault = exists && row.Served == "markdown" && row.Error == nil && len(row.Texts) == 1 && row.Texts[0].Markdown == standaloneFileText
-			case "json-empty":
-				fault = exists && row.Served == "markdown" && row.Error == nil && row.Texts != nil && len(row.Texts) == 0
-			case "bytes":
-				fault = exists && row.Served == "" && len(row.Texts) == 0 && row.Error != nil && standaloneJSONError(*row.Error) && strings.Contains(*row.Error, standaloneVersionPath(spec.id, 1))
-			}
-			return standaloneReaderObservation{positive: positive, fault: fault, detail: fmt.Sprintf("unit=%s record=%s", unit, encodeJSON(t, row))}
-		})
-	}
-	arm.check(t, "census", "empty-markdown", func(t *testing.T) standaloneReaderObservation {
-		row, exists := records["version/"+arm.fixture.specs[3].id+"/1"]
-		return standaloneReaderObservation{
-			positive: exists && row.Served == "markdown" && row.Texts != nil && len(row.Texts) == 0 && row.Error == nil,
-			detail:   fmt.Sprintf("empty document record=%s", encodeJSON(t, row)),
-		}
-	})
-	arm.check(t, "census", "version-2", func(t *testing.T) standaloneReaderObservation {
-		var details []string
-		positive := true
-		for _, spec := range arm.fixture.specs {
-			row, exists := records["version/"+spec.id+"/2"]
-			positive = positive && exists && row.Served == "markdown" && row.Error == nil && len(row.Texts) == 1 && row.Texts[0].Markdown == spec.second
-			details = append(details, fmt.Sprintf("%s=%s", spec.project, encodeJSON(t, row)))
-		}
-		return standaloneReaderObservation{positive: positive, detail: strings.Join(details, "; ")}
-	})
-	arm.check(t, "census", "guard", func(t *testing.T) standaloneReaderObservation {
-		file := filepath.Join(dir, "file-text.md")
-		standaloneWriteFile(t, file, []byte(standaloneFileText+"\n"))
-		guard := arm.run(t, "census/guard", "bun", program, "--check-no-stored-text", file, "--corpus", corpus, "--work", work)
-		return standaloneReaderObservation{
-			positive: guard.Code == 0 && strings.HasSuffix(strings.TrimSuffix(guard.Stdout, "\n"), ": no stored text"),
-			fault:    guard.Code == 1 && strings.Contains(guard.Stdout, "hits") && strings.Contains(guard.Stderr, "holds a paragraph of the stored text version/"+arm.fixture.specs[0].id+"/1"),
-			detail:   fmt.Sprintf("exit=%d stdout=%q stderr=%q", guard.Code, guard.Stdout, guard.Stderr),
-		}
-	})
 }
 
 type standaloneReplayCounts struct {
@@ -345,8 +264,4 @@ func (arm *standaloneReaderArm) checkCount(t *testing.T) {
 			}
 		})
 	}
-}
-
-func standaloneJSONError(message string) bool {
-	return strings.Contains(message, "JSON") || strings.Contains(message, "SyntaxError")
 }

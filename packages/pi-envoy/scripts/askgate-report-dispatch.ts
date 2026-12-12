@@ -5,6 +5,7 @@
 // is in `askgate-report-common.ts`.
 import { activeDispatchSettings } from "@legion/envoy-client/dispatch-config";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { type MarkdownNode, readMarkdown } from "@legion/envoy-client/markdown";
 import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client/session-settings";
 import {
   DECISION_DOCUMENT_PREFIX,
@@ -100,26 +101,30 @@ export function parseRecordLine(line: string): ReportRecord | null {
   };
 }
 
-/** The records of one decision document, and how many of its fenced lines were not records. */
+/** The records of one decision document, and how many lines of its JSON code blocks were not
+ *  records: each code block the one Markdown engine reads in it whose language is `json` holds
+ *  one record a line. */
 export function parseDecisionDocument(markdown: string): {
   records: ReportRecord[];
   unparsed: number;
 } {
   const records: ReportRecord[] = [];
   let unparsed = 0;
-  let inJson = false;
-  for (const line of markdown.split("\n")) {
-    const text = line.trim();
-    if (text.startsWith("```")) {
-      // A fence either closes the block it is in or opens one, and only a json block holds records.
-      inJson = !inJson && text.slice(3).trim() === "json";
-      continue;
+  const visit = (node: MarkdownNode): void => {
+    for (const child of node.children ?? []) {
+      if (child.type !== "code") visit(child);
+      else if (child.lang === "json") {
+        for (const line of (child.value ?? "").split("\n")) {
+          const text = line.trim();
+          if (text === "") continue;
+          const record = parseRecordLine(text);
+          if (record === null) unparsed += 1;
+          else records.push(record);
+        }
+      }
     }
-    if (!inJson || text === "") continue;
-    const record = parseRecordLine(text);
-    if (record === null) unparsed += 1;
-    else records.push(record);
-  }
+  };
+  visit(readMarkdown(markdown).root);
   return { records, unparsed };
 }
 

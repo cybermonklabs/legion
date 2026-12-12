@@ -12,8 +12,17 @@ import {
   type AutolinkEnds,
   QUOTE_MARKER_LINE_CLASS,
 } from "./autolink-ends.ts";
-import { HTML_AFTER_BREAK_CLASS, type HtmlAfterBreak } from "./html-after-break.ts";
-import { HTML_TAG_ALONE_CLASS, type TagAlone } from "./html-paragraph.ts";
+import { BLOCK_CUT_CLASS, type BlockCuts, TRAILING_CODE_LINES_CLASS } from "./block-cuts.ts";
+import {
+  HTML_AFTER_BREAK_CLASS,
+  HTML_BLOCK_LINE_CLASS,
+  type HtmlAfterBreak,
+} from "./html-after-break.ts";
+import {
+  HTML_TAG_ALONE_CLASS,
+  type ReplacementConsequence,
+  type TagAlone,
+} from "./html-paragraph.ts";
 import { BOUNDARY_MARKS, type BoundaryRange } from "./nel-boundary.ts";
 import { TABLE_ROW_LINE_CLASS, type TableRowLine } from "./table-row-line.ts";
 
@@ -34,6 +43,8 @@ export interface RecordResult {
   nel?: { pmdoc: BoundaryRange[]; engine: BoundaryRange[] };
   /** The hard-break HTML class, where either tree holds a value in it. */
   html?: HtmlAfterBreak;
+  htmlBlockLine?: HtmlAfterBreak;
+  brReplacement?: ReplacementConsequence;
   /** The two autolink paragraph-end classes in each tree. */
   autolink?: { pmdoc: AutolinkEnds; engine: AutolinkEnds };
   /** "A paragraph read as HTML or as text": a paragraph of one inline-HTML tag alone. */
@@ -41,6 +52,7 @@ export interface RecordResult {
   /** "A paragraph read as code, a table, a list, a quote or a heading": a line right after a
    *  table's last row. */
   tableRowLine?: TableRowLine;
+  blockCuts?: BlockCuts;
 }
 
 const AUTOLINK_END_HEADINGS: Record<string, string> = {
@@ -93,8 +105,11 @@ export class Counts {
   labels: Record<string, number> = {};
   boundaries: Record<string, Boundary> = {};
   html: Record<string, HardBreakHtml> = {};
+  htmlBlockLines: Record<string, HardBreakHtml> = {};
   tagAlone: Record<string, Record<TagAlone | "texts", number>> = {};
+  brReplacements: Record<string, Partial<Record<ReplacementConsequence, number>>> = {};
   tableRowLine: Record<string, Record<TableRowLine | "texts", number>> = {};
+  blockCuts: Record<string, BlockCuts & { texts: number; trailingWhitespaceTexts: number }> = {};
   autolink: Record<string, Record<string, Presence>> = {
     [AUTOLINK_BREAK_CLASS]: {},
     [QUOTE_MARKER_LINE_CLASS]: {},
@@ -119,6 +134,24 @@ export class Counts {
         const labelKey = `${key}\t${kind}\t${label}`;
         this.labels[labelKey] = (this.labels[labelKey] ?? 0) + 1;
       }
+    }
+    if (result.blockCuts) {
+      this.blockCuts[group] ??= {
+        texts: 0,
+        trailingWhitespaceTexts: 0,
+        blocks: 0,
+        bytesOnly: 0,
+        treeChanged: 0,
+        refusalChanged: 0,
+        splitChanged: 0,
+        inPlaceMismatch: 0,
+        trailingWhitespaceCodeLines: 0,
+      };
+      const row = this.blockCuts[group];
+      row.texts++;
+      if (result.blockCuts.trailingWhitespaceCodeLines > 0) row.trailingWhitespaceTexts++;
+      for (const key of Object.keys(result.blockCuts) as (keyof BlockCuts)[])
+        row[key] += result.blockCuts[key];
     }
     if (result.nel) this.addTrees(group, result);
   }
@@ -146,12 +179,16 @@ export class Counts {
         }
       }
     }
-    this.html[group] ??= { ...presence(), differs: 0, indentationAlone: 0 };
-    const html = result.html;
-    if (html) {
-      countPresence(this.html[group], html.pmdoc, html.engine);
-      if (html.differs) this.html[group].differs++;
-      if (html.indentationAlone) this.html[group].indentationAlone++;
+    for (const [table, html] of [
+      [this.html, result.html],
+      [this.htmlBlockLines, result.htmlBlockLine],
+    ] as const) {
+      table[group] ??= { ...presence(), differs: 0, indentationAlone: 0 };
+      if (html) {
+        countPresence(table[group], html.pmdoc, html.engine);
+        if (html.differs) table[group].differs++;
+        if (html.indentationAlone) table[group].indentationAlone++;
+      }
     }
     for (const [name, flag] of [
       [AUTOLINK_BREAK_CLASS, "hardBreak"],
@@ -168,6 +205,11 @@ export class Counts {
     if (result.tagAlone) {
       this.tagAlone[group].texts++;
       this.tagAlone[group][result.tagAlone]++;
+    }
+    if (result.brReplacement) {
+      this.brReplacements[group] ??= {};
+      const table = this.brReplacements[group];
+      table[result.brReplacement] = (table[result.brReplacement] ?? 0) + 1;
     }
     this.tableRowLine[group] ??= {
       texts: 0,
@@ -241,6 +283,14 @@ export class Counts {
     for (const [group, counts] of byKey(this.html)) {
       lines.push(`${presenceRow(group, counts)}\t${counts.differs}\t${counts.indentationAlone}`);
     }
+    lines.push(
+      "",
+      `${HTML_BLOCK_LINE_CLASS}: inline HTML with a later block-opening line at zero to three columns`,
+      `${presenceHeading}\tread differently\tindentation alone differs`
+    );
+    for (const [group, counts] of byKey(this.htmlBlockLines)) {
+      lines.push(`${presenceRow(group, counts)}\t${counts.differs}\t${counts.indentationAlone}`);
+    }
     for (const name of [AUTOLINK_BREAK_CLASS, QUOTE_MARKER_LINE_CLASS]) {
       lines.push("", `${name}: ${AUTOLINK_END_HEADINGS[name]}`, presenceHeading);
       for (const [group, counts] of byKey(this.autolink[name] ?? {})) {
@@ -260,6 +310,14 @@ export class Counts {
     }
     lines.push(
       "",
+      "html-tag-alone-paragraph: document-edit replacement consequence",
+      "input class\tcaller outcome\ttexts"
+    );
+    for (const [group, row] of byKey(this.brReplacements)) {
+      for (const [outcome, count] of byKey(row)) lines.push(`${group}\t${outcome}\t${count}`);
+    }
+    lines.push(
+      "",
       `${TABLE_ROW_LINE_CLASS}: a line right after a table's last row, read as a row or as code or a list`,
       "input class\ttexts\tpmdoc reads a row, the engine a block\tthe engine reads a row, pmdoc a block\t" +
         "both read a row\tboth read a block\tother"
@@ -268,6 +326,20 @@ export class Counts {
       lines.push(
         `${group}\t${row.texts}\t${row.pmdocRow}\t${row.engineRow}\t${row.rows}\t${row.blocks}\t${row.other}`
       );
+    }
+    lines.push(
+      "",
+      `${BLOCK_CUT_CLASS}: final caller trees and head cuts against their in-place content`,
+      "input class\ttexts\tblocks\tbytes only\ttree changed\trefusal changed\tsplit changed\thead in-place mismatch"
+    );
+    for (const [group, row] of byKey(this.blockCuts)) {
+      lines.push(
+        `${group}\t${row.texts}\t${row.blocks}\t${row.bytesOnly}\t${row.treeChanged}\t${row.refusalChanged}\t${row.splitChanged}\t${row.inPlaceMismatch}`
+      );
+    }
+    lines.push("", TRAILING_CODE_LINES_CLASS, "input class\ttexts\tcuts");
+    for (const [group, row] of byKey(this.blockCuts)) {
+      lines.push(`${group}\t${row.trailingWhitespaceTexts}\t${row.trailingWhitespaceCodeLines}`);
     }
     return lines;
   }
