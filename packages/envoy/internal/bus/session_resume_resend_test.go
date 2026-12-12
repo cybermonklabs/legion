@@ -1,15 +1,16 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func withBeforeStoredSend(before func(resend bool)) ConnectOption {
@@ -17,16 +18,17 @@ func withBeforeStoredSend(before func(resend bool)) ConnectOption {
 }
 
 // newestMsgID is the Nats-Msg-Id of the newest message the stream holds on subject, read on a
-// connection of its own.
+// connection of its own, with its request ending at the test's shared give-up.
 func newestMsgID(t *testing.T, subject string) string {
 	t.Helper()
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
-	msg, err := js.GetLastMsg(Stream, subject)
+	ctx, _ := clock.WithShownDeadline(testwait.Context(t)) // the view arms nothing
+	msg, err := js.GetLastMsg(Stream, subject, nats.Context(ctx))
 	if err != nil {
 		t.Fatalf("read the newest message on %s: %v", subject, err)
 	}
@@ -49,23 +51,22 @@ func newestMsgID(t *testing.T, subject string) string {
 func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	var stage atomic.Pointer[func(resend bool)]
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, withBeforeStoredSend(func(resend bool) {
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, withBeforeStoredSend(func(resend bool) {
 		if run := stage.Load(); run != nil {
 			(*run)(resend)
 		}
-	}))
+	}))...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-	defer cancel()
+	ctx := testwait.Context(t)
 	const session = "ses_resume_closed"
 	agent := contracts.LegacyAgentSubject(session)
 	subject := SessionResumeSubject(session)
