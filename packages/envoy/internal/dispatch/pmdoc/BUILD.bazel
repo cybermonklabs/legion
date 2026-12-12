@@ -128,6 +128,7 @@ go_test(
     srcs = [
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
+        "autolink_backslash_test.go",
         "block_ids_test.go",
         "block_indexes_test.go",
         "block_path_test.go",
@@ -334,9 +335,9 @@ go_test_part(
     gc_goopts = ["-l"],
 )
 
-# The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the fixtures and
-# math fixtures, engine answers and schema copies it writes, and the block schema gen/engine.ts
-# reads (//packages/envoy/internal/dispatch/pmdoc/gen:check).
+# The files gen/gen.ts reads and, with --check, compares: the corpus it renders, the fixtures,
+# engine answers and schema copies it writes, and the block schema gen/engine.ts reads
+# (//packages/envoy/internal/dispatch/pmdoc/gen:check).
 # keep
 filegroup(
     name = "gen_check_inputs",
@@ -345,7 +346,6 @@ filegroup(
         "schema/editor-node-names.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",
-        "testdata/math-fixtures.json",
         "testdata/splices.json",
         "testdata/typed-fence-lines.json",
     ],
@@ -410,7 +410,6 @@ filegroup(
         "schema_generated.go",
         "testdata/ask-block-scanner.json",
         "testdata/block-pointer-values.json",
-        "testdata/question-blocks-math.json",
         "testdata/typed-block-id-spellings.json",
     ],
     visibility = ["//packages/contracts:__pkg__"],
@@ -419,20 +418,19 @@ filegroup(
 # The files the Bun tests of //packages/proof-editor read by relative path, named in their data:
 # the schema files, the fixture table for tests/live-headless-parity.test.ts, the hard-break
 # grid for tests/hard-break-before-html.test.ts, the directive-like text table for
-# tests/directive-like-text.test.ts, the shared math rows tests/math-testdata.ts reads, the
-# math fixtures tests/math.test.ts reads, the paragraph line verdicts table for
-# tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, and
-# the typed-block parity table for tests/typed-block-parity.test.ts.
+# tests/directive-like-text.test.ts, the paragraph line verdicts table for
+# tests/paragraph-line-verdicts.test.ts, the span escape table for tests/span-escape.test.ts, the
+# typed-block parity table for tests/typed-block-parity.test.ts, and the engine answers, whose
+# named-markdown rows carry Go's writing of each autolink row to
+# src/tests/autolink-backslash.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
     srcs = glob(["schema/**"]) + [
         "testdata/directive-like-text.json",
+        "testdata/engine-answers.json",
         "testdata/fixtures.json",
         "testdata/hard-break-before-html-grid.json",
-        "testdata/math-canonical-source.json",
-        "testdata/math-fixtures.json",
-        "testdata/math-property-sources.json",
         "testdata/paragraph-line-verdicts.json",
         "testdata/span-escape.json",
         "testdata/typed-block-parity.json",
@@ -441,11 +439,9 @@ filegroup(
 )
 
 # The files the Bun tests of //packages/dispatch read by relative path or import, named in their
-# data: the block schema the web app imports, the fixture table, the display corpus
+# data: the block schema the web app imports, the fixture table, and the display corpus
 # e2e/stored-text-reading.e2e.ts and the span escape table e2e/span-escape.e2e.ts read when the
-# harness lane's Playwright listing loads them, the math fixtures
-# e2e/two-builds.multiprocess.e2e.ts reads for its cross-build math document, and the renderer
-# version golden e2e/math-rebuild.e2e.ts reads.
+# harness lane's Playwright listing loads them.
 # keep
 filegroup(
     name = "reads_dispatch",
@@ -454,8 +450,6 @@ filegroup(
         "testdata/corpus-display/**",
     ]) + [
         "testdata/fixtures.json",
-        "testdata/math-fixtures.json",
-        "testdata/renderer-version.json",
         "testdata/span-escape.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],

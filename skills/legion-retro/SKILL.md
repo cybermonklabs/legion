@@ -18,7 +18,10 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
 
 ## Steps
 
-1. **Read the evidence:** the issue, its agreed spec, the pull request, its reviews and threads, and each plan task's thread. Read the check results (`dispatch results`) and step records (`dispatch steps`). Where the task has a tester step, read its handoff (`dispatch handoff-read`). Use each command's `--help` for its arguments.
+1. **Read:** issue, agreed spec, PR, reviews, threads, each plan task thread, `dispatch results`, `dispatch steps`, `dispatch handoff-read` if a tester step.
+   Use each command's `--help`.
+   Keep `<head>` as the full 40-character id the last worker step passed, not the merge commit.
+   Never refresh it, even from the PR.
    - A pass must stand at the last step's head for each `before_merge` check.
    - A check with `ci_check` takes its pass from CI's result. A fail, a run that concluded `skipped`, `neutral` or `cancelled`, and a job held back without its label are no pass. A failed `ci_check` is the merger's: it decides at the merge whether the base or the change broke it.
    - A run that has not concluded is neither a pass nor a fail. Never wait for it: name it as step 3 says, and go on.
@@ -64,6 +67,6 @@ When a step fails, because a read fails or Dispatch or GitHub refuses a write, d
 
 ## Before you complete
 
-- A read-only diff from `legion/<issue>@origin` to the working copy lists no changed path.
+- `jj -R "$LEGION_WORKSPACE" diff --from <head> --to @ --name-only` must succeed and list no paths.
 - Each defect is reported, and the pull request's head is still the head that you found.
 - The comment is posted, or your summary says that it had nothing to record.

@@ -27,6 +27,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [review-clone-refs-job.sh](docs/review-clone-refs-job.md)
 
+## [dispatch-spec-job.sh](docs/dispatch-spec-job.md)
+
 ## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
@@ -121,11 +123,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [message-refused-rig.sh](docs/message-refused-rig.md)
+
 ## [mode-switch.sh](docs/mode-switch.md)
 
 ## [stalled-work.sh](docs/stalled-work.md)
 
 ## [handoff-records.sh](docs/handoff-records.md)
+
+## [issue-branch-after-merge.sh](docs/issue-branch-after-merge.md)
 
 ## [left-session-claims.sh](docs/left-session-claims.md)
 
@@ -146,6 +152,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
 
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
+
+## [broker-boot-recovery.sh](docs/broker-boot-recovery.md)
 
 ## [issue-create-receiver.sh](docs/issue-create-receiver.md)
 

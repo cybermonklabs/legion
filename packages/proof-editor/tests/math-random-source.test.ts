@@ -22,9 +22,11 @@ const charPrefixes = ["\\char`", "\\char`\\char`", "\\char`\\alpha", "\\char`\\t
 
 // pmdoc's mathTextContexts, in its order: each construct a writer's pass after the canonical form
 // reads beside a formula, as it is spelled before the formula and after it on the formula's line.
-// `lines` marks one over two lines, which a table cell's line cannot hold. The autolink's address
-// holds no backslash: an autolink address holding one has dedicated regressions, and these texts
-// leave that class out by construction, never by what a writer gives.
+// `lines` marks one over two lines, which a table cell's line cannot hold. The first autolink's
+// address holds a percent escape. The next four autolinks hold the addresses of pmdoc's
+// TestRenderAutolinkBackslash: a backslash at the end, one before a letter, two before a letter and
+// one before ASCII punctuation. CommonMark reads no escape inside an autolink, so each backslash is
+// part of its address.
 const textContexts: { before: string; after: string; lines: boolean }[] = [
   { before: "", after: "", lines: false },
   { before: "[l](u\\})", after: "[l](u\\})", lines: false },
@@ -34,6 +36,10 @@ const textContexts: { before: string; after: string; lines: boolean }[] = [
   { before: "![a\\}](u\\})", after: "![a\\}](u\\})", lines: false },
   { before: '![&#125;](<u\\{> "t&#125;")', after: '![&#125;](<u\\{> "t&#125;")', lines: false },
   { before: "<https://u/a%7D>", after: "<https://u/a%7D>", lines: false },
+  { before: "<https://x.y/a\\>", after: "<https://x.y/a\\>", lines: false },
+  { before: "<https://x.y/a\\b>", after: "<https://x.y/a\\b>", lines: false },
+  { before: "<https://x.y/a\\\\b>", after: "<https://x.y/a\\\\b>", lines: false },
+  { before: "<https://x.y/a\\*b>", after: "<https://x.y/a\\*b>", lines: false },
   { before: "*e*", after: "*e*", lines: false },
   { before: "**s**", after: "**s**", lines: false },
   { before: "_e_", after: "_e_", lines: false },
