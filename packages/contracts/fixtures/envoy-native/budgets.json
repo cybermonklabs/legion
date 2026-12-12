@@ -302,6 +302,24 @@
       "stored_read_page_budget_bytes": 111896
     },
     {
+      "source_limit": 87197,
+      "context_cap": 8,
+      "mailbox_max_msg_size": 92457,
+      "republished_frame_max_bytes": 96663,
+      "service_frame_max_bytes": 99744,
+      "stored_read_item_max_bytes": 140552,
+      "stored_read_page_budget_bytes": 140776
+    },
+    {
+      "source_limit": 87197,
+      "context_cap": 64,
+      "mailbox_max_msg_size": 96097,
+      "republished_frame_max_bytes": 100303,
+      "service_frame_max_bytes": 100075,
+      "stored_read_item_max_bytes": 140552,
+      "stored_read_page_budget_bytes": 140776
+    },
+    {
       "source_limit": 1048576,
       "context_cap": 8,
       "mailbox_max_msg_size": 1053836,

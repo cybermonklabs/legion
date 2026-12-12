@@ -148,9 +148,17 @@ func RepositoryAuthoritySubject(owner, repo string) (string, error) {
 	return bounded(AuthorityRecordPrefix + ownerToken + "." + repoToken)
 }
 
-// ContextSubject is a session context's own control record.
+// ContextSubject is a session context's head subject, notifications.envoy.context.<sid>.<ctx>,
+// where the source of envoy_context_records stores each value of the context's head key: exactly as
+// long as the head key's subject (ContextHeadKeySubject), since both prefixes are 28 bytes.
 func ContextSubject(sid, ctx string) (string, error) {
 	return underContext(ContextPrefix, sid, ctx)
+}
+
+// RetirementRequestSubject is a fan-out partition owner's request to retire a context of
+// partition, notifications.envoy.retire.<partition>.
+func RetirementRequestSubject(partition uint64) string {
+	return RetirePrefix + strconv.FormatUint(partition, 10)
 }
 
 // SessionServiceSubject is a session context's catch-up request,
@@ -281,5 +289,6 @@ func Families() []string {
 		CopyFencePrefix + ">",
 		DeadLetterPrefix + ">",
 		AgentInputCutSubject,
+		RetirePrefix + ">",
 	}
 }

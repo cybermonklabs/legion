@@ -9,7 +9,8 @@
     "notifications.envoy.authority.pass",
     "notifications.envoy.fanout.owner.>",
     "notifications.envoy.deadletter.>",
-    "notifications.envoy.agentinput.cut"
+    "notifications.envoy.agentinput.cut",
+    "notifications.envoy.retire.>"
   ],
   "builders": [
     {
