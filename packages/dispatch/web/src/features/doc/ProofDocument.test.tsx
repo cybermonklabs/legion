@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-editor/testing";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1642,6 +1643,79 @@ test("a read with an unchanged layout moves a card after its editor's box moves"
     rect.mockRestore();
   }
 });
+
+// A fold, which is the reader's own, and a picture that finishes loading move the blocks below
+// them with no edit, and where the document is shorter than the editor's minimum height with no
+// resize of its root either. The read after each finds a new layout, and the card follows it.
+test.each([
+  [
+    "a fold hides a block in the editor",
+    (block: HTMLElement, _picture: HTMLElement) => block.setAttribute(OUTLINE_HIDDEN_ATTR, ""),
+  ],
+  [
+    "a picture in the editor loads",
+    (_block: HTMLElement, picture: HTMLElement) => picture.dispatchEvent(new Event("load")),
+  ],
+] as const)(
+  "a card moves to the read after %s, with no resize and no edit",
+  async (_name, trigger) => {
+    const fake = fakeDocumentRuntime({ text: "The live document" });
+    let layout = {};
+    let markTop = 120;
+    // The editor's box, 380, which the mark's reported top is measured from, and the top of the
+    // card's region, 100, as in the row above.
+    const box = (top: number) =>
+      ({ bottom: top, height: 0, left: 0, right: 0, top, width: 0, x: 0, y: top }) as DOMRect;
+    const block = document.createElement("p");
+    const picture = block.appendChild(document.createElement("img"));
+    let editor: HTMLElement | undefined;
+    const createEditor = fake.runtime.createEditor;
+    fake.runtime.createEditor = async (root, options) => {
+      const handle = await createEditor(root, options);
+      const dom = handle.view.dom;
+      editor = dom;
+      dom.append(block);
+      dom.getBoundingClientRect = () => box(380);
+      handle.readPlacements = () => ({
+        blocks: Object.assign(new Map(), { root: dom }),
+        layout,
+        marks: Object.assign(new Map([["comment", { pos: 5, top: markTop }]]), { root: dom }),
+        readEveryBlock: false,
+      });
+      return handle;
+    };
+    const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element
+    ): DOMRect {
+      return box(this.getAttribute("aria-label") === "Cards" ? 100 : 0);
+    });
+    const sizes = installResizeObserver();
+    const { status, sync, view } = renderProofDocument({
+      beside: <MarkCard id="comment" />,
+      fake,
+    });
+    try {
+      await sync();
+      act(() => status("connected"));
+      const card = (await screen.findByRole("article", { name: "Card" })).parentElement;
+      await waitFor(() => expect(card?.style.top).toBe(`${380 + 120 - 100}px`));
+      await act(frameAndTasks);
+      expect(editor?.contains(picture)).toBe(true);
+      // The next read finds the mark 60 px lower, in a layout of its own.
+      layout = {};
+      markTop = 180;
+      await act(async () => {
+        trigger(block, picture);
+        await frameAndTasks();
+      });
+      expect(card?.style.top).toBe(`${380 + 180 - 100}px`);
+    } finally {
+      view.unmount();
+      sizes.restore();
+      rect.mockRestore();
+    }
+  }
+);
 
 test.each(["block offsets", "ordered blocks", "read watermark", "version list"] as const)(
   "another version does not commit React for unchanged %s presentation",
