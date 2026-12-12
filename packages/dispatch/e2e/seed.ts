@@ -258,6 +258,9 @@ const tables = [
 // against, and the schema of the release that drops it. Where the schema holds it, the closure
 // below takes it as it takes a table of `tables`, so the reset locks it, empties it in each delete
 // pass and the schema check counts it; where the schema lacks it, there is no queue to empty.
+//
+// No foreign key reaches the merge-bot's repository-keyed state from the roots above.
+// It is optional here too, since an older server schema has none of these tables.
 const tablesIfPresent = [
   "writing_check_events",
   "word_questions",
@@ -265,6 +268,12 @@ const tablesIfPresent = [
   "definitions",
   // kept for one release: result-forms-ref-repair
   "refs_result_forms_owed",
+  "merge_bot_groups",
+  "merge_bot_judgements",
+  "merge_bot_outcome_claims",
+  "merge_bot_outcomes",
+  "merge_bot_queue_reads",
+  "merge_bot_run_causes",
 ];
 
 /** The closure a TRUNCATE ... CASCADE of `tables` would empty, which is the closure the deletes
@@ -371,6 +380,8 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it does search upkeep after the writer's commit (migration 20261202065151), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the fleet gate would hold search upkeep's queue and counts off (internal/dispatch/upkeep, gate.go)",
   search_upkeep_window_slots:
     "the 65,536 slots migration 20261202065100 seeds, one row each, which a writer of an issue or a window owner updates to take its slot before it reads the rows the slot guards (search_upkeep_touch_slots): a writer updates a slot's row and never inserts one, so emptied, no write would take its slot and two writers of one item would no longer wait for each other; the count a row holds means nothing but that it was updated",
+  server_process_mergeable_barriers:
+    "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
