@@ -2052,7 +2052,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "exec_with_env forwards to exec_with_env_into (exec-env.sh:53), which removes the settings before -- (:62-70), exports them (:111), then execs the remaining words (:113). envoy-session-states.sh:1081-1094 puts ANTHROPIC_API_KEY in those settings and runs setsid/sh with the PID-recording program and Claude Code arguments after --. The reader merges positional taints and retains sh, but does not reconstruct that forwarded program; this exception covers the forwarding site, not arbitrary programs run through it.",
+        why: "exec_with_env forwards to exec_with_env_into (exec-env.sh:53), which removes the settings before -- (:62-70), exports them (:111), then execs the remaining words (:113). envoy-session-states.sh:1228-1243 puts ANTHROPIC_API_KEY in those settings and runs setsid/sh with the PID-recording program and Claude Code arguments after --. The reader merges positional taints and retains sh, but does not reconstruct that forwarded program; this exception covers the forwarding site, not arbitrary programs run through it.",
         refused: [
           'packages/envoy/scripts/lib/exec-env.sh:113: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
@@ -2100,7 +2100,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           "scripts/e2e/claude-backend-tmux.sh:364: sh \"docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'\": a command string that is not literal text, which this reader does not read",
           'scripts/e2e/clean-session-stop-tmux.sh:302: sh "$record_pid_sh": a command string that is not literal text, which this reader does not read',
           "scripts/e2e/dispatch-session-settings.sh:320: sh \"curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'\": a command string that is not literal text, which this reader does not read",
-          ...[1090, 326].map(
+          ...[1238, 372].map(
             (line) =>
               "scripts/e2e/envoy-session-states.sh:" +
               line +
@@ -2187,15 +2187,15 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. envoy-session-states.sh's check 9 gathers each failed wait's or read's reason into failed and joins them into its one refusal (:2073, :2153), and two of its refusals add to a wait's reason (:2041, :2302): session ids, counts, and the tail of Claude Code's stderr or of the entry watcher's log. The messages carry no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. envoy-session-states.sh's check 9 gathers each failed wait's or read's reason into failed and joins them into its one refusal (:2073, :2161), and two of its refusals add to a wait's reason (:2041, :2310): session ids, counts, and the tail of Claude Code's stderr or of the entry watcher's log. The messages carry no secret-named setting.",
         refused: [
-          ...[2041, 2302].map(
+          ...[2041, 2310].map(
             (line) =>
               "scripts/e2e/envoy-session-states.sh:" +
               line +
               ': "$reason": an array whose words come at run time, from "$name=$path" "${!2:-}" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${input%%:*}=$value is not an executable file" "${!name}" "$*" "${!2}"'
           ),
-          ...[2073, 2153].map(
+          ...[2073, 2161].map(
             (line) =>
               "scripts/e2e/envoy-session-states.sh:" +
               line +
