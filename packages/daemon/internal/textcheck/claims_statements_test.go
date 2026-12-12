@@ -94,7 +94,7 @@ func readInventory(t *testing.T, path string) map[string]inventoryLine {
 // the plan rows of internal/store and internal/record, and migration: the send of a
 // migrations.Migration's SQL (claimwalk.Result.Migrations), which no plan row holds, since migration
 // time and its tests prove it.
-var claimKinds = []string{"token", "upsert", "boot-hash", "issue", "issue-probe", "issues", "session", "tree",
+var claimKinds = []string{"token", "upsert", "boot-hash", "issue", "issue-probe", "issues", "issue-architects", "session", "tree",
 	"tree-live", "live", "project", "project-page", "boot-database", "migration"}
 
 // everyClaimReaders are the functions that may read every claim of the project

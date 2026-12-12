@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  The reads of the project's live claims (`LiveClaims`, the record route's `RecordClaimsTx` and now
+  the idle tick's `IdlePods`) plan, in a savepoint around their one statement, with
+  `random_page_cost` 1.1 and with sequential and bitmap scans off, so each walks `claims_live`
+  with a plain index scan whatever the table's statistics say: on a `claims` table whose statistics
+  still counted its pages from before autovacuum fell behind, `IdlePods` read the whole heap every
+  minute. A migration turns off deduplication on `claims_live` and `claims_issue` (an
+  `alter index`, which rewrites nothing), so a walk can mark each dead entry it passes, and adds
+  `claims_architect`, the live architects of each tree, through which the read of the agents a fact
+  can start or end steps of (`record.Store.StepAgentClaims`) reads its tree's architects instead of
+  every claim the tree held. The index is created `if not exists`: build it beforehand with
+  `create index concurrently` on a large `claims` table, since the migration's build blocks claim
+  writes while it reads the table.
+time: 2026-12-12T11:33:40Z
+custom:
+    Issue: INFRA-7786

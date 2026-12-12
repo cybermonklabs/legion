@@ -1,0 +1,45 @@
+-- 20261212112335_claims_live_walks.up.sql — the indexes the daemon's walks of live claims read
+-- keep one entry for each row version, and each tree's live architects get an index of their own.
+--
+-- claims_architect on (tree) where role = 'architect' and not retired holds the live architects
+-- of each tree and nothing else. record.Store.StepAgentClaims reads, for each fact that names an
+-- issue, the live claims of the issue and every live architect of the issue's tree: the root's and
+-- each child's. Through claims_tree it read every claim of the tree, its retired claims and the
+-- entry of each old version autovacuum had not yet removed. On INFRA's daemon, from
+-- 2026-12-11T22:44Z to 2026-12-12T10:44Z (Query Insights), it read 24,754 to 36,005 shared blocks
+-- a call, about 80 calls a minute, and claims_tree returned about 16,700 entries a scan for under
+-- one heap row fetched (pg_stat_user_indexes, 2026-12-12T11:11Z to 11:16Z). A claim's role never
+-- changes (its token spells it, claim/token.go), and retired changes only when a claim retires or
+-- comes back, which claims_live's predicate already makes a non-HOT write; so no turn's, step's or
+-- suspension's write loses its HOT update
+-- (TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites). A write adds an entry only when
+-- it inserts a live architect claim, or writes a new version of one off its page.
+--
+-- claims_architect, claims_live and claims_issue keep deduplicate_items off. A btree with
+-- deduplication packs the entries of one key into one posting list, and an index scan marks a
+-- posting list dead only when every row it points to is dead, so the dead versions of a tree's or
+-- an issue's claims, packed with its live ones, are never marked: on INFRA's daemon, claims_live
+-- returned about 44,800 entries a scan for 3,150 heap rows fetched (2026-12-12T11:11Z to 11:16Z).
+-- On a seed of INFRA's shape whose dead rows any scan could mark, the idle tick's walk of
+-- claims_live read 38,377 entries for 3,415 live claims on every walk after its first with
+-- deduplication on (a run of TestIdlePodsAndStepAgentClaimsReadTheirIndexesOnABloatedClaimsTable
+-- before it held this alter), and 3,985 once the alter had turned it off before the dead rows
+-- grew back (that test's regrown state). alter index
+-- ... set (deduplicate_items = off) takes a share update exclusive lock on the index alone, which
+-- no read or write of claims waits on, and rewrites nothing: the posting lists the index holds
+-- stay as they are until a page split or a vacuum, and no new entry joins one.
+--
+-- claims_architect builds with plain create index, in this migration's transaction under the
+-- daemon's migration lock (store.Store.Migrate), as 20261205105245_claims_reads did: a share lock on
+-- claims, which blocks the claim writes and no read, while it reads the table once. On a seed of
+-- 395,041 pages (3.1 GB) holding 19,436 live claims it took 373 ms and 421 ms with the heap in the
+-- page cache; at about 265 MB/s, a 553 GB pd-ssd's read rate, a 3.4 GB heap no cache holds takes
+-- about 13 s. It says if not exists, so an operator can build it beforehand with create index
+-- concurrently, which a transaction cannot run, and the migration then builds nothing.
+--
+-- It carries no way back: a daemon built without this migration never reads claims_architect, and
+-- reads claims_live and claims_issue the same with deduplication off, so a rollback leaves them as
+-- they stand.
+create index if not exists claims_architect on claims (tree) with (deduplicate_items = off) where role = 'architect' and not retired;
+alter index claims_live set (deduplicate_items = off);
+alter index claims_issue set (deduplicate_items = off);

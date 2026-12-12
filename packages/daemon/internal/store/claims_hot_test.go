@@ -187,15 +187,17 @@ const indexColumnsSQL = `select i.indexrelid::regclass::text, pg_get_indexdef(i.
 	from pg_index i where i.indrelid = 'claims'::regclass order by 1`
 
 // claimIndexColumns are the columns an index of claims may read: none that a turn's, a step's or a
-// suspension's write changes.
-var claimIndexColumns = []string{"token", "project", "issue", "tree", "boot_token_hash", "session", "retired"}
+// suspension's write changes. role never changes once the claim is written: its token spells it.
+var claimIndexColumns = []string{"token", "project", "issue", "tree", "role", "boot_token_hash", "session", "retired"}
 
-// plannedClaimIndexes are the four indexes the migration adds, by name and definition.
+// plannedClaimIndexes are the indexes the claims reads' migrations add (20261205105245_claims_reads
+// and 20261212112335_claims_live_walks), by name and definition.
 var plannedClaimIndexes = map[string]string{
-	"claims_issue":   "CREATE INDEX claims_issue ON public.claims USING btree (issue, project)",
-	"claims_live":    "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WHERE (NOT retired)",
-	"claims_session": "CREATE INDEX claims_session ON public.claims USING btree (md5(session)) WHERE (session <> ''::text)",
-	"claims_project": `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
+	"claims_issue":     "CREATE INDEX claims_issue ON public.claims USING btree (issue, project) WITH (deduplicate_items=off)",
+	"claims_live":      "CREATE INDEX claims_live ON public.claims USING btree (project, tree) WITH (deduplicate_items=off) WHERE (NOT retired)",
+	"claims_session":   "CREATE INDEX claims_session ON public.claims USING btree (md5(session)) WHERE (session <> ''::text)",
+	"claims_project":   `CREATE INDEX claims_project ON public.claims USING btree (project, token COLLATE "C")`,
+	"claims_architect": "CREATE INDEX claims_architect ON public.claims USING btree (tree) WITH (deduplicate_items=off) WHERE ((role = 'architect'::text) AND (NOT retired))",
 }
 
 // indexFailures is each index of claims that reads a column outside claimIndexColumns, and each
@@ -239,7 +241,7 @@ func indexFailures(t *testing.T, ctx context.Context, q interface {
 }
 
 // Every index of claims reads only columns a turn's, a step's or a suspension's write leaves alone,
-// and the four indexes the migration adds stand, each as it was written. An index whose key,
+// and the indexes the claims reads' migrations add stand, each as it was written. An index whose key,
 // INCLUDE column or predicate reads such a column, planted in a transaction that rolls back, fails
 // it.
 func TestNoIndexOfClaimsReadsAColumnATurnStepOrSuspensionWrites(t *testing.T) {
