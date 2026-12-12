@@ -2,10 +2,11 @@
  *
  *  Dispatch B is the build `packages/envoy/scripts/build-dispatch-build.sh --commit
  *  f6e969538d9747d457ad3cf40e39593b7e7e07c6` wrote: its server (`DISPATCH_E2E_BINARY_B`), its web
- *  dist beside it (`web/`, `webDistOf("b")`) and its `COMMIT`. Dispatch A is this tree. A context
- *  is pinned whole to one process (`dispatch-e2e-process`), so a page of B is B's page against
- *  B's server: pinned main, end to end. Every page's build is read back from the entry chunk it
- *  loaded and from the proxy's log of who served its assets (`e2e/round-robin-proxy.ts`).
+ *  dist beside it (`web/`, `webDistOf("b")`) and its `COMMIT`. Dispatch A is this tree. The keyed
+ *  rows give each server its own database (`./fleets.ts`); the other rows keep the suite's shared
+ *  database. Both use a proxy with a context pinned whole to one process (`dispatch-e2e-process`),
+ *  so B's page runs against B's server. Every page's build is read back from the entry chunk it
+ *  loaded and from that proxy's log of who served its assets (`e2e/round-robin-proxy.ts`).
  *
  *  The reference a compact row compares the head with is pinned main drawing a separate copy of
  *  the same task tree with only the qualifying comment atom removed. It is made here, for B's
@@ -18,7 +19,7 @@ import { dirname, join } from "node:path";
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
-import { baseUrl } from "../api";
+import { baseUrl, devSignInError, devSignInPath } from "../api";
 import {
   binaryB,
   type DispatchProcess,
@@ -51,20 +52,34 @@ export const notPinned: string | undefined =
       `packages/envoy/scripts/build-dispatch-build.sh --commit ${PINNED_COMMIT} --out <dir> and ` +
       "run with DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web";
 
-/** A context signed in as alice whose every request, page and socket goes to `build`. */
+/** A context signed in as `login` whose every request, page and socket goes to `build` at
+ *  `origin`, the suite's proxy unless a keyed row names its isolated fleets' proxy. */
 export async function buildContext(
   browser: Browser,
-  build: DispatchProcess
+  build: DispatchProcess,
+  origin = baseUrl,
+  login = "alice"
 ): Promise<BrowserContext> {
-  const context = await browser.newContext();
-  await context.addCookies([{ name: processPinCookie, url: baseUrl, value: build }]);
-  await signIn(context, "alice");
+  const context =
+    origin === baseUrl ? await browser.newContext() : await browser.newContext({ baseURL: origin });
+  await context.addCookies([{ name: processPinCookie, url: origin, value: build }]);
+  if (origin === baseUrl) {
+    await signIn(context, login);
+  } else {
+    // Each isolated database must issue its own session, not reuse the suite's cached cookie.
+    const response = await context.request.get(devSignInPath(login), { maxRedirects: 0 });
+    if (response.status() !== 302) {
+      const error = devSignInError(login, response.status(), await response.text());
+      await context.close();
+      throw error;
+    }
+  }
   return context;
 }
 
 /** Every request the proxy relayed since the row's reset, with the process that answered it. */
-async function proxiedRequests(): Promise<ProxiedRequest[]> {
-  return (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[];
+async function proxiedRequests(origin: string): Promise<ProxiedRequest[]> {
+  return (await (await fetch(new URL("/_proxy/requests", origin))).json()) as ProxiedRequest[];
 }
 
 /** Asserts `page` runs `build`'s own page: the entry chunk it loaded is the one that build's
@@ -75,7 +90,9 @@ export async function expectPageBuild(page: Page, build: DispatchProcess): Promi
     .locator('head > script[type="module"][src^="/assets/"]')
     .getAttribute("src");
   expect(loaded, `the page is ${build}'s build`).toBe(entryChunkOf(webDistOf(build)));
-  const served = (await proxiedRequests()).filter((request) => request.path === loaded);
+  const served = (await proxiedRequests(new URL(page.url()).origin)).filter(
+    (request) => request.path === loaded
+  );
   expect(served.length, `the proxy relayed ${loaded}`).toBeGreaterThan(0);
   expect(served.filter((request) => request.upstream !== build)).toEqual([]);
 }

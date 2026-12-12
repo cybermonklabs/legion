@@ -737,7 +737,7 @@ The helpers are `e2e/task-drawing/`:
 
 - `drawing-source-rows.ts`, `drawing-excerpt-rows.ts`: the one-process rows' source-output reads and graph-excerpt reads.
 
-- `pinned-builds.ts`, `pinned-rows.ts`, `pinned-transitions.ts`: the contexts and page reads of the pinned-build comparison, its shared row drivers, and its keyboard, input-method and selection steps.
+- `fleets.ts`, `pinned-builds.ts`, `pinned-rows.ts`, `pinned-transitions.ts`: the keyed rows' isolated fleets, the contexts and page reads of the pinned-build comparison, its shared row drivers, and its keyboard, input-method and selection steps.
 
 The `task drawing/read-access selection` row of the one-process file opens each form as its stored version and, its issue closed, read-only, and drags the mouse from just past the task's box into the block after the task's first paragraph.
 The page's selection must cover the comment's element, read from the DOM range the browser selects, and the element must draw no mark and paint no glyph: the live editor's mark of a selected comment draws in an editable view alone.
@@ -753,6 +753,12 @@ bunx playwright test --config=e2e/playwright.config.ts --project=iphone --worker
 The multiprocess file holds the head to pinned main, f6e969538d9747d457ad3cf40e39593b7e7e07c6, which never moves with main.
 Pinned main drawing the original tree must fail the head's marker-absence assertion, and a compact surface's words must equal pinned main's drawing of a clone of its own answer with exactly one identified comment atom removed (`serveReference`).
 A graph excerpt the head keeps the comment of, and the answer start that keeps it, must show the words pinned main shows of its own answer.
+The keyed transitions run each build alone against its own isolated Postgres database, so one build's schema-admission rules do not make the other build's editor read-only.
+Their drawing-side proxy routes each context's page, API and sockets to its build without sharing a database.
+Each build creates its own issue, then the seed drains its empty room and stores the same fixture's whole Yjs update and Markdown in that build's database, keeping the fixture's block ids.
+This uses the stored document seed path for both builds because pinned main has no stored-version fixture hook.
+The other two-build rows keep the suite's shared-database harness.
+The remote-text transition opens a peer page of each build on that build's server and gives both peers the same keys.
 Each keyboard transition must give the same tree and selection after every key on both builds.
 The input-method rows place the caret before and after the comment, compose a kana word with `Input.imeSetComposition` on each page's CDP session and commit its converted form with `Input.insertText`, the head's page first.
 They compare the tree, selection and drawing at the start, after every composition update and commit, and after Enter or each Backspace of the rows that continue with those keys.

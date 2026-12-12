@@ -1,7 +1,7 @@
 /**
  * @stack real the head's drawing of the task form's comment held to pinned main,
- * f6e969538d9747d457ad3cf40e39593b7e7e07c6, served as Dispatch B beside this tree's Dispatch A on
- * one database
+ * f6e969538d9747d457ad3cf40e39593b7e7e07c6, served as Dispatch B beside this tree's Dispatch A;
+ * keyed transitions give each build its own fleet and database
  *
  * The task-comment drawing plan (task `drawing-proof`) asks three things of the pinned build, and each
  * row here runs them on one production mount of "Drawing surfaces and input modes":
@@ -17,7 +17,8 @@
  *   functions are read for the trees they were handed (`paint-probes.ts`), which must be the
  *   answers' own.
  * - **Transitions.** Each row of "Drawing transitions" starts the head and pinned main from the
- *   same task tree, the fixture's own Yjs update with its block ids, places the caret at its offset
+ *   same task tree in each build's isolated database, the fixture's own Yjs update with its block ids,
+ *   opens it on that build, places the caret at its offset
  *   and takes its steps, real keys or input-method steps (`Input.imeSetComposition` and
  *   `Input.insertText`, `./task-drawing/pinned-transitions.ts`), and after every step holds the
  *   head's tree and selection to pinned main's and each `html` node's drawing to the predicate
@@ -74,6 +75,7 @@ import {
   secondItemFixture,
   slicedFixture,
 } from "./task-drawing/fixtures";
+import { type KeyedFleets, withKeyedFleets } from "./task-drawing/fleets";
 import { compareStep, holdsForm, placeCaretInTask } from "./task-drawing/keys";
 import {
   askCardQuestion,
@@ -136,6 +138,16 @@ import {
 } from "./task-drawing/surfaces";
 import { htmlOccurrences } from "./task-drawing/trees";
 import { expect, type Page, test } from "./test";
+
+// Only keyed rows share these worker fixtures. Their worker stops both isolated fleets before
+// the ordinary two-build rows return to the suite's shared-database harness.
+const keyedTest = test.extend<Record<never, never>, { keyedFleets: KeyedFleets }>({
+  keyedFleets: [
+    // biome-ignore lint/correctness/noEmptyPattern: the worker fixture needs no other fixture.
+    async ({}, use) => withKeyedFleets(use),
+    { scope: "worker", timeout: 600_000 },
+  ],
+});
 
 test.skip(notPinned !== undefined, notPinned ?? "");
 
@@ -519,97 +531,101 @@ for (const fixture of formFixtures()) {
   for (const transition of [...TRANSITIONS, ...COMPOSITIONS]) {
     // SLOW(>=2s): two documents seeded with the fixture's tree, each opened live on its build, and
     // both views read after every keyboard or input method step.
-    test(`task drawing/transition ${transition.name} in ${fixture.name}: the head's tree, selection and drawing follow pinned main after ${comparedAfter(transition)}`, async ({
-      browser,
-    }, testInfo) => {
-      test.setTimeout(120_000);
-      const evidence = new RowEvidence(
-        testInfo,
-        `task drawing/transition ${transition.name} ${fixture.name}`
-      );
-      const pair = await keyedPair(browser, fixture);
-      try {
-        await runTransition(pair, transition, evidence);
-      } finally {
-        await pair.close();
+    keyedTest(
+      `task drawing/transition ${transition.name} in ${fixture.name}: the head's tree, selection and drawing follow pinned main after ${comparedAfter(transition)}`,
+      async ({ browser, keyedFleets }, testInfo) => {
+        test.setTimeout(120_000);
+        const evidence = new RowEvidence(
+          testInfo,
+          `task drawing/transition ${transition.name} ${fixture.name}`
+        );
+        const pair = await keyedPair(browser, fixture, keyedFleets);
+        try {
+          await runTransition(pair, transition, evidence);
+        } finally {
+          await pair.close();
+        }
+        await evidence.attach();
       }
-      await evidence.attach();
-    });
+    );
   }
 
   for (const row of SELECTIONS) {
     // SLOW(>=2s): two documents seeded with the fixture's tree, each opened live on its build, and
     // both views and the head's comment box read after each key.
-    test(`task drawing/transition ${row.name} in ${fixture.name}: ${row.key} from ${row.offset === 0 ? "before" : "after"} the comment puts a ${row.kind} selection over it and its box draws a mark, which ${row.onward} past it takes away, as the head's tree, selection and drawing follow pinned main after every key`, async ({
-      browser,
-    }, testInfo) => {
-      test.setTimeout(120_000);
-      const evidence = new RowEvidence(
-        testInfo,
-        `task drawing/transition ${row.name} ${fixture.name}`
-      );
-      const pair = await keyedPair(browser, fixture);
-      try {
-        await runSelection(pair, row, evidence);
-      } finally {
-        await pair.close();
+    keyedTest(
+      `task drawing/transition ${row.name} in ${fixture.name}: ${row.key} from ${row.offset === 0 ? "before" : "after"} the comment puts a ${row.kind} selection over it and its box draws a mark, which ${row.onward} past it takes away, as the head's tree, selection and drawing follow pinned main after every key`,
+      async ({ browser, keyedFleets }, testInfo) => {
+        test.setTimeout(120_000);
+        const evidence = new RowEvidence(
+          testInfo,
+          `task drawing/transition ${row.name} ${fixture.name}`
+        );
+        const pair = await keyedPair(browser, fixture, keyedFleets);
+        try {
+          await runSelection(pair, row, evidence);
+        } finally {
+          await pair.close();
+        }
+        await evidence.attach();
       }
-      await evidence.attach();
-    });
+    );
   }
 
   // SLOW(>=2s): two documents seeded, a peer page typing into each, and both observers read after
   // every key of the peer's.
-  test(`task drawing/transition remote-text in ${fixture.name}: a peer's words before the comment show it and their removal hides it, as pinned main follows`, async ({
-    browser,
-  }, testInfo) => {
-    test.setTimeout(120_000);
-    const evidence = new RowEvidence(
-      testInfo,
-      `task drawing/transition remote-text ${fixture.name}`
-    );
-    const pair = await keyedPair(browser, fixture);
-    try {
-      await runRemoteText(browser, pair, evidence);
-    } finally {
-      await pair.close();
+  keyedTest(
+    `task drawing/transition remote-text in ${fixture.name}: a peer's words before the comment show it and their removal hides it, as pinned main follows`,
+    async ({ browser, keyedFleets }, testInfo) => {
+      test.setTimeout(120_000);
+      const evidence = new RowEvidence(
+        testInfo,
+        `task drawing/transition remote-text ${fixture.name}`
+      );
+      const pair = await keyedPair(browser, fixture, keyedFleets);
+      try {
+        await runRemoteText(browser, pair, evidence);
+      } finally {
+        await pair.close();
+      }
+      await evidence.attach();
     }
-    await evidence.attach();
-  });
+  );
 }
 
 // SLOW(>=2s): two documents seeded with a task after a plain item, each opened live on its build,
 // and both views read after the key.
-test("task drawing/transition move-or-untask: Backspace joins the form's paragraph into the plain item above, and the comment it no longer qualifies shows, as pinned main does", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(120_000);
-  const fixture = secondItemFixture();
-  const evidence = new RowEvidence(testInfo, "task drawing/transition move-or-untask");
-  const pair = await keyedPair(browser, fixture);
-  try {
-    await placeCaretInTask(pair.head, 0);
-    await placeCaretInTask(pair.pinned, 0);
-    const start = await compareStep("move-or-untask: start", pair.head, pair.pinned, pair.ids);
-    expect(holdsForm(start.head.doc), "the comment starts hidden as the form's").toBe(true);
-    const moved = await takeBoth(pair, { key: "Backspace" }, "move-or-untask: Backspace");
-    expect(
-      holdsForm(moved.head.doc),
-      "the comment's paragraph is no longer a task's first paragraph"
-    ).toBe(false);
-    expect(
-      moved.head.html.map((node) => node.shown),
-      "the formerly hidden comment shows"
-    ).toEqual(moved.head.html.map(() => true));
-    expect(htmlOccurrences(moved.head.doc).map((occurrence) => occurrence.value)).toEqual(
-      htmlOccurrences(start.head.doc).map((occurrence) => occurrence.value)
-    );
-    evidence.add({ moved, start });
-  } finally {
-    await pair.close();
+keyedTest(
+  "task drawing/transition move-or-untask: Backspace joins the form's paragraph into the plain item above, and the comment it no longer qualifies shows, as pinned main does",
+  async ({ browser, keyedFleets }, testInfo) => {
+    test.setTimeout(120_000);
+    const fixture = secondItemFixture();
+    const evidence = new RowEvidence(testInfo, "task drawing/transition move-or-untask");
+    const pair = await keyedPair(browser, fixture, keyedFleets);
+    try {
+      await placeCaretInTask(pair.head, 0);
+      await placeCaretInTask(pair.pinned, 0);
+      const start = await compareStep("move-or-untask: start", pair.head, pair.pinned, pair.ids);
+      expect(holdsForm(start.head.doc), "the comment starts hidden as the form's").toBe(true);
+      const moved = await takeBoth(pair, { key: "Backspace" }, "move-or-untask: Backspace");
+      expect(
+        holdsForm(moved.head.doc),
+        "the comment's paragraph is no longer a task's first paragraph"
+      ).toBe(false);
+      expect(
+        moved.head.html.map((node) => node.shown),
+        "the formerly hidden comment shows"
+      ).toEqual(moved.head.html.map(() => true));
+      expect(htmlOccurrences(moved.head.doc).map((occurrence) => occurrence.value)).toEqual(
+        htmlOccurrences(start.head.doc).map((occurrence) => occurrence.value)
+      );
+      evidence.add({ moved, start });
+    } finally {
+      await pair.close();
+    }
+    await evidence.attach();
   }
-  await evidence.attach();
-});
+);
 
 // SLOW(>=2s): the referenced excerpts seeded, and the target's Referenced by list read on three
 // contexts, each clamped excerpt opened on the head and on the reference.

@@ -1,6 +1,6 @@
-/** The rows of "Drawing transitions" against pinned main: two documents holding one fixture's own
- *  tree and block ids, one opened live on each build, and the steps a row takes on both pages,
- *  the head's first, each followed by the comparison of `compareStep` (`./keys.ts`).
+/** The rows of "Drawing transitions" against pinned main: the same fixture's tree and block ids
+ *  seeded in each build's own database, opened live on that build, and the steps a row takes on
+ *  both pages, the head's first, each followed by `compareStep` (`./keys.ts`).
  *
  *  A step is a real key of the browser's keyboard, or a step of an input method, which Chromium's
  *  DevTools protocol drives on each page as a platform's input method drives the page: it sets the
@@ -21,17 +21,14 @@
  *  past the comment (`expectMarksFollowSelection`); the box paints no glyph of the comment in
  *  any of them (`expectHtmlFollowsPredicate`). */
 
-import { baseUrl, createProject } from "../api";
 import { documentEditor } from "../editor";
-import { apiPinCookie, type DispatchProcess, pagePinCookie } from "../harness-processes";
+import type { DispatchProcess } from "../harness-processes";
 import { type Browser, type BrowserContext, type CDPSession, expect, type Page } from "../test";
-import { signIn } from "../users";
 import { buildContext, expectPageBuild } from "./builds";
 import type { DrawingFixture } from "./fixtures";
+import type { KeyedFleets } from "./fleets";
 import { compareStep, holdsForm, placeCaretInTask, type StepReading } from "./keys";
 import { openLiveDocument } from "./mounts";
-import { PROJECT } from "./rows";
-import { seedDocument } from "./seed";
 import { type RowEvidence, settledEditor } from "./surfaces";
 import { blockIdsOf, comparable } from "./trees";
 
@@ -41,39 +38,55 @@ export interface KeyedPair {
   readonly pinned: Page;
   /** The fixture's block ids, which `comparable` keeps. */
   readonly ids: ReadonlySet<string>;
+  /** The drawing proxy in front of the builds' separate fleets. */
+  readonly origin: string;
   /** The issue of each build's document. */
   readonly keys: Record<DispatchProcess, string>;
   close(): Promise<void>;
 }
 
-/** Two documents holding `fixture`'s own tree and block ids, one for each build's page, opened in
- *  the live editor of each, writable and settled. */
-export async function keyedPair(browser: Browser, fixture: DrawingFixture): Promise<KeyedPair> {
-  await createProject({ key: PROJECT, name: "Drawing" });
-  const headDoc = await seedDocument(fixture, PROJECT, "hook");
-  const pinnedDoc = await seedDocument(fixture, PROJECT, "hook");
-  const headContext = await buildContext(browser, "a");
-  const pinnedContext = await buildContext(browser, "b");
-  const head = await headContext.newPage();
-  const pinned = await pinnedContext.newPage();
-  for (const [page, seeded, build] of [
-    [head, headDoc, "a"],
-    [pinned, pinnedDoc, "b"],
-  ] as const) {
-    await openLiveDocument(page, seeded.issueKey);
-    await expectPageBuild(page, build);
-    await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
-  }
-  return {
-    close: async () => {
+/** Two documents holding `fixture`'s own tree and block ids, one in each build's isolated
+ *  database and opened in that build's live editor, writable and settled. */
+export async function keyedPair(
+  browser: Browser,
+  fixture: DrawingFixture,
+  fleets: KeyedFleets
+): Promise<KeyedPair> {
+  const reset = await fetch(new URL("/_proxy/reset", fleets.origin), { method: "POST" });
+  expect(reset.status).toBe(204);
+  const headKey = await fleets.seed("a", fixture);
+  const pinnedKey = await fleets.seed("b", fixture);
+  const headContext = await buildContext(browser, "a", fleets.origin);
+  let pinnedContext: BrowserContext | undefined;
+  try {
+    pinnedContext = await buildContext(browser, "b", fleets.origin);
+    const head = await headContext.newPage();
+    const pinned = await pinnedContext.newPage();
+    for (const [page, key, build] of [
+      [head, headKey, "a"],
+      [pinned, pinnedKey, "b"],
+    ] as const) {
+      await openLiveDocument(page, key);
+      await expectPageBuild(page, build);
+      await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
+    }
+    const close = async () => {
       await headContext.close();
-      await pinnedContext.close();
-    },
-    head,
-    ids: blockIdsOf(fixture.tree),
-    keys: { a: headDoc.issueKey, b: pinnedDoc.issueKey },
-    pinned,
-  };
+      await pinnedContext?.close();
+    };
+    return {
+      close,
+      head,
+      ids: blockIdsOf(fixture.tree),
+      keys: { a: headKey, b: pinnedKey },
+      origin: fleets.origin,
+      pinned,
+    };
+  } catch (error) {
+    await headContext.close();
+    await pinnedContext?.close();
+    throw error;
+  }
 }
 
 /** One step of a transition: a key pressed, an input method's composition set to `compose`, or
@@ -328,11 +341,11 @@ export async function runSelection(
   ).toEqual({ anchor: past, head: past, type: "text" });
 }
 
-/** Runs the `remote-text` row on `pair`: a peer page of this tree, on the server of each build's
- *  document, types the word after the comment and takes it out again, so both documents take the
- *  very same edit and only the observers' builds differ. Both observers are compared at the start
- *  and after every key of the peers', and the head ends on its original tree with the comment
- *  hidden again. */
+/** Runs the `remote-text` row on `pair`: a peer page of each build, on that build's server,
+ *  types the word after the comment and takes it out again. Each fleet admits only its own
+ *  build's editor, and both documents take the same keys. Both observers are compared at the
+ *  start and after every key of the peers', and the head ends on its original tree with the
+ *  comment hidden again. */
 export async function runRemoteText(
   browser: Browser,
   pair: KeyedPair,
@@ -341,12 +354,7 @@ export async function runRemoteText(
   const peers: { context: BrowserContext; page: Page }[] = [];
   try {
     for (const server of ["a", "b"] as const) {
-      const context = await browser.newContext();
-      await context.addCookies([
-        { name: pagePinCookie, url: baseUrl, value: "a" },
-        { name: apiPinCookie, url: baseUrl, value: server },
-      ]);
-      await signIn(context, "bob");
+      const context = await buildContext(browser, server, pair.origin, "bob");
       const page = await context.newPage();
       await openLiveDocument(page, pair.keys[server]);
       peers.push({ context, page });
