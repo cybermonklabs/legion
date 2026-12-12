@@ -80,6 +80,7 @@ import {
   stillRunningText,
   writeStillRunning,
 } from "@legion/envoy-client/dispatch-http";
+import { fencedCode } from "@legion/envoy-client/markdown";
 import pkg from "../../package.json";
 
 /**
@@ -370,7 +371,7 @@ export function createDecisionRecorder(deps: RecordDeps): DecisionRecorder {
       charterLatencyMs: entry.charterLatencyMs ?? null,
       plugin: PLUGIN,
     };
-    const block = `\`\`\`json\n${JSON.stringify(record)}\n\`\`\``;
+    const block = fencedCode(JSON.stringify(record), "json");
     const name = `${DECISION_DOCUMENT_PREFIX}${sessionId}.md`;
     // Past the cut the session is sealing: this record is given up before it asks Dispatch for
     // anything, since what it would hold the session open for is already past.

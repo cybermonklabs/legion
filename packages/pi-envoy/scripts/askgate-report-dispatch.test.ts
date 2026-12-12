@@ -5,6 +5,7 @@ import {
   computeDispatchReport,
   type DispatchReport,
   dispatchReportLines,
+  parseDecisionDocument,
   type ReportClient,
   readDecisionDocuments,
 } from "./askgate-report-dispatch";
@@ -79,6 +80,17 @@ function decisionDocument(session: string, lines: readonly string[]): string {
     "each holding one JSON record.\n";
   return lines.reduce((text, line) => `${text}\n\`\`\`json\n${line}\n\`\`\`\n`, header);
 }
+
+test("the decision reader keeps a shorter fence inside a longer JSON fence", () => {
+  const line = decision({ time: at(1), session: POD_SESSION, source: "pod" });
+  const read = parseDecisionDocument(`\`\`\`\`json\n\`\`\`\n${line}\n\`\`\`\`\n`);
+  expect(read.records).toHaveLength(1);
+  expect(read.unparsed).toBe(1);
+  expect(parseDecisionDocument("```json\nnot JSON\n```\n")).toEqual({
+    records: [],
+    unparsed: 1,
+  });
+});
 
 /** A document of the project: its markdown, or null for one whose read Dispatch refuses. */
 interface ProjectDocument {

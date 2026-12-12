@@ -11,6 +11,7 @@ import {
   pictureMarkdown,
   pictures,
   questionBlocks,
+  readMarkdown,
   typedBlocks,
 } from "../markdown";
 
@@ -176,6 +177,16 @@ describe("fencedCode and openingFence", () => {
   test("writes a fence longer than any run of backticks inside", () => {
     expect(fencedCode("hi")).toBe("```\nhi\n```");
     expect(fencedCode("a ``` b\n````\nc")).toBe("`````\na ``` b\n````\nc\n`````");
+  });
+
+  test("writes a language on the engine's fence without changing its code", () => {
+    const text = '{"target":"```"}';
+    const markdown = fencedCode(text, "json");
+    expect(markdown).toBe('````json\n{"target":"```"}\n````');
+    const block = readMarkdown(markdown).root.children?.[0];
+    expect(block?.type).toBe("code");
+    expect(block?.lang).toBe("json");
+    expect(block?.value).toBe(text);
   });
 
   test("reads the fenced block a report's output opens with, as the completed-report reader takes it", () => {

@@ -8,20 +8,20 @@
  * exact Markdown and to the exact tree that both Go's Parse and the browser editor's engine read
  * back from it, block ids left out. */
 import type { Page } from "@playwright/test";
-import { fromMarkdown } from "mdast-util-from-markdown";
 
 import { itemWords, type MarkdownNode } from "../web/src/__tests__/markdown-list-items";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createPriority, listPriorities } from "./api";
 import { type Item, listItems } from "./list-items";
+import { engineSyntax } from "./read-back";
 import { expect, type Locator, test } from "./test";
 
-/** A list item as CommonMark reads it in stored Markdown: its own words, its parent item's words,
- *  and the kinds of the blocks it holds after them. */
+/** A list item as the one engine reads it in stored Markdown: its own words, its parent item's
+ *  words, and the kinds of the blocks it holds after them. */
 type StoredItem = [words: string, parent: string | null, blocks: string[]];
 
-/** The list items CommonMark reads in `markdown`, in document order. An item that opens with a
- *  block holds no paragraph before it, so its words are "". */
+/** The list items the one engine reads in `markdown`, in document order. An item that opens with
+ *  a block holds no paragraph before it, so its words are "". */
 function storedItems(markdown: string): StoredItem[] {
   const items: StoredItem[] = [];
   const walk = (node: MarkdownNode, parent: string | null) => {
@@ -35,7 +35,7 @@ function storedItems(markdown: string): StoredItem[] {
       }
     }
   };
-  walk(fromMarkdown(markdown), null);
+  walk(engineSyntax(markdown) as unknown as MarkdownNode, null);
   return items;
 }
 
@@ -81,6 +81,22 @@ async function openPriorityDescription(
     (await listPriorities()).priorities?.find((row) => row.id === priority.id)?.description ?? "";
   return { editor: page.getByRole("textbox", { exact: true, name: "Description" }), stored };
 }
+
+// SLOW(>=2s): Opens a real priority description's task list and reads its stored block kinds with the engine.
+test("a priority description's stored task boxes do not change its item words or blocks", async ({
+  page,
+}) => {
+  const { editor, stored } = await openPriorityDescription(page, fixture("tasks").markdown);
+  await expect(editor).toContainText("unchecked");
+  expect(await listItems(editor)).toEqual([
+    ["unchecked", null],
+    ["checked", null],
+  ]);
+  expect(storedItems(await stored())).toEqual([
+    ["unchecked", null, []],
+    ["checked", null, []],
+  ]);
+});
 
 for (const [label, name, selector, block] of [
   ["code block", "list-item-opening-with-a-code-block-after-words", "pre", "code"],

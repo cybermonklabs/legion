@@ -1,15 +1,20 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import type { Actor, Agent } from "../../api/types";
+import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
 import { type LineNames, oneLineCut, referenceStandIns, useIssueNames } from "./one-line";
 import { NODE_TYPE_NAMES } from "./page-words";
 import { lineNamesOf, Publisher, publishedNames } from "./projection-fixture";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** A face that draws every character 7 px wide, so each budget below is a sum a reader can
  *  check by hand. */

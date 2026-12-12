@@ -29,7 +29,6 @@ import type { Info, State } from "mdast-util-to-markdown";
 import type { MarkRange } from "proof-sdk-upstream/src/editor/plugins/marks";
 
 import { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
-import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import { spanMarkPeek, writeSpanMark } from "./proof-mark-writer";
 
 // ============================================================================
@@ -499,53 +498,7 @@ function escapeAttr(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
-function renderInlineNodes(nodes?: MdastNode[]): string {
-  if (!nodes || nodes.length === 0) return "";
-  return nodes.map(renderInlineNode).join("");
-}
-
-function renderInlineNode(node: MdastNode): string {
-  switch (node.type) {
-    case "text":
-      return node.value ?? "";
-    case "strong":
-      return `**${renderInlineNodes(node.children)}**`;
-    case "emphasis":
-      return `*${renderInlineNodes(node.children)}*`;
-    case "delete":
-      return `~~${renderInlineNodes(node.children)}~~`;
-    case "inlineCode": {
-      const val = node.value ?? "";
-      if (val.includes("`")) return `\`\` ${val} \`\``;
-      return `\`${val}\``;
-    }
-    case "link": {
-      const href = String((node as MdastNode & { url?: string }).url ?? "");
-      const text = renderInlineNodes(node.children);
-      return `[${text}](${href})`;
-    }
-    case "image": {
-      const src = String((node as MdastNode & { url?: string }).url ?? "");
-      const alt = String((node as MdastNode & { alt?: string }).alt ?? "");
-      return `![${alt}](${src})`;
-    }
-    case "break":
-      return `\\\n`;
-    case "html":
-      return typeof node.value === "string" ? node.value : "";
-    case "dispatchMark":
-      return renderDispatchMarkNode(node as MdastNode & DispatchMarkNode);
-    case "proofMark":
-      return proofMarkHandler.call({}, node as never);
-    default:
-      if (node.children && node.children.length > 0) {
-        return renderInlineNodes(node.children);
-      }
-      return node.value ?? "";
-  }
-}
-
-function renderDispatchMarkNode(node: MdastNode & DispatchMarkNode): string {
+function renderDispatchMarkNode(node: DispatchMarkNode): string {
   const dispatch = node.dispatch || "ask";
   const attrs = node.attrs ?? {};
   const parts: string[] = [`data-dispatch="${escapeAttr(dispatch)}"`];
@@ -553,8 +506,7 @@ function renderDispatchMarkNode(node: MdastNode & DispatchMarkNode): string {
   if (attrs.id) parts.push(`data-id="${escapeAttr(String(attrs.id))}"`);
   if (attrs.by) parts.push(`data-by="${escapeAttr(String(attrs.by))}"`);
 
-  const content = renderInlineNodes(node.children as MdastNode[] | undefined);
-  return `<span ${parts.join(" ")}>${content}</span>`;
+  return `<span ${parts.join(" ")}></span>`;
 }
 
 /** Register on `remarkStringifyOptionsCtx.handlers.dispatchMark` alongside
@@ -562,13 +514,12 @@ function renderDispatchMarkNode(node: MdastNode & DispatchMarkNode): string {
 export function dispatchMarkHandler(
   this: unknown,
   node: MdastNode & DispatchMarkNode,
-  _parent?: unknown,
-  state?: State,
-  info?: Info
+  _parent: unknown,
+  state: State,
+  info: Info
 ): string {
   // The ask's text takes the writer's own escapes (./proof-mark-writer.ts).
-  if (!state || !info) return renderDispatchMarkNode(node);
-  return writeSpanMark(renderDispatchMarkNode({ ...node, children: [] }), node, state, info);
+  return writeSpanMark(renderDispatchMarkNode(node), node, state, info);
 }
 dispatchMarkHandler.peek = spanMarkPeek;
 

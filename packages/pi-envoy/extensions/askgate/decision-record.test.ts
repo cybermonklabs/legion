@@ -14,6 +14,7 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http";
+import { readMarkdown } from "@legion/envoy-client/markdown";
 import { fakeRecordClient, recordNotFound } from "@legion/envoy-client/test/fake-dispatch";
 import { keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer";
 import { routeAnswer } from "@legion/envoy-client/test/route-answers";
@@ -185,6 +186,20 @@ describe("the AskGate decision record", () => {
   // `finally`, so the real clock comes back here too, before the next row.
   afterEach(() => {
     jest.useRealTimers();
+  });
+
+  test("a record containing backticks takes the engine's longer JSON fence", async () => {
+    const dispatch = fakeRecord();
+    const { write } = harness({ client: dispatch.client });
+    const target = "dispatch_doc_edit artifact=```example";
+    expect(await write({ ...REFUSAL, target })).toBeUndefined();
+    expect(dispatch.edits).toHaveLength(1);
+    const markdown = dispatch.edits[0]?.markdown ?? "";
+    expect(markdown.startsWith("````json\n")).toBe(true);
+    const code = readMarkdown(markdown).root.children?.[0];
+    expect(code?.type).toBe("code");
+    expect(code?.lang).toBe("json");
+    expect(JSON.parse(code?.value ?? "")).toMatchObject({ target });
   });
 
   // A record's write holds the session's later records, which queue behind it, so its client ends

@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { defaultHandlers, type Unsafe } from "mdast-util-to-markdown";
-import remarkStringify from "remark-stringify";
+import remarkStringify, { type Options as RemarkStringifyOptions } from "remark-stringify";
 import { unified } from "unified";
 import { dispatchMarkHandler } from "../src/dispatch-marks";
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
+import { proofMarkHandler } from "../src/proof-mark-writer";
 import { applySerializerRemarkPlugins } from "../src/remark-plugins";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withMarksEditor } from "./marks-editor";
@@ -287,9 +288,9 @@ test("the shared cases cover every serializer escape in plain paragraph text", (
   expect([...new Set(fixture.cases.map((row) => row.character))].sort()).toEqual(
     [...characters].sort()
   );
-  expect(characters.size).toBe(22);
-  expect(fixture.cases).toHaveLength(31);
-  expect(new Set(fixture.cases.map((row) => row.name)).size).toBe(31);
+  expect(characters.size).toBe(23);
+  expect(fixture.cases).toHaveLength(32);
+  expect(new Set(fixture.cases.map((row) => row.name)).size).toBe(32);
   expect(fixture.marks.map((mark) => mark.mark)).toEqual([
     "proofAuthored",
     "proofFlagged",
@@ -347,7 +348,9 @@ for (const row of [...fixture.cases, ...fixture.contexts]) {
       documentFromJSON(engine.schema, document(paragraph(row)))
     );
     expect(control).toBe(row.unmarked);
-    expect(runs(engine.parseMarkdown(control))).toEqual(expected(row.unmarkedReading));
+    expect(runs(engine.parseMarkdown(control.replace(/\r\n?/g, "\n")))).toEqual(
+      expected(row.unmarkedReading)
+    );
     expect(row.rows.map((marked) => marked.mark)).toEqual(fixture.marks.map((mark) => mark.mark));
     expect(row.control).toBe(row.name.startsWith("full-") ? "link" : "literal");
     // A space at a span's edge stays inside the span: space-start's two leading spaces are under it.
@@ -373,7 +376,10 @@ for (const row of [...fixture.cases, ...fixture.contexts]) {
         ]);
       }
       const reading = expected(row.reading, [mark]);
-      expect(runs(engine.parseMarkdown(written)), `${row.name}/${mark.mark}`).toEqual(reading);
+      expect(
+        runs(engine.parseMarkdown(written.replace(/\r\n?/g, "\n"))),
+        `${row.name}/${mark.mark}`
+      ).toEqual(reading);
       if (row.control === "link") {
         expect(
           row.reading.some((run) => run.marked && run.marks?.some((held) => held.type === "link"))
@@ -436,7 +442,9 @@ test("live: each input under each mark keeps its escapes and reads back literall
           // spaces stand before the opening tag as `&#x20; ` and read back.
           const headless = cutAtSpan(marked.markdown, mark);
           expect([cut.before, cut.after], label).toEqual([headless.before, headless.after]);
-          expect(runs(engine.parseMarkdown(written)), label).toEqual(expected(row.reading, [mark]));
+          expect(runs(engine.parseMarkdown(written.replace(/\r\n?/g, "\n"))), label).toEqual(
+            expected(row.reading, [mark])
+          );
         }
       }
     },
@@ -561,8 +569,11 @@ test("an ask's titled link or edge-spaced code beside a proof mark inside it kee
   );
 });
 
-test("dispatchMarkHandler's stateless proofMarkHandler call writes clean nested spans without state/info", () => {
+test("the assembly's writer writes a proof mark inside an ask as both spans around literal stars", () => {
   const ask = markNamed("dispatchAsk");
+  const writer = applySerializerRemarkPlugins(unified()).use(remarkStringify, {
+    handlers: { dispatchMark: dispatchMarkHandler, proofMark: proofMarkHandler },
+  } as RemarkStringifyOptions);
   for (const row of fixture.nested) {
     const inner = markNamed(row.inner);
     const node = {
@@ -578,11 +589,31 @@ test("dispatchMarkHandler's stateless proofMarkHandler call writes clean nested 
         },
       ],
     };
-    // The stateless inline renderer keeps the fork's bytes, not the mdast writer's escapes.
-    expect(dispatchMarkHandler.call({}, node)).toBe(
-      `${ask.openTag}${inner.openTag}**Zed**</span></span>`
+    const written = writer.stringify({
+      type: "root",
+      children: [{ type: "paragraph", children: [node] }],
+    } as never);
+    expect(written).toBe(`${ask.openTag}${inner.openTag}\\*\\*Zed\\*\\*</span></span>\n`);
+    expect(runs(engine.parseMarkdown(written))).toEqual(
+      expected([{ text: "**Zed**", marked: true }], [ask, inner])
     );
   }
+});
+
+test("a dispatch mark cannot write without the assembly's writer state", () => {
+  const ask = markNamed("dispatchAsk");
+  expect(() =>
+    // @ts-expect-error A handler is called by the writer with its state and info.
+    dispatchMarkHandler.call(
+      {},
+      {
+        type: "dispatchMark",
+        dispatch: "ask",
+        attrs: ask.attrs,
+        children: [{ type: "text", value: "**Zed**" }],
+      }
+    )
+  ).toThrow();
 });
 
 test("the comparison fixtures hold every case's, shape's and context's control and six marks, unchanged plain/code/ask shapes, width-sized table and setext shapes and two authors' adjacent spans", async () => {

@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { renderHook } from "@testing-library/react";
 
 import type { CheckBlock, Decision } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { issueTree, node, READER, READER_ACTOR } from "../decisions-filter/decisions-fixtures";
 import type { TreeNode } from "../issue-tree";
 import { CHIP_LIMIT } from "../node-row-chip";
@@ -42,6 +43,11 @@ import {
 /** How this issue addresses a node, which is how a tie finds the statement it names. Only the
  *  context's addresses are read here. */
 const { nodeIdOf } = treeContext({ issue: issueDetails() });
+
+// These rows test the line projection, whose stored-text input has to be parsed first.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** A page that has published no name, so `referenceStandIns` names a reference as its author
  *  wrote it. */
