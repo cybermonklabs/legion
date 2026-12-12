@@ -200,7 +200,7 @@ function composedRange(
   if (to > $from.end() || newState.doc.textBetween(from, to) !== over.text) return null;
   let text = true;
   $from.parent.nodesBetween($from.parentOffset, to - $from.start(), (node) => {
-    if (!node.isText || LINE_BREAK.test(node.text ?? "")) text = false;
+    if (!node.isText) text = false;
     return false;
   });
   return text ? { by: over.by, from, to } : null;

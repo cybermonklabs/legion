@@ -22,8 +22,9 @@ import type { Node } from "@milkdown/kit/prose/model";
 import { AllSelection, type Selection, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import { domObserverOf, endOfTask } from "../src/progressive-build";
+import { serverBlockSchema } from "./block-schema-fixture";
 import { type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
 import { placeCaret, withDomGlobals } from "./paste";
 
@@ -231,14 +232,25 @@ for (const [words, kept] of [
 ] as const) {
   test(`a composition of ${JSON.stringify(words)} inside a paragraph runs a rule only where its match covers all of the composed text`, async () => {
     await withMarksEditor("Alpha Bravo", async ({ view }) => {
-      const caret = before(view.state.doc, "Bravo");
-      placeCaret(view, caret);
-      compose(view, "compositionstart");
-      view.dispatch(view.state.tr.insertText(words, caret).setMeta("composition", 1));
-      compose(view, "compositionend", words);
-      // Waits for the input rules' run, which the `compositionend` handler sets in a `setTimeout`.
-      await endOfTask();
+      await composeOver(
+        view,
+        (doc) => TextSelection.create(doc, before(doc, "Bravo")),
+        [words],
+        { first: atTheCaret, next: atTheCaret },
+        words
+      );
       expect(view.state.doc.textContent).toBe(`Alpha ${kept}Bravo`);
+      expect(markedRuns(view.state.doc)).toEqual(
+        kept === words
+          ? [[[`Alpha ${words}Bravo`, []]]]
+          : [
+              [
+                ["Alpha ", []],
+                ["Zed", ["strong"]],
+                ["Bravo", []],
+              ],
+            ]
+      );
     });
   });
 }
@@ -2061,3 +2073,194 @@ for (const words of ["Zed", "**Zed**"]) {
     });
   });
 }
+
+/** A DOM diff can keep the selected prefix and suffix. Coverage still measures the full input,
+ *  not just the middle offered to the input rules. The browser remains responsible for the edit. */
+for (const suffix of ["", "y"]) {
+  test(`x **Zed**${suffix} inserted over x Old${suffix} stays literal while the browser makes the edit`, async () => {
+    await withMarksEditor(`Alpha x Old${suffix}Bravo`, ({ view, ydoc }) => {
+      view.focus();
+      const from = before(view.state.doc, "x Old");
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, from, from + `x Old${suffix}`.length)
+        )
+      );
+      const offered = offeredTexts(view);
+      const words = `x **Zed**${suffix}`;
+      const event = insertOnThePage(view, words, (view, text) =>
+        oneBlockHolding(view, `Alpha ${text}Bravo`, "Alpha ".length + text.length)
+      );
+      expect(event.defaultPrevented, "the browser makes the edit").toBe(false);
+      expect(offered, "the DOM diff kept the shared prefix and suffix").toEqual(["**Zed**"]);
+      const expected: AuthoredRun[][] = [
+        [
+          ["Alpha ", [], null],
+          [words, [], TYPIST],
+          ["Bravo", [], null],
+        ],
+      ];
+      expect(authoredRuns(view.state.doc)).toEqual(expected);
+      expect(authoredRuns(sharedDocument(ydoc, view))).toEqual(expected);
+      expect(view.state.selection.head).toBe(from + words.length);
+    });
+  });
+}
+
+test("a selection input record does not limit a later DOM read after the selection moves", async () => {
+  await withMarksEditor("Alpha x Old Bravo", ({ view }) => {
+    view.focus();
+    const from = before(view.state.doc, "x Old");
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, from, from + "x Old".length))
+    );
+    expect(insertText(view, "x **Zed**").defaultPrevented).toBe(false);
+    placeCaret(view, before(view.state.doc, "Bravo"));
+    readAnUpdate(view, () => atTheCaret(view, "**Zed**"));
+    expect(markedRuns(view.state.doc)).toEqual([
+      [
+        ["Alpha x Old ", []],
+        ["Zed", ["strong"]],
+        ["Bravo", []],
+      ],
+    ]);
+  });
+});
+
+test("a composition of x **Zed** that a write ends with no later update ends with Zed bold, as the unpatched plugin leaves it", async () => {
+  await withMarksEditor(insideAParagraph.seed, async ({ view }) => {
+    const reads = await composeXZed(view, [
+      update("x **Zed**", (view) => atTheCaret(view, "x **Zed**")),
+      (view) => {
+        view.dispatch(view.state.tr.setStoredMarks([]));
+        expect(view.composing, "ProseMirror composes after the write").toBe(false);
+      },
+    ]);
+    expect(reads).toEqual([LITERAL_X_ZED, LITERAL_X_ZED, BOLD_X_ZED]);
+  });
+});
+
+for (const words of ["Zed", "Zed\nMore"]) {
+  test(`${JSON.stringify(words)} inserted over a styled cross-block selection keeps the selected strong mark`, async () => {
+    await withMarksEditor("Al**pha**\n\nBravo", ({ view, ydoc }) => {
+      view.focus();
+      const from = before(view.state.doc, "pha");
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, from, before(view.state.doc, "vo"))
+        )
+      );
+      const event = insertOnThePage(view, words, overTheSelection);
+      expect(event.defaultPrevented).toBe(true);
+      const expected: AuthoredRun[][] = [
+        [
+          ["Al", [], null],
+          ["Zed", ["strong"], TYPIST],
+          ...(words.includes("\n")
+            ? ([
+                ["\uFFFC", [], null],
+                ["More", ["strong"], TYPIST],
+              ] as const)
+            : []),
+          ["vo", [], null],
+        ],
+      ];
+      expect(authoredRuns(view.state.doc)).toEqual(expected);
+      expect(authoredRuns(sharedDocument(ydoc, view))).toEqual(expected);
+      expect(blocks(view.state.doc)).toEqual([["paragraph", `Al${words.replace("\n", "⏎")}vo`]]);
+      expect(view.state.selection.head).toBe(from + words.length);
+    });
+  });
+}
+
+test("pa composed over pha on the second line of a code block leaves both characters the typist's", async () => {
+  await withMarksEditor("```\nx\nAlpha\n```", async ({ view, ydoc }) => {
+    const { offered } = await composeOver(
+      view,
+      overPha,
+      ["pa"],
+      {
+        first: (view, text) => oneBlockHolding(view, `x\nAl${text}`, 4 + text.length),
+        next: atTheCaret,
+      },
+      "pa"
+    );
+    expect(offered, "the DOM diff kept the shared a").toEqual(["p"]);
+    expect(blocks(view.state.doc)).toEqual([["code_block", "x\nAlpa"]]);
+    const expected: AuthoredRun[][] = [
+      [
+        ["x\nAl", [], null],
+        ["pa", [], TYPIST],
+      ],
+    ];
+    expect(authoredRuns(view.state.doc)).toEqual(expected);
+    expect(authoredRuns(sharedDocument(ydoc, view))).toEqual(expected);
+  });
+});
+
+/** Enter still runs the fence rule, through the plugin's keydown and a list item's Enter path.
+ *  A lone inserted line break goes through handleTextInput instead and must stay a hard break. */
+for (const [name, seed, kept] of [
+  ["in a paragraph", "Bravo", []],
+  ["in a list item's later paragraph", "- First\n\n  Bravo", [["paragraph", "First"]]],
+] as const) {
+  test(`a lone inserted line break after a code fence ${name} runs no input rule, while Enter does`, async () => {
+    for (const enter of [false, true]) {
+      await withMarksEditor(seed, ({ press, view }) => {
+        view.focus();
+        placeCaret(view, before(view.state.doc, "Bravo"));
+        typeText(view, "```");
+        if (enter) press("Enter");
+        else expect(insertOnThePage(view, "\n", atTheCaret).defaultPrevented).toBe(true);
+        expect(blocks(view.state.doc)).toEqual([
+          ...kept,
+          [enter ? "code_block" : "paragraph", enter ? "Bravo" : "```⏎Bravo"],
+        ]);
+        expect(
+          markedRuns(view.state.doc)
+            .flat()
+            .every(([, marks]) => marks.length === 0)
+        ).toBe(true);
+      });
+    }
+  });
+}
+
+test("a lone inserted line break in a broken ask bypasses input rules when its direct guard dispatches the insert", async () => {
+  await withMarksEditor(
+    ":::ask{#a1}\nQuestion?\n\n- First\n\n  Bravo\n:::\n",
+    ({ view, ydoc }) => {
+      const ask = ydoc.getXmlFragment("prosemirror").get(0);
+      if (!(ask instanceof Y.XmlElement)) throw new Error("the document opens with no ask");
+      // A collaborator's extra paragraph leaves the ask outside its paragraph+ bullet_list? rule.
+      const extra = new Y.XmlElement("paragraph");
+      extra.insert(0, [new Y.XmlText("Kept")]);
+      ask.insert(ask.length, [extra]);
+      const broken = view.state.doc.firstChild;
+      expect(broken?.type.name).toBe("ask");
+      expect(broken?.type.contentMatch.matchFragment(broken.content)?.validEnd).toBeFalsy();
+      view.focus();
+      placeCaret(view, before(view.state.doc, "Bravo"));
+      typeText(view, "```");
+      const event = insertOnThePage(view, "\n", atTheCaret);
+      expect(event.defaultPrevented).toBe(true);
+      expect(blocks(view.state.doc)).toEqual([
+        ["paragraph", "Question?"],
+        ["paragraph", "First"],
+        ["paragraph", "```⏎Bravo"],
+        ["paragraph", "Kept"],
+      ]);
+      expect(authoredRuns(view.state.doc)).toEqual([
+        [["Question?", [], null]],
+        [["First", [], null]],
+        [
+          ["```", [], TYPIST],
+          ["\uFFFCBravo", [], null],
+        ],
+        [["Kept", [], null]],
+      ]);
+      expect(authoredRuns(sharedDocument(ydoc, view))).toEqual(authoredRuns(view.state.doc));
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});

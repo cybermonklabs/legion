@@ -1000,6 +1000,13 @@ heading, in the middle of one, in a table cell and in a code block, the rows of 
 line break at the end of a paragraph and in the outer item of `- - Bravo`, the rows of words that end
 in two line breaks at the end of a list item and of a quote, and the rows of a line break over a
 selection across two paragraphs and over the whole document.
+The engine's native one-piece insertion over cross-block selections, including its Undo grouping:
+the four `whole-text-input` rows `<words> inserted <selection> keeps every character and its marks, then one Undo restores the document`, for `Zed` and `**Zed**` over a selection from `Al|pha` to `Bra|vo` and over the whole document.
+The engine's native one-piece insertion where old and new text share letters:
+the three `<words> inserted <selection> leaves every inserted character the typist's` rows, for `phZ` over that cross-block selection, `Alo` over the whole document and `pa` over `pha` inside `Alpha`.
+The engine's native typed-key replacement inside one text block:
+`pa typed key by key over pha inside Alpha leaves both characters the typist's, as before`.
+These eight rows and the eighteen inserted-text rows above make twenty-six `whole-text-input` rows in WebKit.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
 The keys a text box takes, and how the engine takes the focus out of one on Tab, which the
@@ -1264,6 +1271,13 @@ The edit the engine makes for a text inserted in one piece, as an input method's
 autocorrect inserts it, which ProseMirror reads back as one text input the editor's input rules
 see whole: `whole-text-input`'s three shape rows, using only the seven shapes with no line break,
 and the rows of `x **Zed**`, `**Zed**More` and `d**` after `x **Ze`.
+The engine's native one-piece insertion over cross-block selections, including its Undo grouping:
+the four `whole-text-input` rows `<words> inserted <selection> keeps every character and its marks, then one Undo restores the document`, for `Zed` and `**Zed**` over a selection from `Al|pha` to `Bra|vo` and over the whole document.
+The engine's native one-piece insertion where old and new text share letters:
+the three `<words> inserted <selection> leaves every inserted character the typist's` rows, for `phZ` over that cross-block selection, `Alo` over the whole document and `pa` over `pha` inside `Alpha`.
+The engine's native typed-key replacement inside one text block:
+`pa typed key by key over pha inside Alpha leaves both characters the typist's, as before`.
+These eight rows and the six inserted-text rows above make fourteen `whole-text-input` rows in Firefox.
 Playwright's `keyboard.insertText` sends text with a line break to Firefox as one composition.
 The file covers only compositions with no line break, so its line-break inserted-text rows run
 in Chromium and WebKit alone.

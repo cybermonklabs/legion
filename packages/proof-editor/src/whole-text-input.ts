@@ -1,4 +1,3 @@
-import { customInputRulesKey } from "@milkdown/kit/prose";
 import { baseKeymap, chainCommands } from "@milkdown/kit/prose/commands";
 import { Mark } from "@milkdown/kit/prose/model";
 import { splitListItem } from "@milkdown/kit/prose/schema-list";
@@ -29,9 +28,9 @@ import { lineFeedText } from "./line-feeds";
  * own way, and ProseMirror reads back what the engine made: Firefox makes the line break a space,
  * WebKit drops a leading one, and Chromium splits the block. So the plugin takes that event, as
  * `./trailing-newline-input.ts` takes another: it offers the text to the `handleTextInput` props,
- * as ProseMirror's own typing does, all but the input rules', since no rule runs on a text that
- * holds a line break (the patch of `@milkdown/prose`, `docs/upstream.md`); when none takes it, it
- * dispatches one transaction that puts the text in, and it prevents the browser's edit. Over a
+ * as ProseMirror's own typing does. The input rules decline every text that holds a line break
+ * (the patch of `@milkdown/prose`, `docs/upstream.md`). When no prop takes the text, the plugin
+ * dispatches one transaction that puts it in, and it prevents the browser's edit. Over a
  * selection that runs across text blocks, or over the whole document, that transaction deletes the
  * selection first and puts the text in where the deletion leaves the caret. Each character it puts
  * in carries the authorship mark a typed character carries (`markAsTyped`), and a hard break none:
@@ -129,10 +128,11 @@ function putLineBreak(
  * the caret after it. `text` holds each line break as one LF, as `lineFeedText` gives it, so a code
  * block takes `text` as it is, each LF a line feed of the code text; elsewhere each LF is what
  * `putLineBreak` makes of it where it lands. Its words take the marks an insert there gives a text:
- * `state`'s stored marks, else the marks at `from`, or those across the range. Each of its
- * characters also carries the authorship mark a typed character carries in `state`'s editor, the
- * editor `tr` starts from (`markAsTyped`): `./authored-tracker.ts` marks a keystroke's text only
- * where it stands in one text block as it was typed, and a line break that becomes a space, or does
+ * the transaction's stored marks, else the marks at `from`, or those across the range. Deleting a
+ * selection across blocks preserves its selected marks in that transaction. Each character also
+ * carries the authorship mark a typed character carries in `state`'s editor (`markAsTyped`): it
+ * marks a keystroke's text only where it stands in one text block as it was typed. A line break
+ * that becomes a space, or does
  * what Enter does, leaves it standing otherwise.
  */
 function putWholeText(
@@ -146,7 +146,7 @@ function putWholeText(
   const { schema } = doc.type;
   const $from = doc.resolve(from);
   const marks =
-    state.storedMarks ??
+    tr.storedMarks ??
     (from === to ? $from.marks() : $from.marksAcross(doc.resolve(to))) ??
     Mark.none;
   if ($from.parent.type.spec.code) {
@@ -230,10 +230,15 @@ function acrossTextBlocks(selection: Selection): boolean {
  */
 function typeOver(view: EditorView, text: string): void {
   if (view.state.selection instanceof AllSelection) view.dispatch(view.state.tr.deleteSelection());
+  offerText(view, text, () => view.state.tr.insertText(text));
+}
+
+/** Offers `text` over the current selection to every input prop, then dispatches `put` where none
+ *  takes it. Any prop that dispatches the supplied insert gets the same caret scroll as the
+ *  default dispatch, as ProseMirror's keypress handler gives a typed key. */
+function offerText(view: EditorView, text: string, put: () => Transaction): void {
   const { from, to } = view.state.selection;
-  // ProseMirror's transaction flag keeps the caret in sight on the text just inserted, as its own
-  // keypress handler sets it for a typed key.
-  const insert = () => view.state.tr.insertText(text).scrollIntoView();
+  const insert = () => put().scrollIntoView();
   if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, text, insert)))
     view.dispatch(insert());
 }
@@ -256,16 +261,8 @@ export const wholeTextInputPlugin = $prose(
               return true;
             }
             if (!canPutOver(selection)) return false;
-            const { from, to } = selection;
             const { text } = lineFeedText(data);
-            const insert = () => putOver(view.state, selection, text);
-            // No rule runs on a text that holds a line break.
-            const inputRules = customInputRulesKey.get(view.state)?.props.handleTextInput;
-            const handled = view.someProp("handleTextInput", (handle) =>
-              handle === inputRules ? undefined : handle(view, from, to, text, insert)
-            );
-            // ProseMirror's transaction flag keeps the caret in sight on the text just inserted.
-            if (!handled) view.dispatch(insert().scrollIntoView());
+            offerText(view, text, () => putOver(view.state, selection, text));
             event.preventDefault();
             return true;
           },
