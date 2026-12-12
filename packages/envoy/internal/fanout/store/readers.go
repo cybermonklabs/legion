@@ -217,7 +217,8 @@ func (r *PresenceReader) CheckAbsence(ctx context.Context, core *protocol.Partit
 //     receipt (Receipts), a handled copy from another mailbox, which raises only read_seq and
 //     source_seq, included, and one that raises neither counts none;
 //   - a write whose outcome is refused counts one refused receipt (RefusedReceipts);
-//   - every other outcome, a repeat, gap, transfer and registered one among them, counts neither;
+//   - every other outcome, a repeat, gap, transfer, registered and accounted one among them,
+//     counts neither;
 //   - and the rise of repeats, whatever the outcome, counts that many deliveries again
 //     (DeliveredAgain).
 //

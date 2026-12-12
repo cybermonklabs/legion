@@ -169,10 +169,12 @@ func (p *positionWriter) write(t *testing.T, change func(*native.NativePosition)
 // read_seq, mailbox_seq or both, a handled copy from another mailbox, which raises only read_seq and
 // source_seq, included; none for a handled write that raises neither, nor for a repeat-only write,
 // whose rise of repeats counts as delivered again; a refused receipt for a refused write; and
-// nothing of either for a registered write, which sets read_seq to 0, nor for a write of another
-// partition's session. A position the bucket held before the reader started counts nothing. Each
-// row's write is followed by a repeat-only write of a fence context of the partition, one more
-// delivery again, so the row reads the counts once the reader has read past its write.
+// nothing of either for an accounted write, which handles nothing, whether it advances read_seq past
+// copies the merged view excludes or moves only the watermark, nor for a registered write, which
+// sets read_seq to 0, nor for a write of another partition's session. A position the bucket held
+// before the reader started counts nothing. Each row's write is followed by a repeat-only write of
+// a fence context of the partition, one more delivery again, so the row reads the counts once the
+// reader has read past its write.
 func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T) {
 	w := startWorld(t)
 	const partitions = 2
@@ -224,6 +226,16 @@ func TestTheReceiptSeriesCountsEachHandledWriteThatRaisesAPosition(t *testing.T)
 		{
 			name: "a refused write counts a refused receipt and no receipt", writer: context, refusal: true,
 			change: func(p *native.NativePosition) { p.Outcome, p.ReadSeq, p.MailboxSeq = native.OutcomeRefused, 9, 9 },
+		},
+		{
+			name: "an accounted write that advances read_seq past copies the merged view excludes counts neither a receipt nor a refused receipt", writer: context,
+			change: func(p *native.NativePosition) { p.Outcome, p.ReadSeq = native.OutcomeAccounted, 12 },
+		},
+		{
+			name: "an accounted write that moves only accounted_seq and accounted_at counts neither a receipt nor a refused receipt", writer: context,
+			change: func(p *native.NativePosition) {
+				p.Outcome, p.AccountedSeq, p.AccountedAt = native.OutcomeAccounted, 10, time.Date(2026, 12, 11, 21, 58, 3, 500000000, time.UTC)
+			},
 		},
 		{
 			name: "a registered write, read_seq 0 with mailbox_seq and the source kept, counts neither a receipt nor a refused receipt", writer: context,
