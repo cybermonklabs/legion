@@ -511,6 +511,7 @@ func (m *Machine) putRelease(ctx context.Context, c Claim) error {
 	}); err != nil {
 		return err
 	}
+	m.confirmWork(c.WorkAdvance)
 	m.rowState = c.State
 	if !markedAt.IsZero() {
 		m.markMessage(markedAt)

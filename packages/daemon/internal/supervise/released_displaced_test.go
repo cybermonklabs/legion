@@ -743,3 +743,33 @@ func TestAnOwedReleaseWithoutWorkIsMadeThroughItsOwnTransaction(t *testing.T) {
 		}
 	})
 }
+
+// A release of a claim with no work that follows a loss writes the loss's work advance through the
+// release's own transaction, and once that transaction lands the machine owes the advance no more:
+// the release confirms what it wrote, as every claim write that lands does.
+func TestAReleaseWithoutWorkConfirmsTheWorkAdvanceItsTransactionWrote(t *testing.T) {
+	tx := &releaseTransaction{}
+	h := newReleaseHarness(t, queuedClaim(), func(d *Deps) { d.ReleaseWithoutWorkTx = tx.ReleaseWithoutWorkTx })
+	tx.store = h.store
+	h.reach(StateIdle)
+	// Background work runs, so the pod's end may have lost it.
+	h.reportActivity("subagent")
+	before := h.store.load(h.token).WorkRevision
+
+	h.observeDisplaced(runtime.Gone)
+
+	released := tx.want(t, true)[0].claim
+	if !released.Released() || len(released.WorkAdvance.IDs) == 0 {
+		t.Fatalf("the release transaction = %s by %s with work advance %+v, want the released claim carrying the loss", released.State, released.SuspendedBy, released.WorkAdvance)
+	}
+	op := released.WorkAdvance.IDs[len(released.WorkAdvance.IDs)-1]
+	if row := h.store.load(h.token); row.WorkRevision <= before || row.WorkRevisionOp != op {
+		t.Fatalf("the row after the release has work revision %d by %q, want past %d by %q", row.WorkRevision, row.WorkRevisionOp, before, op)
+	}
+	h.m.mu.Lock()
+	owed, confirmed := h.m.workAdvance, h.m.claim.WorkRevisionOp
+	h.m.mu.Unlock()
+	if len(owed.IDs) != 0 || confirmed != op {
+		t.Fatalf("the machine owes work advance %+v and holds %q confirmed after the release landed, want none owed and %q confirmed", owed, confirmed, op)
+	}
+}
