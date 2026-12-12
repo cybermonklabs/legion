@@ -4378,6 +4378,171 @@ test("a filter change replaces the history entry instead of piling one up per pi
   }
 });
 
+describe("the remembered view", () => {
+  /** Mocks the reads `filterRows` needs, runs `body`, and puts them back. */
+  async function withFilterRows(body: (user: UserEvent) => Promise<void>): Promise<void> {
+    const user = userEvent.setup();
+    const rows = filterRows();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    const getAsk = mockAskReads(rows);
+    const listUsers = mockPeople();
+    try {
+      await body(user);
+    } finally {
+      listUsers.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+    }
+  }
+
+  async function groupBy(user: UserEvent, label: string): Promise<void> {
+    await user.click(screen.getByRole("button", { name: "View" }));
+    const section = screen.getByRole("group", { name: "Group by" });
+    await user.click(within(section).getByRole("radio", { name: label }));
+  }
+
+  /** Sets the view `/?assignee=alice&assignee=bob` on a plain Inbox and unmounts it. */
+  async function rememberBob(user: UserEvent): Promise<void> {
+    const first = renderInbox("/");
+    await screen.findByText("Which approach?");
+    await toggleAssignee(user, /bob/);
+    await waitFor(() => expect(address()).toBe("/?assignee=alice&assignee=bob"));
+    first.unmount();
+  }
+
+  test("a plain address opens on the view the reader last set, and the address carries it", async () => {
+    await withFilterRows(async (user) => {
+      const first = renderInbox("/");
+      await screen.findByText("Which approach?");
+      await toggleAssignee(user, /bob/);
+      await groupBy(user, "Project");
+      await waitFor(() => expect(address()).toBe("/?assignee=alice&assignee=bob&group=project"));
+      first.unmount();
+
+      const second = renderInbox("/");
+      try {
+        await waitFor(() => expect(address()).toBe("/?assignee=alice&assignee=bob&group=project"));
+        expect(await screen.findByText("Bob's question?")).toBeInTheDocument();
+      } finally {
+        second.unmount();
+      }
+    });
+  });
+
+  test("Clear filters forgets the remembered filters and keeps the grouping", async () => {
+    await withFilterRows(async (user) => {
+      const first = renderInbox("/");
+      await screen.findByText("Which approach?");
+      await toggleAssignee(user, /bob/);
+      await groupBy(user, "Project");
+      await waitFor(() => expect(address()).toBe("/?assignee=alice&assignee=bob&group=project"));
+      await user.click(screen.getByRole("button", { name: "Clear filters" }));
+      await waitFor(() => expect(address()).toBe("/?group=project"));
+      first.unmount();
+
+      const second = renderInbox("/");
+      try {
+        await waitFor(() => expect(address()).toBe("/?group=project"));
+        await screen.findByText("Which approach?");
+        expect(screen.queryByText("Bob's question?")).not.toBeInTheDocument();
+      } finally {
+        second.unmount();
+      }
+    });
+  });
+
+  test("an address that names a view opens on it, and opening it changes nothing remembered", async () => {
+    await withFilterRows(async (user) => {
+      await rememberBob(user);
+
+      const linked = renderInbox("/?assignee=everyone");
+      await screen.findByText("Orphan question?");
+      expect(address()).toBe("/?assignee=everyone");
+      linked.unmount();
+
+      const plain = renderInbox("/");
+      try {
+        await waitFor(() => expect(address()).toBe("/?assignee=alice&assignee=bob"));
+      } finally {
+        plain.unmount();
+      }
+    });
+  });
+
+  test("an address that names one row, a search or an agent opens as written", async () => {
+    await withFilterRows(async (user) => {
+      await rememberBob(user);
+      for (const named of ["/?item=ask-mine", "/?q=approach", "/?section=needs-you"]) {
+        const view = renderInbox(named);
+        try {
+          await screen.findByText("Which approach?");
+          expect(address()).toBe(named);
+        } finally {
+          view.unmount();
+        }
+      }
+    });
+  });
+
+  test("only the Inbox's own address is filled: another route that draws the list keeps its own", async () => {
+    await withFilterRows(async (user) => {
+      await rememberBob(user);
+      const view = renderInbox("/credentials/abc");
+      try {
+        await screen.findByText("Which approach?");
+        expect(address()).toBe("/credentials/abc");
+        expect(screen.queryByText("Bob's question?")).not.toBeInTheDocument();
+      } finally {
+        view.unmount();
+      }
+    });
+  });
+
+  test("Blocked on you takes the filters off its own list and leaves the stored view as it was", async () => {
+    await withFilterRows(async (user) => {
+      await rememberBob(user);
+      const key = userPreferenceStorageKey("alice", "inbox.view");
+      const stored = window.localStorage.getItem(key);
+      expect(stored).toBe("?assignee=alice&assignee=bob");
+      const view = renderInbox("/");
+      try {
+        await waitFor(() => expect(address()).toBe("/?assignee=alice&assignee=bob"));
+        await user.click(screen.getByRole("button", { name: /^Blocked on you\b/ }));
+        await waitFor(() => expect(address()).toBe("/?section=needs-you"));
+        expect(window.localStorage.getItem(key)).toBe(stored);
+      } finally {
+        view.unmount();
+      }
+    });
+  });
+
+  test("All after Blocked on you puts the remembered filters back, beside a remembered grouping", async () => {
+    await withFilterRows(async (user) => {
+      const key = userPreferenceStorageKey("alice", "inbox.view");
+      const first = renderInbox("/");
+      await screen.findByText("Which approach?");
+      await toggleAssignee(user, /bob/);
+      await groupBy(user, "Project");
+      await waitFor(() => expect(address()).toBe("/?assignee=alice&assignee=bob&group=project"));
+      first.unmount();
+      const stored = window.localStorage.getItem(key);
+
+      const view = renderInbox("/");
+      try {
+        await waitFor(() => expect(address()).toBe("/?assignee=alice&assignee=bob&group=project"));
+        await user.click(screen.getByRole("button", { name: /^Blocked on you\b/ }));
+        await waitFor(() => expect(address()).toBe("/?section=needs-you&group=project"));
+        await user.click(screen.getByRole("button", { name: "All" }));
+        await waitFor(() => expect(address()).toBe("/?assignee=alice&assignee=bob&group=project"));
+        expect(await screen.findByText("Bob's question?")).toBeInTheDocument();
+        expect(window.localStorage.getItem(key)).toBe(stored);
+      } finally {
+        view.unmount();
+      }
+    });
+  });
+});
+
 test("a caller supplying onFilterChange (the Inbox drawer) keeps the filter local: the address is untouched", async () => {
   const user = userEvent.setup();
   const rows = filterRows();

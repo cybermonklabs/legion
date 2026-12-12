@@ -391,7 +391,9 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers("InboxDrawer | Inbox | early return | if (!open) return …", { reason: REASONS[12] }),
-  ...answers("InboxDrawer | Inbox | address prop | filter={filter}", { reason: REASONS[12] }),
+  ...answers("InboxDrawer | Inbox | address prop | filter={withRemembered(filter, remembered)}", {
+    reason: REASONS[12],
+  }),
   ...answers("InboxDrawer | Inbox | address prop | pane={false}", { reason: REASONS[12] }),
   ...answers("Inbox | InboxBody | address prop | filter={filter}", { reason: REASONS[12] }),
   ...answers("Inbox | InboxBody | address prop | pane={pane}", { reason: REASONS[12] }),
