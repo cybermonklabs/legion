@@ -131,15 +131,19 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 	statements := searchKinds(0).statements()
 	versions := store.TextVersions{Cut: databaseCut(t, f.database).Time()}
 	who := model.Actor{Kind: "user", ID: "alice"}
-	search := func(name, sql string, scope func(*searchParameters), meaning bool) planCorpusStatement {
+	search := func(name, sql string, scope func(*searchParameters), meaning, present bool) planCorpusStatement {
 		parameters := searchParameters{text: projectAccessWord, limit: searchDefaultLimit, who: who, viewer: viewer}
 		if scope != nil {
 			scope(&parameters)
 		}
+		arguments := searchQueryArguments(parameters)
 		if meaning {
-			return planCorpusStatement{name, sql, searchMeaningQueryArguments(parameters, queryVector(), identity)}
+			arguments = searchMeaningQueryArguments(parameters, queryVector(), identity)
 		}
-		return planCorpusStatement{name, sql, searchQueryArguments(parameters)}
+		if present {
+			arguments = presentSearchArguments(t, context.Background(), f.database, parameters, arguments)
+		}
+		return planCorpusStatement{name, sql, arguments}
 	}
 	one := func(p *searchParameters) { p.project = "OPEN" }
 	several := func(p *searchParameters) { p.projects = severalProjects }
@@ -171,17 +175,17 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 		return bound
 	}
 	list := []planCorpusStatement{
-		search("keyword", statements.keyword, nil, false),
-		search("keywordSeveral", statements.keywordSeveral, several, false),
-		search("keywordUntil", statements.keywordUntil, until, false),
-		search("keywordSeveralUntil", statements.keywordSeveralUntil, severalUntil, false),
-		search("meaningEvery", statements.meaningEvery, nil, true),
-		search("meaningScoped", statements.meaningScoped, one, true),
-		search("meaningJoined", statements.meaningJoined, one, true),
-		search("meaningSeveral", statements.meaningSeveral, several, true),
-		search("meaningSeveralJoined", statements.meaningSeveralJoined, several, true),
-		search("meaningJoinedUntil", statements.meaningJoinedUntil, until, true),
-		search("meaningSeveralJoinedUntil", statements.meaningSeveralJoinedUntil, severalUntil, true),
+		search("keyword", statements.keyword, nil, false, true),
+		search("keywordSeveral", statements.keywordSeveral, several, false, true),
+		search("keywordUntil", statements.keywordUntil, until, false, true),
+		search("keywordSeveralUntil", statements.keywordSeveralUntil, severalUntil, false, true),
+		search("meaningEvery", statements.meaningEvery, nil, true, true),
+		search("meaningScoped", statements.meaningScoped, one, true, true),
+		search("meaningJoined", statements.meaningJoined, one, true, true),
+		search("meaningSeveral", statements.meaningSeveral, several, true, true),
+		search("meaningSeveralJoined", statements.meaningSeveralJoined, several, true, true),
+		search("meaningJoinedUntil", statements.meaningJoinedUntil, until, true, true),
+		search("meaningSeveralJoinedUntil", statements.meaningSeveralJoinedUntil, severalUntil, true, true),
 		related("relatedKeyword", relatedKeywordQuery, "OPEN", false, false),
 		related("relatedKeywordExcluding", relatedKeywordExcludingQuery, "OPEN", false, true),
 		related("relatedMeaning", relatedMeaningQuery, "", true, false),
@@ -198,14 +202,14 @@ func planCorpusStatements(t *testing.T, f projectAccessFixture, viewer model.Vie
 			suffix, filter = "Ranked", nil
 		}
 		list = append(list,
-			search("pastKeyword"+suffix, cut(searchAsOfQuery(versions, ranked, 0)), filter, false),
-			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, 0)), filter, true),
+			search("pastKeyword"+suffix, cut(searchAsOfQuery(versions, ranked, 0)), filter, false, false),
+			search("pastMeaning"+suffix, cut(searchAsOfMeaningQuery(versions, ranked, 0)), filter, true, false),
 			search("pastMeaningScoped"+suffix, cut(searchAsOfMeaningScopedQuery(versions, ranked, 0)), func(p *searchParameters) {
 				one(p)
 				if filter != nil {
 					filter(p)
 				}
-			}, true),
+			}, true, false),
 		)
 	}
 	return list

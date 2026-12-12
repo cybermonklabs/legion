@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -212,6 +213,12 @@ type Deps struct {
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
+	// SearchItemsWorkerRuns says this server's process runs the search items worker (cmd/dispatch,
+	// RunSearchItemsWorker, every second), so a write reaches search_items within about a second of
+	// its commit. Where it is false, as for every server a test builds, a search of the present
+	// drains search_items_queue before it reads (drainSearchItemsBeforeSearch), so it reads every
+	// write committed before it.
+	SearchItemsWorkerRuns bool
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -486,6 +493,8 @@ type DepsInput struct {
 	IssueCreateScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
+	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
@@ -626,6 +635,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		LegionStatusScope:      input.LegionStatusScope,
 		IssueCreateScope:       input.IssueCreateScope,
 		SearchHedgeAfter:       input.SearchHedgeAfter,
+		SearchItemsWorkerRuns:  input.SearchItemsWorkerRuns,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
 		StreamHeartbeat:        heartbeat,
@@ -652,6 +662,13 @@ func NewDeps(input DepsInput) (Deps, error) {
 // independent work does not converge on this declaration.
 type server struct {
 	deps Deps
+	// searchItemsFilled holds that the search items fill has finished, once a search has read it
+	// so (searchItemsReady): a finished fill stays finished, so no later search reads it again.
+	searchItemsFilled atomic.Bool
+	// searchIndexesBuilt holds that every index a search of the present reads on search_items is
+	// built, once a search has read it so (searchIndexesReady): nothing drops one at run time, so
+	// no later search reads the catalog again.
+	searchIndexesBuilt atomic.Bool
 	// lifetime bounds every live socket and the loops that serve them: it is the process's own
 	// context, cancelled when the server is shutting down, so a deploy closes each live socket
 	// with 1012, ending every subscription it carries, and http.Server.Shutdown is not held for
@@ -872,12 +889,29 @@ func (s *server) goReadWorker(work func()) {
 const meaningSearchLimit = 4
 const searchBusyRetryAfterSeconds = 1
 
-// meaningSlots bounds concurrent query embeddings and meaning statements. Interactive
-// searches take a shared slot or receive a refusal (admitInteractive). A search of the present
-// whose kinds run no meaning arm takes a shared slot if one is free, and with none answers by
-// its keyword statement (tryTake). The question answerer waits for a shared slot within its
-// deadline (waitForAnswerer). Related checks also need one of the relatedWork places, so those
-// checks cannot occupy the final shared slot.
+// meaningSlotWait is how long an interactive search waits in line for a meaning slot before it
+// answers by keywords alone (runSearch). A slot is held for the query's embedding and the meaning
+// statement, which can run to searchStatementBound (15 s), so a short wait seldom outlasts a held
+// search; what it buys is that a slot given back within it goes to the searches that waited, in
+// the order they came (semaphore.Weighted is first in, first out), rather than to whichever retry
+// arrives first. Two seconds keeps the worst wait a small part of the bound, and the keyword read
+// that follows a wait that ran out keeps the bound of its own. A server waits it unless a test
+// set server.slotWait (meaningSlotWaitBound).
+const meaningSlotWait = 2 * time.Second
+
+// meaningSlotWaitBound is how long an interactive search waits in line for a meaning slot:
+// whatever the server was built with, else meaningSlotWait. Only a test sets the field, so a row
+// that does not mean to race the wait is not a race against 2 s of wall clock.
+func (s *server) meaningSlotWaitBound() time.Duration {
+	return cmp.Or(s.slotWait, meaningSlotWait)
+}
+
+// meaningSlots bounds concurrent query embeddings and meaning statements. An interactive search
+// waits up to meaningSlotWaitBound for a shared slot, and searches by keywords alone when none
+// came free (runKeywordBusy). A search of the present whose kinds run no meaning arm takes a
+// shared slot if one is free, and with none answers by its keyword statement (runSearch). The
+// question answerer waits for a shared slot within its deadline. Related checks also need one of
+// the relatedWork places, so those checks cannot occupy the final shared slot.
 type meaningSlots struct {
 	shared      *semaphore.Weighted
 	relatedWork *semaphore.Weighted
@@ -895,17 +929,39 @@ func (s *server) meaningSearchSlots() meaningSlots {
 	return s.meaningSlots
 }
 
-// tryTake takes a shared slot if one is free at once, and says whether it took one.
-func (s meaningSlots) tryTake() bool {
+// errMeaningSlotsBusy is waitInteractive's answer when no shared slot came free within its wait
+// while the search's own context still ran.
+var errMeaningSlotsBusy = errors.New("no meaning-search slot came free within the wait")
+
+// tryInteractive takes a shared slot for an interactive search if one is free now.
+func (s meaningSlots) tryInteractive() bool {
 	return s.shared.TryAcquire(1)
 }
 
-// admitInteractive refuses an interactive search if it cannot take a shared slot at once.
-func (s meaningSlots) admitInteractive() *apiError {
-	if s.tryTake() {
-		return nil
+// waitInteractive waits in line up to wait (meaningSlotWaitBound) for a shared slot, for an
+// interactive search that found none free (tryInteractive). It answers nil with the slot held,
+// errMeaningSlotsBusy with none held when the wait ran out, or the context's own error, with none
+// held, when ctx ended first.
+func (s meaningSlots) waitInteractive(ctx context.Context, wait time.Duration) error {
+	bounded, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	if err := s.shared.Acquire(bounded, 1); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errMeaningSlotsBusy
 	}
-	refusal := errorf(apicode.SearchBusy, "Search is busy. Try again in %d second.", searchBusyRetryAfterSeconds)
+	return nil
+}
+
+// searchBusyError is the refusal of a search that found no meaning slot and whose keyword read
+// found nothing either: 503 SEARCH_BUSY with Retry-After, so a caller that asks again knows how
+// long the server wants it to wait, and no reader takes the empty keyword page for "nothing
+// matches". The message says what happened and what the answer means, and asks for no retry: a
+// refusal that tells every caller to try again multiplies the load that caused it.
+func searchBusyError() *apiError {
+	refusal := errorf(apicode.SearchBusy,
+		"every meaning-search slot was held, so the meaning half of this search never ran, and a search by keywords alone found nothing: its result is unknown, and this is not an empty result")
 	refusal.retryAfter = searchBusyRetryAfterSeconds
 	return refusal
 }

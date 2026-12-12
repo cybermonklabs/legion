@@ -1,8 +1,9 @@
-import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdir, mkdtemp, readdir, rm, stat, symlink } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { beforeAll, expect, test } from "bun:test"
+import { mkdir, readdir, stat, symlink } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { STAND_IN_USER_CODE, stubDeviceLoginBroker } from "@legion/cipher-client/test/device-logins"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 
 // The packed Codex plugin's `dispatch` command run in a person's terminal for the one thing it is
 // shipped for: `dispatch login --device`, which waits for a person's approval longer than the
@@ -29,14 +30,15 @@ async function run(
   return { exitCode, stdout, stderr }
 }
 
-let scratch = ""
+const scratch = temporaryDirectory("codex-envoy-terminal", {
+  root: bunModuleRoot({ outsideRepository: true }),
+})
 /** The packed package unpacked where npm installs it. */
 let installed = ""
 /** The link npm makes for the package's `dispatch` bin. */
 let npmLink = ""
 
 beforeAll(async () => {
-  scratch = await mkdtemp(join(tmpdir(), "codex-envoy-terminal-"))
   const out = join(scratch, "codex-envoy")
   const build = await run(
     [process.execPath, join(packageRoot, "scripts", "build.ts"), "--codex-out", out],
@@ -62,10 +64,6 @@ beforeAll(async () => {
   npmLink = join(modules, ".bin", "dispatch")
   await symlink(join("..", "@sjawhar", "codex-envoy", "bin", "dispatch"), npmLink)
 }, 180_000)
-
-afterAll(async () => {
-  await rm(scratch, { recursive: true, force: true })
-}, 60_000)
 
 async function deviceLogin(name: string, command: string[]) {
   const home = join(scratch, `home-${name}`)
