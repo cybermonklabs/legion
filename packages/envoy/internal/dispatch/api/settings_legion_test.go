@@ -5,8 +5,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // legionSettingResponse is what GET and PUT /api/v1/projects/{key}/legion/daemon answer.
@@ -175,4 +178,198 @@ func TestALegionSettingIsRefusedToAProjectScopedToken(t *testing.T) {
 			t.Errorf("%s %s refusal %q does not name the route", write.method, write.path, refusal.Error)
 		}
 	}
+}
+
+// readLegionSetting is GET <prefix>/projects/{key}/legion/daemon's answer for project, which must
+// be a 200.
+func readLegionSetting(t *testing.T, handler http.Handler, prefix, project string) *httptest.ResponseRecorder {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, prefix+"/projects/"+project+"/legion/daemon", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read %s's daemon under %s: status=%d body=%s", project, prefix, response.Code, response.Body.String())
+	}
+	return response
+}
+
+// legionCursorRow is the part of a project's Legion cursor a write of its setting moves: the
+// daemon it follows, "" for none, and the store and the daemon it recorded as the ones before
+// the write, nil for none.
+type legionCursorRow struct {
+	stateURL                          string
+	previousStateID, previousStateURL *string
+}
+
+// legionCursorOf reads project's cursor.
+func legionCursorOf(t *testing.T, database *store.Store, project string) legionCursorRow {
+	t.Helper()
+	var row legionCursorRow
+	if err := database.Pool.QueryRow(t.Context(), `
+		select state_url, previous_state_id, previous_state_url from legion_event_cursors where project = $1
+	`, project).Scan(&row.stateURL, &row.previousStateID, &row.previousStateURL); err != nil {
+		t.Fatalf("read the Legion cursor of %s: %v", project, err)
+	}
+	return row
+}
+
+// seedFollowedAddress leaves project as a good read of its address leaves it: its cursor follows
+// stateURL in the store the read gave it.
+func seedFollowedAddress(t *testing.T, database *store.Store, project, stateURL string) {
+	t.Helper()
+	legionExec(t, database, `insert into legion_event_cursors (project, state_url, run, last_seq, state_id, schema_version)
+		values ($1, $2, 'run-1', 7, $3, 1)`, project, stateURL, snapshotStateID)
+}
+
+// retireLegionAddress retires project's typed address as its daemon's first snapshot answer does
+// (legion's recordWhole): the row stays, with retired_at set.
+func retireLegionAddress(t *testing.T, database *store.Store, project string) {
+	t.Helper()
+	legionExec(t, database, `update legion_settings set retired_at = now() where project = $1 and retired_at is null`, project)
+}
+
+// TestAGetOfARetiredAddressAnswersNull: once its daemon's first snapshot answer retired a
+// project's typed address, the setting's GET answers null in both versions, as it answers a
+// project that names none, while a project whose address is still typed answers it.
+func TestAGetOfARetiredAddressAnswersNull(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	seedLegionProjects(t, handler, "INFRA", "CORE")
+	nameLegionDaemon(t, handler, "INFRA", "https://legion-infra.internal")
+	nameLegionDaemon(t, handler, "CORE", "https://legion-core.internal")
+	retireLegionAddress(t, database, "INFRA")
+
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		if got := strings.TrimSpace(readLegionSetting(t, handler, prefix, "INFRA").Body.String()); got != "null" {
+			t.Errorf("GET %s/projects/INFRA/legion/daemon of a retired address answered %s, want null", prefix, got)
+		}
+		if core := decodeBody[legionSettingResponse](t, readLegionSetting(t, handler, prefix, "CORE")); core.StateURL != "https://legion-core.internal" {
+			t.Errorf("GET %s/projects/CORE/legion/daemon of a typed address answered %+v, want it", prefix, core)
+		}
+	}
+}
+
+// TestAPutOnARetiredAddressWritesItAgain: a PUT names an address for a daemon whose release does
+// not answer the snapshot request. Onto a retired address it writes that address again, typed:
+// retired_at is cleared and the GET answers it. A PUT of another URL onto a retired address, and a
+// PUT of an address onto a project recorded from a snapshot, write another URL than the cursor
+// follows, and reset the cursor as such a write does: it follows no daemon, and records the store
+// it held and the daemon it followed, the retired address or the bus, as the ones before the
+// write.
+func TestAPutOnARetiredAddressWritesItAgain(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	seedLegionProjects(t, handler, "INFRA", "LINUX", "SNAP")
+	const infraURL, linuxURL = "https://legion-infra.internal", "https://legion-linux.internal"
+	for project, stateURL := range map[string]string{"INFRA": infraURL, "LINUX": linuxURL} {
+		nameLegionDaemon(t, handler, project, stateURL)
+		seedFollowedAddress(t, database, project, stateURL)
+		retireLegionAddress(t, database, project)
+	}
+	seedSnapshotRecorded(t, database, "SNAP", seedLegionIssue(t, database, "SNAP", 1, "The worked issue", "a", nil, ""), time.Now().UTC())
+
+	put := func(project, stateURL string) {
+		t.Helper()
+		written := dispatchRequest(t, handler, http.MethodPut, "/api/v2/projects/"+project+"/legion/daemon",
+			map[string]any{"state_url": stateURL}, "alice")
+		if written.Code != http.StatusOK {
+			t.Fatalf("PUT %s's daemon %s: status=%d body=%s", project, stateURL, written.Code, written.Body.String())
+		}
+		if setting := decodeBody[legionSettingResponse](t, written); setting.StateURL != stateURL {
+			t.Errorf("PUT %s's daemon %s answered %+v, want the URL it wrote", project, stateURL, setting)
+		}
+		if read := decodeBody[legionSettingResponse](t, readLegionSetting(t, handler, "/api/v1", project)); read.StateURL != stateURL {
+			t.Errorf("GET %s's daemon after the PUT of %s answered %+v, want that URL", project, stateURL, read)
+		}
+		setting, err := legion.GetSettings(t.Context(), database.Pool, project)
+		if err != nil || setting.RetiredAt != nil {
+			t.Errorf("%s's setting after the PUT is %+v (%v), want it typed, with no retired_at", project, setting, err)
+		}
+	}
+
+	put("INFRA", infraURL)
+
+	const movedURL = "https://legion-linux-2.internal"
+	put("LINUX", movedURL)
+	if c := legionCursorOf(t, database, "LINUX"); c.stateURL != "" || c.previousStateID == nil || *c.previousStateID != snapshotStateID ||
+		c.previousStateURL == nil || *c.previousStateURL != linuxURL {
+		t.Errorf("LINUX's cursor after a PUT of another URL onto its retired address is %+v, want it reset: following no daemon, with its store recorded as %s's", c, linuxURL)
+	}
+
+	put("SNAP", "https://legion-snap.internal")
+	if c := legionCursorOf(t, database, "SNAP"); c.stateURL != "" || c.previousStateID == nil || *c.previousStateID != snapshotStateID ||
+		c.previousStateURL == nil || *c.previousStateURL != legion.BusIdentity {
+		t.Errorf("SNAP's cursor after a PUT onto a project recorded from a snapshot is %+v, want it reset: following no daemon, with its store recorded as the bus's", c)
+	}
+}
+
+// TestTheDeleteRouteForgetsASnapshotRecordedProject: a project recorded from its daemon's
+// snapshot names no address, so the setting's GET answers it null, and the DELETE still forgets
+// its daemon: 204, after which the board answers 404 LEGION_NOT_CONFIGURED, the issue's Legion read
+// configured false, and the cursor follows no daemon and keeps no store as one of a daemon it
+// followed, so the daemon's next state message makes a starting read. A second DELETE finds
+// nothing to forget: 404 NOT_FOUND.
+func TestTheDeleteRouteForgetsASnapshotRecordedProject(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	seedLegionProjects(t, handler, "SNAP")
+	issue := seedLegionIssue(t, database, "SNAP", 1, "The worked issue", "a", nil, "")
+	seedSnapshotRecorded(t, database, "SNAP", issue, time.Now().UTC())
+
+	if got := strings.TrimSpace(readLegionSetting(t, handler, "/api/v2", "SNAP").Body.String()); got != "null" {
+		t.Errorf("GET the daemon of a project recorded from a snapshot answered %s, want null: it names no address", got)
+	}
+	if board := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/SNAP/legion/board", nil, "alice"); board.Code != http.StatusOK {
+		t.Fatalf("GET SNAP's board before the DELETE: status=%d body=%s, want 200", board.Code, board.Body.String())
+	}
+
+	if forgot := dispatchRequest(t, handler, http.MethodDelete, "/api/v2/projects/SNAP/legion/daemon", nil, "alice"); forgot.Code != http.StatusNoContent {
+		t.Fatalf("DELETE SNAP's daemon: status=%d body=%s, want 204", forgot.Code, forgot.Body.String())
+	}
+	board := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/SNAP/legion/board", nil, "alice")
+	if code, _ := refusalOf(t, board); board.Code != http.StatusNotFound || code != apicode.LegionNotConfigured.Name() {
+		t.Errorf("GET SNAP's board after the DELETE: status=%d body=%s, want 404 %s", board.Code, board.Body.String(), apicode.LegionNotConfigured.Name())
+	}
+	if legionIssueOf(t, handler, issue).Configured {
+		t.Errorf("%s's Legion read after the DELETE answers configured true, want false", issue)
+	}
+	if c := legionCursorOf(t, database, "SNAP"); c.stateURL != "" || c.previousStateID != nil || c.previousStateURL != nil {
+		t.Errorf("SNAP's cursor after the DELETE is %+v, want it following no daemon and recording no store before it", c)
+	}
+	again := dispatchRequest(t, handler, http.MethodDelete, "/api/v2/projects/SNAP/legion/daemon", nil, "alice")
+	if code, _ := refusalOf(t, again); again.Code != http.StatusNotFound || code != apicode.NotFound.Name() {
+		t.Errorf("a second DELETE of SNAP's daemon: status=%d body=%s, want 404 %s", again.Code, again.Body.String(), apicode.NotFound.Name())
+	}
+}
+
+// TestADeleteOfNothingAnswersNotFound: the DELETE answers 404 NOT_FOUND, in both versions, only
+// where there is nothing to forget: NONE has no address and no cursor, and FORGOTTEN's cursor
+// follows no daemon, as an earlier DELETE left it. NEVER's daemon never answered a snapshot
+// request, and its cursor follows the bus to make the read it owes: that is a daemon to forget,
+// so its DELETE is a 204 and its second one a 404.
+func TestADeleteOfNothingAnswersNotFound(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	seedLegionProjects(t, handler, "NONE", "FORGOTTEN", "NEVER")
+	legionExec(t, database, `insert into legion_event_cursors (project, state_url) values ('FORGOTTEN', '')`)
+	seedNeverAnswered(t, database, "NEVER", time.Now().UTC())
+
+	refused := func(prefix, project string, code apicode.Code) {
+		t.Helper()
+		response := dispatchRequest(t, handler, http.MethodDelete, prefix+"/projects/"+project+"/legion/daemon", nil, "alice")
+		want := code.Name()
+		if prefix == "/api/v1" {
+			want = code.V1Name()
+		}
+		if got, _ := refusalOf(t, response); response.Code != http.StatusNotFound || got != want {
+			t.Errorf("DELETE %s/projects/%s/legion/daemon: status=%d body=%s, want 404 %s", prefix, project, response.Code, response.Body.String(), want)
+		}
+	}
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		for _, project := range []string{"NONE", "FORGOTTEN"} {
+			refused(prefix, project, apicode.NotFound)
+		}
+	}
+	if forgot := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/projects/NEVER/legion/daemon", nil, "alice"); forgot.Code != http.StatusNoContent {
+		t.Errorf("DELETE NEVER's daemon, whose cursor follows the bus: status=%d body=%s, want 204", forgot.Code, forgot.Body.String())
+	}
+	refused("/api/v2", "NEVER", apicode.NotFound)
 }

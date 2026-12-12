@@ -11,7 +11,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/legion/admission-blocks", Auth: authAny, Versions: onlyV2,
 		Resource: "admission-blocks", Kind: kindReport, Read: readNoHistory,
-		Description: "List every project that has a Legion daemon setting, by project key. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A block carries the daemon's rank where the daemon supplied one. A project-scoped credential is refused 403 PROJECT_SCOPE.",
+		Description: "List every project Dispatch reads a Legion daemon of, by project key: each project that names an address, typed or retired, and each whose daemon's answer to a snapshot request recorded it with none. Each entry carries the newest admission block Dispatch stored and its observation time. Both are null if Dispatch has no block. A block carries the daemon's rank where the daemon supplied one. A project-scoped credential is refused 403 PROJECT_SCOPE.",
 		Handler:     s.getLegionAdmissionBlocks,
 		Shape:       routeShape{Status: http.StatusOK, Response: legionAdmissionBlocksResponse{}},
 		Refusals: []apicode.Refusal{

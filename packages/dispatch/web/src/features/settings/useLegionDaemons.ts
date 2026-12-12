@@ -1,8 +1,9 @@
-// Every project's Legion daemon, read one project at a time. No route lists them: R26 of
-// dispatch://INFRA-979's spec allows one cross-project read, and that one is not this. So the
-// project list is read and then each project's `GET /api/v1/projects/{key}/legion/daemon`, each
-// its own cache entry (`legionDaemonQuery`), so a write to one project's daemon changes that entry
-// alone. A project with no daemon answers `null` and is simply not among the daemons.
+// Every project's typed Legion daemon address, read one project at a time. No route lists them:
+// R26 of dispatch://INFRA-979's spec allows one cross-project read, and that one is not this. So
+// the project list is read and then each project's `GET /api/v1/projects/{key}/legion/daemon`,
+// each its own cache entry (`legionDaemonQuery`), so a write to one project's daemon changes that
+// entry alone. A project that names no address, or whose address its daemon's first answer to
+// Dispatch's snapshot request retired, answers `null` and is simply not among the daemons.
 import { useQueries, useQuery } from "@tanstack/react-query";
 
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";

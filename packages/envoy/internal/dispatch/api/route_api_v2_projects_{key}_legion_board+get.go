@@ -66,8 +66,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"The age grows from the last pass that held no such observation. " +
 			"The header gives p0_holders, the daemon's count of P0 holders, whose slots do not count toward the cap. " +
 			"It is null, not zero, when the daemon's newest recorded state gives no count. " +
-			"404 LEGION_NOT_CONFIGURED when the project names no daemon, 400 INVALID_PROJECT for a key that is not a project key, " +
-			"404 PROJECT_NOT_FOUND for a project that does not exist.",
+			"404 LEGION_NOT_CONFIGURED when Dispatch reads no daemon of the project: it names no address, and no daemon of it " +
+			"has answered a snapshot request since it was created or since a DELETE of its daemon. " +
+			"400 INVALID_PROJECT for a key that is not a project key, 404 PROJECT_NOT_FOUND for a project that does not exist.",
 		Handler: s.getLegionBoard,
 		Shape: routeShape{
 			Status: http.StatusOK, Response: legionBoardResponse{},

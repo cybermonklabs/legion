@@ -1,16 +1,31 @@
-// settings_legion.go serves a project's Legion daemon (dispatch://INFRA-1077), a named
-// sub-resource of the project it serves: GET, PUT and DELETE /api/v1/projects/{key}/legion/daemon,
-// served at the same path under /api/v2 too, since they are rows of the INFRA-979 tree
-// (OfINFRA979).
+// settings_legion.go serves a project's typed Legion daemon address (dispatch://INFRA-1077), a
+// named sub-resource of the project it serves: GET, PUT and DELETE
+// /api/v1/projects/{key}/legion/daemon, served at the same path under /api/v2 too, since they are
+// rows of the INFRA-979 tree (OfINFRA979).
 // No route lists every project's daemon: R26 of dispatch://INFRA-979's spec permits one
 // cross-project read, and this is not it, so a page that shows every daemon reads each project's.
 //
-// A project's daemon is the one Dispatch reads that project's state from
-// (internal/dispatch/legion). The path names the project, but writing one belongs to the
-// deployment rather than to that project — it points Dispatch at a host, which a credential that
-// names one project has no business doing — so the PUT and the DELETE are classed
-// scopeDeployment beside the project's default-repository row, not scopeProject (the route files'
-// Scope).
+// Dispatch records a project from its daemon's first answer to a snapshot request over the bus,
+// with no address (internal/dispatch/legion, ReadSourceOf), so the routes are an override:
+//   - PUT names an address for a daemon whose release does not answer that request. Dispatch asks
+//     for a snapshot first at every whole read and reads the address only where no daemon accepts
+//     the request, and the daemon's first answer retires the address (legion_settings.retired_at),
+//     whose row stays the read's fallback after a rollback of the daemon. An address that won over
+//     the daemon's own answer would let a typed value overrule the daemon, so the override has
+//     this one meaning.
+//   - GET answers the typed address, and null for a retired one as for none.
+//   - DELETE forgets the project's daemon, an address or a daemon recorded from a snapshot, and its
+//     next state message makes a starting read, so a project whose daemon runs is recorded again
+//     with no write.
+//
+// The routes stay because the web page this server serves calls them (the Settings page's Legion
+// section), and a route goes only in the release after the one that stops calling it
+// (cmd/dispatch/AGENTS.md).
+//
+// The path names the project, but writing an address belongs to the deployment rather than to
+// that project — it points Dispatch at a host, which a credential that names one project has no
+// business doing — so the PUT and the DELETE are classed scopeDeployment beside the project's
+// default-repository row, not scopeProject (the route files' Scope).
 //
 // Like putDeliverySettings, these write no event. The write belongs to
 // the deployment, so there is no project whose event it would be, and events/broker.go's
@@ -30,10 +45,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+// legionDaemonOverride is what each of the three daemon routes says of the override it is (their
+// row files, route_api_v2_projects_{key}_legion_daemon+*.go), in its description and so in the
+// OpenAPI documents: why an address is typed at all, when it retires, and why the routes stay.
+const legionDaemonOverride = " Dispatch records a project from its daemon's first answer to a snapshot request over the bus, with no address." +
+	" An address is an override for a daemon whose release does not answer that request: Dispatch asks for a snapshot first at every whole read," +
+	" reads the address only where no daemon accepts the request, and retires the address at the daemon's first answer." +
+	" The routes stay because the Legion section of the Settings page, which this server serves, calls them," +
+	" and a route goes only in the release after the one that stops calling it."
+
 // getLegionSetting answers GET /api/v1/projects/{key}/legion/daemon and GET
-// /api/v2/projects/{key}/legion/daemon with the project's daemon, or null when it names none, as
-// GET /api/v1/settings/delivery answers a setting nobody wrote. An unknown project is 404
-// PROJECT_NOT_FOUND.
+// /api/v2/projects/{key}/legion/daemon with the project's typed address, or null where it names
+// none, as GET /api/v1/settings/delivery answers a setting nobody wrote. A retired address
+// (legion.Settings.RetiredAt) is null too: the daemon answers the snapshot request, so nothing
+// typed overrides it, and the row stays only as the read's fallback after a rollback of the
+// daemon. An unknown project is 404 PROJECT_NOT_FOUND.
 func (s *server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -43,15 +69,14 @@ func (s *server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	settings, err := legion.GetSettings(r.Context(), s.deps.Store.Pool, project)
-	if err != nil {
-		if errors.Is(err, legion.ErrNoSettings) {
-			WriteJSON(w, http.StatusOK, nil)
-			return
-		}
+	switch {
+	case errors.Is(err, legion.ErrNoSettings), err == nil && settings.RetiredAt != nil:
+		WriteJSON(w, http.StatusOK, nil)
+	case err != nil:
 		s.writeHandlerError(w, r, err)
-		return
+	default:
+		WriteJSON(w, http.StatusOK, settings)
 	}
-	WriteJSON(w, http.StatusOK, settings)
 }
 
 // putLegionSettingInput is the body of PUT /api/v1/projects/{key}/legion/daemon and of PUT
@@ -64,14 +89,16 @@ type putLegionSettingInput struct {
 }
 
 // putLegionSetting answers PUT /api/v1/projects/{key}/legion/daemon and PUT
-// /api/v2/projects/{key}/legion/daemon: name the daemon that project's state is read from. An
-// unknown project is 404 PROJECT_NOT_FOUND, and a state_url that is not an absolute http(s) URL
-// with a host and no path is 400 LEGION_SETTING_INPUT.
+// /api/v2/projects/{key}/legion/daemon: name the address of a daemon whose release does not answer
+// the snapshot request, typed, so a retired address written again is typed again. An unknown
+// project is 404 PROJECT_NOT_FOUND, and a state_url that is not an absolute http(s) URL with a host
+// and no path is 400 LEGION_SETTING_INPUT.
 //
 // In its own transaction the write notifies legion.SettingsChannel, on which the server's shared
 // listener wakes the Legion state intake, and resets the project's event cursor or leaves it as it
 // is (legion.PutSettings), by the rule legion's resetCursor holds, which says too when the intake
-// then reads the daemon whole.
+// then reads the daemon whole. A write onto a retired address of another URL, and a write onto a
+// project recorded from a snapshot, name another daemon than the cursor follows, and reset it.
 func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 	var input putLegionSettingInput
 	if err := decodeJSON(r, &input); err != nil {
@@ -106,11 +133,12 @@ func (s *server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteLegionSetting answers DELETE /api/v1/projects/{key}/legion/daemon and DELETE
-// /api/v2/projects/{key}/legion/daemon: stop reading that project's daemon. What was already read
-// stays; nothing re-reads it. In its own transaction the delete resets the project's event cursor,
-// by the rule legion's resetCursor holds, and notifies legion.SettingsChannel
-// (legion.DeleteSettings). A project with no setting is 404 NOT_FOUND, and an unknown one 404
-// PROJECT_NOT_FOUND.
+// /api/v2/projects/{key}/legion/daemon: forget that project's daemon, a typed or retired address
+// or a daemon a snapshot read recorded with none. What was already read stays. In its own
+// transaction the delete resets the project's event cursor to follow no daemon, by the rule
+// legion's resetCursor holds, and notifies legion.SettingsChannel (legion.DeleteSettings); the
+// daemon's next state message makes a starting read. A project with nothing to forget, no address
+// and no cursor that follows the bus, is 404 NOT_FOUND, and an unknown one 404 PROJECT_NOT_FOUND.
 func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireActor(w, r, nil); !ok {
 		return
@@ -125,7 +153,7 @@ func (s *server) deleteLegionSetting(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !deleted {
-		writeError(w, r, apicode.NotFound, "this project has no Legion daemon configured")
+		writeError(w, r, apicode.NotFound, "this project has no Legion daemon to forget: it names no address, and Dispatch follows no daemon of it over the bus")
 		return
 	}
 	if err := legion.NotifyRead(r.Context(), s.deps.Store.Pool, project); err != nil {

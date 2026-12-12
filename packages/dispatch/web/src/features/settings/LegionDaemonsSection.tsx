@@ -1,7 +1,10 @@
-// The Settings page's Legion section (dispatch://INFRA-1077): which project's state Dispatch
-// reads from which daemon. Naming a project's daemon here is what makes Dispatch record each state
-// change that daemon publishes (dispatch://INFRA-3931), reading its `GET /legion/v1/state` whole
-// only where the changes cannot carry the state, and removing one stops the recording while
+// The Settings page's Legion section (dispatch://INFRA-1077): the daemon addresses a person typed.
+// Dispatch records each state change a project's daemon publishes without one: it asks the daemon
+// for its whole state over the bus, only where the changes cannot carry the state. An address here
+// is an override for a daemon whose release does not answer that request, which Dispatch then
+// reads at `GET /legion/v1/state` under it; the daemon's first answer retires the address, and
+// the route answers a retired address `null`, as it answers none, so the section lists it no more.
+// Removing a project's daemon forgets it: its next state change starts the record again, and
 // everything already recorded stays. No page draws what Dispatch records: nothing in the dashboard
 // reads the board it feeds (`GET /api/v1/projects/{key}/legion/board`).
 //
@@ -249,12 +252,14 @@ export function LegionDaemonsSection(): ReactNode {
         Legion
       </h2>
       <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-        Naming a project&apos;s Legion daemon here makes Dispatch record each state change that
-        daemon publishes. Dispatch reads the daemon&apos;s whole state only to start that record or
-        to check what it recorded; it does not poll the daemon on a timer. No page shows that record
-        yet. The address is the daemon&apos;s base URL, with no path: Dispatch reads{" "}
-        <code>/legion/v1/state</code> under it. Removing one stops the recording. What was recorded
-        stays.
+        Dispatch records each state change a project&apos;s Legion daemon publishes, with no address
+        here: it asks the daemon for its whole state over the bus. Dispatch reads the daemon&apos;s
+        whole state only to start that record or to check what it recorded; it does not poll the
+        daemon on a timer. No page shows that record yet. Name an address here only for a daemon
+        whose release does not answer that request: Dispatch then reads{" "}
+        <code>/legion/v1/state</code> under it, the daemon&apos;s base URL with no path. The address
+        leaves this list at the daemon&apos;s first answer. Removing a project&apos;s daemon forgets
+        it, and its next state change starts the record again. What was recorded stays.
         {human ? "" : " Sign in to name one."}
       </p>
 

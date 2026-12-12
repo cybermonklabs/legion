@@ -236,8 +236,9 @@ func TestLegionProjectsQueryMatchesMain(t *testing.T) {
 // over 3 of them, 20,000 issue_facts over 2 of them, and 3 legion_settings rows), under both the
 // custom plan with its values and the generic plan pgx's cached statement settles on, each with
 // the planner's own settings. Every scan of legion_observations and issue_facts must read through
-// an index keyed on its project column, each of the three probed tables must be scanned at most
-// once per project, and main's statement at 6fe28d84be must fail the same check.
+// an index keyed on its project column, each of the four probed tables (the daemon probe's
+// legion_settings and legion_event_cursors among them) must be scanned at most once per project,
+// and main's statement at 6fe28d84be must fail the same check.
 func TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -386,13 +387,14 @@ func requireLegionProjectsPlanBounded(t testing.TB, keys *explaintest.IndexKeys,
 
 	// projects and issue_facts_computed hold at most one row per project and the statement answers
 	// every project, so whole-table sequential scans of those two are expected. legion_settings
-	// holds at most one row per project with a daemon (growing with projects, not with Dispatch's
-	// data), so under the planner's own settings a sequential scan of its single page is also
-	// allowed; every other scan must carry an index condition.
+	// and legion_event_cursors hold at most one row per project (growing with projects, not with
+	// Dispatch's data), so under the planner's own settings a sequential scan of their single page
+	// is also allowed; every other scan must carry an index condition.
 	allowedUnkeyed := map[string]bool{
 		"Seq Scan on projects":             true,
 		"Seq Scan on issue_facts_computed": true,
 		"Seq Scan on legion_settings":      true,
+		"Seq Scan on legion_event_cursors": true,
 	}
 	for _, scan := range explaintest.ScansWithoutIndexCond(t, plan) {
 		if !allowedUnkeyed[scan] {
@@ -401,9 +403,10 @@ func requireLegionProjectsPlanBounded(t testing.TB, keys *explaintest.IndexKeys,
 	}
 
 	projectColumn := map[string]string{
-		"legion_observations": "project",
-		"issue_facts":         "project_key",
-		"legion_settings":     "project",
+		"legion_observations":  "project",
+		"issue_facts":          "project_key",
+		"legion_settings":      "project",
+		"legion_event_cursors": "project",
 	}
 	seenIndex := map[string]bool{}
 	for _, scan := range explaintest.IndexScans(t, plan) {
@@ -429,7 +432,7 @@ func requireLegionProjectsPlanBounded(t testing.TB, keys *explaintest.IndexKeys,
 		}
 	}
 
-	// Each of the three probed tables must be scanned at most once per project, and answer at most
+	// Each of the four probed tables must be scanned at most once per project, and answer at most
 	// one row per project (keeping the lateral from being pulled up and probing issue_facts twice).
 	loopsByRelation := map[string]float64{}
 	rowsByRelation := map[string]float64{}
@@ -440,7 +443,7 @@ func requireLegionProjectsPlanBounded(t testing.TB, keys *explaintest.IndexKeys,
 		loopsByRelation[scan.Relation] += scan.Loops
 		rowsByRelation[scan.Relation] += scan.Loops * scan.Rows
 	}
-	for _, relation := range []string{"legion_observations", "issue_facts", "legion_settings"} {
+	for _, relation := range []string{"legion_observations", "issue_facts", "legion_settings", "legion_event_cursors"} {
 		if loops := loopsByRelation[relation]; loops > float64(projectCount) {
 			t.Errorf("%s scans %s %.0f times across %d projects (want <= %d):\n%s",
 				subject, relation, loops, projectCount, projectCount, explaintest.Outline(t, plan))

@@ -29,11 +29,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; " +
 			"referenced_by_count, how many references to it stand; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
-			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
-			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +
+			"/ws/live legion_issue view of it carries. In legion, configured is whether Dispatch reads a Legion " +
+			"daemon of that project, by an address or by its daemon's answer to a snapshot request, state is null " +
+			"where the daemon does not record the issue, waiting_on in the shape GET " +
 			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
-			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
+			"run, and grows with each write of a run that stores something new. A project Dispatch reads no daemon of is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist." +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +

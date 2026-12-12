@@ -1299,6 +1299,7 @@ go_test(
         "legion_issue_live_test.go",
         "legion_issue_socket_test.go",
         "legion_issue_test.go",
+        "legion_read_source_test.go",
         "legion_status_scope_lookalike_test.go",
         "legion_status_scope_test.go",
         "lens_artifact_id_test.go",

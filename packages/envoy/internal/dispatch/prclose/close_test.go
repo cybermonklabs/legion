@@ -234,6 +234,46 @@ func TestTheReconcileClosesPullRequestsOfDoneAndBacklogIssues(t *testing.T) {
 
 func waiting(r *rulesRig, key string) { r.admission(key, legion.Admission{Waiting: []string{key}}) }
 
+// TestLegionBusyTakesASnapshotRecordedProject: a project whose daemon answered a snapshot request
+// is recorded from that answer and names no address, and the closer reads it as a Legion project
+// all the same (legion.ReadSourceOf): the pull request of its backlog issue, which the daemon
+// records in implementing, stays open. A project whose daemon never answered and that names no
+// address is no Legion project, whatever observations of its issue Dispatch holds, so the same
+// pull request closes.
+func TestLegionBusyTakesASnapshotRecordedProject(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		recorded bool
+		closes   bool
+	}{
+		{name: "a project recorded from its daemon's snapshot keeps the pull request open", recorded: true},
+		{name: "a project whose daemon never answered closes it", closes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRulesRig(t)
+			key := r.issue("ACME", 1, nil, nil)
+			r.move(key, "backlog", r.now.Add(-61*time.Minute), true)
+			// The cursor follows the bus: in the store a good snapshot read gave it, or with none
+			// while the starting read its daemon never answered stays owed.
+			var stateID *string
+			var lastSeq *int64
+			if tc.recorded {
+				id, seq := "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47", int64(7)
+				stateID, lastSeq = &id, &seq
+			}
+			r.exec(`insert into legion_event_cursors (project, state_url, run, last_seq, state_id) values ('ACME', $1, 'run-1', $2, $3)`,
+				legion.BusIdentity, lastSeq, stateID)
+			r.exec(`insert into legion_observations (project, issue_key, field, value, observed_at) values ('ACME', $1, $2, '"implementing"'::jsonb, $3)`,
+				key, legion.FieldPhase, r.now)
+			r.pull(1, key, r.now, r.now, testRepo)
+			r.pass()
+			r.assertPull(1, key, tc.closes)
+		})
+	}
+}
+
 func TestAnIdleCloseRecoversTheCommentBeforeJudgingTheUpdatedHead(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

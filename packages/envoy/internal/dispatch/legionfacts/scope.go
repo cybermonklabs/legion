@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -40,14 +41,15 @@ type projectStanding struct {
 
 // legionProjects is every project this loop computes, by key, each with its standing on this
 // pass, and the moment the roll row holds after this page: now where the page finds a roll, and
-// rollAt, the moment the page read from it, otherwise. A project is one of them once it names a
-// Legion daemon (its row of legion_settings), once Dispatch has recorded that daemon's state (its
-// observations) or once it holds a stored row. The setting is enough on its own: a daemon whose
-// state Dispatch has never recorded is still a daemon working the project, whose issues carry
-// phase work the event log holds, and four of the six Legion evals (work time, phase time, rework
-// and splitting) read the facts of that work and no observation. An event of a project none of
-// the three answers for is no work of this loop: its setting or its first observation brings the
-// project in, and the whole read then computes it.
+// rollAt, the moment the page read from it, otherwise. A project is one of them once Dispatch reads
+// a Legion daemon of it (legion.ReadSourceOf: its row of legion_settings, typed or retired, or a
+// cursor a snapshot read of its daemon recorded), once Dispatch has recorded that daemon's state
+// (its observations) or once it holds a stored row. The read source is enough on its own: a daemon
+// whose state Dispatch has never recorded is still a daemon working the project, whose issues
+// carry phase work the event log holds, and four of the six Legion evals (work time, phase time,
+// rework and splitting) read the facts of that work and no observation. An event of a project none
+// of the three answers for is no work of this loop: its read source or its first observation
+// brings the project in, and the whole read then computes it.
 //
 // A project is read whole - a pass of this same loop that runs ComputeProject over the project
 // rather than computeKeys over a key set - where no build has read it whole (it holds no record
@@ -232,10 +234,10 @@ func legionProjects(ctx context.Context, q store.Queryer, self process, now, rol
 	return projects, rollAt, nil
 }
 
-// legionProjectsQuery is legionProjects' read: every project that holds a Legion daemon setting,
-// a recorded observation or a stored fact row, with the fields of its issue_facts_computed record
-// that legionProjects judges its standing by ($1: this process's build; $2: when this process
-// started; $3: now less registryLag; $4: the roll row's moment).
+// legionProjectsQuery is legionProjects' read: every project Dispatch reads a Legion daemon of, or
+// that holds a recorded observation or a stored fact row, with the fields of its
+// issue_facts_computed record that legionProjects judges its standing by ($1: this process's
+// build; $2: when this process started; $3: now less registryLag; $4: the roll row's moment).
 //
 // Each of the three membership probes is a scalar subquery inside a lateral rather than
 // an `or`-joined `exists`. Postgres keeps each `exists` under `or` as a subplan and prices it
@@ -248,16 +250,17 @@ func legionProjects(ctx context.Context, q store.Queryer, self process, now, rol
 // index range as the only cheap plan. The `order by` column is there solely for that plan choice
 // and never affects the boolean answer. Each probe is a scalar subquery rather than `exists`
 // because Postgres's simplify_EXISTS_query strips `order by` and `limit` inside `exists`.
-// Only the `legion_observations` and `issue_facts` probes are ordered: the `legion_settings` probe
-// has no order and needs none, because `project` is that table's primary key, so it answers at
-// most one row through it.
+// Only the `legion_observations` and `issue_facts` probes are ordered: the daemon probe reads
+// `legion_settings` and `legion_event_cursors`, each keyed by `project` alone, so each answers at
+// most one row through its primary key. It reads the cursor only for a project with no setting
+// (coalesce stops at its first answer), by the rule legion.SnapshotRecordedCursor writes once.
 //
 // `offset 0` keeps the planner from pulling the lateral subquery up into the outer query, which
 // would copy `held.stored` into both the select list (`held.stored is null`) and the `where`
 // clause and run the `issue_facts` probe twice per project. With the lateral kept intact, each
-// probe reads one index range of one project: `legion_settings` through its primary key,
-// `legion_observations` through `legion_observations_project_observed_at`, and `issue_facts`
-// through its primary key.
+// probe reads one index range of one project: `legion_settings` and `legion_event_cursors` through
+// their primary keys, `legion_observations` through `legion_observations_project_observed_at`, and
+// `issue_facts` through its primary key.
 //
 // An unordered `lateral (... limit 1)` probe gets the same sequential scan, for the same
 // fast-start costing reason. TestLegionProjectsQueryReadsEveryGrowingTableThroughAnIndex holds the
@@ -274,7 +277,8 @@ select project.key,
 from projects project
 left join issue_facts_computed mark on mark.project_key = project.key
 cross join lateral (
-  select (select true from legion_settings s where s.project = project.key) as daemon,
+  select coalesce((select true from legion_settings s where s.project = project.key),
+                  (select true from legion_event_cursors c where c.project = project.key and ` + legion.SnapshotRecordedCursor + `)) as daemon,
          (select true from legion_observations o where o.project = project.key order by o.observed_at limit 1) as observed,
          (select true from issue_facts f where f.project_key = project.key order by f.issue_key limit 1) as stored
   offset 0) held

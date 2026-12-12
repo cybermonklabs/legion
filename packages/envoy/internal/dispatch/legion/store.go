@@ -46,6 +46,13 @@ var ErrNoSettings = errors.New("this project has no Legion daemon configured")
 // (api/settings_legion.go, legionStateURL), so no write of the setting names it.
 const BusIdentity = "bus"
 
+// SnapshotRecordedCursor is the condition on a project's legion_event_cursors row, its columns
+// unqualified, that makes a project with no address one Dispatch reads a daemon of (ReadSourceOf):
+// the cursor follows BusIdentity and holds the store a good read gave it. ReadSourceOf asks it of
+// one project, and a reader that lists every such project in one statement writes it into its
+// statement (ListAdmissionBlocks, legionfacts' legionProjectsQuery), so the rule is written once.
+const SnapshotRecordedCursor = `state_url = '` + BusIdentity + `' and state_id is not null`
+
 // ReadSource is where Dispatch reads one project's daemon from (readSource, ReadSourceOf): the
 // project's address, the URL of its legion_settings row, typed or retired, or none. A whole read
 // asks the daemon for a snapshot over the bus first and reads the address over HTTP only where no
@@ -130,11 +137,12 @@ func readSource(ctx context.Context, db store.Queryer, project string, locked bo
 }
 
 // ReadSourceOf is project's read source for a reader of what the intake records (readSource): the
-// board, an issue's Legion read and the rest. A project is configured where it has an address,
-// typed or retired, or where its cursor follows BusIdentity with the store a good read gave it. A
-// project with neither, whose daemon has not answered a read since it was created or since a
-// delete forgot its daemon, answers ErrNoSettings, and so does a key that is no Dispatch project.
-// db is the pool, or a transaction a reader holds open so its other reads answer the same moment.
+// board and its live view, an issue's Legion read, the pull-request closer and the rest. A project
+// is configured where it has an address, typed or retired, or where its cursor follows BusIdentity
+// with the store a good read gave it (SnapshotRecordedCursor). A project with neither, whose daemon
+// has not answered a read since it was created or since a delete forgot its daemon, answers
+// ErrNoSettings, and so does a key that is no Dispatch project. db is the pool, or a transaction a
+// reader holds open so its other reads answer the same moment.
 func ReadSourceOf(ctx context.Context, db store.Queryer, project string) (ReadSource, error) {
 	source, found, err := readSource(ctx, db, project, false)
 	switch {
@@ -147,8 +155,8 @@ func ReadSourceOf(ctx context.Context, db store.Queryer, project string) (ReadSo
 	}
 	var recorded bool
 	if err := db.QueryRow(ctx, `
-		select exists (select from legion_event_cursors where project = $1 and state_url = $2 and state_id is not null)
-	`, project, BusIdentity).Scan(&recorded); err != nil {
+		select exists (select from legion_event_cursors where project = $1 and `+SnapshotRecordedCursor+`)
+	`, project).Scan(&recorded); err != nil {
 		return ReadSource{}, fmt.Errorf("read whether a snapshot recorded the Legion daemon of %s: %w", project, err)
 	}
 	if !recorded {
@@ -703,11 +711,17 @@ type AdmissionBlock struct {
 	ObservedAt *time.Time `json:"observed_at"`
 }
 
-// ListAdmissionBlocks reads every project with a legion_settings row and only their admission rows.
+// ListAdmissionBlocks reads every project Dispatch reads a daemon of (ReadSourceOf), by key, and
+// only their admission rows: each project with an address, typed or retired, and each recorded
+// from a snapshot (SnapshotRecordedCursor).
 func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, error) {
 	rows, err := db.Query(ctx, `
 		select s.project, c.value, c.observed_at
-		from legion_settings s
+		from (
+			select project from legion_settings
+			union
+			select project from legion_event_cursors where `+SnapshotRecordedCursor+`
+		) s
 		left join legion_current c on c.project = s.project
 			and c.issue_key = $1 and c.field = $2 and c.value <> 'null'::jsonb
 		order by s.project

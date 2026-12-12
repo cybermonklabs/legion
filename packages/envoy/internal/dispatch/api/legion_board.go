@@ -79,13 +79,17 @@ var legionBoardColumnLabels = map[string]string{
 	legion.ColumnHeld:             "Held",
 }
 
-// legionNotConfigured is the refusal of a Legion board read for a project that names no daemon,
-// whichever route or live view asked (getLegionBoard, the live hub's worker), naming the write
-// of the version that answers: PUT <version>/projects/{key}/legion/daemon. The live socket,
-// which no version serves, names /api/v2's, the version that outlives /api/v1, as
+// legionNotConfigured is the refusal of a Legion board read for a project Dispatch reads no daemon
+// of (legion.ReadSourceOf), whichever route or live view asked (getLegionBoard, the live hub's
+// worker). Such a project's daemon is recorded at its first answer to a snapshot request, with no
+// write, so the refusal names the write of the version that answers as the override it is: PUT
+// <version>/projects/{key}/legion/daemon, for a daemon whose release does not answer that request.
+// The live socket, which no version serves, names /api/v2's, the version that outlives /api/v1, as
 // deliveryNotConfigured does.
 func legionNotConfigured(version apiVersion) string {
-	return "this project has no Legion daemon; set one through PUT " + versionPrefix(version) + "/projects/{key}/legion/daemon"
+	return "Dispatch reads no Legion daemon of this project: no daemon of it has answered a snapshot request, and it names no address. " +
+		"Its daemon's next state message records it; name an address through PUT " + versionPrefix(version) +
+		"/projects/{key}/legion/daemon only for a daemon whose release does not answer that request"
 }
 
 // legionBoardResponse is GET /api/v1/projects/{key}/legion/board and GET
@@ -439,10 +443,10 @@ type legionBoardWaiting struct {
 
 // getLegionBoard answers GET /api/v1/projects/{key}/legion/board and GET
 // /api/v2/projects/{key}/legion/board, the project its path names (R2, R26: everything of one
-// project under a path). A project that names no daemon is 404 LEGION_NOT_CONFIGURED; a project
-// whose daemon has never answered is answered the board with empty columns and the read's failure
-// in its header; a project that does not exist is 404 PROJECT_NOT_FOUND, and a malformed key 400
-// INVALID_PROJECT (legionProject).
+// project under a path). A project Dispatch reads no daemon of (legion.ReadSourceOf) is 404
+// LEGION_NOT_CONFIGURED; a project whose address no daemon has ever answered at is answered the
+// board with empty columns and the read's failure in its header; a project that does not exist is
+// 404 PROJECT_NOT_FOUND, and a malformed key 400 INVALID_PROJECT (legionProject).
 func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -464,11 +468,11 @@ func (s *server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, legionBoardCompute(population, now))
 }
 
-// legionBoardPopulation is every read one board answer makes: the project's Legion setting, the
-// newest read of its daemon and the project's legion_current in one snapshot (readRecorded: the
-// header, the cards and the issues the daemon reports), the project's own issues in Dispatch's
-// rank order, and the phase work of the issues its tree walk can climb onto that the daemon
-// reports nothing of.
+// legionBoardPopulation is every read one board answer makes: the project's Legion read source,
+// the newest read of its daemon and the project's legion_current in one snapshot (readRecorded:
+// the header, the cards and the issues the daemon reports), the project's own issues in
+// Dispatch's rank order, and the phase work of the issues its tree walk can climb onto that the
+// daemon reports nothing of.
 type legionBoardPopulation struct {
 	project string
 	// read is the header's read of the daemon (readDaemonRead), nil for a project whose daemon was
@@ -515,8 +519,8 @@ type legionBoardPopulation struct {
 // the live hub's recompute line reports beside its read stage (deliveryRecomputeTimes), so a run
 // whose reads slowed says which part the time went to:
 //
-//   - cards, the read of the project's Legion setting, the longer of the two reads the cards are
-//     placed from, the daemon's newest read and observations (readRecorded) and the project's
+//   - cards, the read of the project's Legion read source, the longer of the two reads the cards
+//     are placed from, the daemon's newest read and observations (readRecorded) and the project's
 //     issues (readIssues), which run side by side, and then the read of the phase work the tree
 //     walk climbs onto and the placing of the cards and their trees: the board's reads before its
 //     read of the closed rows, less priority;
@@ -572,9 +576,9 @@ type legionBoardIssue struct {
 	priorityFrom     *string
 }
 
-// readLegionBoard reads one project's board as of now. A project with no Legion setting is
-// legion's ErrNoSettings, which the route answers 404 and the live hub refuses the subscription
-// with.
+// readLegionBoard reads one project's board as of now. A project Dispatch reads no daemon of, one
+// with no address that no snapshot read recorded (legion.ReadSourceOf), is legion's ErrNoSettings,
+// which the route answers 404 and the live hub refuses the subscription with.
 //
 // The stored facts are those of every open issue and of every issue the board shows, and of no
 // other (R22): the issue of each card and every issue of a tree a card stands in. They are two
@@ -592,7 +596,7 @@ type legionBoardIssue struct {
 func (s *server) readLegionBoard(ctx context.Context, project string, now time.Time) (*legionBoardPopulation, error) {
 	pool := s.deps.Store.Pool
 	started := time.Now()
-	if _, err := legion.GetSettings(ctx, pool, project); err != nil {
+	if _, err := legion.ReadSourceOf(ctx, pool, project); err != nil {
 		return nil, err
 	}
 	population := &legionBoardPopulation{

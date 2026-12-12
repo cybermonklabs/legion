@@ -49,15 +49,20 @@ interface LegionServer {
 }
 
 /** The Legion daemon routes' server state as the Settings page reaches it: at most one row per
- *  project, read one project at a time, `null` for a project that names none; a save of a project
- *  that already names a daemon moves its URL, and a removal drops the row, so the read a write
+ *  project, read one project at a time, `null` for a project that names none and for one whose
+ *  address its daemon's first answer retired (`retired`), as the route answers both; a save of a
+ *  project moves its URL and types it again, and a removal drops the row, so the read a write
  *  settles into answers what the write did rather than the fixture it started from. */
-function legionServer(initial: readonly LegionSetting[]): LegionServer {
+function legionServer(
+  initial: readonly LegionSetting[],
+  retired: readonly string[] = []
+): LegionServer {
   let rows = initial.map((row) => ({ ...row }));
+  const retiredProjects = new Set(retired);
   return {
     get: async (project: string): Promise<LegionSetting | null> => {
       const row = rows.find((one) => one.project === project);
-      return row === undefined ? null : { ...row };
+      return row === undefined || retiredProjects.has(project) ? null : { ...row };
     },
     put: async (project: string, stateUrl: string): Promise<LegionSetting> => {
       const saved: LegionSetting = {
@@ -67,10 +72,12 @@ function legionServer(initial: readonly LegionSetting[]): LegionServer {
         updated_at: "2026-11-04T06:00:00Z",
       };
       rows = [...rows.filter((row) => row.project !== project), saved];
+      retiredProjects.delete(project);
       return { ...saved };
     },
     remove: async (project: string): Promise<void> => {
       rows = rows.filter((row) => row.project !== project);
+      retiredProjects.delete(project);
     },
   };
 }
@@ -190,6 +197,36 @@ test("removing a project's daemon sends the DELETE and drops its row", async () 
 
   await waitFor(() => expect(deleteLegionDaemon).toHaveBeenLastCalledWith("ACME", keyedAttempt));
   expect(await section.findByText("No project names a Legion daemon yet.")).toBeDefined();
+});
+
+// The routes answer an address its daemon's first answer retired as they answer none, `null`: the
+// daemon answers Dispatch's request, so nothing typed overrides it. The section shows no row and
+// offers no Remove for it, and naming the project's daemon again types the address, which lists it.
+test("a project whose address retired is no row, and naming its daemon again lists it", async () => {
+  const user = userEvent.setup();
+  const server = legionServer(
+    [setting, { ...setting, project: "CORE", state_url: "https://daemon.example" }],
+    ["CORE"]
+  );
+  const putLegionDaemon = spyOn(api, "putLegionDaemon").mockImplementation(server.put);
+  spies.push(putLegionDaemon);
+  const section = await renderSection(server);
+
+  expect(await section.findByRole("cell", { name: "ACME" })).toBeDefined();
+  expect(section.queryByRole("cell", { name: "CORE" })).toBeNull();
+  expect(section.queryByRole("cell", { name: "https://daemon.example" })).toBeNull();
+  expect(section.queryByRole("button", { name: "Remove the Legion daemon of CORE" })).toBeNull();
+
+  await pickFromLabelled(user, "Legion project", "CORE · CORE");
+  await user.click(section.getByLabelText("Legion daemon state URL"));
+  await user.paste("https://daemon.example");
+  await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
+
+  await waitFor(() =>
+    expect(putLegionDaemon).toHaveBeenLastCalledWith("CORE", "https://daemon.example", keyedAttempt)
+  );
+  expect(await section.findByRole("cell", { name: "CORE" })).toBeDefined();
+  expect(section.getByRole("button", { name: "Remove the Legion daemon of CORE" })).toBeDefined();
 });
 
 // While a write of the section is out, Save Legion daemon, the address box and every row's Remove

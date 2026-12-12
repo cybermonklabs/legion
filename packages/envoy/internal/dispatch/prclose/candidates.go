@@ -207,9 +207,11 @@ func sameEntry(a, b *int64) bool {
 }
 
 // legionBusy protects an issue in a recorded phase under R3; under R2 a slot or a place in
-// admission also protects it, even before the daemon has recorded any phase for that issue.
+// admission also protects it, even before the daemon has recorded any phase for that issue. Only
+// an issue of a project Dispatch reads a daemon of is protected (legion.ReadSourceOf): one with an
+// address, typed or retired, or one a snapshot read recorded with none.
 func legionBusy(ctx context.Context, tx pgx.Tx, project, issue string, idle bool) (bool, error) {
-	if _, err := legion.GetSettings(ctx, tx, project); errors.Is(err, legion.ErrNoSettings) {
+	if _, err := legion.ReadSourceOf(ctx, tx, project); errors.Is(err, legion.ErrNoSettings) {
 		return false, nil
 	} else if err != nil {
 		return false, err

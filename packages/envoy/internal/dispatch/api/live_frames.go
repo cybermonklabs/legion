@@ -266,10 +266,11 @@ const (
 	// each record of its daemon or a write of its Legion setting marks it (dirtyLegionProject), and
 	// so does each connection of the hub's listener (dirtyLegionViews); the one delivery change
 	// that touches it is the write of a facts row of its project, which marks the board alone
-	// (touchedBy); it judges no freshness. A project that names no daemon is LEGION_NOT_CONFIGURED
-	// to the board alone, whose read answers legion.ErrNoSettings for it: one issue's read answers
-	// an issue of such a project with its configured false body (readLegionIssue), so a
-	// legion_issue view is never refused it.
+	// (touchedBy); it judges no freshness. A project Dispatch reads no daemon of (no address and no
+	// snapshot read recorded, legion.ReadSourceOf) is LEGION_NOT_CONFIGURED to the board alone,
+	// whose read answers legion.ErrNoSettings for it, until the record of its daemon's first answer
+	// marks the view: one issue's read answers an issue of such a project with its configured
+	// false body (readLegionIssue), so a legion_issue view is never refused it.
 	viewReadsLegion
 )
 
