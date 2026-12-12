@@ -19,10 +19,12 @@ The limit is 4 CPUs, matching the API race runner, and 7 GiB of memory.
 The 7 GiB limit is 2.17 times the higher sampled peak; the completed run had test failures and one skip, not a passing suite.
 
 Each run publishes a private loopback port and labels its container with `legion.test-postgres.pid=<launcher-pid>-<random>`.
+That label is the ownership key: cleanup removes every container that carries it, so two runs that shared one complete label would each remove the other's container; the 128-bit random part keeps labels distinct.
 An independent reaper waits for startup to finish and removes containers bearing that exact label with their anonymous volumes when the launcher exits, including on SIGKILL.
-The reaper is in a separate process group, so a second interrupt does not stop its removal.
+The launcher then looks the label up again and removes what is left.
+The reaper's Docker clients and the launcher's run in separate sessions, so a second interrupt to the launcher's process group does not stop removal.
 A signal sent only to the launcher can wait for its foreground command to return; terminating the launcher does not terminate that command.
-If the reaper dies, the launcher reports failure, waits for any in-flight Docker start to finish, and attempts the same label-scoped cleanup.
+If the reaper dies, the launcher reports failure, waits for any in-flight Docker start to finish, and removes the labelled container itself.
 If Docker itself cannot complete removal, the script reports it.
 To investigate leftovers, list `docker ps -a --filter label=legion.test-postgres.pid`, inspect the full label and check that its launcher PID is gone in the launcher's own PID namespace before removing the exact container with `docker rm -f -v <container-id>`.
 That PID is not reliable from a different PID namespace.
@@ -34,6 +36,7 @@ Two tests of `internal/dispatch/api` that pass on CI's server fail on one whose 
 
 - `TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent` bounds the blocks each arm of a search reads at a cut.
   Its ask arm reads 3799 blocks with CI's `max_connections=1030`, and 3802, over its bound of 3800, with `max_connections=400` and nothing else changed.
+
 - `TestASearchReadsTheSegmentAPostingBlockNearItsEndIsSpilledTo` gets HTTP 500 from a server without `pg_textsearch.compress_segments=off` (`postgres-service-settings.sh` says why).
 
 The durable local database of `packages/envoy/scripts/dev-postgres.sh` is such a server: a fixed port, CPU and memory limits, Docker's 64 MiB `/dev/shm`, durable settings, an extra preload of `pg_stat_statements`, and other work's databases beside the test's.
