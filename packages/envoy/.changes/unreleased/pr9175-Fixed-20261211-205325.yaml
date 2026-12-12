@@ -8,4 +8,4 @@ body: |-
   which `GET /api/v1/related-checks` does not count as skipped for time.
 time: 2026-12-11T20:53:25Z
 custom:
-    Issue: related-check-shared-access-end
+    Issue: pr9175

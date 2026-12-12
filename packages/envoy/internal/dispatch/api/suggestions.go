@@ -428,7 +428,6 @@ func (s *server) runRelatedCheck(
 		}
 		return notMade(relatedReasonTimeout, missing)
 	}
-	// ended answers a check whose allowance context is done.
 	ended := func(missing string) (*model.Suggestions, relatedRecord) { return endedBy(bounded, missing) }
 	// searchFailed answers a stage 1 read that failed: ended when the allowance context was done
 	// by then, failed otherwise.
