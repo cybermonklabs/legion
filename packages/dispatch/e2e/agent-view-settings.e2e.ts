@@ -211,16 +211,23 @@ function header(page: Page) {
   };
 }
 
-/** The header shows `model` and `level` in its pickers, each a rendered box, with the selected
- *  option carrying the shown value. */
+/** Both trigger faces show the session's report, not an unreported choice in a popup. */
 async function expectPicked(page: Page, model: string, level: string): Promise<void> {
   const { model: modelPicker, shownModel, shownThinking, thinking } = header(page);
   await expect(modelPicker).toBeVisible();
-  await expect(modelPicker).toHaveValue(model);
+  await expect(modelPicker).toHaveText(model);
   await expect(shownModel).toHaveText(model);
   await expect(thinking).toBeVisible();
-  await expect(thinking).toHaveValue(level);
+  await expect(thinking).toHaveText(level);
   await expect(shownThinking).toHaveText(level);
+}
+
+/** A pointer picks an option from this trigger's own foundation popup. */
+async function pickOption(page: Page, trigger: Locator, value: string): Promise<void> {
+  await trigger.click();
+  const popup = page.getByRole("listbox", { name: (await trigger.getAttribute("aria-label")) ?? "" });
+  await expect(trigger).toHaveAttribute("aria-controls", (await popup.getAttribute("id")) ?? "");
+  await popup.getByRole("option", { exact: true, name: value }).click();
 }
 
 /** The switch whose body is `body` once Dispatch has stored it and sent it: its stored id, its
@@ -298,11 +305,20 @@ test("the header shows the session's reported model and thinking level before an
     await expectPicked(page, "anthropic/model-a", "auto");
     const { model, notice, thinking } = header(page);
     // Every model the session lists, grouped by provider, and every level its `/effort` offers.
-    await expect(model.locator("optgroup")).toHaveCount(2);
-    await expect(model.locator("optgroup").first()).toHaveAttribute("label", "anthropic");
-    await expect(model.locator("optgroup").last()).toHaveAttribute("label", "openai");
-    await expect(model.locator("option")).toHaveText(MODELS);
-    await expect(thinking.locator("option")).toHaveText(LEVELS);
+    await model.click();
+    const models = page.getByRole("listbox", { name: "Model" });
+    await expect(models.getByRole("group")).toHaveCount(2);
+    await expect(models.getByRole("group").first()).toHaveAccessibleName("anthropic");
+    await expect(models.getByRole("group").last()).toHaveAccessibleName("openai");
+    await expect(models.getByRole("option")).toHaveText(MODELS);
+    await page.keyboard.press("Escape");
+    await expect(model).toBeFocused();
+    await thinking.click();
+    await expect(page.getByRole("listbox", { name: "Thinking level" }).getByRole("option")).toHaveText(
+      LEVELS
+    );
+    await page.keyboard.press("Escape");
+    await expect(thinking).toBeFocused();
     // No turn ran: the values came from the session's report, not from a turn's label.
     await expect(page.getByTestId("agent-thread-empty")).toBeVisible();
     await expect(page.getByTestId("agent-message-assistant")).toHaveCount(0);
@@ -409,7 +425,7 @@ test("the header says why a session shows less: an Oh My Pi that does not report
     );
     await page.reload();
     await expect(model).toBeVisible();
-    await expect(model).toHaveValue("anthropic/model-a");
+    await expect(model).toHaveText("anthropic/model-a");
     await expect(shownThinking).toBeVisible();
     await expect(shownThinking).toHaveText("no adjustable thinking");
     await expect(thinking).toHaveCount(0);
@@ -423,10 +439,17 @@ test("the header says why a session shows less: an Oh My Pi that does not report
     );
     await page.reload();
     await expect(thinking).toBeVisible();
-    await expect(thinking).toHaveValue("");
+    await expect(thinking).toHaveText("model default");
     await expect(shownThinking).toHaveText("model default");
-    await expect(shownThinking).toBeDisabled();
-    await expect(model).toHaveValue("anthropic/model-a");
+    await thinking.click();
+    await expect(
+      page
+        .getByRole("listbox", { name: "Thinking level" })
+        .getByRole("option", { exact: true, name: "model default" })
+    ).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(thinking).toBeFocused();
+    await expect(model).toHaveText("anthropic/model-a");
     await expect(notice).toHaveCount(0);
   } finally {
     await context.close();
@@ -455,7 +478,7 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
     await input.fill("now review the diff");
     await expect(send).toBeEnabled();
 
-    await model.selectOption("anthropic/model-b");
+    await pickOption(page, model, "anthropic/model-b");
     await expect(status).toBeVisible();
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     await expect(send).toBeDisabled();
@@ -463,7 +486,7 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
     await expect(model).toBeDisabled();
     await expect(thinking).toBeDisabled();
     // Nothing the session has not reported: the picker stays on the model it runs.
-    await expect(model).toHaveValue("anthropic/model-a");
+    await expect(model).toHaveText("anthropic/model-a");
 
     await expect.poll(async () => (await sentSwitches()).length, PROBE).toBe(1);
     expect(await sentSwitches()).toEqual([
@@ -495,8 +518,12 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
 
     // The composer set to BTW: the pick still goes as a steer, and the composer keeps its mode.
     const mode = page.getByRole("combobox", { name: "Delivery mode" });
-    await mode.selectOption("btw");
-    await model.selectOption("anthropic/model-a");
+    await mode.click();
+    await page
+      .getByRole("listbox", { name: "Delivery mode" })
+      .getByRole("option", { exact: true, name: "BTW" })
+      .click();
+    await pickOption(page, model, "anthropic/model-a");
     await expect(status).toHaveText("Switching model to anthropic/model-a…");
     await expect.poll(async () => (await sentSwitches()).length, PROBE).toBe(2);
     expect((await sentSwitches())[1]).toEqual({
@@ -505,7 +532,7 @@ test("a model picked in the header is the viewer's own Send of /model, holds Sen
       mode: "steer",
       target: id,
     });
-    await expect(mode).toHaveValue("btw");
+    await expect(mode).toHaveText("BTW");
   } finally {
     await context.close();
   }
@@ -525,10 +552,10 @@ test("a thinking level picked in the header sends /effort, and the session's ans
     await expectPicked(page, "anthropic/model-a", "auto");
     const { status, thinking } = header(page);
 
-    await thinking.selectOption("high");
+    await pickOption(page, thinking, "high");
     await expect(status).toBeVisible();
     await expect(status).toHaveText("Switching thinking level to high…");
-    await expect(thinking).toHaveValue("auto");
+    await expect(thinking).toHaveText("auto");
     await expect.poll(async () => (await sentSwitches()).length, PROBE).toBe(1);
     expect(await sentSwitches()).toEqual([
       {
@@ -572,7 +599,7 @@ test("a switch the session refuses shows its reason and leaves the header on the
     await expectPicked(page, "anthropic/model-a", "auto");
     const { model, status } = header(page);
 
-    await model.selectOption("openai/model-c");
+    await pickOption(page, model, "openai/model-c");
     await expect(status).toHaveText("Switching model to openai/model-c…");
     const stored = await storedSwitch(id, "/model openai/model-c");
     await answer(id, stored, "Failed to set model: No API key for openai/model-c");
@@ -605,7 +632,7 @@ test("a switch from the header is stored under the person who made it and names 
     await bob.page.goto(livePath(id));
     await expectPicked(bob.page, "anthropic/model-a", "auto");
 
-    await header(bob.page).model.selectOption("anthropic/model-b");
+    await pickOption(bob.page, header(bob.page).model, "anthropic/model-b");
     await expect(header(bob.page).status).toHaveText("Switching model to anthropic/model-b…");
     const stored = await storedSwitch(id, "/model anthropic/model-b");
     expect(stored.author).toEqual(expect.objectContaining({ id: "bob", kind: "user" }));
@@ -743,7 +770,7 @@ test("a switch the session never answers says so after 30 seconds and keeps the 
     const send = page.getByRole("button", { name: "Send" });
     await page.getByTestId("agent-composer").locator("textarea").fill("carry on");
 
-    await model.selectOption("anthropic/model-b");
+    await pickOption(page, model, "anthropic/model-b");
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     const stored = await storedSwitch(id, "/model anthropic/model-b");
     // The page refetches its thread once Dispatch has answered the send, which is when the
@@ -772,7 +799,7 @@ test("a switch the session never answers says so after 30 seconds and keeps the 
     // (e2e/run-server.sh), of the twelve seconds a deployment runs, in real time the page's
     // installed clock does not hold back.
     await setSessionSendStatus(id, 404);
-    await model.selectOption("openai/model-c");
+    await pickOption(page, model, "openai/model-c");
     await expect(status).toHaveText(/^No answer came from the session: \S/);
     await expect(status).not.toHaveText(NO_ANSWER);
     await expect(model).toBeEnabled();
@@ -803,7 +830,7 @@ test("a switch to a session that is not running is refused rather than stored fo
     const { model, status, thinking } = header(page);
 
     await setSessionStopped(id, true);
-    await model.selectOption("anthropic/model-b");
+    await pickOption(page, model, "anthropic/model-b");
     await expect(status).toHaveText("No answer came from the session: the session is stopped");
     // The pickers come straight back and the header still reads what the session last
     // reported: nothing was changed, and nothing will be.
@@ -840,7 +867,7 @@ test("a switch's answer and the session's frame land in either order, and an ear
     const { model, status, thinking } = header(page);
 
     // The answer before the frame: the line answers, and the header waits for the report.
-    await model.selectOption("anthropic/model-b");
+    await pickOption(page, model, "anthropic/model-b");
     await expect(status).toHaveText("Switching model to anthropic/model-b…");
     const toModelB = await storedSwitch(id, "/model anthropic/model-b");
     await answer(id, toModelB, "Model set to anthropic/model-b.");
@@ -852,7 +879,7 @@ test("a switch's answer and the session's frame land in either order, and an ear
     await expect(status).toHaveText("The session answered: Model set to anthropic/model-b.");
 
     // The frame before the answer: the header moves, and the switch still waits for its answer.
-    await thinking.selectOption("high");
+    await pickOption(page, thinking, "high");
     await expect(status).toHaveText("Switching thinking level to high…");
     const toHigh = await storedSwitch(id, "/effort high");
     await publishAgentStreamFrame(id, reported(4, "anthropic/model-b", "high"));
@@ -865,7 +892,7 @@ test("a switch's answer and the session's frame land in either order, and an ear
 
     // An earlier switch goes unanswered past its deadline, a newer one starts, and only then does
     // the earlier one's answer come: it shows in the thread and leaves the newer line alone.
-    await model.selectOption("anthropic/model-a");
+    await pickOption(page, model, "anthropic/model-a");
     await expect(status).toHaveText("Switching model to anthropic/model-a…");
     const toModelA = await storedSwitch(id, "/model anthropic/model-a");
     await expect(
@@ -873,7 +900,7 @@ test("a switch's answer and the session's frame land in either order, and an ear
     ).toBeVisible();
     await page.clock.fastForward(30_000);
     await expect(status).toHaveText(NO_ANSWER);
-    await thinking.selectOption("low");
+    await pickOption(page, thinking, "low");
     await expect(status).toHaveText("Switching thinking level to low…");
     const toLow = await storedSwitch(id, "/effort low");
     await answer(id, toModelA, "Model set to anthropic/model-a.");

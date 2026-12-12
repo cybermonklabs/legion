@@ -104,6 +104,34 @@ const keyedAttempt = expect.objectContaining({
   key: expect.any(String),
 });
 
+/** Native select values mapped to the words shown by the foundation's SelectValue. */
+const DELIVERY_LABELS: Readonly<Record<string, string>> = {
+  aside: "Aside",
+  btw: "BTW",
+  steer: "Send",
+};
+
+/** The pointer equivalent of a native selectOptions: open the named list and commit its option. */
+async function chooseOption(user: UserEvent, trigger: HTMLElement, value: string): Promise<void> {
+  await user.click(trigger);
+  const popup = await screen.findByRole("listbox", {
+    name: trigger.getAttribute("aria-label") ?? "",
+  });
+  await user.click(within(popup).getByRole("option", {
+    name: trigger.getAttribute("aria-label") === "Delivery mode" ? DELIVERY_LABELS[value] : value,
+  }));
+}
+
+/** Presence help is a foundation tooltip rather than a native title. */
+async function expectPresenceTooltip(words: string): Promise<void> {
+  const user = userEvent.setup();
+  const presence = screen.getByTestId("agent-view-presence");
+  await user.hover(presence);
+  expect((await screen.findByRole("tooltip")).textContent).toBe(words);
+  await user.unhover(presence);
+  await waitFor(() => expect(screen.queryByRole("tooltip")).not.toBeInTheDocument());
+}
+
 /** The key each send carried (`Idempotency-Key`), in order. */
 function sentKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): string[] {
   return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
@@ -572,7 +600,7 @@ describe("Stop", () => {
     const user = userEvent.setup();
     openStopView({ replay: [RUNNING_TURN] });
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer")
+      expect(screen.getByRole("combobox", { name: "Delivery mode" }).textContent).toBe("Send")
     );
 
     await sendFromLiveView(user, "A message before Stop");
@@ -764,8 +792,8 @@ describe("Stop", () => {
     openStopView({ messages: [withdrawnRead("m1", "Queued for the session")] });
     const user = userEvent.setup();
     const mode = screen.getByRole("combobox", { name: "Delivery mode" });
-    await waitFor(() => expect(mode).toHaveValue("steer"));
-    await user.selectOptions(mode, "aside");
+    await waitFor(() => expect(mode.textContent).toBe("Send"));
+    await chooseOption(user, mode, "aside");
     const again = await screen.findByRole("button", { name: "Send again" });
     act(() => {
       again.click();
@@ -1117,7 +1145,7 @@ describe("Stop", () => {
     await user.click(stopButton());
     await screen.findByTestId("agent-stop-outcome");
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: "Delivery mode" })).toHaveValue("steer")
+      expect(screen.getByRole("combobox", { name: "Delivery mode" }).textContent).toBe("Send")
     );
     await sendFromLiveView(user, "Try again");
     expect(screen.queryByTestId("agent-stop-outcome")).not.toBeInTheDocument();
@@ -2259,13 +2287,15 @@ test("the live view sends as Send by default where the session takes it, and as 
 
   const mode = (await screen.findByRole("combobox", {
     name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  })) as HTMLButtonElement;
+  await waitFor(() => expect(mode.textContent).toBe("Send"));
+  await user.click(mode);
   expect(
-    within(mode)
+    within(screen.getByRole("listbox", { name: "Delivery mode" }))
       .getAllByRole("option")
       .map((option) => option.textContent)
   ).toEqual(["Send", "Aside", "BTW"]);
+  await user.keyboard("{Escape}");
   await user.click(composerInput());
   await user.paste("try the other branch");
   await user.click(
@@ -2290,13 +2320,15 @@ test("the live view sends as Send by default where the session takes it, and as 
   });
   const asideOnly = (await screen.findByRole("combobox", {
     name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(asideOnly.value).toBe("aside"));
+  })) as HTMLButtonElement;
+  await waitFor(() => expect(asideOnly.textContent).toBe("Aside"));
+  await user.click(asideOnly);
   expect(
-    within(asideOnly)
+    within(screen.getByRole("listbox", { name: "Delivery mode" }))
       .getAllByRole("option")
       .map((option) => option.textContent)
   ).toEqual(["Aside"]);
+  await user.keyboard("{Escape}");
 });
 
 /** A fetch that failed, as the client hands it on: no answer from Dispatch at all. */
@@ -2329,8 +2361,8 @@ test("the live view's send retries under one key", async () => {
   });
   const mode = (await screen.findByRole("combobox", {
     name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  })) as HTMLButtonElement;
+  await waitFor(() => expect(mode.textContent).toBe("Send"));
 
   await onFakeClock(async () => {
     await sendFromLiveView(userOnFakeClock(), "try the other branch");
@@ -2370,8 +2402,8 @@ test("leaving the live view leaves its send being tried, under its key", async (
   });
   const mode = (await screen.findByRole("combobox", {
     name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  })) as HTMLButtonElement;
+  await waitFor(() => expect(mode.textContent).toBe("Send"));
 
   await onFakeClock(async () => {
     await sendFromLiveView(userOnFakeClock(), "try the other branch");
@@ -2403,8 +2435,8 @@ async function renderSendingView(): Promise<void> {
   });
   const mode = (await screen.findByRole("combobox", {
     name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  })) as HTMLButtonElement;
+  await waitFor(() => expect(mode.textContent).toBe("Send"));
 }
 
 // W25 / INFRA-442. Send is pressable whenever the box holds text: each press is its own write under
@@ -3242,11 +3274,14 @@ test("the live view says a session advertising no delivery mode takes no message
 // one Dispatch could not read says that; neither narrows the delivery modes to none.
 test("the live view says the session may have ended only from a current agent list", async () => {
   const putAgentState = () => spyOn(api, "putAgentState").mockResolvedValue({ unread_replies: 0 });
-  const modes = async () =>
-    [
-      ...((await screen.findByRole("combobox", { name: "Delivery mode" })) as HTMLSelectElement)
-        .options,
-    ].map((option) => option.textContent);
+  const modes = async () => {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("combobox", { name: "Delivery mode" }));
+    const options = within(screen.getByRole("listbox", { name: "Delivery mode" }))
+      .getAllByRole("option").map((option) => option.textContent);
+    await user.keyboard("{Escape}");
+    return options;
+  };
 
   renderLiveView({
     agentState: {},
@@ -3739,8 +3774,8 @@ async function renderWithCommands(commands?: AgentStreamCommand[]): Promise<HTML
   });
   const mode = (await screen.findByRole("combobox", {
     name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
+  })) as HTMLButtonElement;
+  await waitFor(() => expect(mode.textContent).toBe("Send"));
   return within(screen.getByTestId("agent-composer")).getByRole("textbox") as HTMLTextAreaElement;
 }
 
@@ -3906,7 +3941,7 @@ test("no command completion is offered without a command list or in BTW", async 
   }
   const input = await renderWithCommands(COMMANDS);
 
-  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
+  await chooseOption(user, screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
   await waitFor(() => expect(input).toHaveAccessibleName(/^Delivered as BTW/));
   expect(input).toHaveAccessibleName(/\/ for send modes/);
   expect(input).not.toHaveAccessibleName(/commands/);
@@ -4055,12 +4090,12 @@ test("a row shows its whole description rather than cutting it", async () => {
 test("picking a delivery mode from the slash list sets Send as and writes no text", async () => {
   const user = userEvent.setup();
   const input = await renderWithCommands(COMMANDS);
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" });
 
   await type(user, input, "/bt");
   await waitFor(() => expect(commandOptions()).toEqual(["BTWdelivery mode"]));
   await user.keyboard("{Enter}");
-  await waitFor(() => expect(mode.value).toBe("btw"));
+  await waitFor(() => expect(mode.textContent).toBe("BTW"));
   expect(input.value).toBe("");
   expect(screen.queryByRole("listbox", { name: "Slash commands" })).not.toBeInTheDocument();
 });
@@ -4096,8 +4131,8 @@ test("a frame of the stream leaves the / list's highlight on the row the reader 
 
   // Enter picks the row the reader moved to.
   await user.keyboard("{Enter}");
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("aside"));
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" });
+  await waitFor(() => expect(mode.textContent).toBe("Aside"));
 });
 
 /** The models a session lists, in its own order: two providers interleaved, and a custom
@@ -4141,12 +4176,12 @@ async function renderWithPickers(replay: AgentStreamFrame[]): Promise<LiveView> 
   return view;
 }
 
-function picker(name: "Model" | "Thinking level"): HTMLSelectElement {
-  return screen.getByRole("combobox", { name }) as HTMLSelectElement;
+function picker(name: "Model" | "Thinking level"): HTMLButtonElement {
+  return screen.getByRole("combobox", { name }) as HTMLButtonElement;
 }
 
 /** Whether a pending switch holds the picker: `aria-disabled`, so it keeps focus and its keys. */
-function held(select: HTMLSelectElement): boolean {
+function held(select: HTMLButtonElement): boolean {
   return select.getAttribute("aria-disabled") === "true";
 }
 
@@ -4181,9 +4216,9 @@ test("the header shows the model and thinking level each settings frame reports,
     commandsFrame(3, SWITCHES),
   ]);
 
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
   expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
-  expect(picker("Thinking level").value).toBe("auto");
+  expect(picker("Thinking level").textContent).toBe("auto");
   expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
 
   view.frame(
@@ -4192,9 +4227,9 @@ test("the header shows the model and thinking level each settings frame reports,
       thinking: { level: null, levels: ["low", "high"] },
     })
   );
-  await waitFor(() => expect(picker("Model").value).toBe("openai/fallback"));
+  await waitFor(() => expect(picker("Model").textContent).toBe("openai/fallback"));
   expect(screen.getByTestId("agent-session-model").textContent).toBe("openai/fallback");
-  expect(picker("Thinking level").value).toBe("");
+  expect(picker("Thinking level").textContent).toBe("model default");
   expect(screen.getByTestId("agent-session-thinking").textContent).toBe("model default");
 });
 
@@ -4214,7 +4249,7 @@ test("a session not answering the live view keeps the empty transcript's explana
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
   expect(connectionStatus()).toEqual(["Not answering"]);
-  expect(screen.getByTitle("Connection to the session's conversation: Not answering")).toBeTruthy();
+  await expectPresenceTooltip("Connection to the session's conversation: Not answering");
 });
 
 // INFRA-4325, R2. A session that does not answer the live view while Dispatch keeps messages
@@ -4236,7 +4271,7 @@ test("a session not answering the live view shows Dispatch's messages under a li
   expect(within(thread).queryByTestId("agent-silence-line")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
   expect(connectionStatus()).toEqual(["Not answering"]);
-  expect(screen.getByTitle("Connection to the session's conversation: Not answering")).toBeTruthy();
+  await expectPresenceTooltip("Connection to the session's conversation: Not answering");
 
   view.respond(true);
   expect(connectionStatus()).toEqual(["Live"]);
@@ -4353,7 +4388,7 @@ test("a session answering the live view shows no not-answering line and reads li
   await screen.findByTestId("agent-footer-machine");
   await within(screen.getByTestId("agent-thread")).findByText("Where is the dashboard?");
   expect(connectionStatus()).toEqual(["Live"]);
-  expect(screen.getByTitle("Connection to the session's conversation: Live")).toBeTruthy();
+  await expectPresenceTooltip("Connection to the session's conversation: Live");
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
 });
@@ -4446,7 +4481,7 @@ test("a listed session the registry next leaves out reads not in the session lis
 
   await nextRegistryRead(view, []);
   await waitFor(() => expect(connectionStatus()).toEqual(["Not in the session list"]));
-  expect(screen.getByTitle(LEFT_LIST_WORDS)).toBeTruthy();
+  await expectPresenceTooltip(LEFT_LIST_WORDS);
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(LEFT_LIST_TEXT);
   expect(screen.queryByText(NOT_ANSWERING_EMPTY_TEXT)).not.toBeInTheDocument();
   expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
@@ -4563,9 +4598,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
     );
     expect(screen.queryByTestId("agent-thread-empty")).not.toBeInTheDocument();
     expect(connectionStatus()).toEqual(["Not answering"]);
-    expect(
-      screen.getByTitle("Connection to the session's conversation: Not answering")
-    ).toBeTruthy();
+    await expectPresenceTooltip("Connection to the session's conversation: Not answering");
     const header = screen.getByTestId("agent-view-header");
     expect(within(header).queryAllByTestId("agent-unresponsive")).toHaveLength(note ? 1 : 0);
   });
@@ -4588,9 +4621,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
     );
     expect(screen.queryByTestId("agent-silence-line")).not.toBeInTheDocument();
     expect(connectionStatus()).toEqual(["Not answering"]);
-    expect(
-      screen.getByTitle("Connection to the session's conversation: Not answering")
-    ).toBeTruthy();
+    await expectPresenceTooltip("Connection to the session's conversation: Not answering");
     const header = screen.getByTestId("agent-view-header");
     expect(within(header).queryAllByTestId("agent-unresponsive")).toHaveLength(note ? 1 : 0);
   });
@@ -4606,9 +4637,9 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
   const createAgentMessage = spyOnSwitchSends();
   const send = spyOn(api, "send");
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
-  await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
+  await chooseOption(user, screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
 
-  await user.selectOptions(picker("Model"), "custom/model@v2:high");
+  await chooseOption(user, picker("Model"), "custom/model@v2:high");
   await waitFor(() =>
     expect(createAgentMessage).toHaveBeenCalledWith(
       SESSION,
@@ -4624,7 +4655,7 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
   ]);
   await waitFor(() => expect(held(picker("Thinking level"))).toBe(false));
 
-  await user.selectOptions(picker("Thinking level"), "high");
+  await chooseOption(user, picker("Thinking level"), "high");
   await waitFor(() =>
     expect(createAgentMessage).toHaveBeenLastCalledWith(
       SESSION,
@@ -4651,7 +4682,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   await waitFor(() => expect(sendHeld()).toBe(false));
 
   // The reply before the frame.
-  await user.selectOptions(picker("Model"), "anthropic/model-b");
+  await chooseOption(user, picker("Model"), "anthropic/model-b");
   expect((await screen.findByTestId("agent-switch-status")).textContent).toBe(
     "Switching model to anthropic/model-b…"
   );
@@ -4665,7 +4696,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
   expect(input).toHaveAccessibleName("Waiting for the session to answer the switch…");
   expect(input.value).toBe("and then run the tests");
   // Nothing the session has not reported shows.
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
 
   const first = message("switch-1", "/model anthropic/model-b");
   await view.storeThread([
@@ -4676,14 +4707,14 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
       "The session answered: Model set to anthropic/model-b."
     )
   );
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
   expect(held(picker("Model"))).toBe(false);
   expect(sendHeld()).toBe(false);
   view.frame(settingsFrame(3, { model: "anthropic/model-b" }));
-  await waitFor(() => expect(picker("Model").value).toBe("anthropic/model-b"));
+  await waitFor(() => expect(picker("Model").textContent).toBe("anthropic/model-b"));
 
   // The frame before the reply.
-  await user.selectOptions(picker("Thinking level"), "high");
+  await chooseOption(user, picker("Thinking level"), "high");
   await waitFor(() => expect(sendHeld()).toBe(true));
   view.frame(
     settingsFrame(4, {
@@ -4691,7 +4722,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
       thinking: { level: "high", levels: ["auto", "low", "high"] },
     })
   );
-  await waitFor(() => expect(picker("Thinking level").value).toBe("high"));
+  await waitFor(() => expect(picker("Thinking level").textContent).toBe("high"));
   expect(screen.getByTestId("agent-switch-status").textContent).toBe(
     "Switching thinking level to high…"
   );
@@ -4710,7 +4741,7 @@ test("while a switch waits the pickers and Send hold, and its reply and frame la
     )
   );
   expect(sendHeld()).toBe(false);
-  expect(picker("Thinking level").value).toBe("high");
+  expect(picker("Thinking level").textContent).toBe("high");
 });
 
 // A switch the session refuses publishes no new frame: the header keeps what the session last
@@ -4720,7 +4751,7 @@ test("a refused switch shows the session's reason and the header keeps its value
   spyOnSwitchSends();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
 
-  await user.selectOptions(picker("Model"), "openai/model-c");
+  await chooseOption(user, picker("Model"), "openai/model-c");
   await screen.findByTestId("agent-switch-status");
   await view.storeThread([
     {
@@ -4733,9 +4764,9 @@ test("a refused switch shows the session's reason and the header keeps its value
       "The session answered: Failed to set model: No API key for openai/model-c"
     )
   );
-  expect(picker("Model").value).toBe("anthropic/model-a");
+  expect(picker("Model").textContent).toBe("anthropic/model-a");
   expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
-  expect(picker("Thinking level").value).toBe("auto");
+  expect(picker("Thinking level").textContent).toBe("auto");
 });
 
 /** What the header says of a switch the reader stopped or whose key ran out: it may have reached
@@ -4756,7 +4787,7 @@ test("a switch whose key has run out says so, and frees the pickers", async () =
 
   await onFakeClock(async () => {
     const user = userOnFakeClock();
-    await user.selectOptions(picker("Model"), "anthropic/model-b");
+    await chooseOption(user, picker("Model"), "anthropic/model-b");
     await tick(0);
     expect(createAgentMessage).toHaveBeenCalledTimes(1);
 
@@ -4786,7 +4817,7 @@ test("a switch the reader stopped says picking again sends a new switch", async 
 
   await onFakeClock(async () => {
     const user = userOnFakeClock();
-    await user.selectOptions(picker("Model"), "anthropic/model-b");
+    await chooseOption(user, picker("Model"), "anthropic/model-b");
     await jump(SEND_DEADLINE_MS);
     const late = writesOf(view)
       .rows()
@@ -4834,8 +4865,8 @@ function sendHeld(): boolean {
 async function modeSettled(expected: string): Promise<HTMLTextAreaElement> {
   const mode = (await screen.findByRole("combobox", {
     name: "Delivery mode",
-  })) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe(expected));
+  })) as HTMLButtonElement;
+  await waitFor(() => expect(mode.textContent).toBe(DELIVERY_LABELS[expected] ?? expected));
   return composerInput();
 }
 
@@ -5288,7 +5319,7 @@ test("a pending switch holds its own session's Send, and a send out on another h
   await screen.findByRole("combobox", { name: "Model" });
   await modeSettled("steer");
 
-  await user.selectOptions(picker("Model"), "anthropic/model-b");
+  await chooseOption(user, picker("Model"), "anthropic/model-b");
   await waitFor(() =>
     expect(createAgentMessage).toHaveBeenCalledWith(
       SESSION,

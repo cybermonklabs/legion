@@ -172,7 +172,13 @@ test("c5 each pane keeps its draft and reading place, marks its replies, and fol
   await seedUnreadReply(sleeping.id, "The sleeping agent's stored reply.");
   await expect(right.getByTestId("agent-dispatch-reply")).toContainText(firstReply);
   await expect(left.getByTestId("agent-dispatch-reply")).toContainText(secondReply);
-  await expect(openRow(column, sleeping).getByTitle("New reply 1")).toHaveText("1");
+  const sleepingUnread = openRow(column, sleeping).getByRole("img", {
+    exact: true,
+    name: "New reply 1",
+  });
+  await expect(sleepingUnread).toHaveText("1");
+  await sleepingUnread.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("New reply 1");
   await expect
     .poll(async () => {
       const states = await getAgentStates();
@@ -198,7 +204,15 @@ test("c5 each pane keeps its draft and reading place, marks its replies, and fol
   await expect(openRow(column, second).getByText("live 30s", { exact: true })).toBeVisible();
   await expect(openRow(column, sleeping).getByText("asleep", { exact: true })).toBeVisible();
   await seedUnreadReply(second.id, "The lingering agent's stored reply.");
-  await expect(openRow(column, second).getByTitle("New reply 1")).toHaveText("1");
+  const secondUnread = openRow(column, second).getByRole("img", {
+    exact: true,
+    name: "New reply 1",
+  });
+  await expect(secondUnread).toHaveText("1");
+  await secondUnread.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("New reply 1");
+  // The pointer leaves the count, so its tooltip covers no row link below.
+  await page.mouse.move(0, 0);
   await agentLink(openRow(column, sleeping), sleeping).click();
   await expectPane(left, sleeping);
   await expect(left.getByTestId("agent-dispatch-reply")).toContainText(

@@ -48,9 +48,17 @@ test("c-shell: live message help offers shell input only for advertised Send and
   await expect(panel.getByText("Its output appears in the conversation.")).toBeVisible();
   await help.click();
 
-  await mode.selectOption("aside");
+  await mode.click();
+  await page
+    .getByRole("listbox", { name: "Delivery mode" })
+    .getByRole("option", { exact: true, name: "Aside" })
+    .click();
   await expect(input).toHaveAccessibleName(/^Delivered as Aside — Message Pi, ! for shell/);
-  await mode.selectOption("btw");
+  await mode.click();
+  await page
+    .getByRole("listbox", { name: "Delivery mode" })
+    .getByRole("option", { exact: true, name: "BTW" })
+    .click();
   await expect(input).toHaveAccessibleName(/^Delivered as BTW — Message Pi,/);
   await expect(input).not.toHaveAccessibleName(/!/);
   await help.click();
