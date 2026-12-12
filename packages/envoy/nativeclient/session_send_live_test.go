@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
 	"github.com/sjawhar/envoy/publish"
 	"github.com/sjawhar/envoy/topology"
@@ -29,9 +28,6 @@ import (
 // and settles each counted send on its one budget record for the session. No stand-in answers any
 // request here: every reservation, settle and acknowledgement is the real service's or the
 // stream's.
-
-// liveSendSubject is the session's own agent subject, the one subject its grant lets it send on.
-var liveSendSubject = contracts.AgentSubject("INFRA", liveSession)
 
 // sendRate is the catch-up service's sender budget: two messages a minute, two at once, so no
 // message comes back within a test.
@@ -51,27 +47,6 @@ func liveSendEnvelope(subject, source string, n int) listenerwire.Envelope {
 		TraceID:        "trace",
 		Sender:         &listenerwire.EnvelopeSender{SessionID: liveSession},
 	}
-}
-
-// newSendID draws a publication id of s's.
-func newSendID(t *testing.T, s *nativeclient.Session) native.PublicationID {
-	t.Helper()
-	id, err := s.NewPublicationID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
-
-// liveSendAsync runs a Send of env on s under id on a goroutine of its own, and returns where its
-// result comes.
-func liveSendAsync(t *testing.T, s *nativeclient.Session, id native.PublicationID, env listenerwire.Envelope) <-chan sendResult {
-	results := make(chan sendResult, 1)
-	go func() {
-		sent, err := s.Send(testwait.Context(t), env.Topic, id, env)
-		results <- sendResult{sent, err}
-	}()
-	return results
 }
 
 // budget is the session's sender budget record as the bucket holds it, the zero record where the
@@ -138,7 +113,7 @@ func TestLibsVSendDialASendKeepsItsPublicationIDThroughALostAcknowledgement(t *t
 	held := proxy.WithholdPublishAck(bus.Stream, next)
 	id := newSendID(t, s)
 	env := liveSendEnvelope(liveSendSubject, "agent", 1)
-	results := liveSendAsync(t, s, id, env)
+	results := sendAsync(t, s, id, env)
 	testwait.Receive(t, "the stored send's acknowledgement held back", held.Held())
 	r.clock.Advance(nativeclient.DefaultStoreAnswer)
 	first := testwait.Receive(t, "the send whose acknowledgement was lost", results)
@@ -188,7 +163,7 @@ func TestLibsVSendDialAnUnansweredOrUnavailableReservationPublishesNothing(t *te
 		}
 	}
 
-	results := liveSendAsync(t, s, newSendID(t, s), liveSendEnvelope(liveSendSubject, "agent", 1))
+	results := sendAsync(t, s, newSendID(t, s), liveSendEnvelope(liveSendSubject, "agent", 1))
 	select {
 	case <-held.Held():
 	case got := <-results:
@@ -206,7 +181,7 @@ func TestLibsVSendDialAnUnansweredOrUnavailableReservationPublishesNothing(t *te
 	if err := r.operator.DeleteStream(testwait.Context(t), "KV_"+topology.SenderBudgetBucket); err != nil {
 		t.Fatalf("delete the sender budget's stream: %v", err)
 	}
-	unavailable(liveSendAsync(t, s, newSendID(t, s), liveSendEnvelope(liveSendSubject, "agent", 2)))
+	unavailable(sendAsync(t, s, newSendID(t, s), liveSendEnvelope(liveSendSubject, "agent", 2)))
 	if n := publishedOf(proxy.TakeSubjects(t), liveSendSubject); n != 0 {
 		t.Fatalf("the send whose reservation was answered unavailable published %d times", n)
 	}
@@ -334,7 +309,7 @@ func TestLibsVSendDialAnUngrantedSubjectIsRefusedNeverAnOutage(t *testing.T) {
 	r.position()
 	s := r.start(r.cluster.URLs(), "nativeclient-"+t.Name())
 	subject := contracts.AgentSubject("INFRA", peerSession)
-	got := testwait.Receive(t, "the ungranted send, within its acknowledgement wait", liveSendAsync(t, s, newSendID(t, s), liveSendEnvelope(subject, "agent", 1)))
+	got := testwait.Receive(t, "the ungranted send, within its acknowledgement wait", sendAsync(t, s, newSendID(t, s), liveSendEnvelope(subject, "agent", 1)))
 	refusedAs(t, got.err, publish.ReasonOutsideGrant)
 	if !got.sent.Counted || !got.sent.Settled || !got.sent.Refunded {
 		t.Fatalf("the ungranted send settled %+v, want its charge given back", got.sent)

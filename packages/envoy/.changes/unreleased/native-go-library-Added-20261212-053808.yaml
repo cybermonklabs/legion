@@ -28,7 +28,9 @@ body: |-
   request's own token as the answer that request expects, writes each position
   by a compare-and-set on the revision it holds, writes its presence, dials
   again after a lost connection on its own period, and ends or suspends the
-  session, every period on a clock its caller can hold.
+  session, every period on a clock its caller can hold. It refuses a held role
+  for now: role delivery waits for the role catch-up contract, which declares
+  the ordered role read.
   `Session.Send` stores a session's own send under a publication id of 128
   random bits that every retry keeps (`Session.NewPublicationID`), so a lost
   acknowledgement's retry is answered duplicate and the stream keeps one copy;

@@ -153,10 +153,11 @@ func (r *rig) messages(t *testing.T) uint64 {
 	return stream.CachedInfo().State.Msgs
 }
 
-// row is one outbox row's publication: its subject, its id under a nonce of its own, and its
-// envelope.
+// row is one outbox row's publication: its subject, the nonce of its own its id is made under, its
+// id, and its envelope.
 type row struct {
 	subject string
+	nonce   publish.Nonce
 	id      publish.PublicationID
 	env     listenerwire.Envelope
 }
@@ -164,11 +165,10 @@ type row struct {
 // newRow is the row whose dedupe key is dedupeKey, published to subject.
 func newRow(t *testing.T, subject, dedupeKey string) row {
 	t.Helper()
-	nonce, err := publish.NewNonce()
-	require.NoError(t, err)
+	nonce := publish.NewNonce()
 	id, err := publish.NewPublicationID(dedupeKey, subject, nonce)
 	require.NoError(t, err)
-	return row{subject: subject, id: id, env: envelope(subject, dedupeKey)}
+	return row{subject: subject, nonce: nonce, id: id, env: envelope(subject, dedupeKey)}
 }
 
 // envelope is a valid envelope to subject under dedupeKey.
@@ -594,9 +594,7 @@ func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *tes
 	dedupe, split, err := good.id.Split(state)
 	require.NoError(t, err)
 	require.Equal(t, dedupeKey, dedupe)
-	parsed, err := publish.ParseNonce(string(split))
-	require.NoError(t, err)
-	require.Equal(t, split, parsed)
+	require.Equal(t, good.nonce, split)
 	_, err = publish.ParseNonce(strings.ToUpper(string(nonce)))
 	require.Error(t, err)
 

@@ -369,7 +369,7 @@ func (m *modelState) inForce(c string, before int) (string, int) {
 }
 
 // retirement is the position of the retirement record in force on c's context subject, 0 when
-// the record in force is none (the model's retiredInForce).
+// the record in force is no retirement (the model's retiredInForce).
 func (m *modelState) retirement(c string) int {
 	kind, pos := m.inForce(c, len(m.stream)+1)
 	if kind != "retire" {

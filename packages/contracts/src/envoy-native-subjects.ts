@@ -224,9 +224,9 @@ export function sessionReplyPrefix(sid: string, ctx: string): string {
 }
 
 /** `prefix` followed by `sid` and `ctx`, the two tokens a session context's subjects end in, each
- *  checked as every context subject's builder here checks them, and the whole bounded as every
- *  subject is: the one rule a context subject built in another module, such as the role service's
- *  (`roleSessionSubject`), takes its tokens by. */
+ *  checked as every context subject's builder here checks them, and the whole bounded like
+ *  `sessionServiceSubject`: the one rule a context subject built in another module, such as the
+ *  role service's (`roleSessionSubject`), takes its tokens by. */
 export function underSessionContext(prefix: string, sid: string, ctx: string): string {
   return bounded(`${prefix}${sessionAndContext(sid, ctx)}`);
 }

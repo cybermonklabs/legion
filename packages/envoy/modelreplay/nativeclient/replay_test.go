@@ -36,8 +36,8 @@ func TestTheClientMachineFollowsTheDeliveryPromiseModel(t *testing.T) {
 		t.Run(module, func(t *testing.T) {
 			opts := modelreplay.RunOptions{Main: model, Module: module, Seed: seed, Traces: traces, Samples: samples, Steps: steps}
 			read := quint.Run(t, opts)
-			if len(read) == 0 {
-				t.Fatalf("quint run %s --main=%s read no trace", model, module)
+			if len(read) != traces {
+				t.Fatalf("quint run %s --main=%s read %d traces, want %d", model, module, len(read), traces)
 			}
 			n, actions := 0, 0
 			for _, trace := range read {
@@ -110,7 +110,6 @@ func findModel() (string, error) {
 
 func replayTrace(t *testing.T, trace modelreplay.Trace) {
 	var r *replay
-	var pre *modelState
 	modelreplay.Replay(t, trace, func(state modelreplay.State) error {
 		post, err := decodeState(state)
 		if err != nil {
@@ -119,7 +118,7 @@ func replayTrace(t *testing.T, trace modelreplay.Trace) {
 		if r == nil {
 			r, err = newReplay(post)
 		} else {
-			err = r.step(pre, post)
+			err = r.step(post)
 			if err == nil && post.action != "stutter" {
 				err = r.probe()
 			}
@@ -127,7 +126,6 @@ func replayTrace(t *testing.T, trace modelreplay.Trace) {
 		if err != nil {
 			return fmt.Errorf("trace %s: %w", trace.Name, err)
 		}
-		pre = post
 		return nil
 	})
 }

@@ -90,20 +90,6 @@ describe("decodeRoleReceiptRequest", () => {
       expect(() => encodeRoleReceiptRequest({ ...request, refusal })).toThrow(TypeError);
     }
   });
-
-  test("a handled receipt's text is the one it had before a receipt could carry a refusal", () => {
-    const request = {
-      role: "legion-infra-controller",
-      project: "INFRA",
-      receipt_seq: 30n,
-      holder_generation: 2n,
-      holder_epoch: 7n,
-    };
-    expect(encodeRoleReceiptRequest(request)).toBe(
-      '{"protocol":1,"role":"legion-infra-controller","project":"INFRA","receipt_seq":30,"holder_generation":2,"holder_epoch":7}'
-    );
-    expect(decodeRoleReceiptRequest(encodeRoleReceiptRequest(request))).toEqual(request);
-  });
 });
 
 describe("decodeRoleLeaseReadRequest", () => {

@@ -14,10 +14,11 @@ import (
 )
 
 // The rig drives one Machine of session s1, whose context under test (ctx) has a sibling context
-// (sibling) of the same session, which a merged view reads. Every frame is built from the
+// (sibling) of the same session, which a merged view reads. A copy frame is built from the
 // contract's own header builders: a stored copy's header from native.BuildFanoutCopyHeader, a
 // republished frame from it with the headers NATS adds on a republish, and a catch-up frame from
-// native.BuildServiceFrame.
+// native.BuildServiceFrame. A marker's stored header is a hand-written map of the headers a marker
+// frame carries, without the writer's own lines native.BuildFanoutMarkerHeader adds.
 
 const (
 	session      = "s1"
@@ -308,7 +309,7 @@ func (r *rig) catchRegistration(id, mailbox string, seq, last, registration uint
 	return serviceFrame(r.t, registrationMarkerHeader(streamA, registration), mailbox, seq, streamA, id, last, nil)
 }
 
-// subscribe confirms the live subscription and answers the tail request it sends with nothing; it
+// subscribe confirms the live subscription, which sends a tail request it leaves unanswered, and
 // returns that request's id.
 func (r *rig) subscribe() string {
 	r.t.Helper()

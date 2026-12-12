@@ -43,11 +43,10 @@ func (d *deadLetter) wake() {
 // originRefusal is the permanent refusal of a copy whose origin native.ReadOrigin refused with
 // err: agent_input_refused with its case.
 func originRefusal(err error) *deadLetter {
-	d := &deadLetter{reason: CountAgentInputRefused, detail: deadLetterDetail(err.Error())}
 	if refusal := (*native.AgentInputRefusal)(nil); errors.As(err, &refusal) {
-		d.detail = refusal.Case
+		return &deadLetter{reason: CountAgentInputRefused, detail: refusal.Case}
 	}
-	return d
+	return &deadLetter{reason: CountAgentInputRefused, detail: deadLetterDetail(err.Error())}
 }
 
 // envelopeRefusal is the permanent refusal of a copy whose body failed to decode as an envelope
@@ -123,13 +122,9 @@ func (m *Machine) deadLetterAnswer(c *contextState, now time.Time, ans listenerw
 		c.item = nil
 		m.pass(c, it.frame)
 		m.queueWrite(c, native.OutcomeRefused)
-	case ref != nil && retryable(ref.Code):
-		d.hold = true
-		m.arm(c, TimerDeadLetter, now.Add(m.retryAfter(ref)))
 	default:
-		m.count(c, CountRefusal, refusalCode(ref))
 		d.hold = true
-		m.arm(c, TimerDeadLetter, now.Add(m.periods.Heartbeat))
+		m.arm(c, TimerDeadLetter, now.Add(m.refusalWait(c, ref)))
 	}
 }
 

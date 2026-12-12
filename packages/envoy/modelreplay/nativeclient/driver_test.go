@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -52,7 +53,6 @@ type sessionRig struct {
 	id    string
 	cfg   client.Config
 	m     *client.Machine
-	ids   int
 	log   []client.Input
 	armed map[client.Timer]time.Time
 }
@@ -126,8 +126,24 @@ type replay struct {
 	retiredShown   map[string][]uint64
 
 	pre, post *modelState
-	// journal names each input and effect of the step, for a disagreement's report.
-	journal []string
+	// journal holds each input and effect of the step, which a disagreement's report describes.
+	journal []journalEntry
+}
+
+// journalEntry is one input ("in") or effect ("out") of a step, as the machine took or returned it.
+type journalEntry struct {
+	dir string
+	v   any
+}
+
+// requestIDs is a source of request ids for a machine of the replay: a counter as 32 hexadecimal
+// characters, so a machine rebuilt from the same inputs draws the same ids.
+func requestIDs() func() string {
+	n := 0
+	return func() string {
+		n++
+		return fmt.Sprintf("%032x", n)
+	}
 }
 
 func scopeOf(c string) string {
@@ -190,10 +206,7 @@ func newReplay(init *modelState) (*replay, error) {
 		s.cfg.Contexts = append(s.cfg.Contexts, cc)
 	}
 	for _, s := range r.sessions {
-		s.cfg.NewRequestID = func() string {
-			s.ids++
-			return fmt.Sprintf("%032x", s.ids)
-		}
+		s.cfg.NewRequestID = requestIDs()
 		m, err := client.NewMachine(s.cfg)
 		if err != nil {
 			return nil, err
@@ -223,10 +236,10 @@ func (r *replay) input(s *sessionRig, in client.Input) error {
 		in := queue[0]
 		queue = queue[1:]
 		s.log = append(s.log, in)
-		r.journal = append(r.journal, "  in  "+r.describe(in))
+		r.journal = append(r.journal, journalEntry{"in ", in})
 		var answers []client.Input
 		for _, e := range s.m.Step(in) {
-			r.journal = append(r.journal, "  out "+r.describe(e))
+			r.journal = append(r.journal, journalEntry{"out", e})
 			next, err := r.effect(s, e)
 			if err != nil {
 				return fmt.Errorf("%T of %s: %w", e, r.describe(in), err)
@@ -255,10 +268,6 @@ func (r *replay) input(s *sessionRig, in client.Input) error {
 // describe is one line naming an input or effect, with its context as the model names it, a
 // frame's kind, mailbox, sequence and predecessor, and a catch-up read's form and cursor.
 func (r *replay) describe(v any) string {
-	text := strings.TrimPrefix(fmt.Sprintf("%T %+v", v, v), "nativeclient.")
-	for id, c := range r.byID {
-		text = strings.ReplaceAll(text, id, c)
-	}
 	switch v := v.(type) {
 	case client.LiveMessage:
 		f, err := native.DecodeFrame(v.Header)
@@ -283,6 +292,10 @@ func (r *replay) describe(v any) string {
 		case a.Result != nil:
 			return fmt.Sprintf("TailAnswer of %s: stream %s at %d", r.byID[v.Context], a.Result.MailboxStreamID, a.Result.TailSeq)
 		}
+	}
+	text := strings.TrimPrefix(fmt.Sprintf("%T %+v", v, v), "nativeclient.")
+	for id, c := range r.byID {
+		text = strings.ReplaceAll(text, id, c)
 	}
 	if len(text) > 300 {
 		text = text[:300] + "…"
@@ -499,17 +512,17 @@ func (r *replay) view(c string) (client.ContextView, bool) {
 	return s.m.View(r.ids[c])
 }
 
-// step drives the machines through the model's step from pre to post and compares them with post.
-// A disagreement names the inputs and effects of the step.
-func (r *replay) step(pre, post *modelState) error {
-	r.pre, r.post = pre, post
+// step drives the machines through the model's step from the last state the replay took to post,
+// and compares them with post. A disagreement names the inputs and effects of the step.
+func (r *replay) step(post *modelState) error {
+	r.pre, r.post = r.post, post
 	r.journal = nil
 	r.clock = r.clock.Add(time.Second)
 	if at := epochTime(post.now); r.clock.Before(at) {
 		r.clock = at
 	}
 	for _, c := range contexts {
-		r.serviceRetired[c] = pre.retirement(c) > 0
+		r.serviceRetired[c] = r.pre.retirement(c) > 0
 		r.retiredShown[c] = nil
 	}
 	err := r.drive()
@@ -521,7 +534,11 @@ func (r *replay) step(pre, post *modelState) error {
 		err = r.compare()
 	}
 	if err != nil && len(r.journal) > 0 {
-		return fmt.Errorf("%w\nthe step's inputs and effects:\n%s", err, strings.Join(r.journal, "\n"))
+		lines := make([]string, len(r.journal))
+		for i, j := range r.journal {
+			lines[i] = "  " + j.dir + " " + r.describe(j.v)
+		}
+		return fmt.Errorf("%w\nthe step's inputs and effects:\n%s", err, strings.Join(lines, "\n"))
 	}
 	return err
 }
@@ -764,11 +781,7 @@ func (r *replay) readNext(c string) error {
 			MailboxStreamID: streamName(post.sid), TailSeq: uint64(len(post.items)), TailAt: epochTime(post.now), LastFrameSeq: a.head,
 		}
 		if k.gapFlag {
-			first := a.first
-			if first == 0 {
-				first = uint64(len(post.items)) + 1
-			}
-			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: first}
+			result.Gap = &native.CatchupGap{Kind: native.GapKindRetention, FirstSeq: cmp.Or(a.first, uint64(len(post.items))+1)}
 		}
 		r.heard[c] = post.now
 		if err := r.input(s, client.CatchupAnswer{Now: r.clock, Context: r.ids[c], Answer: listenerwire.CatchupCatchupAnswer{RequestID: a.id, Result: result}}); err != nil {

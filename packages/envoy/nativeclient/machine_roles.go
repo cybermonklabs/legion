@@ -82,12 +82,9 @@ type roleMailbox struct {
 	// answer for an item taken in an earlier run moves nothing.
 	run uint64
 
-	// buf is every frame taken and not yet handled or dropped, in arrival order, with a read
-	// answer's gap placed among the read's frames; frames and bytes measure it against the
-	// buffer's bounds.
-	buf    []*roleEntry
-	frames int
-	bytes  int
+	// frameBuffer is every frame taken and not yet handled or dropped, in arrival order, with a
+	// read answer's gap placed among the read's frames.
+	frameBuffer
 
 	// reading is an ordered read wanted or in progress, read its attempt, and readHold a read that
 	// waits for its retry timer.
@@ -111,31 +108,6 @@ type span struct {
 	from, through uint64
 }
 
-// roleEntry is one buffered role frame, or a gap a read's answer named (frame zero). A copy frame
-// holds its copy, or the permanent refusal it takes its place with, whose reason and detail its
-// refusal receipt carries.
-type roleEntry struct {
-	frame   native.Frame
-	copy    *Copy
-	refusal *deadLetter
-	gap     *Gap
-	size    int
-	// arrived numbers the frame among every frame the context took.
-	arrived     uint64
-	state       entryState
-	tailStarted bool
-}
-
-// framed says the entry is a frame: DecodeFrame takes no frame at sequence 0.
-func (e *roleEntry) framed() bool {
-	return e.frame.Sequence != 0
-}
-
-// isCopy says the entry is a data copy's frame: one the host can be given, or a refused one.
-func (e *roleEntry) isCopy() bool {
-	return e.copy != nil || e.refusal != nil
-}
-
 // roleRead is one attempt of an ordered role read: its request id, its chain head (its cursor,
 // then its last accepted frame), whether it takes frames still, and whether its answer completed
 // it.
@@ -151,7 +123,7 @@ type roleRead struct {
 type roleItem struct {
 	ticket uint64
 	run    uint64
-	entry  *roleEntry
+	entry  *entry
 }
 
 // refused says the item is a refused copy, which the host never sees.
@@ -290,6 +262,14 @@ func (mb *roleMailbox) reach() uint64 {
 	return h
 }
 
+// record keeps the interval s of a retention descriptor the host recorded, unless an interval it
+// holds already contains s: reach then moves no further with s than without it.
+func (mb *roleMailbox) record(s span) {
+	if !slices.ContainsFunc(mb.spans, func(h span) bool { return h.from <= s.from && s.through <= h.through }) {
+		mb.spans = append(mb.spans, s)
+	}
+}
+
 // receiptRequest is the request of receipt r at the held pair.
 func (mb *roleMailbox) receiptRequest(r *receipt) native.RoleReceiptRequest {
 	return native.RoleReceiptRequest{
@@ -302,43 +282,10 @@ func (mb *roleMailbox) receiptRequest(r *receipt) native.RoleReceiptRequest {
 	}
 }
 
-// RoleView is a copy of the state of context ctx's role mailbox of project and role, and false
-// for one the context does not hold.
-func (m *Machine) RoleView(ctx, project, role string) (RoleView, bool) {
-	c, ok := m.contexts[ctx]
-	if !ok {
-		return RoleView{}, false
-	}
-	subject, err := native.RoleMailboxSubject(project, role)
-	if err != nil {
-		return RoleView{}, false
-	}
-	mb := c.roleMailbox(subject)
-	if mb == nil {
-		return RoleView{}, false
-	}
-	v := RoleView{
-		HolderGeneration: mb.role.generation,
-		HolderEpoch:      mb.role.epoch,
-		Ended:            mb.role.ended,
-		Committed:        mb.committed,
-		Passed:           mb.reach(),
-		MailboxStreamID:  mb.stream,
-		Reading:          mb.reading,
-	}
-	for _, q := range mb.queue {
-		v.Queued = append(v.Queued, q.seq)
-	}
-	if mb.receipt != nil {
-		v.Pending = mb.receipt.seq
-	}
-	return v, true
-}
-
 // takeRole takes a frame of a role mailbox, whose header weighs size with its body data: only of
 // a role mailbox the context holds, and a live role frame only at the held pair. A copy frame holds
 // its copy or its permanent refusal.
-func (m *Machine) takeRole(c *contextState, now time.Time, f native.Frame, data []byte, size int) {
+func (m *Machine) takeRole(c *contextState, f native.Frame, data []byte, size int) {
 	mb := c.roleMailbox(f.Subject)
 	if mb == nil {
 		m.count(c, CountWrongMailbox, f.Subject)
@@ -353,22 +300,20 @@ func (m *Machine) takeRole(c *contextState, now time.Time, f native.Frame, data 
 		m.count(c, CountStaleFrame, f.CatchupRequestID)
 		return
 	}
-	e := &roleEntry{frame: f, size: size}
+	e := &entry{frame: f, size: size}
 	switch {
 	case f.Item.Copy != nil:
 		e.copy, e.refusal = m.decodeCopy(&f, data)
 	case f.Item.Gap != nil:
 		e.gap = &Gap{Kind: f.Item.Gap.Kind, MailboxStreamID: f.MailboxStreamID, MailboxSubject: f.Subject, MailboxSeq: f.Sequence, RoleGap: f.Item.Gap}
 	}
-	if mb.frames+1 > m.bufferFrames || mb.bytes+size > m.bufferBytes {
+	if m.overBound(&mb.frameBuffer, size) {
 		m.roleOverflow(c, mb)
 		return
 	}
 	c.arrivals++
 	e.arrived = c.arrivals
-	mb.buf = append(mb.buf, e)
-	mb.frames++
-	mb.bytes += size
+	mb.push(e)
 }
 
 // roleOverflow discards the mailbox's buffer, the frame that would pass its bound with it, and
@@ -389,25 +334,6 @@ func (m *Machine) roleOverflow(c *contextState, mb *roleMailbox) {
 	mb.reading = true
 }
 
-// removeRole takes entry i out of the mailbox's buffer.
-func (m *Machine) removeRole(mb *roleMailbox, i int) {
-	if e := mb.buf[i]; e.framed() {
-		mb.frames--
-		mb.bytes -= e.size
-	}
-	mb.buf = slices.Delete(mb.buf, i, i+1)
-}
-
-// first is the index of the mailbox's first buffered entry in state s, or -1.
-func (mb *roleMailbox) first(s entryState) int {
-	for i, e := range mb.buf {
-		if e.state == s {
-			return i
-		}
-	}
-	return -1
-}
-
 // decideRoles applies a tail answer naming identity id, sent when frame sentAt was the last to
 // arrive, to each role mailbox as decide does to the context's frames: a frame of another identity
 // that arrived before the request is dropped and counted, a later one waits for a tail answer of
@@ -424,7 +350,7 @@ func (m *Machine) decideRoles(c *contextState, id string, sentAt uint64) {
 				}
 				if e.arrived <= sentAt {
 					m.count(c, CountWrongIdentity, e.frame.MailboxStreamID)
-					m.removeRole(mb, i)
+					mb.remove(i)
 					continue
 				}
 				e.state = entryWaiting
@@ -485,12 +411,12 @@ func (m *Machine) routeRole(c *contextState, mb *roleMailbox, now time.Time) {
 			i++
 			continue
 		}
-		m.removeRole(mb, i)
+		mb.remove(i)
 	}
 }
 
 // chainRole applies the catch-up chain rule to a role read's frame e, and counts it when it fails.
-func (m *Machine) chainRole(c *contextState, mb *roleMailbox, e *roleEntry) bool {
+func (m *Machine) chainRole(c *contextState, mb *roleMailbox, e *entry) bool {
 	a := mb.read
 	switch {
 	case a == nil || a.closed || e.frame.CatchupRequestID != a.id:
@@ -529,7 +455,7 @@ func (m *Machine) nextRole(c *contextState, mb *roleMailbox, now time.Time) bool
 		return false
 	}
 	if mb.replacing != "" {
-		m.giveRole(c, mb, &roleEntry{gap: &Gap{Kind: native.GapKindStreamReplaced, MailboxStreamID: mb.replacing, MailboxSubject: mb.subject}})
+		m.giveRole(c, mb, &entry{gap: &Gap{Kind: native.GapKindStreamReplaced, MailboxStreamID: mb.replacing, MailboxSubject: mb.subject}})
 		return true
 	}
 	state := entryLive
@@ -544,14 +470,14 @@ func (m *Machine) nextRole(c *contextState, mb *roleMailbox, now time.Time) bool
 	reach := mb.reach()
 	if e.isCopy() && e.frame.Sequence <= reach {
 		// At or behind the committed position, or a copy this traversal already handled.
-		m.removeRole(mb, i)
+		mb.remove(i)
 		m.count(c, CountDuplicate, "")
 		return true
 	}
 	if waits(e, reach) {
 		return m.roleWait(c, mb, now)
 	}
-	m.removeRole(mb, i)
+	mb.remove(i)
 	m.giveRole(c, mb, e)
 	return true
 }
@@ -560,7 +486,7 @@ func (m *Machine) nextRole(c *contextState, mb *roleMailbox, now time.Time) bool
 // passed to reach. A read answer's gap is placed in stored order and a retention descriptor goes
 // before the copies above its from, so neither waits; a scalar gap whose covered message is passed
 // is reported however its position was passed.
-func waits(e *roleEntry, reach uint64) bool {
+func waits(e *entry, reach uint64) bool {
 	switch {
 	case !e.framed():
 		return false
@@ -607,7 +533,7 @@ func (m *Machine) endOfRoleRead(c *contextState, mb *roleMailbox, now time.Time)
 		return true
 	}
 	if i := mb.first(entryLive); i >= 0 {
-		if e := mb.buf[i]; !(e.isCopy() && e.frame.Sequence <= mb.reach()) && waits(e, mb.reach()) {
+		if e, reach := mb.buf[i], mb.reach(); !(e.isCopy() && e.frame.Sequence <= reach) && waits(e, reach) {
 			m.holdRoleRead(c, mb, now)
 			return true
 		}
@@ -628,7 +554,7 @@ func (m *Machine) holdRoleRead(c *contextState, mb *roleMailbox, now time.Time) 
 func (m *Machine) dropRoleChain(mb *roleMailbox) {
 	for i := 0; i < len(mb.buf); {
 		if mb.buf[i].state == entryChained {
-			m.removeRole(mb, i)
+			mb.remove(i)
 			continue
 		}
 		i++
@@ -638,7 +564,7 @@ func (m *Machine) dropRoleChain(mb *roleMailbox) {
 // giveRole gives entry e to the host: a copy to handle, a gap to record. A refused copy queues its
 // refusal receipt behind the receipts before it instead, and stays the mailbox's item, so nothing
 // past it goes to the host until that receipt's success.
-func (m *Machine) giveRole(c *contextState, mb *roleMailbox, e *roleEntry) {
+func (m *Machine) giveRole(c *contextState, mb *roleMailbox, e *entry) {
 	if d := e.refusal; d != nil {
 		m.count(c, d.reason, d.detail)
 		mb.item = &roleItem{run: mb.run, entry: e}
@@ -700,7 +626,7 @@ func (m *Machine) roleHostAnswer(c *contextState, mb *roleMailbox, now time.Time
 	case e.gap.Kind == native.GapKindStreamReplaced:
 		m.replaceRole(mb)
 	case e.gap.RoleGap.Form == native.GapFormRange:
-		mb.spans = append(mb.spans, span{from: *e.gap.RoleGap.From, through: *e.gap.RoleGap.Through})
+		mb.record(span{from: *e.gap.RoleGap.From, through: *e.gap.RoleGap.Through})
 	case !e.framed():
 		mb.head = max(reach, *e.gap.RoleGap.CoveredSeq)
 	case *e.frame.RolePredecessor <= reach:
@@ -772,15 +698,9 @@ func (m *Machine) roleReadAnswer(c *contextState, mb *roleMailbox, now time.Time
 	a := mb.read
 	m.closeRoleRead(c, mb)
 	ref, r := ans.Refusal, ans.Result
-	switch {
-	case ref != nil && retryable(ref.Code):
+	if ref != nil || r == nil {
 		mb.readHold = true
-		m.armTimer(mb.timer(c, TimerRoleRead), now.Add(m.retryAfter(ref)))
-		return
-	case ref != nil || r == nil:
-		m.count(c, CountRefusal, refusalCode(ref))
-		mb.readHold = true
-		m.armTimer(mb.timer(c, TimerRoleRead), now.Add(m.periods.Heartbeat))
+		m.armTimer(mb.timer(c, TimerRoleRead), now.Add(m.refusalWait(c, ref)))
 		return
 	}
 	if r.MailboxStreamID != mb.stream || (r.Gap != nil && r.Gap.Kind == native.GapKindStreamReplaced) {
@@ -805,7 +725,7 @@ func (m *Machine) roleReadAnswer(c *contextState, mb *roleMailbox, now time.Time
 		return
 	}
 	a.done = true
-	e := &roleEntry{state: entryChained, gap: &Gap{
+	e := &entry{state: entryChained, gap: &Gap{
 		Kind:            g.Kind,
 		MailboxStreamID: r.MailboxStreamID,
 		MailboxSubject:  mb.subject,
@@ -881,7 +801,7 @@ func (m *Machine) receiptAnswer(c *contextState, now time.Time, in ReceiptAnswer
 		}
 	case native.ReceiptOutcomeRetry:
 		mb.receipt.state = receiptRetry
-		m.armTimer(mb.timer(c, TimerReceipt), now.Add(max(m.periods.Retry, time.Duration(in.Answer.RetryAfterMs)*time.Millisecond)))
+		m.armTimer(mb.timer(c, TimerReceipt), now.Add(max(m.periods.Retry, retryWait(in.Answer.RetryAfterMs))))
 	default:
 		m.endRole(c, mb.role, in.Answer.Reason)
 	}
@@ -924,7 +844,7 @@ func (m *Machine) leaseAnswer(c *contextState, now time.Time, in LeaseAnswer) {
 		}
 		return
 	}
-	kind, holder := "no_lease", ""
+	kind, holder := string(native.LeaseResultNoLease), ""
 	if rd.Result == native.LeaseResultLease {
 		kind = "vacant"
 		if rd.Holder != nil {
@@ -972,7 +892,7 @@ func (m *Machine) dropRoleWork(c *contextState, mb *roleMailbox, detail string) 
 // roleHeld takes a claim answer's lease. At the pair the context holds, the committed positions
 // only rise. At another pair, or after the held pair ended, it is a new epoch: it inherits no
 // receipt and reads each mailbox again from the committed position its lease names.
-func (m *Machine) roleHeld(c *contextState, now time.Time, h HeldRole) {
+func (m *Machine) roleHeld(c *contextState, h HeldRole) {
 	next, err := newRoleState(h)
 	if err != nil {
 		m.count(c, CountInvalidRole, err.Error())

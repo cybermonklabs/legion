@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -45,23 +46,23 @@ type sendResult struct {
 	err  error
 }
 
-// sendAsync runs a Send of env under id on a goroutine of its own, and returns where its result
-// comes.
-func (r *sessionRig) sendAsync(id native.PublicationID, env listenerwire.Envelope) <-chan sendResult {
+// sendAsync runs a Send of env on s under id on a goroutine of its own, and returns where its
+// result comes.
+func sendAsync(t *testing.T, s *nativeclient.Session, id native.PublicationID, env listenerwire.Envelope) <-chan sendResult {
 	results := make(chan sendResult, 1)
 	go func() {
-		sent, err := r.s.Send(testwait.Context(r.t), env.Topic, id, env)
+		sent, err := s.Send(testwait.Context(t), env.Topic, id, env)
 		results <- sendResult{sent, err}
 	}()
 	return results
 }
 
-// newID draws a publication id of the session's.
-func (r *sessionRig) newID() native.PublicationID {
-	r.t.Helper()
-	id, err := r.s.NewPublicationID()
+// newSendID draws a publication id of s's.
+func newSendID(t *testing.T, s *nativeclient.Session) native.PublicationID {
+	t.Helper()
+	id, err := s.NewPublicationID()
 	if err != nil {
-		r.t.Fatal(err)
+		t.Fatal(err)
 	}
 	return id
 }
@@ -158,7 +159,7 @@ func TestNewPublicationIDIs128BitsOfTheSessionsRandomSource(t *testing.T) {
 	}
 	r := startSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) { cfg.Random = bytes.NewReader(source) })
 	for _, want := range []string{"000102030405060708090a0b0c0d0e0f", "101112131415161718191a1b1c1d1e1f"} {
-		if got := r.newID(); got != native.MsgIDPublicationID(want) {
+		if got := newSendID(t, r.s); got != native.MsgIDPublicationID(want) {
 			t.Fatalf("the session drew %+v, want the message id %s", got, want)
 		}
 	}
@@ -167,7 +168,7 @@ func TestNewPublicationIDIs128BitsOfTheSessionsRandomSource(t *testing.T) {
 	}
 
 	fresh := startSessionRig(t, nil, nil)
-	a, b := fresh.newID(), fresh.newID()
+	a, b := newSendID(t, fresh.s), newSendID(t, fresh.s)
 	if a == b || len(a.Text) != 32 || strings.ToLower(a.Text) != a.Text || a.Kind != native.PublicationIDKindMsgID {
 		t.Fatalf("crypto/rand drew %+v and %+v, want two distinct message ids of 32 lowercase hexadecimal characters", a, b)
 	}
@@ -183,7 +184,7 @@ func TestNewPublicationIDIs128BitsOfTheSessionsRandomSource(t *testing.T) {
 func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, nil, func(cfg *nativeclient.SessionConfig) { cfg.SourceLimit = 1024 })
-	good := r.newID()
+	good := newSendID(t, r.s)
 	invalid := sendEnvelope("human", 1)
 	invalid.TraceID = ""
 	elsewhere := sendEnvelope("human", 1)
@@ -219,14 +220,14 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 	payloadLimit := startSessionRig(t, nil, nil)
 	big := sendEnvelope("human", 1)
 	big.Payload = strings.Repeat("x", rigMaxPayload)
-	_, err := payloadLimit.s.Send(testwait.Context(t), sendSubject, payloadLimit.newID(), big)
+	_, err := payloadLimit.s.Send(testwait.Context(t), sendSubject, newSendID(t, payloadLimit.s), big)
 	refusedAs(t, err, publish.ReasonTooLarge)
 	if n := len(payloadLimit.stores.all()); n != 0 {
 		t.Fatalf("a body past the connection's max payload was stored %d times", n)
 	}
 	ref := sendEnvelope("human", 2)
 	ref.Payload, ref.PayloadRef = "", "dispatch://INFRA/artifact/text"
-	if _, err := payloadLimit.s.Send(testwait.Context(t), sendSubject, payloadLimit.newID(), ref); err != nil {
+	if _, err := payloadLimit.s.Send(testwait.Context(t), sendSubject, newSendID(t, payloadLimit.s), ref); err != nil {
 		t.Fatalf("a send whose body is a payload_ref: %v", err)
 	}
 }
@@ -241,18 +242,17 @@ func TestASendThatCannotCarryABodyIsRefusedBeforeAnythingGoesOut(t *testing.T) {
 func TestAnAgentSendIsReservedThenStoredThenSettledUnderOneID(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, nil, nil)
-	id := r.newID()
+	id := newSendID(t, r.s)
 	env := sendEnvelope("agent", 1)
-	results := r.sendAsync(id, env)
+	results := sendAsync(t, r.s, id, env)
 	call := r.sendCall(listenerwire.CatchupVerbReserve, 1)
 	reserve := decodeCall[listenerwire.CatchupReserveRequest](t, call)
 	if reserve.PublicationID != id.Text || reserve.Source != "agent" || len(reserve.RequestID) != 32 {
 		t.Fatalf("the reservation asked %+v, want publication %s, source agent and a request id of 128 bits", reserve, id.Text)
 	}
-	testwait.Pause(50 * time.Millisecond)
-	if n := len(r.stores.all()); n != 0 {
-		t.Fatalf("the send stored %d messages before its reservation was answered", n)
-	}
+	_, stored := r.stores.read()
+	testwait.Quiet(t, "a store before the reservation's answer", stored, 50*time.Millisecond,
+		"the send waits on its reservation's reply and shows no state of its own until it comes")
 	reserved(t, call, true)
 	store := awaitRecorded(t, "the store", r.stores, func(all []storeCall) (storeCall, bool) {
 		if len(all) == 0 {
@@ -276,11 +276,11 @@ func TestAnAgentSendIsReservedThenStoredThenSettledUnderOneID(t *testing.T) {
 		t.Fatalf("the send answered %+v, %v", result.sent, result.err)
 	}
 
-	human := testwait.Receive(t, "a human send", r.sendAsync(r.newID(), sendEnvelope("human", 2)))
+	human := testwait.Receive(t, "a human send", sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("human", 2)))
 	if human.err != nil || human.sent.Counted || human.sent.Result != publish.ResultStored {
 		t.Fatalf("a send whose source is not agent answered %+v, %v", human.sent, human.err)
 	}
-	uncounted := r.sendAsync(r.newID(), sendEnvelope("agent", 3))
+	uncounted := sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", 3))
 	reserved(t, r.sendCall(listenerwire.CatchupVerbReserve, 2), false)
 	if got := testwait.Receive(t, "an uncounted send", uncounted); got.err != nil || got.sent.Counted || got.sent.Settled {
 		t.Fatalf("an uncounted send answered %+v, %v", got.sent, got.err)
@@ -311,20 +311,20 @@ func TestAReservationWithNoAnswerOrARefusalPublishesNothing(t *testing.T) {
 		}
 	}
 
-	results := r.sendAsync(r.newID(), sendEnvelope("agent", 1))
+	results := sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", 1))
 	r.sendCall(listenerwire.CatchupVerbReserve, 1)
 	r.clock.Advance(nativeclient.DefaultStoreAnswer)
 	unavailable(results, time.Second)
 
 	retry := uint64(2500)
-	results = r.sendAsync(r.newID(), sendEnvelope("agent", 2))
+	results = sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", 2))
 	call := r.sendCall(listenerwire.CatchupVerbReserve, 2)
 	answerCall(t, call, listenerwire.CatchupReserveAnswer{RequestID: decodeCall[listenerwire.CatchupReserveRequest](t, call).RequestID,
 		Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}})
 	unavailable(results, 2500*time.Millisecond)
 
-	results = r.sendAsync(r.newID(), sendEnvelope("agent", 4))
-	answerCall(t, r.sendCall(listenerwire.CatchupVerbReserve, 3), listenerwire.CatchupReserveAnswer{RequestID: nativeclient.NewRequestID(), Result: &listenerwire.CatchupReserveResult{Counted: true}})
+	results = sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", 4))
+	answerCall(t, r.sendCall(listenerwire.CatchupVerbReserve, 3), listenerwire.CatchupReserveAnswer{RequestID: id.New(), Result: &listenerwire.CatchupReserveResult{Counted: true}})
 	unavailable(results, time.Second)
 	if c := r.countOf(nativeclient.CountReplyRefused, 1); !strings.HasPrefix(c.Detail, "reserve:") {
 		t.Fatalf("the answer of another request was counted as %+v", c)
@@ -332,7 +332,7 @@ func TestAReservationWithNoAnswerOrARefusalPublishesNothing(t *testing.T) {
 
 	limited := uint64(1234)
 	refusal := listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalRateLimited, RetryAfterMs: &limited}
-	results = r.sendAsync(r.newID(), sendEnvelope("agent", 5))
+	results = sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", 5))
 	call = r.sendCall(listenerwire.CatchupVerbReserve, 4)
 	answerCall(t, call, listenerwire.CatchupReserveAnswer{RequestID: decodeCall[listenerwire.CatchupReserveRequest](t, call).RequestID, Refusal: &refusal})
 	got := testwait.Receive(t, "the rate-limited send", results)
@@ -380,7 +380,7 @@ func TestEachStoreAnswerSettlesTheOutcomeItMeans(t *testing.T) {
 		r.mu.Lock()
 		r.storeAnswer = func(storeCall) (publish.Stored, error) { return c.stored, c.err }
 		r.mu.Unlock()
-		results := r.sendAsync(r.newID(), sendEnvelope("agent", i))
+		results := sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", i))
 		reserved(t, r.sendCall(listenerwire.CatchupVerbReserve, i+1), true)
 		refunded := c.want != listenerwire.CatchupSettleStored && c.want != listenerwire.CatchupSettleUncertain
 		if got := settled(t, r.sendCall(listenerwire.CatchupVerbSettle, i+1), refunded).Outcome; got != c.want {
@@ -395,7 +395,7 @@ func TestEachStoreAnswerSettlesTheOutcomeItMeans(t *testing.T) {
 	r.mu.Lock()
 	r.storeAnswer = nil
 	r.mu.Unlock()
-	results := r.sendAsync(r.newID(), sendEnvelope("agent", 99))
+	results := sendAsync(t, r.s, newSendID(t, r.s), sendEnvelope("agent", 99))
 	reserved(t, r.sendCall(listenerwire.CatchupVerbReserve, 13), true)
 	retry := uint64(1000)
 	call := r.sendCall(listenerwire.CatchupVerbSettle, 13)
@@ -417,7 +417,7 @@ func TestASendWithNoConnectionPublishesNothing(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, nil, nil)
 	r.link().drop()
-	_, err := r.s.Send(testwait.Context(t), sendSubject, r.newID(), sendEnvelope("agent", 1))
+	_, err := r.s.Send(testwait.Context(t), sendSubject, newSendID(t, r.s), sendEnvelope("agent", 1))
 	var u *nativeclient.Unavailable
 	if !errors.As(err, &u) || u.RetryAfter != time.Second {
 		t.Fatalf("a send with no connection answered %v, want *Unavailable after a second", err)

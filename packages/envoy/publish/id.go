@@ -1,13 +1,12 @@
 package publish
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/id"
 )
 
 // nonceBytes is how many random bytes a Nonce holds: 128 bits.
@@ -18,13 +17,9 @@ const nonceBytes = 16
 // and reads back for every retry of the row.
 type Nonce string
 
-// NewNonce draws a Nonce from crypto/rand.
-func NewNonce() (Nonce, error) {
-	var drawn [nonceBytes]byte
-	if _, err := rand.Read(drawn[:]); err != nil {
-		return "", fmt.Errorf("publish: draw a nonce: %w", err)
-	}
-	return Nonce(hex.EncodeToString(drawn[:])), nil
+// NewNonce draws a Nonce from crypto/rand, whose Read never fails.
+func NewNonce() Nonce {
+	return Nonce(id.New())
 }
 
 // ParseNonce is text as a Nonce, as an outbox row holds it, and refuses text that is not 32
@@ -32,7 +27,7 @@ func NewNonce() (Nonce, error) {
 func ParseNonce(text string) (Nonce, error) {
 	nonce := Nonce(text)
 	if err := nonce.check(); err != nil {
-		return "", err
+		return "", fmt.Errorf("publish: %w", err)
 	}
 	return nonce, nil
 }
@@ -40,7 +35,7 @@ func ParseNonce(text string) (Nonce, error) {
 // check refuses a nonce that is not 32 lowercase hexadecimal digits.
 func (n Nonce) check() error {
 	if len(n) != 2*nonceBytes || strings.Trim(string(n), "0123456789abcdef") != "" {
-		return fmt.Errorf("publish: nonce %q is not %d lowercase hexadecimal digits", string(n), 2*nonceBytes)
+		return fmt.Errorf("nonce %q is not %d lowercase hexadecimal digits", string(n), 2*nonceBytes)
 	}
 	return nil
 }
@@ -57,13 +52,13 @@ type PublicationID string
 // which a Nats-Msg-Id header cannot carry, a subject Stored refuses, and a malformed nonce.
 func NewPublicationID(dedupeKey, subject string, nonce Nonce) (PublicationID, error) {
 	if err := checkDedupeKey(dedupeKey); err != nil {
-		return "", err
+		return "", fmt.Errorf("publish: %w", err)
 	}
 	if err := checkSubject(subject); err != nil {
 		return "", fmt.Errorf("publish: %w", err)
 	}
 	if err := nonce.check(); err != nil {
-		return "", err
+		return "", fmt.Errorf("publish: %w", err)
 	}
 	return PublicationID(bus.ForwardMsgID(dedupeKey, subject) + ":" + string(nonce)), nil
 }
@@ -78,7 +73,8 @@ func (id PublicationID) Split(subject string) (dedupeKey string, nonce Nonce, er
 	if !found {
 		return "", "", fmt.Errorf("publish: publication id %q ends in no nonce", string(id))
 	}
-	if nonce, err = ParseNonce(nonceText); err != nil {
+	nonce = Nonce(nonceText)
+	if err := nonce.check(); err != nil {
 		return "", "", fmt.Errorf("publish: publication id %q: %w", string(id), err)
 	}
 	dedupeKey, found = strings.CutSuffix(rest, ":"+subject)
@@ -104,10 +100,10 @@ func cutLast(s, sep string) (before, after string, found bool) {
 // header cannot carry.
 func checkDedupeKey(dedupeKey string) error {
 	if dedupeKey == "" {
-		return errors.New("publish: a publication id needs the row's dedupe key")
+		return errors.New("a publication id needs the row's dedupe key")
 	}
 	if strings.ContainsAny(dedupeKey, "\r\n") {
-		return fmt.Errorf("publish: dedupe key %q holds a line break", dedupeKey)
+		return fmt.Errorf("dedupe key %q holds a line break", dedupeKey)
 	}
 	return nil
 }

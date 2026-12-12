@@ -46,13 +46,13 @@ func (rt *retirement) wake() {
 
 // changeScope begins a scope change from context in.From to the new context in.To, which the
 // machine holds from now on and which registers once its live subscription is confirmed.
-func (m *Machine) changeScope(now time.Time, in ChangeScope) {
+func (m *Machine) changeScope(in ChangeScope) {
 	o, ok := m.contexts[in.From]
 	var why string
 	switch {
 	case !ok:
 		why = "no context " + in.From
-	case o.leaving:
+	case o.leaving():
 		why = "context " + in.From + " is already leaving"
 	case m.ending:
 		why = "the session is ending"
@@ -67,7 +67,7 @@ func (m *Machine) changeScope(now time.Time, in ChangeScope) {
 			why = err.Error()
 		} else {
 			m.contexts[n.id] = n
-			o.leaving, o.successor, n.predecessor = true, n, o
+			o.successor, n.predecessor = n, o
 			m.moves = append(m.moves, o)
 			return
 		}
@@ -82,7 +82,7 @@ func (m *Machine) moveScopes(now time.Time) {
 	if m.ending {
 		return
 	}
-	for _, o := range slices.Clone(m.moves) {
+	for _, o := range m.moves {
 		n := o.successor
 		if !o.idle() {
 			continue
@@ -146,13 +146,17 @@ func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans listenerw
 
 // drop takes a context out of the machine, with its timers.
 func (m *Machine) drop(c *contextState) {
-	timers := slices.SortedFunc(maps.Keys(m.armed), func(a, b Timer) int {
+	var timers []Timer
+	for t := range m.armed {
+		if t.Context == c.id {
+			timers = append(timers, t)
+		}
+	}
+	slices.SortFunc(timers, func(a, b Timer) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Mailbox, b.Mailbox))
 	})
 	for _, t := range timers {
-		if t.Context == c.id {
-			m.disarmTimer(t)
-		}
+		m.disarmTimer(t)
 	}
 	m.moves = slices.DeleteFunc(m.moves, func(o *contextState) bool { return o == c })
 	delete(m.contexts, c.id)

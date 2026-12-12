@@ -28,8 +28,9 @@ import (
 // each request the session publishes and answers it on the request's reply subject, as the service
 // does, and puts frames on the context's live subject.
 
-// sessionPeriods are the rig's periods: a heartbeat and a presence period that no test reaches
-// unless it moves the clock that far, and the machine's Retry.
+// sessionPeriods are the machine's periods of the rig and of the live tests: a heartbeat no test
+// reaches unless it moves the clock that far, a catch-up answer wait (R) and a role answer wait
+// none reaches either, and the machine's Retry.
 var sessionPeriods = nativeclient.Periods{Heartbeat: time.Hour, CatchupAnswer: 10 * time.Minute, Retry: time.Second, RoleAnswer: 10 * time.Second}
 
 const (
@@ -206,14 +207,13 @@ func (l *fakeLink) Publish(msg *nats.Msg) error {
 // serviceCall is one request the session made through a link's request mux (Link.Request): its
 // subject and body, and where the test answers it.
 type serviceCall struct {
-	link    *fakeLink
 	subject string
 	data    []byte
 	answer  chan []byte
 }
 
 func (l *fakeLink) Request(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
-	call := &serviceCall{link: l, subject: subject, data: data, answer: make(chan []byte, 1)}
+	call := &serviceCall{subject: subject, data: data, answer: make(chan []byte, 1)}
 	l.rig.requests.add(call)
 	select {
 	case answer := <-call.answer:
@@ -295,14 +295,20 @@ type hostCall struct {
 	control *nativeclient.AgentStreamControl
 }
 
-// fakeHost records each call and answers HostApplied, and a request control with answer.
+// fakeHost records each call and answers HostApplied, and a request control with answer. With
+// hold set, Handle returns only once hold closes, whatever its context does: a host slow to return,
+// which holds the session's teardown.
 type fakeHost struct {
 	calls  *recorded[hostCall]
 	answer []byte
+	hold   chan struct{}
 }
 
 func (h *fakeHost) Handle(_ context.Context, c nativeclient.Copy) (nativeclient.HostOutcome, error) {
 	h.calls.add(hostCall{copy: &c})
+	if h.hold != nil {
+		<-h.hold
+	}
 	return nativeclient.HostApplied, nil
 }
 
@@ -447,7 +453,13 @@ func (r *sessionRig) publishedOn(subject string, nth int) published {
 // countOf waits for the nth (from 1) count of reason, and returns it.
 func (r *sessionRig) countOf(reason string, nth int) nativeclient.Count {
 	r.t.Helper()
-	return awaitRecorded(r.t, fmt.Sprintf("count %d of %s", nth, reason), r.counts, func(all []nativeclient.Count) (nativeclient.Count, bool) {
+	return awaitCount(r.t, r.counts, reason, nth)
+}
+
+// awaitCount waits for the nth (from 1) count of reason among counts, and returns it.
+func awaitCount(t *testing.T, counts *recorded[nativeclient.Count], reason string, nth int) nativeclient.Count {
+	t.Helper()
+	return awaitRecorded(t, fmt.Sprintf("count %d of %s", nth, reason), counts, func(all []nativeclient.Count) (nativeclient.Count, bool) {
 		n := 0
 		for _, c := range all {
 			if c.Reason == reason {
@@ -458,6 +470,32 @@ func (r *sessionRig) countOf(reason string, nth int) nativeclient.Count {
 		}
 		return nativeclient.Count{}, false
 	})
+}
+
+// endResult is what one EndSession returned.
+type endResult struct {
+	report nativeclient.EndReport
+	err    error
+}
+
+// endOf ends session s on a goroutine of its own, and returns where its result comes: the
+// goroutine reports to no t, so it may outlive a test that fails first.
+func endOf(t *testing.T, s *nativeclient.Session) <-chan endResult {
+	results := make(chan endResult, 1)
+	go func() {
+		report, err := s.EndSession(testwait.Context(t))
+		results <- endResult{report, err}
+	}()
+	return results
+}
+
+// endedWell is the report of an EndSession that returned got, failing t when it returned an error.
+func endedWell(t *testing.T, got endResult) nativeclient.EndReport {
+	t.Helper()
+	if got.err != nil {
+		t.Fatalf("EndSession: %v", got.err)
+	}
+	return got.report
 }
 
 // countsOf is how many counts of reason the session made so far.

@@ -1,12 +1,12 @@
 package nativeclient
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/nats-io/nats.go"
@@ -19,10 +19,12 @@ import (
 )
 
 // A Session reaches NATS through one link for each context: the context's own connection, whose
-// inbox prefix is the context's reply prefix (native.SessionReplyPrefix), so every reply it takes,
-// nats.go's own request replies among them, comes under that prefix, which the context's grant
-// lets it subscribe. natsLink is the real link over nats.go; a test hands the session a link of its
-// own through dialFunc.
+// inbox prefix is the context's reply prefix (native.SessionReplyPrefix), so every reply it takes
+// comes under that prefix, which the context's grant lets it subscribe. The session subscribes
+// <prefix>.*, the one-token reply subjects of its own requests, and nats.go's request mux
+// subscribes <prefix>.<nuid>.* for the replies of the connection's position and presence writes,
+// position reads and sends, so each reply reaches the connection once. natsLink is the real link
+// over nats.go; a test hands the session a link of its own through dialFunc.
 
 // messageBuffer is how many messages a connection holds for its session, from the moment it
 // subscribes, before the session takes them: nats.go drops a message a full buffer cannot take, as
@@ -83,10 +85,6 @@ type natsLink struct {
 	msgs chan *nats.Msg
 	stop chan struct{}
 	once sync.Once
-	// muxFamily is the subject prefix of nats.go's own request replies on this connection, which
-	// its request mux takes: the replies of each position and presence write, of each position
-	// read and of each send's reservation and settle, under the context's reply prefix.
-	muxFamily string
 }
 
 // dialNATS is the dial of cfg's servers through natsdial, under cfg.Plan on clk: the caller's
@@ -109,16 +107,13 @@ func dialNATS(cfg *SessionConfig, clk Clock) dialFunc {
 		if err != nil {
 			return nil, err
 		}
-		sender, err := publish.NewSessionSender(conn, publish.Options{AcknowledgementWait: orDefault(cfg.StoreAnswer, DefaultStoreAnswer), Clock: clk})
+		sender, err := publish.NewSessionSender(conn, publish.Options{AcknowledgementWait: cmp.Or(cfg.StoreAnswer, DefaultStoreAnswer), Clock: clk})
 		if err != nil {
 			conn.Close()
 			return nil, fmt.Errorf("nativeclient: %w", err)
 		}
 		l := &natsLink{conn: conn, sid: cfg.Session, cid: cid, sender: sender, msgs: make(chan *nats.Msg, messageBuffer), stop: make(chan struct{})}
-		inbox := conn.NewRespInbox()
-		l.muxFamily = inbox[:strings.LastIndexByte(inbox, '.')+1]
-		var lostOnce sync.Once
-		lost := func() { lostOnce.Do(events.lost) }
+		lost := sync.OnceFunc(events.lost)
 		// The caller's own handlers, which its options may have set, still run after the session's.
 		closed, failed := conn.ClosedHandler(), conn.ErrorHandler()
 		conn.SetClosedHandler(func(c *nats.Conn) {
@@ -158,11 +153,6 @@ func (l *natsLink) Forward(deliver func(*nats.Msg) bool) {
 		case <-l.stop:
 			return
 		case msg := <-l.msgs:
-			if strings.HasPrefix(msg.Subject, l.muxFamily) {
-				// nats.go's request mux takes this reply; the context's subscription of the whole
-				// reply prefix sees it too.
-				continue
-			}
 			if !deliver(msg) {
 				return
 			}
@@ -224,8 +214,9 @@ func (r positionRead) holds(p native.NativePosition) bool {
 // positionsStream is the stream behind the positions bucket, which a direct get names.
 const positionsStream = "KV_" + native.PositionsBucket
 
-// The headers of a direct get's answer the read takes (nats-server's direct get), and the header
-// that marks a KV delete or purge marker (nats.go v1.55.0 jetstream/kv.go).
+// The headers of a direct get's answer the read takes (nats-server's direct get), the header that
+// marks a KV delete or purge marker (nats.go v1.55.0 jetstream/kv.go), and the status of the
+// empty reply NATS sends to a request of the session's that no responder took.
 const (
 	statusHeader      = "Status"
 	descriptionHeader = "Description"
@@ -271,8 +262,6 @@ func positionAnswer(key string, msg *nats.Msg) (positionRead, error) {
 		switch status := msg.Header.Get(statusHeader); status {
 		case notFoundStatus:
 			return positionRead{}, nil
-		case noRespondersCode:
-			return positionRead{}, fmt.Errorf("%s: no stream answered: %w", op, nats.ErrNoResponders)
 		case "":
 		default:
 			return positionRead{}, fmt.Errorf("%s: the stream answered %s %s", op, status, msg.Header.Get(descriptionHeader))

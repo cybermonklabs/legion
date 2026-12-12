@@ -92,18 +92,14 @@ type Options struct {
 	AcknowledgementWait time.Duration
 	// Clock arms the acknowledgement wait. nil is the wall clock (clock.Real).
 	Clock Clock
-	// Stream is the stream every publish must be stored in, its Nats-Expected-Stream. "" is
-	// ENVOY_NOTIFICATIONS (bus.Stream).
-	Stream string
 }
 
 // Publisher stores the daemon's messages over one NATS connection (Stored). It is safe for
 // concurrent use.
 type Publisher struct {
-	js     jetstream.JetStream
-	stream string
-	wait   time.Duration
-	clock  Clock
+	js    jetstream.JetStream
+	wait  time.Duration
+	clock Clock
 
 	// mu guards waiting: for each subject, the publishes to it that wait for their acknowledgement,
 	// oldest first, each of which a permissions violation of that subject ends (refusedBy).
@@ -133,16 +129,9 @@ func New(nc *nats.Conn, opts Options) (*Publisher, error) {
 		return nil, fmt.Errorf("publish: the acknowledgement wait is %s; it must not be negative", opts.AcknowledgementWait)
 	}
 	p := &Publisher{
-		stream:  cmp.Or(opts.Stream, bus.Stream),
 		wait:    cmp.Or(opts.AcknowledgementWait, DefaultAcknowledgementWait),
-		clock:   opts.Clock,
+		clock:   cmp.Or[Clock](opts.Clock, clock.Real()),
 		waiting: map[string][]*refusalWait{},
-	}
-	if strings.ContainsAny(p.stream, ".*> \t\r\n") {
-		return nil, fmt.Errorf("publish: %q is not a stream name", p.stream)
-	}
-	if p.clock == nil {
-		p.clock = clock.Real()
 	}
 	js, err := jetstream.New(nc)
 	if err != nil {
@@ -187,7 +176,8 @@ const (
 	// built.
 	ReasonSubject Reason = "subject"
 	// ReasonPublicationID is an id NewPublicationID did not make for the subject: one with another
-	// destination, a malformed nonce or no dedupe key.
+	// destination, a malformed nonce or no dedupe key; and a session send's empty message id
+	// (SessionSender.Send).
 	ReasonPublicationID Reason = "publication_id"
 	// ReasonEnvelope is an envelope that does not validate, or whose topic is not the subject.
 	ReasonEnvelope Reason = "envelope"
@@ -271,10 +261,10 @@ var limitsReached = []string{
 }
 
 // Stored publishes env to subject, under id as its Nats-Msg-Id and Nats-Expected-Stream set to
-// the Publisher's stream, and answers the stream's acknowledgement (the package's doc names every
-// answer). subject must be one contracts.LegionStateSubject or native.AgentInputSubject built, id
-// one NewPublicationID made for it, and env an envelope that validates with subject as its topic;
-// anything else is a *Refused before anything is published. The publish waits for its
+// ENVOY_NOTIFICATIONS (bus.Stream), and answers the stream's acknowledgement (the package's doc
+// names every answer). subject must be one contracts.LegionStateSubject or native.AgentInputSubject
+// built, id one NewPublicationID made for it, and env an envelope that validates with subject as
+// its topic; anything else is a *Refused before anything is published. The publish waits for its
 // acknowledgement within ctx and the Publisher's acknowledgement wait, armed on its clock.
 func (p *Publisher) Stored(ctx context.Context, subject string, id PublicationID, env listenerwire.Envelope) (Stored, error) {
 	if err := checkSubject(subject); err != nil {
@@ -309,10 +299,10 @@ func NewSessionSender(nc *nats.Conn, opts Options) (*SessionSender, error) {
 }
 
 // Send publishes body to subject under msgID as its Nats-Msg-Id and Nats-Expected-Stream set to
-// the stream, and answers the stream's acknowledgement as Stored does once its checks pass (the
-// package's doc names every answer). It checks no subject and no id beyond refusing an empty one:
-// the session's grant decides what it may publish, and the library draws each send's id from 128
-// random bits, so a duplicate answer under it is the send's own earlier publish.
+// ENVOY_NOTIFICATIONS, and answers the stream's acknowledgement as Stored does once its checks
+// pass (the package's doc names every answer). It checks no subject and no id beyond refusing an
+// empty one: the session's grant decides what it may publish, and the library draws each send's id
+// from 128 random bits, so a duplicate answer under it is the send's own earlier publish.
 func (s *SessionSender) Send(ctx context.Context, subject, msgID string, body []byte) (Stored, error) {
 	if msgID == "" {
 		return Stored{}, &Refused{Reason: ReasonPublicationID, Subject: subject, Err: errors.New("the message id is empty")}
@@ -335,7 +325,7 @@ func (p *Publisher) publish(ctx context.Context, subject, msgID string, body []b
 	// clock (time.After); none is made, so every wait runs on the Publisher's clock, and the read of
 	// the stream's configuration decides what the answer means (noResponders).
 	ack, err := p.js.PublishMsg(sent, &nats.Msg{Subject: subject, Data: body},
-		jetstream.WithMsgID(msgID), jetstream.WithExpectStream(p.stream), jetstream.WithRetryAttempts(0))
+		jetstream.WithMsgID(msgID), jetstream.WithExpectStream(bus.Stream), jetstream.WithRetryAttempts(0))
 	violation := p.endWait(subject, wait)
 	switch {
 	case err == nil && ack.Duplicate:
@@ -404,18 +394,18 @@ func streamAnswer(subject string, code jetstream.ErrorCode, description string, 
 // confirm. A "no responders" answer alone cannot tell a subject no stream captures from a stream
 // whose group is between leaders, which takes the same publish once it has elected one.
 func (p *Publisher) noResponders(ctx context.Context, subject string, answer error) error {
-	stream, err := p.js.Stream(ctx, p.stream)
+	stream, err := p.js.Stream(ctx, bus.Stream)
 	if err != nil {
 		return &Outage{Reason: ReasonUnconfirmed, Subject: subject,
-			Err: fmt.Errorf("%w, and the read of stream %s's configuration failed: %w", answer, p.stream, err)}
+			Err: fmt.Errorf("%w, and the read of stream %s's configuration failed: %w", answer, bus.Stream, err)}
 	}
 	subjects := stream.CachedInfo().Config.Subjects
 	if !slices.ContainsFunc(subjects, func(pattern string) bool { return bus.SubjectContains(pattern, subject) }) {
 		return &Refused{Reason: ReasonUncaptured, Subject: subject,
-			Err: fmt.Errorf("%w: stream %s captures %s, and not the subject", answer, p.stream, strings.Join(subjects, ", "))}
+			Err: fmt.Errorf("%w: stream %s captures %s, and not the subject", answer, bus.Stream, strings.Join(subjects, ", "))}
 	}
 	return &Outage{Reason: ReasonNoLeader, Subject: subject,
-		Err: fmt.Errorf("%w: stream %s captures the subject, and no copy of it took the publish", answer, p.stream)}
+		Err: fmt.Errorf("%w: stream %s captures the subject, and no copy of it took the publish", answer, bus.Stream)}
 }
 
 // awaitRefusal puts a wait for the server's refusal of a publish to subject at the end of that
@@ -448,8 +438,9 @@ func (p *Publisher) endWait(subject string, wait *refusalWait) error {
 // refusedBy ends the oldest publish still waiting on the subject err names, when err is the
 // server's permissions violation of a publish (bus.RefusedPublishSubject): `Permissions Violation
 // for Publish to "<subject>"`, which the server reports on the connection and never in the
-// publish's own answer, one violation for each message it refused. A violation no publish waits
-// for, one whose publish has already ended, is dropped.
+// publish's own answer, one violation for each message it refused. A late violation, whose own
+// publish has already ended, still ends the oldest publish of its subject that waits; it is dropped
+// only when none waits.
 func (p *Publisher) refusedBy(err error) {
 	if !errors.Is(err, nats.ErrPermissionViolation) {
 		return
@@ -478,8 +469,7 @@ func (p *Publisher) refusedBy(err error) {
 // checkSubject refuses a subject neither of the two builders of the daemon's messages made: the
 // state lane, contracts.LegionStateSubject of a Legion project token (lowercase letters and digits,
 // a token listenerwire.LegionProjectToken leaves as it is), and the agent-input family,
-// native.AgentInputSubject, which ParseAgentInputSubject reads as one of the family and which the
-// builder makes again from what it read.
+// native.AgentInputSubject, which ParseAgentInputSubject reads as one of the family.
 func checkSubject(subject string) error {
 	tokens := strings.Split(subject, ".")
 	if len(tokens) == 4 {
@@ -488,11 +478,8 @@ func checkSubject(subject string) error {
 			return nil
 		}
 	}
-	if parsed := native.ParseAgentInputSubject(subject); parsed.Class == native.AgentInputInFamily {
-		built, err := native.AgentInputSubject(parsed.Input.Token, parsed.Input.Session, parsed.Input.Kind)
-		if err == nil && built == subject {
-			return nil
-		}
+	if native.ParseAgentInputSubject(subject).Class == native.AgentInputInFamily {
+		return nil
 	}
 	return fmt.Errorf("%q is neither a Legion project's state lane nor a subject of its agent-input family", subject)
 }

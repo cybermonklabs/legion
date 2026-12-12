@@ -99,8 +99,10 @@ func (a *attempt) reach(ctx context.Context, network, address string) (net.Conn,
 		if len(resolved) == 0 {
 			return nil, &net.DNSError{Err: "no address for the host", Name: host, IsNotFound: true}
 		}
-		addrs = slices.Clone(resolved)
+		addrs = resolved
 		if a.randomize {
+			// The resolver's slice stays as it gave it: the shuffle works on a copy.
+			addrs = slices.Clone(resolved)
 			rand.Shuffle(len(addrs), func(i, j int) { addrs[i], addrs[j] = addrs[j], addrs[i] })
 		}
 	}

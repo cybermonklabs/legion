@@ -55,7 +55,7 @@ type CatchupClusterConfig struct {
 	SessionIDs []string
 	// NativeSessions are sessions of SessionIDs whose user the cluster also grants what a native
 	// session's connection reaches beyond catch-up (NativeSession). They stand in for the session
-	// grant the session-credentials work renders; with none, each session reaches catch-up alone.
+	// grant that the deployment renders; with none, each session reaches catch-up alone.
 	NativeSessions []NativeSession
 }
 
@@ -64,8 +64,8 @@ type CatchupClusterConfig struct {
 // direct get, send each context's role receipts and lease reads, subscribe to the session's
 // agent-stream control subject, and publish its sends into ENVOY_NOTIFICATIONS. The store account
 // exports what these reach as services (nativeServices, and each send subject), which the session
-// account imports, each as a same-name import. It stands in for the grant the session credentials
-// render.
+// account imports, each as a same-name import. It stands in for the session grant that the
+// deployment renders.
 type NativeSession struct {
 	SessionID string
 	// Contexts are the session's contexts the grant names.

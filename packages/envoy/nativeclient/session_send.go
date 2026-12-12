@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/publish"
@@ -43,13 +44,8 @@ import (
 // message.
 const ReasonEmpty publish.Reason = "empty"
 
-// unavailableRetry is the wait before a send may go again after a reservation that got no answer
-// it takes, and after a send the session had no connection for: the catch-up service's own retry
-// for an unavailable answer.
-const unavailableRetry = time.Duration(listenerwire.CatchupUnavailableRetryAfterMs) * time.Millisecond
-
-// errEnding is why a session that is ending suspends nothing and sends nothing.
-var errEnding = errors.New("nativeclient: the session is ending")
+// ErrEnding is the error of a Send or a Suspend on a session that is ending.
+var ErrEnding = errors.New("nativeclient: the session is ending")
 
 // Sent is what Send did with a send: the stream's answer, and the send's reservation.
 type Sent struct {
@@ -88,10 +84,14 @@ func (e *ReservationRefused) Error() string {
 // NewPublicationID draws the publication id of one logical send: 128 bits from the session's
 // random source (SessionConfig.Random) as 32 lowercase hexadecimal characters, a message id
 // (native.MsgIDPublicationID), by which its reservation and the stream's duplicate window both
-// know the send. The caller passes the same id to every retry of the send.
+// know the send. The caller passes the same id to every retry of the send. Draws on several
+// goroutines read the source one at a time.
 func (s *Session) NewPublicationID() (native.PublicationID, error) {
 	var drawn [16]byte
-	if _, err := io.ReadFull(s.random, drawn[:]); err != nil {
+	s.randomMu.Lock()
+	_, err := io.ReadFull(s.random, drawn[:])
+	s.randomMu.Unlock()
+	if err != nil {
 		return native.PublicationID{}, fmt.Errorf("nativeclient: draw a publication id: %w", err)
 	}
 	return native.MsgIDPublicationID(hex.EncodeToString(drawn[:])), nil
@@ -105,7 +105,7 @@ func (s *Session) NewPublicationID() (native.PublicationID, error) {
 // for an id that is not one NewPublicationID draws (ReasonPublicationID), an envelope that does
 // not validate or names another topic (ReasonEnvelope), one with no body (ReasonEmpty) or a body
 // past the source admission limit (ReasonTooLarge), an *Unavailable or *ReservationRefused for its
-// reservation, and ErrClosed or errEnding for a session that sends no more. A failed publish of a
+// reservation, and ErrClosed or ErrEnding for a session that sends no more. A failed publish of a
 // counted send still returns its reservation in Sent. ctx bounds the reservation and the publish;
 // the settle runs within the session's life and StoreAnswer, so a caller that stops waiting still
 // settles what it reserved.
@@ -162,48 +162,40 @@ func (s *Session) sendLink(ctx context.Context) (sendOn, error) {
 		on  sendOn
 		err error
 	}
-	got := make(chan taken, 1)
-	if !s.post(func() {
+	t, err := onLoop(s, ctx, func() taken {
 		if s.ending {
-			got <- taken{err: errEnding}
-			return
+			return taken{err: ErrEnding}
 		}
 		c := s.contexts[s.current]
-		got <- taken{on: sendOn{cid: c.id, link: c.link}}
-	}) {
-		return sendOn{}, ErrClosed
+		return taken{on: sendOn{cid: c.id, link: c.link}}
+	})
+	switch {
+	case err != nil:
+		return sendOn{}, err
+	case t.err == nil && t.on.link == nil:
+		return sendOn{}, &Unavailable{RetryAfter: DefaultRetry, Err: errNotConnected}
 	}
-	select {
-	case t := <-got:
-		if t.err == nil && t.on.link == nil {
-			t.err = &Unavailable{RetryAfter: unavailableRetry, Err: errNotConnected}
-		}
-		return t.on, t.err
-	case <-s.done:
-		return sendOn{}, ErrClosed
-	case <-ctx.Done():
-		return sendOn{}, ctx.Err()
-	}
+	return t.on, t.err
 }
 
 // reserve reserves the send of publicationID, whose envelope source is source, with the catch-up
 // service on on's connection, and reports whether the reservation charged the sender's budget.
 func (s *Session) reserve(ctx context.Context, on sendOn, publicationID, source string) (bool, error) {
-	requestID := newRequestID()
+	requestID := id.New()
 	answer, err := serviceRequest(s, ctx, on, listenerwire.CatchupVerbReserve,
 		listenerwire.CatchupReserveRequest{RequestID: requestID, PublicationID: publicationID, Source: source},
 		requestID, func(a listenerwire.CatchupReserveAnswer) string { return a.RequestID })
 	if err != nil {
-		return false, &Unavailable{RetryAfter: unavailableRetry, Err: err}
+		return false, &Unavailable{RetryAfter: DefaultRetry, Err: err}
 	}
 	switch ref := answer.Refusal; {
 	case ref != nil && ref.Code == listenerwire.CatchupRefusalUnavailable:
 		// The catch-up decoder takes an unavailable refusal only with its retry_after_ms.
-		return false, &Unavailable{RetryAfter: time.Duration(*ref.RetryAfterMs) * time.Millisecond, Err: errors.New("the catch-up service answered the reservation unavailable")}
+		return false, &Unavailable{RetryAfter: retryWait(*ref.RetryAfterMs), Err: errors.New("the catch-up service answered the reservation unavailable")}
 	case ref != nil:
 		return false, &ReservationRefused{Refusal: *ref}
 	case answer.Result == nil:
-		return false, &Unavailable{RetryAfter: unavailableRetry, Err: errors.New("the reservation's answer holds no result")}
+		return false, &Unavailable{RetryAfter: DefaultRetry, Err: errors.New("the reservation's answer holds no result")}
 	}
 	return answer.Result.Counted, nil
 }
@@ -212,7 +204,7 @@ func (s *Session) reserve(ctx context.Context, on sendOn, publicationID, source 
 // whether the catch-up service answered it and whether it gave the charge back. A settle that
 // fails is counted, and the charge stays spent.
 func (s *Session) settle(on sendOn, publicationID string, outcome listenerwire.CatchupSettleOutcome) (settled, refunded bool) {
-	requestID := newRequestID()
+	requestID := id.New()
 	answer, err := serviceRequest(s, s.ctx, on, listenerwire.CatchupVerbSettle,
 		listenerwire.CatchupSettleRequest{RequestID: requestID, PublicationID: publicationID, Outcome: outcome},
 		requestID, func(a listenerwire.CatchupSettleAnswer) string { return a.RequestID })

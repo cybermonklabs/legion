@@ -3,7 +3,6 @@ package nativeclient
 import (
 	"encoding/json"
 	"errors"
-	"slices"
 	"strings"
 	"time"
 
@@ -76,7 +75,7 @@ func (m *Machine) disconnect(c *contextState) {
 }
 
 // take applies the frame-acceptance rule to one live message, and buffers the frame it takes.
-func (m *Machine) take(c *contextState, now time.Time, header map[string][]string, data []byte) {
+func (m *Machine) take(c *contextState, header map[string][]string, data []byte) {
 	f, err := native.DecodeFrame(header)
 	if err != nil {
 		detail := err.Error()
@@ -93,7 +92,7 @@ func (m *Machine) take(c *contextState, now time.Time, header map[string][]strin
 		}
 	}
 	if f.Mailbox == native.MailboxKindRole {
-		m.takeRole(c, now, f, data, size)
+		m.takeRole(c, f, data, size)
 		return
 	}
 	// A session mailbox the context may read is its own or another of its session, which a
@@ -118,15 +117,13 @@ func (m *Machine) take(c *contextState, now time.Time, header map[string][]strin
 			e.copy.Replay = replay
 		}
 	}
-	if c.frames+1 > m.bufferFrames || c.bytes+e.size > m.bufferBytes {
-		m.overflow(c, now)
+	if m.overBound(&c.frameBuffer, e.size) {
+		m.overflow(c)
 		return
 	}
 	c.arrivals++
 	e.arrived = c.arrivals
-	c.buf = append(c.buf, e)
-	c.frames++
-	c.bytes += e.size
+	c.push(e)
 }
 
 // replayOf is the operator identity of frame f, whose header is header, when it is a frame of an
@@ -180,7 +177,7 @@ func (m *Machine) decodeCopy(f *native.Frame, data []byte) (*Copy, *deadLetter) 
 
 // overflow discards the buffer's volatile copies, the frame that would pass its bound among them,
 // and reads again from the context's position: the stored mailbox still holds every copy.
-func (m *Machine) overflow(c *contextState, now time.Time) {
+func (m *Machine) overflow(c *contextState) {
 	kept := c.buf[:0]
 	for _, e := range c.buf {
 		if e.gap != nil {
@@ -199,7 +196,7 @@ func (m *Machine) overflow(c *contextState, now time.Time) {
 			m.closeAttempt(c)
 		}
 	}
-	m.startRead(c, now)
+	m.startRead(c)
 }
 
 // route moves the waiting frames whose identity is decided, in arrival order, to the work they
@@ -241,7 +238,7 @@ func (m *Machine) route(c *contextState, now time.Time) {
 			i++
 			continue
 		}
-		m.remove(c, i)
+		c.remove(i)
 	}
 }
 
@@ -277,7 +274,7 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 		}
 		if e.arrived <= sentAt {
 			m.count(c, CountWrongIdentity, e.frame.MailboxStreamID)
-			m.remove(c, i)
+			c.remove(i)
 			continue
 		}
 		e.state = entryWaiting
@@ -327,29 +324,10 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64, restored *ui
 func (m *Machine) dropGapEntries(c *contextState) {
 	for i := 0; i < len(c.buf); {
 		if c.buf[i].gap != nil {
-			m.remove(c, i)
+			c.remove(i)
 			continue
 		}
 		i++
 	}
 	c.gapQueued = false
-}
-
-// remove takes entry i out of the buffer.
-func (m *Machine) remove(c *contextState, i int) {
-	if e := c.buf[i]; e.gap == nil {
-		c.frames--
-		c.bytes -= e.size
-	}
-	c.buf = slices.Delete(c.buf, i, i+1)
-}
-
-// first is the index of the first buffered entry in state s, or -1.
-func (c *contextState) first(s entryState) int {
-	for i, e := range c.buf {
-		if e.state == s {
-			return i
-		}
-	}
-	return -1
 }

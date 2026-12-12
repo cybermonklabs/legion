@@ -380,7 +380,7 @@ func TestASuspensionSendsNoRetirement(t *testing.T) {
 
 // pendingRecovery is a session of four contexts, A (the rig's), B, C and D, set up for an end
 // while recovery is pending: B and C each have a tail check in flight, and D's tail check
-// answered retired, so D's registration again is owed, and D's connection is lost. It returns the
+// answered unknown, so D's registration again is owed, and D's connection is lost. It returns the
 // rig, the contexts in order, and B's and C's tail requests.
 func pendingRecovery(t *testing.T) (r *rig, a, b, c, d, tailB, tailC string) {
 	t.Helper()
@@ -392,9 +392,7 @@ func pendingRecovery(t *testing.T) (r *rig, a, b, c, d, tailB, tailC string) {
 		return one[nativeclient.SendTail](t, r.step(nativeclient.TimerFired{Now: beat, Timer: nativeclient.Timer{Kind: nativeclient.TimerHeartbeat, Context: ctx}})).Request.RequestID
 	}
 	tailB, tailC = tailOf(b), tailOf(c)
-	one[nativeclient.SendRegistration](t, r.step(nativeclient.TailAnswer{Now: r.now, Context: d, Answer: listenerwire.CatchupTailAnswer{
-		RequestID: tailOf(d), Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnknown},
-	}}))
+	one[nativeclient.SendRegistration](t, r.gone(d, tailOf(d), listenerwire.CatchupRefusalUnknown))
 	r.step(nativeclient.Disconnected{Now: r.now, Context: d})
 	return r, a, b, c, d, tailB, tailC
 }
@@ -464,11 +462,7 @@ func TestNoRegistrationGoesDuringOrAfterTheSessionEnd(t *testing.T) {
 		after := r.gone(c, tailC, listenerwire.CatchupRefusalUnknown)
 		after = append(after, r.step(nativeclient.Subscribed{Now: r.now, Context: d})...)
 		after = append(after, r.fire(nativeclient.TimerRegistration, r.now.Add(time.Hour))...)
-		for _, reason := range counts(after) {
-			if reason != nativeclient.CountSessionEnded {
-				t.Fatalf("after the end: counts %q, want session_ended alone", counts(after))
-			}
-		}
+		wantCounts(t, after, nativeclient.CountSessionEnded, nativeclient.CountSessionEnded, nativeclient.CountSessionEnded)
 		none[nativeclient.SendRegistration](t, append(during, after...))
 		none[nativeclient.Deliver](t, during)
 		none[nativeclient.ReportGap](t, during)

@@ -10,10 +10,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// The frames the replay hands the machine, each built from the contract's own header builders as
-// the machine's own tests build them: a stored copy's header from native.BuildFanoutCopyHeader,
-// a marker's from the headers fan-out stores on it, a republished frame from the stored header
-// with the headers NATS adds on a republish, and a catch-up frame from native.BuildServiceFrame.
+// The frames the replay hands the machine, built as the machine's own tests build them: a stored
+// copy's header from the contract's native.BuildFanoutCopyHeader, a marker's as a hand-written map
+// of the headers a marker frame carries (without the writer's own lines
+// native.BuildFanoutMarkerHeader adds), a republished frame from the stored header with the headers
+// NATS adds on a republish, and a catch-up frame from native.BuildServiceFrame.
 
 const (
 	// sourceStream is ENVOY_NOTIFICATIONS' identity. The model's restores of it lose records but
@@ -84,7 +85,7 @@ func storedHeader(m *modelState, it mailboxItem, mailbox, stream string, context
 			native.HeaderMarker:          {native.MarkerRebuildComplete},
 			native.HeaderMailboxStreamID: {stream},
 		}, nil, nil
-	case "stream_replaced", "repository_withheld":
+	case native.GapKindStreamReplaced, native.GapKindRepositoryWithheld:
 		return map[string][]string{
 			native.HeaderNatsTTL:         {native.FanoutCopyTTL},
 			native.HeaderMarker:          {native.MarkerGap},

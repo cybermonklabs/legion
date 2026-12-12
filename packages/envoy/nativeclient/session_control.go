@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"unicode/utf8"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 )
 
 // The session's agent-stream control subject (contracts.AgentStreamControlSubject) carries
@@ -68,11 +68,11 @@ func decodeControl(msg *nats.Msg) (AgentStreamControl, error) {
 	}
 	switch c.Kind {
 	case ControlHistory:
-		if json.Unmarshal(fields["before"], &c.Before) != nil || c.Before == "" || len(c.Before) > contracts.AgentStreamHistoryCursorBytes {
+		if json.Unmarshal(fields["before"], &c.Before) != nil || !agentstream.ValidHistoryCursor(c.Before) {
 			return AgentStreamControl{}, errors.New("a history control whose cursor is no string of 1 to the cursor bound's bytes")
 		}
 	case ControlInterrupt:
-		if json.Unmarshal(fields["turnId"], &c.TurnID) != nil || c.TurnID == "" || utf8.RuneCountInString(c.TurnID) > contracts.AgentStreamTurnIDChars {
+		if json.Unmarshal(fields["turnId"], &c.TurnID) != nil || !agentstream.ValidTurnID(c.TurnID) {
 			return AgentStreamControl{}, errors.New("an interrupt control whose turn id is no string of 1 to the turn id bound's characters")
 		}
 	}
@@ -92,9 +92,9 @@ func (s *Session) control(c *contextLink, msg *nats.Msg) {
 		return
 	}
 	l, reply := c.link, msg.Reply
-	s.goTask(func() {
+	s.tasks.Go(func() {
 		answer, err := s.host.AgentStream(s.ctx, control)
-		if err != nil || reply == "" || control.Kind == ControlWatch {
+		if err != nil || control.Kind == ControlWatch {
 			return
 		}
 		if err := l.Publish(&nats.Msg{Subject: reply, Data: answer}); err != nil {

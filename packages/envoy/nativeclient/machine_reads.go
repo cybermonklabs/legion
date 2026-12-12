@@ -62,13 +62,13 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 	case !c.registered:
 		// The registration's answer starts the read.
 	case c.replacing != "" || t.purpose == tailConnect:
-		m.startRead(c, now)
+		m.startRead(c)
 	case t.purpose != tailHeartbeat:
 		// A frame's identity check that found the held identity current.
 	case r.TailSeq > c.pos.ReadSeq || m.retentionDue(c):
 		// Mail above the cursor that no live frame brought, a lost last republish among it, or a
 		// watermark old enough for a retention gap.
-		m.startRead(c, now)
+		m.startRead(c)
 	default:
 		// The tail check is a read that found nothing above the cursor.
 		m.watermark(c, r.TailSeq, r.TailAt)
@@ -79,22 +79,17 @@ func (m *Machine) tailAnswer(c *contextState, now time.Time, ans listenerwire.Ca
 // tailRefused takes a tail request's refusal: a context retired or unknown registers again, and a
 // busy service is asked again after its interval.
 func (m *Machine) tailRefused(c *contextState, now time.Time, t *tailRequest, ref *listenerwire.CatchupRefusal) {
-	retry := &tailRequest{purpose: t.purpose}
 	switch {
 	case ref != nil && (ref.Code == listenerwire.CatchupRefusalRetired || ref.Code == listenerwire.CatchupRefusalUnknown):
 		m.contextGone(c, now, ref)
-	case ref != nil && retryable(ref.Code):
-		c.tail = retry
-		m.arm(c, TimerTail, now.Add(m.retryAfter(ref)))
 	default:
-		m.count(c, CountRefusal, refusalCode(ref))
-		c.tail = retry
-		m.arm(c, TimerTail, now.Add(m.periods.Heartbeat))
+		c.tail = &tailRequest{purpose: t.purpose}
+		m.arm(c, TimerTail, now.Add(m.refusalWait(c, ref)))
 	}
 }
 
 // startRead wants a catch-up read; sendRead sends it once the context can take its frames.
-func (m *Machine) startRead(c *contextState, now time.Time) {
+func (m *Machine) startRead(c *contextState) {
 	if c.reading {
 		return
 	}
@@ -156,14 +151,9 @@ func (m *Machine) catchupAnswer(c *contextState, now time.Time, ans listenerwire
 	case ref != nil && (ref.Code == listenerwire.CatchupRefusalRetired || ref.Code == listenerwire.CatchupRefusalUnknown):
 		m.contextGone(c, now, ref)
 		return
-	case ref != nil && retryable(ref.Code):
-		c.readHold = true
-		m.arm(c, TimerCatchup, now.Add(m.retryAfter(ref)))
-		return
 	case ref != nil || r == nil:
-		m.count(c, CountRefusal, refusalCode(ref))
 		c.readHold = true
-		m.arm(c, TimerCatchup, now.Add(m.periods.Heartbeat))
+		m.arm(c, TimerCatchup, now.Add(m.refusalWait(c, ref)))
 		return
 	}
 	m.seeServiceTime(c, r.TailAt)
@@ -247,7 +237,7 @@ func (m *Machine) seeServiceTime(c *contextState, at time.Time) {
 // register sends the context's registration, again under its request id when it is a retry. No
 // registration goes at the session's end or after, nor for a context a scope change stops.
 func (m *Machine) register(c *contextState, now time.Time) {
-	if m.ending || c.leaving {
+	if m.ending || c.leaving() {
 		return
 	}
 	if c.reg == nil {
@@ -277,15 +267,10 @@ func (m *Machine) registrationAnswer(c *contextState, now time.Time, ans listene
 	g.pending = false
 	m.disarm(c, TimerRegistration)
 	ref, r := ans.Refusal, ans.Result
-	switch {
-	case ref != nil && retryable(ref.Code):
-		// transfer_pending, unavailable and rate_limited: the same registration again after its
-		// interval, with no gap and no delivery.
-		m.arm(c, TimerRegistration, now.Add(m.retryAfter(ref)))
-		return
-	case ref != nil || r == nil:
-		m.count(c, CountRefusal, refusalCode(ref))
-		m.arm(c, TimerRegistration, now.Add(m.periods.Heartbeat))
+	if ref != nil || r == nil {
+		// transfer_pending, unavailable and rate_limited ask for the same registration again after
+		// their interval, with no gap and no delivery.
+		m.arm(c, TimerRegistration, now.Add(m.refusalWait(c, ref)))
 		return
 	}
 	c.reg = nil
@@ -324,7 +309,7 @@ func (m *Machine) admit(c *contextState, now time.Time, r *listenerwire.CatchupR
 		}
 		m.sendTail(c, now, purpose)
 	}
-	m.startRead(c, now)
+	m.startRead(c)
 }
 
 // contextGone takes a retired or unknown context: it reports the gap, context_retired from the
@@ -347,7 +332,7 @@ func (m *Machine) contextGone(c *contextState, now time.Time, ref *listenerwire.
 	for i := 0; i < len(c.buf); {
 		if e := c.buf[i]; e.state == entryChained && e.gap == nil {
 			m.count(c, CountStaleFrame, e.frame.CatchupRequestID)
-			m.remove(c, i)
+			c.remove(i)
 			continue
 		}
 		i++
@@ -356,7 +341,7 @@ func (m *Machine) contextGone(c *contextState, now time.Time, ref *listenerwire.
 	c.attempt = nil
 	c.readHold = false
 	m.disarm(c, TimerCatchup)
-	m.startRead(c, now)
+	m.startRead(c)
 	m.register(c, now)
 }
 
@@ -407,6 +392,17 @@ func retryable(code listenerwire.CatchupRefusalCode) bool {
 		return true
 	}
 	return false
+}
+
+// refusalWait is the wait before a request the service refused with ref goes again: the interval
+// a retry refusal asks for (retryAfter), and Periods.Heartbeat after any other refusal or an answer
+// with no result, which it counts.
+func (m *Machine) refusalWait(c *contextState, ref *listenerwire.CatchupRefusal) time.Duration {
+	if ref != nil && retryable(ref.Code) {
+		return m.retryAfter(ref)
+	}
+	m.count(c, CountRefusal, refusalCode(ref))
+	return m.periods.Heartbeat
 }
 
 func refusalCode(ref *listenerwire.CatchupRefusal) string {

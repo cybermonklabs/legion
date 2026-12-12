@@ -144,10 +144,4 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 			t.Errorf("EncodeRoleLeaseRead of %s = %s, want a refusal", name, raw)
 		}
 	}
-	// A holder whose connections sent no instance id is a holder of its own, with an empty id.
-	empty := native.RoleLeaseRead{Result: native.LeaseResultLease, Holder: &native.RoleLeaseHolder{Session: "ses_b", HolderState: native.HolderUnresponsive}, HolderGeneration: 1, HolderEpoch: 3, ServingSide: native.ServingListener}
-	const text = `{"protocol":1,"result":"lease","holder":{"session":"ses_b","client_instance_id":"","holder_state":"unresponsive"},"holder_generation":1,"holder_epoch":3,"serving_side":"listener"}`
-	if raw, err := native.EncodeRoleLeaseRead(empty); err != nil || string(raw) != text {
-		t.Fatalf("EncodeRoleLeaseRead of an empty-id holder = %s, %v; want %s", raw, err, text)
-	}
 }

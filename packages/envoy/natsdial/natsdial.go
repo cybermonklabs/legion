@@ -66,6 +66,7 @@
 package natsdial
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -177,12 +178,9 @@ func Connect(ctx context.Context, servers []string, plan Plan, opts Options) (*n
 	options.SkipHostLookup = true
 	options.RetryOnFailedConnect = false
 	options.Timeout = plan.DialBound
-	p := pass{plan: plan, options: options, servers: len(dialled), clock: opts.Clock, resolver: opts.Resolver, dialer: opts.Dialer}
-	if p.clock == nil {
-		p.clock = clock.Real()
-	}
-	if p.resolver == nil {
-		p.resolver = net.DefaultResolver
+	p := &pass{plan: plan, options: options, dialer: opts.Dialer,
+		clock:    cmp.Or[Clock](opts.Clock, clock.Real()),
+		resolver: cmp.Or[Resolver](opts.Resolver, net.DefaultResolver),
 	}
 	if p.dialer == nil {
 		p.dialer = &net.Dialer{}
@@ -190,12 +188,11 @@ func Connect(ctx context.Context, servers []string, plan Plan, opts Options) (*n
 	return p.run(ctx)
 }
 
-// pass is one Connect's dials: the plan, the nats.Options every dial starts from, and how many
-// servers they name.
+// pass is one Connect's dials: the plan, and the nats.Options every dial starts from, whose
+// Servers are the servers they name.
 type pass struct {
 	plan     Plan
 	options  nats.Options
-	servers  int
 	clock    Clock
 	resolver Resolver
 	dialer   Dialer
@@ -203,7 +200,7 @@ type pass struct {
 
 // run dials until a dial connects, the budget leaves no room for another, a failure dialling again
 // cannot cure comes, or ctx ends.
-func (p pass) run(ctx context.Context) (*nats.Conn, error) {
+func (p *pass) run(ctx context.Context) (*nats.Conn, error) {
 	end := p.clock.Now().Add(p.plan.PassBudget)
 	for {
 		if err := ctx.Err(); err != nil {
@@ -238,7 +235,7 @@ type connected struct {
 
 // dial is one dial under bound: nats.Connect through an attempt of its own, on a goroutine of its
 // own so that the bound, or the end of ctx, abandons it at once.
-func (p pass) dial(ctx context.Context, bound time.Duration) (*nats.Conn, error) {
+func (p *pass) dial(ctx context.Context, bound time.Duration) (*nats.Conn, error) {
 	bounded, cancel := p.clock.WithTimeout(ctx, bound)
 	defer cancel()
 	a := &attempt{ctx: bounded, resolver: p.resolver, dialer: p.dialer, randomize: !p.options.NoRandomize, clock: p.clock, bound: p.plan.DialBound}
@@ -278,10 +275,10 @@ func closeLate(done <-chan connected) {
 
 // failure is the pass's error for its last failure, err: NATS, the servers by their count, and
 // err's class (the package's doc), with err beneath it.
-func (p pass) failure(err error) error {
+func (p *pass) failure(err error) error {
 	at := "the server"
-	if p.servers > 1 {
-		at = fmt.Sprintf("the %d servers", p.servers)
+	if n := len(p.options.Servers); n > 1 {
+		at = fmt.Sprintf("the %d servers", n)
 	}
 	if !errors.Is(err, ErrBound) {
 		err = natsconn.ConnectionError(err)

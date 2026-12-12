@@ -63,7 +63,7 @@ Each property is a non-temporal invariant with no `stage`, so `simulate` samples
 | `quietFollowAfterTakeoverSeen` | witness | The new owner copied a message that only the quiet follow admits, and s1 holds it. |
 | `mergedViewSeen` | witness | N delivered, through its merged view, a copy only O's mailbox holds and O never handled. |
 | `tracesDecode` | hold, Go | [`TestEachOutcomeTraceDecodes`](../../../packages/envoy/modelreplay/deliverypromise/trace_test.go) generates one ITF trace of each outcome and decodes it through `modelreplay`'s reader. |
-| `clientMachineFollows` | hold, Go | [`TestTheClientMachineFollowsTheDeliveryPromiseModel`](../../../packages/envoy/modelreplay/nativeclient/replay_test.go) replays twelve traces of each trace module against `nativeclient`'s client state machine and compares, after each step, each context's client record and the session's `fate` with the machine's. |
+| `clientMachineFollows` | hold, Go | [`TestTheClientMachineFollowsTheDeliveryPromiseModel`](../../../packages/envoy/modelreplay/nativeclient/replay_test.go) replays twelve traces of each trace module against `nativeclient`'s client state machine and compares, after each step, each context's client record and the sessions' `fate` with the machine's. |
 
 ## Assumptions
 
@@ -122,6 +122,7 @@ Simulation at the `ci` seed reaches each fault's counterexample within the first
 A trace module starts from one profile and stops the system once a settled session holds a message with its outcome, then repeats that state, so the longest trace, which Quint writes, reached the outcome.
 The test checks that each state decodes, that the trace stops at a settled state holding the outcome and only repeats it afterwards, and that each `fate` entry names a session and a message of the decoded stream.
 Install the pinned Quint tools as [Tools](../README.md#tools) says, then run `go -C packages/envoy test -count=1 -run '^TestEachOutcomeTraceDecodes$' ./modelreplay/deliverypromise` from the repository root.
+[`TestTheClientMachineFollowsTheDeliveryPromiseModel`](../../../packages/envoy/modelreplay/nativeclient/replay_test.go) runs each trace module the same way, reads twelve traces of each, and replays every step against `nativeclient`'s client state machine; run it with `go -C packages/envoy test -count=1 -run '^TestTheClientMachineFollowsTheDeliveryPromiseModel$' ./modelreplay/nativeclient` from the repository root, the same Quint tools installed.
 
 ## Bounds
 

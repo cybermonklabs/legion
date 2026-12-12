@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -47,9 +48,9 @@ const (
 // liveToken is the session's token answer: a person's scope of INFRA.
 var liveToken = native.TokenAnswer{AdmissionProfile: "native", AdmissionProfileVersion: "1", Scope: "person", Projects: []string{"INFRA"}}
 
-// livePeriods are the machine's periods on the real cluster: none passes unless the test moves the
-// clock, but for Retry, which a test moves past.
-var livePeriods = nativeclient.Periods{Heartbeat: time.Hour, CatchupAnswer: 10 * time.Minute, Retry: time.Second, RoleAnswer: 10 * time.Second}
+// liveSendSubject is the session's own agent subject: the topic it follows, and the one subject
+// its grant lets it send on.
+var liveSendSubject = contracts.AgentSubject("INFRA", liveSession)
 
 // liveRig is a cluster as the file's doc says, the session's context, and what records the
 // sessions a test starts on it.
@@ -137,11 +138,11 @@ func (r *liveRig) position() uint64 {
 		SessionID:       liveSession,
 		ContextID:       r.ctx,
 		Kind:            listenerwire.CatchupContextRegistration,
-		RequestID:       nativeclient.NewRequestID(),
+		RequestID:       id.New(),
 		Scope:           liveToken.Scope,
 		ReadOnly:        liveToken.ReadOnly,
 		Projects:        liveToken.Projects,
-		Topics:          []string{"notifications.agent.INFRA." + liveSession},
+		Topics:          []string{liveSendSubject},
 		MailboxStreamID: r.writer.MailboxIdentity(),
 		TailSeq:         r.writer.MailboxTail(),
 		TailAt:          time.Now(),
@@ -184,7 +185,7 @@ func (r *liveRig) envelope(n int) []byte {
 		EventID:        fmt.Sprintf("live-event-%d", n),
 		Source:         "agent",
 		SourceEventID:  fmt.Sprintf("live-source-%d", n),
-		Topic:          "notifications.agent.INFRA." + liveSession,
+		Topic:          liveSendSubject,
 		DedupeKey:      fmt.Sprintf("live-dedupe-%d", n),
 		IssuedAt:       time.Now().Unix(),
 		PayloadSummary: fmt.Sprintf("live message %d", n),
@@ -201,7 +202,7 @@ func (r *liveRig) envelope(n int) []byte {
 func (r *liveRig) storedHeader(identity string, src uint64) map[string][]string {
 	r.t.Helper()
 	h, err := native.BuildFanoutCopyHeader(native.FanoutCopy{
-		SourceSubject:   "notifications.agent.INFRA." + liveSession,
+		SourceSubject:   liveSendSubject,
 		SourceStreamID:  "source-stream",
 		SourceSeq:       src,
 		Sender:          peerSession,
@@ -232,15 +233,15 @@ func (r *liveRig) startWith(servers []string, name string, configure func(*nativ
 	cfg := nativeclient.SessionConfig{
 		Session:         liveSession,
 		Token:           liveToken,
-		Topics:          []string{"notifications.agent.INFRA." + liveSession},
+		Topics:          []string{liveSendSubject},
 		Activated:       true,
 		Servers:         servers,
 		Plan:            natsdial.Plan{DialBound: 10 * time.Second, PassBudget: 30 * time.Second, RedialWait: time.Second},
 		NATS:            append(user.Options(r.t), nats.Name(name)),
-		Clock:           r.clock,
+		Clock:           nativeclient.AdaptClock(r.clock),
 		Host:            r.host,
 		Presence:        native.Presence{ClientInstanceID: liveInstance, Plugin: "nativeclient-live", PluginVersion: "1"},
-		Periods:         livePeriods,
+		Periods:         sessionPeriods,
 		PresencePeriod:  time.Hour,
 		ReconnectPeriod: 5 * time.Second,
 		OnCount:         r.counts.add,
@@ -287,17 +288,7 @@ func (r *liveRig) copies(n int) []uint64 {
 // countOf waits for the nth (from 1) count of reason, and returns it.
 func (r *liveRig) countOf(reason string, nth int) nativeclient.Count {
 	r.t.Helper()
-	return awaitRecorded(r.t, fmt.Sprintf("count %d of %s", nth, reason), r.counts, func(all []nativeclient.Count) (nativeclient.Count, bool) {
-		n := 0
-		for _, c := range all {
-			if c.Reason == reason {
-				if n++; n == nth {
-					return c, true
-				}
-			}
-		}
-		return nativeclient.Count{}, false
-	})
+	return awaitCount(r.t, r.counts, reason, nth)
 }
 
 // subscriptions is the subjects the cluster holds subscribed by the connection named name in the
@@ -360,7 +351,7 @@ func TestStartSubscribesOnlyItsThreeSubjectsAndTheServerRefusesNothing(t *testin
 	r.view(s, "the tail answer to hold the stream's identity", func(v nativeclient.ContextView) bool { return v.Held != "" })
 	live, control, prefix := r.subjects()
 	subs := r.subscriptions(name)
-	for _, want := range []string{live, control, prefix + ".>"} {
+	for _, want := range []string{live, control, prefix + ".*"} {
 		if !slices.Contains(subs, want) {
 			t.Fatalf("the session's connection holds %q, which lacks %s", subs, want)
 		}
@@ -374,11 +365,11 @@ func TestStartSubscribesOnlyItsThreeSubjectsAndTheServerRefusesNothing(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
+	kv, err := r.operator.KeyValue(testnats.Context(t), native.PresenceBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
 	entry := testwait.Until(t, "the session's presence in the bucket", func() (jetstream.KeyValueEntry, bool) {
-		kv, err := r.operator.KeyValue(testnats.Context(t), native.PresenceBucket)
-		if err != nil {
-			t.Fatal(err)
-		}
 		entry, err := kv.Get(testnats.Context(t), key)
 		return entry, err == nil
 	})
@@ -412,10 +403,10 @@ func TestLibsVFrameIdentityCase1ALiveFrameReachesTheHostOnlyAfterTheTailAnswer(t
 	live, _, _ := r.subjects()
 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
 	first, second := r.store(1), r.store(2)
-	r.view(s, "both live frames in the buffer", func(v nativeclient.ContextView) bool {
+	v := r.view(s, "both live frames in the buffer", func(v nativeclient.ContextView) bool {
 		return slices.Equal(v.Live, []uint64{first, second})
 	})
-	if v, _ := s.View(testwait.Context(t)); v.Held != "" {
+	if v.Held != "" {
 		t.Fatalf("the session holds identity %s with its tail request held back", v.Held)
 	}
 	if calls := r.host.calls.all(); len(calls) != 0 {
@@ -465,7 +456,7 @@ func TestACatchupReadDeliversInOrderAndWritesThePositionByCompareAndSet(t *testi
 		t.Fatalf("the conflict names %q, want the revision the session held, %d", c.Detail, read.Revision)
 	}
 	read = testwait.Until(t, "the fourth copy's position", func() (nativeclient.PositionRead, bool) {
-		r.clock.Advance(livePeriods.Retry)
+		r.clock.Advance(sessionPeriods.Retry)
 		read, err := nativeclient.ReadPosition(testnats.Context(t), reader, liveSession, r.ctx)
 		if err != nil {
 			t.Fatalf("read the position: %v", err)
@@ -505,8 +496,8 @@ func TestLibsVFrameIdentityCase2AReconnectSubscribesAgainAndReadsTheTailAgain(t 
 	live, control, prefix := r.subjects()
 	r.cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, live)
 	seq := r.store(1)
-	r.view(s, "the copy's live frame in the buffer", func(v nativeclient.ContextView) bool { return slices.Equal(v.Live, []uint64{seq}) })
-	if v, _ := s.View(testwait.Context(t)); v.Held != "" {
+	v := r.view(s, "the copy's live frame in the buffer", func(v nativeclient.ContextView) bool { return slices.Equal(v.Live, []uint64{seq}) })
+	if v.Held != "" {
 		t.Fatalf("the session holds identity %s with its second tail request held back", v.Held)
 	}
 	if calls := r.host.calls.all(); len(calls) != 0 {
@@ -526,8 +517,9 @@ func TestLibsVFrameIdentityCase2AReconnectSubscribesAgainAndReadsTheTailAgain(t 
 	if tails != 2 {
 		t.Fatalf("the session sent %d tail requests, want one on each connection", tails)
 	}
-	for _, want := range []string{live, control, prefix + ".>"} {
-		if !slices.Contains(r.subscriptions(name), want) {
+	subs := r.subscriptions(name)
+	for _, want := range []string{live, control, prefix + ".*"} {
+		if !slices.Contains(subs, want) {
 			t.Fatalf("the new connection lacks %s", want)
 		}
 	}
@@ -616,27 +608,15 @@ func TestEndSessionRetiresTheContextAndReportsEachAnswer(t *testing.T) {
 	}
 
 	s := r.start(r.cluster.URLs(), "nativeclient-"+t.Name())
-	type ended struct {
-		report nativeclient.EndReport
-		err    error
-	}
-	done := make(chan ended, 1)
-	go func() {
-		report, err := s.EndSession(testwait.Context(t))
-		done <- ended{report, err}
-	}()
+	done := endOf(t, s)
 	testwait.Until(t, "the retirement asked again", func() (int, bool) {
 		n := len(requests.all())
 		if n < 2 {
-			r.clock.Advance(livePeriods.Retry)
+			r.clock.Advance(sessionPeriods.Retry)
 		}
 		return n, n >= 2
 	})
-	got := testwait.Receive(t, "the session's end", done)
-	if got.err != nil {
-		t.Fatalf("EndSession: %v", got.err)
-	}
-	reports := got.report.Retirements
+	reports := endedWell(t, testwait.Receive(t, "the session's end", done)).Retirements
 	if len(reports) != 2 || reports[0].Answer.Refusal == nil || reports[0].Answer.Refusal.Code != listenerwire.CatchupRefusalUnavailable || reports[1].Answer.Result == nil || reports[1].SentAt.Before(reports[0].AnsweredAt) {
 		t.Fatalf("the end reported %+v, want the unavailable answer, then the retry's result", reports)
 	}
@@ -747,24 +727,11 @@ func contextOf(t *testing.T, projects ...string) string {
 // moveTo moves session s to the context of a person's scope of projects, and returns its id.
 func (r *liveRig) moveTo(s *nativeclient.Session, projects ...string) string {
 	r.t.Helper()
-	ctx, err := s.ChangeScope(testwait.Context(r.t), tokenOf(projects...), []string{"notifications.agent.INFRA." + liveSession})
+	ctx, err := s.ChangeScope(testwait.Context(r.t), tokenOf(projects...), []string{liveSendSubject})
 	if err != nil {
 		r.t.Fatalf("change the session's scope to %q: %v", projects, err)
 	}
 	return ctx
-}
-
-// endOf ends session s on a goroutine of its own, and returns where its report comes.
-func endOf(t *testing.T, s *nativeclient.Session) <-chan nativeclient.EndReport {
-	reports := make(chan nativeclient.EndReport, 1)
-	go func() {
-		report, err := s.EndSession(testwait.Context(t))
-		if err != nil {
-			t.Errorf("EndSession: %v", err)
-		}
-		reports <- report
-	}()
-	return reports
 }
 
 // publishedOf is how many publishes on subject subjects, as the proxy read them, holds.
@@ -782,7 +749,7 @@ func publishedOf(subjects []string, subject string) int {
 func (r *liveRig) tailOf(ctx string) listenerwire.CatchupTailAnswer {
 	r.t.Helper()
 	conn := r.cluster.Connect(r.t, 2, r.cluster.Session(r.t, liveSession, ctx))
-	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailRequest{RequestID: nativeclient.NewRequestID()})
+	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailRequest{RequestID: id.New()})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -815,7 +782,7 @@ func TestLibsVSendDialTheEndRetiresThreeContextsAtOnce(t *testing.T) {
 	s := r.start([]string{proxy.URL()}, "nativeclient-"+t.Name())
 	r.moveTo(s, "DOCS", "INFRA")
 	r.moveTo(s, "DOCS")
-	report := testwait.Receive(t, "the session's end", endOf(t, s))
+	report := endedWell(t, testwait.Receive(t, "the session's end", endOf(t, s)))
 	reported := map[string]listenerwire.CatchupRetireAnswer{}
 	var firstAnswer time.Time
 	for _, rt := range report.Retirements {
@@ -864,7 +831,7 @@ func TestLibsVSendDialAFailedRetirementIsReportedAndTheEndCloses(t *testing.T) {
 	proxy.Withhold(serviceSubject(t, listenerwire.CatchupVerbRegister, moved), "")
 	s := r.start([]string{proxy.URL()}, "nativeclient-"+t.Name())
 	r.moveTo(s, "DOCS")
-	report := testwait.Receive(t, "the session's end", endOf(t, s))
+	report := endedWell(t, testwait.Receive(t, "the session's end", endOf(t, s)))
 	answers := map[string]listenerwire.CatchupRetireAnswer{}
 	for _, rt := range report.Retirements {
 		answers[rt.Context] = rt.Answer
@@ -912,15 +879,15 @@ func TestLibsVSendDialNoRegistrationDuringTheEndAfterRetiredAndUnknownTailAnswer
 			testwait.Receive(t, "the retirement held back", retire.Held())
 			if code == listenerwire.CatchupRefusalRetired {
 				r.writer.ContextRecord(listenerwire.CatchupContextRecord{
-					SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRetirement, RequestID: nativeclient.NewRequestID(),
-					Scope: liveToken.Scope, Projects: liveToken.Projects, Topics: []string{"notifications.agent.INFRA." + liveSession}, RegistrationSeq: &r.registration,
+					SessionID: liveSession, ContextID: r.ctx, Kind: listenerwire.CatchupContextRetirement, RequestID: id.New(),
+					Scope: liveToken.Scope, Projects: liveToken.Projects, Topics: []string{liveSendSubject}, RegistrationSeq: &r.registration,
 					MailboxStreamID: r.writer.MailboxIdentity(), TailSeq: r.writer.MailboxTail(), TailAt: time.Now(),
 				})
 			}
 			tail.Release()
 			r.view(s, "the "+string(code)+" tail answer taken", func(v nativeclient.ContextView) bool { return !v.Registered })
 			retire.Release()
-			report := testwait.Receive(t, "the session's end", reports)
+			report := endedWell(t, testwait.Receive(t, "the session's end", reports))
 			if len(report.Retirements) != 1 {
 				t.Fatalf("the end reported %+v, want the context's answer", report.Retirements)
 			}

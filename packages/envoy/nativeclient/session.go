@@ -1,6 +1,7 @@
 package nativeclient
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsdial"
 )
@@ -37,11 +39,12 @@ import (
 // nats.go: the session dials again after its ReconnectPeriod, subscribes again and tells the
 // machine, which reads its tail again.
 //
-// Before it subscribes, the session reads the context's position by the exact-key direct get
+// Before it subscribes, Start reads its context's position by the exact-key direct get
 // (readPosition) and confirms it at the stream's leader by writing the same value again by a
 // compare-and-set on the revision it read; a refusal there means another revision is newer, and
-// it reads again. Every later position write is a compare-and-set on the revision the session
-// holds (positions.UpdateNative), and a refusal there reads the key again too.
+// it reads again. A scope change's new context starts at revision 0, the revision of a key that
+// holds nothing. Every later position write is a compare-and-set on the revision the session holds
+// (positions.UpdateNative), and a refusal there reads the key again too.
 
 // The defaults of a SessionConfig's own periods.
 const (
@@ -97,15 +100,29 @@ var ErrClosed = errors.New("nativeclient: the session is closed")
 // errNotConnected is why a request does not go out while its context has no connection.
 var errNotConnected = errors.New("the context has no connection")
 
-// Clock is the part of the module's clock (internal/clock) a session reads and waits on, with
-// that interface's signatures, so its Real and a test's clocktest.Fake both fit: Now stamps each
-// input, AfterFunc arms each timer of the machine and each of the session's own periods, and Sleep
-// and WithTimeout bound each dial (natsdial.Clock) and each wait on the connection.
+// Clock is what a session reads and waits on: Now stamps each input, AfterFunc arms each timer of
+// the machine and each of the session's own periods, and Sleep and WithTimeout bound each dial
+// (natsdial.Clock) and each wait on the connection. A caller implements it with a ClockTimer of
+// its own, or leaves SessionConfig.Clock nil for the wall clock.
 type Clock interface {
 	Now() time.Time
-	AfterFunc(d time.Duration, f func()) clock.Timer
+	AfterFunc(d time.Duration, f func()) ClockTimer
 	Sleep(ctx context.Context, d time.Duration) error
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
+}
+
+// ClockTimer is a timer armed on a session's Clock (Clock.AfterFunc): Stop stops it, and reports
+// whether it stopped it before it fired.
+type ClockTimer interface {
+	Stop() bool
+}
+
+// moduleClock is a clock of the module's (internal/clock), clock.Real or a test's
+// clocktest.Fake, as a Clock: its AfterFunc returns the module's own Timer.
+type moduleClock struct{ clock.Clock }
+
+func (c moduleClock) AfterFunc(d time.Duration, f func()) ClockTimer {
+	return c.Clock.AfterFunc(d, f)
 }
 
 // Host is the session's host: the agent host whose durable record holds each message and gap it
@@ -141,7 +158,9 @@ type SessionConfig struct {
 	// Activated says the context's activation point is 0: it was registered when its session
 	// started and has had no registration since (ContextConfig.Activated).
 	Activated bool
-	// Roles are the role leases the context holds, as their claim answers name them.
+	// Roles are the role leases the context holds, as their claim answers name them. Start refuses
+	// any: the ordered role read that brings a held role's mailbox has no contract yet, so role
+	// delivery waits for the role catch-up contract.
 	Roles []HeldRole
 
 	// Servers are the NATS server URLs, which the session dials through natsdial under Plan, with
@@ -179,7 +198,8 @@ type SessionConfig struct {
 	// whose body is larger is refused before anything is sent (Send). Zero is the largest message
 	// the server takes from the connection, the limit of a stream that sets none.
 	SourceLimit int64
-	// Random is the source of each send's publication id (NewPublicationID). nil is crypto/rand.
+	// Random is the source of each send's publication id (NewPublicationID), which the session
+	// reads one id at a time under a lock of its own. nil is crypto/rand.
 	Random io.Reader
 
 	// Retention, BufferFrames and BufferBytes are the machine's (Config).
@@ -213,8 +233,10 @@ type Session struct {
 	reconnectPeriod time.Duration
 	storeAnswer     time.Duration
 	sourceLimit     int64
-	random          io.Reader
-	dial            dialFunc
+	// randomMu guards random, which NewPublicationID reads on any goroutine.
+	randomMu sync.Mutex
+	random   io.Reader
+	dial     dialFunc
 	// controlSubject is the session's agent-stream control subject.
 	controlSubject string
 
@@ -235,7 +257,7 @@ type Session struct {
 	contexts      map[string]*contextLink
 	timers        map[Timer]*armedTimer
 	armed         uint64
-	presenceTimer clock.Timer
+	presenceTimer ClockTimer
 	presenceBusy  bool
 	ending        bool
 	stopped       bool
@@ -245,7 +267,9 @@ type Session struct {
 
 // contextLink is one context's connection and what rides on it.
 type contextLink struct {
-	id, live, replyPrefix string
+	// id is the context, live its live subject, and replyStem its reply prefix with the dot that
+	// each reply subject under it begins with.
+	id, live, replyStem string
 	// link is the connection, nil while there is none, of generation gen; lost is the newest
 	// generation whose loss its link reported, dialing says a dial pass is under way, and
 	// reconnect is the timer of the next.
@@ -253,7 +277,7 @@ type contextLink struct {
 	gen       uint64
 	lost      uint64
 	dialing   bool
-	reconnect clock.Timer
+	reconnect ClockTimer
 	// revision is the revision of the context's position key the session holds.
 	revision uint64
 	// pending is each request in flight by its reply token, and slots the token of each slot's.
@@ -263,7 +287,7 @@ type contextLink struct {
 
 // armedTimer is one timer the machine armed, armed on the clock under its arm number.
 type armedTimer struct {
-	timer clock.Timer
+	timer ClockTimer
 	arm   uint64
 }
 
@@ -271,10 +295,7 @@ type armedTimer struct {
 // position, subscribes, and hands the confirmed subscription to the machine, whose effects the
 // session then carries out until EndSession, Suspend or Close. ctx bounds the start alone.
 func Start(ctx context.Context, cfg SessionConfig) (*Session, error) {
-	clk := cfg.Clock
-	if clk == nil {
-		clk = clock.Real()
-	}
+	clk := cmp.Or[Clock](cfg.Clock, moduleClock{clock.Real()})
 	return start(ctx, cfg, clk, dialNATS(&cfg, clk))
 }
 
@@ -314,7 +335,7 @@ func start(ctx context.Context, cfg SessionConfig, clk Clock, dial dialFunc) (*S
 		Retention:    cfg.Retention,
 		BufferFrames: cfg.BufferFrames,
 		BufferBytes:  cfg.BufferBytes,
-		NewRequestID: newRequestID,
+		NewRequestID: id.New,
 	})
 	if err == nil {
 		err = s.subscribe(ctx, c, l)
@@ -340,15 +361,16 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 	if cfg.Host == nil {
 		return nil, errors.New("nativeclient: SessionConfig.Host is nil")
 	}
+	if len(cfg.Roles) > 0 {
+		return nil, errors.New("nativeclient: SessionConfig.Roles: role delivery waits for the role catch-up contract, which declares the ordered role read")
+	}
 	if cfg.PresencePeriod < 0 || cfg.ReconnectPeriod < 0 || cfg.StoreAnswer < 0 {
 		return nil, errors.New("nativeclient: a period is negative")
 	}
 	if cfg.SourceLimit < 0 {
 		return nil, fmt.Errorf("nativeclient: the source limit is %d bytes; it must not be negative", cfg.SourceLimit)
 	}
-	if cfg.Random == nil {
-		cfg.Random = rand.Reader
-	}
+	cfg.Random = cmp.Or[io.Reader](cfg.Random, rand.Reader)
 	switch cfg.Presence.SessionID {
 	case "":
 		cfg.Presence.SessionID = cfg.Session
@@ -374,9 +396,9 @@ func newSession(cfg SessionConfig, clk Clock, dial dialFunc) (*Session, error) {
 		clock:           clk,
 		presence:        cfg.Presence,
 		onCount:         cfg.OnCount,
-		presencePeriod:  orDefault(cfg.PresencePeriod, DefaultPresencePeriod),
-		reconnectPeriod: orDefault(cfg.ReconnectPeriod, DefaultReconnectPeriod),
-		storeAnswer:     orDefault(cfg.StoreAnswer, DefaultStoreAnswer),
+		presencePeriod:  cmp.Or(cfg.PresencePeriod, DefaultPresencePeriod),
+		reconnectPeriod: cmp.Or(cfg.ReconnectPeriod, DefaultReconnectPeriod),
+		storeAnswer:     cmp.Or(cfg.StoreAnswer, DefaultStoreAnswer),
 		sourceLimit:     cfg.SourceLimit,
 		random:          cfg.Random,
 		dial:            dial,
@@ -403,14 +425,7 @@ func newContextLink(sid, cid string) (*contextLink, error) {
 	if err != nil {
 		return nil, fmt.Errorf("nativeclient: %w", err)
 	}
-	return &contextLink{id: cid, live: live, replyPrefix: prefix, pending: map[string]*pendingRequest{}, slots: map[slot]string{}}, nil
-}
-
-func orDefault(d, def time.Duration) time.Duration {
-	if d == 0 {
-		return def
-	}
-	return d
+	return &contextLink{id: cid, live: live, replyStem: prefix + ".", pending: map[string]*pendingRequest{}, slots: map[slot]string{}}, nil
 }
 
 // abandon ends a session whose start failed, before its loop ran.
@@ -454,7 +469,7 @@ func (s *Session) confirmPosition(ctx context.Context, c *contextLink, l link) (
 func (s *Session) subscribe(ctx context.Context, c *contextLink, l link) error {
 	fctx, cancel := clock.WithShownTimeout(s.clock, ctx, s.storeAnswer)
 	defer cancel()
-	return l.Subscribe(fctx, []string{c.live, s.controlSubject, c.replyPrefix + ".>"})
+	return l.Subscribe(fctx, []string{c.live, s.controlSubject, c.replyStem + "*"})
 }
 
 // linkEvents are the events of context c's connection of generation gen, each posted to the loop.
@@ -485,25 +500,32 @@ func (s *Session) Token() native.TokenAnswer {
 
 // Views is a copy of the state of each context the session holds (Machine.View), by context id.
 func (s *Session) Views(ctx context.Context) (map[string]ContextView, error) {
-	got := make(chan map[string]ContextView, 1)
-	if !s.post(func() {
+	return onLoop(s, ctx, func() map[string]ContextView {
 		views := make(map[string]ContextView, len(s.contexts))
 		for id := range s.contexts {
 			if v, ok := s.m.View(id); ok {
 				views[id] = v
 			}
 		}
-		got <- views
-	}) {
-		return nil, ErrClosed
+		return views
+	})
+}
+
+// onLoop runs f on the session's loop and returns what f returns, or ErrClosed once the loop
+// takes no more work, or ctx's error first.
+func onLoop[T any](s *Session, ctx context.Context, f func() T) (T, error) {
+	var none T
+	got := make(chan T, 1)
+	if !s.post(func() { got <- f() }) {
+		return none, ErrClosed
 	}
 	select {
-	case views := <-got:
-		return views, nil
+	case v := <-got:
+		return v, nil
 	case <-s.done:
-		return nil, ErrClosed
+		return none, ErrClosed
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return none, ctx.Err()
 	}
 }
 
@@ -564,7 +586,7 @@ func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, 
 			Projects: token.Projects,
 			Topics:   topics,
 		}})
-		if _, ok := s.m.View(c.id); !ok {
+		if s.m.contexts[c.id] == nil {
 			why = "the machine took no scope change to it (an invalid_scope_change count says why)"
 		}
 	}
@@ -582,21 +604,10 @@ func (s *Session) changeScope(c *contextLink, l link, token native.TokenAnswer, 
 
 // View is a copy of the state of the context the session moved to last (Machine.View).
 func (s *Session) View(ctx context.Context) (ContextView, error) {
-	got := make(chan ContextView, 1)
-	if !s.post(func() {
+	return onLoop(s, ctx, func() ContextView {
 		v, _ := s.m.View(s.current)
-		got <- v
-	}) {
-		return ContextView{}, ErrClosed
-	}
-	select {
-	case v := <-got:
-		return v, nil
-	case <-s.done:
-		return ContextView{}, ErrClosed
-	case <-ctx.Done():
-		return ContextView{}, ctx.Err()
-	}
+		return v
+	})
 }
 
 // EndSession ends the session itself, which the host calls when the session ends and never at a
@@ -626,7 +637,7 @@ func (s *Session) Suspend(ctx context.Context) error {
 	taken := make(chan error, 1)
 	if !s.post(func() {
 		if s.ending {
-			taken <- errEnding
+			taken <- ErrEnding
 			return
 		}
 		taken <- nil
@@ -640,7 +651,7 @@ func (s *Session) Suspend(ctx context.Context) error {
 			return err
 		}
 	case <-s.done:
-		return nil
+		// The loop stopped: the session closes, and Suspend returns once its teardown has ended.
 	case <-ctx.Done():
 		return ctx.Err()
 	}
@@ -674,16 +685,6 @@ func (s *Session) post(f func()) bool {
 	case <-s.done:
 		return false
 	}
-}
-
-// goTask runs f on a goroutine of its own, which the session waits for as it closes. Only the loop
-// starts one.
-func (s *Session) goTask(f func()) {
-	s.tasks.Add(1)
-	go func() {
-		defer s.tasks.Done()
-		f()
-	}()
 }
 
 // run is the session's loop: it takes each piece of work in turn until the session stops, then
@@ -816,7 +817,7 @@ func (s *Session) closeContext(cid string) {
 
 // deliver gives the host the copy of e.
 func (s *Session) deliver(e Deliver) {
-	s.goTask(func() {
+	s.tasks.Go(func() {
 		outcome, err := s.host.Handle(s.ctx, e.Copy)
 		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
 	})
@@ -824,7 +825,7 @@ func (s *Session) deliver(e Deliver) {
 
 // reportGap shows the host the gap of e.
 func (s *Session) reportGap(e ReportGap) {
-	s.goTask(func() {
+	s.tasks.Go(func() {
 		outcome, err := s.host.ReportGap(s.ctx, e.Gap)
 		s.post(func() { s.hostAnswered(e.Context, e.Ticket, outcome, err) })
 	})
@@ -854,7 +855,7 @@ func (s *Session) writePosition(e WritePosition) {
 		return
 	}
 	l, revision := c.link, c.revision
-	s.goTask(func() {
+	s.tasks.Go(func() {
 		ctx, cancel := clock.WithShownTimeout(s.clock, s.ctx, s.storeAnswer)
 		defer cancel()
 		stored, err := l.WritePosition(ctx, e.Position, revision)
@@ -930,7 +931,7 @@ func (s *Session) message(c *contextLink, gen uint64, msg *nats.Msg) {
 			// connection, which a scope change closes, sees them too until it does.
 			s.control(c, msg)
 		}
-	case strings.HasPrefix(msg.Subject, c.replyPrefix+"."):
+	case strings.HasPrefix(msg.Subject, c.replyStem):
 		s.reply(c, msg)
 	}
 }
@@ -948,7 +949,7 @@ func (s *Session) linkUp(c *contextLink, gen uint64, l link) {
 	}
 	c.link = l
 	s.step(Subscribed{Now: s.now(), Context: c.id})
-	s.goTask(func() {
+	s.tasks.Go(func() {
 		l.Forward(func(msg *nats.Msg) bool {
 			return s.post(func() { s.message(c, gen, msg) })
 		})
@@ -995,7 +996,7 @@ func (s *Session) redial(c *contextLink) {
 	c.dialing = true
 	c.gen++
 	gen := c.gen
-	s.goTask(func() {
+	s.tasks.Go(func() {
 		l, err := s.dial(s.ctx, c.id, s.linkEvents(c, gen))
 		if err == nil {
 			if err = s.subscribe(s.ctx, c, l); err != nil {
@@ -1058,7 +1059,7 @@ func (s *Session) writePresence() {
 	}
 	s.presenceBusy = true
 	l, record := c.link, s.presence
-	s.goTask(func() {
+	s.tasks.Go(func() {
 		ctx, cancel := clock.WithShownTimeout(s.clock, s.ctx, s.storeAnswer)
 		err := l.WritePresence(ctx, record)
 		cancel()

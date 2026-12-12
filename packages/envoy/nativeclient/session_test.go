@@ -1,14 +1,19 @@
 package nativeclient_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -30,7 +35,7 @@ func TestStartSubscribesItsThreeSubjectsAndConfirmsItsPositionBeforeItsTail(t *t
 	start := positionAt(contextID(t, "scope-o"), 2, 2)
 	r := startSessionRig(t, start, nil)
 	tail := r.requestOf(listenerwire.CatchupVerbTail, 1)
-	if got, want := r.link().subscribed(), []string{r.live, controlSubject(), r.replyPrefix + ".>"}; !slices.Equal(got, want) {
+	if got, want := r.link().subscribed(), []string{r.live, controlSubject(), r.replyPrefix + ".*"}; !slices.Equal(got, want) {
 		t.Fatalf("the session subscribed %q, want exactly %q", got, want)
 	}
 	held, revision, stores := r.bucket.held(t)
@@ -83,7 +88,7 @@ func TestAReplyIsTakenOnlyOnItsRequestsTokenAsTheAnswerItExpects(t *testing.T) {
 	r.requestOf(listenerwire.CatchupVerbCatchup, 1)
 	r.answerTail(tail, 2)
 	r.countOf(nativeclient.CountReplyUnmatched, 2)
-	if n := r.countsOf("stale_answer"); n != 0 {
+	if n := r.countsOf(nativeclient.CountStaleAnswer); n != 0 {
 		t.Fatalf("the machine counted %d stale answers: a reply that named no request reached it", n)
 	}
 }
@@ -232,14 +237,14 @@ func TestRequestIDsAre128RandomBits(t *testing.T) {
 	t.Parallel()
 	seen := make(map[string]bool, 10000)
 	for range 10000 {
-		id := nativeclient.NewRequestID()
-		if len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
-			t.Fatalf("the request id %q is not 32 lowercase hex characters", id)
+		drawn := id.New()
+		if len(drawn) != 32 || strings.Trim(drawn, "0123456789abcdef") != "" {
+			t.Fatalf("the request id %q is not 32 lowercase hex characters", drawn)
 		}
-		if seen[id] {
-			t.Fatalf("the request id %q came twice in 10,000", id)
+		if seen[drawn] {
+			t.Fatalf("the request id %q came twice in 10,000", drawn)
 		}
-		seen[id] = true
+		seen[drawn] = true
 	}
 }
 
@@ -266,7 +271,7 @@ func TestALostConnectionIsDialledAgainAndReadsItsTailAgain(t *testing.T) {
 	if tail.link != second {
 		t.Fatal("the tail request after the reconnect went on the lost connection")
 	}
-	if got, want := second.subscribed(), []string{r.live, controlSubject(), r.replyPrefix + ".>"}; !slices.Equal(got, want) {
+	if got, want := second.subscribed(), []string{r.live, controlSubject(), r.replyPrefix + ".*"}; !slices.Equal(got, want) {
 		t.Fatalf("the new connection subscribed %q, want %q", got, want)
 	}
 	stale, err := listenerwire.EncodeCatchup(listenerwire.CatchupTailAnswer{RequestID: r.tailRequest(old), Result: &listenerwire.CatchupTailResult{MailboxStreamID: streamA, TailSeq: 2, TailAt: t0}})
@@ -287,15 +292,7 @@ func TestEndSessionReportsEachRetirementAnswerAndCloses(t *testing.T) {
 	t.Parallel()
 	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
 	r.requestOf(listenerwire.CatchupVerbTail, 1)
-	type ended struct {
-		report nativeclient.EndReport
-		err    error
-	}
-	done := make(chan ended, 1)
-	go func() {
-		report, err := r.s.EndSession(testwait.Context(t))
-		done <- ended{report, err}
-	}()
+	ended := endOf(t, r.s)
 	first := r.requestOf(listenerwire.CatchupVerbRetire, 1)
 	retry := uint64(1000)
 	answerOn(r, first, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(first), Refusal: &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
@@ -303,7 +300,7 @@ func TestEndSessionReportsEachRetirementAnswerAndCloses(t *testing.T) {
 	r.clock.Advance(time.Second)
 	second := r.requestOf(listenerwire.CatchupVerbRetire, 2)
 	answerOn(r, second, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(second), Result: &listenerwire.CatchupRecordResult{RecordSeq: 40}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
-	got := testwait.Receive(t, "the session's end", done)
+	got := testwait.Receive(t, "the session's end", ended)
 	if got.err != nil {
 		t.Fatalf("EndSession: %v", got.err)
 	}
@@ -343,6 +340,52 @@ func TestSuspendSendsNoRetirementAndClosesTheConnection(t *testing.T) {
 	}
 }
 
+// A suspension returns only once the session's teardown has ended: while the host still handles
+// a copy, which holds the teardown, Suspend waits, and it returns once the host does, with the
+// connection closed. Catches: a Suspend that returns while the session's connection, timers or
+// host calls still run.
+func TestSuspendReturnsOnlyOnceTheSessionsTeardownHasEnded(t *testing.T) {
+	t.Parallel()
+	r := startSessionRig(t, positionAt(contextID(t, "scope-o"), 2, 2), nil)
+	r.host.hold = make(chan struct{})
+	release := sync.OnceFunc(func() { close(r.host.hold) })
+	t.Cleanup(release)
+	r.connect(3, 3)
+	suspended := make(chan error, 1)
+	go func() { suspended <- r.s.Suspend(testwait.Context(t)) }()
+	testwait.Quiet(t, "Suspend while the host still handles a copy", suspended, 50*time.Millisecond,
+		"the host call holds the teardown, and nothing the session does shows Suspend still waits for it")
+	release()
+	if err := testwait.Receive(t, "Suspend", suspended); err != nil {
+		t.Fatalf("Suspend: %v", err)
+	}
+	if !r.link().isClosed() {
+		t.Fatal("Suspend returned with the connection open")
+	}
+}
+
+// A session refuses a held role before it dials: role delivery waits for the role catch-up
+// contract, which declares the ordered role read the machine sends for each held role mailbox.
+// Catches: a session that takes a held role, whose mailboxes then read without end while their
+// live frames fill the buffer.
+func TestStartRefusesAHeldRoleUntilTheRoleCatchupContract(t *testing.T) {
+	t.Parallel()
+	dialled := false
+	cfg := nativeclient.SessionConfig{
+		Session: session,
+		Token:   rigToken,
+		Host:    &fakeHost{calls: &recorded[hostCall]{}},
+		Roles:   []nativeclient.HeldRole{{Role: "triage", HolderGeneration: 1, HolderEpoch: 1, Projects: []nativeclient.RoleProject{{Project: "INFRA"}}}},
+	}
+	_, err := nativeclient.StartWith(testwait.Context(t), cfg, clocktest.New(t0), func(context.Context, string, func(), func(error)) (nativeclient.Link, error) {
+		dialled = true
+		return nil, errors.New("no connection")
+	})
+	if err == nil || !strings.Contains(err.Error(), "role catch-up contract") || dialled {
+		t.Fatalf("a session with a held role started with %v, dialled %t; want it refused, naming the role catch-up contract, before any dial", err, dialled)
+	}
+}
+
 // A role receipt goes to the role service's receipt subject of the context, and a lease read to
 // its read subject, each as its native body; the answer is taken only on the request's token, of
 // its type and, for a receipt, naming its receipt_seq. A role read stays off the wire, untold and
@@ -355,7 +398,11 @@ func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T)
 	if !nativeclient.Apply(r.s, nativeclient.SendReceipt{Context: r.ctx, Attempt: 1, Request: request}) {
 		t.Fatal("the session took no effect")
 	}
-	receipt := r.publishedOn("envoy.roles.v1.receipt.session."+session+"."+r.ctx, 1)
+	receiptSubject, err := native.RoleSessionSubject(native.RoleSessionVerbReceipt, session, r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := r.publishedOn(receiptSubject, 1)
 	if want, _ := native.EncodeRoleReceiptRequest(request); string(receipt.msg.Data) != string(want) {
 		t.Fatalf("the receipt's body is %s, want %s", receipt.msg.Data, want)
 	}
@@ -365,24 +412,32 @@ func TestRoleRequestsGoToTheRoleServiceAndTheirAnswersToTheMachine(t *testing.T)
 		t.Fatal("the refused receipt answer names nothing")
 	}
 	answerOn(r, receipt, native.RoleReceiptAnswer{Outcome: native.ReceiptOutcomeSuccess, ReceiptSeq: 30, Position: 30}, native.EncodeRoleReceiptAnswer)
-	if c := r.countOf("stale_answer", 1); c.Detail != "receipt" {
+	if c := r.countOf(nativeclient.CountStaleAnswer, 1); c.Detail != "receipt" {
 		t.Fatalf("the machine's first stale answer is %+v, want the receipt it holds none of", c)
 	}
 
 	read := native.RoleLeaseReadRequest{Role: "triage", Project: "INFRA"}
-	nativeclient.Apply(r.s, nativeclient.ReadLease{Context: r.ctx, Attempt: 2, Request: read})
-	lease := r.publishedOn("envoy.roles.v1.read.session."+session+"."+r.ctx, 1)
+	if !nativeclient.Apply(r.s, nativeclient.ReadLease{Context: r.ctx, Attempt: 2, Request: read}) {
+		t.Fatal("the session took no lease read")
+	}
+	readSubject, err := native.RoleSessionSubject(native.RoleSessionVerbRead, session, r.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := r.publishedOn(readSubject, 1)
 	if want, _ := native.EncodeRoleLeaseReadRequest(read); string(lease.msg.Data) != string(want) {
 		t.Fatalf("the lease read's body is %s, want %s", lease.msg.Data, want)
 	}
 	answerOn(r, lease, native.RoleLeaseRead{Result: native.LeaseResultNoLease}, native.EncodeRoleLeaseRead)
-	if c := r.countOf("stale_answer", 2); c.Detail != "lease" {
+	if c := r.countOf(nativeclient.CountStaleAnswer, 2); c.Detail != "lease" {
 		t.Fatalf("the machine's second stale answer is %+v, want the lease read", c)
 	}
 
 	before, counted := len(r.published.all()), len(r.counts.all())
 	cursor := uint64(10)
-	nativeclient.Apply(r.s, nativeclient.SendRoleCatchup{Context: r.ctx, Project: "INFRA", Role: "triage", Request: listenerwire.CatchupCatchupRequest{RequestID: "00000000000000000000000000000abc", MailboxSeq: &cursor}})
+	if !nativeclient.Apply(r.s, nativeclient.SendRoleCatchup{Context: r.ctx, Project: "INFRA", Role: "triage", Request: listenerwire.CatchupCatchupRequest{RequestID: "00000000000000000000000000000abc", MailboxSeq: &cursor}}) {
+		t.Fatal("the session took no role read")
+	}
 	if after := len(r.published.all()); after != before {
 		t.Fatalf("the role read put %d messages on the wire", after-before)
 	}
@@ -418,15 +473,7 @@ func TestEndSessionRetiresEveryContextAtOnceAndAReconnectCarriesOnlyItsRetiremen
 	old.drop()
 	r.clock.AwaitArmedAt(t, "the old context's reconnect", t0.Add(rigReconnect))
 
-	type ended struct {
-		report nativeclient.EndReport
-		err    error
-	}
-	done := make(chan ended, 1)
-	go func() {
-		report, err := r.s.EndSession(testwait.Context(t))
-		done <- ended{report, err}
-	}()
+	ended := endOf(t, r.s)
 	newRetire, err := native.SessionServiceSubject(string(listenerwire.CatchupVerbRetire), session, moved)
 	if err != nil {
 		t.Fatal(err)
@@ -440,7 +487,7 @@ func TestEndSessionRetiresEveryContextAtOnceAndAReconnectCarriesOnlyItsRetiremen
 	for _, p := range []published{first, oldRetire} {
 		answerOn(r, p, listenerwire.CatchupRetireAnswer{RequestID: r.retireRequest(p), Result: &listenerwire.CatchupRecordResult{RecordSeq: 9}}, listenerwire.EncodeCatchup[listenerwire.CatchupRetireAnswer])
 	}
-	got := testwait.Receive(t, "the session's end", done)
+	got := testwait.Receive(t, "the session's end", ended)
 	if got.err != nil || len(got.report.Retirements) != 2 {
 		t.Fatalf("EndSession = %+v, %v; want both contexts' answers", got.report, got.err)
 	}
@@ -449,16 +496,14 @@ func TestEndSessionRetiresEveryContextAtOnceAndAReconnectCarriesOnlyItsRetiremen
 			t.Fatalf("the reconnect at the end carried %s beside the retirement", p.msg.Subject)
 		}
 	}
-	if n := len(awaitRecorded(t, "the registrations", r.published, func(all []published) ([]published, bool) {
-		var regs []published
-		for _, p := range all {
-			if p.msg.Subject == register {
-				regs = append(regs, p)
-			}
+	registrations := 0
+	for _, p := range r.published.all() {
+		if p.msg.Subject == register {
+			registrations++
 		}
-		return regs, true
-	})); n != 1 {
-		t.Fatalf("the session sent %d registrations, want the new context's one before the end", n)
+	}
+	if registrations != 1 {
+		t.Fatalf("the session sent %d registrations, want the new context's one before the end", registrations)
 	}
 	for _, l := range r.links.all() {
 		if !l.isClosed() {
@@ -482,7 +527,7 @@ func TestADirectGetAnswerIsReadAsTheKeysPositionAndRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	stored := func(subject string, data []byte, more ...string) *nats.Msg {
-		h := nats.Header{"Nats-Stream": {"KV_" + native.PositionsBucket}, "Nats-Subject": {subject}, "Nats-Sequence": {"12"}, "Nats-Time-Stamp": {"2026-12-01T12:00:00Z"}}
+		h := nats.Header{native.HeaderNatsStream: {"KV_" + native.PositionsBucket}, native.HeaderNatsSubject: {subject}, native.HeaderNatsSequence: {"12"}, native.HeaderNatsTimeStamp: {"2026-12-01T12:00:00Z"}}
 		for i := 0; i+1 < len(more); i += 2 {
 			h.Set(more[i], more[i+1])
 		}
@@ -505,8 +550,8 @@ func TestADirectGetAnswerIsReadAsTheKeysPositionAndRevision(t *testing.T) {
 	if read, err := nativeclient.PositionAnswer(key, stored(other, value)); err == nil {
 		t.Fatalf("another key's message read as %+v", read)
 	}
-	if read, err := nativeclient.PositionAnswer(key, &nats.Msg{Header: nats.Header{"Status": {"503"}}}); err == nil {
-		t.Fatalf("no responders read as %+v", read)
+	if read, err := nativeclient.PositionAnswer(key, &nats.Msg{Header: nats.Header{"Status": {"408"}, "Description": {"Request Timeout"}}}); err == nil || !strings.Contains(err.Error(), "408") {
+		t.Fatalf("an answer of status 408 read as %+v (%v), want an error naming the status", read, err)
 	}
 }
 

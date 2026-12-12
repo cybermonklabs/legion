@@ -21,7 +21,7 @@ func (m *Machine) pump(c *contextState, now time.Time) {
 	if m.ending {
 		return
 	}
-	if !c.leaving {
+	if !c.leaving() {
 		for {
 			m.route(c, now)
 			if !m.next(c, now) {
@@ -43,7 +43,7 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 	i := c.first(state)
 	if i >= 0 {
 		if e := c.buf[i]; e.gap == nil && e.frame.Sequence <= c.pos.ReadSeq {
-			m.remove(c, i)
+			c.remove(i)
 			m.duplicate(c, now)
 			return true
 		}
@@ -63,10 +63,11 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 		if i < 0 {
 			return false
 		}
-		return m.takeLive(c, now, i)
+		m.takeLive(c, i)
+		return true
 	}
 	if i >= 0 {
-		m.takeChained(c, now, i)
+		m.takeChained(c, i)
 		return true
 	}
 	if a := c.attempt; a != nil && a.closed {
@@ -97,10 +98,10 @@ func (m *Machine) takeNotice(c *contextState, now time.Time) {
 
 // takeChained takes the next item of the read: its retention gap, which goes before its first copy
 // above the watermark, or the next frame its attempts accepted.
-func (m *Machine) takeChained(c *contextState, now time.Time, i int) {
+func (m *Machine) takeChained(c *contextState, i int) {
 	e := c.buf[i]
 	if e.gap != nil {
-		m.remove(c, i)
+		c.remove(i)
 		c.gapQueued = false
 		if !c.gapReported {
 			c.gapReported = true
@@ -110,7 +111,7 @@ func (m *Machine) takeChained(c *contextState, now time.Time, i int) {
 	}
 	f := &e.frame
 	if f.Subject != c.mailbox && c.activated() {
-		m.remove(c, i)
+		c.remove(i)
 		m.count(c, CountNotInView, f.Subject)
 		return
 	}
@@ -119,7 +120,7 @@ func (m *Machine) takeChained(c *contextState, now time.Time, i int) {
 		m.reportGap(c, Gap{Kind: native.GapKindRetention, MailboxStreamID: c.pos.MailboxStreamID, FirstSeq: f.Sequence}, nil)
 		return
 	}
-	m.remove(c, i)
+	c.remove(i)
 	m.handle(c, e)
 }
 
@@ -127,22 +128,21 @@ func (m *Machine) takeChained(c *contextState, now time.Time, i int) {
 // next merged read. After it, a frame of the context's own mailbox is handled when its
 // Nats-Last-Sequence is mailbox_seq; one above it marks a gap, which a catch-up read fills before
 // any later frame is handled.
-func (m *Machine) takeLive(c *contextState, now time.Time, i int) bool {
+func (m *Machine) takeLive(c *contextState, i int) {
 	e := c.buf[i]
 	f := &e.frame
 	switch {
 	case !c.activated():
-		m.startRead(c, now)
+		m.startRead(c)
 	case f.Subject != c.mailbox:
-		m.remove(c, i)
+		c.remove(i)
 		m.count(c, CountNotInView, f.Subject)
 	case f.LastSequence != c.pos.MailboxSeq:
-		m.startRead(c, now)
+		m.startRead(c)
 	default:
-		m.remove(c, i)
+		c.remove(i)
 		m.handle(c, e)
 	}
-	return true
 }
 
 // handle gives a copy to the host, or takes its permanent refusal, reports a gap marker as a gap,
@@ -173,7 +173,7 @@ func (m *Machine) handle(c *contextState, e *entry) {
 // host answers, no position moves.
 func (m *Machine) replay(c *contextState, i int) {
 	e := c.buf[i]
-	m.remove(c, i)
+	c.remove(i)
 	c.tickets++
 	c.item = &item{ticket: c.tickets, copy: e.copy}
 	m.emit(Deliver{Context: c.id, Ticket: c.tickets, Copy: *e.copy})
@@ -288,7 +288,7 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 		m.advance(c, it.frame)
 		m.queueWrite(c, native.OutcomeGap)
 	case it.gap.Kind == native.GapKindStreamReplaced:
-		if m.replace(c, now) {
+		if m.replace(c) {
 			m.queueWrite(c, native.OutcomeGap)
 		}
 	}
@@ -298,7 +298,7 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 // mailbox_seq and read_seq at 0, from the new stream's first copy, the watermark void, and the
 // activation point the stream_replaced path's rule finds through the restored_through the tail
 // answer named (activation).
-func (m *Machine) replace(c *contextState, now time.Time) bool {
+func (m *Machine) replace(c *contextState) bool {
 	id := c.replacing
 	if id == "" {
 		return false
@@ -309,7 +309,7 @@ func (m *Machine) replace(c *contextState, now time.Time) bool {
 	c.pos.AccountedSeq, c.pos.AccountedAt = 0, time.Time{}
 	c.act = activation{replaced: true, through: c.restoredThrough}
 	c.restoredThrough = nil
-	m.startRead(c, now)
+	m.startRead(c)
 	return true
 }
 
@@ -348,9 +348,7 @@ func (m *Machine) flushWrite(c *contextState) {
 	c.writing = &write{id: c.writes, rec: rec}
 	c.written = rec
 	m.emit(WritePosition{Context: c.id, Write: c.writes, Position: rec})
-	if rec.Repeats == c.pos.Repeats {
-		m.disarm(c, TimerRepeats)
-	}
+	m.disarm(c, TimerRepeats)
 }
 
 // positionWritten takes a write's confirmation, also one that comes after a report of its failure:

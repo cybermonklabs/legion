@@ -268,7 +268,7 @@
       "refused": true
     },
     {
-      "name": "the earlier form of a held lease",
+      "name": "a role echo, a lease field in place of the result, and the holder as a bare session",
       "read": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"lease\":\"held\",\"holder\":\"ses_a\",\"client_instance_id\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"holder_state\":\"live\",\"holder_generation\":2,\"holder_epoch\":7,\"serving_side\":\"role_service\"}",
       "refused": true
     },

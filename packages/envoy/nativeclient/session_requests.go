@@ -1,13 +1,12 @@
 package nativeclient
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"strings"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -66,14 +65,6 @@ func (p *pendingRequest) what() string {
 	return string(p.verb)
 }
 
-// newRequestID is 128 random bits from crypto/rand as 32 lowercase hexadecimal characters: each
-// catch-up request id, and each reply subject's token. crypto/rand's Read never fails.
-func newRequestID() string {
-	var drawn [16]byte
-	_, _ = rand.Read(drawn[:])
-	return hex.EncodeToString(drawn[:])
-}
-
 // request sends the request effect e asks for on context c's connection.
 func (s *Session) request(c *contextLink, e Effect) {
 	var (
@@ -130,13 +121,13 @@ func (s *Session) request(c *contextLink, e Effect) {
 		s.unsent(c, p, errNotConnected)
 		return
 	}
-	token := newRequestID()
+	token := id.New()
 	if old, ok := c.slots[p.slot]; ok {
 		delete(c.pending, old)
 	}
 	c.pending[token] = p
 	c.slots[p.slot] = token
-	if err := c.link.Publish(&nats.Msg{Subject: subject, Reply: c.replyPrefix + "." + token, Data: body}); err != nil {
+	if err := c.link.Publish(&nats.Msg{Subject: subject, Reply: c.replyStem + token, Data: body}); err != nil {
 		c.endRequest(token, p)
 		s.unsent(c, p, err)
 	}
@@ -167,7 +158,7 @@ func (c *contextLink) endRequests() {
 
 // reply takes msg, a message under context c's reply prefix.
 func (s *Session) reply(c *contextLink, msg *nats.Msg) {
-	token, _ := strings.CutPrefix(msg.Subject, c.replyPrefix+".")
+	token, _ := strings.CutPrefix(msg.Subject, c.replyStem)
 	p := c.pending[token]
 	if p == nil {
 		s.count(c.id, CountReplyUnmatched, msg.Subject)

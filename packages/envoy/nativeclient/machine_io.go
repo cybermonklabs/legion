@@ -263,7 +263,9 @@ type SendCatchup struct {
 // endpoint, envoy.catchup.v1.catchup.session.<sid>.<ctx>: Request is an own-mailbox read after its
 // MailboxSeq, the role mailbox's cursor, and Project and Role name the mailbox, for which the
 // catch-up request has no field of its own. Its frames come on the context's live subject as
-// catch-up frames of that mailbox, and its answer as a CatchupAnswer naming Request.RequestID.
+// catch-up frames of that mailbox, and its answer as a CatchupAnswer naming Request.RequestID. No
+// contract declares that request yet, so a Session puts none on the wire, and refuses a held role
+// (SessionConfig.Roles): role delivery waits for the role catch-up contract.
 type SendRoleCatchup struct {
 	Context string
 	Project string
@@ -401,6 +403,8 @@ func (Count) effect()            {}
 // The reasons of a Count.
 const (
 	// CountFrameRefused: native.DecodeFrame refused the message; Detail is the FrameError's reason.
+	// An operator replay's frame whose replay header names no operator identity counts too, with
+	// Detail native.RefusalInvalidHeader.
 	CountFrameRefused = "frame_refused"
 	// CountWrongMailbox: the frame names a mailbox the context may not read.
 	CountWrongMailbox = "wrong_mailbox"
@@ -432,7 +436,9 @@ const (
 	// CountNotInView: a frame of another mailbox after the context's activation point, which its
 	// view no longer reads.
 	CountNotInView = "not_in_view"
-	// CountRefusal: a service refusal the machine does not retry at its interval; Detail is its code.
+	// CountRefusal: a service refusal the machine does not retry at its interval, Detail its code;
+	// an answer with neither result nor refusal, Detail "no result"; or a role read's gap whose
+	// digest native.GapDigest refused, Detail its error.
 	CountRefusal = "refusal"
 	// CountUnknownContext: an input naming a context the machine does not hold.
 	CountUnknownContext = "unknown_context"
@@ -444,7 +450,8 @@ const (
 	// host no more; Detail is its item type.
 	CountReplayDropped = "replay_dropped"
 	// CountWrongPair: a role frame naming another holder or epoch pair than the lease the context
-	// holds, or one of a role whose held pair ended; Detail is its Envoy-Frame-Request.
+	// holds, or one of a role whose held pair ended, Detail its Envoy-Frame-Request; or a buffered
+	// role frame dropped when the held pair ends or a new epoch comes, Detail "ended" or "epoch".
 	CountWrongPair = "wrong_pair"
 	// CountRoleEnded: a receipt refusal, or a lease read naming another holder or pair, ended the
 	// held pair with its pending and queued receipts; Detail is the refusal's reason or what the
@@ -588,26 +595,4 @@ type ContextView struct {
 	// Live holds the mailbox sequences of the republished frames the context buffers, in arrival
 	// order (the model's live).
 	Live []uint64
-}
-
-// RoleView is a copy of one held role mailbox's state.
-type RoleView struct {
-	// HolderGeneration and HolderEpoch are the lease's epoch pair the context holds, and Ended
-	// says a refusal or a lease read ended it.
-	HolderGeneration uint64
-	HolderEpoch      uint64
-	Ended            bool
-	// Committed is the project's committed role position, which only the lease moves: a claim
-	// answer or a receipt's success. Passed is how far the mailbox's stored order is passed, by
-	// handled copies, recorded gaps and recorded retention descriptors, at or above Committed.
-	Committed uint64
-	Passed    uint64
-	// MailboxStreamID is the identity the traversal is bound to.
-	MailboxStreamID string
-	// Reading is an ordered role read in progress.
-	Reading bool
-	// Pending is the receipt sent and not yet completed, 0 for none, and Queued the receipts behind
-	// it, in stored order.
-	Pending uint64
-	Queued  []uint64
 }

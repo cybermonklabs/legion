@@ -1,8 +1,10 @@
 package nativeclient
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -212,12 +214,10 @@ type contextState struct {
 	// readHold is a read that waits for its retry timer after a refusal.
 	readHold bool
 
-	// buf is every frame taken and not yet handled or dropped, in arrival order, with the
-	// retention gap a read's answer names placed among its frames. frames and bytes measure its
-	// frames against the buffer's bounds, and arrivals numbers each frame as it arrives.
-	buf      []*entry
-	frames   int
-	bytes    int
+	// frameBuffer is every frame taken and not yet handled or dropped, in arrival order, with the
+	// retention gap a read's answer names placed among its frames, and arrivals numbers each frame
+	// as it arrives.
+	frameBuffer
 	arrivals uint64
 
 	notices []notice
@@ -239,10 +239,9 @@ type contextState struct {
 	roles    []*roleState
 	attempts uint64
 
-	// leaving says a scope change stops the context: it takes no new item, sends no read and is
-	// never registered again; successor is that change's new context. predecessor is, for a new
-	// context, the old one whose last position write must be durable before it reads.
-	leaving     bool
+	// successor is, for a context a scope change stops, that change's new context (leaving).
+	// predecessor is, for a new context, the old one whose last position write must be durable
+	// before it reads.
 	successor   *contextState
 	predecessor *contextState
 	// retiring is the context's retirement, at a scope change or the session's end.
@@ -316,18 +315,66 @@ const (
 	entryReplay
 )
 
-// entry is one buffered frame, or a retention gap (gap set, frame empty) among a read's frames. A
-// copy frame holds its copy, or the permanent refusal it takes its place with.
+// entry is one buffered frame, or a gap a read's answer named (frame zero, gap set) among a read's
+// frames. A copy frame holds its copy, or the permanent refusal it takes its place with, whose
+// reason and detail a role copy's refusal receipt carries.
 type entry struct {
 	frame   native.Frame
 	copy    *Copy
 	refusal *deadLetter
 	gap     *Gap
 	size    int
+	// arrived numbers the frame among every frame the context took.
 	arrived uint64
 	state   entryState
 	// tailStarted says the frame started a tail request, which it does at most once.
 	tailStarted bool
+}
+
+// framed says the entry is a frame: DecodeFrame takes no frame at sequence 0.
+func (e *entry) framed() bool {
+	return e.frame.Sequence != 0
+}
+
+// isCopy says the entry is a data copy's frame: one the host can be given, or a refused one.
+func (e *entry) isCopy() bool {
+	return e.copy != nil || e.refusal != nil
+}
+
+// frameBuffer is a buffer of entries in arrival order, a context's or a role mailbox's. frames and
+// bytes measure its frames against the machine's bounds; a gap a read's answer placed among them
+// counts in neither.
+type frameBuffer struct {
+	buf    []*entry
+	frames int
+	bytes  int
+}
+
+// push appends frame e.
+func (b *frameBuffer) push(e *entry) {
+	b.buf = append(b.buf, e)
+	b.frames++
+	b.bytes += e.size
+}
+
+// remove takes entry i out of the buffer.
+func (b *frameBuffer) remove(i int) {
+	if e := b.buf[i]; e.framed() {
+		b.frames--
+		b.bytes -= e.size
+	}
+	b.buf = slices.Delete(b.buf, i, i+1)
+}
+
+// first is the index of the first entry in state s, or -1.
+func (b *frameBuffer) first(s entryState) int {
+	return slices.IndexFunc(b.buf, func(e *entry) bool { return e.state == s })
+}
+
+// overBound says one more frame of size bytes would take buffer b past one of the machine's
+// bounds.
+func (m *Machine) overBound(b *frameBuffer, size int) bool {
+	return b.frames+1 > m.bufferFrames || b.bytes+size > m.bufferBytes
 }
 
 type noticeKind int
@@ -383,16 +430,10 @@ func NewMachine(cfg Config) (*Machine, error) {
 	if err != nil {
 		return nil, err
 	}
-	bufferFrames, bufferBytes := cfg.BufferFrames, cfg.BufferBytes
-	if bufferFrames < 0 || bufferBytes < 0 {
+	if cfg.BufferFrames < 0 || cfg.BufferBytes < 0 {
 		return nil, errors.New("nativeclient: a buffer bound is negative")
 	}
-	if bufferFrames == 0 {
-		bufferFrames = DefaultBufferFrames
-	}
-	if bufferBytes == 0 {
-		bufferBytes = DefaultBufferBytes
-	}
+	bufferFrames, bufferBytes := cmp.Or(cfg.BufferFrames, DefaultBufferFrames), cmp.Or(cfg.BufferBytes, DefaultBufferBytes)
 	m := &Machine{
 		session:      cfg.Session,
 		periods:      periods,
@@ -427,18 +468,10 @@ func withDefaults(p Periods) (Periods, error) {
 	if p.Heartbeat < 0 || p.CatchupAnswer < 0 || p.Retry < 0 || p.RoleAnswer < 0 {
 		return p, errors.New("nativeclient: a period is negative")
 	}
-	if p.Heartbeat == 0 {
-		p.Heartbeat = DefaultHeartbeat
-	}
-	if p.CatchupAnswer == 0 {
-		p.CatchupAnswer = DefaultCatchupAnswer
-	}
-	if p.Retry == 0 {
-		p.Retry = DefaultRetry
-	}
-	if p.RoleAnswer == 0 {
-		p.RoleAnswer = DefaultRoleAnswer
-	}
+	p.Heartbeat = cmp.Or(p.Heartbeat, DefaultHeartbeat)
+	p.CatchupAnswer = cmp.Or(p.CatchupAnswer, DefaultCatchupAnswer)
+	p.Retry = cmp.Or(p.Retry, DefaultRetry)
+	p.RoleAnswer = cmp.Or(p.RoleAnswer, DefaultRoleAnswer)
 	return p, nil
 }
 
@@ -446,15 +479,9 @@ func retentionWithDefaults(r RetentionRule) (RetentionRule, error) {
 	if r.Mailbox < 0 || r.ReadBound < 0 || r.ClockSkew < 0 {
 		return r, errors.New("nativeclient: a retention rule's duration is negative")
 	}
-	if r.Mailbox == 0 {
-		r.Mailbox = mailboxRetention
-	}
-	if r.ReadBound == 0 {
-		r.ReadBound = DefaultReadBound
-	}
-	if r.ClockSkew == 0 {
-		r.ClockSkew = DefaultClockSkew
-	}
+	r.Mailbox = cmp.Or(r.Mailbox, mailboxRetention)
+	r.ReadBound = cmp.Or(r.ReadBound, DefaultReadBound)
+	r.ClockSkew = cmp.Or(r.ClockSkew, DefaultClockSkew)
 	return r, nil
 }
 
@@ -515,7 +542,7 @@ func (m *Machine) Step(in Input) []Effect {
 		m.suspend()
 		return m.flush()
 	case ChangeScope:
-		m.changeScope(now, in)
+		m.changeScope(in)
 		m.moveScopes(now)
 		return m.flush()
 	}
@@ -529,7 +556,7 @@ func (m *Machine) Step(in Input) []Effect {
 	case Disconnected:
 		m.disconnect(c)
 	case LiveMessage:
-		m.take(c, now, in.Header, in.Data)
+		m.take(c, in.Header, in.Data)
 	case TailAnswer:
 		m.tailAnswer(c, now, in.Answer, in.RestoredThrough)
 	case CatchupAnswer:
@@ -549,7 +576,7 @@ func (m *Machine) Step(in Input) []Effect {
 	case PositionWriteFailed:
 		m.positionWriteFailed(c, now, in.Write)
 	case RoleHeld:
-		m.roleHeld(c, now, in.Role)
+		m.roleHeld(c, in.Role)
 	case ReceiptAnswer:
 		m.receiptAnswer(c, now, in)
 	case LeaseAnswer:
@@ -608,6 +635,12 @@ func (c *contextState) activated() bool {
 	return c.act.known && c.pos.ReadSeq >= c.act.point
 }
 
+// leaving says a scope change stops the context: it takes no new item, sends no read and is never
+// registered again.
+func (c *contextState) leaving() bool {
+	return c.successor != nil
+}
+
 // ready says the frames of the held identity may be used: an identity is held, and the view is
 // bound to it.
 func (c *contextState) ready() bool {
@@ -660,9 +693,15 @@ func (m *Machine) isArmed(c *contextState, kind TimerKind) bool {
 func (m *Machine) retryAfter(r *listenerwire.CatchupRefusal) time.Duration {
 	wait := m.periods.Retry
 	if r != nil && r.RetryAfterMs != nil {
-		wait = max(wait, time.Duration(*r.RetryAfterMs)*time.Millisecond)
+		wait = max(wait, retryWait(*r.RetryAfterMs))
 	}
 	return wait
+}
+
+// retryWait is a retry_after_ms of ms as a wait, held at the longest whole milliseconds a
+// time.Duration holds: the decoders take values up to native.JSONSequenceMax, which would wrap.
+func retryWait(ms uint64) time.Duration {
+	return time.Duration(min(ms, uint64(math.MaxInt64/int64(time.Millisecond)))) * time.Millisecond
 }
 
 func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {

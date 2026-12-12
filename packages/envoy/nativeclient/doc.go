@@ -2,11 +2,12 @@
 // a session connects to NATS directly in the session account, takes only the frames that pass the
 // frame-acceptance rule, reads what it missed through the catch-up service, hands each message to
 // its host with its verified origin, dead-letters each copy it refuses permanently, and commits
-// each receipt to the context's position in envoy_session_positions. For each role the session
-// holds, it reads the role's mailboxes in stored order, shows the host each gap in them, and sends
-// the role service each role receipt, one at a time, a refused role copy's as a refusal receipt,
-// whose dead letter the role service stores. It moves the session from one context to another in
-// the scope change's order, and retires every context when the session itself ends.
+// each receipt to the context's position in envoy_session_positions. The machine also reads each
+// role mailbox a context holds in stored order, shows the host each gap in it, and sends the role
+// service each role receipt, one at a time, a refused role copy's as a refusal receipt, whose dead
+// letter the role service stores; a Session holds no role yet, since the ordered role read has no
+// contract, and Start refuses one (SessionConfig.Roles). It moves the session from one context to
+// another in the scope change's order, and retires every context when the session itself ends.
 //
 // Its core is Machine, the client state machine of a session's native contexts. The machine does
 // no I/O: whatever drives it feeds it Inputs, each stamped with the moment it happened, and carries
@@ -16,12 +17,13 @@
 // Start runs a Session, the machine on a real NATS connection for each of the session's contexts,
 // dialled through natsdial with the context's reply prefix as its inbox prefix. Each connection
 // subscribes only the context's live subject, the session's agent-stream control subject and the
-// context's reply prefix. One goroutine owns the machine: every message, answer, timer and host
-// answer becomes an Input stamped on the session's Clock, and the effects run in order, a request
-// going out on a reply token of its own, whose reply the session takes only as the answer that
-// request expects. The session reads each context's position by the exact-key direct get, confirms
-// it at the stream's leader and writes it only by a compare-and-set on the revision it holds
-// (positions.UpdateNative); it writes its presence each period, dials again after a lost
+// one-token subjects of the context's reply prefix. One goroutine owns the machine: every message,
+// answer, timer and host answer becomes an Input stamped on the session's Clock, and the effects
+// run in order, a request going out on a reply token of its own, whose reply the session takes
+// only as the answer that request expects. Start reads its context's position by the exact-key
+// direct get and confirms it at the stream's leader, a scope change's new context starts at
+// revision 0, and every position write is a compare-and-set on the revision the session holds
+// (positions.UpdateNative); the session writes its presence each period, dials again after a lost
 // connection on its own period, moves to a new context's scope (ChangeScope), and ends the session
 // by retiring every context at once (EndSession) or suspends it with every context registered.
 //

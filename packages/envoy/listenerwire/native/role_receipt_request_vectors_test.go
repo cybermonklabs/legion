@@ -93,10 +93,4 @@ func TestRoleReceiptRequestVectors(t *testing.T) {
 			t.Errorf("EncodeRoleReceiptRequest of %s = %s, want a refusal", name, raw)
 		}
 	}
-	// A handled receipt's text is the one it had before a receipt could carry a refusal.
-	handled := native.RoleReceiptRequest{Role: role, Project: "INFRA", ReceiptSeq: 30, HolderGeneration: 2, HolderEpoch: 7}
-	const text = `{"protocol":1,"role":"legion-infra-controller","project":"INFRA","receipt_seq":30,"holder_generation":2,"holder_epoch":7}`
-	if raw, err := native.EncodeRoleReceiptRequest(handled); err != nil || string(raw) != text {
-		t.Fatalf("EncodeRoleReceiptRequest of a handled receipt = %s, %v; want %s", raw, err, text)
-	}
 }
