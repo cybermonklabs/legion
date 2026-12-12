@@ -2164,7 +2164,7 @@ Each order target's `env` passes its shard (`ATTEMPT_ORDERS_SHARD`), the fixed s
 These targets need no install of Oh My Pi, Claude Code or Codex, since the drivers stand in for each host process.
 
 On a run that changes a host's order targets' inputs, the host's targets together run one eighth of the host's transition cover and the seeded orders of two seeds: 2471 and a second seed.
-The eighth and the second seed come from the SHA-256 digest of the targets' own Bazel inputs, which a genrule beside them writes over their srcs and data and the Bun macro's pins, install inputs and runner (`attempt_orders_digest` in `packages/claude-envoy/BUILD.bazel`, which Claude Code's and Codex's targets share, since they name the same inputs, and `attempt_orders_pi_digest` in `packages/pi-envoy/BUILD.bazel`), so a test result is a pure function of its inputs and Bazel's cache holds.
+The eighth and the second seed come from the SHA-256 digest of the targets' own Bazel inputs, which a genrule beside them writes over their srcs and data and the Bun macro's pins, install inputs and runner (`packages/claude-envoy/BUILD.bazel#attempt_orders_digest`, which Claude Code's and Codex's targets share, since they name the same inputs, and `packages/pi-envoy/BUILD.bazel#attempt_orders_pi_digest`), so a test result is a pure function of its inputs and Bazel's cache holds.
 The eighth is the digest's first 8 hex digits as an integer modulo 8, and the second seed its next 8 hex digits as an unsigned 32-bit integer (`packages/pi-shared/test/attempt-order-shards.ts#orderDraw`).
 The model targets run whole on each run that changes their inputs.
 The other seven eighths of a cover run on later changes to its targets' inputs.
@@ -2206,7 +2206,7 @@ A file started without a shard, or without a readable digest file or the variabl
 A failure names its selection, its index in the whole selection with the call that rebuilds the order (`packages/pi-shared/test/attempt-orders.ts#formatSelectedOrder`), and for a cover order its eighth.
 Each target prints the line that runs its shard's orders again, in its host's package directory; `packages/claude-envoy/README.md`'s "The attempt orders" gives it for each host, and the commands that run each whole cover outside CI.
 
-Each host's count of order targets is the denominator of its shards (`_ORDER_SHARDS` in `packages/claude-envoy/BUILD.bazel` and `packages/pi-envoy/BUILD.bazel`): 6 for Claude Code, 1 for Codex and 4 for Oh My Pi.
+Each host's count of order targets is the denominator of its shards (`packages/claude-envoy/BUILD.bazel#_ORDER_SHARDS` and `packages/pi-envoy/BUILD.bazel#_ORDER_SHARDS`): 6 for Claude Code, 1 for Codex and 4 for Oh My Pi.
 Each count aims to keep its host's slowest target at three quarters of its bound or less in CI: 225 s of the 300 s bound for Claude Code and Codex in the pi-shared job, and 360 s of the 480 s bound for Oh My Pi in the tooling-checks job; in the pi-shared job the targets' total over the runner's four slots must also keep the latest start plus 300 s inside the job's 660 s.
 A host whose slowest target takes more than its three quarters in CI gets one more target, and the first CI run at the new count checks it again.
 A projection from a measurement outside CI that puts a host's slowest target above its three quarters raises its count as well, before the change reaches CI, to a count whose projection does not.
