@@ -3,8 +3,7 @@ package main
 // edge_nats.go is what an edge listener does differently on NATS, so that it runs under the edge's
 // grant (natsgrant.Edge) and asks the server for nothing that grant leaves out: every connection
 // names its inboxes under its machine's prefix, the main client reads the stream and never
-// creates or changes it, and the start opens no role lane, publishes no Legion wake report and
-// runs no task relay (startTaskRelay). Its
+// creates or changes it, and the start opens no role lane and publishes no Legion wake report. Its
 // delivery handlers keep no role message and hand no kept lane over, and publish a delivery
 // exception only on a lane the grant holds (edgeGrant). main builds the edgeGrant once, when
 // ENVOY_EDGE_PROJECTS names a project, and every part of the listener that differs at the edge
@@ -47,7 +46,9 @@ import (
 // creates and raises no bucket's stream either, so each bucket is found at its open
 // (bus.EnsureKeyValue), and a bucket the server lacks, or holds at fewer copies than
 // ENVOY_NATS_REPLICAS, ends the open naming the create or raise the server refused; no keeper
-// raises a bucket after. The client is named envoy-listener and this listener's instance. In a
+// raises a bucket after. Either client runs the consumer naming mode cfg read
+// (bus.WithConsumerNames), which the session consumers' connection takes from it
+// (connectSessionDelivery). The client is named envoy-listener and this listener's instance. In a
 // test build that set publishAckWaitBuild, the client, on either branch, waits that build's wait
 // for each stored publish's acknowledgement (publishAckWaitOptions); in every other build it waits
 // the bus's own bound. Through natsStart.options it takes storeRequestWaitBuild's wait as its
@@ -61,7 +62,7 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 		return bus.ConnectOwningStream(cfg.NATSURLs, slices.Concat(listenerStreamOptions(cfg), []bus.ConnectOption{name}, publishAckWaitOptions(), start.options())...)
 	}
 	readStream := bus.WithStartCheck(func(client *bus.Client) error { return edgeStreamPresent(client, start.clock, edgeStreamRead) })
-	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, readStream}, publishAckWaitOptions(), start.options())...)
+	return bus.Connect(cfg.NATSURLs, slices.Concat(edge.connectOptions(), []bus.ConnectOption{bus.WithSilentCutDetection(), name, bus.WithConsumerNames(cfg.ConsumerNames), readStream}, publishAckWaitOptions(), start.options())...)
 }
 
 // edgeStreamRead bounds an edge listener's read of the stream at its start, on the start's clock

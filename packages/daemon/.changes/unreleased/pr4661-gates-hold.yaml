@@ -76,12 +76,13 @@ body: |-
   a role process runs in the pod, the round reads the issue workspace through that process at
   each attempt and replaces the pod only where the read finds nothing that origin does not hold,
   as the idle release takes a pod only then. In a breaking-drift round that the hold keeps open,
-  a read that finds such work, fails or cannot be made holds the replacement. The next sweep reads
-  the workspace again. In the controller's round, a read that finds such work, fails or cannot be
-  made keeps the pod and ends the round. Where no role process runs in the pod,
-  the pod's launcher reads the workspace in its place, by the same rule. An issue of a held tree
-  at a phase worker's phase but `merging`, or at `step`, reads `why.state` `held`, with the
-  version that closed the gate. A caller below the contract for entry `20261204061038` is served
+  a read that finds such work, fails or cannot be made holds the replacement, unless a person
+  confirmed with `legion issue confirm-pod-release` that the workspace of a pod no path can read
+  can go. The next sweep reads the workspace again. In the controller's round, a read that finds
+  such work, fails or cannot be made keeps the pod and ends the round. Where no role process runs
+  in the pod, the pod's launcher reads the workspace in its place, by the same rule. An issue of a
+  held tree at a phase worker's phase but `merging`, or at `step`, reads `why.state` `held`, with
+  the version that closed the gate. A caller below the contract for entry `20261204061038` is served
   such an issue with no `why`. When the gate opens again, the daemon starts each claim it stopped
   with one task. That task names the version
   that closed the gate and tells the worker to check what its turn already did. The daemon builds

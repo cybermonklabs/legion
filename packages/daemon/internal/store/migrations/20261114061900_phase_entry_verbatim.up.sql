@@ -25,30 +25,15 @@
 -- (20261113182000_architect_entry_upgrade), which the send derives.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only and no
--- .down.sql file exists — so the way back is the one transaction below, run with the daemon
--- stopped and before the one the phase entry's own header carries
--- (20261111225552_phase_entry.up.sql). It is the way back of the four migrations of contract 146:
--- this one, 20261114020537_claim_entry_handshake, 20261113182000_architect_entry_upgrade and
--- 20261113181500_architect_stalled_notices, whose headers carry the same block. docs/kubernetes.md
--- carries it as the step an operator runs before the phase entry's, and the header of
+-- .down.sql file exists — so the way back is the one transaction that closes this header, its
+-- last paragraph (migrations.WayBack), run with the daemon stopped through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1, and before the one the
+-- phase entry's own header carries (20261111225552_phase_entry.up.sql). It is the way back of the
+-- four migrations of contract 146: this one, 20261114020537_claim_entry_handshake,
+-- 20261113182000_architect_entry_upgrade and 20261113181500_architect_stalled_notices, whose
+-- headers carry no way back of their own and name this one. The header of
 -- 20261113182000_architect_entry_upgrade says what each statement prints and why the block runs
 -- first.
---
---   PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1 <<'SQL'
---   begin;
---   alter table phases drop column if exists entry_verbatim;
---   delete from schema_version where version = 20261114061900;
---   alter table claims drop column if exists handshake_entry;
---   alter table claims drop column if exists handshake_generation;
---   alter table claims drop column if exists handshake_queued_at;
---   alter table claims drop column if exists handshake_confirmed_at;
---   delete from schema_version where version = 20261114020537;
---   delete from schema_version where version = 20261113182000;
---   delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'architect-stalled';
---   drop table if exists architect_stalled_notices;
---   delete from schema_version where version = 20261113181500;
---   commit;
---   SQL
 --
 -- The drop and the delete of this migration's row go together, and they come first because this
 -- is the newest of the four migrations. The release before this one needs neither: its phases read
@@ -64,4 +49,18 @@
 -- again. A resume whose start was lost, with the claim still behind its entry at the roll-forward,
 -- is sent the derivation's task for its root rather than the resume's own, as an entry the
 -- architect upgrade gave no task is.
+--
+-- begin;
+-- alter table phases drop column if exists entry_verbatim;
+-- delete from schema_version where version = 20261114061900;
+-- alter table claims drop column if exists handshake_entry;
+-- alter table claims drop column if exists handshake_generation;
+-- alter table claims drop column if exists handshake_queued_at;
+-- alter table claims drop column if exists handshake_confirmed_at;
+-- delete from schema_version where version = 20261114020537;
+-- delete from schema_version where version = 20261113182000;
+-- delete from outbox where kind = 'controller_notice' and payload->>'kind' = 'architect-stalled';
+-- drop table if exists architect_stalled_notices;
+-- delete from schema_version where version = 20261113181500;
+-- commit;
 alter table phases add column entry_verbatim boolean not null default false;

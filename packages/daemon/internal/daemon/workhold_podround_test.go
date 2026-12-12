@@ -178,7 +178,7 @@ func (h *heldRoundRig) settle() {
 // sweep's tick makes it, with every post it makes handled.
 func (h *heldRoundRig) sweep() {
 	h.t.Helper()
-	claims, err := h.sup.Claims(h.ctx)
+	claims, err := h.s.sweepClaims(h.ctx)
 	if err != nil {
 		h.t.Fatalf("read the claims for the sweep: %v", err)
 	}

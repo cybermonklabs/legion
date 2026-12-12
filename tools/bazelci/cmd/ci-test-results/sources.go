@@ -1,0 +1,275 @@
+package main
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"time"
+
+	gh "github.com/sjawhar/legion/tools/bazelci/github"
+)
+
+type fileIdentity struct {
+	Kind   string `json:"kind"`
+	Source string `json:"source,omitempty"`
+	Member string `json:"member,omitempty"`
+	SHA256 string `json:"sha256"`
+	Bytes  int64  `json:"bytes"`
+}
+
+// Public observations retain execution identities, not branch names, commit titles or
+// runner labels: those free-text fields can contain private deployment identifiers.
+type runObservation struct {
+	ID           int64  `json:"id"`
+	RunAttempt   int    `json:"run_attempt"`
+	Path         string `json:"path"`
+	HeadSHA      string `json:"head_sha"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	RepositoryID int64  `json:"repository_id"`
+}
+
+func observeRun(r *gh.Run) runObservation {
+	return runObservation{r.ID, r.RunAttempt, r.Path, r.HeadSHA, r.Status, r.Conclusion, r.Repository.ID}
+}
+
+type jobObservation struct {
+	ID          int64     `json:"id"`
+	RunID       int64     `json:"run_id"`
+	RunAttempt  int       `json:"run_attempt"`
+	HeadSHA     string    `json:"head_sha"`
+	Name        string    `json:"name"`
+	Status      string    `json:"status"`
+	Conclusion  string    `json:"conclusion"`
+	StartedAt   time.Time `json:"started_at"`
+	CompletedAt time.Time `json:"completed_at"`
+}
+
+type sourceObservation struct {
+	Key      string          `json:"key"`
+	Status   string          `json:"status"`
+	Run      runObservation  `json:"run,omitzero"`
+	Attempt  runObservation  `json:"attempt,omitzero"`
+	Job      *jobObservation `json:"job,omitempty"`
+	Artifact *gh.Artifact    `json:"artifact,omitempty"`
+	Error    string          `json:"error,omitempty"`
+}
+
+type sourceFiles struct {
+	paths map[inputRef]string
+	specs map[string]sourceInput
+}
+
+func (f *sourceFiles) get(ref inputRef) (string, error) {
+	name, ok := f.paths[ref]
+	if !ok {
+		return "", fmt.Errorf("input %s:%s was not acquired", ref.Source, ref.Member)
+	}
+	return name, nil
+}
+
+func hashFile(name string) (string, int64, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", 0, err
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, f)
+	return hex.EncodeToString(h.Sum(nil)), n, errors.Join(err, f.Close())
+}
+
+func verifyFile(name, digest string, size int64) error {
+	actual, n, err := hashFile(name)
+	if err != nil {
+		return err
+	}
+	if actual != digest || n != size {
+		return fmt.Errorf("input digest/length mismatch: expected %s/%d, actual %s/%d", digest, size, actual, n)
+	}
+	return nil
+}
+
+func (r *invocation) inventory(kind, source, member, name string) error {
+	digest, size, err := hashFile(name)
+	if err != nil {
+		return err
+	}
+	r.Files = append(r.Files, fileIdentity{kind, source, member, digest, size})
+	return r.save()
+}
+
+// Live reads use the existing repository client. Diagnostics never construct a network client.
+func acquireSources(ctx context.Context, m *proofManifest, scratch string, captures map[string]string, record *invocation) (*sourceFiles, error) {
+	files := &sourceFiles{paths: make(map[inputRef]string), specs: make(map[string]sourceInput)}
+	var client *gh.Client
+	if captures == nil {
+		client = gh.NewClient(gh.DefaultAPI(), m.Repository, os.Getenv("GITHUB_TOKEN"))
+	}
+	for _, s := range m.Sources {
+		files.specs[s.Key] = s
+		record.Sources = append(record.Sources, sourceObservation{Key: s.Key, Status: "unread"})
+	}
+	if err := record.save(); err != nil {
+		return nil, err
+	}
+	for i, s := range m.Sources {
+		observed := &record.Sources[i]
+		observed.Status = "reading"
+		if err := record.save(); err != nil {
+			return nil, err
+		}
+		err := acquireSource(ctx, client, s, i, scratch, captures, files, observed, record)
+		if err != nil {
+			observed.Status, observed.Error = "incomplete", err.Error()
+			return nil, errors.Join(fmt.Errorf("source %s: %w", s.Key, err), record.save())
+		}
+		observed.Status = "verified"
+		if err := record.save(); err != nil {
+			return nil, err
+		}
+	}
+	return files, nil
+}
+
+func acquireSource(ctx context.Context, client *gh.Client, s sourceInput, index int, scratch string, captures map[string]string, files *sourceFiles, observed *sourceObservation, record *invocation) error {
+	local := filepath.Join(scratch, "source-"+strconv.Itoa(index))
+	if client != nil {
+		run, err := client.Run(ctx, s.RunID)
+		if err != nil {
+			return err
+		}
+		observed.Run = observeRun(run)
+		if err := record.save(); err != nil {
+			return err
+		}
+		att, err := client.Attempt(ctx, s.RunID, s.Attempt)
+		if err != nil {
+			return err
+		}
+		observed.Attempt = observeRun(att)
+		if run.ID != s.RunID || att.ID != s.RunID || run.HeadSHA != s.HeadSHA || att.HeadSHA != s.HeadSHA || run.Repository.FullName != proofRepository || att.Repository.FullName != proofRepository || run.Fork() || att.Fork() || run.RunAttempt < s.Attempt || att.RunAttempt != s.Attempt || att.Status != "completed" {
+			return fmt.Errorf("run/attempt metadata does not match the declared completed same-repository source")
+		}
+		jobs, err := client.Jobs(ctx, s.RunID, s.Attempt)
+		if err != nil {
+			return err
+		}
+		var j *gh.Job
+		for i := range jobs {
+			if jobs[i].ID == s.JobID {
+				if j != nil {
+					return fmt.Errorf("job id repeated in attempt listing")
+				}
+				j = &jobs[i]
+			}
+		}
+		if j == nil || j.RunID != s.RunID || j.RunAttempt != s.Attempt || j.HeadSHA != s.HeadSHA || j.Name != s.JobName || j.Status != "completed" || j.StartedAt.IsZero() || j.CompletedAt.IsZero() {
+			return fmt.Errorf("job is absent, incomplete or does not match run/attempt/head/name")
+		}
+		observed.Job = &jobObservation{j.ID, j.RunID, j.RunAttempt, j.HeadSHA, j.Name, j.Status, j.Conclusion, j.StartedAt, j.CompletedAt}
+		if err := record.save(); err != nil {
+			return err
+		}
+		if a := s.Artifact; a != nil {
+			artifacts, err := client.Artifacts(ctx, s.RunID)
+			if err != nil {
+				return err
+			}
+			for _, candidate := range artifacts {
+				if candidate.ID == a.ID {
+					if observed.Artifact != nil {
+						return fmt.Errorf("artifact id repeated in listing")
+					}
+					copy := candidate
+					observed.Artifact = &copy
+				}
+			}
+			actual := observed.Artifact
+			if actual == nil || actual.Name != a.Name || actual.WorkflowRun.ID != s.RunID || actual.SizeInBytes != a.Bytes || actual.Expired || actual.WorkflowRun.HeadSHA != s.HeadSHA || actual.CreatedAt.Before(j.StartedAt) || actual.CreatedAt.After(j.CompletedAt) {
+				return fmt.Errorf("artifact id/name/run/size/time does not match the producing job's attempt")
+			}
+			if err := record.save(); err != nil {
+				return err
+			}
+			if err := client.Download(ctx, *actual, local); err != nil {
+				return err
+			}
+		} else if err := client.DownloadJobLog(ctx, s.JobID, local, s.Log.Bytes); err != nil {
+			return err
+		}
+	} else {
+		var ok bool
+		local, ok = captures[s.Key]
+		if !ok || local == "" {
+			return fmt.Errorf("diagnostic capture not supplied")
+		}
+	}
+	if s.Log != nil {
+		if err := verifyFile(local, s.Log.SHA256, s.Log.Bytes); err != nil {
+			return err
+		}
+		files.paths[inputRef{Source: s.Key}] = local
+		record.Files = append(record.Files, fileIdentity{"job-log", s.Key, "", s.Log.SHA256, s.Log.Bytes})
+		return record.save()
+	}
+	a := s.Artifact
+	if err := verifyFile(local, a.SHA256, a.Bytes); err != nil {
+		return err
+	}
+	record.Files = append(record.Files, fileIdentity{"artifact-archive", s.Key, "", a.SHA256, a.Bytes})
+	if err := record.save(); err != nil {
+		return err
+	}
+	z, err := zip.OpenReader(local)
+	if err != nil {
+		return err
+	}
+	readErr := extractMembers(&z.Reader, s, index, scratch, files, record)
+	return errors.Join(readErr, z.Close())
+}
+
+// Only declared regular members are extracted, to generated names in private scratch.
+func extractMembers(z *zip.Reader, s sourceInput, index int, scratch string, files *sourceFiles, record *invocation) error {
+	members := make(map[string]*zip.File, len(z.File))
+	for _, f := range z.File {
+		if members[f.Name] != nil {
+			return fmt.Errorf("duplicate archive member %q", f.Name)
+		}
+		members[f.Name] = f
+	}
+	for i, expected := range s.Artifact.Members {
+		f := members[expected.Path]
+		if f == nil || !f.Mode().IsRegular() || f.UncompressedSize64 != uint64(expected.Bytes) {
+			return fmt.Errorf("member %q is absent, not regular or has the wrong length", expected.Path)
+		}
+		in, err := f.Open()
+		if err != nil {
+			return err
+		}
+		name := filepath.Join(scratch, fmt.Sprintf("member-%d-%d", index, i))
+		out, err := openPrivate(name)
+		if err != nil {
+			return errors.Join(err, in.Close())
+		}
+		_, err = io.Copy(out, io.LimitReader(in, expected.Bytes+1))
+		if err := errors.Join(err, in.Close(), out.Close()); err != nil {
+			return err
+		}
+		if err := verifyFile(name, expected.SHA256, expected.Bytes); err != nil {
+			return fmt.Errorf("member %s: %w", expected.Path, err)
+		}
+		files.paths[inputRef{s.Key, expected.Path}] = name
+		record.Files = append(record.Files, fileIdentity{"artifact-member", s.Key, expected.Path, expected.SHA256, expected.Bytes})
+		if err := record.save(); err != nil {
+			return err
+		}
+	}
+	return nil
+}

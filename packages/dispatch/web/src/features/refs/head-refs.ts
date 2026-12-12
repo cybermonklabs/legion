@@ -31,14 +31,14 @@ const CLOSING_TRIM = /[` \t\r\n]+$/u;
 const BACKTICK_RUN = /`+/gu;
 
 /** The most characters past the bound a cut reads to keep a reference whole: the server's
- *  `longestWholeReferenceRunes` (`packages/envoy/internal/dispatch/text/runes.go`), so the two
+ *  `longestWholeReferenceRunes` (`packages/envoy/internal/dispatch/text/mentions/runes.go`), so the two
  *  copies read the same window of a text and agree on a reference that runs past it. */
 const LONGEST_WHOLE_REFERENCE = 1024;
 
 /**
  * `text` cut to at most `limit` characters, `ellipsis` included, at a place no reference crosses:
- * the twin of the server's `text.HeadRefs` (`packages/envoy/internal/dispatch/text/runes.go`),
- * held to the same rows (`testdata/head-refs.json` there), for a head the dashboard cuts itself
+ * the twin of the server's `mentions.HeadRefs` (`packages/envoy/internal/dispatch/text/mentions/runes.go`),
+ * held to the same rows (`packages/envoy/internal/dispatch/text/testdata/head-refs.json`), for a head the dashboard cuts itself
  * and shows as its characters - a picker row's words, which the list draws as written until the
  * reader's engine answers and wherever the server sent no tree of them (`useRefPicker.ts`). A
  * cut by length alone would leave half of a reference there: `CORE-12` of `CORE-1234`, or

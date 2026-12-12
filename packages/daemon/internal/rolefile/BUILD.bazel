@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rolefile",
+    srcs = ["rolefile.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/rolefile",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["@org_golang_x_sys//unix"],
+)
+
+go_test(
+    name = "rolefile_test",
+    srcs = ["rolefile_test.go"],
+    embed = [":rolefile"],
+    deps = [
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testwait",
+        "@org_golang_x_sys//unix",
+    ],
+)

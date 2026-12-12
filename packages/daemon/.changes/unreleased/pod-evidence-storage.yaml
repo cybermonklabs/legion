@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Pod update instructions and shared role prompts direct evidence files to the repository
+  branch or deployment storage, with links in Dispatch, rather than uploading the files to
+  Dispatch. Keep the existing update-round state, transport and readiness behavior.
+time: 2026-12-06T12:13:10Z
+custom:
+  Issue: pod-evidence-storage

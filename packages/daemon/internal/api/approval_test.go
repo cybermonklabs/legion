@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -148,6 +149,8 @@ func (r *approvalRig) apply(fact intake.Fact) {
 	if _, err := intake.ApplyFact(context.Background(), r.store.Pool(), "dispatch", fmt.Sprintf("approval-fact-%d", r.facts), fact, r.handlers...); err != nil {
 		r.t.Fatalf("apply %T: %v", fact, err)
 	}
+	settleOwedPasses(r.t, r.store.Pool(), r.handlers...)
+	testrank.Drain(r.t, r.store.Pool(), r.handlers...)
 }
 
 // issue is the record of key.
@@ -867,6 +870,77 @@ func TestApprovalRouteAnswersTheStandingApproval(t *testing.T) {
 	})
 }
 
+func TestApprovalRouteKeepsCarriedAndBasisApprovalsSeparate(t *testing.T) {
+	captured, err := os.ReadFile(carriedApprovalFixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope struct {
+		Event map[string]json.RawMessage `json:"event"`
+	}
+	if err := json.Unmarshal(captured, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(envelope.Event["payload"], &payload); err != nil {
+		t.Fatal(err)
+	}
+	payload["carries_version"] = json.RawMessage("24")
+	payload["artifact_id"], err = json.Marshal(otherDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope.Event["payload"], err = json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope.Event["issue_key"], err = json.Marshal(otherRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event, err := json.Marshal(envelope.Event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact, unread, err := intake.DecodeDispatchEvent(approvalProject, otherRoot, event)
+	if err != nil || len(unread) != 0 {
+		t.Fatalf("decode the approval with carries_version = %v, unread %v", err, unread)
+	}
+	approval, ok := fact.(intake.DispatchArtifact)
+	if !ok || !approval.OpensGate() || !approval.Carry() || approval.PersonApproval() ||
+		!approval.CarryKnown || *approval.CarriesVersion != 24 {
+		t.Fatalf("approval = %#v, want Dispatch's carry of version 24 opening version 46", fact)
+	}
+
+	r := newApprovalRig(t, specGated)
+	r.carried(record.DesignGate{LatestVersion: 46, ApprovedVersion: new(24), ApprovedMark: mark(1300)})
+	architect := r.architect(carriedRoot)
+	r.apply(fact)
+	r.wantApproval(architect, "dispatch://ACME-900/spec", 46, carriedWords(otherRoot, carriedRoot, 46))
+
+	r = newApprovalRig(t, specGated)
+	r.root(otherRoot, otherDocument, 46)
+	r.apply(fact)
+	r.root(ownRoot, ownDocument, 3)
+	r.apply(intake.GateRegistered{Issue: ownRoot, Step: record.DesignStepSpec, ArtifactID: ownDocument,
+		Version: 3, DispatchVersion: 3, Since: record.EventMark{Seq: r.seq},
+		Basis: &record.GateBasis{Issue: otherRoot, ArtifactID: otherDocument, Version: 46,
+			Approval: approval.Mark, Approver: approval.Actor.Name(),
+			Reason: "This root delivers part of the ancestor's design.", Session: "session-architect"}})
+	r.read(func(tx pgx.Tx) error {
+		gates, err := r.records.GatesOf(context.Background(), tx, ownRoot)
+		if err != nil {
+			return err
+		}
+		gate := record.SpecGate(gates)
+		if gate == nil || !record.GateOpen(*gate) || !gate.OnBasis() {
+			t.Fatalf("root's gate = %+v, want it open on the ancestor's approval", gate)
+		}
+		return nil
+	})
+	r.wantNone(r.architect(ownRoot))
+}
+
 // wantApprovedRow holds key's spec row to version latest, with the person's approval of version
 // approved, placed at placed.
 func (r *approvalRig) wantApprovedRow(key string, latest, approved int, placed record.EventMark) {
@@ -934,9 +1008,11 @@ func carriedApproval(t *testing.T) intake.Fact {
 	if err != nil || len(unread) > 0 {
 		t.Fatalf("decode the captured carried approval's event = %v, unread %v", err, unread)
 	}
+	// The capture predates Dispatch's `carries_version`, the one mark of a carry the daemon reads
+	// (intake.DispatchArtifact.Carry), so it decodes as an approval of version 46 that opens the gate.
 	artifact, ok := fact.(intake.DispatchArtifact)
-	if !ok || !artifact.CarriedApproval() || artifact.Version != 46 || artifact.Mark.Seq != 1457 {
-		t.Fatalf("the captured event decodes to %#v, want the carried approval of version 46 at sequence 1457", fact)
+	if !ok || !artifact.OpensGate() || artifact.Version != 46 || artifact.Mark.Seq != 1457 {
+		t.Fatalf("the captured event decodes to %#v, want an approval that opens the gate, of version 46 at sequence 1457", fact)
 	}
 	return fact
 }

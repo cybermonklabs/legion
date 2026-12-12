@@ -108,7 +108,11 @@ func TestWorkHoldClaimSurvivesTheCyberPolicyRelease(t *testing.T) {
 	held := supervise.Claim{Token: "legion-LEGION-209-implementer", Project: "legion", Tree: "LEGION-208",
 		Issue: "LEGION-209", Role: claim.RoleImplementer, Generation: 2, State: supervise.StateSuspended,
 		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl", SuspendedBy: supervise.SuspendedByHold}
-	if err := store.PutClaim(ctx, held); err != nil {
+	if _, err := store.Pool().Exec(ctx, `insert into claims (token, project, tree, issue, role, generation,
+		session, session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, 0, 0, 0, $10)`,
+		string(held.Token), held.Project, held.Tree, held.Issue, string(held.Role), int64(held.Generation),
+		held.Session, held.SessionFile, string(held.State), string(held.SuspendedBy)); err != nil {
 		t.Fatalf("store the work hold's claim before the release: %v", err)
 	}
 	const snapshot = `select row_to_json(c)::text from claims c order by token`
@@ -120,11 +124,11 @@ func TestWorkHoldClaimSurvivesTheCyberPolicyRelease(t *testing.T) {
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate past the release of cyber-policy holds: %v", err)
 	}
-	read, err := store.Claims(ctx)
-	if err != nil || len(read) != 1 {
-		t.Fatalf("read the work hold's claim after the release = %+v, %v, want one claim", read, err)
+	c, found, err := store.ReadClaim(ctx, held.Token)
+	if err != nil || !found {
+		t.Fatalf("read the work hold's claim after the release = found %t, %v, want the claim", found, err)
 	}
-	if c := read[0]; !c.WorkHeld() || c.Session != held.Session || c.SessionFile != held.SessionFile {
+	if !c.WorkHeld() || c.Session != held.Session || c.SessionFile != held.SessionFile {
 		t.Fatalf("the released database reads %+v, want the work hold and its recorded session intact", c)
 	}
 	held.Token, held.Role = "legion-LEGION-209-tester", claim.RoleTester
@@ -162,7 +166,7 @@ func TestADatabaseTodaysMainMigratedTakesTheWorkHoldMigrationsBelowItsNewest(t *
 			}
 		},
 		check: func(t *testing.T, store *Store) {
-			claims, err := store.Claims(ctx)
+			claims, err := store.IssueClaims(ctx, "legion", "LEGION-209")
 			if err != nil || len(claims) != 1 {
 				t.Fatalf("read the upgraded claims = %+v, %v, want the controller's one claim", claims, err)
 			}

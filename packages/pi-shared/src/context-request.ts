@@ -2,12 +2,31 @@ import { isSessionAnswersText } from "@legion/envoy-client/session-answers";
 import type * as host from "@oh-my-pi/pi-coding-agent";
 
 /**
- * How both plugins' `context` handlers read one model request: which kind of request it is (a side
- * turn, the handoff prompt, a compaction's own), where it ends on the session's branch, and the
- * roles, timestamps, keys and texts they match messages on. pi-legion places the approval message
- * and pi-envoy its people's-answers message; neither plugin's shipped code imports the other's,
- * so what both read lives here, one body for both.
+ * How both plugins' `context` handlers read the provider request the host hands them: which
+ * messages the host wrote, which kind of request it is (a side turn, the handoff prompt, a
+ * compaction's own), where it ends on the session's branch, and the roles, timestamps, keys and
+ * texts they match messages on. pi-envoy's people's answers (`withSessionAnswers`) and
+ * dispatch-first context, and pi-legion's approval message (`src/approval-message.ts`) and the
+ * re-read of its controller (`src/controller-open-records.ts`), each add messages to a request and
+ * read it this one way. Neither plugin's shipped code imports the other's, so what both read lives
+ * here, one body for both.
  */
+
+/** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
+ *  message `AgentSession.runEphemeralTurn` puts after the conversation, before the side prompt. */
+export const SIDE_TURN_NOTICE = "Ephemeral side-channel turn; reuses current conversation context.";
+
+/** How Oh My Pi's handoff prompt (`handoff-document.md`) begins. */
+export const HANDOFF_PROMPT =
+  "<critical>\nWrite a handoff document for another instance of yourself.";
+
+/** The timestamp a `context` handler puts on each user message it adds to one request alone
+ *  (`userTextMessage`): pi-envoy's dispatch-first skill and answers messages, and pi-legion's
+ *  controller re-read. A message a person sends carries the time it was sent, and no branch entry
+ *  holds this stamp, so it tells such an added message from a person's own. Every pi-envoy release
+ *  so far stamps 0: with a different value, a reader of this stamp takes an older copy's message
+ *  for a person's own. */
+export const ADDED_MESSAGE_TIMESTAMP = 0;
 
 /** A message's role, or undefined where it has none. */
 export function roleOf(message: unknown): unknown {
@@ -26,14 +45,9 @@ export function timestampOf(message: unknown): number | undefined {
     : undefined;
 }
 
-/** The timestamp pi-envoy puts on each user message it adds to a request (`userTextMessage`). A
- *  message a person sends carries the time it was sent, so the stamp tells such an added message
- *  from a person's own. Every pi-envoy release so far stamps 0: with a different value, a reader
- *  of this stamp takes an older copy's message for a person's own. */
-export const ADDED_MESSAGE_TIMESTAMP = 0;
-
 /** The text of `message`'s first content block when `message` has `role` and that block has text:
- *  where a handler looks for a message of its own, and how it reads the host's own prompts. */
+ *  where a handler looks for a message of its own (`withDispatchFirst`, `withSessionAnswers`), and
+ *  how it reads the host's own prompts. */
 export function leadingText(message: unknown, role: string): string | undefined {
   if (
     typeof message !== "object" ||
@@ -57,6 +71,24 @@ export function leadingText(message: unknown, role: string): string | undefined 
   return undefined;
 }
 
+/** A user message of one text block for `first` and one for each of `rest`, in order, stamped
+ *  `ADDED_MESSAGE_TIMESTAMP`, as `withDispatchFirst` adds its skill (one block) and
+ *  `withSessionAnswers` adds or rebuilds an answers message: a list and the sentence saying it
+ *  replaces every earlier one, or the failure line alone. A message carries at least one block. */
+export function userTextMessage(first: string, ...rest: readonly string[]): unknown {
+  return {
+    role: "user",
+    content: [first, ...rest].map((text) => ({ type: "text", text })),
+    timestamp: ADDED_MESSAGE_TIMESTAMP,
+  };
+}
+
+/** Whether `message` is one a `context` handler added for one request alone: stamped
+ *  `ADDED_MESSAGE_TIMESTAMP`, as `userTextMessage` stamps it. */
+export function isPerRequestMessage(message: unknown): boolean {
+  return timestampOf(message) === ADDED_MESSAGE_TIMESTAMP;
+}
+
 /** Whether `message` is a user message whose first text block is pi-envoy's people's-answers list
  *  or the line saying the list could not be read (`isSessionAnswersText`). It does not read the
  *  stamp, so a person's own message that quotes the marker matches too. A caller that must tell
@@ -66,8 +98,15 @@ export function isSessionAnswersMessage(message: unknown): boolean {
   return text !== undefined && isSessionAnswersText(text);
 }
 
+/** Whether `message` is a people's-answers message pi-envoy added to the request: an answers
+ *  message (`isSessionAnswersMessage`) added for that request alone (`isPerRequestMessage`). A
+ *  person's own message that quotes the marker carries the time it was sent. */
+export function isAddedAnswersMessage(message: unknown): boolean {
+  return isPerRequestMessage(message) && isSessionAnswersMessage(message);
+}
+
 /** The text of `message` when the host wrote it (`attribution: "agent"`) with `role`. */
-function hostText(message: unknown, role: string): string | undefined {
+export function hostText(message: unknown, role: string): string | undefined {
   return typeof message === "object" &&
     message !== null &&
     "attribution" in message &&
@@ -77,7 +116,10 @@ function hostText(message: unknown, role: string): string | undefined {
 }
 
 /** A context message as matching reads it: its role and timestamp, and a tool result's call id,
- *  since the tool results of one round can share a timestamp. */
+ *  since the tool results of one round can share a timestamp. `withSessionAnswers` finds by it
+ *  the message each answers message sent follows, pi-envoy's `newInputMessages` the
+ *  `pi.sendUserMessage` turn a recorded take names (`MessageTaken.message_key`), and pi-legion's
+ *  approval message the answer each placed copy goes right before. */
 export function messageKey(message: unknown): string {
   if (typeof message !== "object" || message === null) return "";
   const role = "role" in message ? String(message.role) : "";
@@ -87,9 +129,34 @@ export function messageKey(message: unknown): string {
 }
 
 /**
+ * Whether the request is a side turn: Oh My Pi's `runEphemeralTurn` (a Dispatch BTW, the stop-time
+ * self-check, `/btw`, the idle recap) converts `[...conversation, notice, ...history, prompt]`,
+ * where the notice is a host `developer` message, the history `/btw`'s earlier questions and
+ * answers, and the prompt a host user message.
+ */
+export function isSideTurn(messages: readonly unknown[]): boolean {
+  if (hostText(messages.at(-1), "user") === undefined) return false;
+  for (let index = messages.length - 2; index >= 0; index -= 1) {
+    const message = messages[index];
+    const role = roleOf(message);
+    if (role !== "user" && role !== "assistant") {
+      return hostText(message, "developer")?.includes(SIDE_TURN_NOTICE) === true;
+    }
+  }
+  return false;
+}
+
+/** Whether the request is Oh My Pi's handoff prompt, whose last message must stay that prompt: its
+ *  last message is a host user message that begins with `HANDOFF_PROMPT`. The same words from the
+ *  person are their own prompt. */
+export function isHandoffPrompt(messages: readonly unknown[]): boolean {
+  return hostText(messages.at(-1), "user")?.startsWith(HANDOFF_PROMPT) === true;
+}
+
+/**
  * The context message a branch entry becomes, as far as matching reads it, or undefined for an
  * entry that becomes none. Oh My Pi builds a compaction's messages from the branch with
- * `getMessageFromEntry` (`packages/agent/src/compaction/messages.ts:311-329` at the pinned tag;
+ * `getMessageFromEntry` (`packages/agent/src/compaction/messages.ts:313-331` at the pinned tag;
  * 18.12.2's bundle named it `MI`, and the two constructors `yu` and `hm`):
  *   if (entry.type === "message") return entry.message;
  *   if (entry.type === "custom_message") return createCustomMessage(entry.customType, entry.content,
@@ -169,8 +236,9 @@ function failedCalls(message: {
  * the cut. That conversion ends at a message the branch holds a later one after (`before`). A
  * main-loop request ends at a message not yet written, or at the branch's last. A failed or
  * aborted reply, and the results the host wrote for its tool calls, which a retry drops from the
- * context but not from the branch (`turn-recovery`), do not count as later. Both plugins read it:
- * pi-envoy adds no answers message to such a conversion, and pi-legion places no approval message.
+ * context but not from the branch (`turn-recovery`), do not count as later. pi-envoy adds no
+ * answers message to such a conversion, pi-legion places no approval message there, and its
+ * controller re-reads nothing into it.
  */
 export function branchPosition(
   messages: readonly unknown[],
@@ -224,14 +292,6 @@ export function splitTrailing(
     : { head: messages.slice(0, end), tail: messages.slice(end) };
 }
 
-/** Whether `message` is a people's-answers message pi-envoy added to the request: an answers
- *  message (`isSessionAnswersMessage`) stamped `ADDED_MESSAGE_TIMESTAMP`, as pi-envoy stamps each
- *  user message it adds (`userTextMessage`). A person's own message that quotes the marker carries
- *  the time it was sent. */
-export function isAddedAnswersMessage(message: unknown): boolean {
-  return timestampOf(message) === ADDED_MESSAGE_TIMESTAMP && isSessionAnswersMessage(message);
-}
-
 /** A session's last conversion, as each plugin keeps it in a store of its own: a remote
  *  compaction's cut (`"cut"`), or a request with its key (undefined unless it ended at the branch's
  *  last message) and whether it came right after a cut. */
@@ -282,37 +342,6 @@ export function nextConversion(
   return { conversion, kind: repeat ? "repeat" : "new" };
 }
 
-/** The first line of Oh My Pi's side-turn notice (`side-channel-no-tools.md`): the `developer`
- *  message `AgentSession.runEphemeralTurn` puts after the conversation, before the side prompt. */
-const SIDE_TURN_NOTICE = "Ephemeral side-channel turn; reuses current conversation context.";
-
-/**
- * Whether the request is a side turn: Oh My Pi's `runEphemeralTurn` (a Dispatch BTW, the stop-time
- * self-check, `/btw`, the idle recap) converts `[...conversation, notice, ...history, prompt]`,
- * where the notice is a host `developer` message, the history `/btw`'s earlier questions and
- * answers, and the prompt a host user message.
- */
-export function isSideTurn(messages: readonly unknown[]): boolean {
-  if (hostText(messages.at(-1), "user") === undefined) return false;
-  for (let index = messages.length - 2; index >= 0; index -= 1) {
-    const message = messages[index];
-    const role = roleOf(message);
-    if (role !== "user" && role !== "assistant") {
-      return hostText(message, "developer")?.includes(SIDE_TURN_NOTICE) === true;
-    }
-  }
-  return false;
-}
-
-/** How Oh My Pi's handoff prompt (`handoff-document.md`) begins. */
-const HANDOFF_PROMPT = "<critical>\nWrite a handoff document for another instance of yourself.";
-
-/** Whether the request is Oh My Pi's handoff prompt: its last message is a host user message that
- *  begins with `HANDOFF_PROMPT`. The same words from the person are their own prompt. */
-export function isHandoffPrompt(messages: readonly unknown[]): boolean {
-  return hostText(messages.at(-1), "user")?.startsWith(HANDOFF_PROMPT) === true;
-}
-
 /** The host's roster of live sessions as a plugin reads it: `host.AgentRegistry`, which a host
  *  build without that export leaves undefined. The caller passes it in, so this module loads where
  *  the host package does not resolve. */
@@ -341,11 +370,15 @@ export function liveAgentSession(
 
 /**
  * Whether Oh My Pi is compacting `session` now, so that the request a `context` handler sees may be
- * a compaction's own: the live `AgentSession`'s `isCompacting` (an automatic or manual compaction,
- * or a handoff), or its `compactionSpeculation` reading `"running"` (a speculative one), getters
- * the declared host surface leaves out. A speculative compaction runs beside the main loop, so a
- * main-loop request made while it runs reads as compacting too. A session the roster does not
- * list reads as not compacting.
+ * a compaction's own, read off the live `AgentSession` (18.12.2), whose getters the declared host
+ * surface leaves out: `get isCompacting() { return this.#C.isCompacting; }` and
+ * `get compactionSpeculation() { return this.#C.speculationState; }`, the compaction controller's
+ * `this.#i !== undefined || this.#u !== undefined || this.#l !== undefined` (an automatic or
+ * manual compaction, or a handoff) and `e.armed ? "armed" : "running"` for a speculative one. A
+ * speculative compaction runs beside the main loop, so a main-loop request made while it runs
+ * reads as compacting too. A session the roster does not list reads as not compacting. pi-envoy
+ * reads it for people's answers, and pi-legion for the approval message and the controller's
+ * re-read.
  */
 export function sessionCompacting(registry: HostAgentRegistry, session: string): boolean {
   const live = liveAgentSession(registry, session);

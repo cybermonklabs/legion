@@ -1,21 +1,17 @@
 #!/usr/bin/env bash
 # packages/envoy/infra/scripts/race-unit.sh
 #
-# The race build of envoy-infra's unit tests: the one command envoy-infra-build's unit step runs
-# and ci-caches.yaml's envoy-infra fill compiles into the build cache that step restores.
+# The race build of envoy-infra's unit tests by the host go. No workflow runs it: envoy-infra-build
+# race-tests the module through Bazel (--config=race, .github/workflows/ci-job-envoy-infra-go.yaml),
+# and ci-caches.yaml's envoy-infra fill compiles no race build, since no reader's host go makes one.
 #
-#   race-unit.sh run       go test -json -count=1 -race over PACKAGES (envoy-infra-build's unit step)
-#   race-unit.sh compile   go test -c -o /dev/null -race over PACKAGES (the fill's arm64 leg)
+#   race-unit.sh run       go test -json -count=1 -race over PACKAGES
+#   race-unit.sh compile   go test -c -o /dev/null -race over PACKAGES
 #
 # PACKAGES is every package of the module, from `go list ./...`, less those EXCLUDE matches: the
-# text checks, whose tests the text-check job runs. Both modes share PACKAGES and -race, and only
-# the flags of a run against those of a compile differ, so the objects the fill compiles are the
-# objects the step links. A fill built from another list or other flags holds objects no step
-# reads, and nothing fails: the step compiles them from nothing on every run.
-# .github/scripts/ci_job_reads.py pins the step to `scripts/race-unit.sh run` and refuses an
-# EXCLUDE other than its INFRA_PLAIN_PATTERN, which its coverage model of the step is built from;
-# .github/scripts/ci_workflow_rules.py's check_race_fill_scripts holds the fill to
-# `scripts/race-unit.sh compile` and to no race build of its own.
+# text checks, whose tests the text-checks job runs. Both modes share PACKAGES and -race, and only
+# the flags of a run against those of a compile differ, so a compile leaves the objects a run
+# links.
 #
 # It runs from the module whatever the caller's directory, takes exactly one argument, and exits
 # 2 on any other; it exits 1 when go list fails or keeps no package. Compile exits with go test's

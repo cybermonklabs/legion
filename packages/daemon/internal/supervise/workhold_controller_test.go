@@ -159,7 +159,7 @@ func TestWorkHoldLetsTheControllerStartItsClaimOnceTheTreeOpens(t *testing.T) {
 // mergerWaitsForTheDesignGate).
 func TestWorkHoldLetsTheControllerResumeAMergerWhileTheTreeIsHeld(t *testing.T) {
 	c := queuedClaim()
-	c.Token, c.Role = mergerToken, claim.RoleMerger
+	c.Token, c.Role = harnessMerger, claim.RoleMerger
 	h := newHarnessOf(t, c)
 	suspendedBy(h, SuspendedByController)
 	h.store.closeHold(h.claim().Tree)

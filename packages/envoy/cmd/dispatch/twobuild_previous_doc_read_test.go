@@ -26,8 +26,8 @@ var docReadToken = regexp.MustCompile(`(?m)^Document token: (\S+)$`)
 
 // docReadAskOpeners is the attributes of each ask block's opening line in what a `dispatch
 // doc-read` printed, by the block's id.
-func docReadAskOpeners(printed string) map[string]pmdoc.Attrs {
-	openers := map[string]pmdoc.Attrs{}
+func docReadAskOpeners(printed string) map[string]pmdoc.BlockValues {
+	openers := map[string]pmdoc.BlockValues{}
 	for _, line := range previousCLIAskOpener.FindAllString(printed, -1) {
 		_, attrs, opens := pmdoc.ParseTypedDirectiveOpen(strings.TrimLeft(line, "> \t-"))
 		if id, _ := attrs[pmdoc.BlockIDAttr].(string); opens && id != "" {

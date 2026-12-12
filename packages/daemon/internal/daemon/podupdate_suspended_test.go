@@ -129,7 +129,7 @@ func replacedOverPassedOverClaims(t *testing.T, drift string, script func(*podUp
 	slot, _ := replaced[0].Pod.Claim.Slot()
 	through := claim.Role(slot)
 	reads := rig.rt.CallsOf("WorkspaceWork")
-	if reads[0].Issue != podUpdateIssue || reads[0].Role != through || !slices.Contains(passedOverWorkers, through) {
+	if reads[0].Issue != podUpdateIssue || reads[0].Token != replaced[0].Pod.Claim || !slices.Contains(passedOverWorkers, through) {
 		t.Fatalf("the workspace was read as %+v, want the issue %s read through the %s, whose process the pod is replaced through",
 			reads[0], podUpdateIssue, through)
 	}
@@ -282,7 +282,7 @@ func TestWorkHoldAnUpdateRoundPassesOverAClaimTheHoldStopped(t *testing.T) {
 	}
 	slot, _ := replaced[0].Pod.Claim.Slot()
 	through := claim.Role(slot)
-	if reads := rig.rt.CallsOf("WorkspaceWork"); reads[0].Role != through || !slices.Contains(workers, through) {
+	if reads := rig.rt.CallsOf("WorkspaceWork"); reads[0].Token != replaced[0].Pod.Claim || !slices.Contains(workers, through) {
 		t.Fatalf("the workspace was read as %+v, want it read through the %s, whose process the pod is replaced through", reads[0], through)
 	}
 
@@ -521,7 +521,7 @@ func TestWorkHoldAnUpdateRoundKeepsAPodWithNoProcessToReadTheHeldWork(t *testing
 	rig.signal(worker, "a1b2c3d")
 	rig.settleAll()
 	rig.awaitReplacement(1, "once a role process runs in the pod to read the held work and the tester answered again")
-	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) == 0 || reads[len(reads)-1].Role != worker {
+	if reads := rig.rt.CallsOf("WorkspaceWork"); len(reads) == 0 || reads[len(reads)-1].Token != rig.tokens[worker] {
 		t.Fatalf("the workspace was read %+v, want a read through the %s before the replacement", reads, worker)
 	}
 	if asked := rig.byIssueAsks(); len(asked) != 0 {
@@ -896,7 +896,7 @@ func TestAnUpdateRoundReadsTheWorkspaceBeforeEachReplacement(t *testing.T) {
 			t.Fatalf("the workspace was read %d times over %d asks for the replacement, want one read before each", len(reads), asks)
 		}
 		for _, read := range reads {
-			if read.Role != claim.RoleImplementer {
+			if read.Token != mustClaimToken(t, podUpdateIssue, claim.RoleImplementer) {
 				t.Fatalf("the workspace was read %+v, want every read through the implementer, the one role whose process is in the pod", reads)
 			}
 		}

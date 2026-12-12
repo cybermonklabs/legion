@@ -29,6 +29,9 @@ type BlockTypeSchema struct {
 	Content BlockContentRule `json:"content"`
 	// Render names who draws the block. Only the host does.
 	Render string `json:"render"`
+	// WaitsOnPerson marks a block of this type that waits on a person's answer: it is an ask, which
+	// the server opens, settles and carries as one.
+	WaitsOnPerson bool `json:"waits_on_person,omitempty"`
 	// Attributes is the block's attributes, in the order this file declares them: the order the server
 	// writes them in a typed block's markdown, and the order every client reads them back in. A JSON
 	// object holds no order of its own, so the decoder keeps the keys in the order the source text
@@ -130,7 +133,12 @@ const (
 // BlockAttributeKind is the kind of value a typed block attribute holds. A `block[]` attribute
 // points at blocks: canonical block references (parseBlockPointerValue in @legion/contracts'
 // dispatch-block-ref.ts), each making an edge of the attribute's name. An `ask` attribute names one
-// ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one.
+// ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one. A `minutes`
+// attribute holds a non-negative whole number of minutes, at most 9007199254740991. Its written
+// form is ASCII digits followed by `h`, `m`, or both in that order (45m, 2h, 1h30m), with no
+// spaces, signs, fractions or days; writers normalize it to total minutes followed by `m`. Leading
+// zeros and minute components above 59 are accepted. JSON and Yjs store numeric minute counts, not
+// unit-bearing strings.
 type BlockAttributeKind string
 
 const (
@@ -142,4 +150,5 @@ const (
 	BlockAttributeActor      BlockAttributeKind = "actor"
 	BlockAttributeTimestamp  BlockAttributeKind = "timestamp"
 	BlockAttributeAsk        BlockAttributeKind = "ask"
+	BlockAttributeMinutes    BlockAttributeKind = "minutes"
 )

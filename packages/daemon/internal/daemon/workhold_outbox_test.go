@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -363,6 +364,8 @@ func (r *workHoldRig) apply(id string, fact intake.Fact) {
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
+	testrank.Drain(r.t, r.pool, r.engine, r.admission)
 }
 
 // close writes version of the root's spec, a version no person approved, which closes the gate.
@@ -403,8 +406,10 @@ func (r *workHoldRig) carriedApproval() intake.Fact {
 	if err != nil || len(unread) > 0 {
 		r.t.Fatalf("decode the captured carried approval's event = %v, unread %v", err, unread)
 	}
-	if artifact, ok := fact.(intake.DispatchArtifact); !ok || !artifact.CarriedApproval() || artifact.Version != 46 {
-		r.t.Fatalf("the captured event decodes to %#v, want the carried approval of version 46", fact)
+	// The capture predates Dispatch's `carries_version`, the one mark of a carry the daemon reads
+	// (intake.DispatchArtifact.Carry), so it decodes as an approval of version 46 that opens the gate.
+	if artifact, ok := fact.(intake.DispatchArtifact); !ok || !artifact.OpensGate() || artifact.Version != 46 {
+		r.t.Fatalf("the captured event decodes to %#v, want an approval that opens the gate, of version 46", fact)
 	}
 	return fact
 }
@@ -880,7 +885,7 @@ func heldBesideTheMergeAtTheClose(t *testing.T) *workHoldRig {
 		if err := r.records.HoldTask(r.ctx, tx, r.tree.key, 1, "a", record.HoldForChildren); err != nil {
 			return err
 		}
-		if err := r.records.MarkRunStarted(r.ctx, tx, r.tree.key, 1, r.tree.key, r.clock.Now().Add(-time.Hour)); err != nil {
+		if err := r.records.MarkRunStarted(r.ctx, tx, r.tree.key, 1, r.tree.key, r.clock.Now().Add(-time.Hour), true); err != nil {
 			return err
 		}
 		return r.records.PutIssue(r.ctx, tx, held)
@@ -1114,7 +1119,7 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = r.engine.StartPromotedWorker(ctx, tx, s, claim.RoleTester, false)
+				_, err = r.engine.StartPromotedWorker(ctx, tx, s, claim.RoleTester, false, nil)
 				return err
 			})
 		}},
@@ -1217,7 +1222,7 @@ func TestWorkHoldHoldsEveryStartOfAPhaseWorker(t *testing.T) {
 			r.enqueue(record.SuperviseRequest{Op: "start", Tree: r.tree.key, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, News: true})
 		}},
 		{name: "the resume of an idle release the outbox cancelled", act: func(r *workHoldRig) {
-			resume, err := r.runner.releaseResume(r.tree.key, r.tree.key)(claim.RoleImplementer,
+			resume, err := r.runner.releaseResume(r.tree.key, r.tree.key)(r.token(claim.RoleImplementer), claim.RoleImplementer,
 				store.IssueRun{Tree: r.tree.key, Generation: 1, TreeGeneration: 1}, store.DroppedWake{})
 			if err != nil {
 				r.t.Fatalf("build the cancelled release's resume: %v", err)
@@ -3401,13 +3406,13 @@ func (r *workHoldRig) restart() {
 // outbox (serve, workflowRuntime.runBooted), so an outbox row can run before it.
 func (r *workHoldRig) restartBeforeTheBoot() {
 	r.t.Helper()
-	claims, err := r.trees.Claims(r.ctx)
+	claims, err := r.trees.EveryClaimOfProject(r.ctx, r.tokenProject)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}
 	r.sup.stop()
 	r.supervise(&heldClock{at: r.clock.Now()})
-	if _, err := r.sup.restore(r.ctx, ofProject(claims, r.tokenProject)); err != nil {
+	if _, err := r.sup.restore(r.ctx, claims); err != nil {
 		r.t.Fatalf("restore the claims: %v", err)
 	}
 	r.runner.supervisor = r.sup
@@ -4653,12 +4658,12 @@ func TestWorkHoldOpeningSentencesSurviveALaterStartOfTheSameRole(t *testing.T) {
 
 // openingOwed is whether the told row of the root's phase holder owes the gate's opening
 // (record.DesignTold.OpeningOwed), false where no such row stands. Each agent owns its own record,
-// so the row is the record of the agent of the root's one open step (workflow.OpenRoleSteps): that
+// so the row is the record of the agent of the root's one open step (workflow.OpenStepsOf): that
 // agent's own row, or the issue's own record (agent "") where the agent has none, the row the store
 // settles for it (the SQL function design_news_recipient).
 func (r *workHoldRig) openingOwed() bool {
 	r.t.Helper()
-	steps := workflow.OpenRoleSteps(r.issue())
+	steps := workflow.OpenStepsOf(r.issue())
 	if len(steps) != 1 {
 		r.t.Fatalf("%s runs the open steps %+v, want the one step of its phase holder", r.tree.key, steps)
 	}

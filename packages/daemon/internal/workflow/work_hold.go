@@ -960,16 +960,17 @@ func (e *Engine) openHeldClaims(ctx context.Context, tx pgx.Tx, root record.Issu
 	return nil
 }
 
-// holdEndingLook reads issue's production check and the token its look's start acts on. Where
-// why is non-nil it receives the reason the current look does not hold
+// holdEndingLook reads issue's newest open production check and the token its look's start acts
+// on. Where why is non-nil it receives the reason the current look does not hold
 // (record.WhyLookDoesNotHold), empty for a look that holds. A nil why formats no reason.
-// The look's claim is the check role's own token, since its start names no claim (lookStart,
-// record.SuperviseRequest.ClaimOf). The check's own look and current look id must hold: an open
-// check, its look open, with an id of its own. A check that is closed, a look that ended or a look
-// with no id of its own returns no token: a queued start of such a look finishes at the outbox's
-// look fence (checkLookHolds) without ending the hold.
+// The look's claim is the worker of the check role's step, the claim lookStart names (stepWorker),
+// else the check role's own token for an issue that records no steps (stepClaim). The check's own
+// look and current look id must hold: an open check, its look open, with an id of its own. A check
+// that is closed, a look that ended or a look with no id of its own returns no token: a queued
+// start of such a look finishes at the outbox's look fence (checkLookHolds) without ending the
+// hold.
 func (e *Engine) holdEndingLook(ctx context.Context, tx pgx.Tx, issue record.Issue, why *string) (*record.ProductionCheck, claim.Token, error) {
-	check, err := e.store.ProductionCheck(ctx, tx, issue.Key)
+	check, err := e.store.NewestOpenProductionCheck(ctx, tx, issue.Key)
 	if err != nil {
 		return nil, "", err
 	}
@@ -986,7 +987,11 @@ func (e *Engine) holdEndingLook(ctx context.Context, tx pgx.Tx, issue record.Iss
 	} else if !record.LookHolds(&issue, check, look, id) {
 		return check, "", nil
 	}
-	token, err := stepClaim(issue, issue.Key, check.Role)
+	token, err := e.stepWorker(ctx, tx, issue, check.Role, nil)
+	if err != nil || token != "" {
+		return check, token, err
+	}
+	token, err = stepClaim(issue, issue.Key, check.Role)
 	return check, token, err
 }
 
@@ -994,12 +999,17 @@ func (e *Engine) holdEndingLook(ctx context.Context, tx pgx.Tx, issue record.Iss
 // phase on step (HeldStep): the work of the entry its phases row names where the claim stands
 // behind it, and the phase's resume task where it does not, as ResumeTask composes it, each behind
 // opening. Both are built on the scope of step's task, on the issue standing at the phase step runs
-// as (scopeOfStep), as the boot's resume builds the start of a suspended owner of a step
+// as (scopeOfStepOn), as the boot's resume builds the start of a suspended owner of a step
 // (suspendedPhaseOwners, startSuspendedOwner), so the start names step's plan task and its
 // branch, as every start of that step does (startRequest, nameStartBranch). That scope is read
-// once for both.
+// once for both. A level claim receives an entry-zero resume: the opening must tell it about the
+// stop and any owed design news even if it completed the entry before the stop.
 func (e *Engine) startHeldPhase(ctx context.Context, tx pgx.Tx, c treeClaim, step record.RunningStep, opening string) error {
-	s, err := e.scopeOfStep(ctx, tx, c.issue, step)
+	stored, err := e.store.Plan(ctx, tx, c.issue.Key, c.issue.Generation)
+	if err != nil {
+		return err
+	}
+	s, err := scopeOfStepOn(c.issue, stored, step)
 	if err != nil {
 		return err
 	}
@@ -1018,7 +1028,7 @@ func (e *Engine) startHeldPhase(ctx context.Context, tx pgx.Tx, c treeClaim, ste
 	if err != nil {
 		return err
 	}
-	return e.started(ctx, tx, s, c.role, resume, 0, startMarks{resumeTask: true, reasserts: true, opening: opening})
+	return e.started(ctx, tx, s, c.role, resume, 0, startMarks{resumeTask: true, opening: opening})
 }
 
 // workHoldBooted is the boot's reconcile of the work hold over the project's running trees

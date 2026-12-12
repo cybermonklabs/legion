@@ -12,6 +12,7 @@ import {
   type SessionAnswersRequest,
   withSessionAnswers,
 } from "../../pi-envoy/src/session-answers-context";
+import { NO_TAKES } from "../../pi-envoy/src/untaken-messages";
 import {
   APPROVAL_SENT_ENTRY,
   APPROVAL_TOP_LEVEL_ENTRY,
@@ -609,6 +610,8 @@ test("S6: when pi-legion's handler runs first and pi-envoy's after it, the answe
     id: session,
     compacting: () => false,
     read: async () => ({ text: answersText, answered: true }),
+    takes: () => NO_TAKES,
+    legacySnapshot: async () => undefined,
     record: () => undefined,
     readFailed: () => undefined,
   });
@@ -965,6 +968,8 @@ test("with pi-envoy's handler first, a remote compaction that keeps no tail gets
     id: session,
     compacting: () => true,
     read: async () => ({ text: answersText, answered: true }),
+    takes: () => NO_TAKES,
+    legacySnapshot: async () => undefined,
     record: () => undefined,
     readFailed: () => undefined,
   };

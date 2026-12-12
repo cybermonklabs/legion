@@ -222,7 +222,7 @@ func TestHealthzAnswersAJetStreamThatStoppedAnsweringInsideItsBudget(t *testing.
 			fake := clocktest.New(time.Unix(0, 0))
 			var state atomic.Pointer[listenerDeps]
 			state.Store(&listenerDeps{client: client, registry: registry, sessions: sessions, caches: listenerCaches(registry, sessions, nil), consumer: consumer, clock: fake})
-			handler := healthzHandler(&state, nil)
+			handler := healthzHandler(&state, nil, nil)
 			serve := func() <-chan *httptest.ResponseRecorder {
 				return routeAnswer(t, handler, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 			}

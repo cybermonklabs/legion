@@ -58,8 +58,11 @@ func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
 // b's implementer completed at handoff-b with no pull request recorded on b's branch
 // legion/CAPTURE-1.b, where GitHub lists none either, and a's implementer started since, so a's
 // row, which holds no commit, is the implementer's row now (record.PhaseRowOf). The read of b's
-// pull request after b's completion, and the daemon's start read, each list b's branch alone and
-// tell the architect pull-request-missing naming legion/CAPTURE-1.b and handoff-b.
+// pull request after b's completion lists b's branch alone; the daemon's start read lists it too,
+// after a's, since the start reads the branch of each task that has begun with no pull request
+// recorded on it (taskBranchesUnrecorded, dispatch://INFRA-5910 D3), where a's read tells nothing,
+// a's row holding no commit. Each read tells the architect pull-request-missing naming
+// legion/CAPTURE-1.b and handoff-b once.
 //
 // The faults it catches are the read telling the commit of the implementer's row now, a's, which
 // holds none, so no fact is applied and nobody is told that b's pull request is missing (its
@@ -67,23 +70,24 @@ func TestAMissingPullRequestIsToldAtTheImplementersRowNow(t *testing.T) {
 // internal/daemon/issue_reads.go, so the commit is read off `record.PhaseRowOf(rows,
 // claim.RoleImplementer)` for every run, under which neither read tells anything); and the start
 // reading the task of the implementer's row now, a's, in b's place (its control: the read the
-// start makes of each task that handed off with no task named, `taskRead{issue:
+// start makes of each task that handed off with no task named, `startRead{issue:
 // handedOff.Issue.Key}` in issuesInWorkflow in internal/daemon/issue_reads.go, under which the
 // start lists a's branch legion/CAPTURE-1 and tells nothing).
 func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIsNewer(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		read func(w *workflowRuntime) error
+		name   string
+		read   func(w *workflowRuntime) error
+		listed []string
 	}{
 		{"the read after b's completion", func(w *workflowRuntime) error {
 			_, err := w.readIssuePullRequest(context.Background(), "CAPTURE-1", "b")
 			return err
-		}},
+		}, []string{"acme:legion/CAPTURE-1.b"}},
 		{"the start read", func(w *workflowRuntime) error {
 			w.readIssuesAtStart(context.Background())
 			return nil
-		}},
+		}, []string{"acme:legion/CAPTURE-1", "acme:legion/CAPTURE-1.b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -99,8 +103,8 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 			w := readRuntime(pool, server.URL, quietLogger())
 
 			err := tc.read(w)
-			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1.b" {
-				t.Fatalf("the read listed the open pull requests on %v, %v; want b's branch alone, no error", got, err)
+			if got := listed(); err != nil || strings.Join(got, " ") != strings.Join(tc.listed, " ") {
+				t.Fatalf("the read listed the open pull requests on %v, %v; want %v, no error", got, err, tc.listed)
 			}
 			reasons := noticeReasons(t, pool, "pull-request-missing")
 			if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
@@ -110,34 +114,43 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 	}
 }
 
-// A conflicting head's read weighs the reviewer's row now (record.PhaseRowOf), the row with the
-// highest entry, and no other row of the role: the whole answer is needed where that row reviewed
-// the head, and not where only another row did.
+// A conflicting head's read reads the head's checks wherever the decision on the conflict reads
+// them (classify.ConflictReadsHeadChecks), on the issue as it stands for
+// the pull request's task (workflow.StandingOfPullRequest): in implementing whatever the
+// reviewer's rows hold, and in reviewing where the reviewer's row now (record.PhaseRowOf), the row
+// with the highest entry, reviewed the head, and not where only another row of the role did. In
+// testing it reads none, whatever the reviewer's rows hold.
 func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	seedCapture(t, pool, phase.Reviewing, "needs_review")
 	reviewer := func(entry int64, head string) record.PhaseRow {
 		return record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer, StepTask: "a", StepPlace: int(entry), Entry: entry,
 			HandoffRecord: "review", HandoffVersion: 1, HandoffCommit: head}
 	}
+	rowNowReviewed := []record.PhaseRow{reviewer(1, "earlier"), reviewer(3, "conflicting"), reviewer(2, "older")}
+	anotherReviewed := []record.PhaseRow{reviewer(1, "conflicting"), reviewer(3, "earlier"), reviewer(2, "conflicting")}
 	pr := record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, State: record.PullRequestOpen, HeadSHA: "conflicting"}
 	for _, tc := range []struct {
 		name   string
+		from   phase.Phase
+		status string
 		rows   []record.PhaseRow
-		needed bool
+		reads  bool
 	}{
-		{"the row now reviewed the head", []record.PhaseRow{reviewer(1, "earlier"), reviewer(3, "conflicting"), reviewer(2, "older")}, true},
-		{"only another row reviewed the head", []record.PhaseRow{reviewer(1, "conflicting"), reviewer(3, "earlier"), reviewer(2, "conflicting")}, false},
+		{"reviewing, the row now reviewed the head", phase.Reviewing, "needs_review", rowNowReviewed, true},
+		{"reviewing, only another row reviewed the head", phase.Reviewing, "needs_review", anotherReviewed, false},
+		{"implementing, only another row reviewed the head", phase.Implementing, "in_progress", anotherReviewed, true},
+		{"testing, the row now reviewed the head", phase.Testing, "testing", rowNowReviewed, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			seedCapture(t, pool, tc.from, tc.status)
 			w := &workflowRuntime{pool: pool, records: phaseRowsRecords{Store: record.NewStore(), rows: tc.rows}}
-			needed, err := w.conflictingReviewNeedsRollup(context.Background(), pr)
+			reads, err := w.conflictReadsHeadChecks(context.Background(), pr)
 			if err != nil {
 				t.Fatalf("weigh the conflicting head: %v", err)
 			}
-			if needed != tc.needed {
-				t.Fatalf("the whole answer is needed: %t, want %t", needed, tc.needed)
+			if reads != tc.reads {
+				t.Fatalf("the read reads the head's checks: %t, want %t", reads, tc.reads)
 			}
 		})
 	}

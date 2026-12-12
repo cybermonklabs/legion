@@ -72,7 +72,7 @@ func TestAPostPauseReleaseRetellsAWakeTakenAfterThePodWentButBeforeTheRecord(t *
 	if !rig.marked(t) || len(rig.records(t).Releases) != 0 {
 		t.Fatal("control: the failed teardown left no gap before the release's record")
 	}
-	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
+	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
 		t.Fatalf("take the wake in the record gap = %t, %v", taken, err)
 	}
 	const detail = "the paused branch's checks settled"

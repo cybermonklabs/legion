@@ -280,11 +280,13 @@ func TestGCPPrintedCommandsCarryTheCredentialsFileItSignedInWith(t *testing.T) {
 				_, _ = w.Write([]byte(`{"access_token":"` + secret + `","expires_in":3600,"token_type":"Bearer"}`))
 			}))
 			t.Cleanup(tokens.Close)
-			dir := filepath.Join(t.TempDir(), "keys dir")
+			// A blank and a `'` in the directory make how the printed command quotes the path a
+			// question on every machine, not only where TMPDIR holds one.
+			dir := filepath.Join(t.TempDir(), "the key's dir")
 			gcptest.WriteServiceAccountFile(t, filepath.Join(dir, "credentials.json"), "gac@example.iam.gserviceaccount.com", tokens.URL)
 			t.Chdir(dir)
 			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "credentials.json")
-			quoted := "'" + filepath.Join(dir, "credentials.json") + "'"
+			quoted := shellword.Word(filepath.Join(dir, "credentials.json"))
 			return "GOOGLE_APPLICATION_CREDENTIALS=" + quoted + " ", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE=" + quoted + " "
 		}, []string{secret, "$GOOGLE_APPLICATION_CREDENTIALS"}},
 		{"control: the metadata server, no variable set", func(t *testing.T, o *gcp.Options) (string, string) {

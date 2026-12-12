@@ -1,6 +1,3 @@
-//ci:reads .markdownlint.jsonc the markdownlint integration fixture uses the report's rules
-//ci:reads tools/quality/npm/package.json markdownlint integration installs the pinned npm tools
-//ci:reads tools/quality/npm/bun.lock markdownlint integration installs the pinned npm tools
 package tools
 
 import (

@@ -152,11 +152,42 @@ type otherBuild struct {
 
 func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, beside string) otherBuild {
 	t.Helper()
+	remove, err := tryRegisterOtherBuild(ctx, databaseURL, commit, beside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := func() {
+		if err := remove(); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(stop)
+	return otherBuild{stop: stop}
+}
+
+// tryRegisterOtherBuild lets a window worker register beside its ready server without ending the
+// test on error. The caller owns the returned stop function.
+func tryRegisterOtherBuild(ctx context.Context, databaseURL, commit, beside string) (stop func() error, err error) {
 	conn, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {
-		t.Fatalf("connect to register a process of the build %s: %v", commit, err)
+		return nil, fmt.Errorf("connect to register a process of the build %s: %w", commit, err)
 	}
 	instance := uuid.NewString()
+	remove := func() error {
+		// The test's request context may already be cancelled when its cleanup runs.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		defer conn.Close(cleanup)
+		if _, err := conn.Exec(cleanup, `delete from server_processes where instance = $1::uuid`, instance); err != nil {
+			return fmt.Errorf("remove the process of the build %s: %w", commit, err)
+		}
+		return nil
+	}
+	defer func() {
+		if err != nil {
+			_ = remove()
+		}
+	}()
 	tag, err := conn.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol)
@@ -164,7 +195,7 @@ func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, 
 		from server_processes where commit = $3 order by heartbeat_at desc limit 1
 	`, instance, commit, beside, pmdoctest.MarkdownAnswersSchemaVersion, pmdoctest.MarkdownAnswersSchemaCreatable)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("register a process of the build %s beside the build %q: %v (%d rows)", commit, beside, err, tag.RowsAffected())
+		return nil, fmt.Errorf("register a process of the build %s beside the build %q: %v (%d rows)", commit, beside, err, tag.RowsAffected())
 	}
 	// The row carries the owner lock protocol of the build beside, as a process of the base
 	// release registers the same one (processes.Register, store.OwnerLockProtocol): a row at the
@@ -179,15 +210,16 @@ func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, 
 			public.owner_lock_fleet($2, $3)`,
 		instance, store.OwnerLockLegacyWindow.Seconds(), store.OwnerLockMarkWindow.Seconds(),
 	).Scan(&protocol, &marked, &legacy); err != nil {
-		t.Fatalf("read the owner lock protocol of the process of the build %s and the owner lock's fleet: %v", commit, err)
+		return nil, fmt.Errorf("read the owner lock protocol of the process of the build %s and the owner lock's fleet: %w", commit, err)
 	}
 	if protocol != store.OwnerLockProtocol || marked || legacy {
-		t.Fatalf("the process of the build %s registers owner_lock_protocol %d, an earlier build's mark stamped %v, an earlier build in the owner lock's fleet %v; want %d, no mark and no earlier build",
+		return nil, fmt.Errorf("the process of the build %s registers owner_lock_protocol %d, an earlier build's mark stamped %v, an earlier build in the owner lock's fleet %v; want %d, no mark and no earlier build",
 			commit, protocol, marked, legacy, store.OwnerLockProtocol)
 	}
 	done := make(chan struct{})
 	var wait sync.WaitGroup
 	wait.Add(1)
+	heartbeatContext := context.WithoutCancel(ctx)
 	go func() {
 		defer wait.Done()
 		ticker := time.NewTicker(2 * time.Second)
@@ -197,23 +229,19 @@ func registerOtherBuild(t *testing.T, ctx context.Context, databaseURL, commit, 
 			case <-done:
 				return
 			case <-ticker.C:
-				_, _ = conn.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1::uuid`, instance)
+				_, _ = conn.Exec(heartbeatContext, `update server_processes set heartbeat_at = now() where instance = $1::uuid`, instance)
 			}
 		}
 	}()
 	var once sync.Once
-	stop := func() {
+	return func() (err error) {
 		once.Do(func() {
 			close(done)
 			wait.Wait()
-			if _, err := conn.Exec(ctx, `delete from server_processes where instance = $1::uuid`, instance); err != nil {
-				t.Errorf("remove the process of the build %s: %v", commit, err)
-			}
-			_ = conn.Close(ctx)
+			err = remove()
 		})
-	}
-	t.Cleanup(stop)
-	return otherBuild{stop: stop}
+		return err
+	}, nil
 }
 
 // earlierBuildStamp is the commit a row registerOtherBuild keeps names in a suite that starts no
@@ -246,8 +274,17 @@ func uniqueProjectKey(t *testing.T, prefix string) string {
 // createProject creates the project key, which the rows that make issues need first.
 func (p *dispatchProcess) createProject(t *testing.T, key, name string) {
 	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/projects",
+	if err := p.tryCreateProject(key, name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// tryCreateProject is createProject for a goroutine other than the test's: it answers the failure
+// as its error and never fails the test.
+func (p *dispatchProcess) tryCreateProject(key, name string) error {
+	_, err := p.tryCall(http.MethodPost, "/api/v1/projects",
 		fmt.Sprintf(`{"key":%q,"name":%q}`, key, name), http.StatusCreated)
+	return err
 }
 
 // createIssueIn creates an issue in project with title and spec, and returns its key and its spec
@@ -259,16 +296,30 @@ func (p *dispatchProcess) createProject(t *testing.T, key, name string) {
 // passes force in the same way.
 func (p *dispatchProcess) createIssueIn(t *testing.T, project, title, spec string) (key, artifactID string) {
 	t.Helper()
+	key, artifactID, err := p.tryCreateIssueIn(project, title, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key, artifactID
+}
+
+// tryCreateIssueIn is createIssueIn for a goroutine other than the test's: it forces the create
+// past the near-copy gate in the same way, answers the failure as its error, and never fails the
+// test.
+func (p *dispatchProcess) tryCreateIssueIn(project, title, spec string) (key, artifactID string, err error) {
 	body := fmt.Sprintf(`{"project":%q,"title":%q,"spec":%q,"force":true}`, project, title, spec)
-	created := p.call(t, http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+	created, err := p.tryCall(http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+	if err != nil {
+		return "", "", err
+	}
 	var issue struct {
 		Key               string `json:"key"`
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
 	if err := json.Unmarshal(created, &issue); err != nil || issue.Key == "" {
-		t.Fatalf("create issue: %v: %s", err, created)
+		return "", "", fmt.Errorf("create issue: %v: %s", err, created)
 	}
-	return issue.Key, issue.PrimaryArtifactID
+	return issue.Key, issue.PrimaryArtifactID, nil
 }
 
 // documentText is the markdown GET /api/v1/artifacts/{id}/text answers a reader of this build
@@ -301,6 +352,9 @@ func asReaderOfAsks(login string) http.Header {
 
 // ───── the notification stream ──────────────────────────────────────────────
 
+// The outbox never publishes a subscription command whose payload says pending.
+const unpublishedEventPredicate = `published_at is null and (payload ->> 'pending') is distinct from 'true'`
+
 // waitForEveryEventPublished waits for every event row the outbox publishes to carry published_at.
 // A row whose payload says `pending` is a subscription command the outbox never publishes, so it
 // is not waited for; the predicate is spelled as the outbox's own (outbox.readBatchSQL). The wait
@@ -312,7 +366,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 		var unpublished int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from events
-			where published_at is null and (payload ->> 'pending') is distinct from 'true'
+			where `+unpublishedEventPredicate+`
 		`).Scan(&unpublished); err != nil {
 			t.Fatalf("count unpublished events: %v", err)
 		}

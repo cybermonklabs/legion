@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -480,6 +481,7 @@ var noticeClasses = map[record.NoticeKind]noticeClass{
 	"close-waits": {}, "check-failed": {}, "check-unknown": {}, "defect-reported": {}, "next-change": {},
 	"close-wait-no-result": {}, "close-wait-standing": {}, "checks-unapproved": {}, "next-change-count": {},
 	"next-change-workspace": {}, record.BranchRefusedNotice: {},
+	"pr-closed-others-open": {}, "pr-holds-close": {}, "pr-link-refused": {}, "workspace-no-reader": {},
 }
 
 // Every notice kind the daemon tells an architect is classified as telling an approval or not, so
@@ -730,6 +732,20 @@ func (r *pathRig) applyAs(source, id string, fact intake.Fact) {
 	if result.Refusal != nil {
 		r.t.Fatalf("%T (%s) was refused: %+v", fact, id, *result.Refusal)
 	}
+	for applied := 0; ; applied++ {
+		owed, paid, last := r.admission.OwedPasses()
+		if owed <= paid {
+			break
+		}
+		if applied == 3 {
+			r.t.Fatalf("owed passes did not settle after %T (%s): owed %d, paid %d", fact, id, owed, paid)
+		}
+		pass := fmt.Sprintf("owed-pass:%s:%d", id, applied)
+		if _, err := intake.ApplyFact(r.ctx, r.store.Pool(), "owed-pass", pass, intake.OwedPass{Since: last.Began}, r.handlers...); err != nil {
+			r.t.Fatalf("apply %s: %v", pass, err)
+		}
+	}
+	testrank.Drain(r.t, r.store.Pool(), r.handlers...)
 }
 
 // write runs write in a transaction of its own.

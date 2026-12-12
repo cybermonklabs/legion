@@ -116,11 +116,11 @@ var agentDoorStarts = []struct{ name, route string }{
 // storedClaimOf is role's claim of the root as the store holds it, its pending delivery with it.
 func (r *workHoldRig) storedClaimOf(role claim.Role) supervise.Claim {
 	r.t.Helper()
-	claims, err := r.trees.Claims(r.ctx)
-	if err != nil {
-		r.t.Fatalf("read the stored claims: %v", err)
+	stored, found, err := r.trees.ReadClaim(r.ctx, r.token(role))
+	if err != nil || !found {
+		r.t.Fatalf("read the stored claim %s = found %t, %v", r.token(role), found, err)
 	}
-	return storedOf(r.t, claims, r.token(role))
+	return stored
 }
 
 // claimAsItStands is what a refused start changes nothing of: role's claim as its machine holds it

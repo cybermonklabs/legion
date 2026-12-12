@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "method": {
+      "type": "string"
+    },
+    "pattern": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "method",
+    "pattern"
+  ],
+  "type": "object"
+}

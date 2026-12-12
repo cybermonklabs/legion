@@ -215,6 +215,7 @@ func (m *Machine) workHoldRefuses(ctx context.Context, c Claim, by SuspendSource
 func (m *Machine) EndHold(ctx context.Context, task *RequestDeliver) (bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
+	m.section = "EndHold"
 	if err := m.rereadWait(); err != nil {
 		return false, err
 	}

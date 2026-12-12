@@ -37,7 +37,7 @@ func TestTheObjectBatchDistinguishesReplacedRowsWithTheSameCreationTime(t *testi
 	if written.Nodes != 0 {
 		t.Errorf("the stale batch wrote %d node(s) for a different document UUID with the same created_at; want none", written.Nodes)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || held {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, "IDEN-1/notes-md"); err != nil || held {
 		t.Errorf("the stale batch left node %+v (held %t, %v), want no node describing the removed row", node, held, err)
 	}
 }
@@ -91,7 +91,7 @@ func TestAStaleCommentBatchDoesNotRestoreARemovedComment(t *testing.T) {
 	if written != 0 {
 		t.Errorf("the stale batch counts %d row(s) written, want 0: the comment it read went before it wrote", written)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindComment, id); err != nil || held {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, id); err != nil || held {
 		t.Errorf("the stale batch restored node %+v (held %t, %v) without its comment row; want no node", node, held, err)
 	}
 }
@@ -125,7 +125,7 @@ func TestTheCommentBatchLeavesTheCallersBatch(t *testing.T) {
 	if err != nil || written != 1 {
 		t.Fatalf("the batch counts %d row(s) written (%v), want the standing comment alone", written, err)
 	}
-	if _, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindComment, standing); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindComment, standing); err != nil || !held {
 		t.Errorf("the standing comment holds no node (held %t, %v)", held, err)
 	}
 	if ids[0] != removed || ids[1] != standing {

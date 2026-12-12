@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GitHub native-cost manifest v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "registration",
+    "approved_at",
+    "start",
+    "end",
+    "revision",
+    "app",
+    "caller",
+    "repositories",
+    "installations",
+    "population",
+    "membership",
+    "receipts",
+    "budgets"
+  ],
+  "properties": {
+    "schema": { "const": "github-native-cost-manifest/v1" },
+    "registration": { "type": "string", "minLength": 1 },
+    "approved_at": { "type": "string", "format": "date-time" },
+    "start": { "type": "string", "format": "date-time" },
+    "end": { "type": "string", "format": "date-time" },
+    "revision": { "type": "string", "minLength": 1 },
+    "app": { "type": "string", "minLength": 1 },
+    "caller": { "type": "string", "minLength": 1 },
+    "repositories": { "$ref": "#/$defs/nonemptyStrings" },
+    "installations": { "$ref": "#/$defs/nonemptyStrings" },
+    "population": { "type": "string", "minLength": 1 },
+    "membership": { "type": "string", "minLength": 1 },
+    "receipts": { "$ref": "#/$defs/nonemptyStrings" },
+    "budgets": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["installation", "api", "unit", "limit"],
+        "properties": {
+          "installation": { "type": "string", "minLength": 1 },
+          "api": { "enum": ["rest", "graphql"] },
+          "unit": { "enum": ["rest_requests", "graphql_primary_points"] },
+          "limit": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 }
+        },
+        "oneOf": [
+          {
+            "properties": { "api": { "const": "rest" }, "unit": { "const": "rest_requests" } }
+          },
+          {
+            "properties": {
+              "api": { "const": "graphql" },
+              "unit": { "const": "graphql_primary_points" }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "nonemptyStrings": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "type": "string", "minLength": 1 }
+    }
+  },
+  "$comment": "Semantic checks also require approved_at < start < end, one rest and one graphql budget per sending installation, unique installation/API budgets, and the independent membership and complete streams described in native-cost.md."
+}

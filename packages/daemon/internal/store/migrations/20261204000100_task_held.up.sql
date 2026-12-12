@@ -40,23 +40,23 @@
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run
--- with every daemon of the database stopped and before the earlier image is pinned, through psql
--- '<postgres_dsn>' -X -v ON_ERROR_STOP=1: outbox, plan_tasks and pending_task_deliveries hold the
--- rows of every project that shares the database. It first takes planTask off each queued
--- supervise row that carries it, the plan task this release names on each start of a run with plan
--- rows (record.SuperviseRequest's PlanTask): the release before decodes a payload strictly
--- (record.DecodeOutboxPayload, DisallowUnknownFields), so a start still queued with it would fail
--- its decode at every attempt. Each start keeps its task and every other key, and the release
--- before writes a later start of its issue over it as it writes one over any start it owes. It
--- then drops pending_task_deliveries.plan_task: the release before's write of a pending task names
--- each column it writes, so it would leave the plan task of the task it writes over on the row,
--- which the roll forward would read as the new task's. It next drops the three columns of a task's
--- held start, hold_reason and the state check, so that no check of this migration refuses the
--- write after them, then writes each held task running again, with no hold reason since the column
--- is gone: the release before knows no such state, and the state check it writes again without
--- held refuses a row that holds it. It then writes that check as 20261117034837 wrote it and
--- deletes this migration's row. It touches no column of issues, so the issue's one wait stands as
--- it stood: an issue in awaiting_children keeps the start its wait holds, which for a plan of
+-- with every daemon of the database stopped and before the earlier image is pinned, through
+-- PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v ON_ERROR_STOP=1: outbox, plan_tasks and
+-- pending_task_deliveries hold the rows of every project that shares the database. It first takes
+-- planTask off each queued supervise row that carries it, the plan task this release names on each
+-- start of a run with plan rows (record.SuperviseRequest's PlanTask): the release before decodes a
+-- payload strictly (record.DecodeOutboxPayload, DisallowUnknownFields), so a start still queued
+-- with it would fail its decode at every attempt. Each start keeps its task and every other key,
+-- and the release before writes a later start of its issue over it as it writes one over any start
+-- it owes. It then drops pending_task_deliveries.plan_task: the release before's write of a pending
+-- task names each column it writes, so it would leave the plan task of the task it writes over on
+-- the row, which the roll forward would read as the new task's. It next drops the three columns of
+-- a task's held start, hold_reason and the state check, so that no check of this migration refuses
+-- the write after them, then writes each held task running again, with no hold reason since the
+-- column is gone: the release before knows no such state, and the state check it writes again
+-- without held refuses a row that holds it. It then writes that check as 20261117034837 wrote it
+-- and deletes this migration's row. It touches no column of issues, so the issue's one wait stands
+-- as it stood: an issue in awaiting_children keeps the start its wait holds, which for a plan of
 -- several tasks is that of its first task, in task id order, that held one. Each statement runs
 -- again with no error, where the key, the columns or plan_tasks itself are gone (the way back of
 -- 20261117034837 drops that table), so it runs in each project's session of a rollback past that

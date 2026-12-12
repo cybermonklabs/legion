@@ -8,7 +8,7 @@ import (
 )
 
 // approvalText is the approval message's words, one template for each form (approval.md). It is
-// not under roles/ or go/, so no launch hands it to a role as a prompt part.
+// not under roles/, so no launch hands it to a role as a prompt part.
 //
 //go:embed approval.md
 var approvalText string

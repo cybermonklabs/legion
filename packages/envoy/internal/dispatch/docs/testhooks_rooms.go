@@ -220,15 +220,13 @@ func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (ma
 	}
 	blocks := map[string]map[string]any{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		if _, repeated := blocks[id]; node.Type != "ask" || repeated {
+		id := node.ID()
+		if _, repeated := blocks[id]; !pmdoc.TypeWaitsOnPerson(node.Type) || repeated {
 			return true
 		}
-		attributes := make(map[string]any, len(node.Attrs))
-		for name, value := range node.Attrs {
-			if name != pmdoc.BlockIDAttr {
-				attributes[name] = value
-			}
+		attributes := maps.Clone(node.Attrs.Block)
+		if attributes == nil {
+			attributes = make(pmdoc.BlockValues)
 		}
 		blocks[id] = attributes
 		return true

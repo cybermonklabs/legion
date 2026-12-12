@@ -16,16 +16,11 @@ import (
 // operator to search the logs for words they do not know, and one that does not say which ends
 // are charged leaves the operator to guess why a claim failed.
 //
-// These checks do not read the guide. They read eviction_doc_extract.txt, this package's own copy
-// of the regions in the guide's bytes, which internal/textcheck's
-// TestTheKubernetesDocExtractsAreTheGuidesOwnLines holds to the guide's lines between the same
-// markers. The split is what keeps docs/kubernetes.md out of this job's filter: a declared read
-// applies to every compiled source file of a run, so a test that reads the guide starts the whole
-// daemon Go lane on a documentation-only edit. The copy names each region by the two markers
-// below, and internal/testdoc fails a check whose markers name no region of it, so a reworded
-// paragraph is its markers changed here, in the copy and in the guide in one commit. The AWS
-// paragraph's start marker is built from doNotDisruptAnnotation, so a changed annotation key is
-// such a change too.
+// These checks do not read the guide. They read eviction_doc_extract.txt, this package's copy
+// of its regions. The copy names each region by the two markers below, and internal/testdoc
+// fails a check whose markers name no region of it. Update the markers here, in the copy and
+// in the guide together when a region is reworded. The AWS paragraph's start marker is built
+// from doNotDisruptAnnotation, so a changed annotation key needs those edits too.
 //
 // Each check reads one region, bounded by its first and last words, and fails by naming the
 // marker it could not find. That bound is the whole structure. The reclaim paragraph's own checks
@@ -49,8 +44,7 @@ import (
 // What these checks cannot do: they read what the document says, never whether it is true. A
 // reader is still the only check on that.
 const (
-	// evictionDocExtract is read from this package's own directory, where the file sits beside
-	// the code it is about and needs no declared read of its own.
+	// evictionDocExtract is read from this package's own directory.
 	evictionDocExtract = "eviction_doc_extract.txt"
 
 	microVMAnnotationsStart = "A microVM issue pod carries the annotations a gVisor issue pod carries"

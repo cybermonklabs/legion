@@ -66,6 +66,8 @@ func githubEndpoint(path string) (template string, installation int64) {
 	switch {
 	case path == "/app":
 		return "/app", 0
+	case path == "/graphql":
+		return "/graphql", 0
 	case path == "/repos/"+mergewindowtest.Repo:
 		return repo, 0
 	case path == "/repos/"+mergewindowtest.Repo+"/check-runs":

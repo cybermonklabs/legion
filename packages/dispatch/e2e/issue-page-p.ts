@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type JSHandle, type Locator, type Page, test } from "@playwright/test";
 
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
@@ -11,6 +11,7 @@ import {
   patchIssue,
 } from "./api";
 import { listTrigger } from "./filters";
+import { functionInPage } from "./function-in-page";
 import { filterRow } from "./issue-page";
 import { assertWhole } from "./unclipped";
 
@@ -20,9 +21,12 @@ export { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typefa
 
 declare global {
   interface Window {
-    /** `holdClipboard`'s clipboard: how many writes were made, and the resolve of each write
-     *  still held. */
-    __dispatchHeldClipboard?: { held: (() => void)[]; writes: number };
+    /** `holdClipboard`'s clipboard: how many writes were made, and the answers of each write
+     *  still held, its resolve and its reject. */
+    __dispatchHeldClipboard?: {
+      held: { reject: (reason: unknown) => void; resolve: () => void }[];
+      writes: number;
+    };
     /** `holdFrames`' release: hands every held animation frame to the browser's next frame and
      *  puts the page's own `requestAnimationFrame` back. */
     __dispatchReleaseFrames?: () => void;
@@ -824,7 +828,7 @@ export interface LabelsAgainstTheCount {
 
 /** Reads `LabelsAgainstTheCount` off the header's properties line `line`, inside the page.
  *  Playwright sends the page a page function's own source and nothing it closes over, so this
- *  closes over nothing, and a page function builds it there from `LABELS_READING`. */
+ *  closes over nothing, and a page function takes it as a handle (`labelsReading`) and calls it. */
 function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
   const box = line.querySelector('[data-testid="issue-header-labels"]');
   if (box === null) throw new Error("the header draws no labels' box");
@@ -853,11 +857,14 @@ function readLabelsAgainstTheCount(line: Element): LabelsAgainstTheCount {
   return { cut, left: Number(/\d+/.exec(count?.textContent ?? "")?.[0] ?? "0"), whole };
 }
 
-/** The source of `readLabelsAgainstTheCount`, which a page function turns back into the reading
- *  with `new Function`, as `labelsAgainstTheCount` does. A row whose one page function reads the
- *  line at many widths reads with it too, so the two read a chip the same way. Dispatch sends no
- *  Content-Security-Policy, so the page may build a function from a string. */
-export const LABELS_READING = String(readLabelsAgainstTheCount);
+/** `readLabelsAgainstTheCount` in `page`, as a handle a page function takes in its argument and
+ *  calls (`functionInPage`), as `labelsAgainstTheCount` does. A row whose one page function reads
+ *  the line at many widths takes the same handle, so the two read a chip the same way. */
+export function labelsReading(
+  page: Page
+): Promise<JSHandle<(line: Element) => LabelsAgainstTheCount>> {
+  return functionInPage(page, readLabelsAgainstTheCount);
+}
 
 /**
  * Reads `LabelsAgainstTheCount` on the header's properties line. With `narrowBy`, it reads the
@@ -866,19 +873,19 @@ export const LABELS_READING = String(readLabelsAgainstTheCount);
  * much under its width and the chips are then read. The line keeps the inline width; the row
  * takes it off.
  */
-export function labelsAgainstTheCount(
+export async function labelsAgainstTheCount(
   page: Page,
   narrowBy?: number
 ): Promise<LabelsAgainstTheCount> {
+  const read = await labelsReading(page);
   return propertiesLine(page).evaluate(
-    (line, { narrowBy, reading }) => {
+    (line, { narrowBy, read }) => {
       if (narrowBy !== undefined) {
         line.style.maxWidth = `${line.getBoundingClientRect().width - narrowBy}px`;
       }
-      const read = new Function(`return ${reading}`)() as (line: Element) => LabelsAgainstTheCount;
       return read(line);
     },
-    { narrowBy, reading: LABELS_READING }
+    { narrowBy, read }
   );
 }
 
@@ -931,28 +938,32 @@ export async function titleOfLines(page: Page, lines: number): Promise<string> {
 export interface HeldClipboard {
   /** Lets every held write land: each `writeText` promise still out resolves. */
   land(): Promise<void>;
+  /** Refuses every held write: each `writeText` promise still out rejects, as a browser's
+   *  clipboard rejects a write the page may not make (`NotAllowedError`), so `copyText` copies
+   *  through its fallback (`web/src/lib/clipboard.ts`). */
+  refuse(): Promise<void>;
   /** How many writes the page has made to the clipboard. */
   writes(): Promise<number>;
 }
 
 /**
  * Replaces the page's clipboard, before the page loads, with one that counts each
- * `navigator.clipboard.writeText` and holds the promise it returns until the row calls `land`,
- * so a row can press a copy control while its write is out. Called before the row's first
- * navigation, as `recordClipboard` (`clipboard.ts`) is. It lives in this file, not beside
+ * `navigator.clipboard.writeText` and holds the promise it returns until the row calls `land` or
+ * `refuse`, so a row can press a copy control while its write is out. Called before the row's
+ * first navigation, as `recordClipboard` (`clipboard.ts`) is. It lives in this file, not beside
  * `recordClipboard`, because this part changes no browser file of the suite but its own.
  */
 export async function holdClipboard(page: Page): Promise<HeldClipboard> {
   await page.addInitScript(() => {
-    const state = { held: [] as (() => void)[], writes: 0 };
+    const state: NonNullable<Window["__dispatchHeldClipboard"]> = { held: [], writes: 0 };
     window.__dispatchHeldClipboard = state;
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: {
         writeText: () => {
           state.writes += 1;
-          const { promise, resolve } = Promise.withResolvers<void>();
-          state.held.push(resolve);
+          const { promise, reject, resolve } = Promise.withResolvers<void>();
+          state.held.push({ reject, resolve });
           return promise;
         },
       },
@@ -961,7 +972,13 @@ export async function holdClipboard(page: Page): Promise<HeldClipboard> {
   return {
     land: () =>
       page.evaluate(() => {
-        for (const resolve of window.__dispatchHeldClipboard?.held.splice(0) ?? []) resolve();
+        for (const write of window.__dispatchHeldClipboard?.held.splice(0) ?? []) write.resolve();
+      }),
+    refuse: () =>
+      page.evaluate(() => {
+        for (const write of window.__dispatchHeldClipboard?.held.splice(0) ?? []) {
+          write.reject(new DOMException("Write permission denied.", "NotAllowedError"));
+        }
       }),
     writes: () => page.evaluate(() => window.__dispatchHeldClipboard?.writes ?? 0),
   };

@@ -1,6 +1,5 @@
 import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
-import { leadingText } from "@legion/pi-shared/context-request";
-import { userTextMessage } from "./context-message";
+import { leadingText, userTextMessage } from "@legion/pi-shared/context-request";
 
 /**
  * The messages one provider request carries, with the dispatch-first skill as a user message

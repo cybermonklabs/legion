@@ -37,8 +37,8 @@ func (r *issueRestore) planSections(ctx context.Context, tree *pmdoc.Node) (map[
 			continue
 		}
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-			if node.Type != "ask" || id != restore.work.BlockID || restore.moved != nil {
+			id := node.ID()
+			if !pmdoc.TypeWaitsOnPerson(node.Type) || id != restore.work.BlockID || restore.moved != nil {
 				return true
 			}
 			// The ask's own block of the second shape, or a copy of an ask of the main shape the
@@ -153,16 +153,15 @@ func (r *issueRestore) planSections(ctx context.Context, tree *pmdoc.Node) (map[
 func (r *issueRestore) planSection(ctx context.Context, converted *convertedSection, ties sectionTies, movedBy map[string]*restoredBlock) error {
 	section := converted.section
 	moving := func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		_, moves := movedBy[id]
-		return moves && node.Type == "ask"
+		_, moves := movedBy[node.ID()]
+		return moves && pmdoc.TypeWaitsOnPerson(node.Type)
 	}
 	var heldBlocks []*restoredBlock
 	var held []string
 	for _, block := range section.body {
 		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
 			if moving(node) {
-				id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+				id := node.ID()
 				heldBlocks = append(heldBlocks, movedBy[id])
 				if !movedBy[id].rowless {
 					held = append(held, movedBy[id].row.ID)
@@ -385,27 +384,27 @@ func (r *issueRestore) planDecision(ctx context.Context, converted *convertedSec
 			return err
 		}
 	}
-	attrs := pmdoc.Attrs{pmdoc.BlockIDAttr: id}
+	attrs := pmdoc.Attrs{BlockID: pmdoc.Some(id), Block: pmdoc.BlockValues{}}
 	words := body
 	if unplaced != nil {
-		attrs["uncertainty"], attrs["uncertainty_reason"] = "high", unplacedReason(unplaced.cause)
+		attrs.Block["uncertainty"], attrs.Block["uncertainty_reason"] = "high", unplacedReason(unplaced.cause)
 	} else if unsure, reason := section.unsure(); unsure != nil {
 		words = slices.DeleteFunc(slices.Clone(body), func(block *pmdoc.Node) bool { return block == unsure })
-		attrs["uncertainty"] = "high"
+		attrs.Block["uncertainty"] = "high"
 		if reason != "" {
-			attrs["uncertainty_reason"] = reason
+			attrs.Block["uncertainty_reason"] = reason
 		}
 	}
 	if section.replaced {
-		attrs["replaced"] = true
+		attrs.Block["replaced"] = true
 	}
 	if converted.ask != "" {
-		attrs["from_ask"] = refs.AskRef(text.Ref{IssueKey: r.issue, ID: converted.ask})
+		attrs.Block["from_ask"] = refs.AskRef(text.Ref{IssueKey: r.issue, ID: converted.ask})
 	}
 	if len(converted.links) > 0 {
-		attrs[shapedAttribute] = r.specPointers(converted.links)
+		attrs.Block[shapedAttribute] = r.specPointers(converted.links)
 	}
-	heading := &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{}, Children: section.heading.Children}
+	heading := &pmdoc.Node{Type: "paragraph", Children: section.heading.Children}
 	decision, err := parsedTypedBlock(decisionNode(attrs, heading, words), decisionType)
 	leftOut := false
 	if err != nil {
@@ -462,7 +461,7 @@ func holdableWords(attrs pmdoc.Attrs, heading *pmdoc.Node, words []*pmdoc.Node) 
 //
 // kept for one release: decisions-step
 func textParagraph(words string) *pmdoc.Node {
-	return &pmdoc.Node{Type: "paragraph", Attrs: pmdoc.Attrs{}, Children: []*pmdoc.Node{{Type: "text", Text: words}}}
+	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: words}}}
 }
 
 // uncitedAsks is the address (dispatch://KEY/ask/<id>) of each ask unplaced is about that the
@@ -481,7 +480,7 @@ func (r *issueRestore) uncitedAsks(section decisionSection, words []*pmdoc.Node,
 	cite(section.headingID())
 	for _, block := range words {
 		pmdoc.Walk(block, func(node *pmdoc.Node) bool {
-			if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+			if id := node.ID(); id != "" {
 				cite(id)
 			}
 			return true
@@ -592,11 +591,11 @@ func allParagraphs(body []*pmdoc.Node) bool {
 // kept for one release: decisions-step
 func readingOf(body []*pmdoc.Node) (*pmdoc.Node, error) {
 	reading := &pmdoc.Node{
-		Type: readingType, Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: uuid.NewString()}, Children: slices.Clone(body),
+		Type: readingType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(uuid.NewString())}, Children: slices.Clone(body),
 	}
 	holder, err := parsedTypedBlock(&pmdoc.Node{
-		Type: decisionType, Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: uuid.NewString()},
-		Children: []*pmdoc.Node{{Type: "paragraph", Attrs: pmdoc.Attrs{}, Children: []*pmdoc.Node{{Type: "text", Text: "holder"}}}, reading},
+		Type: decisionType, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(uuid.NewString())},
+		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "holder"}}}, reading},
 	}, decisionType)
 	if err != nil {
 		return nil, err

@@ -314,8 +314,8 @@ func (r holdRig) boot(engine *Engine) {
 	applyMirrored(r.t, r.pool, engine, "boot-"+randomSuffix(r.t), intake.DaemonBooted{})
 }
 
-// roleMessagesOf is every role message the outbox holds for issue, oldest first, whole.
-func roleMessagesOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.RoleMessage {
+// wholeRoleMessagesOf is every role message the outbox holds for issue, oldest first, whole.
+func wholeRoleMessagesOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.RoleMessage {
 	t.Helper()
 	var messages []record.RoleMessage
 	for _, row := range issueOutboxOf(t, pool, issue, "role_message") {
@@ -331,7 +331,7 @@ func roleMessagesOf(t *testing.T, pool *pgxpool.Pool, issue string) []record.Rol
 // wantMessages holds issue's role messages, whole, to want.
 func wantMessages(t *testing.T, pool *pgxpool.Pool, issue string, want []record.RoleMessage) {
 	t.Helper()
-	got := roleMessagesOf(t, pool, issue)
+	got := wholeRoleMessagesOf(t, pool, issue)
 	if len(got) != len(want) {
 		t.Fatalf("%s holds %d role messages, want %d:\n got %s\nwant %s", issue, len(got), len(want), asJSON(got), asJSON(want))
 	}
@@ -517,9 +517,11 @@ func CarriedApprovalCapture(t *testing.T) intake.Fact {
 	if err != nil || len(unread) > 0 {
 		t.Fatalf("decode the captured carried approval's event = %v, unread %v", err, unread)
 	}
+	// The capture predates Dispatch's `carries_version`, the one mark of a carry the daemon reads
+	// (intake.DispatchArtifact.Carry), so it decodes as an approval of version 46 that opens the gate.
 	artifact, ok := fact.(intake.DispatchArtifact)
-	if !ok || !artifact.CarriedApproval() || artifact.Version != 46 || artifact.ArtifactID != carriedDocument || artifact.Mark.Seq != 1457 {
-		t.Fatalf("the captured event decodes to %#v, want the carried approval of version 46 of %s at sequence 1457", fact, carriedDocument)
+	if !ok || !artifact.OpensGate() || artifact.Version != 46 || artifact.ArtifactID != carriedDocument || artifact.Mark.Seq != 1457 {
+		t.Fatalf("the captured event decodes to %#v, want an approval that opens the gate, of version 46 of %s at sequence 1457", fact, carriedDocument)
 	}
 	return fact
 }
@@ -620,7 +622,7 @@ func (r carriedRig) childOwed() []string {
 func (r carriedRig) wantAMergerAtWorkGoesOn() {
 	r.t.Helper()
 	closed := record.RoleMessage{Role: r.tokenOf(carriedMerging, claim.RoleMerger), Body: r.words.mergerClose(45), Close: true}
-	if got := roleMessagesOf(r.t, r.pool, carriedMerging); len(got) == 0 || !reflect.DeepEqual(got[0], closed) {
+	if got := wholeRoleMessagesOf(r.t, r.pool, carriedMerging); len(got) == 0 || !reflect.DeepEqual(got[0], closed) {
 		r.t.Fatalf("the merger of %s was told %s, want the close message %s first", carriedMerging, asJSON(got), asJSON(closed))
 	}
 	wantSupervise(r.t, r.pool, carriedMerging, "suspend", nil)
@@ -780,7 +782,7 @@ func TestWorkHoldStopsEveryPhaseWorkerOfTheTree(t *testing.T) {
 	rig.close(rig.engine(config.HoldWork), 4)
 	stopped := map[string]bool{}
 	for issue := range legionCloseMessages(t, 4) {
-		for _, message := range roleMessagesOf(t, rig.pool, issue) {
+		for _, message := range wholeRoleMessagesOf(t, rig.pool, issue) {
 			if message.Stop != nil {
 				stopped[issue+"/"+string(message.Stop.Role)] = true
 			}
@@ -807,7 +809,7 @@ func TestWorkHoldStopsNoArchitect(t *testing.T) {
 	rig.close(rig.engine(config.HoldWork), 4)
 	told := 0
 	for _, issue := range []string{"LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211", "LEGION-212"} {
-		for _, message := range roleMessagesOf(t, rig.pool, issue) {
+		for _, message := range wholeRoleMessagesOf(t, rig.pool, issue) {
 			if message.Role != treeRoleToken(t, issue, claim.RoleArchitect) {
 				continue
 			}
@@ -892,7 +894,7 @@ func TestGatesHoldTellsEachRecipientItsTextsWordForWord(t *testing.T) {
 			told := func(issue string, role claim.Role) []string {
 				t.Helper()
 				var bodies []string
-				for _, message := range roleMessagesOf(t, rig.pool, issue) {
+				for _, message := range wholeRoleMessagesOf(t, rig.pool, issue) {
 					if message.Role == treeRoleToken(t, issue, role) {
 						bodies = append(bodies, message.Body)
 					}
@@ -914,7 +916,7 @@ func TestGatesHoldTellsEachRecipientItsTextsWordForWord(t *testing.T) {
 			want("at the close", "LEGION-213", claim.RoleMerger, tc.mergerNotAtWork)
 			want("at the close", "LEGION-214", claim.RoleMerger, tc.movedBackClosed...)
 			for _, issue := range mergers {
-				for _, message := range roleMessagesOf(t, rig.pool, issue) {
+				for _, message := range wholeRoleMessagesOf(t, rig.pool, issue) {
 					if message.Stop != nil {
 						t.Fatalf("the close tells %s with the stop %s, want no stop: no value of the hold stops a merger", message.Role, asJSON(message.Stop))
 					}
@@ -1046,15 +1048,17 @@ func TestWorkHoldHoldsAReleasedWorkerUntilTheOpening(t *testing.T) {
 		t.Fatalf("a settlement and the backstop started %+v and took the wakes %v, want the held worker left stopped", starts, resumes)
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		if _, released, err := wakePods(t, pool).ReleasedClaimOfRole(t.Context(), tx, "LEGION-208", claim.RoleImplementer); err != nil || released {
+		if _, released, err := wakePods(t, pool).ReleasedClaimOfToken(t.Context(), tx, "LEGION-208", claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleImplementer))); err != nil || released {
 			t.Fatalf("the held implementer reads released = %v, %v; want no claim a hook prompt's wake finds", released, err)
 		}
 		return nil
 	})
 
 	apply("approved-4", stepApproval("LEGION-208", "artifact-208", 4, record.EventMark{Seq: 12}))
-	wantSupervise(t, pool, "LEGION-208", "start", []record.SuperviseRequest{
-		phaseOpening(storedIssue(t, pool, "LEGION-208"), claim.RoleImplementer, legionHold.opening(4, 4))})
+	want := phaseOpening(storedIssue(t, pool, "LEGION-208"), claim.RoleImplementer, legionHold.opening(4, 4))
+	want.Task = legionHold.opening(4, 4) + "\n\nWorking copy: branch legion/LEGION-208.\n" +
+		"Continue root. Issue: LEGION-208. Phase: implementing. Pull request: sjawhar/legion#42. Resume the existing phase work."
+	wantSupervise(t, pool, "LEGION-208", "start", []record.SuperviseRequest{want})
 }
 
 // H4: a gated Verification document holds the work as the spec does. A deployment gating the
@@ -1081,7 +1085,7 @@ func TestWorkHoldOverAGatedVerificationDocument(t *testing.T) {
 			applyMirrored(t, rig.pool, engine, "criteria-2", tc.close)
 			wantMessages(t, rig.pool, "LEGION-208", []record.RoleMessage{
 				{Role: treeRoleToken(t, "LEGION-208", claim.RoleArchitect), Body: criteria.architectClose(2), Close: true}})
-			if got := roleMessagesOf(t, rig.pool, "LEGION-209"); len(got) != 3 || !reflect.DeepEqual(got[2],
+			if got := wholeRoleMessagesOf(t, rig.pool, "LEGION-209"); len(got) != 3 || !reflect.DeepEqual(got[2],
 				record.RoleMessage{Role: treeRoleToken(t, "LEGION-209", claim.RoleImplementer), Body: criteria.workerClose(2), Close: true,
 					Stop: criteria.messageStop(claim.RoleImplementer, 4, 2)}) {
 				t.Fatalf("LEGION-209's messages are %s, want the criteria's close with the implementer's stop last", asJSON(got))
@@ -1582,13 +1586,20 @@ func TestWorkHoldStopWrittenAsItsIssueEnteredVerifyingStartsItsLookAgain(t *test
 				}
 				return
 			}
-			var stored *record.ProductionCheck
+			current := storedIssue(t, rig.pool, "LEGION-212")
+			var want record.SuperviseRequest
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-				var err error
-				stored, err = record.NewStore().ProductionCheck(t.Context(), tx, "LEGION-212")
+				stored, err := record.NewStore().NewestOpenProductionCheck(t.Context(), tx, "LEGION-212")
+				if err != nil || stored == nil {
+					return fmt.Errorf("read LEGION-212's open check = %v, %w", stored, err)
+				}
+				checks, unread, target, err := engine.lookChecks(t.Context(), tx, current, *stored)
+				if err != nil {
+					return err
+				}
+				want, err = engine.lookStart(t.Context(), tx, current, *stored, checks, unread, target)
 				return err
 			})
-			want := lookStart(storedIssue(t, rig.pool, "LEGION-212"), *stored, nil)
 			want.LookReissue = true
 			if len(again) != 1 || asJSON(again[0]) != asJSON(want) {
 				t.Fatalf("the late stop queued the look's starts %s, want the one start of look 1 with its id, marked a start of an open look:\n%s",
@@ -1849,12 +1860,12 @@ func TestWorkHoldGivesWayToANewerGeneration(t *testing.T) {
 		})
 		seedGate(t, rig.pool, record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepSpec, ArtifactID: "artifact-208",
 			LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 20}, EverOpened: true})
-		before := roleMessagesOf(t, rig.pool, "LEGION-209")
+		before := wholeRoleMessagesOf(t, rig.pool, "LEGION-209")
 		rig.boot(engine)
 		if hold := workHoldOf(t, rig.pool, "LEGION-208"); hold != nil {
 			t.Fatalf("the boot left the older generation's record %+v, want it dropped", hold)
 		}
-		if after := roleMessagesOf(t, rig.pool, "LEGION-209"); len(after) != len(before) {
+		if after := wholeRoleMessagesOf(t, rig.pool, "LEGION-209"); len(after) != len(before) {
 			t.Fatalf("the boot told LEGION-209 %s, want nothing new: the newer generation holds nothing", asJSON(after[len(before):]))
 		}
 	})
@@ -2310,8 +2321,10 @@ func TestWorkHoldStateKeepsOlderCallersReading(t *testing.T) {
 				Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-legion-209", PodUID: podUID, Container: "roles", Generation: 1}}}}
 			server := api.NewServer("127.0.0.1", 8437, api.Options{
 				Steps: config.DesignGateRootIssues.Steps(), State: projectedSource{pool: rig.pool, claims: claims}, StateTransactions: rig.pool,
-				CallerPod: func(addr netip.Addr) (string, bool) { return podUID, addr == netip.MustParseAddr(podAddr) },
-				Log:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+				CallerPod: func(addr netip.Addr) (runtime.CallerPod, bool) {
+					return runtime.CallerPod{UID: podUID, Issue: "LEGION-209"}, addr == netip.MustParseAddr(podAddr)
+				},
+				Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 			})
 			request := httptest.NewRequest(http.MethodGet, "/legion/v1/state", nil)
 			request.RemoteAddr = tc.remote
@@ -2360,6 +2373,18 @@ func (s projectedSource) ObservedState(ctx context.Context, tx pgx.Tx) (api.Stat
 	observed, err := projection.Observe(ctx, projection.ObservedInputs{Tx: tx, Store: record.NewStore(), Project: "LEGION",
 		Steps: config.DesignGateRootIssues.Steps(), Now: holdNow})
 	return observed, s.claims, err
+}
+
+func (s projectedSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (api.State, []supervise.Claim, error) {
+	return s.State(ctx, tx)
+}
+
+func (s projectedSource) Claim(_ context.Context, _ pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	at := slices.IndexFunc(s.claims, func(c supervise.Claim) bool { return c.Token == token })
+	if at < 0 {
+		return supervise.Claim{}, false, nil
+	}
+	return s.claims[at], true, nil
 }
 
 // The rule "a queued opening start stands" (OpeningStartStands), the one body the opening and the
@@ -2591,7 +2616,7 @@ func TestWorkHoldStopsAndOpensEachDeploymentStepAtItsOwnPlace(t *testing.T) {
 	applyMirrored(t, pool, engine, "version-4", intake.DispatchArtifact{Key: root.Key, ArtifactID: "artifact-208",
 		Kind: intake.DispatchArtifactVersion, Version: 4})
 	stops := map[string]claim.Role{}
-	for _, message := range roleMessagesOf(t, pool, root.Key) {
+	for _, message := range wholeRoleMessagesOf(t, pool, root.Key) {
 		if message.Stop != nil {
 			stops[message.Role] = message.Stop.Role
 		}

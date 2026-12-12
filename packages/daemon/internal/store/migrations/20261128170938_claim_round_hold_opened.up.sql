@@ -29,4 +29,6 @@
 -- sinceOpening), so after the roll forward such a mark reads as none: a round that ended holds no
 -- opening, and the next round's opening is later than every mark of the round before it. No
 -- statement is owed on the way back, so this header carries none.
+--
+-- It carries no way back: no statement is owed on the way back.
 alter table claims add column update_hold_opened_at timestamptz;
