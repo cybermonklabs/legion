@@ -517,7 +517,7 @@ if selected codex; then
     refuse "could not read $repo_root/.codex-pin, which names the Codex CLI release the run installs"
   codex_pin=${codex_pin%%[[:space:]]*}
   [[ "$codex_pin" == "$codex_release" ]] ||
-    refuse "$repo_root/.codex-pin names Codex $codex_pin, and the run holds npm's install to the integrities of $codex_release alone, outside-agent-codex.sh's: it installs no other release"
+    refuse "$repo_root/.codex-pin names Codex $codex_pin, and the run holds npm's install to the integrities of $codex_release alone, outside-agent-codex-install.sh's: it installs no other release"
   for tool in npm tmux; do
     command -v "$tool" >/dev/null 2>&1 || refuse "$tool is required with --sessions naming codex and is not on PATH"
   done
@@ -965,7 +965,7 @@ else
 fi
 # A Codex session's plugin comes from the plugins tree too, and Codex itself from npm
 # (codex_install_pinned).
-if selected codex; then sources_note+="; codex-envoy from ${plugins_label}; the Codex CLI ${codex_pin} from npm"; fi
+if selected codex; then sources_note+="; codex-envoy from ${plugins_label}; the Codex CLI ${codex_release} from npm"; fi
 readonly sources_note sources_table sources_control
 note "$sources_note"
 # natsd, Dispatch and the identity issuer are this checkout's, the listener and the bridge the

@@ -170,10 +170,10 @@ func frameText(size int, subject string, maxPayload int) string {
 // as six bytes each (\u003c), is refused though the payload alone is a quarter of the bound. A
 // client that knows no max payload is TestAClientThatHasNotConnectedRefusesNoMessageForItsSize's.
 //
-// The bound is the limit the client reads (payloadLimit), so two subtests hold that read: a client
-// that has not connected knows no max payload and refuses nothing, and a last reported limit left
-// below the server's, as a reconnect or an INFO update can leave it, refuses nothing by itself
-// while the connection answers its own, and a refusal names the connection's limit, not that one.
+// The bound is the limit the client reads (payloadLimit), so a subtest holds that read: a last
+// reported limit left below the server's, as a reconnect or an INFO update can leave it, refuses
+// nothing by itself while the connection answers its own, and a refusal names the connection's
+// limit, not that one.
 func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.T) {
 	t.Parallel()
 	rig := newSizeRig(t)
@@ -245,17 +245,6 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		err := rig.client.TooLargeToPublish(pastBound)
 		if says := sizeText(encodedSize(t, pastBound)+header, rig.maxPayload); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
 			t.Fatalf("a message one byte past the max payload with its message id header: %v, want ErrTooLarge saying %q", err, says)
-		}
-	})
-
-	t.Run("a client that has not connected", func(t *testing.T) {
-		unconnected, err := Connect([]string{"nats://127.0.0.1:1"}, WithEnvironment(testnats.SeedOnly("")), WithConnectInBackground())
-		if err != nil {
-			t.Fatalf("connect in the background: %v", err)
-		}
-		t.Cleanup(unconnected.Close)
-		if err := unconnected.TooLargeToPublish(pastBound); err != nil {
-			t.Fatalf("a client that knows no max payload refused an envelope of %d bytes: %v", encodedSize(t, pastBound), err)
 		}
 	})
 

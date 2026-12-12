@@ -203,7 +203,7 @@ if [[ -n "$check_dir" ]]; then
   [[ -d "$check_dir" ]] || refuse "--check-fixtures takes a directory of fixtures, and '$check_dir' is none"
   command -v bun >/dev/null 2>&1 || refuse "bun is required and is not on PATH"
   check_status=0
-  bun "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/lib/relay-too-large-parser.ts" \
+  bun "$repo_root/scripts/e2e/lib/relay-too-large-parser.ts" \
     --check-fixtures "$check_dir" || check_status=$?
   exit "$check_status"
 fi

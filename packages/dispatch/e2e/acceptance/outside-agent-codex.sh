@@ -283,10 +283,15 @@ if [ -n "$(PATH=$tools_path tool_problem npm)" ]; then
   all_unknown "npm not on PATH, so @openai/codex@$codex_release is not installed"
   finish
 fi
-# codex_install_unknown REASON: codex_install_pinned's failure, which no row can pass after: every
-# row reads UNKNOWN naming REASON, and the leg ends.
+# codex_install_unknown REASON [LOG]: codex_install_pinned's failure, which no row can pass after:
+# every row reads UNKNOWN naming REASON and, where a log says why, that log's text (text_of), since
+# the log goes with the scratch directory; and the leg ends.
 codex_install_unknown() {
-  all_unknown "$1"
+  if [ -n "${2:-}" ]; then
+    all_unknown "$1: $(text_of "$2")"
+  else
+    all_unknown "$1"
+  fi
   finish
 }
 say "npm install @openai/codex@$codex_release"

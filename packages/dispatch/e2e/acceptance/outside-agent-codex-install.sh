@@ -13,13 +13,6 @@ readonly codex_release=0.171.0
 readonly codex_integrity=sha512-1IOFzL2Xg86tLdw6kDo3GoKbkQENgQi7TI6rlEvN132R7ngSw7SNOIQoTcnKzSZZ8kf9N9GynCweSoaFbqk2Eg==
 readonly codex_linux_x64_integrity=sha512-l66NZkQgdk2C3pbcfULDz42yEUB581MVA6I+Y43Wp4OIqEy73HCdmZ0GTjeAHY2ycuH4N00d9VsLrwT1jxshTw==
 
-# codex_install_log FILE: FILE's first 300 characters, on one line with no tab, for a failure.
-codex_install_log() {
-  local text
-  text=$(tr '\n\t' '  ' <"$1" 2>/dev/null) || text=''
-  printf '%s' "${text:0:300}"
-}
-
 # codex_install_pinned PREFIX LOGS FAIL SEARCH_PATH HOME: installs @openai/codex@<codex_release>
 # into PREFIX with `npm install --prefix PREFIX --no-save --no-audit --no-fund --ignore-scripts
 # --loglevel=error`, so no lifecycle script of it runs; requires the integrity npm's hidden
@@ -33,26 +26,24 @@ codex_install_log() {
 # LOGS, a directory that exists, gets codex-npm-install.log (npm's output), codex-integrity.txt
 # (the two integrities read), codex-version.txt (what --version printed) and codex-version.log
 # (its standard error).
-# A failure calls FAIL, a function of the caller's, with one argument: the command or the binary,
-# what it did instead (npm's exit status, the integrity read and the pinned one, the missing
-# binary, the version printed), the log that says why and that log's first 300 characters, on one
-# line. FAIL is to end the run; should it return, this returns 1. On success this sets codex_bin,
-# the binary's path, and codex_reported, its version line.
+# A failure calls FAIL, a function of the caller's, with the failure's sentence and, where a log
+# says why, that log's path: the harness prints the sentence, and the Codex leg, whose logs go with
+# its scratch directory, quotes the log's text after it. FAIL is to end the run; should it return,
+# this returns 1. On success this sets codex_bin, the binary's path, and codex_reported, its
+# version line.
 codex_install_pinned() {
-  local prefix=$1 logs=$2 fail_with=$3 search_path=$4 home=$5 status recorded got_codex got_linux candidate shown
-  local lockfile=$1/node_modules/.package-lock.json npm_log=$2/codex-npm-install.log
+  local prefix=$1 logs=$2 fail_with=$3 search_path=$4 home=$5 recorded got_codex got_linux candidate
+  local lockfile=$prefix/node_modules/.package-lock.json npm_log=$logs/codex-npm-install.log
   codex_bin=''
   codex_reported=''
   if ! mkdir -p "$home/tmp" 2>/dev/null; then
     "$fail_with" "npm install @openai/codex@$codex_release did not run: $home/tmp, its HOME and TMPDIR, could not be made"
     return 1
   fi
-  status=0
-  env -i "PATH=$search_path" "HOME=$home" "TMPDIR=$home/tmp" npm install --prefix "$prefix" \
+  if ! env -i "PATH=$search_path" "HOME=$home" "TMPDIR=$home/tmp" npm install --prefix "$prefix" \
     --no-save --no-audit --no-fund --ignore-scripts --loglevel=error "@openai/codex@$codex_release" \
-    >"$npm_log" 2>&1 </dev/null || status=$?
-  if [ "$status" -ne 0 ]; then
-    "$fail_with" "npm install @openai/codex@$codex_release exited $status; see $npm_log: $(codex_install_log "$npm_log")"
+    >"$npm_log" 2>&1 </dev/null; then
+    "$fail_with" "npm install @openai/codex@$codex_release failed; see $npm_log" "$npm_log"
     return 1
   fi
   # What npm recorded of the two packages it checked the tarballs against, `none` for each it did
@@ -72,11 +63,11 @@ codex_install_pinned() {
   printf 'node_modules/@openai/codex %s\nnode_modules/@openai/codex-linux-x64 %s\n' "$got_codex" "$got_linux" \
     >"$logs/codex-integrity.txt"
   if [ "$got_codex" != "$codex_integrity" ]; then
-    "$fail_with" "npm install @openai/codex@$codex_release recorded the integrity $got_codex for node_modules/@openai/codex in its lockfile $lockfile, not the pinned $codex_integrity; see $npm_log: $(codex_install_log "$npm_log")"
+    "$fail_with" "npm's lockfile $lockfile records the integrity $got_codex for node_modules/@openai/codex, not the pinned $codex_integrity" "$npm_log"
     return 1
   fi
   if [ "$got_linux" != "$codex_linux_x64_integrity" ]; then
-    "$fail_with" "npm install @openai/codex@$codex_release recorded the integrity $got_linux for node_modules/@openai/codex-linux-x64 in its lockfile $lockfile, not the pinned $codex_linux_x64_integrity of the Linux x64 build; see $npm_log: $(codex_install_log "$npm_log")"
+    "$fail_with" "npm's lockfile $lockfile records the integrity $got_linux for node_modules/@openai/codex-linux-x64, not the pinned $codex_linux_x64_integrity of the Linux x64 build" "$npm_log"
     return 1
   fi
   for candidate in "$prefix"/node_modules/@openai/codex-linux-x64/vendor/*/bin/codex; do
@@ -86,16 +77,14 @@ codex_install_pinned() {
     fi
   done
   if [ -z "$codex_bin" ]; then
-    "$fail_with" "npm install @openai/codex@$codex_release left no native codex binary under $prefix/node_modules/@openai/codex-linux-x64; see $npm_log: $(codex_install_log "$npm_log")"
+    "$fail_with" "npm install @openai/codex@$codex_release left no native codex binary under $prefix/node_modules/@openai/codex-linux-x64; see $npm_log" "$npm_log"
     return 1
   fi
-  status=0
   codex_reported=$(env -i "PATH=$search_path" "HOME=$home" "$codex_bin" --version 2>"$logs/codex-version.log" </dev/null) ||
-    status=$?
+    codex_reported=''
   printf '%s\n' "$codex_reported" >"$logs/codex-version.txt"
   if [ "$codex_reported" != "codex-cli $codex_release" ]; then
-    shown=$(printf '%s' "$codex_reported" | tr '\n\t' '  ')
-    "$fail_with" "$codex_bin printed '${shown:0:80}' for --version (exit $status), not codex-cli $codex_release; see $logs/codex-version.log: $(codex_install_log "$logs/codex-version.log")"
+    "$fail_with" "$codex_bin prints '$codex_reported' for --version, not codex-cli $codex_release; see $logs/codex-version.log" "$logs/codex-version.log"
     return 1
   fi
 }
