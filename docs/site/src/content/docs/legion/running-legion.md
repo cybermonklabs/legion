@@ -187,11 +187,15 @@ state, again and again with waits of one, two, four and eight minutes and then t
 answers a state, the head moves or the pull request is no longer open, each
 read logged with its wait; a minute after a read found the head conflicting with its base, to
 read it once more before it acts on the conflict; and once after GitHub reports the pull request
-out of the merge queue. For an issue in `merging`, or held from it but not for its children, a
-push to its base and the daemon's start each ask for a single merge-state read, with no ladder or
-follow-up on `unknown`.
-Nothing else runs on a timer but the rate reading below, and it reads one
-issue's own pull request rather than a listing of every open one. A read that finds the head
+out of the merge queue.
+For an issue in `merging`, or held from it but not for its children, a push to its base and the
+daemon's start each ask for a single merge-state read, with no ladder or follow-up on `unknown`.
+Each of these reads addresses one issue's own pull request, not a listing of open pull requests.
+A cancelled run of a [watched workflow](#legionyaml) also triggers one read of the workflow's newest runs on its branch.
+Each launch also reads its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit.
+The controller's launch also reads the `.omp/skills` and `.claude/skills` directories of the project's default repository at that commit.
+Nothing else runs on a timer but the rate reading below.
+A read that finds the head
 conflicting also reads the base branch's rules, its rulesets and its classic branch protection,
 for the checks the base requires and whether it requires a current branch, since that decides
 whether the conflict needs a merge forward now. It reads no check run and no
@@ -220,12 +224,21 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
 - **The links of each running issue.** As the workflow runtime starts, the daemon also reads from
   Dispatch the links of each issue in the workflow, and reads each linked pull request from GitHub
   in its own repository: a link that went while the daemon was down is removed, a link that came
-  is recorded, and a linked pull request that merged meanwhile is applied as its merge. An issue
-  already done is not read, so its links reopen nothing.
+  is recorded, and a linked pull request that merged meanwhile is applied as its merge.
+  A failed webhook App lookup is an incomplete linked-pull-request read, not an unserved refusal.
+  The boot queues that read in the durable outbox, including for a link saved as unserved or unreadable, and the outbox retries failures on its existing backoff.
+  Once the lookup answers that the App is installed, the next retry records eligible pull requests and clears their saved refusals without link edits or another restart.
+  A confirmed missing App or a Dispatch older than the webhook-check route remains a deterministic unserved refusal, checked again at a later boot or a change of the issue's links.
+  A merge made before the current run remains excluded.
+  An issue already done is not read, so its links reopen nothing.
 
-- **A close or a merge.** These reads apply neither for the task's own pull request; the read of
-  the links above applies a linked pull request's merge. If the merge webhook never arrives, only
-  the read after GitHub reports the pull request out of the merge queue can apply the merge.
+- **A merge, but not an unmerged close.** The task's start and handoff reads record GitHub's merge,
+  as do the merge-state ladder, the base's batch and the conflict confirm.
+  They record GitHub's actual merged head, merge commit, base and merge time, even when the record
+  holds an older head or a whole GraphQL answer reports a merge after an open REST answer.
+  A merged answer ends that reader without a head follow, mergeability fact or review read.
+  The merge-queue read and the read of linked pull requests also record merges.
+  The task's start and handoff reads still apply no close without merging; that close needs its webhook.
   A merge into a non-default branch that the daemon records as the head of another Legion
   issue's pull request in the same project and repository closes nothing and tells the
   architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
@@ -242,11 +255,15 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   moves the issue on.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.
-- **A head that moved.** When GitHub shows the pull request open at a head the record does not
-  hold, the read applies the synchronize its webhook would have carried, under GitHub's
-  `updated_at` as its clock, so the same fence decides it: a read older than the record's clock
-  moves nothing. Every push that took the branch there is left to its own webhook, since any push
-  may change code.
+- **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
+  confirm follow a head GitHub shows open but the record does not hold.
+  They first apply the unrecorded pushes they can rebuild from GitHub's branch activity, oldest
+  first, then the synchronize its webhook would have carried, under GitHub's `updated_at` clock.
+  A read older than the record's clock moves nothing.
+  The synchronize also applies nothing if the recorded head or its clock changed after the read's
+  lookup, checked inside the synchronize's transaction.
+  A push the read cannot rebuild is left to its own webhook.
+  The merge-queue read remains bound to its head and applies no synchronize.
 - **A mergeability and a merge state.** GitHub's own answer for the head is recorded. It is what
   a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
 - **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
@@ -256,9 +273,10 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   `pull-request-missing`, once per handoff commit
   ([Troubleshooting](/legion/legion/troubleshooting/#an-architect-is-told-pull-request-missing)).
 
-Each fact the read applies carries an id built from what GitHub showed, never from the time, so
-one observation is applied once however many reads see it, and the webhook arriving after it
-changes nothing. These reads share the implement App's hourly limit with the `gh` of each
+Each read's facts have event ids of their own.
+Replaying an id applies nothing twice, and the workflow deduplicates a merge observed by another
+read or by its webhook.
+These reads share the implement App's hourly limit with the `gh` of each
 implementer's and merger's pane. A rate-limit answer ends the start's reads there, and each issue's
 next handoff reads it. The
 implementer's completion of implementing reads its branch's open pull request with the implement
@@ -291,7 +309,8 @@ and reset of the installation's REST core counter (`core_used`, `core_limit`, `c
 its GraphQL counter (`graphql_used`, `graphql_limit`, `graphql_reset`), and the daemon's own calls
 on each counter since its reset, by the code path that made them (`core_own`, `graphql_own`:
 `pull_request_reads`, `merge_state_reads`, `outbox`, `review_body`, `review_permission`,
-`default_branch`, `handoff_pull_request`, `token_identity`, `leak_check`, `rate_reading`, and
+`default_branch`, `role_file`, `watched_run`, `handoff_pull_request`, `token_identity`, `leak_check`,
+`rate_reading`, and
 `other` for every other call). An App on `token_command` is not read (below), so `token_identity`,
 the kind of the checks a released token is held to, shows on no line today.
 
@@ -592,11 +611,17 @@ Every agent runs from `ghcr.io/cybermonklabs/legion-worker`, which carries Oh My
 (`@sjawhar/pi-envoy` and `@sjawhar/pi-legion`), the `legion` CLI, a general toolchain (git, jj, gh,
 mise, Go (with gcc for cgo and the race detector), Node, uv, the AWS CLI, the Google Cloud SDK's
 gcloud and bq, azure-cli's az, kubectl, yq, unzip, patch, xz, bzip2, pigz, zstd, tmux, busybox, and
-the host libraries Playwright's WebKit needs) and the client tools a role's own work needs (`psql`,
-`redis-cli`, `sqlite3`, `nc`, `dig`): `apt` cannot write a system
+the host libraries Playwright's WebKit needs), a `chromium` launcher with an exact Chrome for
+Testing download pin and `agent-browser` (the browser driver compound-engineering's `ce-dogfood`
+skill runs for the tester and the architect), and the client tools a role's own work needs (`psql`, `redis-cli`, `sqlite3`,
+`nc`, `dig`): `apt` cannot write a system
 prefix in an unprivileged container, unpacking
 one by hand works for some tools and not others, and what rules out a client a role unpacks onto
 its own `PATH` is the withheld `operator-setup` capability, not the unpacking itself.
+The public image contains no Chrome browser.
+The first real `chromium` launch downloads the pinned archive from Google, verifies its SHA-256,
+removes Widevine and installs it atomically in the pod's reusable cache; later calls reuse it.
+`chromium --version` and the image's browser capability probe download nothing.
 `legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`). A digest
 is published in the summary of each run that pushes the worker image and in the body of each `legion-v<version>`
 GitHub release; for a `sha-` or release-version worker-image tag,
@@ -667,6 +692,34 @@ What each part is for:
   read for nothing: the loader warns once per project that sets it, `legion start` logs each
   warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
+- **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
+  Every project runs the current role prompts, skill rows, task agents and controller input policy.
+
+  Every built-in role reads its repository's `.legion/roles/<role>.md` when that file exists.
+  Workers read their issue's repository at its recorded default branch, never the issue's branch.
+  The controller reads its project's default repository in Dispatch at that repository's default branch.
+  It also gets that commit's `.omp/skills/` and `.claude/skills/`, including reference files.
+  `legion controller start` gets the controller's file and skills from the daemon.
+  The file's front matter selects `mode: overlay` or `mode: replace`.
+  Overlay, the default, follows Legion's role text.
+  Replace keeps only Legion's `Working with Legion` section before the repository's text.
+  [Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) describes these files.
+
+  A controller still running legacy is relaunched in its session after its turn ends.
+  Its historical profile comes from the Sandbox's `legion.dev/addresses-controller` annotation
+  or its tmux launch row in `claim_launches`.
+  An older record with no profile counts as legacy.
+  Ready confirms only its own generation's record, never a later launch.
+  Phase workers are not stopped for this upgrade.
+  Their next launch runs rebuilt.
+  Oh My Pi resumes its session with the current prompt.
+  A Claude Code worker whose transcript ran legacy starts a fresh session, because `--resume` would retain its old prompt.
+  Its architect gets a `session-lost` notice and its first task names the session left behind.
+  Restart an operator-launched controller to give it the current resources.
+
+  Every new launch records `rebuilt` in `claim_launches.role_profile`, `launchProfile` on the claim
+  and `profile` on its step record, which `dispatch steps` prints.
+  Existing legacy and unknown records keep their historical values.
 - **`projects.<KEY>.memory`** (optional) decides what each tree that project opens runs with.
   The block **is** the experiment named `memory` (`projects.<KEY>.experiments` below): the daemon
   reads it as an experiment of unit `tree` whose arms are `memory`, carrying the block's
@@ -819,8 +872,10 @@ What each part is for:
   The loader refuses a name that is no `owner/name` and a repository the list names twice,
   compared without case and through `repository_renames`, and a daemon that predates the key
   refuses it at boot, as it does any key it does not know.
-- **`projects.<KEY>.watched_workflows`** (optional) names the workflows whose completed runs on
-  their repository's default branch reach the project's controller:
+- **`projects.<KEY>.watched_workflows`** (optional) names workflows to watch on their
+  repository's default branch.
+  The daemon sends failed runs to its [alert route](#alerts).
+  The controller watches none of these workflows.
 
   ```yaml
   projects:
@@ -829,10 +884,6 @@ What each part is for:
         - acme/widgets/nightly.yaml@schedule,workflow_dispatch
         - acme/widgets/release.yml
   ```
-
-  The controller's Oh My Pi plugin suppresses role-owned watched runs whose JSON object payload explicitly sets `conclusion: "success"`.
-  It acknowledges them without a card or model turn.
-  Other conclusions and missing or unreadable payloads retain ordinary delivery.
 
   An entry is `<owner>/<repo>/<file>`: a repository, and the name of a file in its
   `.github/workflows/`, of letters, digits, `.`, `_` and `-`, ending in `.yml` or `.yaml`.
@@ -847,25 +898,26 @@ What each part is for:
   (`gh api repos/<owner>/<repo> --jq .full_name` prints it): Envoy names a run's topic with that
   spelling, a topic is case-sensitive, and the loader cannot ask GitHub, so an entry spelled
   otherwise loads and hears nothing.
-  Envoy publishes no run that a pull request names, so such a run never reaches the controller,
-  and neither does a run on another branch, or one from a fork's branch that has the default
-  branch's name.
+  Envoy publishes no run that a pull request names, so such a run never alerts, and neither does
+  a run on another branch, or one from a fork's branch that has the default branch's name.
   The loader takes every trigger event, and an entry that names only events that never start a run
   on the repository's own default branch — `pull_request`, `pull_request_target`,
   `pull_request_review`, `pull_request_review_comment`, `merge_group` and `workflow_call`, and
   `release` and `create` for a tag — hears nothing.
-  The key needs no `controller` setting, no runtime and no secrets broker.
-  The daemon gives the list to its controller when the controller registers, under either
-  `controller` setting, and the controller's prompt names each entry with its events.
-  A running controller keeps the list of its first registration for as long as its process
-  lives: each later claim, after a `/new`, a `/resume`, a `/fork`, a `/branch` or a typed
-  `/legion-claim-controller`, subscribes that same list for its own session, and a later
-  registration that names another list is one log line and changes nothing.
-  Every launch form takes a changed list at its next launch.
-  Under the sandbox runtime a daemon restarted with another list relaunches its controller into
-  its session, and the relaunched controller hears the new list.
-  Under the tmux runtime, and under `legion controller start`, the next start of the controller
-  takes it: its prompt, its subscriptions and the read of each entry's newest run at its start.
+  Its GitHub intake hears completed runs even on a repository no issue names.
+  A run fails when it ends `failure`, `timed_out`,
+  `startup_failure` or `cancelled`, and each failed run is one alert keyed
+  `run/<owner>/<repo>/<run id>/<attempt>`, so a re-run that fails again alerts again.
+  A cancelled run is quiet when a newer run of the same workflow on the same branch, of an event
+  the entry names, started before it ended: that newer run's own end decides. The daemon reads the
+  workflow's newest runs from GitHub as the implement App, and a cancelled run whose read fails
+  alerts anyway, naming the read it did not make.
+  An alert the topic refused is not lost: the intake takes the run again on its backoff, and once
+  it gives the run up the controller is told, as for any message it gives up
+  ([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
+  A failed run with the variable unset is logged as undelivered and taken no more, since no retry reaches a person.
+  The key needs no `controller` setting, no runtime and no secrets broker, and a changed list
+  takes effect at the daemon's next start.
   The loader refuses an entry of the wrong shape, an `@` with no event, an empty event, an unrecognized event, a duplicate event, or the same workflow in two entries.
   It compares event and workflow file names with case, and owner and repository names without case.
   The refusal gives the key and the entry's place in the list.
@@ -1519,8 +1571,11 @@ Legion names no provider, and no model but the `model` a role of `roles` names: 
 
 To stand it up:
 
-1. Copy `models.yml` and `overlay.yml` into a directory of your own, and put your model endpoint's
-   base URL in place of `${MODEL_BASE_URL}` in `models.yml`.
+1. Copy `models.yml` and `overlay.yml` into a directory of your own, and put your model endpoints'
+   base URLs in place of `${MODEL_BASE_URL}` (Anthropic) and `${OPENAI_MODEL_BASE_URL}`
+   (OpenAI-compatible) in `models.yml`. The example runs the roles that write on Claude and the
+   cross-check roles, `review` and `oracle`, on GPT. For Anthropic alone, follow its README's
+   "One provider" instead.
 2. Write both into the ConfigMap `legion-operator-route` in the `legion` namespace:
 
    ```sh
@@ -1528,7 +1583,7 @@ To stand it up:
    ```
 
    `--context` is required, and the script names the cluster it wrote to. It refuses a
-   `models.yml` that still holds the placeholder. It writes with a server-side apply that forces
+   `models.yml` that still holds either placeholder. It writes with a server-side apply that forces
    conflicts, so it takes the two keys over from a tool that wrote the ConfigMap before, and names
    that tool's field manager on stderr. A tool that still declares the ConfigMap acts at its own
    next apply: a forced one writes its copy back, and one without force fails on any key whose value
@@ -1570,8 +1625,8 @@ A role of `roles` that names a `model` runs on that `model` in `legion.yaml`, in
 ## Check and start the daemon
 
 Validate the file first. `legion config check` makes every refusal boot would make from the
-configuration, the environment and the files it names, without starting anything, running a key
-command or writing a file:
+configuration, the environment (but `LEGION_ALERT_TOPIC`, [Alerts](#alerts)) and the files it
+names, without starting anything, running a key command or writing a file:
 
 ```sh
 legion config check --config legion.yaml
@@ -1932,7 +1987,13 @@ Closing the terminal leaves the project without one, and the daemon logs
   That is the count of `admission.p0Holders` and of the `P0:` line, so the three numbers agree.
   Each holder of a slot is counted in one state, the first of these five that is true of it.
   `working`: a claim of the holder is in a turn, a start of one of its roles is on its way, or a claim of it holds a task that no turn has taken yet.
-  A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, while a claim it started is not yet ready, and while a released pod is coming back for one of its roles that has not taken its first turn; a start of a claim that nothing will wake is not.
+  A claim is in a turn while its last turn is open and its process runs: a compaction of its session is no turn, and neither is the open turn of a process the runtime has reported gone.
+  A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, while the start of a claim of one of its roles has not reached ready, and while a released pod is coming back for one of its roles that has not taken its first turn.
+  A launch the daemon owes a claim is on its way too once the claim's process has ended: the relaunch after the process died, after the daemon replaced its pod or after something outside the pod ended it, and a replacement the daemon queued before the process ended.
+  A launch queued to replace a process that still runs does not count while that process runs: the claim reads by that process's turn, or as idle.
+  A launch that the tree's lifecycle refuses, or that ends with nothing started, is no longer on its way, and neither is a start of a claim that nothing will wake.
+  A task successfully taken back from an ended process remains on its way from its original queue time, even if no restart queues.
+  A task whose take-back failed stays confirmed and dates no work.
   `stopped`: its phase is held, or a claim of it is one that nothing will wake, which the `claims nothing will wake` line names.
   `person`: it is a tree root that waits on a person, on an ask or on its design gate.
   `issue`: it waits on another issue, an unfinished Dispatch blocker or an open child, and keeps its slot through the wait.
@@ -1940,9 +2001,17 @@ Closing the terminal leaves the project without one, and the daemon logs
   A P0 holder is counted in one of them like any other, so the five states add up to the slots in use.
 
   The time after `oldest` is the earliest moment a holder of that count entered its state, in UTC to the minute.
-  A `working` holder entered it at the start of its oldest open turn, else when its oldest start was queued or its pod was woken, else when its oldest pending task was queued.
+  A `working` holder entered it at the start of its oldest open turn, else at the oldest moment at which a start or a task of its roles still on its way was queued or began: when the outbox queued a start, when a claim's start that has not reached ready began, when the daemon queued a launch it owes a claim, when a pod was woken, or when a task that no turn has taken was queued.
+  A launch keeps the moment it was queued while pacing holds it and through each start step until ready.
+  A daemon restart keeps that time only for a start already under way or a relaunch of a process end the claim records.
+  A replacement parked over a process with no recorded end loses its wake at restart, and its queue time goes with it.
+  A later death or launch is dated by its own relaunch raise, not by that forgotten replacement.
+  A tree refusal or an explicit cancellation also ends the queued start, so it cannot date unrelated later work.
+  A store that did not answer a relaunch's lifecycle check ends no start.
   A `stopped` holder entered it at the start of its hold or of its stop, and a `person` or an `issue` holder at the start of its wait.
   An `idle` holder entered it at the end of its last turn, or at the moment it took its slot where that is later.
+  If a process end terminated an open turn, that recorded end dates the turn's end for this reading.
+  A process that was already idle ends no turn when it dies, so its death does not move its idle time.
   A count prints no `oldest` when the daemon knows no such moment, which is the case for a state that began before the release that added this line.
 
   The second sentence counts the started work that waits without a slot.
@@ -1959,6 +2028,18 @@ Closing the terminal leaves the project without one, and the daemon logs
   When an issue starts or stops waiting for a slot alone, the decision is no longer current, and the daemon reads it again.
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
+
+  An admission pass that gives out or takes back a slot writes one structured `admission: a pass moved slots` log line after its transaction commits.
+  The line records `slots`, the slots in use after the pass, `cap`, the configured cap, and three lists:
+
+  - `given`: each slot given out, with its `issue` and entry `kind`.
+
+  - `taken`: each slot taken back, with its `issue` and release `reason`.
+
+  - `passed`: each candidate the last promotion round left waiting, with its `issue`, entry `kind`, `place` counted from 1, and `reason`.
+
+  The `given` and `taken` lists follow the order of the moves, and `passed` follows the waiting line's order.
+  A pass that moves no slot writes no such line, and neither does a transaction that rolls back.
 
   The daemon also holds the definitions of five signals that admission can read below P0, in `packages/daemon/internal/signals`.
   Admission by signals is off: the daemon gives its admission pass no reading of the signals, so the pass admits below P0 under the cap, and no line of `legion state` prints a signal.
@@ -2278,7 +2359,8 @@ Closing the terminal leaves the project without one, and the daemon logs
   ```
 
 - **The daemon's log** (standard error) names every launch, death, refusal and relaunch; the lines
-  [Troubleshooting](/legion/legion/troubleshooting/) quotes are the ones to search for.
+  [Troubleshooting](/legion/legion/troubleshooting/) quotes are the ones to search for, and each
+  alert is a `legion alert` line ([Alerts](#alerts)).
 - **Dispatch** shows each issue's status, the architect's questions and messages, and the
   controller's daily report on the project's `Legion daily report` issue.
 - **The controller's terminal** is where the controller says what it did each turn. You can type to
@@ -2291,6 +2373,44 @@ Closing the terminal leaves the project without one, and the daemon logs
   kubectl -n legion logs <pod> -c roles | grep '^implementer: '   # that role's launcher, its shim and Oh My Pi
   kubectl -n legion logs <pod> -c workspace-init    # the workspace provisioning
   ```
+
+### Alerts
+
+The daemon sends alerts to the people who run the deployment, not to the project's controller.
+Each failed watched run has the key
+`run/<owner>/<repo>/<run id>/<attempt>`. Each `claim-write-refused`, `session-store-fault`,
+`worker-stalled`, or `stall-stopped` notice has the key `outbox/<row id>`.
+
+Each alert is one WARN line of the daemon's log, `legion alert`, with the fields `project`,
+`kind`, `issue` (the project key for an alert about no issue), `role` where the alert names one,
+`key`, and `text`, the whole alert.
+
+That line reaches no person by itself. Set `LEGION_ALERT_TOPIC` in the daemon's environment to a
+Pub/Sub topic's full name, `projects/<project>/topics/<topic>`, and the daemon also publishes each
+alert to that topic as a program notification, the message an alert sink posts to Slack as one
+line for each key and UTC day. The message is a JSON object of nine strings (`programNotification`,
+`packages/daemon/internal/alertline/alertline.go`): `origin`, `agent-infra`, the origin the alert
+sink reads from a program that publishes to its route; `level`, `notification`; `subject`, the
+line's text, `Legion daemon of <KEY>: ` and the summary; `url`, the alert's own link where it has
+one (a failed watched run's GitHub URL), else this part of this page; `program`,
+`Legion daemon of <KEY>`; `key`, `legion/<KEY>/<alert key>`; `state`, `firing`; `summary`,
+`<kind> on <issue>`, then `, role <role>` where the alert names a role, then `: <detail>` where
+named (such as `<owner>/<repo>/<file>` for a watched workflow); and `instructions`, the whole text.
+The line names the alert's subject and link; read the whole text in the alert line of the daemon's
+log.
+
+The daemon publishes as its own Google identity, through Application Default Credentials: on GKE
+its pod's Workload Identity principal, which needs `roles/pubsub.publisher` on the topic. A value
+that is not a topic's full name stops the daemon at boot, naming the variable;
+`legion config check` does not read it. A publish that fails is tried again, so no alert is lost
+to it: a notice's outbox row stays for its backoff, and a watched run's message is delivered again
+until the intake gives it up and tells the controller
+([Replay or discard a message the intake gave up](#replay-or-discard-a-message-the-intake-gave-up)).
+With the variable unset, alerts reach no one and never the controller.
+Each alert line is followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
+naming the alert and the variable.
+The notice's outbox row ends, or the watched run's message is acknowledged, rather than tried again.
+Set the variable before upgrading.
 
 ### Read a wait on a delivery issue
 

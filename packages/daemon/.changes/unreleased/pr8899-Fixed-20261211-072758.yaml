@@ -1,0 +1,16 @@
+kind: Fixed
+body: >-
+  The merger-queued-conflict proof's own pull request body now ends with a blank
+  line and the `Dispatch: <KEY>` line its branch `legion/<KEY>` names, so a merger
+  that follows its enqueue step is not held on a body without that line, and the
+  fixture refuses a branch that names no issue. The proof's base arm now runs on a
+  fixed commit, the first parent of the commit that added the merger's rule for a
+  queued `UNMERGEABLE` entry, in place of the merge base with `origin/main`, which
+  carries that rule once a checkout holds main's later history. The script refuses
+  with exit 2 a checkout whose history lacks that rule's commit or the base. The
+  two arms differ by every merger prompt change between the base and the checkout,
+  so the comparison does not isolate that one rule. Every verdict, scenario,
+  repeat and bound is unchanged.
+time: 2026-12-11T07:27:58Z
+custom:
+    Issue: pr8899

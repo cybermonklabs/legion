@@ -12,6 +12,14 @@ description: >-
   the vendored NATS client's exception is a path, packages/claude-envoy/dist/envoy-channel.js, so
   each package sits at that path below it: the Codex package's dist/envoy-channel.js is the same
   bundle, and no other file of either gains the exception.
+  Of the Claude tarball it leaves out of that tree, and so out of the scan, the skills/ directory
+  of each role's superpowers and compound-engineering plugin (legion/roles/<role>/<package>/skills):
+  scripts/build.ts copies those skills from the community packages' pinned releases in
+  node_modules, unchanged but for one frontmatter line of a skill Legion's prompts load, so they
+  are third-party text Legion does not write, where an ordinary English word can match a rule.
+  Every file Legion writes is still laid out and checked: dist/, legion/'s own skills, agents and
+  hooks, each role's legion plugin, and every generated .claude-plugin/plugin.json manifest. The
+  Codex package has no such directory: its skills/ is written from this tree's skills/.
   The checkout is never written, so in the job that packed the tarball the check reads the
   tarball, not the build tree the pack read. It runs with the deployment's term list where its
   caller holds it and public-only where it does not. It runs that shell script, tar and mkdir and
@@ -27,8 +35,9 @@ inputs:
   package:
     description: >-
       The package whose tarball is checked: claude-envoy, the Claude Code plugin's
-      sjawhar-claude-envoy tarball, whose dist/ and legion/ are checked, or codex-envoy, the Codex
-      CLI plugin's sjawhar-codex-envoy tarball, every file of which is checked.
+      sjawhar-claude-envoy tarball, whose dist/ and legion/ are checked but for the community
+      skills the description names, or codex-envoy, the Codex CLI plugin's sjawhar-codex-envoy
+      tarball, every file of which is checked.
     required: false
     default: claude-envoy
   artifact:
@@ -70,7 +79,9 @@ runs:
 
     # The tarball's files go below this action's own tree, never into the checkout, where the job
     # that packed the tarball holds the build tree the pack read: of the Claude plugin the two
-    # directories its build writes, of the Codex plugin the whole package/ tree npm is handed.
+    # directories its build writes, less each role's superpowers/skills and
+    # compound-engineering/skills (the description says why), of the Codex plugin the whole
+    # package/ tree npm is handed.
     - name: Lay the packed files out at their repository path
       shell: bash
       env:
@@ -80,8 +91,11 @@ runs:
         TREE: ${{ runner.temp }}/private-names-packed-plugin/tree/packages/claude-envoy
       run: |
         case $PACKAGE in
-          claude-envoy) members=(package/dist package/legion) ;;
-          codex-envoy) members=(package) ;;
+          claude-envoy)
+            members=(package/dist package/legion)
+            left_out=(--wildcards --exclude='package/legion/roles/*/superpowers/skills'
+              --exclude='package/legion/roles/*/compound-engineering/skills') ;;
+          codex-envoy) members=(package) left_out=() ;;
           *) echo "::error::give the action package claude-envoy or codex-envoy: it was given '$PACKAGE'"; exit 1 ;;
         esac
         case ${ARTIFACT:+artifact}${DIRECTORY:+directory} in
@@ -94,7 +108,7 @@ runs:
         if [ ${#tarballs[@]} -ne 1 ] || [ ! -f "${tarballs[0]}" ]; then
           echo "::error::$source_name holds no single sjawhar-$PACKAGE tarball"; exit 1
         fi
-        mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 "${members[@]}"
+        mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 "${left_out[@]}" "${members[@]}"
 
     # From the tree's root, the scan root, so each path the check reports and matches is the
     # repository path the vendored client's exception names; with path arguments the check reads
