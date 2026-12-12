@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
 // TakeoverSubjectPrefix begins the listener's takeover lane (TakeoverSubject).
@@ -202,7 +203,7 @@ func takeoverBody(subject string, record TakeoverRecord) ([]byte, error) {
 }
 
 // WriteTakeoverRecord publishes record on subject, a takeover record's own subject
-// (TakeoverSubject), only while that subject holds nothing (nats.ExpectLastSequencePerSubject(0)):
+// (TakeoverSubject), only while that subject holds nothing (jetstream.WithExpectLastSequencePerSubject(0)):
 // the claim route's first write of the record, under a fresh attempt id. So no send of it lands
 // over a record the subject holds, a finish a pass wrote there (WriteTakeoverRecordAt) among them,
 // and the finish stays terminal, as TakeoverRecords' rule of finishedTakeovers needs.
@@ -222,7 +223,7 @@ func (c *Client) WriteTakeoverRecord(ctx context.Context, subject string, record
 	if err != nil {
 		return err
 	}
-	_, err = c.publishStoredRaw(ctx, subject, data, nats.ExpectLastSequencePerSubject(0))
+	_, err = c.publishStoredRaw(ctx, subject, data, jetstream.WithExpectLastSequencePerSubject(0))
 	if err == nil {
 		return nil
 	}
@@ -260,7 +261,7 @@ func (c *Client) WriteHandoverRecord(ctx context.Context, subject string, record
 	if err != nil {
 		return err
 	}
-	if _, err := c.publishStoredRaw(ctx, subject, data, nats.ExpectLastSequencePerSubject(0)); err != nil {
+	if _, err := c.publishStoredRaw(ctx, subject, data, jetstream.WithExpectLastSequencePerSubject(0)); err != nil {
 		if IsCASConflict(err) {
 			return nil
 		}
@@ -295,7 +296,7 @@ func (c *Client) WriteTakeoverRecordAt(ctx context.Context, stored StoredTakeove
 	if err != nil {
 		return 0, err
 	}
-	ack, err := c.publishStoredRaw(ctx, stored.Subject, data, nats.ExpectLastSequencePerSubject(stored.Sequence))
+	ack, err := c.publishStoredRaw(ctx, stored.Subject, data, jetstream.WithExpectLastSequencePerSubject(stored.Sequence))
 	if err != nil {
 		if preconditionLost(err) {
 			return 0, fmt.Errorf("%w: %s after %d: %w", ErrTakeoverRecordMoved, stored.Subject, stored.Sequence, err)

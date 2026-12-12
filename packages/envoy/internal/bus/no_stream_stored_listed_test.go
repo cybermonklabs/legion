@@ -2,24 +2,25 @@ package bus
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 )
 
-// storedListedJS is the JetStream context under a countedPublisher that answers only the first
-// STREAM.INFO read of the notification stream after one completed publish with "stream not
-// found", as a member that lags behind the meta leader's assignment answers. Publishes and
+// storedListedJS is the jetstream handle under a countedPublisher that answers only the first
+// stream read of the notification stream after one completed publish with "stream not found", as
+// a member that lags behind the meta leader's assignment answers. Publishes and
 // StreamNameBySubject still reach the test's own server through offSubjectClient's
 // countedPublisher, and one server answers every other read, so no member really lags. It
 // records each event and each STREAM.NAMES answer in the order they happen.
 type storedListedJS struct {
-	nats.JetStreamContext
+	jetstream.JetStream
 	counted *countedPublisher
 	mu      sync.Mutex
 	missing bool
@@ -39,7 +40,7 @@ func (p *storedListedJS) record(event string) {
 	p.mu.Unlock()
 }
 
-func (p *storedListedJS) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+func (p *storedListedJS) Stream(ctx context.Context, stream string) (jetstream.Stream, error) {
 	p.mu.Lock()
 	force := stream == Stream && !p.missing && len(p.counted.messages()) == 1
 	if force {
@@ -48,15 +49,15 @@ func (p *storedListedJS) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.St
 	}
 	p.mu.Unlock()
 	if force {
-		return nil, nats.ErrStreamNotFound
+		return nil, jetstream.ErrStreamNotFound
 	}
-	return p.JetStreamContext.StreamInfo(stream, opts...)
+	return p.JetStream.Stream(ctx, stream)
 }
 
-func (p *storedListedJS) StreamNameBySubject(subject string, opts ...nats.JSOpt) (string, error) {
-	// The listing is the server's own: nats.go sends the subject-filtered STREAM.NAMES request,
+func (p *storedListedJS) StreamNameBySubject(ctx context.Context, subject string) (string, error) {
+	// The listing is the server's own: the handle sends the subject-filtered STREAM.NAMES request,
 	// and this returns the embedded server's answer unchanged.
-	name, err := p.JetStreamContext.StreamNameBySubject(subject, opts...)
+	name, err := p.JetStream.StreamNameBySubject(ctx, subject)
 	p.mu.Lock()
 	p.names = append(p.names, storedListedName{subject: subject, name: name, err: err})
 	p.events = append(p.events, "STREAM.NAMES: answered")
@@ -75,8 +76,8 @@ func TestAStoredPublishRecoversWhenNotFoundInfoStillListsItsStream(t *testing.T)
 	t.Parallel()
 	client, counted := offSubjectClient(t)
 	ctx := rowWait(t)
-	realJS := counted.JetStreamContext
-	before, err := realJS.StreamInfo(Stream, nats.Context(ctx))
+	admin := client.JS()
+	before, err := admin.StreamInfo(Stream, nats.Context(ctx))
 	if err != nil {
 		t.Fatalf("read notification stream before forcing: %v", err)
 	}
@@ -92,11 +93,11 @@ func TestAStoredPublishRecoversWhenNotFoundInfoStillListsItsStream(t *testing.T)
 		t.Fatalf("encode the expected envelope: %v", err)
 	}
 
-	observed := &storedListedJS{JetStreamContext: realJS, counted: counted}
-	counted.JetStreamContext = observed
+	observed := &storedListedJS{JetStream: counted.JetStream, counted: counted}
+	counted.JetStream = observed
 	counted.after = func(n int, err error) {
 		switch {
-		case n == 1 && errors.Is(err, nats.ErrNoStreamResponse):
+		case n == 1 && isNoStreamResponse(err):
 			observed.record("publish 1: no stream")
 			counted.off.Store(false)
 		case n == 2 && err == nil:
@@ -126,14 +127,14 @@ func TestAStoredPublishRecoversWhenNotFoundInfoStillListsItsStream(t *testing.T)
 		t.Fatalf("stored listed-assignment recovery did not store the envelope after one retry: err=%v ack=%+v messages=%v events=%v", publishErr, ack, sent, events)
 	}
 
-	stored, err := realJS.GetMsg(Stream, ack.Sequence, nats.Context(ctx))
+	stored, err := admin.GetMsg(Stream, ack.Sequence, nats.Context(ctx))
 	if err != nil {
 		t.Fatalf("read the recovered envelope at sequence %d: %v", ack.Sequence, err)
 	}
 	if stored.Subject != item.Topic || stored.Sequence != ack.Sequence || !bytes.Equal(stored.Data, wantData) {
 		t.Fatalf("recovered stored envelope differs: subject=%q sequence=%d data=%s; want subject=%q sequence=%d data=%s", stored.Subject, stored.Sequence, stored.Data, item.Topic, ack.Sequence, wantData)
 	}
-	after, err := realJS.StreamInfo(Stream, nats.Context(ctx))
+	after, err := admin.StreamInfo(Stream, nats.Context(ctx))
 	if err != nil {
 		t.Fatalf("read notification stream after recovery: %v", err)
 	}
