@@ -385,6 +385,21 @@
       "later": []
     },
     {
+      "id": "G23",
+      "reads": "the load test seed's check of the review hashes it fills: unhashedLatestReviewStatement takes each listed document's latest review in docs.ReviewOrder and reads only its artifact_id where content_sha256 is null, so it parses no review and drops no member; writeReviewHashes fails the seed and names each such document. It reads the load test stack's own database, and no request reaches it",
+      "anchors": [
+        ["envoy/loadtest/issue_reads_writes.go", "const unhashedLatestReviewStatement ="]
+      ],
+      "mode": "go typed",
+      "held": [
+        [
+          "envoy/loadtest/issue_reads_writes_test.go",
+          "TestTheWritesHashTheReviewsOfTheVersionsTheyUpload"
+        ]
+      ],
+      "later": []
+    },
+    {
       "id": "D1",
       "reads": "HTTPClient.Approval, GET /api/v1/artifacts/{id} with no query and no added header",
       "anchors": [
