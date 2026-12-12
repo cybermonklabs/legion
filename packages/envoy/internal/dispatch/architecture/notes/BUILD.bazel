@@ -10,7 +10,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/architecture/notes",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/plain",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

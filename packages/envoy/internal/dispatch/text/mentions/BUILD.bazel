@@ -5,23 +5,20 @@ go_library(
     srcs = [
         "mentions.go",
         "runes.go",
+        "written_head.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text/mentions",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/internal/dispatch/text",
-        "@com_github_yuin_goldmark//ast",
-        "@com_github_yuin_goldmark//parser",
-        "@com_github_yuin_goldmark//text",
-        "@com_github_yuin_goldmark//util",
-    ],
+    deps = ["//packages/envoy/internal/dispatch/text"],
 )
 
 go_test(
     name = "mentions_test",
     srcs = [
         "code_test.go",
+        "engine_error_test.go",
         "mentions_test.go",
+        "must_test.go",
         "origins_test.go",
         "refs_test.go",
         "runes_test.go",
@@ -31,5 +28,8 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/head-refs.json",  # keep
     ],
     embed = [":mentions"],
-    deps = ["//packages/envoy/internal/dispatch/text"],
+    deps = [
+        "//packages/envoy/internal/dispatch/mdengine",
+        "//packages/envoy/internal/dispatch/text",
+    ],
 )

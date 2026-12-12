@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // referenceEnd is every character that ends a reference: whitespace (the Unicode space separators
@@ -58,12 +60,6 @@ const lensKindAddressed = "lens_kind"
 // each by this one.
 var storeUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// ComponentIDPattern is the component id charset (a lowercase slug), the regexp
-// IsComponentID matches; the architecture importer quotes it in its file-name error.
-const ComponentIDPattern = `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`
-
-var componentIDPattern = regexp.MustCompile(ComponentIDPattern)
-
 // roleTokenPattern is a role as a reference names one, `dispatch://role/<token>`: the charset a
 // `role:<token>` delivery route is written in (model.ParseRoute).
 var roleTokenPattern = regexp.MustCompile(`^[a-z0-9-]+$`)
@@ -76,12 +72,6 @@ var personLoginPattern = regexp.MustCompile(`^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0
 
 func hasControl(value string) bool {
 	return strings.ContainsFunc(value, unicode.IsControl)
-}
-
-// IsComponentID reports whether value is a component id: a lowercase slug of
-// [a-z0-9] with single-character-bounded hyphens, such as web or dispatch-server.
-func IsComponentID(value string) bool {
-	return componentIDPattern.MatchString(value)
 }
 
 // IsSessionID reports whether value can own an artifact: an Envoy session id as the Agents page
@@ -460,7 +450,7 @@ func parseDispatch(value string) (Ref, bool) {
 		return Ref{}, false
 	}
 	if id, ok := strings.CutPrefix(tail, "component/"); ok {
-		if IsComponentID(id) {
+		if plain.IsComponentID(id) {
 			return Ref{Kind: "component", Project: key, ID: id}, true
 		}
 		return Ref{}, false

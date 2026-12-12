@@ -7,7 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 )
 
 // ForwardMergeWorker is the conflict-worker client shared by the API and the merge window.
@@ -102,7 +102,7 @@ func (s *server) getForwardMerges(w http.ResponseWriter, r *http.Request) {
 
 // forwardMergeWorkerReason bounds an already scrubbed worker diagnostic at a whole character.
 func forwardMergeWorkerReason(reason string) string {
-	head, cut := text.HeadBytes(reason, gitHubReasonBytes)
+	head, cut := plain.HeadBytes(reason, gitHubReasonBytes)
 	if !cut {
 		return reason
 	}

@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -583,7 +583,7 @@ func (s *server) liveSocketFrame(socket *liveSocket, data []byte) {
 	}
 	sub := head.Sub
 	if refusal := unstorableJSON("", data); refusal != nil {
-		if !text.Storable(sub) {
+		if !plain.Storable(sub) {
 			sub = ""
 		}
 		socket.Send(liveRefusal(sub, refusal.code.V1Name(), refusal.message))

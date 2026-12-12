@@ -50,7 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/plain"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -921,7 +921,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	// The store's key is a Postgres text parameter, which cannot carry a NUL byte or invalid UTF-8
 	// (a path such as /assets/%ff.js): asking it would take a reservation and answer a store
 	// failure for a name no build can hold, so such a path is a plain miss.
-	if isRetainedAssetPath(normalized) && r.ctx.AssetStore != nil && text.Storable(normalized) {
+	if isRetainedAssetPath(normalized) && r.ctx.AssetStore != nil && plain.Storable(normalized) {
 		r.serveRetainedAsset(w, req, strings.TrimPrefix(normalized, "/"))
 		return
 	}

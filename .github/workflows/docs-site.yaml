@@ -117,6 +117,10 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: "24"
+      # The reference generators and screenshots host-build Dispatch, including its cgo engine.
+      # why: .github/ci-notes/ci.md#one-clang-for-every-markdown-engine-build
+      - if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['docs']['site'] != null || inputs.ci-ok-changes == ''
+        uses: ./.github/actions/install-llvm
       # docs/site/scripts/build-binaries.sh builds the Go binaries the reference generators run, and
       # the screenshots step builds the Dispatch server; both modules name the same Go.
       - id: setup-go
