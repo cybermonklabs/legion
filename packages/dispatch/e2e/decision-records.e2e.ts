@@ -1,6 +1,10 @@
-/** @stack real Keep and Change are writes, and "out of date" is the server's judgement */
+/** @stack real Keep and Change are writes, "out of date" is the server's judgement, and a statement's
+ *  words are read by the stamp of the version the server stored them in */
+import { readFileSync } from "node:fs";
+import { MATH_RENDERER_VERSION } from "@legion/contracts/dispatch-api-limits";
 import { createIssue, createProject, editArtifact, getArtifact, listComments } from "./api";
 import { blockId } from "./editor";
+import { sql } from "./psql";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { expect, test } from "./test";
 
@@ -23,6 +27,12 @@ const REASON = "Chosen for the simplest storage.";
 const LISTED = "Name the notice store";
 const LISTED_OPENING = "Notices live in a table, as";
 const LISTED_CHANGE = "Measure the file store first.";
+/** The corpus document holding the release's verification texts, read in the test so the
+ *  harness's listing of this file reads no file. */
+const RELEASE = new URL(
+  "../../envoy/internal/dispatch/pmdoc/testdata/corpus/math-release.md",
+  import.meta.url
+);
 
 /** The spec's `## Decisions` part holding one `decision` block: its heading, its body and the
  *  spec blocks it shaped, as `block[]` pointers. */
@@ -35,15 +45,23 @@ function decisionsPart(id: string, heading: string, body: string, shaped: string
 test("a decision links the spec blocks it shaped, goes out of date with them, and takes Keep and Change @pr", async ({
   page,
 }) => {
+  // The newest block's words are the release corpus's inline-formula line: this server writes its
+  // dollars as text, and the same bytes read as a formula in a version a math renderer stamped.
+  const newestText = readFileSync(RELEASE, "utf8")
+    .split("\n")
+    .find((line) => line.startsWith("Inline $"));
+  expect(newestText).toMatch(/^Inline \$[^$]+\$ remains between prose\.$/);
+  const newestWords = newestText ?? "";
+  const newestAsMath = newestWords.replace(/\$([^$]+)\$/, "$1");
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
-    spec: "Notices are lost today.\n\nStore each notice.\n\nShow the newest first.\n",
+    spec: `Notices are lost today.\n\nStore each notice.\n\n${newestWords}\n`,
     title: "Decision records",
   });
   const spec = await getArtifact(issue.primary_artifact_id ?? "");
   const stored = await blockId(spec.id, "Store each notice.");
-  const newest = await blockId(spec.id, "Show the newest first.");
+  const newest = await blockId(spec.id, newestWords);
   const reference = `dispatch://${issue.key}/spec`;
   await editArtifact(
     spec.id,
@@ -75,11 +93,13 @@ test("a decision links the spec blocks it shaped, goes out of date with them, an
   await expect(page.locator(`[title="${STALE_TITLE}"]`)).toHaveCount(0);
 
   // The Decisions tab lists it under the reader's review, with both blocks and neither out of
-  // date.
+  // date. Each block is linked by its words, the newest block's with its dollars as text: this
+  // server stamped the version it cut them from with its own renderer, which reads them as text.
   await page.goto(`/issues/${issue.key}/decisions`);
   const waiting = page.getByRole("region", { name: "Waiting for your review" });
   await expect(waiting.getByRole("heading", { name: DECISION })).toBeVisible();
   await expect(waiting.getByText("out of date")).toHaveCount(0);
+  await expect(waiting.getByRole("link", { name: newestWords, exact: true })).toBeVisible();
 
   // Change opens the composer on the decision's own text and posts a comment anchored to it.
   await waiting.getByRole("button", { name: "Change" }).click();
@@ -117,6 +137,32 @@ test("a decision links the spec blocks it shaped, goes out of date with them, an
   await expect(page.locator(`[title="${STALE_TITLE}"]`)).toHaveCount(1);
   await page.goto(`/issues/${issue.key}/decisions`);
   await expect(page.getByText("out of date")).toHaveCount(1);
+
+  // A statement's words are its stored excerpt, which the server reads in the grammar of the
+  // version it was cut from: the newest block's, version 1, now as a math renderer stamps it,
+  // while every later version keeps this server's stamp. So the tab links that block by its words
+  // with the formula drawn as its source, which this dashboard's own parse of the same bytes keeps
+  // as text. The stamp comes after the spec's last write, which would otherwise index the block
+  // again at a version of the other grammar.
+  expect(
+    await sql(
+      `select changed_version from document_blocks where artifact_id = '${spec.id}' and block_id = '${newest}'`
+    )
+  ).toBe("1");
+  expect(
+    await sql(
+      `select count(*) from artifact_versions where artifact_id = '${spec.id}' and number > 1 and renderer_version >= ${MATH_RENDERER_VERSION}`
+    )
+  ).toBe("0");
+  expect(
+    await sql(
+      `with stamped as (update artifact_versions set renderer_version = ${MATH_RENDERER_VERSION} where artifact_id = '${spec.id}' and number = 1 returning 1) select count(*) from stamped`
+    )
+  ).toBe("1");
+  await page.goto(`/issues/${issue.key}/decisions`);
+  await expect(page.getByText("out of date")).toHaveCount(1);
+  await expect(page.getByRole("link", { name: newestAsMath, exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: newestWords, exact: true })).toHaveCount(0);
 
   // Keep records the reader's agreement: the decision leaves the section that waits for it and
   // stands under the decisions that are theirs.

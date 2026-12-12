@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -71,7 +72,7 @@ func shapedTargets(entry decisionEntry) []string {
 }
 
 // shapedLink is entry's link to the spec node target.
-func shapedLink(t *testing.T, entry decisionEntry, target string) model.DecisionLink {
+func shapedLink(t *testing.T, entry decisionEntry, target string) decisionLinkRead {
 	t.Helper()
 	for _, link := range entry.Shaped {
 		if link.To.ID == target {
@@ -79,12 +80,12 @@ func shapedLink(t *testing.T, entry decisionEntry, target string) model.Decision
 		}
 	}
 	t.Fatalf("the entry %s answers no link to %s; it answers %v", entryKey(entry), target, shapedTargets(entry))
-	return model.DecisionLink{}
+	return decisionLinkRead{}
 }
 
 // decisionMemberLink is the link to the spec node target of the decision at ref in the read's old
 // decisions member.
-func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) model.DecisionLink {
+func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) decisionLinkRead {
 	t.Helper()
 	for _, decision := range read.Decisions {
 		if decision.Ref != ref {
@@ -98,7 +99,7 @@ func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) m
 		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, asJSON(t, decision.Links))
 	}
 	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, asJSON(t, read.Decisions))
-	return model.DecisionLink{}
+	return decisionLinkRead{}
 }
 
 // agentUploadAs uploads content as the issue's document name through the agent's session,
@@ -1533,4 +1534,84 @@ func TestTheDecisionsReadDrawsADecisionsWordsInTheGrammarTheirRenderWrote(t *tes
 		requireDollarTree(t, tree, formula)
 		requireDollarTree(t, compatDecisionTree(t, handler, issue.Key, "d-cost"), formula)
 	})
+}
+
+// linkExcerptTrees is the text_tree of the spec node target as the decision of node links it, in
+// the Decisions read's entry of node and in the old decisions member's copy of that decision, each
+// read with trees after the same read without them answered none there (treeAt), and the text the
+// entry's link names target by.
+func linkExcerptTrees(t *testing.T, handler http.Handler, key, node, target string) (entry, member json.RawMessage, text string) {
+	t.Helper()
+	view := readIssueDecisions(t, handler, key)
+	entryPath, memberPath, ref := "", "", ""
+	for index, held := range view.Entries {
+		for at, link := range held.Shaped {
+			if held.Node.ID == node && link.To.ID == target {
+				entryPath, ref, text = fmt.Sprintf("entries.%d.shaped.%d.to.text_tree", index, at), held.Ref, link.To.Text
+			}
+		}
+	}
+	for index, decision := range view.Decisions {
+		for at, link := range decision.Links {
+			if ref != "" && decision.Ref == ref && link.To.ID == target {
+				memberPath = fmt.Sprintf("decisions.%d.links.%d.to.text_tree", index, at)
+			}
+		}
+	}
+	if entryPath == "" || memberPath == "" {
+		t.Fatalf("the Decisions read links %s from %s at %q in entries and at %q in decisions, want both: %s",
+			target, node, entryPath, memberPath, asJSON(t, view))
+	}
+	read := "/api/v1/issues/" + key + "/decisions"
+	return treeAt(t, handler, read, entryPath), treeAt(t, handler, read, memberPath), text
+}
+
+// A decision's link names the spec node it shaped by that node's stored excerpt, which the block
+// index cut from the version the node's text last changed in, so the Decisions read draws the
+// excerpt's tree, in the entry's shaped and in the old decisions member's links alike, in the
+// grammar of that version's renderer stamp: never in this build's input grammar, nor in the
+// grammar of the decision's own document. The requirement's bytes `$x$` are a formula where a
+// math renderer stamped its version and the text `$x$` where a base renderer did, on a build that
+// creates math and on one that does not, while the decision's own words, the same bytes in a
+// document stamped the other way, read the other way in the same answer. A caller that sends no
+// trees header is answered the link's text and no tree.
+func TestTheDecisionsReadDrawsALinksExcerptInTheGrammarOfItsVersion(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process's creation policy.
+	handler, database := blockIndexHandler(t)
+	createReferenceAPIProject(t, handler, "CORE")
+	const words = "Costs $x$ here."
+	issue := createSpecIssue(t, handler, "CORE", ":::requirement{#r1}\n"+words+"\n:::\n")
+	agentUploadAs(t, handler, issue.Key, "choices.md",
+		":::decision{#d1 shaped=\"dispatch://"+issue.Key+"/spec#b-r1\"}\n"+words+"\n:::\n", nil)
+	spec := readDecisionDocument(t, database, issue.Key, "spec")
+	choices := readDecisionDocument(t, database, issue.Key, "choices-md")
+	eachBuildAndStamp(t, database, spec.id, 1, func(t *testing.T, formula bool) {
+		other := new(pmdoc.MathRendererVersion)
+		if formula {
+			other = new(4)
+		}
+		stampVersion(t, database, choices.id, 1, other)
+		entry, member, text := linkExcerptTrees(t, handler, issue.Key, choices.address("d1"), spec.address("r1"))
+		if !strings.Contains(text, words) {
+			t.Fatalf("the link names r1 by %q, want its stored excerpt, which holds the bytes %q", text, words)
+		}
+		requireDollarTree(t, entry, formula)
+		requireDollarTree(t, member, formula)
+		decision, _ := decisionEntryTree(t, handler, issue.Key, "d1")
+		requireDollarTree(t, decision, !formula)
+	})
+}
+
+// An answer without the trees header is the bytes the models write only while the read shapes
+// declare the models' wire fields in their order: a field a model gains and its shape does not
+// would vanish from the Decisions read.
+func TestTheDecisionsReadShapesDeclareTheirModelsFields(t *testing.T) {
+	t.Parallel()
+	if got, want := jsonFieldNames(reflect.TypeOf(decisionLinkRead{})), jsonFieldNames(reflect.TypeOf(model.DecisionLink{})); !slices.Equal(got, want) {
+		t.Errorf("decisionLinkRead declares %v, want model.DecisionLink's own fields in its order, %v", got, want)
+	}
+	want := slices.DeleteFunc(jsonFieldNames(reflect.TypeOf(displaymodel.Decision{})), func(name string) bool { return name == "-" })
+	if got := jsonFieldNames(reflect.TypeOf(decisionRead{})); !slices.Equal(got, want) {
+		t.Errorf("decisionRead declares %v, want displaymodel.Decision's wire fields in its order, %v", got, want)
+	}
 }

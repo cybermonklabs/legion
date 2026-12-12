@@ -555,10 +555,22 @@ type graphNodeRead struct {
 // that document (readGraphFootnotes). The footnotes are read from the texts as stored, which call
 // the same labels. Every other node's prefixes are empty (readGraphPrefixes), and withoutPrefix
 // answers a text with no prefix as it stands, so its texts are registered as they stand, in the
-// input grammar. Both texts are read in the node's mode (graphTextMode).
+// input grammar. Both texts are read in the node's mode (graphTextMode). Whether the node is a
+// document's block is read off its parent (graphDocumentBlock), and its texts are drawn by
+// shapeTexts.
 func (n *graphNodeRead) shape(reader *displayTreeReader, footnotes graphFootnotes, prefixes graphPrefixes) {
-	mode := graphTextMode(n.GraphNode)
 	_, document := graphDocumentBlock(n.GraphNode, "")
+	n.shapeTexts(reader, document, footnotes, prefixes)
+}
+
+// shapeTexts is shape with the origin of the node's texts stated by its caller: document, whether
+// they are the stored texts of a document's block, which graphTextSource reads in the grammar of
+// the version their bytes were cut from (model.GraphNode.TextMath and model.BlockPin.TextMath)
+// and every other text in this build's input grammar. A node of the reference graph's read names
+// its parent, which shape reads that origin off; a decision's link names none, and states it from
+// the read that answered the link (shapeDecisionLinks).
+func (n *graphNodeRead) shapeTexts(reader *displayTreeReader, document bool, footnotes graphFootnotes, prefixes graphPrefixes) {
+	mode := graphTextMode(n.GraphNode)
 	n.Pin = nil
 	if pin := n.GraphNode.Pin; pin != nil {
 		n.Pin = &blockPinRead{BlockPin: *pin}
@@ -594,6 +606,65 @@ func graphTextMode(node model.GraphNode) pmdoc.DisplayMode {
 		kind = node.Parent.Kind
 	}
 	return texttrees.ModeOfKind(kind)
+}
+
+// decisionLinkRead is one link of a decision (model.DecisionLink) as the dashboard reads it: the
+// link, with the spec node it reaches carrying the tree of that node's text (graphNodeRead), which
+// is the node's stored excerpt. It declares model.DecisionLink's fields in the link's own order
+// rather than embedding the link and shadowing its node, which would write `to` after
+// `text_changed_at` for every caller, as graphEdgeRead declares the edge's: so an answer without
+// the trees header is the bytes model.DecisionLink writes, and one with it differs only by the
+// `text_tree` inside each `to`. The Decisions read answers it in each entry's shaped and in each
+// link of its old decisions member (decisionRead), so both read one statement the same way.
+type decisionLinkRead struct {
+	FromBlock        string        `json:"from_block"`
+	To               graphNodeRead `json:"to"`
+	CreatedVersion   int           `json:"created_version"`
+	CreatedAt        time.Time     `json:"created_at"`
+	Stale            bool          `json:"stale"`
+	ChangedSinceTie  bool          `json:"changed_since_tie"`
+	Event            *int64        `json:"event,omitempty"`
+	TextChangedEvent *int64        `json:"text_changed_event,omitempty"`
+	TextChangedAt    *time.Time    `json:"text_changed_at,omitempty"`
+}
+
+// decisionLinkReads is links, a decision's links as decisionread.Decisions answers them, in the
+// dashboard's shape, an absent list staying absent. No spec node carries a tree yet:
+// shapeDecisionLinks registers them.
+func decisionLinkReads(links []model.DecisionLink) []decisionLinkRead {
+	if links == nil {
+		return nil
+	}
+	reads := make([]decisionLinkRead, len(links))
+	for index := range links {
+		link := &links[index]
+		reads[index] = decisionLinkRead{
+			FromBlock: link.FromBlock, To: graphNodeRead{GraphNode: link.To}, CreatedVersion: link.CreatedVersion,
+			CreatedAt: link.CreatedAt, Stale: link.Stale, ChangedSinceTie: link.ChangedSinceTie,
+			Event: link.Event, TextChangedEvent: link.TextChangedEvent, TextChangedAt: link.TextChangedAt,
+		}
+	}
+	return reads
+}
+
+// shapeDecisionLinks registers with reader the tree of each link's spec node text, which is the
+// node's stored excerpt. reader reads where it stands (shapeBuilt), nil for a caller that asked
+// for no trees: an excerpt is a cut of its block's stored text, which no writer stores a tree of,
+// as an edge's excerpt is (graphEdgeReads).
+//
+// Every spec node a link reaches is a document's block: decisionread follows a `shaped` tuple only
+// to a block node and reads its text only from that block's row of the block index, beside the
+// renderer stamp of the version the excerpt was cut from (model.GraphNode.TextMath). The node
+// names no parent, so that origin is stated here (graphNodeRead.shapeTexts) rather than read off
+// one (graphDocumentBlock), and the excerpt is read in the grammar of that version, whatever this
+// build's input grammar and the stamp of the decision's own document are; a version with no stamp
+// is the base grammar. The link names no document the read parses, so the excerpt is read from its
+// text alone, with no footnote its document defines and no prefix of its containers taken off, as
+// a text whose document is not read is (registerBlockTree).
+func shapeDecisionLinks(links []decisionLinkRead, reader *displayTreeReader) {
+	for index := range links {
+		links[index].To.shapeTexts(reader, true, graphFootnotes{}, graphPrefixes{})
+	}
 }
 
 // graphExcerptRead is the excerpt an edge shows, with the tree of its text. Every excerpt that

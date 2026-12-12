@@ -109,6 +109,15 @@ var schemaNames = map[reflect.Type]string{
 	// model.GraphExcerpt is reached as no schema of its own: each shape of the route table that
 	// carries it embeds it, which flattens it (graphExcerptRead).
 	reflect.TypeOf(proposedExcerptRead{}): "GraphExcerpt",
+	// The Decisions read's links and its old decisions member's decisions, shaped so each link's spec
+	// node carries the tree of its stored excerpt (decisionLinkRead, decisionRead), keep the names
+	// DecisionLink and Decision were published under: /api/v1 answers them in place of
+	// model.DecisionLink and displaymodel.Decision, which it then reaches as no schema of its own, so
+	// a client of the older document still finds each schema with every field it read, and the tree
+	// is one added optional field of `to` (GraphNodeRead). /api/v2's decisions page still answers
+	// the models themselves under the same names, in a document of its own.
+	reflect.TypeOf(decisionLinkRead{}): "DecisionLink",
+	reflect.TypeOf(decisionRead{}):     "Decision",
 
 	// The members of the collaborators answer, whose Go names say which handler built them and
 	// whose names here are the ones main's TypeScript exported and a consumer imports

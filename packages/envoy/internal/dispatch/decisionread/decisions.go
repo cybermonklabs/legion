@@ -123,7 +123,9 @@ const mathTextSumDomain = "math\x00"
 //     (walker.changed), and an ask's words are its question and its options alone, no attribute of
 //     its block (ownWords).
 //   - Links, one for each spec node a current `shaped` tuple reaches, FromBlock the node's own
-//     block (the decision's, or the ask's). Event is the tuple's source_event and CreatedAt its at;
+//     block (the decision's, or the ask's). To's Text is the target's stored excerpt and To's
+//     TextMath the grammar of the version that excerpt was cut from, read with it (readLinks).
+//     Event is the tuple's source_event and CreatedAt its at;
 //     CreatedVersion is the version of the decision's document the tuple was written in
 //     (block_refs.created_version); TextChangedEvent is the event that wrote the version the
 //     target's text last changed in (its document_blocks.changed_version) and TextChangedAt that
@@ -437,10 +439,18 @@ func readFacts(ctx context.Context, q store.Queryer, kinds, ids []string) (map[i
 // last changed in (versionEventRead). A target whose document holds no row for it - one that still
 // owes its block index - has no such version. It sets each link's ChangedSinceTie; its Stale waits
 // on the decision's own change, which the walk answers (markStale).
+//
+// A target's Text is its stored excerpt (document_blocks.excerpt), which the block index cut from
+// the markdown of the version the target's text last changed in and read by that version's
+// renderer stamp, so the excerpt's grammar (model.GraphNode.TextMath) is read from that stamp in
+// the same row, as refs' loadBlockNodes reads a block node's: a version with no stamp is the base
+// grammar, and neither the stamp of the decision's own document nor this build's input grammar
+// takes any part in it.
 func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids []string) (map[int][]model.DecisionLink, error) {
 	rows, err := q.Query(ctx, `
 		select w.n, s.to_id, s.at, s.source_event,
 		       coalesce(target.block_id, ''), coalesce(target.excerpt, ''), target.changed_version, target_version.created_at,
+		       target_version.renderer_version,
 		       `+versionEventRead("doc", "target.changed_version")+`,
 		       doc.id is not null, coalesce(doc.ref_key, ''), coalesce(doc.slug, ''), coalesce(doc.kind, ''),
 		       doc.issue_key, doc.project_key, doc.session_id, coalesce(doc.is_primary, false),
@@ -470,18 +480,19 @@ func readLinks(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 		var address string
 		var event int64
 		var link model.DecisionLink
-		var changedVersion *int
+		var changedVersion, stamp *int
 		var changedEvent *int64
 		var document bool
 		var refKey, slug, artifactKind string
 		var issueKey, project, session *string
 		var primary bool
 		if err := rows.Scan(&n, &address, &link.CreatedAt, &event,
-			&link.To.BlockID, &link.To.Text, &changedVersion, &link.TextChangedAt, &changedEvent,
+			&link.To.BlockID, &link.To.Text, &changedVersion, &link.TextChangedAt, &stamp, &changedEvent,
 			&document, &refKey, &slug, &artifactKind, &issueKey, &project, &session, &primary,
 			&link.CreatedVersion); err != nil {
 			return nil, fmt.Errorf("read a decision node's shaped link: %w", err)
 		}
+		link.To.TextMath = pmdoc.StampReadsMath(stamp)
 		link.To.Kind, link.To.ID = refs.BlockNodeKind, address
 		if link.To.BlockID == "" && document {
 			link.To.BlockID = strings.TrimPrefix(address, refKey+"#")

@@ -51,9 +51,11 @@ import (
 // (text_changed_event), stale, true when the decision's own words differ from those at the version
 // the tuple was written in and from those at the version that stood when the node's text last
 // changed, and changed_since_tie, true when the node's text changed after the tuple
-// (model.DecisionLink). readings are the `reading` nodes, at any state but gone, whose part_of
-// reaches this node, each with its node state and the far end of its authored_by tuple, null where
-// it holds none.
+// (model.DecisionLink). Each link's `to` is the spec node with its stored excerpt as text, and for
+// a caller that sent `Dispatch-Trees: 1` that excerpt's tree as text_tree, read in the grammar of
+// the version it was cut from (shapeDecisionLinks). readings are the `reading` nodes, at any state
+// but gone, whose part_of reaches this node, each with its node state and the far end of its
+// authored_by tuple, null where it holds none.
 type decisionEntry struct {
 	Node     decisionEntryNode      `json:"node"`
 	Ref      string                 `json:"ref"`
@@ -95,12 +97,12 @@ type decisionEntry struct {
 	KeptBy            *string          `json:"kept_by"`
 	KeptTextSum       *string          `json:"kept_text_sum"`
 
-	Replaced       bool                 `json:"replaced"`
-	Kept           *model.DecisionKeep  `json:"kept"`
-	WaitingReview  bool                 `json:"waiting_review"`
-	ChangedVersion int                  `json:"changed_version"`
-	ChangedAt      *time.Time           `json:"changed_at"`
-	Shaped         []model.DecisionLink `json:"shaped"`
+	Replaced       bool                `json:"replaced"`
+	Kept           *model.DecisionKeep `json:"kept"`
+	WaitingReview  bool                `json:"waiting_review"`
+	ChangedVersion int                 `json:"changed_version"`
+	ChangedAt      *time.Time          `json:"changed_at"`
+	Shaped         []decisionLinkRead  `json:"shaped"`
 	// FromAsk is, for a decision node, the id of each ask its from_ask tuples reach (the questions
 	// it settles, decisionread's Decision.Asks), and [] for an ask's own entry.
 	FromAsk  []string          `json:"from_ask"`
@@ -291,12 +293,16 @@ func decisionEntriesRead() string {
 // selection or a resolution that is no JSON of its shape, a time that is none, or a value
 // decisionread refuses - is left out and logged, and the read goes on. reader is the answer's
 // own, and each entry registers its text with it once the slice has stopped growing, in the
-// grammar its origin gives (graphTextSource).
+// grammar its origin gives (graphTextSource). Each entry's links are copied into the dashboard's
+// shape (decisionLinkReads), and GET /api/v1/issues/{key}/decisions alone registers their excerpt
+// trees (shapeDecisionLinks).
 //
 // It answers too the Decisions read's old `decisions` member: decisionread's displaymodel.Decision of
 // each entry that is a decision node or an answered ask, in the order of the entries, a `decision`
 // block a person decided and nobody kept answered kind `person` (compatDecision), so a page of the
-// release before reads what the store holds.
+// release before reads what the store holds. GET /api/v1/issues/{key}/decisions answers each one
+// with its entry's links (decisionReads), and GET /api/v2/issues/{key}/decisions pages it as it
+// stands.
 func (s *server) decisionEntries(ctx context.Context, who model.Actor, key string, reader *displayTreeReader) ([]decisionEntry, []displaymodel.Decision, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -409,7 +415,7 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 			keptBy, keptSum := decision.Kept.KeptBy, decision.Kept.TextSHA256
 			entry.KeptBy, entry.KeptTextSum = &keptBy, &keptSum
 		}
-		entry.ChangedVersion, entry.ChangedAt, entry.Shaped = decision.ChangedVersion, decision.ChangedAt, decision.Links
+		entry.ChangedVersion, entry.ChangedAt = decision.ChangedVersion, decision.ChangedAt
 		entry.FromAsk = []string{}
 		if entry.Node.Kind != graphstore.KindAsk {
 			entry.FromAsk = append(entry.FromAsk, decision.Asks...)
@@ -418,6 +424,9 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	}
 	entries = read
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
+	for index := range entries {
+		entries[index].Shaped = decisionLinkReads(byNode[entries[index].Node].Links)
+	}
 	// kept for one release: compat-objects
 	decisions := []displaymodel.Decision{}
 	// kept for one release: compat-objects

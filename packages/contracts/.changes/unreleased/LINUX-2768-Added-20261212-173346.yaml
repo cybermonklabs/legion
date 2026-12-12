@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+    `DecisionLink.to`, the spec node a link of `IssueDecisions`' `entries[].shaped` and
+    `decisions[].links` names, is a `GraphNodeRead`: beside every field of `GraphNode` it carries
+    `text_tree`, the tree of the node's stored excerpt read in the grammar of the version that
+    excerpt was cut from, for a caller that sends `Dispatch-Trees: 1`. The `/api/v2` decisions page
+    keeps its `DecisionLink` as it was.
+time: 2026-12-12T17:33:46Z
+custom:
+    Issue: LINUX-2768
