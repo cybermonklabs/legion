@@ -83,7 +83,16 @@ beforeEach(() => {
         );
       }
       if (path === "/api/v1/settings/delivery") {
-        if (request.method === "PUT") delivery = { ...body, actor: undefined };
+        if (request.method === "PUT") {
+          const { last_event_at, last_reconcile_at, last_error } = delivery ?? {};
+          delivery = {
+            ...body,
+            actor: undefined,
+            ...(last_event_at === undefined ? {} : { last_event_at }),
+            ...(last_reconcile_at === undefined ? {} : { last_reconcile_at }),
+            ...(last_error === undefined ? {} : { last_error }),
+          };
+        }
         return Response.json(delivery);
       }
       if (path === "/api/v1/settings/new-issue") {
@@ -405,7 +414,16 @@ describe("config setting shapes through the CLI", () => {
         actor: expect.objectContaining({ kind: "session", id: actor }),
       });
       const after = await run("get", setting);
-      expect(JSON.parse(after.stdout)).toEqual(writable);
+      expect(JSON.parse(after.stdout)).toEqual(
+        setting === "new-issue"
+          ? writable
+          : {
+              ...writable,
+              last_event_at: null,
+              last_reconcile_at: "2025-01-01T00:00:00Z",
+              last_error: "previous error",
+            }
+      );
     }
   );
 
@@ -425,7 +443,7 @@ describe("config setting shapes through the CLI", () => {
       const refused = await run("set", "delivery", JSON.stringify(value));
       expect(refused.code, refused.stdout + refused.stderr).toBe(2);
       expect(refused.stdout + refused.stderr).toContain(`"${key}"`);
-      expect(requests.filter((request) => request.method !== "GET")).toEqual([]);
+      expect(requests).toEqual([]);
     }
   );
 });
