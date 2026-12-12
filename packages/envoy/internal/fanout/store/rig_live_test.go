@@ -381,7 +381,7 @@ func requireRefusedByFence(t *testing.T, what string, err error) {
 }
 
 // controlUnder stores, as js, a control record on subject in ENVOY_NOTIFICATIONS under partition's
-// copy fence at fenceSeq, as fan-out writes its retirement, authority and pass records: no
+// copy fence at fenceSeq, as fan-out writes its retirement requests, authority and pass records: no
 // Nats-Msg-Id, and the copy fence's last sequence its one condition, through a client on js's
 // connection. Its body is no record's: the fence decides the write by its headers alone.
 func controlUnder(t *testing.T, js jetstream.JetStream, partition uint32, subject string, fenceSeq uint64) (uint64, error) {

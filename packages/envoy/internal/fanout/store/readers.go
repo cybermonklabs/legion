@@ -270,7 +270,7 @@ func (r *PresenceReader) Apply(core *protocol.Partition) {
 }
 
 // CheckAbsence is the owner's check of absence at now, the active-owner stream-time clock: the
-// retirement records core owes then (protocol.Partition.Tick). Its first check waits until the
+// retirement requests core owes then (protocol.Partition.Tick). Its first check waits until the
 // reader has read envoy_presence to its tail, applies what it read to core and marks the tail read
 // (protocol.Partition.PresenceTailRead), so no context's absence is weighed before its session's
 // newest presence is. Each check applies every presence read since the last one first (Apply). The

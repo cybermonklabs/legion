@@ -21,8 +21,9 @@ const (
 	RecordUnfollow RecordKind = "unfollow"
 	// RecordRetirement is catch-up's retirement of the context.
 	RecordRetirement RecordKind = "retirement"
-	// RecordOwnerRetirement is a fan-out owner's retirement of an absent context, which takes
-	// effect only when the record it names comes just before it on the context's subject.
+	// RecordOwnerRetirement is the retirement of an absent context that a fan-out owner requested,
+	// which takes effect only when the record it names comes just before it on the context's
+	// subject.
 	RecordOwnerRetirement RecordKind = "owner_retirement"
 )
 

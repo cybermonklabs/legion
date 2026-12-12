@@ -10,7 +10,7 @@ import (
 // while an owner is active, from the newest presence record the owner read or the context's record's
 // stored time, and only once the owner has read the presence bucket to its tail in its activation.
 // A new activation starts each clock again from its first tick, so an owner outage pauses it. At
-// AbsenceLimit the context owes its owner's fenced retirement record, naming the newest record of
+// AbsenceLimit the context owes its owner's fenced retirement request, naming the newest record of
 // the context's subject, which takes effect only when that record still comes just before it.
 
 // Presence takes a presence record of session sid, stored at at, which the owner read.
@@ -50,7 +50,7 @@ func (p *Partition) PresenceTailRead() {
 }
 
 // Tick advances each registered context's absence clock to now on the active-owner stream-time
-// clock, and answers the retirement records the contexts absent for AbsenceLimit owe: one for each
+// clock, and answers the retirement requests the contexts absent for AbsenceLimit owe: one for each
 // record of the context's subject they name. Before the presence tail is read, a tick counts
 // nothing and moves each clock's mark to now.
 func (p *Partition) Tick(now time.Time) []Write {

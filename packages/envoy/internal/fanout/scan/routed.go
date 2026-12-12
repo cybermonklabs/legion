@@ -129,7 +129,7 @@ func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
 // CheckAbsence applies the presence the owner's fed reader took and checks absence at now, as Run
 // does once each checkpoint interval, once that reader has read envoy_presence to its tail; before
 // then it checks nothing, so a routed owner never waits for a tail the router has not handed it
-// yet. The retirement records an absence owes are the core's decision alone.
+// yet. The retirement requests an absence owes are the core's decision alone.
 func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	if !p.presence.Tailed() {
 		return nil

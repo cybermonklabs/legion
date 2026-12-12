@@ -537,8 +537,9 @@ func (p *Partition) Run(ctx context.Context) error {
 			return err
 		}
 		if now := p.clock.Now(); !now.Before(commitAt) {
-			// The retirement records an absence owes are the core's decision alone: no retirement
-			// record is written while the context record is redesigned.
+			// The retirement requests an absence owes are the core's decision alone: this arm
+			// publishes none, since a request names the revision of the context's head key, which
+			// this arm does not read.
 			if _, err := p.presence.CheckAbsence(ctx, p.core, now); err != nil {
 				return err
 			}
@@ -765,7 +766,7 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 }
 
 // owedOf is what result, src's, owes: its copies and markers, in order. A wake and a retirement
-// record are no part of this arm: the core's decision that one is owed is all it builds.
+// request are no part of this arm: the core's decision that one is owed is all it builds.
 func (p *Partition) owedOf(src protocol.Source, result protocol.Result, before *protocol.State, backfill *store.Backfill) *owed {
 	o := &owed{src: src, notice: result.Class == protocol.ClassSenderNotice, before: before, backfill: backfill}
 	for _, w := range result.Writes {

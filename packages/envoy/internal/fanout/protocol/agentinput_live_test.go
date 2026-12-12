@@ -8,6 +8,8 @@
 package protocol_test
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -34,8 +36,10 @@ const (
 // has a context of scope INFRA and one of scope LEGION, and ses_b follows every notification and the
 // Legion lanes; the family source addresses ses_a under the INFRA daemon's token, and its publisher
 // set Envoy-Origin-Subject to ses_b's family subject, which no copy takes. A row's earlier sources
-// are stored before its decided one. Every parse class of native.ParseAgentInputSubject has a row
-// whose subjects parse to it, which the test checks against native's committed parse vectors.
+// are stored before its decided one. The cut barrier copies nothing whatever its Nats-Msg-Id: none,
+// or a fresh one of 128 random bits, as the operator's agent-input-cut verb gives each attempt,
+// under a cut and under none. Every parse class of native.ParseAgentInputSubject has a row whose
+// subjects parse to it, which the test checks against native's committed parse vectors.
 func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 	const sid = "ses_a"
 	family := agentInput(t, "infra", sid)
@@ -62,8 +66,10 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 		// earlier are family sources stored before the decided one, and decided is the row's source.
 		earlier []src
 		decided src
-		// subjects are the decided source's subjects, the family's when empty.
+		// subjects are the decided source's subjects, the family's when empty, and msgID their
+		// Nats-Msg-Id, none when empty.
 		subjects []string
+		msgID    string
 		// wantCopied is whether the decided source is copied to ses_a's INFRA context alone, and
 		// wantOutcome its outcome when it is copied nowhere.
 		wantCopied  bool
@@ -164,10 +170,23 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 			wantOutcome: protocol.AgentInputBeforeCut,
 		},
 		{
-			name:     "any cut: notifications.envoy.agentinput.cut copies nothing",
+			name:     "any cut: notifications.envoy.agentinput.cut with no Nats-Msg-Id copies nothing",
 			cut:      cut,
 			decided:  src{idS1, 500, at(500)},
 			subjects: []string{native.AgentInputCutSubject},
+		},
+		{
+			name:     "any cut: notifications.envoy.agentinput.cut with a fresh 128-bit Nats-Msg-Id copies nothing",
+			cut:      cut,
+			decided:  src{idS1, 500, at(500)},
+			subjects: []string{native.AgentInputCutSubject},
+			msgID:    freshMsgID(),
+		},
+		{
+			name:     "no cut setting: notifications.envoy.agentinput.cut with a fresh 128-bit Nats-Msg-Id copies nothing",
+			decided:  src{idS1, 500, at(500)},
+			subjects: []string{native.AgentInputCutSubject},
+			msgID:    freshMsgID(),
 		},
 		{
 			name:        "any cut: a subject under notifications.legion.<token>.input. that does not parse is copied nowhere, agent_input_malformed",
@@ -220,6 +239,9 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 						step(t, p, protocol.Source{StreamID: e.stream, Seq: e.seq, Subject: family, StoredAt: e.at})
 					}
 					publisher := map[string][]string{native.HeaderOriginSubject: {agentInput(t, "infra", "ses_b")}}
+					if row.msgID != "" {
+						publisher["Nats-Msg-Id"] = []string{row.msgID}
+					}
 					result := step(t, p, protocol.Source{StreamID: row.decided.stream, Seq: row.decided.seq, Subject: subject, StoredAt: row.decided.at, Header: publisher})
 					got := copiedTo(result.Writes, names)
 					if row.wantCopied {
@@ -246,6 +268,14 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 			})
 		})
 	}
+}
+
+// freshMsgID is a publication id as the operator's agent-input-cut verb gives each attempt of the
+// barrier: 128 random bits, in hex.
+func freshMsgID() string {
+	var id [16]byte
+	_, _ = rand.Read(id[:]) // crypto/rand.Read never fails.
+	return hex.EncodeToString(id[:])
 }
 
 // agentInputParseVectors are the subjects of native's committed parse vectors,

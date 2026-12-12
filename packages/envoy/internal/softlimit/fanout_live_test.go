@@ -225,8 +225,10 @@ func (b bearer) Read() (string, error) { return string(b), nil }
 // owner's soft limits, is admitted as that class says: a session copy, each marker kind and the
 // authority writer's change and pass records are ordinary writes, refused with nothing stored;
 // each fence record is a settling write from its stream's reserve, stored; and a sender notice's
-// copy, the one session copy the protocol core marks settling, is stored. The context rewrite and
-// the owner retirement are ordinary rows whose writers are held; each is skipped naming why.
+// copy, the one session copy the protocol core marks settling, is stored. The retirement request,
+// an ordinary row, and the registration confirmation, a settling row on the reservation catch-up's
+// admission of the registration made, are rows whose writers wait for the shared builders of their
+// subject and key; each is skipped naming why.
 func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -293,8 +295,8 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 			},
 		}
 	}
-	const contextHeld = "the context record's redesign replaces the 24-hour context rewrite, so no code writes it"
-	const retirementHeld = "only the protocol core's decision that a retirement is owed is built: no retirement record is written until the context record's redesign"
+	const retirementHeld = "its writer waits for INFRA-8631's RetirementRequestSubject and head-key builder, merged next"
+	const confirmationHeld = "its writer waits for INFRA-8631's head-key builder (h.<sid>.<ctx>), INFRA-8633 spec v15 R6"
 	rows := map[string]classRow{
 		"session copy": {
 			class: softlimit.Ordinary,
@@ -313,10 +315,10 @@ func TestEveryFanoutWriteKindIsAdmittedAsItsClassSays(t *testing.T) {
 		"mailbox-fence record":       fence(native.MailboxStream, native.MailboxFenceSubject(p), a.MailboxFence),
 		// P01's answer owes a change record, which comes first; P02's owes none, so its pass
 		// stores its pass record alone.
-		"authority change": authority("P01"),
-		"pass record":      authority("P02"),
-		"context rewrite":  {class: softlimit.Ordinary, heldBack: contextHeld},
-		"owner retirement": {class: softlimit.Ordinary, heldBack: retirementHeld},
+		"authority change":          authority("P01"),
+		"pass record":               authority("P02"),
+		"retirement request":        {class: softlimit.Ordinary, heldBack: retirementHeld},
+		"registration confirmation": {class: softlimit.Settling, heldBack: confirmationHeld},
 	}
 
 	for _, kind := range fanouttest.WriteKinds() {

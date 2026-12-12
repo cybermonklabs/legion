@@ -30,8 +30,8 @@ func hours(h float64) time.Time {
 }
 
 // The absence clock's cases, one row each: session ses_a's context c1 and what the owner reads and
-// ticks. Each row names the retirement records its ticks owe, by the tick's hour and the record each
-// names.
+// ticks. Each row names the retirement requests its ticks owe, by the tick's hour and the record
+// each names.
 func TestTheAbsenceClockDecidesEachCase(t *testing.T) {
 	const sid = "ses_a"
 	ctx := ctxID(1)

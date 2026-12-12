@@ -44,14 +44,14 @@ type writeKindRow struct {
 	held string
 }
 
-// Every kind of write the prototypes make, in their closed list (fanouttest.WriteKinds), has a row
-// naming its id form and its condition, and a write of each kind, made through the code that
-// writes it and read back at its stream's leader, carries that id form and that condition: a
-// session copy and each marker kind under envoy-fanout: and its copy or marker id, conditional on
-// the partition's mailbox fence; each fence record with no Nats-Msg-Id, conditional on its own
-// subject's last sequence; and the authority writer's change and pass records with no
-// Nats-Msg-Id, conditional on the partition's copy fence. The context rewrite and the owner
-// retirement are rows whose writers are held; each is skipped naming why.
+// Every kind of write fan-out makes, in its closed list (fanouttest.WriteKinds), has a row naming
+// its id form and its condition, and a write of each kind, made through the code that writes it and
+// read back at its stream's leader, carries that id form and that condition: a session copy and
+// each marker kind under envoy-fanout: and its copy or marker id, conditional on the partition's
+// mailbox fence; each fence record with no Nats-Msg-Id, conditional on its own subject's last
+// sequence; and the authority writer's change and pass records with no Nats-Msg-Id, conditional on
+// the partition's copy fence. The retirement request and the registration confirmation are rows
+// whose writers wait for the shared builders of their subject and key; each is skipped naming why.
 func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -105,8 +105,8 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			return pick(w.authorityRecords(t, after)).msg, "", native.CopyFenceSubject(p), a.CopyFence().Seq
 		}
 	}
-	const contextHeld = "the context record's redesign replaces the 24-hour context rewrite, so no code writes it"
-	const retirementHeld = "only the protocol core's decision that a retirement is owed is built: no retirement record is written until the context record's redesign"
+	const retirementHeld = "its writer waits for INFRA-8631's RetirementRequestSubject and head-key builder, merged next"
+	const confirmationHeld = "its writer waits for INFRA-8631's head-key builder (h.<sid>.<ctx>), INFRA-8633 spec v15 R6"
 	rows := map[string]writeKindRow{
 		"session copy": {
 			form: idDerived, condition: "the partition's mailbox fence",
@@ -141,8 +141,8 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			form: idNone, condition: "the partition's copy fence",
 			write: authorityWrite(func(records []authorityRecord) authorityRecord { return records[len(records)-1] }),
 		},
-		"context rewrite":  {form: idNone, condition: "its context subject's last sequence", held: contextHeld},
-		"owner retirement": {form: idNone, condition: "the partition's copy fence", held: retirementHeld},
+		"retirement request":        {form: idNone, condition: "the partition's copy fence", held: retirementHeld},
+		"registration confirmation": {form: idNone, condition: "the registration's revision of its head key", held: confirmationHeld},
 	}
 
 	for _, kind := range fanouttest.WriteKinds() {

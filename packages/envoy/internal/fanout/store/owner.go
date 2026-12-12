@@ -93,7 +93,7 @@ func (o *Owner) Err() error {
 	return o.stopped
 }
 
-// CopyFence is the owner's copy fence, which its control records name: each a retirement,
+// CopyFence is the owner's copy fence, which its control records name: each a retirement request,
 // authority or pass record conditional on the fence's subject holding Seq last.
 func (o *Owner) CopyFence() Fence {
 	o.mu.Lock()

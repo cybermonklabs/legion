@@ -33,7 +33,7 @@ const (
 	FreshnessWindow = 60 * time.Second
 	// WakeAfter is how long a session has had no presence before a copy to it owes a wake.
 	WakeAfter = 60 * time.Second
-	// AbsenceLimit is the absence after which a context owes its fenced retirement record.
+	// AbsenceLimit is the absence after which a context owes its fenced retirement request.
 	AbsenceLimit = 72 * time.Hour
 	// AuthorityRewriteInterval is the longest the authority writer leaves a key's set in force
 	// without storing it again, so the newest record of a key at or before a source lies within it.
@@ -96,7 +96,7 @@ const (
 	WriteCopy WriteKind = "copy"
 	// WriteMarker is a marker in a session context's mailbox: a registration marker or a gap marker.
 	WriteMarker WriteKind = "marker"
-	// WriteRetirement is the owner's fenced retirement record of an absent context.
+	// WriteRetirement is the owner's fenced retirement request of an absent context.
 	WriteRetirement WriteKind = "retirement"
 	// WriteWake is a wake of a session that has had no presence for WakeAfter.
 	WriteWake WriteKind = "wake"
@@ -126,7 +126,7 @@ type Write struct {
 	Settling bool
 	// Marker is a marker's kind: native.MarkerRegistration or native.GapKindRepositoryWithheld.
 	Marker string
-	// NamedSeq is a retirement record's named record: the newest record of the context's subject
+	// NamedSeq is a retirement request's named record: the newest record of the context's subject
 	// the owner read, which must still come just before the retirement for it to take effect.
 	NamedSeq uint64
 	// Projects are the projects whose wake lanes a wake goes to, each once and in ascending order.
@@ -309,8 +309,8 @@ type Partition struct {
 	tailRead bool
 	// marks is the stream time up to which each context's absence is counted in this activation.
 	marks map[ContextKey]time.Time
-	// owed is the record each context's retirement record named, so a tick owes one retirement
-	// for each record read.
+	// owed is the record each context's retirement request named, so a tick owes one request for
+	// each record read.
 	owed map[ContextKey]uint64
 	// order is every context key in ascending order, rebuilt after a context is added.
 	order []ContextKey
