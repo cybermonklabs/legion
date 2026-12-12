@@ -67,9 +67,6 @@ readonly root
 readonly workflow=.github/workflows/ci-job-envoy-go-race-api.yaml
 readonly job=envoy-go-race-api-legs
 readonly settings_script=.github/scripts/postgres-service-settings.sh
-# The longest wait for a healthy service. Docker calls the service unhealthy after its health
-# check's start period and five failed probes 10 s apart, 110 s with CI's options; this bound ends
-# a wait on a container whose health never moves at all.
 readonly health_seconds=180
 
 # The service and the job's environment, one field a line: `image=<reference>`, `env=<name>=<value>`
@@ -156,8 +153,6 @@ done <<<"$fields"
 if ! [[ $image =~ ^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$ ]]; then
   die "$workflow: job $job's services.postgres.image is '$image', not an image pinned by digest (<repository>@sha256:<64 hex>)"
 fi
-# Each URL names the service where its ports: publishes it, localhost:5432, which this run points
-# at its own port.
 for variable in DISPATCH_TEST_DATABASE_URL BROKER_TEST_DATABASE_URL; do
   if [ "$variable" = DISPATCH_TEST_DATABASE_URL ]; then url=$dispatch_url; else url=$broker_url; fi
   if [[ $url != postgres://*@localhost:5432/* ]]; then
@@ -196,7 +191,6 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-# not_started <reason>: the server did not come up; prints its last log lines, then fails.
 not_started() {
   say "$name did not come up: $1; its last log lines:"
   docker logs --tail 40 "$name" >&2 2>&1 || true

@@ -589,8 +589,7 @@ filegroup(
     ],
 )
 
-# Each Bazel test caller hashes its own workflow, not the full github_workflows filegroup;
-# packages/envoy/scripts/test-postgres.test.sh reads the API race job's, as test-postgres.sh does.
+# Each Bazel test caller hashes its own workflow, not the full github_workflows filegroup.
 # keep
 exports_files(
     [
