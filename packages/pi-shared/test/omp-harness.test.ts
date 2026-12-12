@@ -241,7 +241,6 @@ const ROLES = path.join(REPOSITORY, "packages", "daemon", "internal", "prompts",
  *  copy under its scratch workspace (`scripts/e2e/codegraph-text.ts`). */
 const copies = temporaryDirectory("omp-harness-agent-copies");
 
-/** Where the matcher rows write an agent file of their own. */
 const made = temporaryDirectory("omp-harness-made-agent");
 
 /** The `*.md` files under `directory`, at any depth, sorted; throws when there are fewer than
@@ -265,7 +264,6 @@ function definitionBody(file: string): string {
   return text.slice(frontmatter[0].length);
 }
 
-/** A Messages request whose system prompt is `text`, in one text block. */
 function systemRequest(text: string): Request {
   return { path: "/v1/messages", body: { system: [{ type: "text", text }] } };
 }
@@ -281,7 +279,6 @@ describe("the mark of an agent's requests", () => {
     return line;
   }
 
-  /** A definition whose generated name has no counterpart in the real agents directory. */
   function agentWithBody(...lines: string[]): string {
     const name = `made-agent-${randomUUID()}`;
     const file = path.join(made, `${name}.md`);
@@ -302,7 +299,6 @@ describe("the mark of an agent's requests", () => {
       ...agents.map((file) => ({ file, request: systemRequest(definitionBody(file)) })),
       ...roles.map((file) => ({ file, request: systemRequest(readFileSync(file, "utf8")) })),
     ];
-    /** The repository-relative paths of the prompts whose requests `agentFile`'s matcher takes. */
     const takenBy = (agentFile: string) => {
       const matches = isRequestOf(agentFile);
       return requests
@@ -332,8 +328,6 @@ describe("the mark of an agent's requests", () => {
   test("an agent file whose every line is a heading or a line another prompt holds is refused", () => {
     const [agent] = promptFiles(AGENTS, 2);
     const [role] = promptFiles(ROLES, 1);
-    // A heading no prompt holds, then a real agent's body and a whole role prompt, under a name no
-    // real agent file has.
     const file = path.join(made, "no-line-of-its-own.md");
     writeFileSync(
       file,
