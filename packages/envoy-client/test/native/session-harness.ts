@@ -45,12 +45,14 @@ import type { DrivenClock } from "./driven-clock";
 /** The project every copy and token names. */
 export const PROJECT = "INFRA";
 
-/** The token answer of every test session: a session-scoped, writable token of one project. */
+/** The token answer of every test session: a session-scoped, writable token of one project that
+ *  may do more than approve. */
 export const TOKEN: TokenAnswer = {
   admission_profile: "native",
   admission_profile_version: "1",
   scope: "session",
   read_only: false,
+  approve_only: false,
   projects: [PROJECT],
 };
 
