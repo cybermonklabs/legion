@@ -73,6 +73,7 @@ go_test(
         "dispatch_oracle_test.go",
         "dispatch_seeds_test.go",
         "export_test.go",
+        "logfilter_quota_test.go",
         "natsservice_callout_test.go",
         "natsservice_defaults_test.go",
         "natsservice_test.go",

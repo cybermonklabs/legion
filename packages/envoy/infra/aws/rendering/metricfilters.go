@@ -57,6 +57,12 @@ type LogSignal struct {
 //
 // The JSON lines are matched by field selectors and the plain lines are anchored on their date and
 // time: a quoted or unanchored term would also match an INFO line whose payload quotes the phrase.
+//
+// CloudWatch Logs takes at most five filter patterns holding a regular expression (`%…%`) on one
+// log group, metric and subscription filters together, and refuses a sixth with
+// LimitExceededException. Every filter here is on the listener's one log group and five of them
+// hold one, so the group has no room for another: a filter added here anchors its date and time
+// with wildcards instead, as reconnect-hooks-stalled's does.
 var ListenerLogSignals = []LogSignal{
 	{
 		// A JetStream publish that did not complete: the delivery path's slog JSON line
@@ -107,11 +113,13 @@ var ListenerLogSignals = []LogSignal{
 		// (internal/bus/recovery.go, reportHookFailure), so date, time and level anchor it. The
 		// WARN the same call writes below the grace, `envoy nats reconnect hook failed; it is
 		// retried`, is repaired by the next run and does not page, so the level and the plural
-		// `hooks` both keep it out.
+		// `hooks` both keep it out. The date and time are wildcards rather than regular
+		// expressions, which the log group has no room for: a first word that starts with 2 and
+		// holds two slashes is the text handler's date, never a JSON record's `{`.
 		alarm:  "reconnect-hooks-stalled",
 		metric: "ReconnectHooksStalled",
 		filters: []struct{ name, pattern string }{
-			{"reconnect-hooks-stalled-filter", `[date=%^\d{4}/\d{2}/\d{2}$%, time=%^\d{2}:\d{2}:\d{2}$%, level=ERROR, w1=envoy, w2=nats, w3=reconnect, w4=hooks, w5=have, w6=not, w7=succeeded, ...]`},
+			{"reconnect-hooks-stalled-filter", `[date="2*/*/*", time="*:*:*", level=ERROR, w1=envoy, w2=nats, w3=reconnect, w4=hooks, w5=have, w6=not, w7=succeeded, ...]`},
 		},
 		description: "An Envoy listener's KV watch rebuild has not succeeded for a minute after a NATS " +
 			"reconnect (`envoy nats reconnect hooks have not succeeded`): its interest, role-claim, " +

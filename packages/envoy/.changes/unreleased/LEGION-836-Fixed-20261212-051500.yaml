@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  envoy-infra's `aws:WebhookListener` can be applied again: CloudWatch Logs takes at most five
+  filter patterns holding a regular expression on one log group, and its
+  `reconnect-hooks-stalled-filter` was the listener's sixth, so the apply that created it failed
+  with `LimitExceededException`. The filter now anchors the line's date and time with wildcards
+  (`date="2*/*/*"`, `time="*:*:*"`) rather than regular expressions, and counts the same lines of
+  the listener's log. The listener's other eight filters are unchanged, so moving to this release
+  creates or updates that one filter alone.
+time: 2026-12-12T05:15:00Z
+custom:
+    Issue: LEGION-836

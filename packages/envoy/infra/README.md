@@ -3705,6 +3705,16 @@ CloudWatch takes an alarm description of at most 1,024 characters, so the compon
 `logGroupName` that would make any of these descriptions longer, naming the alarm, before it
 registers anything (`reconnect-hooks-stalled`'s, the longest, leaves room for about a hundred).
 
+CloudWatch Logs takes at most five filter patterns holding a regular expression (`%…%`) on one log
+group, metric and subscription filters together, and refuses the next with
+`LimitExceededException` at the apply. Five of the listener's nine filters hold one, so its log
+group has no room for another: a subscription filter or metric filter of yours on `logGroupName`
+must hold no regular expression. `reconnect-hooks-stalled-filter` anchors its date and time with
+wildcards (`date="2*/*/*"`, `time="*:*:*"`) for that reason, and counts the same lines of the
+listener's log as the regular expressions would. On their own log groups `aws:Dispatch`'s filters
+hold two (`stream-subject-dropped-filter`, `nested-pool-acquire-filter`), and `aws:NatsService`'s
+and `aws:SecretsBroker`'s hold none.
+
 Its outputs are `serviceArn`, `serviceName`, `logGroupName`, `taskDefinitionArn`, `internalUrl`,
 `http://<cloudMapServiceName>.<cloudMapNamespaceName>:9020`, what it runs on (`vpcId`, `subnetIds`,
 `securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,

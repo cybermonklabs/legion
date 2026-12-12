@@ -21,12 +21,19 @@ go_library(
 go_test(
     name = "rendering_test",
     srcs = [
+        "listener_log_filters_test.go",
         "listener_test.go",
         "metricfilters_test.go",
     ],
     embed = [":rendering"],
     deps = [
         "//packages/envoy/infra/core",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_stretchr_testify//require",
     ],
 )
