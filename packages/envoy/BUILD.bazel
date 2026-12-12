@@ -2437,3 +2437,10 @@ filegroup(
     ],
     visibility = ["//visibility:public"],
 )
+
+# The guides' layout target reads this package's architecture.
+# keep
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
+)

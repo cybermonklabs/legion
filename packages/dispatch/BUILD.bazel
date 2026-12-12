@@ -536,6 +536,7 @@ filegroup(
 # @legion/dispatch-e2e, the workspace e2e/ is.
 exports_files(
     [
+        "ARCHITECTURE.md",
         "e2e/package.json",
         "package.json",
     ],
