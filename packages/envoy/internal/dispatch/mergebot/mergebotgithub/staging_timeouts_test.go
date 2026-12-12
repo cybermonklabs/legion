@@ -9,19 +9,31 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestStagingCancelledJobsReadTimeoutAnnotations(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"timeout", "outside", "unreadable", "malformed", "page_two", "other_limit", "no_id", "success_control"} {
+	for _, kind := range []string{"timeout", "long_timeout", "short_timeout", "warning", "decorated_message", "missing_start", "missing_completion", "zero_minutes", "overflow_minutes", "outside", "unreadable", "malformed", "page_two", "other_limit", "no_id", "success_control"} {
 		t.Run(kind, func(t *testing.T) {
 			var annotationReads atomic.Int64
 			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
-					job := map[string]any{"name": "lint", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "cancelled"}
+					started := time.Unix(1, 0).UTC()
+					job := map[string]any{"name": "lint", "check_run_url": "https://api.github.com/repos/" + repo + "/check-runs/501", "status": "completed", "conclusion": "cancelled", "started_at": started, "completed_at": started.Add(45 * time.Minute)}
+					switch kind {
+					case "long_timeout":
+						job["completed_at"] = started.Add(45*time.Minute + time.Second)
+					case "short_timeout":
+						job["completed_at"] = started.Add(45*time.Minute - time.Second)
+					case "missing_start":
+						delete(job, "started_at")
+					case "missing_completion":
+						delete(job, "completed_at")
+					}
 					if kind == "no_id" {
 						delete(job, "check_run_url")
 					}
@@ -40,6 +52,14 @@ func TestStagingCancelledJobsReadTimeoutAnnotations(t *testing.T) {
 						_, _ = w.Write([]byte("[]"))
 					case "other_limit":
 						_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The command exceeded its memory limit."}})
+					case "warning":
+						_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "Warning: this test exceeded the maximum execution time budget."}})
+					case "decorated_message":
+						_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "Warning: The job running on runner 'Hosted Agent' has exceeded the maximum execution time of 45 minutes."}})
+					case "zero_minutes":
+						_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The job running on runner 'Hosted Agent' has exceeded the maximum execution time of 0 minutes."}})
+					case "overflow_minutes":
+						_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The job running on runner 'Hosted Agent' has exceeded the maximum execution time of 18446744073709551616 minutes."}})
 					case "page_two":
 						if r.URL.Query().Get("page") != "2" {
 							w.Header().Set("Link", fmt.Sprintf(`<http://%s%s?per_page=100&page=2>; rel="next"`, r.Host, r.URL.Path))
@@ -48,7 +68,7 @@ func TestStagingCancelledJobsReadTimeoutAnnotations(t *testing.T) {
 						}
 						fallthrough
 					default:
-						_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The job running on runner has exceeded the maximum execution time of 45 minutes."}})
+						_ = json.NewEncoder(w).Encode([]any{map[string]any{"message": "The job running on runner 'Hosted Agent' has exceeded the maximum execution time of 45 minutes."}})
 					}
 				default:
 					t.Errorf("unexpected timeout evidence read %s", r.URL)
@@ -59,7 +79,7 @@ func TestStagingCancelledJobsReadTimeoutAnnotations(t *testing.T) {
 			reads = reads.ForStaging(slog.New(slog.NewTextHandler(&logged, nil)))
 			jobs, err := reads.RunJobs(t.Context(), repo, 100)
 			want := "cancelled"
-			if kind == "timeout" || kind == "page_two" {
+			if kind == "timeout" || kind == "long_timeout" || kind == "page_two" {
 				want = "timed_out"
 			}
 			if kind == "success_control" {
