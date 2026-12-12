@@ -53,9 +53,7 @@ import { errors } from "@nats-io/nats-core";
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
 // controller-start-omp.test.ts. A run without both skips, except on GitHub Actions, where the
 // pi-legion job supplies both (`ompNatsGuard`). The message is published over the core NATS
-// client protocol on a socket rather than through the `nats` package: extensions/legion.test.ts
-// and extensions/legion-role-claim.test.ts replace `nats` for their whole process, and a socket
-// keeps this case green in a run that loads them.
+// client protocol on a socket of the file's own (`natsRelay`).
 const { skip, setup } = ompNatsGuard();
 
 /** The pane's role, tree and issue; the stand-in daemon answers that this claim owes nothing. */
@@ -187,9 +185,8 @@ function forwardedRoleEnvelope(summary: string, label: string): string {
 
 /**
  * A core NATS client on a socket, which relays one frame of the session's consumer as the
- * listener does. The `nats` package is deliberately not imported (see the file header), so the
- * socket is written here; what a relay frame is, and what counts as the session taking one, is
- * not written here at all. This implements the one call `sendRelayFrame` needs of a connection
+ * listener does. What a relay frame is, and what counts as the session taking one, is not written
+ * here at all. This implements the one call `sendRelayFrame` needs of a connection
  * (`RelayConnection`, packages/pi-shared/test/omp-harness.ts) - one request on a reply inbox of
  * its own, answered with the session's own word - and that shared helper does the rest: the
  * header block, the resend while the pane has not subscribed its deliver subject yet, the

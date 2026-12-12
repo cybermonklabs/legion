@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { HandleOutcome, NativeCopy, NativeGapReport, NativeHost } from "../../src/native/host";
 
@@ -23,7 +23,7 @@ import type { HandleOutcome, NativeCopy, NativeGapReport, NativeHost } from "../
 /** Where a host stops when a test crashes it: before it shows the item, after it showed it and
  *  before it recorded it, or after it recorded it and before the answer that lets the library
  *  write its receipt. */
-export const HOST_CRASH_POINTS = [
+const HOST_CRASH_POINTS = [
   "before-effect",
   "after-effect-before-record",
   "after-record-before-receipt",
@@ -40,7 +40,7 @@ export class HostCrash extends Error {
 }
 
 /** The duplicate window of a session copy, from its first store: `Nats-TTL: 72h`. */
-export const HOST_RETENTION_BASE_MS = 72 * 60 * 60 * 1000;
+const HOST_RETENTION_BASE_MS = 72 * 60 * 60 * 1000;
 
 /** One step of the host, in the order it took them. */
 export interface HostEvent {
@@ -100,6 +100,16 @@ const RECORD_FILE = "host-record.json";
 const MARKERS_FILE = "host-markers.json";
 const EVENTS_FILE = "host-events.jsonl";
 
+/** The text of `file`, or `fallback` where there is no such file. */
+function readOr(file: string, fallback: string): string {
+  try {
+    return readFileSync(file, "utf-8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return fallback;
+    throw error;
+  }
+}
+
 /**
  * The key a gap is recorded under: a role gap's gap identity (its scalar or range digest, which
  * names no kind, so one message reported under two kinds is one entry); a session mailbox's gap by
@@ -135,10 +145,8 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
   let crashPoint: HostCrashPoint | undefined;
   let crashed: HostCrash | undefined;
 
-  const readRecord = (): HostRecord =>
-    existsSync(recordFile) ? JSON.parse(readFileSync(recordFile, "utf-8")) : { sessions: {} };
-  const readMarkers = (): string[] =>
-    existsSync(markersFile) ? JSON.parse(readFileSync(markersFile, "utf-8")) : [];
+  const readRecord = (): HostRecord => JSON.parse(readOr(recordFile, '{"sessions":{}}'));
+  const readMarkers = (): string[] => JSON.parse(readOr(markersFile, "[]"));
 
   function event(entry: Omit<HostEvent, "at">): void {
     appendFileSync(eventsFile, `${JSON.stringify({ ...entry, at: now() })}\n`);
@@ -164,11 +172,11 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
     if (crashed !== undefined) throw crashed;
     const base = { item, session, key, ...(replay === undefined ? {} : { replay }) };
     event({ ...base, step: "called" });
-    const answered = (outcome: HandleOutcome) => {
+    const answer = (outcome: HandleOutcome) => {
       event({ ...base, step: "answered", outcome });
       return outcome;
     };
-    if (away) return answered("wait");
+    if (away) return answer("wait");
     const record = readRecord();
     const at = now();
     for (const [pruned, entries] of Object.entries(record.sessions)) {
@@ -185,18 +193,19 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
     }
     let entries = record.sessions[session];
     if (entries === undefined) {
-      if (readMarkers().includes(session)) {
+      const markers = readMarkers();
+      if (markers.includes(session)) {
         writeFileSync(recordFile, JSON.stringify(record));
-        return answered("wait");
+        return answer("wait");
       }
       entries = { copies: {}, gaps: {} };
       record.sessions[session] = entries;
-      writeFileSync(markersFile, JSON.stringify([...readMarkers(), session]));
+      writeFileSync(markersFile, JSON.stringify([...markers, session]));
     }
     const kept = item === "copy" ? entries.copies : entries.gaps;
     if (kept[key] !== undefined) {
       writeFileSync(recordFile, JSON.stringify(record));
-      return answered("already-applied");
+      return answer("already-applied");
     }
     crashIf("before-effect", base);
     event({ ...base, step: "effect" });
@@ -205,7 +214,7 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
     writeFileSync(recordFile, JSON.stringify(record));
     event({ ...base, step: "recorded" });
     crashIf("after-record-before-receipt", base);
-    return answered("applied");
+    return answer("applied");
   }
 
   return {
@@ -214,12 +223,10 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
     reportGap: (gap: NativeGapReport) => apply("gap", gap.session, gapKey(gap), undefined),
     follows: async () => [...follows],
     events: () =>
-      existsSync(eventsFile)
-        ? readFileSync(eventsFile, "utf-8")
-            .split("\n")
-            .filter((line) => line !== "")
-            .map((line) => JSON.parse(line) as HostEvent)
-        : [],
+      readOr(eventsFile, "")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line) as HostEvent),
     record: readRecord,
     authorityUnavailable(next) {
       away = next;
@@ -236,4 +243,29 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
       follows = [...next];
     },
   };
+}
+
+/** The publication digests `host` showed for session `sid`, in the order it showed them. */
+export function shown(host: HostStandIn, sid: string): string[] {
+  return host
+    .events()
+    .filter((event) => event.session === sid && event.item === "copy" && event.step === "effect")
+    .map((event) => event.key);
+}
+
+/** The copies `host` was called for in session `sid`, by digest, from its `from`th event on. */
+export function called(host: HostStandIn, sid: string, from = 0): string[] {
+  return host
+    .events()
+    .slice(from)
+    .filter((event) => event.session === sid && event.item === "copy" && event.step === "called")
+    .map((event) => event.key);
+}
+
+/** What `host` answered for `key` in session `sid`, in order. */
+export function answered(host: HostStandIn, sid: string, key: string): string[] {
+  return host
+    .events()
+    .filter((event) => event.session === sid && event.key === key && event.step === "answered")
+    .map((event) => event.outcome ?? "");
 }

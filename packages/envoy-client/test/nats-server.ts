@@ -171,7 +171,7 @@ export async function docker(
 }
 
 /** What a failed step's error says, for the message that wraps it. */
-function reason(error: unknown): string {
+export function reason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 

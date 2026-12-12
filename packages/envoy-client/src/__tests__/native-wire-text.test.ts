@@ -1,7 +1,8 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   AGENT_STREAM_PROTOCOL,
   agentStreamControlSubject,
+  agentSubject,
   type CatchupTailResult,
   decodeCatchup,
   encodeCatchup,
@@ -22,8 +23,13 @@ import {
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { hostStandIn } from "../../test/native/host-stand-in";
-import { PROJECT, sessionUser, startSession } from "../../test/native/session-harness";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
+import {
+  clusterHooks,
+  PROJECT,
+  START_MS,
+  sessionUser,
+  startSession,
+} from "../../test/native/session-harness";
 import { CatchupClient } from "../native/catchup-client";
 import { nativePeriods } from "../native/clock";
 import { cryptoRandomBytes } from "../native/ids";
@@ -46,9 +52,6 @@ const hostDirectory = temporaryDirectories("native-wire-text-host");
 
 const REQUESTS = sessionUser("sess-wire-requests");
 const CONTROL = sessionUser("sess-wire-control");
-
-const CLOSE_MS = 5_000;
-const START_MS = 1_800_000_000_000;
 
 const periods = nativePeriods();
 
@@ -101,29 +104,23 @@ const REFUSED = {
 
 describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire text", () => {
   const cluster = nativeCluster(clusterDirectory, { sessions: [REQUESTS, CONTROL] });
-  const open: NatsConnection[] = [];
   const inboxes: ContextInbox[] = [];
   const subscriptions: Subscription[] = [];
   let harness: NatsConnection;
   let catchup: NatsConnection;
   let roles: NatsConnection;
   let session: NativeSession | undefined;
-  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
-  beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
-    await cluster.start(deadline);
-    const store = async (user: "harness" | "catchup" | "roles") => {
-      const connection = await cluster.connectStore(user, {
-        timeout: Math.max(1, deadline - performance.now()),
-      });
-      open.push(connection);
-      return connection;
-    };
-    harness = await store("harness");
-    catchup = await store("catchup");
-    roles = await store("roles");
-  }, NATS_START_HOOK_MS);
+  const open = clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      catchup = await store("catchup");
+      roles = await store("roles");
+    },
+    async close() {
+      await session?.close();
+    },
+  });
 
   afterEach(async () => {
     for (const subscription of subscriptions.splice(0)) subscription.unsubscribe();
@@ -131,13 +128,6 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
     await session?.close();
     session = undefined;
   });
-
-  afterAll(async () => {
-    const deadline = natsHookDeadline(STOP_HOOK_MS);
-    await session?.close();
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
-  }, STOP_HOOK_MS);
 
   /** REQUESTS' context inbox on a connection of its own, its waits on `clock`. */
   async function contextInbox(clock: DrivenClock): Promise<ContextInbox> {
@@ -233,7 +223,7 @@ describe.skipIf(!nativeClusterEnabled)("the library's strict reading of wire tex
         withInvalidByte(
           encodeCatchup("CatchupTailAnswer", {
             request_id: requestId,
-            refusal: { code: "private_subject", subject: `notifications.agent.${PROJECT}.x~` },
+            refusal: { code: "private_subject", subject: agentSubject(PROJECT, "x~") },
           })
         ),
       "a byte-order mark": (requestId) => withMark(valid(requestId)),

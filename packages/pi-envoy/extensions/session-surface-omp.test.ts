@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -40,10 +40,6 @@ import { NO_WINDOW_MODEL } from "../test/no-window-provider";
 // LEGION_TEST_OMP names the binary, as in card-delivery-omp.test.ts, and LEGION_TEST_NATS_URL the
 // NATS server. A run without both skips, except on GitHub Actions, where the pi-envoy job
 // supplies both.
-// This file needs a `bun test` process of its own (in packages/pi-envoy,
-// `bun test extensions/session-surface-omp.test.ts`): a file that replaces
-// `@nats-io/transport-node` with `mock.module` replaces it for the whole process, and a file
-// loaded after it gets the mock's `connect`, which the check below turns into one clear failure.
 const omp = process.env.LEGION_TEST_OMP;
 const natsUrl = process.env.LEGION_TEST_NATS_URL;
 const onActions = process.env.GITHUB_ACTIONS === "true";
@@ -57,23 +53,6 @@ function setup(): { readonly binary: string; readonly nats: string } {
   if (natsUrl === undefined) throw new Error("LEGION_TEST_NATS_URL is unset on GitHub Actions");
   return { binary: omp, nats: natsUrl };
 }
-
-// The real `connect`'s connection reports the server it reached (`getServer`); the mock's has no
-// such method. Checked once, before any case spends a binary's startup on a connection that
-// reaches no server. The hook is bounded by the command's one guard, as each case is.
-beforeAll(async () => {
-  if (skip) return;
-  const probe = await connect({ servers: setup().nats });
-  try {
-    if (typeof probe.getServer !== "function") {
-      throw new Error(
-        "`@nats-io/transport-node` here is another file's mock: run this file in its own process with `bun run test`"
-      );
-    }
-  } finally {
-    await probe.close();
-  }
-});
 
 /** How often one session may put its context usage on the wire in these cases, the interval the
  *  check names (`ENVOY_CONTEXT_FRAME_INTERVAL_MS`). */

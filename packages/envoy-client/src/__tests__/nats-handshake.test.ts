@@ -7,7 +7,7 @@ import {
   type TimerStep,
 } from "@legion/test-fixtures/timer-record";
 import { settled, span, until } from "@legion/test-fixtures/wait";
-import type { NatsConnection } from "@nats-io/nats-core";
+import type { NatsConnection, Status } from "@nats-io/nats-core";
 import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import { connect } from "@nats-io/transport-node";
 import { LoggableError } from "../errors";
@@ -208,7 +208,7 @@ function connectsSettled(run: DrivenDial): () => boolean {
 /** Counts each status of `type` on `nc`, calling `seen` at each. */
 function countStatus(
   nc: NatsConnection,
-  type: string,
+  type: Status["type"],
   seen: () => void = () => {}
 ): { count: () => number } {
   let count = 0;

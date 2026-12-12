@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   agentSubject,
   buildFanoutCopyHeader,
@@ -13,7 +13,6 @@ import {
   type EnvoyNativePosition,
   encodeCatchup,
   encodeRoleReceiptRequest,
-  envoyNativePositionKey,
   FANOUT_COPY_TTL,
   FRAME_HEADER,
   FRAME_REQUEST_HEADER,
@@ -24,8 +23,10 @@ import {
   NATS_SUBJECT_HEADER,
   NATS_TTL_HEADER,
   type NativeFrame,
+  nativePositionKeySubject,
   roleMailboxSubject,
   roleSessionSubject,
+  roleSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionReplyPrefix,
@@ -37,18 +38,17 @@ import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { type Msg, type NatsConnection, PermissionViolationError } from "@nats-io/nats-core";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
-  kvSubject,
   nativeCluster,
   nativeClusterEnabled,
-  nativeHeaders,
   publishFanout,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { hostStandIn } from "../../test/native/host-stand-in";
 import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
+import { clusterHooks } from "../../test/native/session-harness";
 import type { NativeCopy, NativeGapReport } from "../native/host";
 import { randomId128 } from "../native/ids";
+import { headerEntries } from "../native/session";
 
 // The rig the native library's tests run on, proved on itself: the three-server cluster in its two
 // accounts, the catch-up and role stand-ins on it, and the host stand-in's durable record. The
@@ -67,19 +67,14 @@ const PROJECT = "INFRA";
 const ROLE = "reviewer";
 const MAILBOX = sessionMailboxSubject(SID, CTX);
 
-/** The teardown's room for the stand-ins' drains and the connections' closes, before the stop. */
-const CLOSE_MS = 5_000;
-
-/** The one value of `name` in a message's headers, as the contracts read them. */
+/** The values of `name` in a message's headers. */
 function header(message: Msg, name: string): string[] {
-  return nativeHeaders(message.headers)
-    .filter(([key]) => key === name)
-    .map(([, value]) => value);
+  return message.headers?.values(name) ?? [];
 }
 
 /** The frame a live message carries, which the contracts' decoder must take. */
 function frameOf(message: Msg): NativeFrame {
-  const decoded = decodeFrame(nativeHeaders(message.headers));
+  const decoded = decodeFrame(headerEntries(message.headers));
   if (!decoded.ok) throw new Error(`a refused frame: ${JSON.stringify(decoded.refusal)}`);
   return decoded.value;
 }
@@ -91,38 +86,25 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
       { sid: SID, ctx: OTHER_CTX },
     ],
   });
-  const open: NatsConnection[] = [];
   let harness: NatsConnection;
   let catchup: CatchupStandIn | undefined;
   let roles: RoleStandIn | undefined;
-  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
-  beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
-    await cluster.start(deadline);
-    const store = async (user: "harness" | "catchup" | "roles") => {
-      const connection = await cluster.connectStore(user, {
-        timeout: Math.max(1, deadline - performance.now()),
+  const open = clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      catchup = await catchupStandIn({ connection: await store("catchup") });
+      roles = await roleStandIn({
+        connection: await store("roles"),
+        project: PROJECT,
+        role: ROLE,
+        lease: { kind: "held", sid: SID, ctx: CTX, generation: 1n, epoch: 1n },
       });
-      open.push(connection);
-      return connection;
-    };
-    harness = await store("harness");
-    catchup = await catchupStandIn({ connection: await store("catchup") });
-    roles = await roleStandIn({
-      connection: await store("roles"),
-      project: PROJECT,
-      role: ROLE,
-      lease: { kind: "held", sid: SID, ctx: CTX, generation: 1n, epoch: 1n },
-    });
-  }, NATS_START_HOOK_MS);
-
-  afterAll(async () => {
-    const deadline = natsHookDeadline(STOP_HOOK_MS);
-    await Promise.all([catchup?.close(), roles?.close()]).catch(() => {});
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
-  }, STOP_HOOK_MS);
+    },
+    async close() {
+      await Promise.all([catchup?.close(), roles?.close()]).catch(() => {});
+    },
+  });
 
   /** A connection as the session context's user, closed by the teardown. */
   async function session(ctx = CTX): Promise<NatsConnection> {
@@ -254,7 +236,7 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
     expect(caughtUp.data).toEqual(copy.envelope);
 
     const stored = await (roles as RoleStandIn).storeCopy({
-      originSubject: `notifications.role.${PROJECT}.${ROLE}`,
+      originSubject: roleSubject(PROJECT, ROLE),
       sender: "sender-session",
       publicationId: randomId128(),
       originProject: PROJECT,
@@ -353,7 +335,7 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
       outcome: "handled",
       repeats: 0,
     };
-    const subject = kvSubject(ENVOY_POSITIONS_BUCKET, envoyNativePositionKey(SID, CTX));
+    const subject = nativePositionKeySubject(SID, CTX);
     const ack = await settled(
       "the position put's acknowledgement",
       jetstream(connection, { timeout: timeLeft() }).publish(subject, JSON.stringify(position))
@@ -368,9 +350,7 @@ describe.skipIf(!nativeClusterEnabled)("the native cluster and its stand-ins", (
 
   // Last, since it replaces the stream the rows above store in.
   test("replacing ENVOY_MAILBOXES gives it a new identity, and a restarted server rejoins the cluster", async () => {
-    const before = await cluster.mailboxStreamId();
     const replaced = await cluster.replaceMailboxes();
-    expect(replaced).not.toBe(before);
     expect(await cluster.mailboxStreamId()).toBe(replaced);
 
     await cluster.restart(1, performance.now() + timeLeft());

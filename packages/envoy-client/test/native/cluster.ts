@@ -27,6 +27,7 @@ import {
   envoyNativePositionKey,
   type FanoutMarkerInput,
   type NativeHeaders,
+  nativePositionKeySubject,
   ROLE_SERVICE_PREFIX,
   ROLE_TOPIC_PREFIX,
   sessionLiveSubject,
@@ -39,7 +40,9 @@ import {
   type JetStreamManager,
   jetstream,
   jetstreamManager,
+  type MsgRequest,
   type PubAck,
+  type StoredMsg,
   type StreamConfig,
 } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
@@ -57,6 +60,7 @@ import {
   docker,
   NATS_AUTH_TIMEOUT_SECONDS,
   NATS_REMOVAL_MS,
+  reason,
 } from "../nats-server";
 
 /**
@@ -72,7 +76,8 @@ import {
  *
  * A test file makes one cluster, at the scope that uses it, starts it in a `beforeAll` bounded by
  * NATS_START_HOOK_MS and stops it in an `afterAll` bounded by NATS_STOP_HOOK_MS (both from
- * `test/nats-server.ts`), and closes every connection it opened before the stop.
+ * `test/nats-server.ts`), and closes every connection it opened before the stop: `clusterHooks`
+ * in session-harness.ts registers both hooks.
  *
  * Two ways to run it:
  * - Under Docker (CI's envoy-client job, which sets LEGION_E2E=1 and pulls the image first): one
@@ -108,23 +113,23 @@ const NATIVE_CLUSTER_IMAGE =
   "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a";
 
 /** The cluster's servers. */
-export const CLUSTER_SERVERS = 3;
+const CLUSTER_SERVERS = 3;
 const SERVER_INDEXES = [0, 1, 2] as const;
 
 /** The cluster's name, which every server's cluster block names. */
 const CLUSTER_NAME = "envoy-native";
 
 /** The store account: JetStream, every stream and bucket, and the trusted services. */
-export const STORE_ACCOUNT = "STORE";
+const STORE_ACCOUNT = "STORE";
 /** The session account: JetStream disabled, one user for each declared session context. */
-export const SESSION_ACCOUNT = "SESSION";
+const SESSION_ACCOUNT = "SESSION";
 
 /**
  * The store account's users: the test harness, which stores copies and reads streams, and one for
  * each stand-in. Each may publish and subscribe anything in the store account; the boundary these
  * tests prove is the session account's.
  */
-export const STORE_USERS = ["harness", "catchup", "roles"] as const;
+const STORE_USERS = ["harness", "catchup", "roles"] as const;
 export type StoreUser = (typeof STORE_USERS)[number];
 
 /** Envoy's notification stream (`bus.Stream`, packages/envoy/internal/bus/stream.go), which here
@@ -133,11 +138,11 @@ export const NOTIFICATIONS_STREAM = "ENVOY_NOTIFICATIONS";
 
 /** The metadata key a stream's identity is kept under (`consumernames.StreamIdentityMetadataKey`,
  *  which `bus.StreamIDMetadataKey` names); the contracts declare none. */
-export const STREAM_ID_METADATA_KEY = "envoy_stream_id";
+const STREAM_ID_METADATA_KEY = "envoy_stream_id";
 
-/** The send subjects a session publishes when a cluster names none: direct mail to an agent and
- *  mail to a role. */
-const DEFAULT_SENDS = [`${AGENT_TOPIC_PREFIX}>`, `${ROLE_TOPIC_PREFIX}>`] as const;
+/** The send subjects every session user may publish, each a service export of the store account
+ *  and a subject ENVOY_NOTIFICATIONS captures: direct mail to an agent and mail to a role. */
+const SENDS = [`${AGENT_TOPIC_PREFIX}>`, `${ROLE_TOPIC_PREFIX}>`] as const;
 
 /** The CPU and memory of the container that runs the three servers: each holds a few small
  *  streams. */
@@ -164,15 +169,6 @@ export interface NativeSessionUser {
 export interface NativeClusterOptions {
   /** The session contexts that get a user: the configuration is written once, at the start. */
   readonly sessions: readonly NativeSessionUser[];
-  /**
-   * The send subjects every session user may publish, each a service export of the store account
-   * and a subject ENVOY_NOTIFICATIONS captures; `notifications.agent.>` and
-   * `notifications.role.>` unless given.
-   */
-  readonly sends?: readonly string[];
-  /** The catch-up export's response threshold, the program's setting R: its default unless
-   *  given. */
-  readonly responseThresholdMs?: number;
   /** ENVOY_NOTIFICATIONS' `max_msg_size`, the source admission limit, in bytes: none unless
    *  given. */
   readonly notificationsMaxMsgSize?: number;
@@ -239,8 +235,6 @@ export interface NativeCluster {
   createPositions(): Promise<void>;
   /** ENVOY_MAILBOXES' identity as the catch-up service reads it, from the stream's metadata. */
   mailboxStreamId(): Promise<string>;
-  /** Server `index`'s own log so far, where it names each publish and subscription it refused. */
-  log(index: number, deadline: number): Promise<string>;
 }
 
 /**
@@ -251,11 +245,6 @@ export interface NativeCluster {
  */
 export function useNativeClusterDirectory(): string {
   return temporaryDirectory("nats-native-cluster");
-}
-
-/** What a failed step's error says, for the message that wraps it. */
-function reason(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** The milliseconds left before `deadline`, at least 1, for a call that takes a timeout. */
@@ -293,7 +282,7 @@ async function poll<T>(
 }
 
 /** A KV put's subject: NATS's `$KV.<bucket>.<key>`. */
-export function kvSubject(bucket: string, key: string): string {
+function kvSubject(bucket: string, key: string): string {
   return `$KV.${bucket}.${key}`;
 }
 
@@ -344,11 +333,28 @@ export async function mailboxesState(jsm: JetStreamManager): Promise<MailboxesSt
   return { identity, tail: state.last_seq };
 }
 
-/** A message's header block as the contracts read one: each name with each of its values, in the
- *  order nats.js holds them; none for a message with no headers. */
-export function nativeHeaders(block: MsgHdrs | undefined): NativeHeaders {
-  if (block === undefined) return [];
-  return block.keys().flatMap((name) => block.values(name).map((value) => [name, value] as const));
+/**
+ * The messages `stream` holds on the subjects `filter` matches (wildcards allowed), in stream
+ * order from sequence `from` through `through`, each read from the stream's leader: its message
+ * get takes `next_by_subj` from a sequence, which nats.js's MsgRequest type leaves out, where a
+ * direct get could be answered by a replica behind the leader.
+ */
+export async function readStream(
+  jsm: JetStreamManager,
+  stream: string,
+  filter: string,
+  from: number,
+  through = Number.POSITIVE_INFINITY
+): Promise<StoredMsg[]> {
+  const items: StoredMsg[] = [];
+  for (let seq = from; seq <= through; ) {
+    const query = { seq, next_by_subj: filter } as unknown as MsgRequest;
+    const item = await jsm.streams.getMessage(stream, query);
+    if (item === null || item.seq > through) break;
+    items.push(item);
+    seq = item.seq + 1;
+  }
+  return items;
 }
 
 /** A header block for nats.js to send, from the contracts' entries. */
@@ -434,17 +440,17 @@ function mailboxesConfig(identity: string): Partial<StreamConfig> & { name: stri
  *  (its position's put, its position reads, its presence's puts) and the sends; its own live
  *  subject, its session's agent-stream control subject and its context inbox; and the answers to
  *  the requests it receives (the agent stream's controls). */
-function sessionPermissions(user: NativeSessionUser, sends: readonly string[]) {
+function sessionPermissions(user: NativeSessionUser) {
   const { sid, ctx } = user;
   return {
     publish: {
       allow: [
         `${ENVOY_CATCHUP_PREFIX}*.session.${sid}.${ctx}`,
         `${ROLE_SERVICE_PREFIX}*.session.${sid}.${ctx}`,
-        kvSubject(ENVOY_POSITIONS_BUCKET, envoyNativePositionKey(sid, ctx)),
+        nativePositionKeySubject(sid, ctx),
         ...positionReads(user),
         kvSubject(ENVOY_PRESENCE_BUCKET, `${sid}.*`),
-        ...sends,
+        ...SENDS,
       ],
     },
     subscribe: {
@@ -463,12 +469,11 @@ interface Credentials {
   readonly pass: string;
 }
 
-/** The accounts block every server of the cluster carries. */
+/** The accounts block every server of the cluster carries. The catch-up export's response
+ *  threshold is the program's setting R at its default. */
 function accountsBlock(
   store: ReadonlyMap<StoreUser, Credentials>,
-  sessions: ReadonlyMap<string, Credentials & NativeSessionUser>,
-  sends: readonly string[],
-  thresholdMs: number
+  sessions: ReadonlyMap<string, Credentials & NativeSessionUser>
 ): string {
   const catchupExports = CATCHUP_SESSION_EXPORTS.map((entry) => entry.subject);
   const otherServices = [
@@ -476,7 +481,7 @@ function accountsBlock(
     kvSubject(ENVOY_POSITIONS_BUCKET, ">"),
     kvSubject(ENVOY_PRESENCE_BUCKET, ">"),
     POSITION_READS,
-    ...sends,
+    ...SENDS,
   ];
   const liveStream = `${ENVOY_SESSION_LIVE_PREFIX}>`;
   const control = agentStreamControlSubject("*");
@@ -495,7 +500,7 @@ function accountsBlock(
       exports: [
         ...catchupExports.map((subject) => ({
           service: subject,
-          response_threshold: `${thresholdMs}ms`,
+          response_threshold: `${CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS}ms`,
         })),
         ...otherServices.map((subject) => ({ service: subject })),
         { stream: liveStream },
@@ -512,7 +517,7 @@ function accountsBlock(
       users: [...sessions.values()].map((session) => ({
         user: session.user,
         password: session.pass,
-        permissions: sessionPermissions(session, sends),
+        permissions: sessionPermissions(session),
       })),
       exports: [{ service: control }, { stream: frames }],
       imports: [
@@ -583,8 +588,6 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
   const mode = SERVER_BIN === undefined ? "docker" : "native";
   const name = `legion-nats-native-${crypto.randomUUID()}`;
   const root = join(directory, name);
-  const sends = options.sends ?? DEFAULT_SENDS;
-  const thresholdMs = options.responseThresholdMs ?? CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS;
   const store = new Map<StoreUser, Credentials>(
     STORE_USERS.map((user) => [user, { user, pass: randomId128() }])
   );
@@ -595,7 +598,7 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     if (sessions.has(key)) throw new Error(`session context ${key} is declared twice`);
     sessions.set(key, { ...session, user: `session-${index}`, pass: randomId128() });
   }
-  const accounts = accountsBlock(store, sessions, sends, thresholdMs);
+  const accounts = accountsBlock(store, sessions);
   const servers: Server[] = SERVER_INDEXES.map(() => ({ starts: 0 }));
   // The port the first native server's one route names, held bound and never listening (start).
   let seedRoute: RefusedPort | undefined;
@@ -827,23 +830,25 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     ).catch((error: unknown) => {
       throw new Error(`NATS cluster ${name}: its docker run failed: ${reason(error)}`);
     });
-    for (const index of SERVER_INDEXES) {
-      const server = servers[index] as Server;
-      const published = async (inside: number) => {
-        const { stdout } = await docker(
-          deadline,
-          "the start's",
-          "port",
-          name,
-          `${inside}/tcp`
-        ).catch((error: unknown) => {
+    const published = async (index: number, inside: number) => {
+      const { stdout } = await docker(deadline, "the start's", "port", name, `${inside}/tcp`).catch(
+        (error: unknown) => {
           throw new Error(`${label(index)}: its docker port failed: ${reason(error)}`);
-        });
-        return stdout.split("\n")[0] ?? "";
-      };
-      server.url = `nats://${await published(CONTAINER_CLIENT_PORT + index)}`;
-      server.monitor = await published(CONTAINER_MONITOR_PORT + index);
-    }
+        }
+      );
+      return stdout.split("\n")[0] ?? "";
+    };
+    await Promise.all(
+      SERVER_INDEXES.map(async (index) => {
+        const server = servers[index] as Server;
+        const [client, monitor] = await Promise.all([
+          published(index, CONTAINER_CLIENT_PORT + index),
+          published(index, CONTAINER_MONITOR_PORT + index),
+        ]);
+        server.url = `nats://${client}`;
+        server.monitor = monitor;
+      })
+    );
   }
 
   /** Runs `create` until JetStream takes it, asking again only after a refusal a cluster that
@@ -864,31 +869,34 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
       timeout: remaining(deadline),
     });
     const jsm = await manager(remaining(deadline));
-    await created(ENVOY_MAILBOXES_STREAM, deadline, () =>
-      jsm.streams.add(mailboxesConfig(randomId128()))
-    );
-    await created(NOTIFICATIONS_STREAM, deadline, () =>
-      jsm.streams.add({
-        name: NOTIFICATIONS_STREAM,
-        subjects: [...sends],
-        num_replicas: CLUSTER_SERVERS,
-        ...(options.notificationsMaxMsgSize === undefined
-          ? {}
-          : { max_msg_size: options.notificationsMaxMsgSize }),
-      })
-    );
+    // The four creates are independent, and so are the four waits until each serves.
     const kvm = new Kvm(jetstream(admin, { timeout: remaining(deadline) }));
-    for (const bucket of [ENVOY_POSITIONS_BUCKET, ENVOY_PRESENCE_BUCKET]) {
-      await created(bucket, deadline, () => kvm.create(bucket, { replicas: CLUSTER_SERVERS }));
-    }
-    for (const stream of [
-      ENVOY_MAILBOXES_STREAM,
-      NOTIFICATIONS_STREAM,
-      kvStream(ENVOY_POSITIONS_BUCKET),
-      kvStream(ENVOY_PRESENCE_BUCKET),
-    ]) {
-      await serving(stream, deadline);
-    }
+    await Promise.all([
+      created(ENVOY_MAILBOXES_STREAM, deadline, () =>
+        jsm.streams.add(mailboxesConfig(randomId128()))
+      ),
+      created(NOTIFICATIONS_STREAM, deadline, () =>
+        jsm.streams.add({
+          name: NOTIFICATIONS_STREAM,
+          subjects: [...SENDS],
+          num_replicas: CLUSTER_SERVERS,
+          ...(options.notificationsMaxMsgSize === undefined
+            ? {}
+            : { max_msg_size: options.notificationsMaxMsgSize }),
+        })
+      ),
+      ...[ENVOY_POSITIONS_BUCKET, ENVOY_PRESENCE_BUCKET].map((bucket) =>
+        created(bucket, deadline, () => kvm.create(bucket, { replicas: CLUSTER_SERVERS }))
+      ),
+    ]);
+    await Promise.all(
+      [
+        ENVOY_MAILBOXES_STREAM,
+        NOTIFICATIONS_STREAM,
+        kvStream(ENVOY_POSITIONS_BUCKET),
+        kvStream(ENVOY_PRESENCE_BUCKET),
+      ].map((stream) => serving(stream, deadline))
+    );
     await positionsServing(deadline);
   }
 
@@ -1071,21 +1079,6 @@ export function nativeCluster(directory: string, options: NativeClusterOptions):
     },
     async mailboxStreamId() {
       return (await mailboxesState(await manager(timeLeft()))).identity;
-    },
-    async log(index, deadline) {
-      checkIndex(index);
-      if (mode === "native") return readFileSync(join(root, `n${index}`, "server.log"), "utf-8");
-      const { stdout } = await docker(
-        deadline,
-        "the log read's",
-        "exec",
-        name,
-        "cat",
-        `/data/n${index}.log`
-      ).catch((error: unknown) => {
-        throw new Error(`${label(index)}: its log read failed: ${reason(error)}`);
-      });
-      return stdout;
     },
   };
 }

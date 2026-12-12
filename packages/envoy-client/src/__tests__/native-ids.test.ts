@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   agentSubject,
   buildServiceFrame,
@@ -12,6 +12,7 @@ import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { headers, type NatsConnection } from "@nats-io/nats-core";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
+  NOTIFICATIONS_STREAM,
   nativeCluster,
   nativeClusterEnabled,
   useNativeClusterDirectory,
@@ -20,13 +21,14 @@ import { drivenClock } from "../../test/native/driven-clock";
 import { IDENTITY_I, OWN_MAILBOX, sessionCopyHeaders } from "../../test/native/frame-builders";
 import { hostStandIn } from "../../test/native/host-stand-in";
 import {
+  clusterHooks,
   envelopeBody,
   notificationsOn,
   PROJECT,
+  START_MS,
   sessionUser,
   startSession,
 } from "../../test/native/session-harness";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
 import { CatchupClient } from "../native/catchup-client";
 import { nativePeriods } from "../native/clock";
 import { cryptoRandomBytes, type RandomBytes, type RandomId128, randomId128 } from "../native/ids";
@@ -74,11 +76,11 @@ test("the contracts take an id as a catch-up request id, a publication id and a 
   expect(decoded?.ok && decoded.value.catchup_request_id).toBe(id);
 });
 
-// libs-v-ids-ts on the three-server cluster with the catch-up stand-in: a test session takes
-// first the ids a predicting library would give session A, and A's sends and catch-up requests
-// are still stored and served under their own. No case publishes a catch-up request into a
-// stream: the stand-in keeps each request it serves in memory, under the key the catch-up service
-// stores it under. Run it alone:
+// Ids no session can take, on the three-server cluster with the catch-up stand-in: a test session
+// takes first the ids a predicting library would give session A, and A's sends and catch-up
+// requests are still stored and served under their own. No case publishes a catch-up request into
+// a stream: the stand-in keeps each request it serves in memory, under the key the catch-up
+// service stores it under. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-ids.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -90,9 +92,6 @@ const A_CATCHUP = sessionUser("sess-ids-a-catchup");
 const A_DRAWS = sessionUser("sess-ids-a-draws");
 /** The test session. */
 const TAKER = sessionUser("sess-ids-taker");
-
-const CLOSE_MS = 5_000;
-const START_MS = 1_800_000_000_000;
 
 /** How many of A's coming draws the test session takes: more than A draws between the take and
  *  the catch-up request the row reads, so that request's id is among them. */
@@ -132,39 +131,26 @@ describe.skipIf(!nativeClusterEnabled)("ids no session can take", () => {
   const cluster = nativeCluster(clusterDirectory, {
     sessions: [A_SEND, A_CATCHUP, A_DRAWS, TAKER],
   });
-  const open: NatsConnection[] = [];
   const sessions: NativeSession[] = [];
   const inboxes: ContextInbox[] = [];
   let harness: NatsConnection;
   let catchup: CatchupStandIn;
-  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
-  beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
-    await cluster.start(deadline);
-    const store = async (user: "harness" | "catchup") => {
-      const connection = await cluster.connectStore(user, {
-        timeout: Math.max(1, deadline - performance.now()),
-      });
-      open.push(connection);
-      return connection;
-    };
-    harness = await store("harness");
-    catchup = await catchupStandIn({ connection: await store("catchup") });
-  }, NATS_START_HOOK_MS);
+  const open = clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      catchup = await catchupStandIn({ connection: await store("catchup") });
+    },
+    async close() {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+      await catchup?.close().catch(() => {});
+    },
+  });
 
   afterEach(async () => {
     for (const inbox of inboxes.splice(0)) inbox.close();
     await Promise.all(sessions.splice(0).map((session) => session.close()));
   });
-
-  afterAll(async () => {
-    const deadline = natsHookDeadline(STOP_HOOK_MS);
-    await Promise.all(sessions.splice(0).map((session) => session.close()));
-    await catchup?.close().catch(() => {});
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
-  }, STOP_HOOK_MS);
 
   /** The test session's own catch-up client, on its own context inbox and connection. */
   async function takerClient(): Promise<CatchupClient> {
@@ -201,7 +187,7 @@ describe.skipIf(!nativeClusterEnabled)("ids no session can take", () => {
       headers: block,
       timeout: timeLeft(),
     });
-    expect(ack.json()).toMatchObject({ stream: "ENVOY_NOTIFICATIONS" });
+    expect(ack.json()).toMatchObject({ stream: NOTIFICATIONS_STREAM });
 
     const session = await startSession({ cluster, user: A_SEND, clock, host });
     sessions.push(session);
@@ -235,13 +221,8 @@ describe.skipIf(!nativeClusterEnabled)("ids no session can take", () => {
       random: source.random,
     });
     sessions.push(session);
-    const ofA = (verb: string) =>
-      catchup.requests.filter(
-        (record) =>
-          record.verb === verb && record.sid === A_CATCHUP.sid && record.ctx === A_CATCHUP.ctx
-      );
-    await until("A's first read", () => ofA("catchup").length > 0);
-    const tails = ofA("tail").length;
+    await until("A's first read", () => catchup.requestsOf("catchup", A_CATCHUP).length > 0);
+    const tails = catchup.requestsOf("tail", A_CATCHUP).length;
 
     // The test session takes A's coming ids first, each a tail request of its own context.
     const ids = source.upcoming(TAKEN);
@@ -258,11 +239,13 @@ describe.skipIf(!nativeClusterEnabled)("ids no session can take", () => {
 
     clock.advance(periods.heartbeatMs);
     const [heartbeat] = await until("A's heartbeat tail check", () => {
-      const next = ofA("tail").slice(tails);
+      const next = catchup.requestsOf("tail", A_CATCHUP).slice(tails);
       return next.length > 0 && next;
     });
     const id = heartbeat?.request?.request_id ?? "";
     expect(ids).toContain(id);
+    // A stand-in made with `storeKey: "request_id"`, the failing control, keeps a request under
+    // its request id alone, so A's request is a duplicate of the test session's and this fails.
     expect(heartbeat?.duplicateOf).toBeUndefined();
     expect(catchup.stored.filter((request) => request.requestId === id)).toEqual([
       { verb: "tail", sid: TAKER.sid, ctx: TAKER.ctx, requestId: id },

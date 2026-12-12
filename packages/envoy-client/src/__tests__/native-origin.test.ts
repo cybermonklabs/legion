@@ -3,12 +3,13 @@ import {
   AGENT_INPUT_REFUSED,
   type AgentInputRefusalCase,
   agentInputSubject,
+  agentSubject,
   buildFanoutCopyHeader,
   msgIdPublicationId,
   type NativeHeaders,
 } from "@legion/contracts";
 import {
-  activate,
+  activatedMachine,
   CONTEXT_CAP,
   CTX,
   catchupFrame,
@@ -19,42 +20,25 @@ import {
   OTHER_SID,
   OWN_MAILBOX,
   REQUEST_A,
-  ROLE_MAILBOX,
   republished,
   roleCopyHeaders,
   roleFrame,
   SID,
   sessionCopyHeaders,
 } from "../../test/native/frame-builders";
-import { type AcceptedCopy, FrameAcceptance, isAcceptedCopy } from "../native/frame-acceptance";
+import {
+  type AcceptedCopy,
+  type FrameAcceptance,
+  isAcceptedCopy,
+} from "../native/frame-acceptance";
 import { type CopyOrigin, copyOrigin } from "../native/origin";
 
-// The agent-input cases of libs-v-protocol at the unit level: each copy passes the frame-acceptance
-// rule first, and its origin comes from the accepted frame's headers alone.
+// The origin the library verifies for an agent-input family copy, at the unit level: each copy
+// passes the frame-acceptance rule first, and its origin comes from the accepted frame's headers
+// alone.
 
-const TAIL = "d".repeat(32);
 const TOKEN = "infra";
 const FAMILY = agentInputSubject(TOKEN, SID, "instruction");
-
-/** A machine that holds identity I and the role mailbox. */
-function holding(): FrameAcceptance {
-  const m = new FrameAcceptance({
-    session: SID,
-    context: CTX,
-    position: { mailboxStreamId: IDENTITY_I, seq: 10n },
-    bound: { frames: 64, bytes: 1 << 20 },
-    heldRole: (mailbox) => mailbox === ROLE_MAILBOX,
-  });
-  m.connected();
-  m.tailSent(TAIL);
-  m.tailAnswered(TAIL, {
-    mailbox_stream_id: IDENTITY_I,
-    tail_seq: 50,
-    tail_at: "2026-12-12T00:00:00Z",
-  });
-  activate(m, 10n);
-  return m;
-}
 
 function acceptedCopy(
   m: FrameAcceptance,
@@ -74,7 +58,7 @@ function acceptedCopy(
 function ownCopyOrigin(originSubject: string, originProject = "INFRA"): CopyOrigin {
   return copyOrigin(
     acceptedCopy(
-      holding(),
+      activatedMachine(),
       republished(sessionCopyHeaders(11n, { originSubject, originProject }), 11n, 10n)
     )
   );
@@ -102,7 +86,7 @@ describe("the verified origin of an accepted copy", () => {
   });
 
   test("a peer message whose body names an instruction is ordinary input with the origin fan-out stored, whatever its body says", () => {
-    const source = "notifications.agent.INFRA.sess-native-a";
+    const source = agentSubject("INFRA", SID);
     const stored = buildFanoutCopyHeader({
       sourceSubject: source,
       sourceStreamId: "f".repeat(32),
@@ -118,21 +102,23 @@ describe("the verified origin of an accepted copy", () => {
       fenceSeq: 11n,
     });
     const body = new TextEncoder().encode(JSON.stringify({ kind: "instruction", subject: FAMILY }));
-    expect(copyOrigin(acceptedCopy(holding(), republished(stored, 11n, 10n), body))).toEqual({
+    expect(
+      copyOrigin(acceptedCopy(activatedMachine(), republished(stored, 11n, 10n), body))
+    ).toEqual({
       origin: { subject: source, project: "INFRA" },
     });
   });
 
   test("a family copy in a held role's mailbox is refused", () => {
     const copy = acceptedCopy(
-      holding(),
+      activatedMachine(),
       roleFrame(roleCopyHeaders(10n, { originSubject: FAMILY }), 11n)
     );
     expect(copyOrigin(copy)).toEqual(refused("role_mailbox"));
   });
 
   test("a family copy for another session in a predecessor's mailbox is refused", () => {
-    const m = holding();
+    const m = activatedMachine();
     m.setPredecessorMailboxes([{ session: OTHER_SID, context: OTHER_CTX }]);
     m.catchupSent(REQUEST_A, 0n);
     const originSubject = agentInputSubject(TOKEN, OTHER_SID, "instruction");

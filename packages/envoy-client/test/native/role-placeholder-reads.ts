@@ -3,10 +3,10 @@ import type { RoleStandIn } from "./role-stand-in";
 
 /**
  * The role reads the native session takes from its caller (`NativeRoleReads`), for session `sid`
- * against role stand-ins. A placeholder until the role catch-up request and answer and the claim
- * answer's committed position are declared: no contract names their wire yet, so this asks each
- * stand-in in process, in a form only the two of them know (`RoleStandIn.placeholder`), and puts
- * nothing on NATS. A read of a role no stand-in serves answers `lost`.
+ * against role stand-ins. No contract declares the wire of the role catch-up request and answer or
+ * of the claim answer's committed position, so this asks each stand-in in process, in a form only
+ * the two of them know (`RoleStandIn.placeholder`), and puts nothing on NATS. A read of a role no
+ * stand-in serves answers `lost`.
  */
 export function rolePlaceholderReads(
   sid: string,

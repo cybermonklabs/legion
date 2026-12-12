@@ -25,7 +25,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { DELIVERY_CAPABILITIES, EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
 import { settled, span, until } from "@legion/test-fixtures/wait";
-import { jetstream } from "@nats-io/jetstream";
 import { type KV, Kvm } from "@nats-io/kv";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
@@ -539,7 +538,7 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     child = childStart.session;
     await childStart.started;
     nats = await connect({ servers: [started.natsUrl], name: "session-stall-observer" });
-    claims = await new Kvm(jetstream(nats)).open(ROLE_CLAIM_BUCKET);
+    claims = await new Kvm(nats).open(ROLE_CLAIM_BUCKET);
   });
 
   afterAll(async () => {

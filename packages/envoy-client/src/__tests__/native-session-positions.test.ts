@@ -1,5 +1,6 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
+  agentSubject,
   contextId,
   ENVOY_MAILBOXES_STREAM,
   ENVOY_POSITION_PROTOCOL,
@@ -9,45 +10,46 @@ import {
   envoyLegacyPositionKey,
   envoyNativePositionKey,
   formatNatsTimeStamp,
+  nativePositionKeySubject,
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { jetstream, jetstreamManager } from "@nats-io/jetstream";
+import { jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import { type NatsConnection, PermissionViolationError } from "@nats-io/nats-core";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
   kvDirectGetSubject,
-  kvSubject,
   msgHeaders,
   type NativeSessionUser,
   nativeCluster,
   nativeClusterEnabled,
-  nativeHeaders,
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { drivenClock } from "../../test/native/driven-clock";
-import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
+import { republished } from "../../test/native/frame-builders";
+import { type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
 import {
+  clusterHooks,
   copyHeaders,
   PROJECT,
+  positionWhen,
   readPosition,
-  republishedHeaders,
   requestsAnswered,
   SOURCE_STREAM,
+  START_MS,
   sessionUser,
   startSession,
   storeCopy,
   watchPosition,
 } from "../../test/native/session-harness";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
 import { nativePeriods } from "../native/clock";
 import { cryptoRandomBytes, randomId128 } from "../native/ids";
 import { ContextInbox } from "../native/inbox";
 import { natsPositionStore, PositionKeeper } from "../native/positions";
-import type { NativeSession } from "../native/session";
+import { headerEntries, type NativeSession } from "../native/session";
 
 // The native position record on the three-server cluster: the session account's grant of its
 // position key (its write and its direct get, and no other key), the compare-and-set write, and
@@ -74,16 +76,6 @@ const RETRY = sessionUser("sess-positions-retry");
 const READ_AGAIN = sessionUser("sess-positions-read-again");
 const HELD = sessionUser("sess-positions-held");
 
-const CLOSE_MS = 5_000;
-const START_MS = 1_800_000_000_000;
-
-function shown(host: HostStandIn, sid: string): string[] {
-  return host
-    .events()
-    .filter((event) => event.session === sid && event.item === "copy" && event.step === "effect")
-    .map((event) => event.key);
-}
-
 describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
   const cluster = nativeCluster(clusterDirectory, {
     sessions: [
@@ -101,39 +93,26 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     ],
   });
   const periods = nativePeriods();
-  const open: NatsConnection[] = [];
   const sessions: NativeSession[] = [];
   const inboxes: ContextInbox[] = [];
   let harness: NatsConnection;
   let catchup: CatchupStandIn;
-  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
-  beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
-    await cluster.start(deadline);
-    const store = async (user: "harness" | "catchup") => {
-      const connection = await cluster.connectStore(user, {
-        timeout: Math.max(1, deadline - performance.now()),
-      });
-      open.push(connection);
-      return connection;
-    };
-    harness = await store("harness");
-    catchup = await catchupStandIn({ connection: await store("catchup") });
-  }, NATS_START_HOOK_MS);
+  const open = clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      catchup = await catchupStandIn({ connection: await store("catchup") });
+    },
+    async close() {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+      await catchup?.close().catch(() => {});
+    },
+  });
 
   afterEach(async () => {
     await Promise.all(sessions.splice(0).map((session) => session.close()));
     for (const inbox of inboxes.splice(0)) inbox.close();
   });
-
-  afterAll(async () => {
-    const deadline = natsHookDeadline(STOP_HOOK_MS);
-    await Promise.all(sessions.splice(0).map((session) => session.close()));
-    await catchup?.close().catch(() => {});
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
-  }, STOP_HOOK_MS);
 
   async function begin(user: NativeSessionUser, host?: HostStandIn) {
     const clock = drivenClock(START_MS);
@@ -141,12 +120,6 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     const session = await startSession({ cluster, user, clock, host: stand, periods });
     sessions.push(session);
     return { clock, host: stand, session };
-  }
-
-  function requests(verb: string, user: NativeSessionUser) {
-    return catchup.requests.filter(
-      (record) => record.verb === verb && record.sid === user.sid && record.ctx === user.ctx
-    );
   }
 
   /** A session account connection of `user` and the permission refusals the server sends it. */
@@ -162,18 +135,6 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       }
     })();
     return { connection, refusals };
-  }
-
-  /** The position the store account holds for `user`, once `ready` holds of it. */
-  function positionWhen(
-    user: NativeSessionUser,
-    what: string,
-    ready: (p: EnvoyNativePosition) => boolean
-  ) {
-    return until(what, async () => {
-      const read = await readPosition(harness, user);
-      return read !== undefined && ready(read.position) ? read.position : undefined;
-    });
   }
 
   test("the server refuses a session user's position write to another session's key", async () => {
@@ -204,9 +165,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     const refused = await until("the server's refusal of the write", () =>
       refusals.find((refusal) => refusal.operation === "publish")
     );
-    expect(refused.subject).toBe(
-      kvSubject(ENVOY_POSITIONS_BUCKET, envoyNativePositionKey(OTHER.sid, OTHER.ctx))
-    );
+    expect(refused.subject).toBe(nativePositionKeySubject(OTHER.sid, OTHER.ctx));
     // The write gets no acknowledgement, and fails once its wait has passed.
     clock.advance(periods.requestTimeoutMs);
     await expect(written).rejects.toThrow("no acknowledgement");
@@ -277,7 +236,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       outcome: "handled",
       repeats: 4,
     };
-    const kv = await new Kvm(jetstream(harness)).open(ENVOY_POSITIONS_BUCKET);
+    const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
     const revision = await kv.put(
       envoyNativePositionKey(KEEPER.sid, KEEPER.ctx),
       encodeEnvoyNativePosition(stored)
@@ -310,7 +269,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       const { clock, host, session } = await begin(DUPLICATE);
       // The first read activates the context and writes what it accounted for; the copy then
       // comes live, so its handled write is the position's last before the duplicate.
-      await until("the first read", () => requests("catchup", DUPLICATE).length > 0);
+      await until("the first read", () => catchup.requestsOf("catchup", DUPLICATE).length > 0);
       await requestsAnswered(clock, periods);
       const copy = await storeCopy(cluster, harness, DUPLICATE, { label: "once" });
       await until("the copy handled", () => shown(host, DUPLICATE.sid).length === 1);
@@ -323,10 +282,8 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       const message = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, { seq: copy.seq });
       harness.publish(sessionLiveSubject(DUPLICATE.sid, DUPLICATE.ctx), copy.envelope, {
         headers: msgHeaders(
-          republishedHeaders(nativeHeaders(message?.header), {
+          republished(headerEntries(message?.header), BigInt(copy.seq), BigInt(copy.previous), {
             mailbox: sessionMailboxSubject(DUPLICATE.sid, DUPLICATE.ctx),
-            seq: BigInt(copy.seq),
-            last: BigInt(copy.previous),
           })
         ),
       });
@@ -344,9 +301,9 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     }
   });
 
-  // libs-v-merged-view-ts, "a fully accounted read ... sets accounted_seq to L and accounted_at to
-  // the returned time" and "two fully accounted reads within an hour write the watermark once",
-  // through the keeper and the position key: the watermark is a write of its own, outcome
+  // A fully accounted read sets accounted_seq to its tail and accounted_at to the time the
+  // catch-up service returned, and two fully accounted reads within an hour write the watermark
+  // once, through the keeper and the position key: the watermark is a write of its own, outcome
   // accounted, that keeps the position, the source and repeats.
   test("a watermark the session accounted for is a write of its own, outcome accounted, that keeps the position and the source; a second within the hour writes nothing", async () => {
     const { connection } = await sessionConnection(HELD);
@@ -422,7 +379,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       await host.handle({
         session: AHEAD.sid,
         publicationDigest: digest,
-        origin: { subject: `notifications.agent.${PROJECT}.${AHEAD.sid}`, project: PROJECT },
+        origin: { subject: agentSubject(PROJECT, AHEAD.sid), project: PROJECT },
         envelope: new Uint8Array(),
         mailbox: {
           subject: sessionMailboxSubject(AHEAD.sid, AHEAD.ctx),
@@ -523,6 +480,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     );
     await settled("the retried registration's write", keeper.commit(registration));
     const retried = await positionWhen(
+      harness,
       RETRY,
       "the retried registration's position",
       (p) => p.outcome === "registered" && p.mailbox_seq === 6
@@ -538,6 +496,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       keeper.commit({ ...registration, registrationSeq: 5 })
     );
     const renewed = await positionWhen(
+      harness,
       RETRY,
       "the new registration's position",
       (p) => p.registration_seq === 5
@@ -590,7 +549,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
       clock.advance(periods.heartbeatMs);
       await until(
         "the context registered again",
-        () => requests("register", REGISTER).length === 2
+        () => catchup.requestsOf("register", REGISTER).length === 2
       );
       const again = await until("the registration's write", () =>
         watch.writes.find(
@@ -677,6 +636,7 @@ describe.skipIf(!nativeClusterEnabled)("the native position record", () => {
     const old = await storeCopy(cluster, harness, VOIDED, { label: "old" });
     const { host } = await begin(VOIDED);
     const before = await positionWhen(
+      harness,
       VOIDED,
       "the old copy's position and watermark",
       (p) => p.mailbox_seq === old.seq && p.accounted_at !== undefined

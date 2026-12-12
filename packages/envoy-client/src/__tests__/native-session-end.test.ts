@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   decodeCatchup,
   sessionReplyPrefix,
@@ -19,8 +19,7 @@ import {
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { hostStandIn } from "../../test/native/host-stand-in";
-import { startSession, TOKEN } from "../../test/native/session-harness";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
+import { clusterHooks, START_MS, startSession, TOKEN } from "../../test/native/session-harness";
 import { startStallProxy } from "../../test/stall-proxy";
 import { CatchupClient } from "../native/catchup-client";
 import { nativePeriods } from "../native/clock";
@@ -29,11 +28,11 @@ import { ContextInbox } from "../native/inbox";
 import type { NativeSession } from "../native/session";
 import { endNativeSession } from "../native/session-end";
 
-// libs-v-send-dial-ts's session-end cases on the three-server cluster with the catch-up stand-in:
-// one operation retires every context of a session at once, reports each answer with its send
-// and answer time on the injected clock, the retried ones included, and then closes each
-// context's connection; a suspension retires nothing; and once the end has begun, no tail answer
-// or reconnect registers a context again. Every period is on a clock the row drives. Run it alone:
+// The end of a native session on the three-server cluster with the catch-up stand-in: one
+// operation retires every context of a session at once, reports each answer with its send and
+// answer time on the injected clock, the retried ones included, and then closes each context's
+// connection; a suspension retires nothing; and once the end has begun, no tail answer or
+// reconnect registers a context again. Every period is on a clock the row drives. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-end.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -62,9 +61,6 @@ const FAILED = contextsOf("sess-end-failed", 2);
 const SUSPENDED = contextsOf("sess-end-suspended", 1);
 const QUIET = contextsOf("sess-end-quiet", 2);
 const RUNNING = contextsOf("sess-end-running", 2);
-
-const CLOSE_MS = 5_000;
-const START_MS = 1_800_000_000_000;
 
 /** A heartbeat the rows move the clock to; the presence falls far past every move. */
 const periods = nativePeriods({ heartbeatMs: 60_000, presenceMs: 24 * 60 * 60 * 1000 });
@@ -145,21 +141,19 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
       (context) => context.user
     ),
   });
-  const open: NatsConnection[] = [];
   const sessions: NativeSession[] = [];
   const inboxes: ContextInbox[] = [];
   let catchup: CatchupStandIn;
-  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
-  beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
-    await cluster.start(deadline);
-    const connection = await cluster.connectStore("catchup", {
-      timeout: Math.max(1, deadline - performance.now()),
-    });
-    open.push(connection);
-    catchup = await catchupStandIn({ connection });
-  }, NATS_START_HOOK_MS);
+  const open = clusterHooks(cluster, {
+    async ready(store) {
+      catchup = await catchupStandIn({ connection: await store("catchup") });
+    },
+    async close() {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+      await catchup?.close().catch(() => {});
+    },
+  });
 
   afterEach(async () => {
     for (const inbox of inboxes.splice(0)) inbox.close();
@@ -168,20 +162,6 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     catchup.release();
     await Promise.all(sessions.splice(0).map((session) => session.close()));
   });
-
-  afterAll(async () => {
-    const deadline = natsHookDeadline(STOP_HOOK_MS);
-    await Promise.all(sessions.splice(0).map((session) => session.close()));
-    await catchup?.close().catch(() => {});
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
-  }, STOP_HOOK_MS);
-
-  function requests(verb: string, user: NativeSessionUser) {
-    return catchup.requests.filter(
-      (record) => record.verb === verb && record.sid === user.sid && record.ctx === user.ctx
-    );
-  }
 
   /** Starts every context of `contexts` on `clock`, each traced, and waits until each has
    *  registered and its first read was answered. */
@@ -211,7 +191,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
       traces.push(trace);
     }
     for (const { user } of contexts) {
-      await until("the context's first read", () => requests("catchup", user).length > 0);
+      await until("the context's first read", () => catchup.requestsOf("catchup", user).length > 0);
     }
     return { sessions: started, traces };
   }
@@ -251,7 +231,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     catchup.hold("retire", 3);
     const ending = endNativeSession(every(contexts));
     await until("the three retirements", () =>
-      ALL.every(({ user }) => requests("retire", user).length === 1)
+      ALL.every(({ user }) => catchup.requestsOf("retire", user).length === 1)
     );
     for (const trace of traces) expect(trace.connection().isClosed()).toBe(false);
     clock.advance(500);
@@ -264,7 +244,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
         attempts: [
           {
             type: "answer",
-            requestId: requests("retire", user)[0]?.request?.request_id,
+            requestId: catchup.requestsOf("retire", user)[0]?.request?.request_id,
             sentAt: START_MS,
             answeredAt: START_MS + 500,
             reply: { result: { record_seq: expect.any(Number) } },
@@ -285,7 +265,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     catchup.refuse("retire", { code: "unavailable", retry_after_ms: 1_000 });
     const ending = endNativeSession(every(contexts));
     await until("both retirements", () =>
-      RETRIED.every(({ user }) => requests("retire", user).length === 1)
+      RETRIED.every(({ user }) => catchup.requestsOf("retire", user).length === 1)
     );
     await until("the wait before the retry", () =>
       clock.pending().some((timer) => timer.ms === 1_000)
@@ -320,7 +300,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
       RETRIED.find((context) => context.user.ctx === retried?.context)?.user,
       "the retried context"
     );
-    expect(requests("retire", user).map((record) => record.request?.request_id)).toEqual([
+    expect(catchup.requestsOf("retire", user).map((record) => record.request?.request_id)).toEqual([
       requestId,
       requestId,
     ]);
@@ -378,7 +358,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
       type: "answer",
       value: { result: expect.objectContaining({ tail_seq: expect.any(Number) }) },
     });
-    expect(requests("retire", user)).toEqual([]);
+    expect(catchup.requestsOf("retire", user)).toEqual([]);
   });
 
   test("ending a session while one retirement's answer is held and another has completed, with a retired and an unknown tail answer and a reconnect's recovery still pending, sends no registration during or after the end, and then closes the connections", async () => {
@@ -398,7 +378,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     catchup.tailState(first.user.sid, first.user.ctx, { state: "retired", retirementSeq: 7 });
     catchup.tailState(second.user.sid, second.user.ctx, { state: "unknown" });
     catchup.hold("tail", 3);
-    const tails = (user: NativeSessionUser) => requests("tail", user).length;
+    const tails = (user: NativeSessionUser) => catchup.requestsOf("tail", user).length;
     const firstTails = tails(first.user);
     const secondTails = tails(second.user);
     clock.advance(periods.heartbeatMs);
@@ -414,7 +394,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     const publishedBefore = [firstTrace.published.length, secondTrace.published.length];
     const ending = endNativeSession(every(contexts));
     await until("both retirements", () =>
-      QUIET.every(({ user }) => requests("retire", user).length === 1)
+      QUIET.every(({ user }) => catchup.requestsOf("retire", user).length === 1)
     );
     const firstAnswers = firstTrace.inbound.filter(isTailAnswer).length;
     const secondAnswers = secondTrace.inbound.filter(isTailAnswer).length;
@@ -438,7 +418,7 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
       expect(trace.published.slice(publishedBefore[index])).toEqual([
         sessionServiceSubject("retire", user.sid, user.ctx),
       ]);
-      expect(requests("register", user)).toHaveLength(1);
+      expect(catchup.requestsOf("register", user)).toHaveLength(1);
     }
   });
 
@@ -451,7 +431,10 @@ describe.skipIf(!nativeClusterEnabled)("the end of a native session", () => {
     catchup.tailState(second.user.sid, second.user.ctx, { state: "unknown" });
     clock.advance(periods.heartbeatMs);
     for (const { user } of RUNNING) {
-      await until("the context registered again", () => requests("register", user).length === 2);
+      await until(
+        "the context registered again",
+        () => catchup.requestsOf("register", user).length === 2
+      );
     }
   });
 });

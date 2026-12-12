@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { agentSubject } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
@@ -12,24 +12,25 @@ import {
 import { drivenClock } from "../../test/native/driven-clock";
 import { hostStandIn } from "../../test/native/host-stand-in";
 import {
+  clusterHooks,
   envelopeBody,
   notificationsOn,
   PROJECT,
+  START_MS,
   sessionUser,
   startSession,
 } from "../../test/native/session-harness";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
 import { nativePeriods } from "../native/clock";
 import { randomId128 } from "../native/ids";
 import type { PreparedSendResult } from "../native/publish";
 import type { NativeSession } from "../native/session";
 
-// The send cases of libs-v-restore-move: a send whose body cannot be delivered fails to its
+// A native send that cannot be delivered: a send whose body no recipient can read fails to its
 // sender, no empty message reaches a recipient, and a send above the source admission limit
 // (ENVOY_NOTIFICATIONS' `max_msg_size`) gets the too-large refusal. One rated session sends
-// through the three-server cluster, whose ENVOY_NOTIFICATIONS takes at most SOURCE_LIMIT bytes, with
-// the catch-up stand-in; a recipient's direct mail subject is read back from the stream. Run it
-// alone:
+// through the three-server cluster, whose ENVOY_NOTIFICATIONS takes at most SOURCE_LIMIT bytes,
+// with the catch-up stand-in; a recipient's direct mail subject is read back from the stream. Run
+// it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-send-refusal.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -43,9 +44,6 @@ const SOURCE_LIMIT = 4_096;
 /** nats-server's max payload when its configuration names none: 1 MiB. */
 const SERVER_MAX_PAYLOAD = 1024 * 1024;
 
-const CLOSE_MS = 5_000;
-const START_MS = 1_800_000_000_000;
-
 /** A recipient's direct mail subject of its own, so each row reads only its own sends. */
 function recipientSubject(): string {
   return agentSubject(PROJECT, `sess-refusal-to-${randomId128().slice(0, 12)}`);
@@ -56,38 +54,25 @@ describe.skipIf(!nativeClusterEnabled)("a native send that cannot be delivered",
     sessions: [SENDER],
     notificationsMaxMsgSize: SOURCE_LIMIT,
   });
-  const open: NatsConnection[] = [];
   let harness: NatsConnection;
   let catchup: CatchupStandIn;
   let session: NativeSession | undefined;
-  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
-  beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
-    await cluster.start(deadline);
-    const store = async (user: "harness" | "catchup") => {
-      const connection = await cluster.connectStore(user, {
-        timeout: Math.max(1, deadline - performance.now()),
-      });
-      open.push(connection);
-      return connection;
-    };
-    harness = await store("harness");
-    catchup = await catchupStandIn({ connection: await store("catchup") });
-  }, NATS_START_HOOK_MS);
+  clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      catchup = await catchupStandIn({ connection: await store("catchup") });
+    },
+    async close() {
+      await session?.close();
+      await catchup?.close().catch(() => {});
+    },
+  });
 
   afterEach(async () => {
     await session?.close();
     session = undefined;
   });
-
-  afterAll(async () => {
-    const deadline = natsHookDeadline(STOP_HOOK_MS);
-    await session?.close();
-    await catchup?.close().catch(() => {});
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
-  }, STOP_HOOK_MS);
 
   /** The sending session, rated, so a send that reaches its publish reserves first. */
   async function sender(): Promise<NativeSession> {

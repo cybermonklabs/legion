@@ -260,7 +260,6 @@ describe("a failed dial's line holds no part of the server", () => {
     expect(line).toBe(
       "could not connect to NATS at the server ENVOY_NATS_URL names presenting no credential: 'servers' node client doesn't support websockets, use the 'wsconnect' function instead"
     );
-    for (const secret of secrets) expect(line.toLowerCase()).not.toContain(secret.toLowerCase());
   });
 });
 

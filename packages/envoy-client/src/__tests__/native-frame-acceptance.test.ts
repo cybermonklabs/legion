@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
   type CatchupFramesResult,
-  type CatchupTailResult,
   FANOUT_COPY_TTL,
   FRAME_REFUSAL_REASONS,
   headerBlockBytes,
@@ -10,6 +9,7 @@ import {
   type NativeHeaders,
   SESSION_CONTEXTS_HEADER,
 } from "@legion/contracts";
+import { NOTIFICATIONS_STREAM } from "../../test/native/cluster";
 import {
   activate,
   CTX,
@@ -36,6 +36,9 @@ import {
   SIBLING_MAILBOX,
   SID,
   sessionCopyHeaders,
+  TAIL_0,
+  TAIL_1,
+  tail,
 } from "../../test/native/frame-builders";
 import {
   FRAME_DROP_REASONS,
@@ -45,12 +48,11 @@ import {
   type FrameDropReason,
 } from "../native/frame-acceptance";
 
-// The unit cases of the frame-acceptance rule: libs-v-frame-identity's six cases and the frame
-// cases of libs-v-protocol, each driven through the state machine alone, with frames the
-// contracts' builders made. Each row reads the decisions in order, as the session acts on them.
+// The frame-acceptance rule at the unit level, each case driven through the state machine alone
+// with frames the contracts' builders made: which live messages are frames of a readable mailbox,
+// the mailbox stream's identity a frame is taken under, a held role's frames, catch-up chains and
+// the live buffer. Each row reads the decisions in order, as the session acts on them.
 
-const TAIL_0 = "d".repeat(32);
-const TAIL_1 = "e".repeat(32);
 const TAIL_2 = "9".repeat(32);
 
 function machine(input: Partial<FrameAcceptanceInput> = {}): FrameAcceptance {
@@ -66,10 +68,6 @@ function machine(input: Partial<FrameAcceptanceInput> = {}): FrameAcceptance {
 
 /** A context that holds the role of ROLE_MAILBOX. */
 const HOLDS_ROLE = { heldRole: (mailbox: string) => mailbox === ROLE_MAILBOX };
-
-function tail(identity: string): CatchupTailResult {
-  return { mailbox_stream_id: identity, tail_seq: 100, tail_at: "2026-12-12T00:00:00Z" };
-}
 
 function answer(lastFrameSeq: number): CatchupFramesResult {
   return { ...tail(IDENTITY_I), last_frame_seq: lastFrameSeq, gap: null, bound_ended: false };
@@ -154,7 +152,7 @@ describe("a live message that is no frame of a readable mailbox", () => {
     expect(genuine).toContainEqual([NATS_TTL_HEADER, FANOUT_COPY_TTL]);
     expect(said(m.receive(live(genuine)))).toEqual(["deliver republished 11"]);
     const wrongStream = republished(sessionCopyHeaders(12n), 12n, 11n, {
-      stream: "ENVOY_NOTIFICATIONS",
+      stream: NOTIFICATIONS_STREAM,
     });
     expect(said(m.receive(live(wrongStream)))).toEqual(["drop wrong_stream Nats-Stream"]);
     expect(counted(m)).toEqual({ wrong_stream: 1 });
@@ -166,7 +164,7 @@ describe("a live message that is no frame of a readable mailbox", () => {
     m.catchupSent(REQUEST_A, 10n);
     const withTtl: NativeHeaders = [
       ...catchupFrame(sessionCopyHeaders(11n), 11n, 10n),
-      [NATS_TTL_HEADER, "72h"],
+      [NATS_TTL_HEADER, FANOUT_COPY_TTL],
     ];
     expect(said(m.receive(live(withTtl)))).toEqual(["drop forbidden_header Nats-TTL"]);
     expect(counted(m)).toEqual({ forbidden_header: 1 });
@@ -536,5 +534,4 @@ describe("the live buffer", () => {
 test("every drop reason has a counter that starts at zero", () => {
   expect(Object.keys(machine().counters()).sort()).toEqual([...FRAME_DROP_REASONS].sort());
   expect(Object.values(machine().counters()).every((n) => n === 0)).toBe(true);
-  expect(envelope(1n).byteLength).toBeGreaterThan(0);
 });

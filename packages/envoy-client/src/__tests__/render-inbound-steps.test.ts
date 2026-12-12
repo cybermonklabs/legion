@@ -961,8 +961,26 @@ describe("dispatchEventCard", () => {
     expect(card.reply).toEqual({
       command: "dispatch message --body ... --in-reply-to 11111111-1111-4111-8111-111111111111",
     });
-    expect(card.actor).toEqual(frame.event.actor);
+    expect(card.actor).toEqual({ kind: "user", id: "alice" });
     expect(card.inReplyTo).toBeUndefined();
+  });
+
+  test("the card names the actor with its session's origin cut to the title, and the host gets the actor whole", () => {
+    const actor = {
+      kind: "session",
+      id: "ses_a",
+      origin: { session_title: "Fix the widget build", host: "omp", machine: "m-1", pane: "%3" },
+    };
+    const frame = eventFrame(wireEvent("comment.created", { id: "c-1", body: "Done." }, { actor }));
+
+    const card = dispatchEventCard(frame, context({ topic: own }, own));
+
+    expect(card.card.actor).toEqual({
+      kind: "session",
+      id: "ses_a",
+      origin: { session_title: "Fix the widget build" },
+    });
+    expect(card.actor).toEqual(actor);
   });
 
   test("a correlated answer names its ask by ref through re: alone, and the card says the answer named the session", () => {

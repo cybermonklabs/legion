@@ -23,10 +23,10 @@ import {
 
 // The native position's rule and its keeper with no NATS: the outcome each event writes, by the
 // rule a write that handles nothing follows (outcome `accounted`), and the keeper's writes of it
-// on a store in memory and a driven clock. The watermark cases of libs-v-merged-view-ts that the
-// rule alone decides are here; the rows that read them through a session on real NATS are in
-// native-merged-view-scope.test.ts, native-session-positions.test.ts and
-// native-session-clocks.test.ts. Run it alone: `bun test src/__tests__/native-position-rule.test.ts`.
+// on a store in memory and a driven clock. The watermark cases the rule alone decides are here;
+// the rows that read them through a session on real NATS are in native-merged-view-scope.test.ts,
+// native-session-positions.test.ts and native-session-clocks.test.ts. Run it alone:
+// `bun test src/__tests__/native-position-rule.test.ts`.
 
 const SID = "sess-position-rule";
 const SUBJECT = sessionMailboxSubject(SID, contextId(SID, "session", false, []));
@@ -93,9 +93,9 @@ function memoryStore(): NativePositionStore & { readonly writes: EnvoyNativePosi
 }
 
 describe("a write that handles nothing", () => {
-  // libs-v-merged-view-ts, "a fully accounted read ... sets accounted_seq to L and accounted_at to
-  // the returned time": the watermark is a write of its own, outcome accounted, that moves the
-  // watermark alone and keeps the source and repeats.
+  // A fully accounted read sets accounted_seq to its tail and accounted_at to the time the
+  // catch-up service returned: the watermark is a write of its own, outcome accounted, that moves
+  // the watermark alone and keeps the source and repeats.
   test("a watermark under the identity the position counts in is written as accounted and moves the watermark alone", () => {
     const handled = after(identity, registration, own, duplicate);
     const moved = watermark(9, START_MS);
@@ -132,10 +132,9 @@ describe("a write that handles nothing", () => {
     expect(applyPositionEvent(accounted, duplicate)).toEqual({ ...accounted, repeats: 1 });
   });
 
-  // libs-v-merged-view-ts, a read whose last copies the merged view excludes: before the
-  // activation point the read's tail moves read_seq past them, and so past mailbox_seq, which
-  // stays (the contracts' vector "an accounted position past a copy the merged view excludes,
-  // before activation").
+  // A read whose last copies the merged view excludes: before the activation point the read's
+  // tail moves read_seq past them, and so past mailbox_seq, which stays (the contracts' vector
+  // "an accounted position past a copy the merged view excludes, before activation").
   test("a merged read that ended before the activation point moves read_seq to its tail as accounted, keeping mailbox_seq and the source", () => {
     const handled = after(identity, registration, sibling);
     const read: Extract<PositionEvent, { readonly type: "read" }> = {
@@ -185,7 +184,6 @@ describe("a write that handles nothing", () => {
     }
   });
 
-  // libs-v-merged-view-ts, "a new mailbox_stream_id voids it".
   test("a new mailbox_stream_id voids the watermark with mailbox_seq and read_seq", () => {
     const moved = after(identity, registration, own, watermark(9, START_MS));
     const voided = applyPositionEvent(moved, { type: "identity", mailboxStreamId: REPLACED });
@@ -208,7 +206,7 @@ describe("the position keeper", () => {
     return { clock, periods, store, keeper };
   }
 
-  // libs-v-merged-view-ts, "two fully accounted reads within an hour write the watermark once".
+  // Two fully accounted reads within an hour write the watermark once.
   test("writes a watermark by itself as accounted, at most once in watermarkMinIntervalMs of the injected clock", async () => {
     const { clock, periods, store, keeper } = await registered();
     expect(keeper.offerWatermark(MAILBOX, 9, at(START_MS))).toBe(true);

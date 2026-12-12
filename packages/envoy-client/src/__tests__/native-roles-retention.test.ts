@@ -1,9 +1,10 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   gapDigest,
   gapRangeDigest,
   msgIdPublicationId,
   publicationDigest,
+  roleSubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -20,33 +21,36 @@ import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { gapKey, type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
 import { rolePlaceholderReads } from "../../test/native/role-placeholder-reads";
 import {
-  type RoleRemovalKind,
   type RoleStandIn,
   roleStandIn,
   type StoredRoleItem,
 } from "../../test/native/role-stand-in";
 import {
+  clusterHooks,
   PROJECT,
   readPosition,
+  START_MS,
   sessionUser,
   startSession,
   storeCopy,
 } from "../../test/native/session-harness";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
 import { type StallProxy, startStallProxy } from "../../test/stall-proxy";
 import { nativePeriods } from "../native/clock";
-import type { HandleOutcome, NativeHost } from "../native/host";
+import type { HandleOutcome, NativeHost, RoleGapKind } from "../native/host";
 import { randomId128 } from "../native/ids";
 import type { RoleEpochPair } from "../native/roles";
 import type { NativeSession } from "../native/session";
 
-// libs-v-role-retention's nine cases, and the position-40 run of case 3, on the three-server
-// cluster with the catch-up stand-in, a role-service stand-in built on the contracts' frame builder
-// that also serves the lease read, and a host whose durable record keeps handled messages and
-// reported gaps apart. Each case names its committed role position by the copies its role stand-in
-// stores: "10" is the copy stored first, which the project's position names, and so on. The role
-// catch-up read and the committed-position read go through the rig's placeholder
-// (role-placeholder-reads.ts). Run it alone:
+// The native session's role mailboxes on the three-server cluster: a gap of a role message,
+// decided or owed across a reconnect, reaches the host once before the copy after it; a receipt is
+// sent again after a retry, a lost answer or a reconnect, and a refusal for an old epoch pair ends
+// its queue; a retention descriptor reaches the host as one range gap; and a restored stream takes
+// the stream_replaced path first. It runs with the catch-up stand-in, a role-service stand-in built
+// on the contracts' frame builder that also serves the lease read, and a host whose durable record
+// keeps handled messages and reported gaps apart. Each case names its committed role position by
+// the copies its role stand-in stores: "10" is the copy stored first, which the project's position
+// names, and so on. The role catch-up read and the committed-position read go through the rig's
+// placeholder (role-placeholder-reads.ts). Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-roles-retention.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -57,7 +61,7 @@ const TWO = {
   expired: sessionUser("sess-roles-two-expired"),
   lost: sessionUser("sess-roles-two-lost"),
   retention: sessionUser("sess-roles-two-retention"),
-} as const satisfies Record<RoleRemovalKind, NativeSessionUser>;
+} as const satisfies Record<RoleGapKind, NativeSessionUser>;
 const THREE = sessionUser("sess-roles-three");
 const THREE_AT_FORTY = sessionUser("sess-roles-three-at-forty");
 const FOUR = sessionUser("sess-roles-four");
@@ -76,8 +80,6 @@ const FILLER = sessionUser("sess-roles-filler");
 const PAIR: RoleEpochPair = { holder_generation: 1n, holder_epoch: 1n };
 /** The `Retry-After` the stand-in answers a retried receipt with. */
 const RETRY_MS = 2_000;
-const CLOSE_MS = 5_000;
-const START_MS = 1_800_000_000_000;
 
 /** One item a host was handed and its answer: a copy by its digest, a gap by its record key and
  *  the kind it was reported under. */
@@ -143,29 +145,12 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     ],
   });
   const periods = nativePeriods();
-  const open: NatsConnection[] = [];
   const sessions: NativeSession[] = [];
   const standIns: RoleStandIn[] = [];
   const proxies: StallProxy[] = [];
   let harness: NatsConnection;
   let catchup: CatchupStandIn;
   let roles: NatsConnection;
-  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
-
-  beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
-    await cluster.start(deadline);
-    const store = async (user: "harness" | "catchup" | "roles") => {
-      const connection = await cluster.connectStore(user, {
-        timeout: Math.max(1, deadline - performance.now()),
-      });
-      open.push(connection);
-      return connection;
-    };
-    harness = await store("harness");
-    catchup = await catchupStandIn({ connection: await store("catchup") });
-    roles = await store("roles");
-  }, NATS_START_HOOK_MS);
 
   async function closeCase(): Promise<void> {
     await Promise.all(sessions.splice(0).map((session) => session.close()));
@@ -173,21 +158,19 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     await Promise.all(proxies.splice(0).map((proxy) => proxy.close()));
   }
 
+  clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      catchup = await catchupStandIn({ connection: await store("catchup") });
+      roles = await store("roles");
+    },
+    async close() {
+      await closeCase().catch(() => {});
+      await catchup?.close().catch(() => {});
+    },
+  });
+
   afterEach(closeCase);
-
-  afterAll(async () => {
-    const deadline = natsHookDeadline(STOP_HOOK_MS);
-    await closeCase().catch(() => {});
-    await catchup?.close().catch(() => {});
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
-  }, STOP_HOOK_MS);
-
-  function requests(verb: string, user: NativeSessionUser) {
-    return catchup.requests.filter(
-      (record) => record.verb === verb && record.sid === user.sid && record.ctx === user.ctx
-    );
-  }
 
   /** A role stand-in for `role`, its lease held by `user`'s context at PAIR. */
   async function standInFor(user: NativeSessionUser, role: string): Promise<RoleStandIn> {
@@ -210,7 +193,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
   /** Stores a role copy labelled `label` on `standIn`'s mailbox. */
   async function roleCopy(standIn: RoleStandIn, label: string): Promise<RoleCopyStored> {
     const publicationId = randomId128();
-    const originSubject = `notifications.role.${PROJECT}.${standIn.role}`;
+    const originSubject = roleSubject(PROJECT, standIn.role);
     const stored = await standIn.storeCopy({
       originSubject,
       sender: "sender-session",
@@ -254,7 +237,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
       ...(servers === undefined ? {} : { servers }),
     });
     sessions.push(session);
-    await until("the context's first read", () => requests("catchup", user).length > 0);
+    await until("the context's first read", () => catchup.requestsOf("catchup", user).length > 0);
     /** Cuts the session's connection through the proxy, so it reconnects to server 1. */
     const cut = async () => {
       if (proxy === undefined) throw new Error("the session dialed no proxy");
@@ -285,7 +268,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
       readonly c30: RoleCopyStored;
       readonly c40?: RoleCopyStored;
     },
-    firstKind: RoleRemovalKind,
+    firstKind: RoleGapKind,
     unreceipted: readonly bigint[] = []
   ): Promise<void> {
     // The host showed one gap within the stream incarnation, the one for 20.
@@ -481,9 +464,12 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     await standIn.sendFrame(c40.sequence);
     await until("receipt 40 queued behind 30", () => queued(session, standIn, c40.sequence));
     expect(standIn.leaseReads).toHaveLength(0);
-    const tails = requests("tail", FOUR).length;
+    const tails = catchup.requestsOf("tail", FOUR).length;
     await cut();
-    await until("the reconnect's tail check", () => requests("tail", FOUR).length > tails);
+    await until(
+      "the reconnect's tail check",
+      () => catchup.requestsOf("tail", FOUR).length > tails
+    );
     await until("receipts 30 and 40 completed", () => session.counters().receipts.completed === 2);
     expect(standIn.leaseReads.length).toBeGreaterThanOrEqual(1);
     expect(receiptLog(standIn)).toEqual([
@@ -588,11 +574,11 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     await until("the hold's position read", () => standIn.positionReads.length === 1);
     // The connection drops; meanwhile an expiry decision moves the position past 20, whose gap
     // the host was never shown.
-    const tails = requests("tail", SIX).length;
+    const tails = catchup.requestsOf("tail", SIX).length;
     await run.cut();
     await standIn.expire(c20.sequence, "expired");
     standIn.setPosition(c20.sequence);
-    await until("the reconnect's tail check", () => requests("tail", SIX).length > tails);
+    await until("the reconnect's tail check", () => catchup.requestsOf("tail", SIX).length > tails);
     // The holder claims again on its new connection: its committed position is 20.
     hold(run.session, standIn);
     await until("the position read after the reconnect", () => standIn.positionReads.length === 2);
@@ -706,11 +692,11 @@ describe.skipIf(!nativeClusterEnabled)("the native session's role retention case
     } as const;
     await standIn.sendGapFrame(narrow);
     await until("the descriptor (10, 30] shown", () => run.log.length === 1);
-    const tails = requests("tail", EIGHT_RECONNECT).length;
+    const tails = catchup.requestsOf("tail", EIGHT_RECONNECT).length;
     await run.cut();
     await until(
       "the reconnect's tail check",
-      () => requests("tail", EIGHT_RECONNECT).length > tails
+      () => catchup.requestsOf("tail", EIGHT_RECONNECT).length > tails
     );
     await standIn.sendGapFrame(narrow);
     await until("the replayed descriptor answered", () => run.log.length === 2);

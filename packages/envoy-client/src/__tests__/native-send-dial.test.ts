@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   agentSubject,
   encodeCatchup,
@@ -12,6 +12,7 @@ import { connect as natsConnect } from "@nats-io/transport-node";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
   type NativeSessionUser,
+  NOTIFICATIONS_STREAM,
   nativeCluster,
   nativeClusterEnabled,
   useNativeClusterDirectory,
@@ -19,16 +20,17 @@ import {
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { hostStandIn } from "../../test/native/host-stand-in";
 import {
+  clusterHooks,
   envelopeBody,
   notificationsOn,
   PRESENCE,
   PROJECT,
+  START_MS,
   sessionUser,
   startSession,
   TOKEN,
   UNANSWERED_ROLE_READS,
 } from "../../test/native/session-harness";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
 import { natsFailureReason } from "../errors";
 import { type NativePeriods, nativePeriods } from "../native/clock";
 import type { NativeHost } from "../native/host";
@@ -41,12 +43,12 @@ import { type FakeNatsBehaviour, type FakeNatsServer, startFakeNats } from "./fa
 import { type HeldNatsTimers, holdNatsTimers } from "./held-nats-timers";
 import { connectResolving } from "./resolving-connect";
 
-// libs-v-send-dial-ts's send and dial cases: session sends with their publication ids, sender
-// reservations and settles, and requests under the exact context inbox grant, on the three-server
-// cluster with the catch-up stand-in; and the bounded dial of `nats-connection.ts`, each property
-// proven through the native session's start, against the package's fake NATS servers and the
-// cluster. Every period of the library is on a clock the row drives, and nats.js's own timers are
-// held where a row reads a dial's bound. The presence writes of the same check are proven by
+// A native session's sends and its dial: each send with its publication id, sender reservation
+// and settle, and each request under the exact context inbox grant, on the three-server cluster
+// with the catch-up stand-in; and the bounded dial of `nats-connection.ts`, each property proven
+// through the native session's start, against the package's fake NATS servers and the cluster.
+// Every period of the library is on a clock the row drives, and nats.js's own timers are held
+// where a row reads a dial's bound. A session's presence writes are proven by
 // native-session-clocks.test.ts ("the heartbeat's tail check and the presence put come at their
 // own periods of the injected clock and at no other time", "a client with no instance id puts its
 // presence under the missing key, and no id is made up for it"). Run it alone:
@@ -63,9 +65,6 @@ const GRANT = sessionUser("sess-send-grant");
 const REDIAL = sessionUser("sess-send-redial");
 const LATE = sessionUser("sess-send-late");
 const REFUSED = sessionUser("sess-send-refused");
-
-const CLOSE_MS = 5_000;
-const START_MS = 1_800_000_000_000;
 
 /** One dial, with no redial. */
 const ONCE: NatsDialPlan = { firstDelayMs: 0, maxDelayMs: 0, budgetMs: 0 };
@@ -93,39 +92,26 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
   const cluster = nativeCluster(clusterDirectory, {
     sessions: [SENDER, RATED, UNANSWERED, REUSED, GRANT, REDIAL, LATE, REFUSED],
   });
-  const open: NatsConnection[] = [];
   const sessions: NativeSession[] = [];
   const fakes: FakeNatsServer[] = [];
   let harness: NatsConnection;
   let catchup: CatchupStandIn;
-  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
-  beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
-    await cluster.start(deadline);
-    const store = async (user: "harness" | "catchup") => {
-      const connection = await cluster.connectStore(user, {
-        timeout: Math.max(1, deadline - performance.now()),
-      });
-      open.push(connection);
-      return connection;
-    };
-    harness = await store("harness");
-    catchup = await catchupStandIn({ connection: await store("catchup") });
-  }, NATS_START_HOOK_MS);
+  const open = clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      catchup = await catchupStandIn({ connection: await store("catchup") });
+    },
+    async close() {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+      await catchup?.close().catch(() => {});
+    },
+  });
 
   afterEach(async () => {
     await Promise.all(sessions.splice(0).map((session) => session.close()));
     for (const server of fakes.splice(0)) server.stop();
   });
-
-  afterAll(async () => {
-    const deadline = natsHookDeadline(STOP_HOOK_MS);
-    await Promise.all(sessions.splice(0).map((session) => session.close()));
-    await catchup?.close().catch(() => {});
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
-  }, STOP_HOOK_MS);
 
   /** A session of `user` on a driven clock, registered, closed by the teardown. */
   async function begin(
@@ -146,14 +132,11 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
       ...options,
     });
     sessions.push(session);
-    await until("the context's registration", () => requests("register", user).length > 0);
-    return { clock, session };
-  }
-
-  function requests(verb: string, user: NativeSessionUser) {
-    return catchup.requests.filter(
-      (record) => record.verb === verb && record.sid === user.sid && record.ctx === user.ctx
+    await until(
+      "the context's registration",
+      () => catchup.requestsOf("register", user).length > 0
     );
+    return { clock, session };
   }
 
   test("a send stores once under its publication id, the Nats-Msg-Id of the message, and a publish again after a lost acknowledgement keeps the id: the stream answers the resend as a duplicate", async () => {
@@ -177,15 +160,15 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     const again = await settled("the publish again", send.publish());
     expect(again).toEqual({
       type: "duplicate",
-      stream: "ENVOY_NOTIFICATIONS",
+      stream: NOTIFICATIONS_STREAM,
       seq: stored[0]?.seq,
       resend: true,
       budget: { type: "uncounted" },
     });
     expect(await notificationsOn(harness, subject)).toEqual(stored);
     // With no rate set, an agent's send that names a sender reserves nothing.
-    expect(requests("reserve", SENDER)).toEqual([]);
-    expect(requests("settle", SENDER)).toEqual([]);
+    expect(catchup.requestsOf("reserve", SENDER)).toEqual([]);
+    expect(catchup.requestsOf("settle", SENDER)).toEqual([]);
   });
 
   test("with a rate set, an agent's send that names a sender reserves under its publication id and source before it publishes, and settles `stored` from the acknowledgement; a send of another source or with no sender reserves nothing", async () => {
@@ -194,7 +177,7 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     const send = prepared(session.prepareSend(subject, envelopeBody(subject, RATED.sid)));
     catchup.hold("reserve");
     const publishing = send.publish();
-    await until("the reservation", () => requests("reserve", RATED).length === 1);
+    await until("the reservation", () => catchup.requestsOf("reserve", RATED).length === 1);
     // The reservation's answer is held: nothing is published until it comes.
     expect(await notificationsOn(harness, subject)).toEqual([]);
     expect(catchup.release("reserve")).toBe(1);
@@ -202,19 +185,19 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     const [stored] = await notificationsOn(harness, subject);
     expect(outcome).toEqual({
       type: "stored",
-      stream: "ENVOY_NOTIFICATIONS",
+      stream: NOTIFICATIONS_STREAM,
       seq: stored?.seq,
       budget: { type: "settled", outcome: "stored", refunded: false },
     });
     expect(stored?.msgId).toBe(send.publicationId);
-    const [reserve] = requests("reserve", RATED).map((record) => record.request);
+    const [reserve] = catchup.requestsOf("reserve", RATED).map((record) => record.request);
     expect(reserve).toEqual({
       request_id: expect.stringMatching(/^[0-9a-f]{32}$/),
       publication_id: send.publicationId,
       source: "agent",
     });
     expect(reserve?.request_id).not.toBe(send.publicationId);
-    expect(requests("settle", RATED).map((record) => record.request)).toEqual([
+    expect(catchup.requestsOf("settle", RATED).map((record) => record.request)).toEqual([
       {
         request_id: expect.stringMatching(/^[0-9a-f]{32}$/),
         publication_id: send.publicationId,
@@ -241,8 +224,8 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
         budget: { type: "uncounted" },
       });
     }
-    expect(requests("reserve", RATED)).toHaveLength(1);
-    expect(requests("settle", RATED)).toHaveLength(1);
+    expect(catchup.requestsOf("reserve", RATED)).toHaveLength(1);
+    expect(catchup.requestsOf("settle", RATED)).toHaveLength(1);
     expect(await notificationsOn(harness, subject)).toHaveLength(3);
   });
 
@@ -252,7 +235,7 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     const send = prepared(session.prepareSend(subject, envelopeBody(subject, UNANSWERED.sid)));
     catchup.dropAnswer("reserve");
     const unanswered = send.publish();
-    await until("the reservation", () => requests("reserve", UNANSWERED).length === 1);
+    await until("the reservation", () => catchup.requestsOf("reserve", UNANSWERED).length === 1);
     clock.advance(quietPeriods().reservationWaitMs);
     expect(await settled("the unanswered reservation's publish", unanswered)).toEqual({
       type: "unavailable",
@@ -271,7 +254,7 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
       type: "stored",
       budget: { type: "settled", outcome: "stored" },
     });
-    const reserves = requests("reserve", UNANSWERED).map((record) => record.request);
+    const reserves = catchup.requestsOf("reserve", UNANSWERED).map((record) => record.request);
     expect(reserves).toEqual(
       [1, 2, 3].map(() => ({
         request_id: expect.stringMatching(/^[0-9a-f]{32}$/),
@@ -283,7 +266,7 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     expect((await notificationsOn(harness, subject)).map((message) => message.msgId)).toEqual([
       send.publicationId,
     ]);
-    expect(requests("settle", UNANSWERED)).toHaveLength(1);
+    expect(catchup.requestsOf("settle", UNANSWERED)).toHaveLength(1);
   });
 
   test("a duplicate send reuses its reservation: a publish again of a stored send reserves under the same publication id, the service holds one reservation, and the resend's duplicate answer settles `uncertain`", async () => {
@@ -295,7 +278,7 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     const again = await settled("the publish again", send.publish());
     expect(again).toEqual({
       type: "duplicate",
-      stream: "ENVOY_NOTIFICATIONS",
+      stream: NOTIFICATIONS_STREAM,
       seq: first.seq,
       resend: true,
       budget: { type: "settled", outcome: "uncertain", refunded: false },
@@ -332,7 +315,7 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     });
     const inbox = sessionReplyPrefix(GRANT.sid, GRANT.ctx);
     expect(dialed.map((options) => options.inboxPrefix)).toEqual([inbox]);
-    await until("the context's first read", () => requests("catchup", GRANT).length > 0);
+    await until("the context's first read", () => catchup.requestsOf("catchup", GRANT).length > 0);
     const subject = recipientSubject();
     const send = prepared(session.prepareSend(subject, envelopeBody(subject, GRANT.sid)));
     expect(await settled("a send", send.publish())).toMatchObject({ type: "stored" });
@@ -400,7 +383,7 @@ describe.skipIf(!nativeClusterEnabled)("a native session's sends", () => {
     expect(closing.connections()).toBe(1);
     clock.advance(NATS_DIAL_PLAN.firstDelayMs);
     sessions.push(await settled("the start", starting));
-    await until("the registration", () => requests("register", REDIAL).length > 0);
+    await until("the registration", () => catchup.requestsOf("register", REDIAL).length > 0);
     expect(dials).toBe(2);
   });
 

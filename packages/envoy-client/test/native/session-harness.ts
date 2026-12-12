@@ -1,4 +1,7 @@
+import { afterAll, beforeAll } from "bun:test";
 import {
+  AGENT_STREAM_PROTOCOL,
+  agentStreamControlSubject,
   agentSubject,
   buildFanoutCopyHeader,
   decodeEnvoyNativePosition,
@@ -7,23 +10,17 @@ import {
   type Envelope,
   type EnvoyNativePosition,
   envoyNativePositionKey,
-  formatNatsTimeStamp,
-  formatSequence,
   msgIdPublicationId,
-  NATS_LAST_SEQUENCE_HEADER,
   NATS_MSG_ID_HEADER,
-  NATS_SEQUENCE_HEADER,
-  NATS_STREAM_HEADER,
-  NATS_SUBJECT_HEADER,
-  NATS_TIME_STAMP_HEADER,
   type NativeHeaders,
   publicationDigest,
+  sessionLiveSubject,
   sessionMailboxSubject,
   type TokenAnswer,
   tokenAnswerContextId,
 } from "@legion/contracts";
-import { until } from "@legion/test-fixtures/wait";
-import { jetstream, jetstreamManager, type MsgRequest } from "@nats-io/jetstream";
+import { settled, until } from "@legion/test-fixtures/wait";
+import { jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { type NativePeriods, nativePeriods } from "../../src/native/clock";
@@ -39,13 +36,66 @@ import {
   startNativeSession,
 } from "../../src/native/session";
 import type { NatsDialPlan } from "../../src/nats-connection";
+import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../nats-server";
 import {
   type NativeCluster,
   type NativeSessionUser,
   NOTIFICATIONS_STREAM,
   publishFanout,
+  readStream,
+  type StoreUser,
 } from "./cluster";
 import type { DrivenClock } from "./driven-clock";
+
+/** The room a cluster file's teardown keeps for its stand-ins' drains and its connections'
+ *  closes, before the cluster's stop. */
+export const CLOSE_MS = 5_000;
+
+/** Where each row's driven clock starts, milliseconds since the Unix epoch. */
+export const START_MS = 1_800_000_000_000;
+
+/** Where the catch-up stand-in's own clock stands in a file that reads the times it returns: far
+ *  from START_MS, so no time a session or its host reads passes for one the service returned. */
+export const CATCHUP_START_MS = 1_700_000_000_000;
+
+/** What a cluster file opens once its cluster serves, and ends before its connections close. */
+export interface ClusterHooks {
+  /** Opens what the file holds for its whole run, through `store`: a store-account connection as
+   *  `user`, made within the start hook's bound and closed by the teardown. */
+  ready(store: (user: StoreUser) => Promise<NatsConnection>): Promise<void>;
+  /** Ends what the file holds before its connections close: its sessions and its stand-ins. */
+  close(): Promise<void>;
+}
+
+/**
+ * Registers the cluster's start and stop in the `describe` that calls it: a `beforeAll`, bounded
+ * by NATS_START_HOOK_MS, that starts `cluster` and runs `hooks.ready`; and an `afterAll`, bounded
+ * by CLOSE_MS and NATS_STOP_HOOK_MS, that runs `hooks.close`, closes every connection of the list
+ * it returns and stops the cluster, whose stop fails while a client is still connected. Each
+ * store connection `ready` opens is in that list, and a row adds each connection of its own.
+ */
+export function clusterHooks(cluster: NativeCluster, hooks: ClusterHooks): NatsConnection[] {
+  const open: NatsConnection[] = [];
+  const stopHookMs = CLOSE_MS + NATS_STOP_HOOK_MS;
+  beforeAll(async () => {
+    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
+    await cluster.start(deadline);
+    await hooks.ready(async (user) => {
+      const connection = await cluster.connectStore(user, {
+        timeout: Math.max(1, deadline - performance.now()),
+      });
+      open.push(connection);
+      return connection;
+    });
+  }, NATS_START_HOOK_MS);
+  afterAll(async () => {
+    const deadline = natsHookDeadline(stopHookMs);
+    await hooks.close();
+    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
+    await cluster.stop(deadline);
+  }, stopHookMs);
+  return open;
+}
 
 /**
  * Waits until no request of the sessions on `clock` waits for its answer: every catch-up request,
@@ -171,37 +221,29 @@ export async function storeCopy(
   return { seq: ack.seq, previous: last?.seq ?? 0, digest, envelope };
 }
 
-/** The frame NATS would republish of a copy stored with `stored` at `seq` after `last` on
- *  `mailbox`, its `Nats-Stream` naming `stream`. */
-export function republishedHeaders(
-  stored: NativeHeaders,
-  place: {
-    readonly mailbox: string;
-    readonly seq: bigint;
-    readonly last: bigint;
-    readonly stream?: string;
-  }
-): NativeHeaders {
-  return [
-    ...stored,
-    [NATS_STREAM_HEADER, place.stream ?? ENVOY_MAILBOXES_STREAM],
-    [NATS_SUBJECT_HEADER, place.mailbox],
-    [NATS_SEQUENCE_HEADER, formatSequence(place.seq)],
-    [NATS_TIME_STAMP_HEADER, formatNatsTimeStamp(1_800_000_000_000_000_000n + place.seq)],
-    [NATS_LAST_SEQUENCE_HEADER, formatSequence(place.last)],
-  ];
-}
-
 /** The position record of `user`'s context as the store account reads it now, and its
  *  revision. */
 export async function readPosition(
   harness: NatsConnection,
   user: NativeSessionUser
 ): Promise<{ readonly position: EnvoyNativePosition; readonly revision: number } | undefined> {
-  const kv = await new Kvm(jetstream(harness)).open(ENVOY_POSITIONS_BUCKET);
+  const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
   const entry = await kv.get(envoyNativePositionKey(user.sid, user.ctx));
   if (entry === null || entry.operation !== "PUT") return undefined;
   return { position: decodeEnvoyNativePosition(entry.string()), revision: entry.revision };
+}
+
+/** The position record the store account holds for `user`, once `ready` holds of it. */
+export function positionWhen(
+  harness: NatsConnection,
+  user: NativeSessionUser,
+  what: string,
+  ready: (position: EnvoyNativePosition) => boolean
+): Promise<EnvoyNativePosition> {
+  return until(what, async () => {
+    const read = await readPosition(harness, user);
+    return read !== undefined && ready(read.position) ? read.position : undefined;
+  });
 }
 
 /** The writes of `user`'s position a watch of its key reads from the call on, in order, the
@@ -217,7 +259,7 @@ export async function watchPosition(
   harness: NatsConnection,
   user: NativeSessionUser
 ): Promise<PositionWatch> {
-  const kv = await new Kvm(jetstream(harness)).open(ENVOY_POSITIONS_BUCKET);
+  const kv = await new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
   const watch = await kv.watch({ key: envoyNativePositionKey(user.sid, user.ctx) });
   const writes: EnvoyNativePosition[] = [];
   void (async () => {
@@ -265,20 +307,12 @@ export async function notificationsOn(
   subject: string
 ): Promise<StoredNotification[]> {
   const jsm = await jetstreamManager(harness, { checkAPI: false });
-  const stored: StoredNotification[] = [];
-  for (let seq = 1; ; ) {
-    // The leader's message get takes `next_by_subj` from `seq`, which nats.js's MsgRequest type
-    // leaves out (`catchup-stand-in.ts` reads ENVOY_MAILBOXES the same way).
-    const query = { seq, next_by_subj: subject } as unknown as MsgRequest;
-    const item = await jsm.streams.getMessage(NOTIFICATIONS_STREAM, query);
-    if (item === null) return stored;
-    stored.push({
-      seq: item.seq,
-      msgId: item.header?.get(NATS_MSG_ID_HEADER) || undefined,
-      data: item.data,
-    });
-    seq = item.seq + 1;
-  }
+  const items = await readStream(jsm, NOTIFICATIONS_STREAM, subject, 1);
+  return items.map((item) => ({
+    seq: item.seq,
+    msgId: item.header?.get(NATS_MSG_ID_HEADER) || undefined,
+    data: item.data,
+  }));
 }
 
 export interface SessionStart {
@@ -287,10 +321,8 @@ export interface SessionStart {
   readonly clock: DrivenClock;
   readonly host: NativeHost;
   readonly periods?: NativePeriods;
-  readonly liveBuffer?: { readonly frames: number; readonly bytes: number };
   /** Each agent-stream control the session accepts. */
   readonly controls?: AgentStreamControl[];
-  readonly onControl?: (control: AgentStreamControl) => void;
   /** The servers the session dials, in this order: every server of the cluster, in a random
    *  order, unless given. */
   readonly servers?: readonly string[];
@@ -336,11 +368,10 @@ export function sessionOptions(start: SessionStart): NativeSessionOptions {
     clock: start.clock,
     periods: start.periods ?? nativePeriods(),
     random: start.random ?? cryptoRandomBytes,
-    liveBuffer: start.liveBuffer ?? { frames: 64, bytes: 1 << 20 },
+    liveBuffer: { frames: 64, bytes: 1 << 20 },
     presence: start.presence ?? PRESENCE,
     onAgentStreamControl: (control) => {
       start.controls?.push(control);
-      start.onControl?.(control);
     },
     roleReads: start.roleReads ?? UNANSWERED_ROLE_READS,
     senderBudget: start.senderBudget ?? "unrated",
@@ -351,4 +382,41 @@ export function sessionOptions(start: SessionStart): NativeSessionOptions {
  *  given. */
 export function startSession(start: SessionStart): Promise<NativeSession> {
   return startNativeSession(sessionOptions(start));
+}
+
+/**
+ * Waits until session `sid` has taken every message sent to it before a `watch` that `harness`
+ * sends now: the control subject's message comes after them on the session's one connection, and
+ * `controls` holds each control the session took.
+ */
+export async function fence(
+  harness: NatsConnection,
+  sid: string,
+  controls: readonly AgentStreamControl[]
+): Promise<void> {
+  const before = controls.length;
+  harness.publish(
+    agentStreamControlSubject(sid),
+    JSON.stringify({ v: AGENT_STREAM_PROTOCOL, type: "watch" })
+  );
+  await until("the fence's watch", () => controls.length > before);
+}
+
+/** A connection of `user`'s session account user, added to `open` for the teardown, that holds
+ *  the subject of each message its live subject receives from the call on. */
+export async function observe(
+  cluster: NativeCluster,
+  open: NatsConnection[],
+  user: NativeSessionUser
+): Promise<string[]> {
+  const connection = await cluster.connectSession(user.sid, user.ctx);
+  open.push(connection);
+  const seen: string[] = [];
+  connection.subscribe(sessionLiveSubject(user.sid, user.ctx), {
+    callback: (error, message) => {
+      if (error === null) seen.push(message.subject);
+    },
+  });
+  await settled("the observer's subscription", connection.flush());
+  return seen;
 }

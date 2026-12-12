@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
-import { gapDigest, gapRangeDigest, type NativeHeaders } from "@legion/contracts";
+import { agentSubject, gapDigest, gapRangeDigest, type NativeHeaders } from "@legion/contracts";
 import {
-  activate,
-  CTX,
+  activatedMachine,
   IDENTITY_I,
   live,
   OWN_MAILBOX,
@@ -16,7 +15,7 @@ import {
 } from "../../test/native/frame-builders";
 import {
   type AcceptedFrame,
-  FrameAcceptance,
+  type FrameAcceptance,
   isAcceptedCopy,
   isAcceptedGap,
 } from "../native/frame-acceptance";
@@ -30,28 +29,6 @@ import {
   type RoleGapIdentity,
 } from "../native/host";
 import { copyOrigin } from "../native/origin";
-
-const TAIL = "d".repeat(32);
-
-/** A machine that holds identity I and the role mailbox. */
-function holding(): FrameAcceptance {
-  const m = new FrameAcceptance({
-    session: SID,
-    context: CTX,
-    position: { mailboxStreamId: IDENTITY_I, seq: 10n },
-    bound: { frames: 64, bytes: 1 << 20 },
-    heldRole: (mailbox) => mailbox === ROLE_MAILBOX,
-  });
-  m.connected();
-  m.tailSent(TAIL);
-  m.tailAnswered(TAIL, {
-    mailbox_stream_id: IDENTITY_I,
-    tail_seq: 50,
-    tail_at: "2026-12-12T00:00:00Z",
-  });
-  activate(m, 10n);
-  return m;
-}
 
 /** The one frame `headers` delivers, or hands the role adapter. */
 function accepted(m: FrameAcceptance, headers: NativeHeaders): AcceptedFrame {
@@ -80,7 +57,7 @@ test("the host answers one of three outcomes", () => {
 });
 
 test("a role gap reaches the host under its scalar gap digest, the same for one message under two kinds", () => {
-  const m = holding();
+  const m = activatedMachine();
   const expired = gapReport(
     m,
     roleFrame(roleGapHeaders(10n, { kind: "expired", covered: 20n }), 25n)
@@ -110,7 +87,7 @@ test("a role gap reaches the host under its scalar gap digest, the same for one 
 });
 
 test("a retention descriptor reaches the host under its range digest, and a wider one under another", () => {
-  const m = holding();
+  const m = activatedMachine();
   const first = gapReport(
     m,
     roleFrame(roleGapHeaders(10n, { kind: "retention", from: 10n, through: 30n }), 30n)
@@ -129,7 +106,7 @@ test("a retention descriptor reaches the host under its range digest, and a wide
 });
 
 test("a session mailbox's gap marker reaches the host from its own sequence, and names the session's mail to reload", () => {
-  const m = holding();
+  const m = activatedMachine();
   expect(gapReport(m, republished(sessionGapHeaders("repository_withheld"), 11n, 10n))).toEqual({
     session: SID,
     mailbox: "session",
@@ -153,7 +130,7 @@ test("a host keyed by session and digest takes an accepted copy with its verifie
     reportGap: async () => "applied",
     follows: async () => ["notifications.issue.INFRA.INFRA-1"],
   };
-  const m = holding();
+  const m = activatedMachine();
   const frame = accepted(m, republished(sessionCopyHeaders(11n), 11n, 10n));
   if (!isAcceptedCopy(frame)) throw new Error("the frame delivered no copy");
   const origin = copyOrigin(frame);
@@ -173,7 +150,7 @@ test("a host keyed by session and digest takes an accepted copy with its verifie
   expect(await host.handle(copy)).toBe("applied");
   expect(await host.handle(copy)).toBe("already-applied");
   expect(copy.origin).toEqual({
-    subject: "notifications.agent.INFRA.sess-native-a",
+    subject: agentSubject("INFRA", SID),
     project: "INFRA",
   });
   expect(await host.follows()).toEqual(["notifications.issue.INFRA.INFRA-1"]);

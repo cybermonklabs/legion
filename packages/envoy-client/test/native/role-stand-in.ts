@@ -21,19 +21,22 @@ import {
   type RoleReceiptRefusal,
   type RoleReceiptRequest,
   type RoleServingSide,
+  type RoleSessionVerb,
   roleMailboxSubject,
   type StoredCopy,
   sessionLiveSubject,
 } from "@legion/contracts";
 import { type JetStreamManager, jetstream, jetstreamManager } from "@nats-io/jetstream";
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
+import type { RoleGapKind } from "../../src/native/host";
 import type {
   RoleCatchupItem,
   RoleCatchupOutcome,
   RoleHold,
   RolePositionOutcome,
 } from "../../src/native/roles";
-import { mailboxesState, msgHeaders, nativeHeaders } from "./cluster";
+import { headerEntries } from "../../src/native/session";
+import { mailboxesState, msgHeaders } from "./cluster";
 import { type RoleGapMarker, roleGapHeaders } from "./frame-builders";
 
 /**
@@ -46,14 +49,14 @@ import { type RoleGapMarker, roleGapHeaders } from "./frame-builders";
  * Its subjects: a lease read on `envoy.roles.v1.read.session.<sid>.<ctx>`, and a receipt on
  * `envoy.roles.v1.receipt.session.<sid>.<ctx>`, the subjects the contracts' `roleSessionSubject`
  * builds (`src/envoy-native-roles.ts`); the role service's spec names its read endpoint
- * `envoy.roles.v1.read.<kind>.<caller>` and no receipt subject of its own. A lease read whose
- * request decodes and names the stand-in's project and role is answered with its lease; any other
- * is recorded and not answered.
+ * `envoy.roles.v1.read.<kind>.<caller>` and no receipt subject of its own. A request with no
+ * reply subject is dropped and not recorded. A lease read whose request decodes and names the
+ * stand-in's project and role is answered with its lease; any other is recorded and not answered.
  *
  * A receipt at the lease's holder session and epoch pair commits: the position moves to the
  * receipt's sequence when that is above it, a lease write, and the answer is success with the
  * position. A refusal receipt commits alike, since the stand-in serves in the role service's place
- * the intake of a refused copy that the role service does not serve yet. A receipt of another
+ * the intake of a refused copy, which the role service does not serve. A receipt of another
  * session, or with no lease held, is refused `other_holder`; one at another pair `other_pair`,
  * whatever its sequence. A receipt for another role's mailbox is recorded and not answered. A test
  * can answer the next receipts `retry`, refuse them, commit them and drop their answers, or hold
@@ -63,16 +66,15 @@ import { type RoleGapMarker, roleGapHeaders } from "./frame-builders";
  * (`expire`), or compacted under a retention descriptor (`compact`); a removed item keeps its place
  * in the current history, so a later copy's stored predecessor still names it.
  *
- * It also serves, as a placeholder until their declarations land, the two reads the library takes
- * from its caller and whose wire no contract declares yet: the ordered role catch-up read and the
- * read of an epoch pair's committed position (`placeholder`, which `rolePlaceholderReads` in
- * role-placeholder-reads.ts calls in process, in a form only the two of them know). The catch-up
- * read answers only the lease holder's session: in stored order above the read's start, a role
- * frame of each stored item through the contracts' frame builder, a gap for each item removed as a
- * decided gap, and each retention descriptor as one range gap before any item above its `from`.
- * The position read answers the committed position to the lease holder's session at the lease's
- * pair alone. After a restore (`streamReplaced`) it forgets the old stream's items, removals and
- * descriptors.
+ * It also serves the two reads the library takes from its caller and whose wire no contract
+ * declares: the ordered role catch-up read and the read of an epoch pair's committed position
+ * (`placeholder`, which `rolePlaceholderReads` in role-placeholder-reads.ts calls in process, in a
+ * form only the two of them know). The catch-up read answers only the lease holder's session: in
+ * stored order above the read's start, a role frame of each stored item through the contracts'
+ * frame builder, a gap for each item removed as a decided gap, and each retention descriptor as
+ * one range gap before any item above its `from`. The position read answers the committed
+ * position to the lease holder's session at the lease's pair alone. After a restore
+ * (`streamReplaced`) it forgets the old stream's items, removals and descriptors.
  *
  * It leaves out the rest of the role service: sends, the lease bucket and its compare-and-set,
  * holder changes of its own, sweeps and the deadlines that decide a gap.
@@ -154,13 +156,9 @@ export interface RoleCopy {
   readonly envelope: Uint8Array;
 }
 
-/** The gap kinds an item removed as a decided gap is named under. */
-export type RoleRemovalKind = "expired" | "lost" | "retention";
-
 /**
- * The two reads with no declared wire, as the stand-in serves them to `rolePlaceholderReads`: a
- * placeholder until the declarations of the role catch-up request and answer and of the claim
- * answer's committed position land, after which the library reads both on the wire.
+ * The two reads with no declared wire, as the stand-in serves them to `rolePlaceholderReads`: the
+ * role catch-up request and answer, and the claim answer's committed position.
  */
 export interface RolePlaceholderService {
   /** The ordered role catch-up read of session `sid` from `after`. */
@@ -213,7 +211,7 @@ export interface RoleStandIn {
   storeGapMarker(marker: RoleGapMarker): Promise<StoredRoleItem>;
   /** Deletes the stored item at `sequence` as a decided gap of `kind`, which role catch-up names
    *  in its place. */
-  expire(sequence: bigint, kind: RoleRemovalKind): Promise<void>;
+  expire(sequence: bigint, kind: RoleGapKind): Promise<void>;
   /** Installs the retention descriptor (`from`, `through`] and deletes every item stored in it,
    *  which role catch-up then names as one range gap. */
   compact(from: bigint, through: bigint): Promise<void>;
@@ -261,7 +259,7 @@ type ReceiptAction =
 /** An item the stand-in stored on the mailbox, and how it left the stream if it did. */
 interface MailboxItem {
   readonly sequence: bigint;
-  removed?: RoleRemovalKind | "compacted";
+  removed?: RoleGapKind | "compacted";
 }
 
 /** Starts the stand-in on `options.connection`, subscribed once the returned promise resolves. */
@@ -276,8 +274,6 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
   const catchupReads: RoleCatchupReadRecord[] = [];
   const positionReads: RolePositionReadRecord[] = [];
   const actions: ReceiptAction[] = [];
-  /** The held receipts, each by its place in `receipts`. */
-  const held: number[] = [];
   let items: MailboxItem[] = [];
   let descriptors: { readonly from: bigint; readonly through: bigint }[] = [];
   let lease = options.lease;
@@ -319,16 +315,16 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
     const storedAtNs = parseNatsTimeStamp(item.timestamp);
     if (storedAtNs === undefined) throw new Error(`item ${sequence} has no stored time`);
     return {
-      stored: { subject: mailbox, sequence, storedAtNs, headers: nativeHeaders(item.header) },
+      stored: { subject: mailbox, sequence, storedAtNs, headers: headerEntries(item.header) },
       payload: item.data,
     };
   }
 
-  /** The role frame of `stored` under the lease's holder and pair and the stream's identity. */
-  async function roleFrameHeaders(stored: StoredCopy): Promise<NativeHeaders> {
+  /** The role frame of `stored` under the lease's holder and pair and the stream identity
+   *  `identity`. */
+  function roleFrameHeaders(stored: StoredCopy, identity: string): NativeHeaders {
     if (lease.kind !== "held") throw new Error(`the ${mailbox} lease has no holder`);
     const { sid, generation, epoch } = lease;
-    const { identity } = await mailboxesState(jsm);
     const frame = buildServiceFrame({
       kind: "role",
       stored,
@@ -349,7 +345,8 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
   async function publishFrame(stored: StoredCopy, payload: Uint8Array): Promise<void> {
     if (lease.kind !== "held") throw new Error(`the ${mailbox} lease has no holder`);
     const live = sessionLiveSubject(lease.sid, lease.ctx);
-    const headers = await roleFrameHeaders(stored);
+    const { identity } = await mailboxesState(jsm);
+    const headers = roleFrameHeaders(stored, identity);
     connection.publish(live, payload, { headers: msgHeaders(headers) });
     await connection.flush();
   }
@@ -379,7 +376,6 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
     }
     const action = actions.shift();
     if (action?.kind === "hold") {
-      held.push(receipts.length);
       receipts.push({ ...record, request, fate: "held" });
       return;
     }
@@ -459,7 +455,7 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
         continue;
       }
       const { stored, payload } = await storedItem(item.sequence);
-      answer.push({ type: "frame", headers: await roleFrameHeaders(stored), payload });
+      answer.push({ type: "frame", headers: roleFrameHeaders(stored, identity), payload });
     }
     for (const descriptor of owed) {
       answer.push({
@@ -475,8 +471,11 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
     return { type: "answer", mailboxStreamId: identity, items: answer };
   }
 
-  /** Serves `${ROLE_SERVICE_PREFIX}<verb>.session.<sid>.<ctx>` with `serve`. */
-  const serve = (verb: string, handle: (message: Msg, record: RoleRequestRecord) => void) =>
+  /** Serves `${ROLE_SERVICE_PREFIX}<verb>.session.<sid>.<ctx>` with `handle`. */
+  const serve = (
+    verb: RoleSessionVerb,
+    handle: (message: Msg, record: RoleRequestRecord) => void
+  ) =>
     connection.subscribe(`${ROLE_SERVICE_PREFIX}${verb}.session.*.*`, {
       callback: (error, message) => {
         if (error !== null || message.reply === undefined) return;
@@ -586,7 +585,7 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
     commitAndDropNext: (times = 1) => queue({ kind: "drop" }, times),
     holdNext: (times = 1) => queue({ kind: "hold" }, times),
     releaseHeld() {
-      const due = held.splice(0);
+      const due = receipts.flatMap((receipt, index) => (receipt.fate === "held" ? [index] : []));
       for (const index of due) {
         const record = receipts[index] as RoleReceiptRecord;
         const request = record.request as RoleReceiptRequest;
@@ -598,9 +597,9 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
     },
     answerLate(receipt, answer) {
       const index = receipts.indexOf(receipt);
-      const at = held.indexOf(index);
-      if (index < 0 || at < 0) throw new Error("the stand-in holds no such receipt unanswered");
-      held.splice(at, 1);
+      if (index < 0 || receipt.fate !== "held") {
+        throw new Error("the stand-in holds no such receipt unanswered");
+      }
       receipts[index] = { ...receipt, answer, fate: "sent" };
       connection.publish(receipt.reply, encodeRoleReceiptAnswer(answer));
     },

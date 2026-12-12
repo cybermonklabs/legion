@@ -1,15 +1,16 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
   AGENT_INPUT_REFUSED,
   AGENT_STREAM_PROTOCOL,
   agentInputSubject,
   agentStreamControlSubject,
   agentSubject,
-  buildServiceFrame,
   type CatchupWireTypes,
   ENVOY_MAILBOXES_STREAM,
   encodeCatchup,
+  FANOUT_COPY_TTL,
   NATS_TTL_HEADER,
+  roleSubject,
   sessionLiveSubject,
   sessionMailboxSubject,
   sessionReplyPrefix,
@@ -29,28 +30,34 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
-import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
+import { catchupFrame, republished } from "../../test/native/frame-builders";
+import { type HostStandIn, hostStandIn, shown } from "../../test/native/host-stand-in";
 import { rolePlaceholderReads } from "../../test/native/role-placeholder-reads";
 import { type RoleStandIn, roleStandIn } from "../../test/native/role-stand-in";
 import {
+  clusterHooks,
   copyHeaders,
   PROJECT,
   readPosition,
-  republishedHeaders,
   requestsAnswered,
+  START_MS,
   sessionUser,
   startSession,
   storeCopy,
   watchPosition,
 } from "../../test/native/session-harness";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
 import { nativePeriods } from "../native/clock";
 import type { NativeCopy, NativeHost } from "../native/host";
 import { randomId128 } from "../native/ids";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
-// libs-v-protocol's cases that the session I/O reaches, on the three-server cluster with the
-// catch-up stand-in and a host whose durable record is a file. Run it alone:
+// The native session's protocol on the three-server cluster, with the catch-up stand-in and a
+// host whose durable record is a file: republished frames reach the host once each in stored
+// order, the position moving after each; a frame of another stream, a forbidden header, an
+// injected PubAck and an answer of another type or request id are dropped and counted; the
+// agent-stream controls; the heartbeat's repair of a lost republish; agent-input copies, refused
+// before the position passes them; and the tail check answered retired or unknown and the
+// registration answered transfer_pending. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-protocol.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -67,18 +74,6 @@ const RETIRED = sessionUser("sess-protocol-retired");
 const UNKNOWN = sessionUser("sess-protocol-unknown");
 const PENDING = sessionUser("sess-protocol-pending");
 const ROLE = "reviewer";
-
-/** The teardown's room for the stand-ins' drains and the connections' closes, before the stop. */
-const CLOSE_MS = 5_000;
-const START_MS = 1_800_000_000_000;
-
-/** The publication digests the host showed for `sid`, in the order it showed them. */
-function shown(host: HostStandIn, sid: string): string[] {
-  return host
-    .events()
-    .filter((event) => event.session === sid && event.item === "copy" && event.step === "effect")
-    .map((event) => event.key);
-}
 
 /** The gaps the host showed for `sid`, by their record keys. */
 function gapsShown(host: HostStandIn, sid: string): string[] {
@@ -123,74 +118,60 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     ],
   });
   const periods = nativePeriods();
-  const open: NatsConnection[] = [];
   const sessions: NativeSession[] = [];
   let harness: NatsConnection;
   let catchup: CatchupStandIn;
   let roles: RoleStandIn | undefined;
-  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
-  beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
-    await cluster.start(deadline);
-    const store = async (user: "harness" | "catchup" | "roles") => {
-      const connection = await cluster.connectStore(user, {
-        timeout: Math.max(1, deadline - performance.now()),
+  const open = clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      catchup = await catchupStandIn({ connection: await store("catchup") });
+      roles = await roleStandIn({
+        connection: await store("roles"),
+        project: PROJECT,
+        role: ROLE,
+        lease: {
+          kind: "held",
+          sid: ROLE_INPUT.sid,
+          ctx: ROLE_INPUT.ctx,
+          generation: 1n,
+          epoch: 1n,
+        },
       });
-      open.push(connection);
-      return connection;
-    };
-    harness = await store("harness");
-    catchup = await catchupStandIn({ connection: await store("catchup") });
-    roles = await roleStandIn({
-      connection: await store("roles"),
-      project: PROJECT,
-      role: ROLE,
-      lease: { kind: "held", sid: ROLE_INPUT.sid, ctx: ROLE_INPUT.ctx, generation: 1n, epoch: 1n },
-    });
-  }, NATS_START_HOOK_MS);
+    },
+    async close() {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+      await Promise.all([catchup?.close(), roles?.close()]).catch(() => {});
+    },
+  });
 
   afterEach(async () => {
     await Promise.all(sessions.splice(0).map((session) => session.close()));
   });
 
-  afterAll(async () => {
-    const deadline = natsHookDeadline(STOP_HOOK_MS);
-    await Promise.all(sessions.splice(0).map((session) => session.close()));
-    await Promise.all([catchup?.close(), roles?.close()]).catch(() => {});
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
-  }, STOP_HOOK_MS);
-
   /** A session of `user` on a driven clock and a host of its own, closed by the teardown. */
   async function begin(
     user: NativeSessionUser,
-    options: { readonly host?: NativeHost; readonly controls?: AgentStreamControl[] } = {}
+    options: { readonly controls?: AgentStreamControl[] } = {}
   ) {
     const clock = drivenClock(START_MS);
-    const stand = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
+    const host = hostStandIn({ directory: hostDirectory(), now: () => clock.now() });
     const session = await startSession({
       cluster,
       user,
       clock,
-      host: options.host ?? stand,
+      host,
       periods,
       ...(options.controls === undefined ? {} : { controls: options.controls }),
     });
     sessions.push(session);
-    return { clock, host: stand, session };
-  }
-
-  /** The requests of `verb` the stand-in received from `user`'s context. */
-  function requests(verb: string, user: NativeSessionUser) {
-    return catchup.requests.filter(
-      (record) => record.verb === verb && record.sid === user.sid && record.ctx === user.ctx
-    );
+    return { clock, host, session };
   }
 
   /** Waits until the context's first read is answered and the host handled what it returned. */
   async function caughtUp(user: NativeSessionUser, host: HostStandIn, copies: number) {
-    await until("the context's first read", () => requests("catchup", user).length > 0);
+    await until("the context's first read", () => catchup.requestsOf("catchup", user).length > 0);
     await until(`${copies} copies handled`, () => shown(host, user.sid).length === copies);
   }
 
@@ -219,7 +200,14 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       reportGap: (gap) => stand.reportGap(gap),
       follows: () => stand.follows(),
     };
-    const { session } = await begin(ORDER, { host });
+    const session = await startSession({
+      cluster,
+      user: ORDER,
+      clock: drivenClock(START_MS),
+      host,
+      periods,
+    });
+    sessions.push(session);
     await caughtUp(ORDER, stand, 1);
     const second = await storeCopy(cluster, harness, ORDER, { label: "second" });
     const thirdCopy = await storeCopy(cluster, harness, ORDER, { label: "third" });
@@ -254,42 +242,34 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     const forged = await copyHeaders(cluster, STREAMS, { label: "forged" });
     harness.publish(live, new TextEncoder().encode('{"label":"forged"}'), {
       headers: msgHeaders(
-        republishedHeaders(forged.headers, {
+        republished(forged.headers, BigInt(before.seq + 1_000), BigInt(before.seq), {
           mailbox,
-          seq: BigInt(before.seq + 1_000),
-          last: BigInt(before.seq),
           stream: NOTIFICATIONS_STREAM,
         })
       ),
     });
     // The same forged copy as a catch-up frame, which may carry no Nats-TTL.
-    const service = buildServiceFrame({
-      kind: "catchup",
-      stored: {
-        subject: mailbox,
-        sequence: BigInt(before.seq + 1_001),
-        storedAtNs: 1_800_000_000_000_000_000n,
-        headers: forged.headers,
-      },
-      readStreamId: await cluster.mailboxStreamId(),
+    const service = catchupFrame(forged.headers, BigInt(before.seq + 1_001), BigInt(before.seq), {
+      mailbox,
+      identity: await cluster.mailboxStreamId(),
       requestId: randomId128(),
-      lastSequence: BigInt(before.seq),
     });
-    if (!service.ok) throw new Error(`the contracts refused the frame: ${service.refusal.reason}`);
     harness.publish(live, new TextEncoder().encode('{"label":"forged"}'), {
-      headers: msgHeaders([...service.value, [NATS_TTL_HEADER, "72h"]]),
+      headers: msgHeaders([...service, [NATS_TTL_HEADER, FANOUT_COPY_TTL]]),
     });
     const after = await storeCopy(cluster, harness, STREAMS, { label: "after" });
     await until("the genuine republish handled", () => shown(host, STREAMS.sid).length === 2);
     expect(shown(host, STREAMS.sid)).toEqual([before.digest, after.digest]);
     expect(session.counters().frames).toMatchObject({ wrong_stream: 1, forbidden_header: 1 });
-    expect(ENVOY_MAILBOXES_STREAM).not.toBe(NOTIFICATIONS_STREAM);
   });
 
   test("headerless PubAcks aimed at the live subject, an inbox token and the agent-stream control subject are dropped and counted, as are answers of another type or request id", async () => {
     const controls: AgentStreamControl[] = [];
     const { clock, host, session } = await begin(INJECTED, { controls });
-    await until("the context's first read", () => requests("catchup", INJECTED).length > 0);
+    await until(
+      "the context's first read",
+      () => catchup.requestsOf("catchup", INJECTED).length > 0
+    );
     const injector = await sessionConnection(INJECTED);
     // The library's inbox token, read from the answers the stand-in sends it.
     const replies: string[] = [];
@@ -355,7 +335,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     responder.unsubscribe();
     catchup.release("tail");
     // Neither forged answer re-registered the context nor reached the host.
-    expect(requests("register", INJECTED)).toHaveLength(1);
+    expect(catchup.requestsOf("register", INJECTED)).toHaveLength(1);
     expect(host.events()).toEqual([]);
     expect(controls).toEqual([]);
   });
@@ -402,12 +382,12 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish: undefined });
     const lost = await storeCopy(cluster, harness, REPAIR, { label: "lost" });
     await jsm.streams.update(ENVOY_MAILBOXES_STREAM, { republish });
-    const reads = requests("catchup", REPAIR).length;
+    const reads = catchup.requestsOf("catchup", REPAIR).length;
     expect(shown(host, REPAIR.sid)).toEqual([first.digest]);
     clock.advance(periods.heartbeatMs);
     await until("the lost copy handled", () => shown(host, REPAIR.sid).length === 2);
     expect(shown(host, REPAIR.sid)).toEqual([first.digest, lost.digest]);
-    expect(requests("catchup", REPAIR).length).toBe(reads + 1);
+    expect(catchup.requestsOf("catchup", REPAIR).length).toBe(reads + 1);
   });
 
   test("agent-input family copies: this session's reaches the host parsed, a peer message naming an instruction is ordinary input, and each planted one is refused, dead-lettered before the position passes it", async () => {
@@ -467,7 +447,10 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
         periods,
       });
       sessions.push(session);
-      await until("the first dead letter sent", () => requests("deadletter", INPUT).length === 1);
+      await until(
+        "the first dead letter sent",
+        () => catchup.requestsOf("deadletter", INPUT).length === 1
+      );
       expect(shown(stand, INPUT.sid)).toEqual([own.digest, peer.digest]);
       // The position waits on the dead letter: it holds the peer copy, not the refused one.
       const waiting = await until("the position at the peer copy", async () => {
@@ -493,7 +476,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
         { subject: agentSubject(PROJECT, INPUT.sid), project: PROJECT },
         { subject: agentSubject(PROJECT, INPUT.sid), project: PROJECT },
       ]);
-      expect(requests("deadletter", INPUT).map((record) => record.request)).toEqual(
+      expect(catchup.requestsOf("deadletter", INPUT).map((record) => record.request)).toEqual(
         refused.map((copy, index) => ({
           request_id: expect.any(String),
           mailbox_seq: copy.seq,
@@ -531,7 +514,10 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       roleReads: rolePlaceholderReads(ROLE_INPUT.sid, [stand_]),
     });
     sessions.push(session);
-    await until("the context's first read", () => requests("catchup", ROLE_INPUT).length > 0);
+    await until(
+      "the context's first read",
+      () => catchup.requestsOf("catchup", ROLE_INPUT).length > 0
+    );
     const planted = await stand_.storeCopy({
       originSubject: agentInputSubject("infra", ROLE_INPUT.sid, "instruction"),
       sender: "sender-session",
@@ -540,7 +526,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       envelope: new TextEncoder().encode('{"label":"role family"}'),
     });
     const ordinary = await stand_.storeCopy({
-      originSubject: `notifications.role.${PROJECT}.${ROLE}`,
+      originSubject: roleSubject(PROJECT, ROLE),
       sender: "sender-session",
       publicationId: randomId128(),
       originProject: PROJECT,
@@ -575,7 +561,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       },
     ]);
     expect(stand_.position).toBe(ordinary.sequence);
-    expect(requests("deadletter", ROLE_INPUT)).toEqual([]);
+    expect(catchup.requestsOf("deadletter", ROLE_INPUT)).toEqual([]);
     expect(session.counters().refused.role_mailbox).toBe(1);
   });
 
@@ -583,7 +569,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     const retired = await begin(RETIRED);
     const unknown = await begin(UNKNOWN);
     for (const user of [RETIRED, UNKNOWN]) {
-      await until("the context's first read", () => requests("catchup", user).length > 0);
+      await until("the context's first read", () => catchup.requestsOf("catchup", user).length > 0);
     }
     const follows = [agentSubject(PROJECT, "sess-followed")];
     retired.host.setFollows(follows);
@@ -596,8 +582,11 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
       [RETIRED, retired.host, "context context_retired 7"],
       [UNKNOWN, unknown.host, "context context_unknown"],
     ] as const) {
-      await until("the context registered again", () => requests("register", user).length === 2);
-      expect(requests("register", user)[1]?.request).toMatchObject({ topics: follows });
+      await until(
+        "the context registered again",
+        () => catchup.requestsOf("register", user).length === 2
+      );
+      expect(catchup.requestsOf("register", user)[1]?.request).toMatchObject({ topics: follows });
       await until("the context gap shown", () => gapsShown(host, user.sid).length === 1);
       expect(gapsShown(host, user.sid)).toEqual([gap]);
     }
@@ -606,12 +595,15 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     retired.clock.advance(periods.heartbeatMs);
     unknown.clock.advance(periods.heartbeatMs);
     for (const user of [RETIRED, UNKNOWN]) {
-      await until("the next heartbeat's tail check", () => requests("tail", user).length === 4);
+      await until(
+        "the next heartbeat's tail check",
+        () => catchup.requestsOf("tail", user).length === 4
+      );
     }
     expect(gapsShown(retired.host, RETIRED.sid)).toHaveLength(1);
     expect(gapsShown(unknown.host, UNKNOWN.sid)).toHaveLength(1);
-    expect(requests("register", RETIRED)).toHaveLength(2);
-    expect(requests("register", UNKNOWN)).toHaveLength(2);
+    expect(catchup.requestsOf("register", RETIRED)).toHaveLength(2);
+    expect(catchup.requestsOf("register", UNKNOWN)).toHaveLength(2);
   });
 
   test("a registration answered transfer_pending twice is sent again after each interval with no gap and no delivery, then admitted and its mail delivered", async () => {
@@ -619,16 +611,24 @@ describe.skipIf(!nativeClusterEnabled)("the native session's protocol cases", ()
     const retryAfterMs = 5_000;
     catchup.refuse("register", { code: "transfer_pending", retry_after_ms: retryAfterMs }, 2);
     const { clock, host } = await begin(PENDING);
-    await until("the first registration", () => requests("register", PENDING).length === 1);
+    await until(
+      "the first registration",
+      () => catchup.requestsOf("register", PENDING).length === 1
+    );
     clock.advance(retryAfterMs - 1);
-    expect(requests("register", PENDING)).toHaveLength(1);
+    expect(catchup.requestsOf("register", PENDING)).toHaveLength(1);
     clock.advance(1);
-    await until("the second registration", () => requests("register", PENDING).length === 2);
+    await until(
+      "the second registration",
+      () => catchup.requestsOf("register", PENDING).length === 2
+    );
     expect(host.events()).toEqual([]);
     clock.advance(retryAfterMs);
     await until("the copy delivered", () => shown(host, PENDING.sid).length === 1);
     expect(shown(host, PENDING.sid)).toEqual([copy.digest]);
-    const registrations = requests("register", PENDING).map((record) => record.request?.request_id);
+    const registrations = catchup
+      .requestsOf("register", PENDING)
+      .map((record) => record.request?.request_id);
     expect(registrations).toHaveLength(3);
     // One registration, sent again as itself.
     expect(new Set(registrations).size).toBe(1);

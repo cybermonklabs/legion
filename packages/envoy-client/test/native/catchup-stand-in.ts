@@ -2,6 +2,7 @@ import {
   agentSubject,
   buildServiceFrame,
   CATCHUP_UNAVAILABLE_RETRY_AFTER_MS,
+  CATCHUP_VERB_TYPES,
   type CatchupAnswer,
   type CatchupFramesResult,
   type CatchupGap,
@@ -33,21 +34,17 @@ import {
   sessionMailboxSubject,
   sessionServiceSubject,
 } from "@legion/contracts";
-import {
-  type JetStreamManager,
-  jetstream,
-  jetstreamManager,
-  type MsgRequest,
-  type StoredMsg,
-} from "@nats-io/jetstream";
+import { type JetStreamManager, jetstreamManager, type StoredMsg } from "@nats-io/jetstream";
 import { type KV, Kvm } from "@nats-io/kv";
 import type { Msg, NatsConnection } from "@nats-io/nats-core";
+import { headerEntries } from "../../src/native/session";
 import { subjectsOverlap } from "../../src/stream-topics";
 import {
   mailboxesState,
   msgHeaders,
+  type NativeSessionUser,
   NOTIFICATIONS_STREAM,
-  nativeHeaders,
+  readStream,
   storeFanoutMarker,
 } from "./cluster";
 
@@ -73,8 +70,8 @@ import {
  *   registration accepted; no marker of another mailbox is in the view;
  * - the first read after a registration whose answer named no `accounted_at` carries a
  *   `retention` gap in its answer, with `first_seq` the tail and 1, when it returns no copy above
- *   the registration's `accounted_seq`; when it does return one, the gap belongs on that copy's
- *   frame, which the contracts' frame codec cannot carry yet, so it stays owed;
+ *   the registration's `accounted_seq`; when it does return one, the gap stays owed, since its
+ *   place is that copy's frame and the contracts' frame decoder refuses gap headers on a copy;
  * - it holds one outstanding read per context: a second gets `unavailable` with a one-second
  *   retry until the first is answered or its answer is dropped;
  * - a retry of a registration (its request id again) gets the answer the first got; it stores
@@ -88,13 +85,16 @@ import {
  *   requests that carry one request id are both kept and both served. Made with
  *   `storeKey: "request_id"` it keeps a request under its request id alone, as an endpoint that
  *   drops that prefix would: a request whose id another context's request holds is then a
- *   duplicate store, answered `unavailable` as the service answers one, and never served. It keeps
- *   them in memory, never in a stream;
+ *   duplicate store, answered `unavailable` as the service answers one, and never served. That
+ *   option is the switch of a failing control, which no test sets: native-ids.test.ts run with
+ *   the stand-in made so fails its catch-up case, where a session's request is answered as a
+ *   duplicate of the request with the same id another context sent first. It keeps them in
+ *   memory, never in a stream;
  * - it keeps each sender reservation under its session and publication id: a reservation again of
  *   a publication it holds reuses it and charges nothing more, and each settle records its
  *   outcome and gives the charge back once for `refused`, `not_captured` and `duplicate`;
  * - it keeps the `restored_through` of each mailbox identity a test's restore made, which the
- *   library reads through its test seam while the contracts' tail answer names none.
+ *   library reads through its test seam, since the contracts' tail answer names none.
  *
  * It leaves out the rest: no ENVOY_CATCHUP_REQUESTS queue, replicas, Q, D or S; no context,
  * transfer or dead-letter record in any stream (a record's sequence is a count of its own, and a
@@ -109,7 +109,7 @@ import {
  */
 
 /** The verbs the native library sends, which the stand-in answers. */
-export const SERVED_VERBS = [
+const SERVED_VERBS = [
   "tail",
   "catchup",
   "register",
@@ -120,22 +120,8 @@ export const SERVED_VERBS = [
 ] as const satisfies readonly CatchupVerb[];
 export type ServedVerb = (typeof SERVED_VERBS)[number];
 
-/** Each served verb's request and answer type in the codec. */
-const WIRE = {
-  tail: { request: "CatchupTailRequest", answer: "CatchupTailAnswer" },
-  catchup: { request: "CatchupCatchupRequest", answer: "CatchupCatchupAnswer" },
-  register: { request: "CatchupRegisterRequest", answer: "CatchupRegisterAnswer" },
-  retire: { request: "CatchupRetireRequest", answer: "CatchupRetireAnswer" },
-  deadletter: { request: "CatchupDeadLetterRequest", answer: "CatchupDeadLetterAnswer" },
-  reserve: { request: "CatchupReserveRequest", answer: "CatchupReserveAnswer" },
-  settle: { request: "CatchupSettleRequest", answer: "CatchupSettleAnswer" },
-} as const satisfies Record<
-  ServedVerb,
-  { readonly request: keyof CatchupWireTypes; readonly answer: keyof CatchupWireTypes }
->;
-
 /** A decoded request of a served verb. */
-export type ServedRequest = CatchupWireTypes[(typeof WIRE)[ServedVerb]["request"]];
+export type ServedRequest = CatchupWireTypes[(typeof CATCHUP_VERB_TYPES)[ServedVerb][0]];
 
 /** One request the stand-in received, whatever became of it. */
 export interface CatchupRequestRecord {
@@ -203,7 +189,8 @@ export interface CatchupStandInOptions {
   /** The stand-in's clock, milliseconds since the Unix epoch: its receive times and the times its
    *  answers return. `Date.now` unless given. */
   readonly now?: () => number;
-  /** What it keeps each request under: `authenticated` unless given. */
+  /** What it keeps each request under: `authenticated` unless given. `request_id` is the failing
+   *  control's switch, which no test sets (above). */
   readonly storeKey?: StoreKey;
   /** Whether it stores each new registration's marker in the context's mailbox before it
    *  answers, as fan-out applies the registration: yes unless given. */
@@ -212,11 +199,13 @@ export interface CatchupStandInOptions {
 
 /** The identity of the stream a registration marker names its record in: ENVOY_NOTIFICATIONS,
  *  which here holds no record of the stand-in's, so the stand-in gives it one of its own. */
-export const REGISTRATION_RECORD_STREAM = "r".repeat(32);
+const REGISTRATION_RECORD_STREAM = "r".repeat(32);
 
 export interface CatchupStandIn {
   /** Every request, in the order it arrived. */
   readonly requests: readonly CatchupRequestRecord[];
+  /** The requests of `verb` from `user`'s context, in the order they arrived. */
+  requestsOf(verb: string, user: NativeSessionUser): CatchupRequestRecord[];
   /** Every request it kept, in the order it kept them. */
   readonly stored: readonly StoredRequest[];
   /** The reservations of session `sid`'s sends, in the order they were made. */
@@ -307,9 +296,8 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
   const watermarks = new Map<string, Watermark>();
   const registrations = new Map<string, CatchupRegisterResult>();
   const storeKey = options.storeKey ?? "authenticated";
-  /** Each kept request, by the key `storeKey` names. */
+  /** Each kept request, by the key `storeKey` names, in the order it was kept. */
   const store = new Map<string, StoredRequest>();
-  const stored: StoredRequest[] = [];
   /** Each reservation, by `<sid>.<publication id>`. */
   const reservations = new Map<
     string,
@@ -362,29 +350,12 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     return { at, ...(await mailboxesState(jsm)) };
   }
 
-  /** The stored messages after `cursor` up to `tail` whose subject `filter` matches, each read
-   *  from the stream's leader. */
-  async function read(filter: string, cursor: number, tail: number): Promise<StoredMsg[]> {
-    const items: StoredMsg[] = [];
-    for (let seq = cursor + 1; seq <= tail; ) {
-      // The leader's message get takes `next_by_subj` (a subject filter, wildcards allowed) from
-      // `seq`, which nats.js's MsgRequest type leaves out; a direct get could be answered by a
-      // replica behind the tail.
-      const query = { seq, next_by_subj: filter } as unknown as MsgRequest;
-      const item = await jsm.streams.getMessage(ENVOY_MAILBOXES_STREAM, query);
-      if (item === null || item.seq > tail) break;
-      items.push(item);
-      seq = item.seq + 1;
-    }
-    return items;
-  }
-
   /** Mailbox `subject`'s floor in a merged view: its context's recorded `mailbox_seq` when its
    *  position names `identity`, else 0. */
   async function floorOf(subject: string, identity: string): Promise<number> {
     const mailbox = parseSessionMailboxSubject(subject);
     if (mailbox === undefined) return 0;
-    positions ??= await new Kvm(jetstream(connection)).open(ENVOY_POSITIONS_BUCKET);
+    positions ??= await new Kvm(connection).open(ENVOY_POSITIONS_BUCKET);
     const entry = await positions.get(envoyNativePositionKey(mailbox.sid, mailbox.ctx));
     if (entry === null || entry.operation !== "PUT") return 0;
     try {
@@ -414,7 +385,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
         continue;
       }
       if (registration === undefined) continue;
-      const headers = new Map(nativeHeaders(item.header));
+      const headers = new Map(headerEntries(item.header));
       const originSubject = headers.get(ORIGIN_SUBJECT_HEADER);
       const originProject = headers.get(ORIGIN_PROJECT_HEADER);
       if (
@@ -459,11 +430,13 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       ? `${ENVOY_SESSION_MAILBOX_PREFIX}${sid}.*`
       : sessionMailboxSubject(sid, ctx);
     const cursor = merged ? request.read_seq : request.mailbox_seq;
+    // The copies after the cursor up to the tail it captured, read again when the stream's
+    // identity changed under them.
     let captured = await capture();
-    let items = await read(filter, cursor, captured.tail);
+    let items = await readStream(jsm, ENVOY_MAILBOXES_STREAM, filter, cursor + 1, captured.tail);
     while ((await mailboxesState(jsm)).identity !== captured.identity) {
       captured = await capture();
-      items = await read(filter, cursor, captured.tail);
+      items = await readStream(jsm, ENVOY_MAILBOXES_STREAM, filter, cursor + 1, captured.tail);
     }
     const { at, identity, tail } = captured;
     if (merged) items = await view(sid, ctx, identity, items);
@@ -489,7 +462,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
           subject: item.subject,
           sequence: BigInt(item.seq),
           storedAtNs,
-          headers: nativeHeaders(item.header),
+          headers: headerEntries(item.header),
         },
         readStreamId: identity,
         requestId: request.request_id,
@@ -512,10 +485,10 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
     } else if (owedGaps.has(context)) {
       const watermark = inForce.get(context)?.result.accounted_seq ?? 0;
       const copyAbove = items.some(
-        (item) => item.seq > watermark && !new Map(nativeHeaders(item.header)).has(MARKER_HEADER)
+        (item) => item.seq > watermark && !item.header.has(MARKER_HEADER)
       );
-      // A copy above the watermark would carry the gap on its own frame, in headers the
-      // contracts' frame codec does not write yet: the gap stays owed.
+      // A copy above the watermark is where the gap belongs, and the contracts' frame decoder
+      // refuses gap headers on a copy: the gap stays owed.
       if (!copyAbove) {
         gap = { kind: "retention", first_seq: BigInt(tail + 1) };
         owedGaps.delete(context);
@@ -641,7 +614,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
 
   /** The JSON text of `value`, through the codec's answer type of `verb`. */
   const encode = (verb: ServedVerb, value: CatchupAnswer<unknown>) =>
-    encodeCatchup(WIRE[verb].answer, value as never);
+    encodeCatchup(CATCHUP_VERB_TYPES[verb][1], value as never);
 
   async function receive(message: Msg): Promise<void> {
     const receivedAt = now();
@@ -661,7 +634,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       if (sessionServiceSubject(served, sid, ctx) !== message.subject) {
         throw new Error(`${message.subject} is no session service subject`);
       }
-      request = decodeCatchup(WIRE[served].request, message.string());
+      request = decodeCatchup(CATCHUP_VERB_TYPES[served][0], message.string());
     } catch (error) {
       requests.push({
         ...base,
@@ -687,9 +660,7 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
       return;
     }
     if (holder === undefined) {
-      const kept: StoredRequest = { verb: served, sid, ctx, requestId: request.request_id };
-      store.set(key, kept);
-      stored.push(kept);
+      store.set(key, { verb: served, sid, ctx, requestId: request.request_id });
     }
     requests.push({ ...base, request });
     if (served === "catchup" && reading.has(context)) {
@@ -730,7 +701,13 @@ export async function catchupStandIn(options: CatchupStandInOptions): Promise<Ca
 
   return {
     requests,
-    stored,
+    requestsOf: (verb, user) =>
+      requests.filter(
+        (record) => record.verb === verb && record.sid === user.sid && record.ctx === user.ctx
+      ),
+    get stored() {
+      return [...store.values()];
+    },
     reservations: (sid) =>
       [...reservations.values()]
         .filter((reservation) => reservation.sid === sid)

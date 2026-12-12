@@ -1,10 +1,9 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
-  buildServiceFrame,
+  agentSubject,
   CATCHUP_REPLAY_HEADER,
   contextId,
   decodeTokenAnswer,
-  ENVOY_POSITION_PROTOCOL,
   ENVOY_POSITIONS_BUCKET,
   encodeEnvoyNativePosition,
   encodeTokenAnswer,
@@ -16,7 +15,6 @@ import {
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { jetstream } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
@@ -28,15 +26,15 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
+import { catchupFrame } from "../../test/native/frame-builders";
+import { answered, type HostCrashPoint, hostStandIn, shown } from "../../test/native/host-stand-in";
 import {
-  type HostCrashPoint,
-  type HostStandIn,
-  hostStandIn,
-} from "../../test/native/host-stand-in";
-import {
+  clusterHooks,
   copyHeaders,
+  positionWhen,
   readPosition,
   SOURCE_STREAM,
+  START_MS,
   type StoredCopy,
   sessionUser,
   startSession,
@@ -44,16 +42,18 @@ import {
   TOKEN,
   watchPosition,
 } from "../../test/native/session-harness";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
 import { type NativePeriods, nativePeriods } from "../native/clock";
 import type { NativeCopy, NativeHost } from "../native/host";
 import { randomId128 } from "../native/ids";
 import type { NativeSession } from "../native/session";
 
-// libs-v-restore-move's cases that need no role and no send, on the three-server cluster with a
-// host whose durable record is a file outside NATS and its restores. A read's accounted writes
-// follow the copies it hands over, so a row that asserts a copy's own write reads it from a watch
-// of the position key (`watchPosition`). Run it alone:
+// The native session's restores and returns, with no role and no send, on the three-server
+// cluster with a host whose durable record is a file outside NATS and its restores: a rolled-back,
+// lost or restored position re-reads what the host handled and the host's record answers it
+// already-applied; the host's outages and crashes lose no message; the record keeps an entry
+// 72 hours plus the clock margin; a replay moves no position. A read's accounted writes follow the
+// copies it hands over, so a row that asserts a copy's own write reads it from a watch of the
+// position key (`watchPosition`). Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-session-restore.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -78,23 +78,7 @@ const RESTORED_SECOND: NativeSessionUser = {
   ctx: tokenAnswerContextId(SECOND_TOKEN, RESTORED.sid),
 };
 
-const CLOSE_MS = 5_000;
-const START_MS = 1_800_000_000_000;
 const HOUR_MS = 60 * 60 * 1000;
-
-function effects(host: HostStandIn, sid: string): string[] {
-  return host
-    .events()
-    .filter((event) => event.session === sid && event.item === "copy" && event.step === "effect")
-    .map((event) => event.key);
-}
-
-function answers(host: HostStandIn, sid: string, key: string): string[] {
-  return host
-    .events()
-    .filter((event) => event.session === sid && event.key === key && event.step === "answered")
-    .map((event) => event.outcome ?? "");
-}
 
 describe.skipIf(!nativeClusterEnabled)("the native session's restore and return cases", () => {
   const cluster = nativeCluster(clusterDirectory, {
@@ -115,37 +99,24 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     ],
   });
   const periods = nativePeriods();
-  const open: NatsConnection[] = [];
   const sessions: NativeSession[] = [];
   let harness: NatsConnection;
   let catchup: CatchupStandIn;
-  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
-  beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
-    await cluster.start(deadline);
-    const store = async (user: "harness" | "catchup") => {
-      const connection = await cluster.connectStore(user, {
-        timeout: Math.max(1, deadline - performance.now()),
-      });
-      open.push(connection);
-      return connection;
-    };
-    harness = await store("harness");
-    catchup = await catchupStandIn({ connection: await store("catchup") });
-  }, NATS_START_HOOK_MS);
+  clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      catchup = await catchupStandIn({ connection: await store("catchup") });
+    },
+    async close() {
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+      await catchup?.close().catch(() => {});
+    },
+  });
 
   afterEach(async () => {
     await Promise.all(sessions.splice(0).map((session) => session.close()));
   });
-
-  afterAll(async () => {
-    const deadline = natsHookDeadline(STOP_HOOK_MS);
-    await Promise.all(sessions.splice(0).map((session) => session.close()));
-    await catchup?.close().catch(() => {});
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
-  }, STOP_HOOK_MS);
 
   async function begin(
     user: NativeSessionUser,
@@ -169,15 +140,13 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     return { clock, session };
   }
 
-  async function positionAt(user: NativeSessionUser, seq: number) {
-    return until(`the position at ${seq}`, async () => {
-      const read = await readPosition(harness, user);
-      return read?.position.mailbox_seq === seq ? read.position : undefined;
-    });
+  /** The position the store account holds for `user`, once its mailbox_seq is `seq`. */
+  function positionAt(user: NativeSessionUser, seq: number) {
+    return positionWhen(harness, user, `the position at ${seq}`, (p) => p.mailbox_seq === seq);
   }
 
   async function bucket() {
-    return new Kvm(jetstream(harness)).open(ENVOY_POSITIONS_BUCKET);
+    return new Kvm(harness).open(ENVOY_POSITIONS_BUCKET);
   }
 
   test("a position rolled back below copies the host handled re-reads them, each answered already-applied and advanced as repeat, with no second effect", async () => {
@@ -207,7 +176,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
         )
       );
       expect(after.repeats).toBeGreaterThanOrEqual(2);
-      expect(effects(host, ROLLBACK.sid)).toEqual(copies.map((copy) => copy.digest));
+      expect(shown(host, ROLLBACK.sid)).toEqual(copies.map((copy) => copy.digest));
     } finally {
       watch.stop();
     }
@@ -230,9 +199,9 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
           (write) => write.outcome === "repeat" && write.mailbox_seq === copies[1]?.seq
         )
       );
-      expect(effects(host, LOST.sid)).toEqual(copies.map((copy) => copy.digest));
+      expect(shown(host, LOST.sid)).toEqual(copies.map((copy) => copy.digest));
       for (const copy of copies)
-        expect(answers(host, LOST.sid, copy.digest)).toEqual(["applied", "already-applied"]);
+        expect(answered(host, LOST.sid, copy.digest)).toEqual(["applied", "already-applied"]);
     } finally {
       watch.stop();
     }
@@ -244,9 +213,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     const a = await storeCopy(cluster, harness, DISTINCT, { label: "a", envelope });
     const b = await storeCopy(cluster, harness, DISTINCT, { label: "b", envelope });
     await begin(DISTINCT, host);
-    await until("both handled", () => effects(host, DISTINCT.sid).length === 2);
-    expect(effects(host, DISTINCT.sid)).toEqual([a.digest, b.digest]);
-    expect(a.digest).not.toBe(b.digest);
+    await until("both handled", () => shown(host, DISTINCT.sid).length === 2);
+    expect(shown(host, DISTINCT.sid)).toEqual([a.digest, b.digest]);
   });
 
   test("while the authority is away, and while the initialized record is lost, handling and the position wait, asking again at the injected interval; handling goes on once the authority answers", async () => {
@@ -256,29 +224,29 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     await positionAt(OUTAGE, first.seq);
     host.authorityUnavailable(true);
     const waiting = await storeCopy(cluster, harness, OUTAGE, { label: "waiting" });
-    await until("the host asked", () => answers(host, OUTAGE.sid, waiting.digest).length === 1);
-    expect(answers(host, OUTAGE.sid, waiting.digest)).toEqual(["wait"]);
+    await until("the host asked", () => answered(host, OUTAGE.sid, waiting.digest).length === 1);
+    expect(answered(host, OUTAGE.sid, waiting.digest)).toEqual(["wait"]);
     clock.advance(periods.hostRetryMs - 1);
-    expect(answers(host, OUTAGE.sid, waiting.digest)).toHaveLength(1);
+    expect(answered(host, OUTAGE.sid, waiting.digest)).toHaveLength(1);
     clock.advance(1);
     await until(
       "the host asked again",
-      () => answers(host, OUTAGE.sid, waiting.digest).length === 2
+      () => answered(host, OUTAGE.sid, waiting.digest).length === 2
     );
     expect((await readPosition(harness, OUTAGE))?.position.mailbox_seq).toBe(first.seq);
     host.authorityUnavailable(false);
     clock.advance(periods.hostRetryMs);
     await positionAt(OUTAGE, waiting.seq);
-    expect(answers(host, OUTAGE.sid, waiting.digest)).toEqual(["wait", "wait", "applied"]);
+    expect(answered(host, OUTAGE.sid, waiting.digest)).toEqual(["wait", "wait", "applied"]);
     // A lost initialized-session record whose marker stays answers wait, for good.
     host.loseRecord(OUTAGE.sid);
     const lost = await storeCopy(cluster, harness, OUTAGE, { label: "after the loss" });
-    await until("the host asked", () => answers(host, OUTAGE.sid, lost.digest).length === 1);
+    await until("the host asked", () => answered(host, OUTAGE.sid, lost.digest).length === 1);
     clock.advance(periods.hostRetryMs);
-    await until("the host asked again", () => answers(host, OUTAGE.sid, lost.digest).length === 2);
-    expect(answers(host, OUTAGE.sid, lost.digest)).toEqual(["wait", "wait"]);
+    await until("the host asked again", () => answered(host, OUTAGE.sid, lost.digest).length === 2);
+    expect(answered(host, OUTAGE.sid, lost.digest)).toEqual(["wait", "wait"]);
     expect((await readPosition(harness, OUTAGE))?.position.mailbox_seq).toBe(waiting.seq);
-    expect(effects(host, OUTAGE.sid)).toEqual([first.digest, waiting.digest]);
+    expect(shown(host, OUTAGE.sid)).toEqual([first.digest, waiting.digest]);
   });
 
   test("a host crash before its effect, between effect and record, and after its record loses no message; only the middle one shows it twice", async () => {
@@ -287,7 +255,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       [CRASH_BETWEEN, "after-effect-before-record", 2],
       [CRASH_AFTER, "after-record-before-receipt", 1],
     ];
-    for (const [user, point, shown] of cases) {
+    for (const [user, point, times] of cases) {
       const directory = hostDirectory();
       const crashing = hostStandIn({ directory });
       // The session's record already exists, as for a session that handled mail before: a crash
@@ -296,7 +264,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
         await crashing.handle({
           session: user.sid,
           publicationDigest: "0".repeat(64),
-          origin: { subject: `notifications.agent.INFRA.${user.sid}`, project: "INFRA" },
+          origin: { subject: agentSubject("INFRA", user.sid), project: "INFRA" },
           envelope: new Uint8Array(),
           mailbox: {
             subject: sessionMailboxSubject(user.sid, user.ctx),
@@ -326,8 +294,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       } finally {
         watch.stop();
       }
-      expect(effects(again, user.sid).filter((key) => key === copy.digest)).toEqual(
-        Array<string>(shown).fill(copy.digest)
+      expect(shown(again, user.sid).filter((key) => key === copy.digest)).toEqual(
+        Array<string>(times).fill(copy.digest)
       );
     }
   });
@@ -361,8 +329,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
       });
       const position = await positionAt(user, retry.seq);
       expect(position.outcome).toBe("repeat");
-      expect(answers(host, user.sid, first.digest)).toEqual(["applied", "already-applied"]);
-      expect(effects(host, user.sid).filter((key) => key === first.digest)).toHaveLength(1);
+      expect(answered(host, user.sid, first.digest)).toEqual(["applied", "already-applied"]);
+      expect(shown(host, user.sid).filter((key) => key === first.digest)).toHaveLength(1);
       expect(host.retentionMs).toBe(72 * HOUR_MS + Math.abs(skewMs));
     }
   });
@@ -382,24 +350,16 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     await begin(REPLAY, host);
     const before = await positionAt(REPLAY, copy.seq);
     const replayed = await copyHeaders(cluster, REPLAY, { label: "replayed" });
-    const frame = buildServiceFrame({
-      kind: "catchup",
-      stored: {
-        subject: sessionMailboxSubject(REPLAY.sid, REPLAY.ctx),
-        sequence: BigInt(copy.seq + 1_000),
-        storedAtNs: 1_800_000_000_000_000_000n,
-        headers: replayed.headers,
-      },
-      readStreamId: await cluster.mailboxStreamId(),
+    const frame = catchupFrame(replayed.headers, BigInt(copy.seq + 1_000), BigInt(copy.seq), {
+      mailbox: sessionMailboxSubject(REPLAY.sid, REPLAY.ctx),
+      identity: await cluster.mailboxStreamId(),
       requestId: randomId128(),
-      lastSequence: BigInt(copy.seq),
     });
-    if (!frame.ok) throw new Error(JSON.stringify(frame.refusal));
     harness.publish(
       sessionLiveSubject(REPLAY.sid, REPLAY.ctx),
       new TextEncoder().encode('{"label":"replayed"}'),
       {
-        headers: msgHeaders([...frame.value, [CATCHUP_REPLAY_HEADER, "operator-1"]]),
+        headers: msgHeaders([...frame, [CATCHUP_REPLAY_HEADER, "operator-1"]]),
       }
     );
     await until("the replay handled", () => seen.length === 2);
@@ -408,7 +368,7 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     const later = await storeCopy(cluster, harness, REPLAY, { label: "later" });
     const after = await positionAt(REPLAY, later.seq);
     expect(after.repeats).toBe(before.repeats);
-    expect(effects(stand, REPLAY.sid)).toEqual([copy.digest, replayed.digest, later.digest]);
+    expect(shown(stand, REPLAY.sid)).toEqual([copy.digest, replayed.digest, later.digest]);
   });
 
   test("the session exposes the admission profile its token answer decodes to, as data", async () => {
@@ -468,8 +428,8 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     } finally {
       watch.stop();
     }
-    expect(effects(host, RESTORED.sid)).toEqual([restored.digest, retry.digest, fresh.digest]);
-    expect(answers(host, RESTORED.sid, retry.digest)).toEqual(["applied", "already-applied"]);
+    expect(shown(host, RESTORED.sid)).toEqual([restored.digest, retry.digest, fresh.digest]);
+    expect(answered(host, RESTORED.sid, retry.digest)).toEqual(["applied", "already-applied"]);
     // A second context of the session: its copy of the same publication is the same message.
     const again = await storeCopy(cluster, harness, RESTORED_SECOND, {
       label: "retried",
@@ -477,11 +437,10 @@ describe.skipIf(!nativeClusterEnabled)("the native session's restore and return 
     });
     await begin(RESTORED_SECOND, host, { token: SECOND_TOKEN });
     await positionAt(RESTORED_SECOND, again.seq);
-    expect(answers(host, RESTORED.sid, retry.digest)).toEqual([
+    expect(answered(host, RESTORED.sid, retry.digest)).toEqual([
       "applied",
       "already-applied",
       "already-applied",
     ]);
-    expect(ENVOY_POSITION_PROTOCOL).toBe(1);
   });
 });

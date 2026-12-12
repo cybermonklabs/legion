@@ -10,6 +10,7 @@ import {
   SESSION_HEARTBEAT_MS,
 } from "@legion/contracts";
 import { settled, until } from "@legion/test-fixtures/wait";
+import { NOTIFICATIONS_STREAM } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
 import { envelopeBody } from "../../test/native/session-harness";
 import type { CatchupClient, CatchupReply } from "../native/catchup-client";
@@ -170,7 +171,7 @@ describe("a wait an answer names past the longest timer", () => {
     const inbox = {
       request: async () => ({
         type: "answer",
-        value: { stream: "ENVOY_NOTIFICATIONS", seq: 1, duplicate: false },
+        value: { stream: NOTIFICATIONS_STREAM, seq: 1, duplicate: false },
       }),
     } as unknown as ContextInbox;
     const sends = new NativeSends({
@@ -191,7 +192,7 @@ describe("a wait an answer names past the longest timer", () => {
     clock.advance(NATIVE_TIMER_MAX_MS);
     expect(await settled("the publish", publishing)).toEqual({
       type: "stored",
-      stream: "ENVOY_NOTIFICATIONS",
+      stream: NOTIFICATIONS_STREAM,
       seq: 1,
       budget: { type: "settled", outcome: "stored", refunded: false },
     });
@@ -204,7 +205,11 @@ test("no module of the native library reads a clock or arms a timer but the syst
     path.join(import.meta.dir, "../native.ts"),
     ...readdirSync(nativeDir).map((name) => path.join(nativeDir, name)),
   ];
-  const direct = /\b(Date\.now|performance\.now|setTimeout|setInterval)\b/;
+  // A read of the clock or of a timer: `Date.now`, `performance.now`, a `new Date` given no
+  // time, a `Date()` call (which reads the clock whatever it is given), and the arming or
+  // clearing of a timeout or an interval.
+  const direct =
+    /\b(?:Date\.now|performance\.now|setTimeout|setInterval|clearTimeout|clearInterval)\b|\bnew\s+Date\b(?!\s*\(\s*[^\s)])|(?<!\bnew\s+)\bDate\s*\(/;
   for (const file of files) {
     let text = readFileSync(file, "utf8");
     if (path.basename(file) === "clock.ts") {

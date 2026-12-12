@@ -1,21 +1,12 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import {
-  AGENT_STREAM_PROTOCOL,
-  agentStreamControlSubject,
   agentSubject,
-  decodeEnvoyNativePosition,
-  ENVOY_POSITIONS_BUCKET,
-  type EnvoyNativePosition,
-  envoyNativePositionKey,
-  sessionLiveSubject,
   sessionMailboxSubject,
   type TokenAnswer,
   tokenAnswerContextId,
 } from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled, until } from "@legion/test-fixtures/wait";
-import { jetstream } from "@nats-io/jetstream";
-import { Kvm } from "@nats-io/kv";
+import { until } from "@legion/test-fixtures/wait";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { type CatchupStandIn, catchupStandIn } from "../../test/native/catchup-stand-in";
 import {
@@ -26,16 +17,20 @@ import {
   useNativeClusterDirectory,
 } from "../../test/native/cluster";
 import { type DrivenClock, drivenClock } from "../../test/native/driven-clock";
-import { type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
+import { called, type HostStandIn, hostStandIn } from "../../test/native/host-stand-in";
 import {
   type CopyOptions,
-  readPosition,
+  clusterHooks,
+  fence,
+  observe,
+  positionWhen,
+  START_MS,
   type StoredCopy,
   startSession,
   storeCopy,
   TOKEN,
+  watchPosition,
 } from "../../test/native/session-harness";
-import { NATS_START_HOOK_MS, NATS_STOP_HOOK_MS, natsHookDeadline } from "../../test/nats-server";
 import {
   resetRestoredThroughReaderForTests,
   setRestoredThroughReaderForTests,
@@ -44,15 +39,13 @@ import { nativePeriods } from "../native/clock";
 import { randomId128 } from "../native/ids";
 import type { AgentStreamControl, NativeSession } from "../native/session";
 
-// libs-v-merged-view-ts's restore activation cases on the three-server cluster: after a restore
-// of ENVOY_MAILBOXES, a context's activation point is its registration marker in force when that
-// marker is stored above the restore's `restored_through`, and otherwise the first
-// `rebuild_complete` above it. The contracts' tail answer does not name `restored_through` yet, so
-// the catch-up stand-in keeps each restore's boundary and the library reads it through its test
-// seam (`setRestoredThroughReaderForTests`); once the tail answer carries the field, these rows
-// read it from the wire. The stand-in stores no registration marker on its own: each row stores
-// the markers fan-out would, where its case puts them. Every row replaces the stream. Run it
-// alone:
+// A context's activation point after a restore of ENVOY_MAILBOXES, on the three-server cluster:
+// its registration marker in force when that marker is stored above the restore's
+// `restored_through`, and otherwise the first `rebuild_complete` above it. The contracts' tail
+// answer names no `restored_through`, so the catch-up stand-in keeps each restore's boundary and
+// the library reads it through its test seam (`setRestoredThroughReaderForTests`). The stand-in
+// stores no registration marker on its own: each row stores the markers fan-out would, where its
+// case puts them. Every row replaces the stream. Run it alone:
 // `LEGION_NATS_SERVER_BIN=/usr/local/bin/nats-server bun test --timeout 45000 --preload @legion/test-fixtures/row-deadline src/__tests__/native-merged-view-restore.test.ts`.
 
 const clusterDirectory = useNativeClusterDirectory();
@@ -80,9 +73,6 @@ const LOST = "sess-restore-lost-marker";
 const C3 = scoped(LOST, ALPHA, BRAVO);
 const W3 = scoped(LOST, BRAVO);
 
-const CLOSE_MS = 5_000;
-const START_MS = 1_800_000_000_000;
-
 function direct(sid: string, project: string, label: string): CopyOptions {
   return {
     label,
@@ -92,57 +82,35 @@ function direct(sid: string, project: string, label: string): CopyOptions {
   };
 }
 
-/** The copies session `sid`'s host was called for, by digest, from its `from`th event on. */
-function called(host: HostStandIn, sid: string, from = 0): string[] {
-  return host
-    .events()
-    .slice(from)
-    .filter((event) => event.session === sid && event.item === "copy" && event.step === "called")
-    .map((event) => event.key);
-}
-
 describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
   const cluster = nativeCluster(clusterDirectory, {
     sessions: [O1, W1, N2, C3, W3].map((each) => each.user),
   });
   const periods = nativePeriods();
-  const open: NatsConnection[] = [];
   const sessions: NativeSession[] = [];
   let harness: NatsConnection;
   let catchup: CatchupStandIn;
-  const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
-  beforeAll(async () => {
-    const deadline = natsHookDeadline(NATS_START_HOOK_MS);
-    await cluster.start(deadline);
-    const store = async (user: "harness" | "catchup") => {
-      const connection = await cluster.connectStore(user, {
-        timeout: Math.max(1, deadline - performance.now()),
+  const open = clusterHooks(cluster, {
+    async ready(store) {
+      harness = await store("harness");
+      const stand = await catchupStandIn({
+        connection: await store("catchup"),
+        markRegistrations: false,
       });
-      open.push(connection);
-      return connection;
-    };
-    harness = await store("harness");
-    const stand = await catchupStandIn({
-      connection: await store("catchup"),
-      markRegistrations: false,
-    });
-    catchup = stand;
-    setRestoredThroughReaderForTests((tail) => stand.restoredThroughOf(tail.mailbox_stream_id));
-  }, NATS_START_HOOK_MS);
+      catchup = stand;
+      setRestoredThroughReaderForTests((tail) => stand.restoredThroughOf(tail.mailbox_stream_id));
+    },
+    async close() {
+      resetRestoredThroughReaderForTests();
+      await Promise.all(sessions.splice(0).map((session) => session.close()));
+      await catchup?.close().catch(() => {});
+    },
+  });
 
   afterEach(async () => {
     await Promise.all(sessions.splice(0).map((session) => session.close()));
   });
-
-  afterAll(async () => {
-    resetRestoredThroughReaderForTests();
-    const deadline = natsHookDeadline(STOP_HOOK_MS);
-    await Promise.all(sessions.splice(0).map((session) => session.close()));
-    await catchup?.close().catch(() => {});
-    await Promise.all(open.map((connection) => connection.close().catch(() => {})));
-    await cluster.stop(deadline);
-  }, STOP_HOOK_MS);
 
   interface Started {
     readonly clock: DrivenClock;
@@ -168,53 +136,12 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     return { clock, host, controls, session };
   }
 
-  function requests(verb: string, context: Scoped) {
-    return catchup.requests.filter(
-      (record) =>
-        record.verb === verb && record.sid === context.user.sid && record.ctx === context.user.ctx
-    );
-  }
-
   /** The catch-up reads `context` sent: true for a merged-view read, false for its own
    *  mailbox's. */
   function readForms(context: Scoped): boolean[] {
-    return requests("catchup", context).map(
-      (record) => record.request !== undefined && "read_seq" in record.request
-    );
-  }
-
-  function positionWhen(
-    context: Scoped,
-    what: string,
-    ready: (position: EnvoyNativePosition) => boolean
-  ) {
-    return until(what, async () => {
-      const read = await readPosition(harness, context.user);
-      return read !== undefined && ready(read.position) ? read.position : undefined;
-    });
-  }
-
-  /** A connection of `context`'s session account user that counts its live subject's messages. */
-  async function observe(context: Scoped): Promise<string[]> {
-    const connection = await cluster.connectSession(context.user.sid, context.user.ctx);
-    open.push(connection);
-    const seen: string[] = [];
-    connection.subscribe(sessionLiveSubject(context.user.sid, context.user.ctx), {
-      callback: (error, message) => {
-        if (error === null) seen.push(message.subject);
-      },
-    });
-    await settled("the observer's subscription", connection.flush());
-    return seen;
-  }
-
-  async function fence(sid: string, controls: AgentStreamControl[]): Promise<void> {
-    const before = controls.length;
-    harness.publish(
-      agentStreamControlSubject(sid),
-      JSON.stringify({ v: AGENT_STREAM_PROTOCOL, type: "watch" })
-    );
-    await until("the fence's watch", () => controls.length > before);
+    return catchup
+      .requestsOf("catchup", context.user)
+      .map((record) => record.request !== undefined && "read_seq" in record.request);
   }
 
   function rebuildComplete(context: Scoped): Promise<number> {
@@ -240,14 +167,14 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
    */
   async function decideLive(context: Scoped, started: Started, seen: string[], count: number) {
     await until("the new stream's live frames", () => seen.length === count);
-    await fence(context.user.sid, started.controls);
+    await fence(harness, context.user.sid, started.controls);
     catchup.release("tail");
   }
 
   /** The context takes `options`' copy live, by its predecessor: no live frame is dropped before
    *  an activation point, and no merged read is asked. */
   async function takenLive(context: Scoped, started: Started, options: CopyOptions) {
-    const reads = requests("catchup", context).length;
+    const reads = catchup.requestsOf("catchup", context.user).length;
     const before = started.session.counters().frames.before_activation;
     const copy: StoredCopy = await storeCopy(cluster, harness, context.user, options);
     await until("the live copy handled", () =>
@@ -263,22 +190,16 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     const a1 = direct(KEPT, ALPHA, "A1");
     const first = await storeCopy(cluster, harness, O1.user, a1);
     await positionWhen(
-      O1,
+      harness,
+      O1.user,
       "A1 durable with a watermark",
       (p) => p.mailbox_seq === first.seq && p.accounted_at !== undefined
     );
-    const kv = await new Kvm(jetstream(harness)).open(ENVOY_POSITIONS_BUCKET);
-    const watch = await kv.watch({ key: envoyNativePositionKey(KEPT, O1.user.ctx) });
-    const writes: EnvoyNativePosition[] = [];
-    void (async () => {
-      for await (const entry of watch) {
-        if (entry.operation === "PUT") writes.push(decodeEnvoyNativePosition(entry.string()));
-      }
-    })();
+    const watch = await watchPosition(harness, O1.user);
     try {
-      const seen = await observe(O1);
+      const seen = await observe(cluster, open, O1.user);
       catchup.hold("tail");
-      const readsBefore = requests("catchup", O1).length;
+      const readsBefore = catchup.requestsOf("catchup", O1.user).length;
       // O's own start read its merged view to its first marker, and may have dropped live frames.
       const dropsBefore = o.session.counters().frames.before_activation;
       // The restore keeps O's marker and A1; the rebuild then stores W's copy of an earlier
@@ -306,7 +227,7 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
       ]);
       // From its activation point on, O takes its own live copies by their predecessor.
       await takenLive(O1, o, direct(KEPT, ALPHA, "A4"));
-      const replaced = writes.filter((write) => write.mailbox_stream_id === identity);
+      const replaced = watch.writes.filter((write) => write.mailbox_stream_id === identity);
       expect(replaced[0]).toMatchObject({ accounted_seq: 0 });
       expect(replaced[0]?.accounted_at).toBeUndefined();
     } finally {
@@ -318,10 +239,10 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     const n = await begin(N2);
     const a1 = direct(LATE, ALPHA, "A1");
     const first = await storeCopy(cluster, harness, N2.user, a1);
-    await positionWhen(N2, "A1 durable", (p) => p.mailbox_seq === first.seq);
-    const seen = await observe(N2);
+    await positionWhen(harness, N2.user, "A1 durable", (p) => p.mailbox_seq === first.seq);
+    const seen = await observe(cluster, open, N2.user);
     catchup.hold("tail");
-    const readsBefore = requests("catchup", N2).length;
+    const readsBefore = catchup.requestsOf("catchup", N2.user).length;
     const identity = await cluster.replaceMailboxes();
     const restoredA1 = await storeCopy(cluster, harness, N2.user, a1);
     catchup.restoredThrough(identity, restoredA1.seq);
@@ -343,8 +264,8 @@ describe.skipIf(!nativeClusterEnabled)("activation after a restore", () => {
     await storeCopy(cluster, harness, W3.user, b1);
     const a1 = direct(LOST, ALPHA, "A1");
     const first = await storeCopy(cluster, harness, C3.user, a1);
-    await positionWhen(C3, "A1 durable", (p) => p.mailbox_seq === first.seq);
-    const seen = await observe(C3);
+    await positionWhen(harness, C3.user, "A1 durable", (p) => p.mailbox_seq === first.seq);
+    const seen = await observe(cluster, open, C3.user);
     catchup.hold("tail");
     // The snapshot kept A1 alone; the rebuild stores W's B1 and then C's marker again.
     const identity = await cluster.replaceMailboxes();

@@ -1,9 +1,11 @@
 import {
+  agentSubject,
   buildFanoutCopyHeader,
   buildFanoutMarkerHeader,
   buildRoleCopyHeader,
   buildServiceFrame,
   CATCHUP_REPLAY_HEADER,
+  type CatchupTailResult,
   contextId,
   ENVOY_MAILBOXES_STREAM,
   type FrameResult,
@@ -25,17 +27,21 @@ import {
   parseSessionMailboxSubject,
   ROLE_PREDECESSOR_HEADER,
   roleMailboxSubject,
+  roleSubject,
+  type SESSION_GAP_KINDS,
   sessionLiveSubject,
   sessionMailboxSubject,
 } from "@legion/contracts";
-import type { FrameAcceptance, LiveMessage } from "../../src/native/frame-acceptance";
+import { FrameAcceptance, type LiveMessage } from "../../src/native/frame-acceptance";
+import type { RoleGapKind } from "../../src/native/host";
 
 /**
  * Frames for the native library's unit tests, each built by the contracts' own builders
  * (`buildFanoutCopyHeader`, `buildRoleCopyHeader`, `buildServiceFrame`) and named by the
  * contracts' header constants, so a frame here is one a writer of the contract would send. A role
  * gap marker has no builder of its own: its stored headers are the marker's contract headers, and
- * `buildServiceFrame` refuses any that `decodeFrame` would.
+ * `buildServiceFrame` refuses any that `decodeFrame` would. It also holds the tail answers and the
+ * activated frame-acceptance machine the unit rows start from.
  */
 
 export const SID = "sess-native-a";
@@ -65,7 +71,7 @@ function mailboxContexts(mailbox: string): string[] {
 export const IDENTITY_Y = "3".repeat(32);
 export const REQUEST_A = "a".repeat(32);
 export const REQUEST_B = "b".repeat(32);
-export const OPERATOR_REQUEST = "c".repeat(32);
+const OPERATOR_REQUEST = "c".repeat(32);
 const STORED_AT_NS = 1_800_000_000_000_000_000n;
 
 /** The envelope bytes a frame carries. */
@@ -83,7 +89,7 @@ export interface CopyOptions {
 /** The headers fan-out stores on a session copy at `seq`. */
 export function sessionCopyHeaders(seq: bigint, options: CopyOptions = {}): NativeHeaders {
   return buildFanoutCopyHeader({
-    sourceSubject: options.originSubject ?? "notifications.agent.INFRA.sess-native-a",
+    sourceSubject: options.originSubject ?? agentSubject("INFRA", SID),
     sourceStreamId: "f".repeat(32),
     sourceSeq: 1000n + seq,
     sessionContexts: mailboxContexts(options.mailbox ?? OWN_MAILBOX),
@@ -101,7 +107,7 @@ export function sessionCopyHeaders(seq: bigint, options: CopyOptions = {}): Nati
 /** The headers the role service stores on a role copy at `seq` after `predecessor`. */
 export function roleCopyHeaders(predecessor: bigint, options: CopyOptions = {}): NativeHeaders {
   return buildRoleCopyHeader({
-    originSubject: options.originSubject ?? "notifications.role.INFRA.reviewer",
+    originSubject: options.originSubject ?? roleSubject(ROLE_PROJECT, ROLE),
     sender: "sender-session",
     publicationId: msgIdPublicationId(`r${predecessor}`.padEnd(32, "0")),
     originProject: options.originProject ?? "INFRA",
@@ -112,7 +118,7 @@ export function roleCopyHeaders(predecessor: bigint, options: CopyOptions = {}):
 }
 
 export type RoleGapMarker =
-  | { readonly kind: "expired" | "lost" | "retention"; readonly covered?: bigint }
+  | { readonly kind: RoleGapKind; readonly covered?: bigint }
   | { readonly kind: "retention"; readonly from: bigint; readonly through: bigint };
 
 /** The headers of a role gap marker after `predecessor`: a scalar gap covering `covered` (a lost
@@ -134,7 +140,7 @@ export function roleGapHeaders(predecessor: bigint, marker: RoleGapMarker): Nati
 
 /** The headers fan-out stores on a session mailbox's gap marker of `kind` under `identity`. */
 export function sessionGapHeaders(
-  kind: "retention" | "stream_replaced" | "repository_withheld",
+  kind: (typeof SESSION_GAP_KINDS)[number],
   identity = IDENTITY_I
 ): NativeHeaders {
   return [
@@ -235,7 +241,7 @@ export function live(headers: NativeHeaders | undefined, payload = envelope(0n))
 }
 
 /** The registration the frames' context is registered under, which its marker names. */
-export const REGISTRATION_SEQ = 1;
+const REGISTRATION_SEQ = 1;
 /** The catch-up request that reads the context's marker in `activate`. */
 const ACTIVATION_REQUEST = "8".repeat(32);
 
@@ -275,4 +281,34 @@ export function activate(m: FrameAcceptance, at: bigint, identity = IDENTITY_I):
     bound_ended: false,
   });
   if (!m.activated()) throw new Error("the marker did not activate the machine");
+}
+
+/** The tail requests a unit row's machine sends first and next. */
+export const TAIL_0 = "d".repeat(32);
+export const TAIL_1 = "e".repeat(32);
+
+/** A tail answer naming `identity`, at tail 100. */
+export function tail(identity: string): CatchupTailResult {
+  return { mailbox_stream_id: identity, tail_seq: 100, tail_at: "2026-12-12T00:00:00Z" };
+}
+
+/** A machine of the frames' context that holds identity I from a tail answer at tail 50 and the
+ *  role of ROLE_MAILBOX, and that reached its activation point at the own mailbox's position 10. */
+export function activatedMachine(): FrameAcceptance {
+  const m = new FrameAcceptance({
+    session: SID,
+    context: CTX,
+    position: { mailboxStreamId: IDENTITY_I, seq: 10n },
+    bound: { frames: 64, bytes: 1 << 20 },
+    heldRole: (mailbox) => mailbox === ROLE_MAILBOX,
+  });
+  m.connected();
+  m.tailSent(TAIL_0);
+  m.tailAnswered(TAIL_0, {
+    mailbox_stream_id: IDENTITY_I,
+    tail_seq: 50,
+    tail_at: "2026-12-12T00:00:00Z",
+  });
+  activate(m, 10n);
+  return m;
 }

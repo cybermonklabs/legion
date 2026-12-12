@@ -1,10 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  type CatchupTailResult,
-  gapDigest,
-  gapRangeDigest,
-  type NativeHeaders,
-} from "@legion/contracts";
+import { gapDigest, gapRangeDigest, type NativeHeaders } from "@legion/contracts";
 import {
   CTX,
   envelope,
@@ -18,6 +13,9 @@ import {
   roleFrame,
   roleGapHeaders,
   SID,
+  TAIL_0,
+  TAIL_1,
+  tail,
 } from "../../test/native/frame-builders";
 import {
   FrameAcceptance,
@@ -38,17 +36,11 @@ import {
 // filter, gap evidence and retention descriptors, the ordered role catch-up read, a replaced stream
 // and a hold at a newer pair. Each row reads the role adapter's decisions in order.
 
-const TAIL_0 = "d".repeat(32);
-const TAIL_1 = "e".repeat(32);
 const HOLD: RoleHold = {
   project: ROLE_PROJECT,
   role: ROLE,
   pair: { holder_generation: 1n, holder_epoch: 1n },
 };
-
-function tail(identity: string): CatchupTailResult {
-  return { mailbox_stream_id: identity, tail_seq: 100, tail_at: "2026-12-12T00:00:00Z" };
-}
 
 /** The decisions as a row compares them. */
 function said(decisions: readonly RoleDecision[]): string[] {
