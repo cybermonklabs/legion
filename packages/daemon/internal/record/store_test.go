@@ -3805,6 +3805,92 @@ func TestTheCurrentPullRequestsMergeIsTakenUnderARenamedRepository(t *testing.T)
 	}
 }
 
+// MergeSnapshotReplaces restates PutMergeSnapshot's fence in Go for the close projection, which
+// decides by it what the put would write without writing it (keepMerge). This test ties the two
+// together. Each case seeds an issue of its own: its stored snapshot, written by a PutMergeSnapshot
+// onto no snapshot, which always writes, and the issue's merged row of the incoming pull request
+// where the case names one. It then reads back what a caller holds, the stored snapshot
+// (Issue.Merge) and whether the issue's row of the incoming pull request stands merged
+// (PullRequestByNumber, which finds the row by its repository without case and its number, as the
+// statement does), and requires MergeSnapshotReplaces to answer what PutMergeSnapshot returns for
+// the incoming merge. A pull request's row is keyed by its repository and number across every
+// issue (PutPullRequest), so each case moves its numbers into a range of its own.
+func TestMergeSnapshotReplacesAnswersAsPutMergeSnapshotWrites(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	earlier, later := at.Add(-time.Hour), at.Add(time.Hour)
+	repo := issueFixture("ACME-1").Repo
+	merge := func(number int, in string, mergedAt time.Time) Merge {
+		return Merge{Number: number, Head: strings.Repeat("a", 40), SHA: strings.Repeat("b", 40), Base: "main", Repo: in, MergedAt: mergedAt}
+	}
+	for i, tc := range []struct {
+		name     string
+		stored   Merge // no snapshot where it names no pull request
+		incoming Merge
+		row      bool // the issue's row of the incoming pull request stands merged
+	}{
+		{name: "no stored snapshot", incoming: merge(1, repo, at)},
+		{name: "the same pull request merged later", stored: merge(1, repo, at), incoming: merge(1, repo, later)},
+		{name: "the same pull request merged earlier", stored: merge(1, repo, at), incoming: merge(1, repo, earlier)},
+		{name: "the same pull request merged at the same moment", stored: merge(1, repo, at), incoming: merge(1, repo, at)},
+		{name: "the same pull request merged less than a microsecond later", stored: merge(1, repo, at),
+			incoming: merge(1, repo, at.Add(400*time.Nanosecond))},
+		{name: "an incoming merge with no merged_at over a stored one with a known merged_at", stored: merge(1, repo, at),
+			incoming: merge(1, repo, time.Time{})},
+		{name: "an incoming merge with a known merged_at over a stored one with none", stored: merge(1, repo, time.Time{}),
+			incoming: merge(1, repo, at)},
+		{name: "another pull request merged later, with no merged row", stored: merge(1, repo, at), incoming: merge(2, repo, later)},
+		{name: "another pull request merged later, with its merged row", stored: merge(1, repo, at), incoming: merge(2, repo, later), row: true},
+		{name: "another pull request merged earlier, with no merged row", stored: merge(1, repo, at), incoming: merge(2, repo, earlier)},
+		{name: "another pull request merged earlier, with its merged row", stored: merge(1, repo, at), incoming: merge(2, repo, earlier), row: true},
+		{name: "the stored pull request's number in its repository spelled in another case, merged earlier, with its merged row",
+			stored: merge(1, repo, at), incoming: merge(1, strings.ToUpper(repo), earlier), row: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := fmt.Sprintf("ACME-%d", i+1)
+			issue := issueFixture(key)
+			issue.Parent = nil
+			stored, incoming := tc.stored, tc.incoming
+			shift := 10 * (i + 1)
+			if stored.Merged() {
+				stored.Number += shift
+			}
+			incoming.Number += shift
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				if stored.Merged() {
+					if written, err := records.PutMergeSnapshot(ctx, tx, key, stored); err != nil || !written {
+						t.Fatalf("%s: seed the stored snapshot = %t, %v, want it written onto an issue with none", tc.name, written, err)
+					}
+				}
+				if tc.row {
+					must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: key, Repo: incoming.Repo, Number: incoming.Number, Branch: "legion/" + key,
+						Base: "main", HeadSHA: incoming.Head, MergeSHA: incoming.SHA, MergedAt: incoming.MergedAt, State: PullRequestMerged}))
+				}
+			})
+			held := readIssue(t, st, records, key).Merge
+			inTx(t, st, func(tx pgx.Tx) {
+				pr, err := records.PullRequestByNumber(ctx, tx, incoming.Repo, incoming.Number)
+				must(t, err)
+				merged := pr != nil && pr.Issue == key && pr.State == PullRequestMerged
+				if merged != tc.row {
+					t.Fatalf("%s: the issue's row of the incoming pull request reads merged = %t, want %t", tc.name, merged, tc.row)
+				}
+				replaces := MergeSnapshotReplaces(held, incoming, merged)
+				written, err := records.PutMergeSnapshot(ctx, tx, key, incoming)
+				must(t, err)
+				if replaces != written {
+					t.Errorf("%s: MergeSnapshotReplaces answers %t and PutMergeSnapshot answers %t, for the incoming merge %+v over the stored snapshot %+v with merged = %t",
+						tc.name, replaces, written, incoming, held, merged)
+				}
+			})
+		})
+	}
+}
+
 // FillNextChangeStartHead fills a missing head on the merge an issue's next change starts its
 // branch from (Issue.NextChangeStart) alone: it sets next_change_start_head where that merge names
 // the pull request number and no head, leaves its other fields and the merge snapshot as they stood

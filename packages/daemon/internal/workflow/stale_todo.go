@@ -123,17 +123,17 @@ func (e *Engine) keepClosedReading(ctx context.Context, tx pgx.Tx, key string, s
 		e.warnOnCommit(ctx, unproven, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq, "reason", "no status change at or below the reading")
 		return nil
 	}
-	switch judged.keep {
-	case sourceUncertified:
-		e.warnOnCommit(ctx, unproven, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq,
-			"reason", "a certified interval with no status change keeps only a record at phase done")
-		return nil
-	case sourceReopen:
-		e.logOnCommit(ctx, reopenedReadingLine, "issue", key, "status", reading.Status, "seq", reading.Seq, "source_seq", change.Seq)
-		return nil
-	case sourceUnwitnessed:
-		e.warnOnCommit(ctx, unprovenTodoLine, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq,
-			"source_seq", change.Seq, "write", change.WriteID, "reason", "no kept identity of the issue's own next change proves the change")
+	if !judged.keep.keeps() {
+		switch judged.keep {
+		case sourceUncertified:
+			e.warnOnCommit(ctx, unproven, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq,
+				"reason", "a certified interval with no status change keeps only a record at phase done")
+		case sourceReopen:
+			e.logOnCommit(ctx, reopenedReadingLine, "issue", key, "status", reading.Status, "seq", reading.Seq, "source_seq", change.Seq)
+		case sourceUnwitnessed:
+			e.warnOnCommit(ctx, unprovenTodoLine, "issue", key, "seq", reading.Seq, "recorded", issue.LastDispatchSeq,
+				"source_seq", change.Seq, "write", change.WriteID, "reason", "no kept identity of the issue's own next change proves the change")
+		}
 		return nil
 	}
 	if kept, err := e.recordClosedSource(ctx, tx, *issue, source); err != nil || !kept {

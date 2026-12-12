@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -287,4 +288,65 @@ func TestTheNewestCheckReadStands(t *testing.T) {
 			t.Fatalf("the newest read = %+v with %v, want %+v with %v", *read, got, stored, want)
 		}
 	})
+}
+
+// CheckReadReplaces restates PutCheckRead's fence (close_reads.read_at <= the incoming read's) in
+// Go for the close projection, which decides by it whether the read it projects would be stored
+// (checkRead). This test ties the two together. Each case stores its read on an issue of its own,
+// where it names one, reads back the issue's newest read as a caller holds it (NewestCheckRead),
+// and requires CheckReadReplaces to answer what PutCheckRead returns for the incoming read.
+// PostgreSQL keeps a time to the microsecond, so the predicate compares a stored time with a Go
+// time that can carry nanoseconds, where the statement compares two stored times: the cases below
+// a microsecond hold the two to one answer there.
+func TestCheckReadReplacesAnswersAsPutCheckReadStores(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	at := time.Date(2026, 11, 24, 10, 0, 0, 0, time.UTC)
+	answer := json.RawMessage(`{"checks": [{"id": "c-done", "answer": "yes"}]}`)
+	for i, tc := range []struct {
+		name   string
+		stored time.Time // when the stored read began, zero for no stored read
+		readAt time.Time // when the incoming read began
+	}{
+		{name: "no stored read", readAt: at},
+		{name: "a stored read that began when the incoming one did", stored: at, readAt: at},
+		{name: "a stored read that began after the incoming one", stored: at.Add(time.Minute), readAt: at},
+		{name: "a stored read that began before the incoming one", stored: at.Add(-time.Minute), readAt: at},
+		{name: "an incoming read less than a microsecond after the stored one", stored: at, readAt: at.Add(400 * time.Nanosecond)},
+		{name: "an incoming read less than a microsecond before the stored one", stored: at, readAt: at.Add(-400 * time.Nanosecond)},
+		{name: "an incoming read before the stored read's Go time, within the microsecond the store kept of it",
+			stored: at.Add(700 * time.Nanosecond), readAt: at.Add(300 * time.Nanosecond)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := issueFixture(fmt.Sprintf("ACME-%d", i+1))
+			inTx(t, st, func(tx pgx.Tx) {
+				must(t, records.PutIssue(ctx, tx, issue))
+				if tc.stored.IsZero() {
+					return
+				}
+				seed := CheckRead{Issue: issue.Key, Generation: 3, ReadAt: tc.stored, Failure: "502 BAD_GATEWAY", RecordedAt: tc.stored.Add(time.Minute)}
+				if stored, err := records.PutCheckRead(ctx, tx, seed); err != nil || !stored {
+					t.Fatalf("%s: seed the stored read = %t, %v, want it stored on an issue with none", tc.name, stored, err)
+				}
+			})
+			inTx(t, st, func(tx pgx.Tx) {
+				newest, err := records.NewestCheckRead(ctx, tx, issue.Key)
+				must(t, err)
+				storedAt := "none"
+				if newest != nil {
+					storedAt = newest.ReadAt.String()
+				}
+				read := CheckRead{Issue: issue.Key, Generation: 3, ReadAt: tc.readAt, Answer: answer, RecordedAt: tc.readAt.Add(2 * time.Minute)}
+				replaces := CheckReadReplaces(newest, read)
+				stored, err := records.PutCheckRead(ctx, tx, read)
+				must(t, err)
+				if replaces != stored {
+					t.Errorf("%s: CheckReadReplaces answers %t and PutCheckRead answers %t, for a read that began at %s over the stored read that began at %s",
+						tc.name, replaces, stored, tc.readAt, storedAt)
+				}
+			})
+		})
+	}
 }

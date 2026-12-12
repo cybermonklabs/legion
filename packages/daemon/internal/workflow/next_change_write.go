@@ -71,6 +71,11 @@ func (e *Engine) ownNextChangeWrite(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return false, err
 	}
+	if write.records() {
+		if err := e.recordOwnWrite(ctx, tx, issue, fact); err != nil {
+			return false, err
+		}
+	}
 	switch write.row {
 	case ownWriteRetired:
 		store.OnCommit(ctx, func() {
@@ -84,24 +89,17 @@ func (e *Engine) ownNextChangeWrite(ctx context.Context, tx pgx.Tx, issue record
 		}
 	case ownWriteFirst:
 		id := write.id
-		if err := e.recordOwnWrite(ctx, tx, issue, fact); err != nil {
-			return false, err
-		}
 		if err := e.store.MatchStatusWrite(ctx, tx, id.WriteID, fact.WriteSeq); err != nil {
 			return false, err
 		}
 		e.logOnCommit(ctx, "workflow: the status of a next change's own todo write causes no status reaction", "issue", issue.Key, "write", id.WriteID,
 			"seq", fact.Seq, "write_seq", fact.WriteSeq)
 	case ownWriteMatched:
-		if write.applied {
-			break
+		if write.records() {
+			id := write.id
+			e.logOnCommit(ctx, "workflow: the status of a listing of a next change's own todo write past its matched event causes no status reaction",
+				"issue", issue.Key, "write", id.WriteID, "seq", fact.Seq, "matched_seq", id.MatchedSeq)
 		}
-		id := write.id
-		if err := e.recordOwnWrite(ctx, tx, issue, fact); err != nil {
-			return false, err
-		}
-		e.logOnCommit(ctx, "workflow: the status of a listing of a next change's own todo write past its matched event causes no status reaction",
-			"issue", issue.Key, "write", id.WriteID, "seq", fact.Seq, "matched_seq", id.MatchedSeq)
 	case ownWriteElsewhere:
 		id := write.id
 		e.warnOnCommit(ctx, "workflow: a fact carries the UUID of a next change's own todo write and is not that write's matched event; it acts as a fact with no write id",

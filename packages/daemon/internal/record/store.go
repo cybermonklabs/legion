@@ -1277,8 +1277,10 @@ func (s *Postgres) putMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 // snapshot as the caller holds it: its statement's fence, for a caller that projects the put
 // without writing it. merged says the issue's pull request rows hold the pull request merge names
 // merged, which a merge of another pull request than the stored snapshot's needs whatever its time.
+// The statement compares merge's time as the driver sends it, cut down to the microsecond the
+// column keeps, so the comparison here cuts it down too.
 func MergeSnapshotReplaces(stored, merge Merge, merged bool) bool {
-	return !stored.Merged() || !merge.MergedAt.IsZero() && (stored.MergedAt.IsZero() || stored.MergedAt.Before(merge.MergedAt)) ||
+	return !stored.Merged() || !merge.MergedAt.IsZero() && (stored.MergedAt.IsZero() || stored.MergedAt.Before(merge.MergedAt.Truncate(time.Microsecond))) ||
 		merged && (stored.Number != merge.Number || !strings.EqualFold(stored.Repo, merge.Repo))
 }
 
