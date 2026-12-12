@@ -1,10 +1,11 @@
 /** @stack real
  *  Another session clears the issue's parent through the server, and the live feed's issue read
  *  removes the focused parent link. */
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject, patchIssue } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { detailsClose, gotoIssue, marginShell, openDetails, phase } from "./issue-page";
-import { detailsRow } from "./issue-page-h";
+import { gotoIssue, issuePage, issueSidebar, phase, showWholeHistory } from "./issue-page";
+import { parentIssueLink } from "./issue-page-h";
 import { expect, type Page, test } from "./test";
 
 interface HeldFrames {
@@ -69,16 +70,22 @@ test("tester probe a deferred History chord leaves focus on the body after a liv
     },
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}`);
-      await openDetails(page);
-      const history = marginShell(page).getByTestId("issue-history");
+      // What Details held stands in the sidebar (the design's Part 2, 11.2). Its History group
+      // draws the three newest events until "Show the history" draws the whole list in their
+      // place (`showWholeHistory`), and its Parent row draws the parent's link. The press is made
+      // before the chord, so the chord's own focus is the one the probe reads.
+      await showWholeHistory(page);
+      const history = issueSidebar(page).getByTestId("issue-history");
       await expect(history).toBeVisible();
-      const parent = detailsRow(page, "Parent").getByRole("link", {
-        exact: true,
-        name: seeded.parent,
-      });
+      const parent = parentIssueLink(page, seeded.parent);
       await expect(parent).toBeVisible();
-      await detailsClose(page).focus();
-      await expect(detailsClose(page)).toBeFocused();
+      // The chord is pressed from the header's "Issue actions", a control outside the sidebar
+      // that the header draws in every state, where Details' Close stood.
+      const actions = issuePage(page)
+        .locator("[data-issue-header]")
+        .getByRole("button", { exact: true, name: CONTROL_LABELS.issue_actions });
+      await actions.focus();
+      await expect(actions).toBeFocused();
       await nextFrames(page);
       const release = Promise.withResolvers<void>();
       let held = 0;
