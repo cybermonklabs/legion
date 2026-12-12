@@ -463,3 +463,78 @@ func rawStoreWritesIn(relative string, files *token.FileSet, file *ast.File) map
 func siteKey(relative, function string) string {
 	return strings.TrimPrefix(relative, "internal/dispatch/") + "#" + function
 }
+
+// The database assertions for these eight actual sites execute in api's owning
+// test binary, which loads the production read registry. These rows are only a
+// source/inventory cross-check; they are not behavioral evidence for those sites.
+func TestEveryPriorLockWriterHasATransactionPlan(t *testing.T) {
+	t.Run("WriteFunctions", requirePriorLockPlanRefusals)
+	tests := map[string]map[string]bool{}
+	requireALockStepDriver(t, "prior-lock producers", "api#TestEveryPriorLockWriterOpensBeforeItsRowLock", tests)
+	for _, name := range []string{"Retarget", "QueueFrameTuple", "WriteRun"} {
+		if !slices.Contains(storeWriteFunctions, name) {
+			t.Errorf("WriteFunctions no longer names prior-lock writer %s", name)
+		}
+	}
+	for _, row := range []struct{ site, before, after, proof string }{
+		{"api/going.go#appendGoingEvent", "beginGoingFrame", "QueueFrameTuple", "frame"},
+		{"api/going.go#lockGoingRun", "LockInteraction", "WriteRun", "frame-without-node"},
+		{"api/going.go#goRunGone", "beginGoingRun", "WriteState", "sweep"},
+		{"graphcensus/backfill.go#writeOwedRun", "beginRunWrite", "WriteRun", "backfill-owed-run"},
+		{"graphcensus/backfill.go#writeRunFrames", "beginRunWrite", "LockInteraction", "backfill-run-frames"},
+		{"graphcensus/backfill.go#writeGoneRun", "beginRunWrite", "LockInteraction", "backfill-gone-run"},
+		{"graphstore/interaction.go#WriteRun", "Register", "Write", "write-run"},
+		{"graphstore/reasoning.go#Retarget", "EnableGraphTransaction", "planRetarget", "retarget"},
+	} {
+		t.Run(row.site, func(t *testing.T) {
+			driver, listed := storeWriteCallSites[row.site]
+			if !listed {
+				t.Fatalf("prior-lock producer %s is absent from the writer inventory", row.site)
+			}
+			requireALockStepDriver(t, row.site, driver, tests)
+			file, function, _ := strings.Cut(row.site, "#")
+			path := filepath.Join(moduleRoot, "internal/dispatch", file)
+			parsed, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls []string
+			for _, declaration := range parsed.Decls {
+				fn, ok := declaration.(*ast.FuncDecl)
+				if !ok || fn.Name.Name != function {
+					continue
+				}
+				ast.Inspect(fn.Body, func(node ast.Node) bool {
+					if call, ok := node.(*ast.CallExpr); ok {
+						switch name := call.Fun.(type) {
+						case *ast.Ident:
+							calls = append(calls, name.Name)
+						case *ast.SelectorExpr:
+							calls = append(calls, name.Sel.Name)
+						}
+					}
+					return true
+				})
+			}
+			first, second := slices.Index(calls, row.before), slices.Index(calls, row.after)
+			if first < 0 || second < 0 || first >= second {
+				t.Errorf("%s no longer registers its plan before its write: %v", row.site, calls)
+			}
+			t.Logf("supplementary inventory only; %s executes in api#TestEveryPriorLockWriterOpensBeforeItsRowLock/%s; existing lock driver %s",
+				row.site, row.proof, driver)
+		})
+	}
+}
+
+func TestTheRetargetAndRunLockOrderHoldsUnderTheTransactionPlan(t *testing.T) {
+	t.Run("has-kind-and-retarget-rows", func(t *testing.T) {
+		for _, unsorted := range []bool{false, true} {
+			t.Run(fmt.Sprintf("unsorted-lens-locks=%t", unsorted), func(t *testing.T) { priorLensRows(t, unsorted) })
+		}
+	})
+	t.Run("ownerless-run-frames", func(t *testing.T) {
+		for _, reversed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("run-row-first=%t", reversed), func(t *testing.T) { priorRunRows(t, reversed) })
+		}
+	})
+}

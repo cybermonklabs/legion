@@ -183,6 +183,8 @@ type storeStep struct {
 	// document - its block nodes, its block rows and the tuples the pass states - which a writer
 	// under the revision fence (R23) writes only once it holds the fence's row.
 	fenced bool
+	// beforeGraphOpen is a preparation-time table hold, not an executed row lock.
+	beforeGraphOpen bool
 	// hold takes, in holder, what the step takes, so the write waits for holder at this step.
 	hold func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun)
 	// at is the head of the statement that takes the step, the one the write waits at.
@@ -196,6 +198,8 @@ type storeStep struct {
 type storeWriter struct {
 	name  string
 	steps []storeStep
+	// priorLock requires the complete graph plan before the first row lock.
+	priorLock bool
 	// ready writes what one run needs through the rig's own server and answers the run, not yet
 	// started.
 	ready func(t *testing.T, ctx context.Context) storeWriterRun
@@ -215,7 +219,8 @@ type storeWriterRun struct {
 	// delivery reached, or the session a follow records. No write before the run has recorded it,
 	// so its row is new, and a new row is what an upsert waits on another transaction for. It is
 	// the zero node for a path whose nodes are a document's blocks, which are held by their table.
-	made graphstore.Node
+	made      graphstore.Node
+	planNodes []store.GraphNode
 	// answered is the comment a reply answers, and empty for every other path.
 	answered string
 	// write runs the path on the rig's one connection, to its commit, and answers how it ended.
@@ -524,7 +529,8 @@ func (r *storeWriterRig) goingRecord() storeWriter {
 // holds.
 func (r *storeWriterRig) goingFrame() storeWriter {
 	return storeWriter{
-		name: "appendGoingEvent",
+		name:      "appendGoingEvent",
+		priorLock: true,
 		steps: []storeStep{
 			{
 				name: "the run's interaction node", order: nodeStep,
@@ -559,7 +565,8 @@ func (r *storeWriterRig) goingFrame() storeWriter {
 				t.Fatalf("record the run the frame is written of: %v", err)
 			}
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
+				made:      graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
+				planNodes: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					_, err := appendGoingEvent(ctx, r.callStore.Pool, run.ID, going.Text("A frame the lock steps hold."))
 					return err
@@ -585,10 +592,12 @@ func (r *storeWriterRig) goingFrame() storeWriter {
 // The asker is a person no write has recorded, so both nodes the frame writes are new.
 func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 	return storeWriter{
-		name: "appendGoingEvent of a run with no node",
+		name:      "appendGoingEvent of a run with no node",
+		priorLock: true,
 		steps: []storeStep{
 			{
 				name: "the run's interaction node, which it finds missing", order: nodeStep,
+				beforeGraphOpen: true,
 				hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 					if _, err := holder.Exec(ctx, "lock table graph_nodes in exclusive mode"); err != nil {
 						t.Fatalf("hold graph_nodes in exclusive mode: %v", err)
@@ -623,12 +632,13 @@ func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			var id string
+			author := r.fresh("lock-steps-older-pod-asker")
 			if err := r.database.Pool.QueryRow(ctx, `
 				insert into going_requests (author, project, words, ends_at)
 				values (jsonb_build_object('kind', 'user', 'id', $1::text), 'LOCK', 'Which node does the older pod''s run hold?',
 				        now() + interval '1 hour')
 				returning id::text
-			`, r.fresh("lock-steps-older-pod-asker")).Scan(&id); err != nil {
+			`, author).Scan(&id); err != nil {
 				t.Fatalf("record a run as a pod of the release before: %v", err)
 			}
 			if _, err := r.database.Pool.Exec(ctx, `
@@ -638,6 +648,9 @@ func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 			}
 			return storeWriterRun{
 				made: graphstore.Node{Kind: graphstore.KindInteraction, ID: id},
+				planNodes: []store.GraphNode{
+					{Kind: graphstore.KindInteraction, ID: id}, {Kind: graphstore.KindPerson, ID: author},
+				},
 				write: func() error {
 					sequence, err := appendGoingEvent(ctx, r.callStore.Pool, id, going.Text("A frame of the older pod's run."))
 					if err == nil && sequence != 2 {
@@ -663,7 +676,8 @@ func (r *storeWriterRig) goingFrameOfARunWithNoNode() storeWriter {
 // and a minute back.
 func (r *storeWriterRig) goingRunGone() storeWriter {
 	return storeWriter{
-		name: "goRunGone",
+		name:      "goRunGone",
+		priorLock: true,
 		steps: []storeStep{
 			{
 				name: "the run's interaction node", order: nodeStep,
@@ -716,7 +730,8 @@ func (r *storeWriterRig) goingRunGone() storeWriter {
 				t.Fatalf("date run %s an hour and a minute back: %v", run.ID, err)
 			}
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
+				made:      graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
+				planNodes: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					done, err := goRunGone(ctx, r.callStore.Pool, run.ID)
 					if err == nil && (!done.stated || !done.removed) {
@@ -1588,15 +1603,33 @@ func requireTheWrittenOrderAdmits(t *testing.T, writer storeWriter) {
 // (parseTimeMode).
 func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *storeWriterRig, writer storeWriter) {
 	t.Helper()
+	if writer.priorLock && !rig.graphProbeInstalled {
+		storetest.InstallGraphTransactionProbe(t, rig.database)
+		rig.graphProbeInstalled = true
+	}
 	first := firstTakers(writer.steps)
 	for index, step := range writer.steps {
 		run := writer.ready(t, ctx)
+		if writer.priorLock {
+			storetest.SeedGraphHeads(t, rig.database, run.planNodes)
+		}
 		holder, release := rig.beginHolder(t, ctx)
 		step.hold(t, ctx, holder, run)
 		backend := rig.callBackend(t, ctx)
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
 		rig.waitQueued(t, ctx, holder, backend, done, writer.name+" held at "+step.name)
+		var graphWait *storetest.GraphRowWait
+		if writer.priorLock && !step.beforeGraphOpen {
+			seen, err := storetest.ReadGraphRowWait(ctx, holder, backend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := storetest.CheckGraphRowWait(seen, run.planNodes); err != nil {
+				t.Error(err)
+			}
+			graphWait = &seen
+		}
 
 		running := rig.runningStatement(t, ctx, backend)
 		held := rig.locksHeld(t, ctx, backend)
@@ -1645,6 +1678,9 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 			}
 		case <-time.After(storeStepWait):
 			t.Fatalf("%s did not commit within %s of being let go at %s", writer.name, storeStepWait, step.name)
+		}
+		if graphWait != nil {
+			storetest.RequireGraphIdentity(t, rig.database, *graphWait)
 		}
 		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
 	}
@@ -1709,7 +1745,8 @@ type storeWriterRig struct {
 	// ask is the ask the follower route follows.
 	ask string
 	// named counts the fresh names the rig has handed out.
-	named int
+	named               int
+	graphProbeInstalled bool
 }
 
 func newStoreWriterRig(t *testing.T) *storeWriterRig {
