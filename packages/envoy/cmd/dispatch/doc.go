@@ -310,6 +310,31 @@
 // with no label, are the process's cache of parsed question blocks: the document versions it holds
 // and an estimate of their bytes (refs.QuestionBlocksCache.Stats, read at each scrape).
 //
+// Three series count the process's calls to GitHub. Every GitHub client counts on the process's
+// one githubrate.Counter. The process sets its recorder once when it creates the metrics registry,
+// before it builds any GitHub client or starts any loop that calls GitHub, so the series hold
+// every call from the process's start (api.RegisterGitHubCalls).
+//
+// envoy_dispatch_github_requests_total{installation, resource, caller, status_class} counts each
+// call. installation is the installation id of the token the call carried, app-<id> for a call an
+// App's JWT signs (the signing App's numeric id, or its client ID when the numeric id is unset),
+// or none. resource is the budget GitHub's X-RateLimit-Resource named (core, graphql, search or
+// any other), or none where the answer named none or there was no answer. caller is the caller
+// kind the rate reading's own counts use. status_class is 2xx, 3xx, 4xx, 5xx, or error for a call
+// that got no answer.
+//
+// envoy_dispatch_github_request_seconds{resource, caller} is the seconds from each call to its
+// answer's headers or its error, in buckets up to 20 s, githubapp.RequestTimeout, the client's own
+// bound on a call.
+//
+// envoy_dispatch_github_graphql_points_total{installation, caller} is the GraphQL points the calls
+// with an installation's token cost, as the reading's graphql_points_own counts them
+// (runRateReading in ratereading.go). It can include points another holder spent, since GitHub's
+// used count covers the whole installation.
+//
+// An answer of 304 Not Modified and a call to GET /rate_limit cost nothing and are in none of the
+// three series. No label holds a repository, a path or a token.
+//
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.
 //

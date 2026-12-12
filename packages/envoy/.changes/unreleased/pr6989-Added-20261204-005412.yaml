@@ -1,0 +1,29 @@
+kind: Added
+body: |-
+  Dispatch's `/metrics` counts every call the server makes to GitHub in three series.
+  `envoy_dispatch_github_requests_total{installation,resource,caller,status_class}` counts each
+  call by installation (`app-<id>` for a call the App's own credential signs, `none` for a call
+  with neither), the budget GitHub named for it, its caller kind, and its status class (`error`
+  for a call that got no answer). `envoy_dispatch_github_request_seconds{resource,caller}` is how
+  long each call took. `envoy_dispatch_github_graphql_points_total{installation,caller}` is the
+  GraphQL points the calls with an installation's token cost. A call to `GET /rate_limit` and an
+  answer of `304 Not Modified` cost nothing and count nowhere. Each `github_rate_reading` line
+  also carries `app_jwt_own`, the calls the App's own credential signed since the server started,
+  by caller kind, and `graphql_points_own`, the GraphQL points the server's own calls cost since
+  the counter's last reset, by caller kind. Four caller kinds now count apart: `results` (the
+  results read) and `proxy` (the GitHub proxy), which counted as `api`; `merge_window` (the merge
+  window's reconcile and its evaluator), which counted as `other`; and `ci_verify` (the CI verify
+  loop's answers), which counted as `other` or `ci_reconcile`. The import a push of a branch
+  starts counts as `architecture_import`, and no call of the server counts as `other`.
+  `GET /api/v2/covered-repositories`, and `GET /api/v1/covered-repositories`, list the
+  repositories of the stored pull request heads and the projects' default repositories. Two
+  callers may read them: a verified service-account token, and the broker token of an account
+  entry that names no person and no project. Every other caller gets
+  `403 SERVICE_CALLER_REQUIRED`, whatever its project scope: a job's broker token, the read
+  entry's and the broker token of a machine nobody signed in on among them. A golden file pins the
+  format of the webhook redelivery sweep's NATS bucket
+  (`internal/dispatch/redeliver/testdata/bucket-golden.json`), and the `redeliver` package comment
+  (`internal/dispatch/redeliver/doc.go`) states the rules the bytes do not carry.
+time: 2026-12-04T00:54:12Z
+custom:
+  Issue: pr6989

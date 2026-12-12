@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -57,7 +58,7 @@ func readTogether(t *testing.T, client *githubapp.Client, cache *responseCache, 
 		go func() {
 			defer done.Done()
 			request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
-			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, "api")), client, cache)
+			proxyREST(responses[i], request.WithContext(githubrate.WithCaller(waiter, api.GitHubProxyCaller)), client, cache)
 		}()
 		select {
 		case <-waiter.joined:
@@ -135,11 +136,13 @@ func TestProxyCacheDoesNotKeepRefusals(t *testing.T) {
 }
 
 // This driver exercises the same handler as ProxyREST, with a private cache whose clock can
-// cross the production window without sleeping or affecting another test's cache.
+// cross the production window without sleeping or affecting another test's cache. It tags the
+// request as the routes package's mount tags every proxy request (api.TagGitHubCalls), so its
+// calls to GitHub count under the proxy's kind.
 func cacheRequest(client *githubapp.Client, cache *responseCache, path string) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, Prefix+path, nil)
-	request = request.WithContext(githubrate.WithCaller(request.Context(), "api"))
+	request = request.WithContext(githubrate.WithCaller(request.Context(), api.GitHubProxyCaller))
 	proxyREST(response, request, client, cache)
 	return response
 }
@@ -181,8 +184,8 @@ func TestProxyCacheRevalidatesAndDoesNotCountA304(t *testing.T) {
 		t.Fatalf("revalidation headers = %q, want empty, W/\"pull-1\", W/\"pull-1\"", validators)
 	}
 	core, _ := counter.Own("11")
-	if core["api"] != 1 {
-		t.Fatalf("a 200 and two 304s counted %d calls, want 1", core["api"])
+	if want := map[string]int{api.GitHubProxyCaller: 1}; !maps.Equal(core, want) {
+		t.Fatalf("a 200 and two 304s counted %v core calls by caller kind, want %v", core, want)
 	}
 }
 
