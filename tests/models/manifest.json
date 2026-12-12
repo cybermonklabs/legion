@@ -136,7 +136,7 @@
           "exhaustive": {
             "main": "ci_fold.qnt",
             "module": "ci_fold_finite",
-            "workers": 2,
+            "workers": 4,
             "heap": "4G"
           },
           "legs": [
