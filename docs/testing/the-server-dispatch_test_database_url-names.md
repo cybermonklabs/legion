@@ -21,11 +21,13 @@ The 7 GiB limit is 2.17 times the higher sampled peak; the completed run had tes
 Each run publishes a private loopback port and labels its container with `legion.test-postgres.pid=<launcher-pid>-<random>`.
 That label is the ownership key: cleanup removes every container that carries it, so two runs that shared one complete label would each remove the other's container; the 128-bit random part keeps labels distinct.
 An independent reaper waits for startup to finish and removes containers bearing that exact label with their anonymous volumes when the launcher exits, including on SIGKILL.
-The launcher then looks the label up again and removes what is left.
-The reaper's Docker clients and the launcher's run in separate sessions, so a second interrupt to the launcher's process group does not stop removal.
+The launcher then looks the label up again and sends the removal of what is left again on each pass, for up to ten seconds; each of its Docker calls has ten seconds to answer.
+The reaper's Docker clients and the launcher's run in separate sessions, so an interrupt to the launcher's process group does not cancel a lookup or removal in flight.
 A signal sent only to the launcher can wait for its foreground command to return; terminating the launcher does not terminate that command.
 If the reaper dies, the launcher reports failure, waits for any in-flight Docker start to finish, and removes the labelled container itself.
-If Docker itself cannot complete removal, the script reports it.
+If the container is still there after those ten seconds, or a lookup fails or does not answer, the launcher says which, prints the command to inspect the label, and exits nonzero.
+Cleanup ignores HUP and TERM and waits for Docker, also for a reaper whose daemon does not answer.
+The first interrupt during cleanup says so; a second one stops waiting, prints `docker ps -a --filter label=<this run's label>` and exits 130, while a live reaper and the Docker calls already sent go on.
 To investigate leftovers, list `docker ps -a --filter label=legion.test-postgres.pid`, inspect the full label and check that its launcher PID is gone in the launcher's own PID namespace before removing the exact container with `docker rm -f -v <container-id>`.
 That PID is not reliable from a different PID namespace.
 Do not remove a live run or a container merely because its name matches a substring.

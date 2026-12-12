@@ -6,7 +6,7 @@
 #   packages/envoy/scripts/test-postgres.sh -- <command> [<argument>...]
 #
 # docs/testing/the-server-dispatch_test_database_url-names.md explains server selection,
-# lifecycle and recovery. The script needs Docker, setsid and Python 3 with PyYAML.
+# lifecycle and recovery. The script needs Docker, setsid, timeout and Python 3 with PyYAML.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -25,7 +25,7 @@ die() {
   exit 1
 }
 
-for tool in docker python3 setsid; do
+for tool in docker python3 setsid timeout; do
   command -v "$tool" >/dev/null || die "$tool is required"
 done
 
@@ -192,51 +192,105 @@ readonly name owner
 # cleanup then reads the reaper's output to its end, which also waits for a start in flight when
 # the reaper has died, since that start holds the pipe too. It looks the label up again itself,
 # with its Docker clients in a session of their own as well, and removes what the reaper left.
+# It ignores HUP and TERM, and runs each wait in the background so that an interrupt can reach
+# it: the first interrupt says how to stop waiting, the second one stops and names the label.
 
-# Whether no container carries this run's label within ten seconds: the daemon refuses a removal
-# while another one, such as a dead reaper's, is still in flight.
+# cleanup_wait <pid>: the status of background job <pid>. An interrupt that ends the wait runs
+# cleanup's INT trap and the wait goes on; the job's own status is not 130, since a background
+# job of this non-interactive shell ignores SIGINT.
 # shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
-label_cleared() {
-  local attempt left
-  for ((attempt = 0; attempt < 20; attempt++)); do
-    left=$(setsid -w docker ps -aq --filter "label=$owner") || return 1
-    [ -n "$left" ] || return 0
-    sleep 0.5
+cleanup_wait() {
+  local status
+  while :; do
+    wait "$1" && return 0
+    status=$?
+    [ "$status" -eq 130 ] || return "$status"
   done
-  return 1
+}
+# docker_bounded <argument>...: one Docker call of cleanup, in a session of its own so that a
+# group signal cannot cancel it, given ten seconds; its output is in $scratch/out and $scratch/err.
+# shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
+docker_bounded() {
+  local status=0
+  setsid -w timeout -k 2 10 docker "$@" >"$scratch/out" 2>"$scratch/err" &
+  cleanup_wait "$!" || status=$?
+  case $status in
+    124 | 137) printf 'docker %s gave no answer within 10 seconds\n' "$1" >"$scratch/err" ;;
+  esac
+  return "$status"
+}
+# remove_owned: removes the containers that carry this run's label, sending the removal again on
+# each pass until none is left or ten seconds have passed: the daemon refuses a removal while
+# another one, such as a dead reaper's, is still in flight. Sets cleanup's problem and detail when
+# the label is not clear.
+# shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
+remove_owned() {
+  local deadline=$((SECONDS + 10)) ids
+  while docker_bounded ps -aq --filter "label=$owner"; do
+    ids=$(<"$scratch/out") || ids=""
+    [ -n "$ids" ] || return 0
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      problem="could not remove $name"
+      return 0
+    fi
+    # Docker IDs cannot contain whitespace.
+    # shellcheck disable=SC2086
+    if ! docker_bounded rm -f -v $ids; then
+      detail=$(<"$scratch/err") || detail=""
+      sleep 0.5
+    fi
+  done
+  problem="cannot list $owner"
+  detail=$(<"$scratch/err") || detail=""
+}
+interrupts=0
+# The second interrupt during cleanup: stop waiting, leaving the label to inspect. The INT trap
+# that calls it is inline, since Bash 5.2 corrupts its function scopes when a function run as a
+# trap returns while a function's wait is interrupted.
+# shellcheck disable=SC2329 # cleanup's INT trap calls it
+abandon_cleanup() {
+  say "stopped waiting for cleanup; inspect with: docker ps -a --filter label=$owner" || true
+  rm -rf "$scratch"
+  [ -z "${drain:-}" ] || kill "$drain" 2>/dev/null || true
+  exit 130
 }
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
-  local result=$? report="" ids="" problem=""
+  local result=$? report="" problem="" detail=""
   # Neither a signal nor an error output nobody reads can stop the cleanup below.
-  trap '' HUP INT TERM PIPE
+  trap '' HUP TERM PIPE
+  trap 'interrupts=$((interrupts + 1))
+    if [ "$interrupts" -lt 2 ]; then
+      say "cleanup is waiting for Docker; interrupt again to stop waiting" || true
+    else
+      abandon_cleanup
+    fi' INT
   if [ -n "${reaper_in:-}" ]; then
     exec {reaper_in}>&-
-    report=$(cat <&"$reaper_out") || true
-    if ! ids=$(setsid -w docker ps -aq --filter "label=$owner"); then
-      problem="cannot list $owner"
-    elif [ -n "$ids" ]; then
-      # Docker IDs cannot contain whitespace.
-      # shellcheck disable=SC2086
-      if ! setsid -w docker rm -f -v $ids >/dev/null && ! label_cleared; then
-        problem="could not remove $name"
-      fi
-    fi
+    cat <&"$reaper_out" >"$scratch/report" &
+    drain=$!
+    cleanup_wait "$drain" || true
+    report=$(<"$scratch/report") || report=""
+    remove_owned
     if [ "${report##*$'\n'}" != "reaped 0" ]; then
       say "the Docker reaper did not complete its cleanup; the launcher looked up $owner itself" || true
       [ "$result" -ne 0 ] || result=1
     fi
     if [ -n "$problem" ]; then
+      [ -z "$detail" ] || say "$detail" || true
       say "$problem; inspect with: docker ps -a --filter label=$owner" || true
       [ "$result" -ne 0 ] || result=1
     fi
   fi
+  rm -rf "$scratch"
   exit "$result"
 }
+scratch="$(mktemp -d)"
+readonly scratch
 trap cleanup EXIT
-trap 'exit 129' HUP
+trap 'trap "" PIPE; exit 129' HUP
 trap 'trap "" PIPE; say "interrupted; waiting for Docker startup and cleanup" || true; exit 130' INT
-trap 'exit 143' TERM
+trap 'trap "" PIPE; exit 143' TERM
 
 not_started() {
   say "$name did not come up: $1; its last log lines:"

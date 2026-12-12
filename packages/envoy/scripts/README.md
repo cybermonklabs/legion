@@ -713,7 +713,7 @@ scripts/test-postgres.sh -- go test ./internal/dispatch/api -run '^TestName$' -c
 Any command runs under it, `database-skips.sh` among them, which then counts the skips of a run
 against that server.
 
-The script needs Docker, `setsid`, and Python 3 with PyYAML.
+The script needs Docker, `setsid`, `timeout`, and Python 3 with PyYAML.
 It writes its own messages to stderr and leaves stdout to the command.
 [The server `DISPATCH_TEST_DATABASE_URL` names](../../../docs/testing/the-server-dispatch_test_database_url-names.md) describes server selection, cleanup and recovery.
 
