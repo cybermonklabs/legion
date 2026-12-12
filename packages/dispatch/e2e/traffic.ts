@@ -40,20 +40,35 @@ function withoutFragment(url: string): string {
   return at === -1 ? url : url.slice(0, at);
 }
 
+/** The frame that sent `request`, or null where Playwright has none: `request.frame()` throws for
+ *  a navigation request whose frame does not exist yet, and for a service worker's request. A
+ *  request under no frame stops counting only at its own `requestfinished` or `requestfailed`. */
+function frameOf(request: Request): Frame | null {
+  try {
+    return request.frame();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Whether nothing has been in flight on `page` for `ms`. A request counts from its `request`
  * event until its `requestfinished` or `requestfailed`, or until the frame that sent it commits a
  * new document. A small `PUT` or `DELETE` outlives the document that sent it: `send` in
  * `web/src/api/client.ts` lets a write with no body, or a JSON body under
  * `maxKeepaliveBodyBytes`, finish as the page goes (`keepalive`), and Chromium reports no end to
- * it once that document is gone, since its answer reaches no page. So when a frame commits a new
- * document (a `framenavigated` at the URL of the navigation request that frame sent last), what
- * the old document sent and still waits on stops counting, and the navigation's own request and
- * what the new document sends count as before. A navigation inside one document
- * (`history.pushState`, a fragment) sends no navigation request, and a navigation request that
- * ends without a commit (it fails, or is answered 204 or 205) stops being its frame's, so such a
- * change of URL ends no count. The live socket's upgrade (`isLiveSocket`) never counts at all:
- * Playwright can report it as a request in flight for as long as the socket is open.
+ * it once that document is gone, since its answer reaches no page. A request of the document a
+ * `page.goto` tears down never ends either: issue-page-q.e2e.ts's "an address the view draws no
+ * row for draws the outline's line for it in the view's place" loads eleven addresses under one
+ * watcher and waited out its 30 s quiet wait about half its runs while such requests counted. So
+ * when a frame commits a new document (a `framenavigated` at the URL of the navigation request
+ * that frame sent last), what the old document sent and still waits on stops counting, and the
+ * navigation's own request and what the new document sends count as before. A navigation inside
+ * one document (`history.pushState`, a fragment) sends no navigation request, and a navigation
+ * request that ends without a commit (it fails, or is answered 204 or 205) stops being its
+ * frame's, so such a change of URL ends no count. The live socket's upgrade (`isLiveSocket`)
+ * never counts at all: Playwright can report it as a request in flight for as long as the socket
+ * is open.
  */
 function watchInFlight(page: Page): (ms: number) => boolean {
   /** Each request in flight, by the frame whose next commit of a new document ends its count.
@@ -69,13 +84,15 @@ function watchInFlight(page: Page): (ms: number) => boolean {
   };
   /** Stops `request` being its frame's navigation, where it still is. */
   const noCommit = (request: Request) => {
-    if (navigating.get(request.frame()) === request) navigating.delete(request.frame());
+    const frame = frameOf(request);
+    if (frame !== null && navigating.get(frame) === request) navigating.delete(frame);
   };
   page.on("request", (request) => {
     if (isLiveSocket(new URL(request.url()))) return;
     const navigation = request.isNavigationRequest();
-    if (navigation) navigating.set(request.frame(), request);
-    inFlight.set(request, navigation ? null : request.frame());
+    const frame = frameOf(request);
+    if (navigation && frame !== null) navigating.set(frame, request);
+    inFlight.set(request, navigation ? null : frame);
   });
   page.on("response", (response) => {
     const request = response.request();

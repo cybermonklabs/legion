@@ -1,9 +1,11 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
-import { act, screen, waitFor, within } from "@testing-library/react";
+// biome-ignore lint/style/noRestrictedImports: user-event has no form for a key pressed during an IME composition or, as Safari sends it, just after one.
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
+import { COMPOSITION_MARKS } from "../../../__tests__/composition-marks";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -178,6 +180,39 @@ describe("open, Back and Escape (R12)", () => {
       drawn.done();
     }
   });
+
+  // The Escape that ends an input method's composition is the input method's: in a message's
+  // box it takes the caret from no field and closes nothing, and the words stay. Safari sends it
+  // unmarked, at keyCode 229, which the record took for the reader's own Escape and took the
+  // caret out of the box on.
+  test.each(COMPOSITION_MARKS)(
+    "an Escape that ends an IME composition in a message's box, marked by %s, leaves the caret and the words there and the record open",
+    async (_mark, composing) => {
+      const drawn = drawAt(threadsAt());
+      const user = userEvent.setup();
+      try {
+        await waitFor(() => expect(rows().length).toBe(20));
+        const message = rowIds().find((id) => id !== null && MESSAGE_ROOTS.has(id)) ?? "";
+        expect(message, "All's first rows hold no message thread").not.toBe("");
+        await pressRow(user, message);
+        await user.click(footField());
+        await user.type(footField(), "Words kept.");
+        // user-event has no form for this: it cannot mark a key as an IME composition.
+        fireEvent.keyDown(footField(), { ...composing, key: "Escape" });
+        expect(footField(), "the composition's Escape took the caret out of the box").toHaveFocus();
+        expect(footField(), "the composition's Escape took the box's words").toHaveValue(
+          "Words kept."
+        );
+        expect(record(), "the composition's Escape closed the record").toHaveAttribute(
+          "data-thread-record",
+          message
+        );
+        expect(drawn.address()).toBe(threadsAt(message));
+      } finally {
+        drawn.done();
+      }
+    }
+  );
 
   test("a cold load of /threads/<id> that All's first pages hold opens the record with its row drawn, and sends no lookup", async () => {
     const lookups = [

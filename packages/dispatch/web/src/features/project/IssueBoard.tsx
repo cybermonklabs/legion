@@ -44,6 +44,7 @@ import {
   surfaceMutedBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { ClaimChip } from "../issue/ClaimChip";
 import { issuePriority } from "../issue/issue-priority";
 import { PRIORITY_TRIGGER_SELECTOR, PriorityControl } from "../issue/PriorityControl";
@@ -578,13 +579,18 @@ export function IssueBoard({
   // comes first, before the query observer has notified, and would focus the doomed node. It
   // moves the focus only while the focus still stands on the plan's `from`, or on the body where
   // that element's going with the card left it, or where the question's hand-back left it once
-  // that element had gone.
+  // that element had gone. That focus asks for no scroll (`preventScroll`) where the window, or
+  // the card's own sideways box (`data-layout-scroll="board"`), moved by more than 1 px between
+  // the press and the move's placing of the card - the reader scrolled while the dry run was
+  // out - so they stay where they scrolled; else it scrolls as the browser's own focus does,
+  // which brings a card moved into a column outside the box's view into it, as `h` and `l` do.
   const [announcement, setAnnouncement] = useState("");
   const focusAfterMove = useRef<{
     key: string;
     status: IssueStatus;
     laneId: string | null;
     from: Element | null;
+    scrolled: boolean;
   } | null>(null);
   /** The element the rule's question took the focus from as it opened, while the question is
    *  open, else `null` (`QuestionOpening`). */
@@ -606,10 +612,11 @@ export function IssueBoard({
     const { from } = pending;
     const stands = document.activeElement === from || (!from?.isConnected && focusOnDocument());
     if (!stands) return;
-    (
+    const card =
       boardNode(`[data-board-card="${pending.key}"]`) ??
-      boardNode(laneColumnSelector(pending.status, pending.laneId))
-    )?.focus();
+      boardNode(laneColumnSelector(pending.status, pending.laneId));
+    if (pending.scrolled) card?.focus({ preventScroll: true });
+    else card?.focus();
   }, [columns, boardLanes]);
   /** The columns `j`/`k`/`h`/`l` and `Shift+J/K/H/L` act on: the swimlane holding the current
    *  focus (by its `data-board-lane` key) while lanes are on, the board's flat columns
@@ -671,6 +678,13 @@ export function IssueBoard({
     if (target === undefined) {
       return;
     }
+    // Where the box that scrolls the board up and down (`whatScrolls`, the page itself on the
+    // board's page), the window across and the card's own sideways box (the board's, or its
+    // swimlane's) stand, the only boxes a focus on the card can scroll: read as the press is
+    // handled, and again as the move places the card (`focusAfterMove`).
+    const scrollBox = pressed.closest('[data-layout-scroll="board"]');
+    const scroller = whatScrolls(pressed);
+    const pressedAt = [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
     // Each move function tells `placed` (its `onPlaced`) once it has placed the card in the cache:
     // in the call itself, before its request goes out, or, for a move the rule's question checks
     // first, after the dry run or a choice of the question. So the announcement reads the
@@ -700,7 +714,9 @@ export function IssueBoard({
       const active = document.activeElement;
       const stood = pressed.contains(active) ? active : questionTookFocusFrom.current;
       if (pressed.contains(stood)) {
-        focusAfterMove.current = { from: stood, key, laneId, status: target.status };
+        const placedAt = [window.scrollX, whereTheReaderIs(scroller), scrollBox?.scrollLeft ?? 0];
+        const scrolled = placedAt.some((at, index) => Math.abs(at - (pressedAt[index] ?? at)) > 1);
+        focusAfterMove.current = { from: stood, key, laneId, scrolled, status: target.status };
       }
     };
     if (lanes && lane !== undefined) {

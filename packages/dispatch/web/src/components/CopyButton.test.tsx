@@ -306,9 +306,9 @@ test("inside NoTooltips a pointer press of copy, as Safari makes it where an ele
 
 // A press elsewhere is the reader moving on too, though it sends no focus: a click on plain text
 // drops the focus to the body with no `focusin`. The reader presses the copy button with Enter
-// and, while the write is out, clicks on plain text beside it; the clipboard then refuses, and
-// the box takes the focus from the body the click left it on. The reader moved before the box
-// ran, so the focus stays on the body, and the copy button takes none.
+// and, while the write is out, clicks on plain text beside it. That act ends the copy, so a
+// clipboard refusal runs no fallback box and reports failure. The focus stays on the body
+// where the click left it.
 test("inside NoTooltips a copy whose clipboard refuses after the reader clicked on plain text leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const refused = Promise.withResolvers<void>();
@@ -340,8 +340,9 @@ test("inside NoTooltips a copy whose clipboard refuses after the reader clicked 
         expect(document.activeElement).toBe(document.body);
 
         await act(async () => refused.reject(new Error("denied")));
-        expect(await view.findByText("Copied", { exact: true })).toBeTruthy();
-        expect(commands).toEqual([{ boxFocused: true, command: "copy" }]);
+        expect(await view.findByText(/^Copy failed -/)).toHaveTextContent("Copy failed - LEGION-2");
+        expect(view.queryByText("Copied", { exact: true })).not.toBeInTheDocument();
+        expect(commands).toEqual([]);
         expect(document.activeElement).toBe(document.body);
       } finally {
         view.unmount();

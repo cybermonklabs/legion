@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, type Mock, spyOn, test } from "bun:test";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
@@ -12,6 +12,18 @@ function Palette({ onClose }: { onClose: () => void }) {
   return (
     <div aria-label="Search" ref={dialog.containerRef} role="dialog">
       <button type="button">Search</button>
+    </div>
+  );
+}
+
+/** The search bar's stand-in: the same palette, whose box focuses itself as it is drawn
+ *  (`autoFocus`), in the commit that opens the dialog, before any layout effect of the dialog's. */
+function FieldPalette({ onClose }: { onClose: () => void }) {
+  const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+  return (
+    <div aria-label="Search" ref={dialog.containerRef} role="dialog">
+      {/* biome-ignore lint/a11y/noAutofocus: a field that takes the focus as it is drawn is the case under test */}
+      <input aria-label="Search for" autoFocus />
     </div>
   );
 }
@@ -33,9 +45,9 @@ function Sheet({ onClose, onSearch }: { onClose: () => void; onSearch: () => voi
  * A row whose acts are drawn only while the focus is inside the row, as a focused row of the new
  * page draws its Copy reference, a palette that Ctrl+K opens and Escape closes, and a sheet that
  * the row's Menu opens. `marked` puts the dialog's return mark on the row, as `NodeRow` does on
- * its focusable element.
+ * its focusable element, and `field` draws the palette whose box focuses itself.
  */
-function Page({ marked }: { marked: boolean }) {
+function Page({ field = false, marked }: { field?: boolean; marked: boolean }) {
   const [open, setOpen] = useState(false);
   const [sheet, setSheet] = useState(false);
   const [within, setWithin] = useState(false);
@@ -65,7 +77,13 @@ function Page({ marked }: { marked: boolean }) {
           </button>
         ) : null}
       </div>
-      {open ? <Palette onClose={() => setOpen(false)} /> : null}
+      {open ? (
+        field ? (
+          <FieldPalette onClose={() => setOpen(false)} />
+        ) : (
+          <Palette onClose={() => setOpen(false)} />
+        )
+      ) : null}
       {sheet ? (
         <Sheet
           onClose={() => setSheet(false)}
@@ -80,32 +98,64 @@ function Page({ marked }: { marked: boolean }) {
 }
 
 /** Draws the page, focuses the row's act, opens the palette from it and closes it with Escape,
- *  once the palette has taken the focus and the act has gone with the row's focus. */
-async function closeAfterTheActWent(marked: boolean): Promise<() => void> {
+ *  once the palette has taken the focus and the act has gone with the row's focus. `field` draws
+ *  the palette whose box focuses itself. Answers each focus the row was given from the Escape on
+ *  (`rowFocus`), and the unmount. */
+async function closeAfterTheActWent({
+  field = false,
+  marked,
+}: {
+  field?: boolean;
+  marked: boolean;
+}): Promise<{ rowFocus: Mock<HTMLElement["focus"]>; unmount: () => void }> {
   const user = userEvent.setup();
   const view = render(
     <KeymapProvider>
-      <Page marked={marked} />
+      <Page field={field} marked={marked} />
     </KeymapProvider>
   );
   act(() => screen.getByRole("treeitem").focus());
   act(() => screen.getByRole("button", { name: "Copy reference" }).focus());
   await user.keyboard("{Control>}k{/Control}");
-  await waitFor(() => expect(screen.getByRole("button", { name: "Search" })).toHaveFocus());
+  await waitFor(() =>
+    expect(
+      field
+        ? screen.getByRole("textbox", { name: "Search for" })
+        : screen.getByRole("button", { name: "Search" })
+    ).toHaveFocus()
+  );
   expect(
     screen.queryByRole("button", { name: "Copy reference" }),
-    "the act stayed drawn once the row lost the focus to the palette"
+    `the act stayed drawn once the row lost the focus to the palette${field ? "'s box" : ""}`
   ).toBeNull();
+  const rowFocus = spyOn(screen.getByRole("treeitem"), "focus");
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog"), "Escape left the palette open").toBeNull();
-  return () => view.unmount();
+  return { rowFocus, unmount: () => view.unmount() };
 }
 
+// The close gives the focus back without scrolling the page (`preventScroll`), as every return of
+// the focus does: a reader who scrolled while the palette was open stays where they scrolled.
 test("a dialog closed after its act has gone gives the focus to the act's row", async () => {
-  const unmount = await closeAfterTheActWent(true);
+  const { rowFocus, unmount } = await closeAfterTheActWent({ marked: true });
   try {
     expect(
       screen.getByRole("treeitem"),
+      `the palette's close left the focus on ${document.activeElement?.tagName}`
+    ).toHaveFocus();
+    expect(rowFocus.mock.calls, "the palette's close scrolled the page to the row").toEqual([
+      [{ preventScroll: true }],
+    ]);
+  } finally {
+    unmount();
+  }
+});
+
+test("with no marked ancestor the focus goes to the body, as before", async () => {
+  const { unmount } = await closeAfterTheActWent({ marked: false });
+  try {
+    expect(
+      document.body,
       `the palette's close left the focus on ${document.activeElement?.tagName}`
     ).toHaveFocus();
   } finally {
@@ -113,13 +163,21 @@ test("a dialog closed after its act has gone gives the focus to the act's row", 
   }
 });
 
-test("with no marked ancestor the focus goes to the body, as before", async () => {
-  const unmount = await closeAfterTheActWent(false);
+// A dialog whose field focuses itself as it opens - the search bar's box, by `autoFocus` - finds
+// the focus in that field at its layout effect, and reads the act it was opened from before that
+// field took it (`openerRef`). The row marked around the act is the act's: closed after the act
+// has gone with the row's focus, the palette gives the focus to that row, without scrolling the
+// page. Read around the field, which stands in no row, the mark gave it to the body.
+test("a dialog whose field focused itself, closed after its act has gone, gives the focus to the act's row", async () => {
+  const { rowFocus, unmount } = await closeAfterTheActWent({ field: true, marked: true });
   try {
     expect(
-      document.body,
+      screen.getByRole("treeitem"),
       `the palette's close left the focus on ${document.activeElement?.tagName}`
     ).toHaveFocus();
+    expect(rowFocus.mock.calls, "the palette's close scrolled the page to the row").toEqual([
+      [{ preventScroll: true }],
+    ]);
   } finally {
     unmount();
   }

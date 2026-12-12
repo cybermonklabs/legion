@@ -597,7 +597,7 @@ function onceInDetails(
 }
 
 /** Puts the focus on what `selector` names inside Details, once Details has drawn it; a page
- *  that never draws it leaves the focus where it was. */
+ *  that never draws it, or whose landing expires first, leaves the focus where it was. */
 function reachInDetails(selector: string, landing: AbortController): void {
   onceInDetails(
     selector,

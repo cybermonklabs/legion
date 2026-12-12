@@ -1,4 +1,6 @@
-prosemirror-view 1.42.3 with two upstream changes and one of the repository's own, each in both files the package loads.
+prosemirror-view 1.42.3 with four changes, each in both files the package loads. The first two are
+upstream commits that 1.43.0 carries. The other two are this repository's own, and no upstream
+release replaces them.
 
 The focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync selection on focus if it has
 changed at focus time, not right after"
@@ -28,16 +30,42 @@ new one. Now the timer reads a page selection that moved since ProseMirror last 
 in the observer's queue or a flush is already scheduled, and wherever the page's selection is the
 one ProseMirror last read, the timer writes ProseMirror's selection as before.
 
+The kept selection, this repository's own: an update that leaves the editor's selection where it
+was, as a decoration change, writes nothing over a caret the page moved and has not reported yet
+(its `selectionchange` waits behind the update), so a key's caret move is kept and the editor reads
+it at the browser's report or at the next key's keydown. The page's selection is taken before the
+update writes the DOM, and is kept only while the update leaves it where it stood. No upstream
+release does this: 1.43.0's changelog says such an update no longer overwrites the selection
+change, but its published `updateStateInner` still calls `domSel.sync`, which writes the editor's
+old selection over the caret the page moved.
+
 1.42.9 and later need prosemirror-model ^1.25.12, whose attribute check refuses Milkdown 7.22.1's
-image with no title, so the repository stays on 1.42.3 and takes the two upstream changes alone.
-They go once the repository resolves prosemirror-view 1.43.0 or later; the third change stays
-until upstream holds an equivalent.
+image with no title, so the repository stays on 1.42.3 and takes these changes alone. On an upgrade
+to 1.43.0 or later, drop the focus and keydown changes, which that release carries. Keep the
+delayed selection sync until upstream holds an equivalent, and keep the kept selection, adapted to
+the new release, until `packages/proof-editor/tests/key-reads-moved-caret.test.ts` passes without
+it.
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..e25cebc979f52146892ed18a1b998adbef6b7939 100644
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..2561a98fa31c27f1561dfa6a7303c3077cf790f9 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -3018,7 +3018,6 @@ editHandlers.keydown = function (view, _event) {
+@@ -2331,6 +2331,14 @@ function hasFocusAndSelection(view) {
+   if (view.editable && !view.hasFocus()) return false;
+   return hasSelection(view);
+ }
++function unreadSelectionMove(view, prev, state) {
++  if (view.composing || !state.selection.eq(prev.selection)) return null;
++  var sel = view.domSelectionRange();
++  if (view.domObserver.currentSelection.eq(sel) || !hasFocusAndSelection(view)) return null;
++  var moved = new SelectionState();
++  moved.set(sel);
++  return moved;
++}
+ function hasSelection(view) {
+   var sel = view.domSelectionRange();
+   if (!sel.anchorNode) return false;
+@@ -3018,7 +3026,6 @@ editHandlers.keydown = function (view, _event) {
    view.input.lastKeyCode = event.keyCode;
    view.input.lastKeyCodeTime = Date.now();
    if (android && chrome && event.keyCode == 13) return;
@@ -45,7 +73,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..e25cebc979f52146892ed18a1b998adb
    if (ios && event.keyCode == 13 && !event.ctrlKey && !event.altKey && !event.metaKey) {
      var now = Date.now();
      view.input.lastIOSEnter = now;
-@@ -3030,13 +3029,12 @@ editHandlers.keydown = function (view, _event) {
+@@ -3030,13 +3037,12 @@ editHandlers.keydown = function (view, _event) {
          view.input.lastIOSEnter = 0;
        }
      }, 200);
@@ -64,7 +92,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..e25cebc979f52146892ed18a1b998adb
  };
  editHandlers.keyup = function (view, event) {
    if (event.keyCode == 16) view.input.shiftKey = false;
-@@ -3283,7 +3281,10 @@ var LeftMouseDown = function (_MouseDown) {
+@@ -3283,7 +3289,10 @@ var LeftMouseDown = function (_MouseDown) {
          this.view.domObserver.start();
        }
        if (this.delayedSelectionSync) setTimeout(function () {
@@ -76,7 +104,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..e25cebc979f52146892ed18a1b998adb
        });
      }
    }, {
-@@ -3667,9 +3668,15 @@ handlers.focus = function (view) {
+@@ -3667,9 +3676,15 @@ handlers.focus = function (view) {
      view.dom.classList.add("ProseMirror-focused");
      view.domObserver.start();
      view.focused = true;
@@ -95,7 +123,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..e25cebc979f52146892ed18a1b998adb
    }
  };
  handlers.blur = function (view, _event) {
-@@ -4378,10 +4385,13 @@ var DOMObserver = function () {
+@@ -4378,10 +4393,13 @@ var DOMObserver = function () {
    }, {
      key: "forceFlush",
      value: function forceFlush() {
@@ -109,11 +137,50 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..e25cebc979f52146892ed18a1b998adb
        }
      }
    }, {
+@@ -5164,6 +5182,7 @@ var EditorView = function () {
+       if (updateSel) {
+         this.domObserver.stop();
+         var forceSelUpdate = updateDoc && (ie || chrome) && !this.composing && !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
++        var unreadMove = unreadSelectionMove(this, prev, state);
+         if (updateDoc) {
+           var chromeKludge = chrome ? this.trackWrites = this.domSelectionRange().focusNode : null;
+           if (this.composing) this.input.compositionNode = findCompositionNode(this);
+@@ -5175,7 +5194,9 @@ var EditorView = function () {
+           if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites))) forceSelUpdate = true;
+         }
+         var mouseDown = this.input.mouseDown;
+-        if (forceSelUpdate || !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) && anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
++        if (!forceSelUpdate && unreadMove && unreadMove.eq(this.domSelectionRange())) {
++          syncNodeSelection(this, state.selection);
++        } else if (forceSelUpdate || !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) && anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
+           selectionToDOM(this, forceSelUpdate);
+         } else {
+           syncNodeSelection(this, state.selection);
 diff --git a/dist/index.js b/dist/index.js
-index 012237dd813a21d86d6d527263b49c5af0a0e2f0..066a5be9e7cf814813e71dfd80e8438a2252455d 100644
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..238502cddcd0504bae03d8e2706cccdbf752776a 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -3198,8 +3198,6 @@ editHandlers.keydown = (view, _event) => {
+@@ -2408,6 +2408,19 @@ function hasFocusAndSelection(view) {
+         return false;
+     return hasSelection(view);
+ }
++// For an update that leaves the editor's selection where it was: a copy of the page's selection
++// when it moved since the editor last read it, as a key moves the caret before the browser
++// reports the move (its selectionchange waits behind the update). Null otherwise.
++function unreadSelectionMove(view, prev, state) {
++    if (view.composing || !state.selection.eq(prev.selection))
++        return null;
++    let sel = view.domSelectionRange();
++    if (view.domObserver.currentSelection.eq(sel) || !hasFocusAndSelection(view))
++        return null;
++    let moved = new SelectionState;
++    moved.set(sel);
++    return moved;
++}
+ function hasSelection(view) {
+     let sel = view.domSelectionRange();
+     if (!sel.anchorNode)
+@@ -3198,8 +3211,6 @@ editHandlers.keydown = (view, _event) => {
      // and handling them eagerly tends to corrupt the input.
      if (android && chrome && event.keyCode == 13)
          return;
@@ -122,7 +189,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..066a5be9e7cf814813e71dfd80e8438a
      // On iOS, if we preventDefault enter key presses, the virtual
      // keyboard gets confused. So the hack here is to set a flag that
      // makes the DOM change code recognize that what just happens should
-@@ -3213,13 +3211,14 @@ editHandlers.keydown = (view, _event) => {
+@@ -3213,13 +3224,14 @@ editHandlers.keydown = (view, _event) => {
                  view.input.lastIOSEnter = 0;
              }
          }, 200);
@@ -141,7 +208,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..066a5be9e7cf814813e71dfd80e8438a
  };
  editHandlers.keyup = (view, event) => {
      if (event.keyCode == 16)
-@@ -3457,8 +3456,15 @@ class LeftMouseDown extends MouseDown {
+@@ -3457,8 +3469,15 @@ class LeftMouseDown extends MouseDown {
          }
          if (this.delayedSelectionSync)
              setTimeout(() => {
@@ -159,7 +226,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..066a5be9e7cf814813e71dfd80e8438a
              });
      }
      up(event) {
-@@ -3908,10 +3914,15 @@ handlers.focus = view => {
+@@ -3908,10 +3927,15 @@ handlers.focus = view => {
          view.dom.classList.add("ProseMirror-focused");
          view.domObserver.start();
          view.focused = true;
@@ -179,7 +246,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..066a5be9e7cf814813e71dfd80e8438a
      }
  };
  handlers.blur = (view, _event) => {
-@@ -4711,12 +4722,15 @@ class DOMObserver {
+@@ -4711,12 +4735,15 @@ class DOMObserver {
          if (this.flushingSoon < 0)
              this.flushingSoon = window.setTimeout(() => { this.flushingSoon = -1; this.flush(); }, 20);
      }
@@ -196,3 +263,29 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..066a5be9e7cf814813e71dfd80e8438a
      }
      start() {
          if (this.observer) {
+@@ -5578,6 +5605,9 @@ class EditorView {
+             // #1011, #1013, #1035).
+             let forceSelUpdate = updateDoc && (ie || chrome) && !this.composing &&
+                 !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
++            // Taken before the update writes the DOM, so a selection the update itself moves, by
++            // rewriting or removing the node it stands in, is not taken for the reader's move.
++            let unreadMove = unreadSelectionMove(this, prev, state);
+             if (updateDoc) {
+                 // If the node that the selection points into is written to,
+                 // Chrome sometimes starts misreporting the selection, so this
+@@ -5599,7 +5629,14 @@ class EditorView {
+             // can cause a spurious DOM selection update, disrupting mouse
+             // drag selection.
+             let mouseDown = this.input.mouseDown;
+-            if (forceSelUpdate ||
++            if (!forceSelUpdate && unreadMove && unreadMove.eq(this.domSelectionRange())) {
++                // A selection the browser moved and has not reported yet (its selectionchange
++                // waits behind this update), as a key moves the caret, is kept: an update that
++                // leaves the editor's selection where it was writes nothing over it, and the
++                // editor reads the move at the browser's report or at the next key's keydown.
++                syncNodeSelection(this, state.selection);
++            }
++            else if (forceSelUpdate ||
+                 !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) &&
+                     anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
+                 selectionToDOM(this, forceSelUpdate);

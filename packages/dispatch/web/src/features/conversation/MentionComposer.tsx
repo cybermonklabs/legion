@@ -1081,6 +1081,11 @@ export function MentionComposer({
     composerPillsDraft(compact, outlined, body),
     draftSource(owner, replyTo, anchor)
   );
+  // Filled by `DraftPills` while it is mounted: a press that begins in the composer holds the
+  // pills as they are drawn until its click has run, so a References section drawn meanwhile does
+  // not move an upload's Retry and Send from under the pointer. Boxes that draw no pills leave
+  // this empty and do nothing on a press.
+  const pillsHold = useRef<(() => void) | undefined>(undefined);
 
   // The seed belongs to the channel the host addresses. When it changes - an Agents row's issue
   // pick, or a reply that moves the message to another channel - the live draft takes the new
@@ -1682,6 +1687,7 @@ export function MentionComposer({
       // arms the form's hand-off on a press as a held send does.
       heldSend={heldSend || inInbox}
       outlined={outlined}
+      pillsHold={pillsHold}
       pressCapture={submitPress}
       submit={submit}
     >
@@ -1728,6 +1734,7 @@ export function MentionComposer({
           kindSwitch={kindSwitch}
           optionLabelFields={optionLabelFields}
           pills={pills}
+          pillsHold={pillsHold}
           replacement={replacement}
           replacementField={replacementField}
           replyQuote={replyQuote}
@@ -2287,6 +2294,7 @@ function ComposerControls({
   kindSwitch,
   optionLabelFields,
   pills,
+  pillsHold,
   replacement,
   replacementField,
   replyQuote,
@@ -2308,6 +2316,7 @@ function ComposerControls({
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
   readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
+  readonly pillsHold: ComponentProps<typeof ComposerFoot>["pillsHold"];
   readonly replacement: string;
   readonly replacementField: RefObject<MentionFieldHandle | null>;
   readonly replyQuote: ReactElement | false;
@@ -2422,6 +2431,7 @@ function ComposerControls({
           />
         }
         pills={pills}
+        pillsHold={pillsHold}
         sendBusy={controls.sendBusy}
         sendMark={controls.sendMark}
         submitReason={submitReason}

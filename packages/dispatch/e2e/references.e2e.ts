@@ -14,12 +14,15 @@ import {
   getIssue,
 } from "./api";
 import { documentEditor } from "./editor";
+import { resizeSettled } from "./frames";
 import { askCard, inboxList } from "./inbox-pane";
 import { openIssueDetails } from "./issue-details";
 import { sql } from "./psql";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
 
+// SLOW(>=2s): it seeds two projects, three issues, an ask and a message, then reads the backlinks
+// on the issue page and in the Inbox: two loads, two resizes and four screenshots.
 // @pr: The backlink surface's own row: a cross-project message and the structural backlinks an issue and its ask carry.
 test("an issue and its ask show a cross-project message and structural backlinks @pr", async ({
   page,
@@ -100,7 +103,10 @@ test("an issue and its ask show a cross-project message and structural backlinks
   // reading column from there (INFRA-575). So the resize unmounts the node resolved at 390 px
   // and draws a fresh card in the column, with its own collapsed backlink panel: resolve the
   // card again, and open that panel again, before the shot.
+  // The page draws 1440 px a few frames after the resize; `resizeSettled` waits until it does and
+  // four frames more, so the card is resolved in the column and not in the row it replaces.
   await page.setViewportSize({ height: 900, width: 1440 });
+  await resizeSettled(page, 1440);
   const desktopCard = await askCard(page, decision.id);
   await expect(desktopCard).toBeVisible();
   await desktopCard.getByRole("button", { name: /^Referenced by \(1\)$/ }).click();

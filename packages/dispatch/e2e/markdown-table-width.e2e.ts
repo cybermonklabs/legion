@@ -24,7 +24,7 @@ import {
 import { engineTables } from "./read-back";
 import { isPhone, READING_PANE_WIDTH } from "./reading-pane";
 import { conversationTurn, expandedComment, referenceSession } from "./reference-surfaces";
-import { settledValue } from "./settled";
+import { settledValue, standingValue } from "./settled";
 import { expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
 
@@ -918,58 +918,64 @@ async function readPlaceTable(
   await expect(table, `${place}: table is drawn`).toBeVisible();
   await expect(table.locator("tr"), `${place}: row count`).toHaveCount(6);
   await expect(table.locator("th"), `${place}: column headers`).toHaveText(PLACE_HEADERS);
-  const measured = await table.evaluate(async (element, place) => {
-    await document.fonts.ready;
-    const cells = [
-      ["header cell", "th:first-child"],
-      ["body cell", "td:nth-child(2)"],
-      ["right-aligned cell", "td:nth-child(3)"],
-    ] as const;
-    const look: Record<string, string> = {};
-    for (const [label, selector] of cells) {
-      const cell = element.querySelector(selector);
-      const paragraph = cell?.querySelector(":scope > p");
-      if (cell == null || paragraph == null) {
-        throw new Error(`${place}: no paragraph in ${label} (${selector})`);
+  await table.page().evaluate(() => document.fonts.ready.then(() => undefined));
+  // A host can draw its Markdown again just after its first draw, each time with a new table. A
+  // table read after such a draw has left the page, so the read answers nothing and the table is
+  // found again.
+  const measured = await standingValue(`${place}: the table`, () =>
+    table.evaluate((element, place) => {
+      if (!element.isConnected) return null;
+      const cells = [
+        ["header cell", "th:first-child"],
+        ["body cell", "td:nth-child(2)"],
+        ["right-aligned cell", "td:nth-child(3)"],
+      ] as const;
+      const look: Record<string, string> = {};
+      for (const [label, selector] of cells) {
+        const cell = element.querySelector(selector);
+        const paragraph = cell?.querySelector(":scope > p");
+        if (cell == null || paragraph == null) {
+          throw new Error(`${place}: no paragraph in ${label} (${selector})`);
+        }
+        const style = getComputedStyle(cell);
+        const paragraphStyle = getComputedStyle(paragraph);
+        for (const side of ["top", "right", "bottom", "left"]) {
+          look[`${label} border-${side}-width`] = style.getPropertyValue(`border-${side}-width`);
+          look[`${label} border-${side}-color`] = style.getPropertyValue(`border-${side}-color`);
+          look[`${label} padding-${side}`] = style.getPropertyValue(`padding-${side}`);
+          const margin = `margin-${side}`;
+          look[`${label} paragraph ${margin}`] = paragraphStyle.getPropertyValue(margin);
+        }
+        if (label === "header cell") {
+          look[`${label} font-weight`] = style.fontWeight;
+          look[`${label} background-color`] = style.backgroundColor;
+        }
+        if (label === "right-aligned cell") look[`${label} text-align`] = style.textAlign;
       }
-      const style = getComputedStyle(cell);
-      const paragraphStyle = getComputedStyle(paragraph);
-      for (const side of ["top", "right", "bottom", "left"]) {
-        look[`${label} border-${side}-width`] = style.getPropertyValue(`border-${side}-width`);
-        look[`${label} border-${side}-color`] = style.getPropertyValue(`border-${side}-color`);
-        look[`${label} padding-${side}`] = style.getPropertyValue(`padding-${side}`);
-        const margin = `margin-${side}`;
-        look[`${label} paragraph ${margin}`] = paragraphStyle.getPropertyValue(margin);
+      // Count only body rows: the editor puts the header in the same tbody.
+      const shortCell = element.querySelectorAll("tr > td:nth-child(3)")[1];
+      const short = shortCell?.querySelector(":scope > p");
+      if (shortCell == null || short == null) {
+        throw new Error(`${place}: no paragraph in the short right-aligned cell`);
       }
-      if (label === "header cell") {
-        look[`${label} font-weight`] = style.fontWeight;
-        look[`${label} background-color`] = style.backgroundColor;
-      }
-      if (label === "right-aligned cell") look[`${label} text-align`] = style.textAlign;
-    }
-    // Count only body rows: the editor puts the header in the same tbody.
-    const shortCell = element.querySelectorAll("tr > td:nth-child(3)")[1];
-    const short = shortCell?.querySelector(":scope > p");
-    if (shortCell == null || short == null) {
-      throw new Error(`${place}: no paragraph in the short right-aligned cell`);
-    }
-    const range = document.createRange();
-    range.selectNodeContents(short);
-    const text = range.getBoundingClientRect();
-    const bounds = shortCell.getBoundingClientRect();
-    const shortStyle = getComputedStyle(shortCell);
-    const long = element.querySelector("td:nth-child(2) > p");
-    if (long === null) throw new Error(`${place}: no long column`);
-    return {
-      alignment: {
-        leftGap: text.left - bounds.left - Number.parseFloat(shortStyle.paddingLeft),
-        rightGap: bounds.right - text.right - Number.parseFloat(shortStyle.paddingRight),
-      },
-      columns: Array.from(element.querySelectorAll("tr"), (row) => row.children.length),
-      look,
-      words: long.textContent?.trim().split(/\s+/u).length,
-    };
-  }, place);
+      const range = document.createRange();
+      range.selectNodeContents(short);
+      const text = range.getBoundingClientRect();
+      const bounds = shortCell.getBoundingClientRect();
+      const shortStyle = getComputedStyle(shortCell);
+      const long = element.querySelector("td:nth-child(2) > p");
+      if (long === null) throw new Error(`${place}: no long column`);
+      return {
+        alignment: {
+          leftGap: text.left - bounds.left - Number.parseFloat(shortStyle.paddingLeft),
+          rightGap: bounds.right - text.right - Number.parseFloat(shortStyle.paddingRight),
+        },
+        columns: Array.from(element.querySelectorAll("tr"), (row) => row.children.length),
+        look,
+        words: long.textContent?.trim().split(/\s+/u).length,
+      };
+    }, place)
+  );
   const { alignment, columns, look, words } = measured;
   expect(columns, `${place}: four columns in every row`).toEqual([4, 4, 4, 4, 4, 4]);
   expect(words, `${place}: a 60-word cell`).toBe(60);

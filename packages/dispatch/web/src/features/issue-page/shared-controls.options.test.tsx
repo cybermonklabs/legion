@@ -3836,10 +3836,10 @@ function setClipboard(clipboard: Pick<Clipboard, "writeText"> | undefined): void
 
 // Where the clipboard is missing (an origin that is not secure) or refuses, `copyText` copies
 // through a temporary text box that takes the focus and leaves the page, and gives the focus back
-// to the element that had it. On either surface the focus is on the copy button after each copy:
-// at once where the clipboard is missing, and once the copy settles where the clipboard refused,
-// on a second press made while the first copy's "Copied" still shows too.
-test("inside NoTooltips a copy pressed by Enter keeps the focus on its button", async () => {
+// to the copy button as the copy ends, on both surfaces: at once where the clipboard is missing,
+// and once the copy settles where the clipboard refused, on a second press made while the first
+// copy's "Copied" still shows too.
+test("a copy pressed by Enter keeps the focus on its button", async () => {
   const user = userEvent.setup();
   await withCopyFallback(async (copied) => {
     for (const surface of ["inside", "outside"] as const) {
@@ -3883,10 +3883,11 @@ test("inside NoTooltips a copy pressed by Enter keeps the focus on its button", 
   });
 });
 
-// A reader who moves the focus to another control while a copy is out keeps it there: the
-// clipboard refuses after the move, and the fallback's text box takes the focus and gives it back
-// to where the reader put it, not to the copy button, on either surface.
-test("inside NoTooltips a copy leaves a focus the reader moved elsewhere where it is", async () => {
+// A reader who moves the focus to another control while a copy is out keeps it there, on both
+// surfaces: the clipboard refuses after the move, the fallback's text box takes the focus and
+// leaves the page, and `copyText` gives the focus back to where the reader put it, not to the
+// copy button.
+test("a copy leaves a focus the reader moved elsewhere where it is", async () => {
   const user = userEvent.setup();
   await withCopyFallback(async (copied) => {
     for (const surface of ["inside", "outside"] as const) {

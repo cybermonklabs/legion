@@ -99,6 +99,7 @@ import {
   useMarginSlotFill,
 } from "./margin-slot";
 import { NoTooltips } from "./NoTooltips";
+import { framesByHand } from "./outline-fixtures";
 import { MARGIN_SECTION_NAMES, PROPERTY_LABELS } from "./page-structure";
 import {
   ANSWER_LINES,
@@ -5152,7 +5153,7 @@ test("Add lists the same entries while Details is closed as once it is open agai
   }
 });
 
-/** The issue of the two cases below: a value for every property Add lists but the parent and the
+/** The issue of the three cases below: a value for every property Add lists but the parent and the
  *  assignee, so Add lists Parent, whose entry it always reaches, and Assignee, which it lists only
  *  while it finds the header's assignee control. */
 const parentAndAssigneeOnly: IssueDetails = {
@@ -5340,6 +5341,69 @@ test("Add's Assignee closes an open Details, then opens the header's assignee li
       ).not.toBeNull()
     );
   } finally {
+    unmount?.();
+    await removeHeader?.();
+    listUsers.mockRestore();
+    getReferences.mockRestore();
+    priorities.mockRestore();
+    restore();
+  }
+});
+
+// Add's Assignee presses the header's assignee trigger two frames on, once Details has closed, and
+// its list opens with the focus in the list's text box. A reader who acts in those frames - a press
+// in another field, and words typed there - has put the focus where they want it, and a late frame
+// that opened the list would take the focus from that field and leave the rest of their keys in
+// the list's box. Here both frames are held until the reader has typed, as a loaded machine holds
+// them.
+test("a reader who moves to another field before Add's Assignee reaches the header keeps the focus and the words typed there", async () => {
+  const user = userEvent.setup();
+  const { getIssue, restore } = stubIssueApi();
+  const priorities = spyOn(api, "listPriorities").mockResolvedValue(noLivePriorities);
+  // Open, Details reads what waits on the issue.
+  const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
+  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
+    edges: [],
+    node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
+  });
+  // Open, the assignee's list would read who has signed in.
+  const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }]);
+  getIssue.mockResolvedValue(parentAndAssigneeOnly);
+  const assignee = assigneeControlName("CORE-1");
+  const elsewhere = document.createElement("input");
+  elsewhere.setAttribute("aria-label", "Elsewhere");
+  let removeHeader: (() => Promise<void>) | undefined;
+  let unmount: (() => void) | undefined;
+  try {
+    removeHeader = await drawAssigneeHeader();
+    document.body.append(elsewhere);
+    unmount = renderDetails(undefined, OPEN_DRAWER).unmount;
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.add }));
+    const frames = framesByHand();
+    try {
+      await user.click(screen.getByRole("menuitem", { name: PROPERTY_LABELS.assignee }));
+      await user.click(elsewhere);
+      await user.keyboard("ab");
+      // The first frame only asks for the second.
+      await frames.run();
+      await frames.run();
+    } finally {
+      frames.restore();
+    }
+    expect(document.activeElement, "Add's frames took the focus from the other field").toBe(
+      elsewhere
+    );
+    expect(elsewhere.value).toBe("ab");
+    expect(
+      screen.queryByRole("listbox", { name: `${assignee} options` }),
+      "Add's frames opened the header's assignee list"
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: pickNamed(assignee) }),
+      "the header's assignee trigger says its list is open"
+    ).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    elsewhere.remove();
     unmount?.();
     await removeHeader?.();
     listUsers.mockRestore();
