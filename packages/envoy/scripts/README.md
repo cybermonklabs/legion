@@ -78,7 +78,8 @@ packages/envoy/scripts/scrub-github-fixture <body.json> >scrubbed.json
 ```
 
 Each `login` and `username` value becomes `scrubbed-login-<n>` (a `[bot]` suffix kept).
-Every word of another string that is such a login, in any letter case, becomes the same value, except in a URL's scheme or authority and in the `git@` user of a `git@<host>:<path>` address; a login before `.git` (`<login>.git` in a clone URL) is such a word.
+Every word of another string that is such a login, in any letter case, becomes the same value, except in a URL's scheme or authority, in the `git@` user of a `git@<host>:<path>` address and in GitHub's fragment prefixes `#issuecomment-`, `#discussion_r` and `#pullrequestreview-`, which name no user; a login before `.git` (`<login>.git` in a clone URL) is such a word.
+A URL's authority, after its userinfo, ends where the generator's scan ends one: at its path, query or fragment, at whitespace, a quote, an angle bracket, `[`, `]`, a backtick, `{`, `}`, `|`, `\` or `^`, or after an IPv6 address in brackets and an optional `:<port>`, so the `<login>` of `[https://github.com](<login>/repo)` is such a word.
 Each URL's host, and the host of each
 git address (`git@<host>:`, `ssh://git@<host>` and an organization's `org-<digits>@<host>:`), becomes
 `example.invalid`, with `git@` kept and the organization's id mapped as below.
