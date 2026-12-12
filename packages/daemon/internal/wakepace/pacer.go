@@ -198,9 +198,8 @@ func (p *Pacer) Join(q Queue) *Place {
 	return p.join(q, nil)
 }
 
-// KeptPlace is the position Keep gave up: its queue, join sequence, original join time and turns.
-// Copies and returned places share one token. Rejoin replaces any earlier returned place still
-// waiting; a returned place's let-out spends the position, which then reads as zero (IsZero).
+// KeptPlace is the position Keep gave up: its queue, boot, join sequence, time and turn.
+// Copies and returned places share one token; its let-out spends that position.
 type KeptPlace struct {
 	pacer    *Pacer
 	Queue    Queue
@@ -379,10 +378,8 @@ func (p *Pacer) dueAfter(turns int) time.Time {
 	return p.pending.Add(time.Duration(turns) * p.limiter.Pace())
 }
 
-// letOut lets pl out at now, turns turns after its original join and late after the moment the
-// limiter reserved for that turn: it records the turn's Let while pl is still the head of its
-// queue, then takes pl off that queue, spends any kept position it returned and counts it in the
-// share's run. The caller holds mu.
+// letOut records the turn and lateness, spends a returned kept position and updates the share.
+// The caller holds mu.
 func (p *Pacer) letOut(pl *Place, now time.Time, turns int, late time.Duration) {
 	pl.let = Let{At: now, Queue: pl.queue, Turns: turns, Late: max(late, 0), KeptPlace: pl.kept != nil, JoinedAt: pl.joinedAt}
 	if pl.kept != nil {
