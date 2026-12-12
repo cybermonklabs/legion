@@ -15,6 +15,7 @@ filegroup(
     srcs = [
         ":all_files",
         "//packages/envoy/cmd/architecture-check:all_files",
+        "//packages/envoy/cmd/catchup:all_files",
         "//packages/envoy/cmd/ci-report:all_files",
         "//packages/envoy/cmd/cipher:all_files",
         "//packages/envoy/cmd/cipher-devrelay:all_files",
@@ -30,6 +31,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
+        "//packages/envoy/cmd/intake-receiver:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
         "//packages/envoy/cmd/merge-window:all_files",

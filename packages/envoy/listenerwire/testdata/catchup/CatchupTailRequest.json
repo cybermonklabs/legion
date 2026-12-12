@@ -1,0 +1,57 @@
+{
+  "description": "A tail check's request: the request id alone. A body ignores a field it does not know.",
+  "type": "CatchupTailRequest",
+  "valid": [
+    {
+      "name": "the request id",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"later\":true}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\"}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\"}"
+    }
+  ]
+}

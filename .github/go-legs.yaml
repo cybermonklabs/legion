@@ -228,6 +228,7 @@ packages/envoy:
       - internal/dispatch/deliveryrank          # 17 s (local Postgres run)
       - clitest                                 # 16 s
       - internal/pglisten                       # 14 s
+      - loadtest/cmd/webhook-corpus             # 12 s (local run on a 2-CPU pod)
       - internal/dispatch/asof                  # 10 s (run 46107251772)
       - tlstimeout                              # 9 s (run 47450597182, the unlisted leg)
       - cmd/merge-window
@@ -246,6 +247,8 @@ packages/envoy:
       - internal/bus/kvrecords                  # 4 s
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
+      - internal/bodybudget
+      - internal/serviceboot
       - cmd/natsprobe                           # 2 s
       - cmd/dev-proxy-stands                    # 2 s
       - internal/mcpbridge                      # 1 s
@@ -269,6 +272,9 @@ packages/envoy:
       - internal/stacktest
       - internal/redact
       - natsgrant
+      - listenerwire/native
+      - presence
+      - positions
       - cmd/dispatch-grant
       - topology
       - internal/topology
@@ -291,6 +297,13 @@ packages/envoy:
       - internal/ghrename
       - internal/logging
       - internal/verify
+      - cmd/intake-receiver
+      - internal/intake/receiver
+      - internal/intake/delivery
+      - internal/intake/bodies
+      - internal/intake/stores
+      - internal/intake/intaketest
+      - internal/intake/importtest
       - roleholder
       - internal/metrics
       - internal/testport
@@ -454,5 +467,6 @@ packages/envoy:
     internal/wirecheck: envoy-go-build
     cmd/dispatch-route-adopt: envoy-go-skips
     modelreplay/fixturelock: formal-models
+    modelreplay/deliverypromise: formal-models
   # The leg that runs a package no place names: envoy-go's last, the rest of the module.
   unlisted: envoy-go

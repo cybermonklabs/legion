@@ -1,0 +1,157 @@
+{
+  "description": "An operation-scoped stored read's answer: one page as native.EncodeStoredReadPage writes it, or a refusal: subject_not_visible, restricted_lane, bad_request or unavailable.",
+  "type": "CatchupStoredReadAnswer",
+  "valid": [
+    {
+      "name": "a page of two messages",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"notifications-1\",\"messages\":[{\"seq\":418,\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"stored_at\":\"2025-12-11T22:37:00.123456789Z\",\"envelope\":\"eyJldmVudF9pZCI6ImUxIiwic291cmNlIjoiZ2l0aHViIn0=\"},{\"seq\":420,\"subject\":\"notifications.github.cybermonklabs.legion.main.workflow_run.completed\",\"stored_at\":\"2025-12-11T22:38:00Z\",\"envelope\":\"AP8B\"}],\"next_seq\":421,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "an empty page with a retention gap, ended at its bound",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":421,\"gap\":{\"kind\":\"retention\",\"first_seq\":5},\"bound_ended\":true,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "subject_not_visible",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"subject_not_visible\"}}"
+    },
+    {
+      "name": "restricted_lane",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"restricted_lane\"}}"
+    },
+    {
+      "name": "bad_request",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
+    },
+    {
+      "name": "unavailable",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1000}}"
+    },
+    {
+      "name": "a page and an item with fields the decoder does not know",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"s\",\"messages\":[{\"seq\":1,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\",\"later\":1}],\"next_seq\":2,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000,\"later\":2}}",
+      "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"s\",\"messages\":[{\"seq\":1,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"}],\"next_seq\":2,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"result\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "a request id of 31 characters",
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "a request id in upper case",
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "a request id that is a number",
+      "value": "{\"request_id\":1,\"result\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "a request id of null",
+      "value": "{\"request_id\":null,\"result\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "a request id with an escaped lone surrogate",
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "neither result nor refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "both result and refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"notifications-1\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000},\"refusal\":{\"code\":\"unknown\"}}"
+    },
+    {
+      "name": "a refusal of an unlisted code",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"busy\"}}"
+    },
+    {
+      "name": "unavailable with no retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\"}}"
+    },
+    {
+      "name": "unavailable with a retry interval of 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":0}}"
+    },
+    {
+      "name": "unavailable with a retry interval of 1.0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1.0}}"
+    },
+    {
+      "name": "unknown with a retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\",\"retry_after_ms\":1000}}"
+    },
+    {
+      "name": "retired with no retirement sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\"}}"
+    },
+    {
+      "name": "retired at sequence 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"retired\",\"retirement_seq\":0}}"
+    },
+    {
+      "name": "unknown with a retirement sequence",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unknown\",\"retirement_seq\":4}}"
+    },
+    {
+      "name": "bad_request naming a topic",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\",\"subject\":\"notifications.ci.x\"}}"
+    },
+    {
+      "name": "a refusal that is a string",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":\"unknown\"}"
+    },
+    {
+      "name": "a page with no gap",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"s\",\"messages\":[],\"next_seq\":1,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "a page of another max_wait_ms",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"s\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":1000}}"
+    },
+    {
+      "name": "an envelope of unpadded base64",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"s\",\"messages\":[{\"seq\":1,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"AP8\"}],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "an envelope of base64url",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"s\",\"messages\":[{\"seq\":1,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"_-8=\"}],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "a stored time that is not a Nats-Time-Stamp",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"s\",\"messages\":[{\"seq\":1,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.50Z\",\"envelope\":\"\"}],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "an item with an empty subject",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"s\",\"messages\":[{\"seq\":1,\"subject\":\"\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"}],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "a page of a stream identity holding a slash",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"a/b\",\"messages\":[],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    },
+    {
+      "name": "a page of 101 messages",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"stream_id\":\"s\",\"messages\":[{\"seq\":1,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":2,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":3,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":4,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":5,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":6,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":7,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":8,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":9,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":10,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":11,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":12,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":13,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":14,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":15,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":16,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":17,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":18,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":19,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":20,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":21,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":22,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":23,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":24,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":25,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":26,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":27,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":28,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":29,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":30,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":31,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":32,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":33,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":34,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":35,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":36,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":37,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":38,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":39,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":40,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":41,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":42,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":43,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":44,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":45,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":46,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":47,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":48,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":49,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":50,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":51,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":52,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":53,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":54,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":55,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":56,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":57,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":58,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":59,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":60,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":61,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":62,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":63,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":64,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":65,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":66,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":67,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":68,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":69,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":70,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":71,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":72,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":73,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":74,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":75,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":76,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":77,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":78,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":79,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":80,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":81,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":82,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":83,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":84,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":85,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":86,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":87,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":88,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":89,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":90,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":91,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":92,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":93,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":94,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":95,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":96,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":97,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":98,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":99,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":100,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"},{\"seq\":101,\"subject\":\"notifications.a\",\"stored_at\":\"2026-12-12T09:30:00.5Z\",\"envelope\":\"\"}],\"next_seq\":1,\"gap\":null,\"bound_ended\":false,\"max_wait_ms\":30000}}"
+    }
+  ]
+}

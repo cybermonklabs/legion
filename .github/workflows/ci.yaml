@@ -101,6 +101,7 @@ jobs:
       browser_image: ${{ steps.select.outputs.browser_image }}
       pgvector_textsearch_image: ${{ steps.select.outputs.pgvector_textsearch_image }}
       merge_window_image: ${{ steps.select.outputs.merge_window_image }}
+      intake_images: ${{ steps.select.outputs.intake_images }}
       contracts: ${{ steps.select.outputs.contracts }}
       test_fixtures: ${{ steps.select.outputs.test_fixtures }}
       conflicts_script: ${{ steps.select.outputs.conflicts_script }}
@@ -887,6 +888,20 @@ jobs:
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-merge-window-image.yaml
     with:
+      job: merge-window-image
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#the-intake-receivers-image
+  intake-images:
+    needs: changes
+    if: needs.changes.outputs.intake_images == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-merge-window-image.yaml
+    with:
+      job: intake-images
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-pr-title-job-what-it-checks-and-why-it-posts-nothing
@@ -1050,6 +1065,7 @@ jobs:
       - browser-image
       - pgvector-textsearch-image
       - merge-window-image
+      - intake-images
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.

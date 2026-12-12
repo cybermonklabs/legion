@@ -9,8 +9,9 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - Envoy holds no Legion workflow policy: the daemon decides what to do, and Envoy moves events to the right session.
   Envoy carries events and messages between agent sessions through the listener's delivery and role routing.
 
-- Deliver to a session only through its own durable consumer on `ENVOY_NOTIFICATIONS`: add no plain NATS subscription and no fallback path.
+- Deliver to a session of a cohort that has not moved to the native path only through its own durable consumer on `ENVOY_NOTIFICATIONS`: add no plain NATS subscription and no fallback path.
   The session reads its inbox and followed topics through that consumer, regardless of the sender.
+  Deliver to a session of a moved cohort only through the native path: fan-out's mailbox copies in `ENVOY_MAILBOXES`, and the catch-up service's reads and frames (`cmd/catchup` with `internal/catchup`).
   JetStream delivery is at-least-once, and events can arrive out of order across topics.
 
 - A role claim belongs to a session, not its process.
@@ -31,8 +32,22 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   `cmd/cipher/airlock.go` sets the command's `HTTPS_PROXY` and proxy trust.
   `internal/cipher/proxy` inserts the real credential only into requests its rules allow.
 
+- `cmd/intake-receiver` and `internal/intake/{receiver,delivery,bodies,stores}`:
+  the standalone public webhook receiver, its stored-receipt contract and provisioned-store checks.
+  `cmd/intake-receiver/README.md` documents its closed settings table, metrics and lifecycle.
+  `delivery` owns the validated receipt identity, route-aware token grammar and receipt codec; `bodies` owns whole-body puts and two-purge deletes.
+  `stores` declares the two stores and two provisioned route durables and checks them without topology writes.
+  The receiver links Envoy's NATS dial and credential packages, the shared `listenerwire.Health`, signature verification, metrics and redaction, and no broker implementation, CI store, Dispatch package or GitHub client.
+  Its image contains only `envoy-intake-receiver` with its runtime and license files, and exposes webhook ingress and a separate metrics and health port, with no administrative API.
+
+- `cmd/catchup` with `internal/catchup`: the catch-up service of native delivery, a NATS Services program in two or more replicas that admits catch-up from `ENVOY_CATCHUP_REQUESTS`, reads mailboxes to a captured tail, keeps contexts and serves the stored reads; its requests, answers and records are in `listenerwire/catchup_generated.go`, generated from `packages/contracts`.
+
+- `internal/senderbudget`: the sender budget every path that sends for an agent session draws on, today's rate, scope and refunds with a burst of at most 2,000, kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; a reservation lends a message to an open entry, which counts toward the burst until it is settled or one refill time old, when it is settled as charged; each entry holds its reservation key's digest and the instance a settle names, and lives one refill time, within which a duplicate reuses it; each write gives the record a TTL of two refill times, so a sender's record leaves once it would read as a full budget; catch-up's reserve and settle endpoints serve it.
+
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
+  `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames and receipt answers), which import the standard library alone;
+  `presence` writes and reads presence records, and `positions` writes session positions, on NATS: each write publishes to its key's subject on a NATS connection and reads the publish acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
 
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
   Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.

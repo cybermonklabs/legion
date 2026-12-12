@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "senderbudget",
+    srcs = ["budget.go"],
+    importpath = "github.com/sjawhar/envoy/internal/senderbudget",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+    ],
+)
+
+go_test(
+    name = "senderbudget_test",
+    srcs = [
+        "budget_live_test.go",
+        "export_test.go",
+    ],
+    embed = [":senderbudget"],
+    # Under --config=natslive its live tests start an in-process NATS cluster and dial it.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/catchup/catchuptest",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)

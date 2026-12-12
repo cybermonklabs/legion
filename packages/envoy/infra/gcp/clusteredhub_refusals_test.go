@@ -364,14 +364,14 @@ type clusteredSeedRow struct {
 	edit              func(a *gcp.ClusteredNatsHubArgs, seed string)
 }
 
-// clusteredSeedRows has a row for each string input the hub itself refuses a seed in, and one for
-// each input whose seed refusal is core's (a user's and the session user's name and nkey, the
-// listener's nkey), which the hub passes on.
+// clusteredSeedRows has a row for each string input the hub itself refuses a seed in, the catch-up
+// service's among them (catchupSeedRows), and one for each input whose seed refusal is core's (a
+// user's and the session user's name and nkey, the listener's nkey), which the hub passes on.
 func clusteredSeedRows() []clusteredSeedRow {
 	type A = gcp.ClusteredNatsHubArgs
 	str := pulumi.StringRef
 	digest := "@sha256:" + strings.Repeat("0", 64)
-	return []clusteredSeedRow{
+	return append([]clusteredSeedRow{
 		{"namespace", "namespace", "namespace", func(a *A, s string) { a.Namespace = s }},
 		{"name", "name", "name", func(a *A, s string) { a.Name = strings.ToLower(s) }},
 		{"serviceName", "serviceName", "serviceName", func(a *A, s string) { a.ServiceName = "nats-" + s }},
@@ -476,7 +476,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"the session user's nkey", "sessionUser", "sessionUser", func(a *A, s string) { a.SessionUser.NKey = s }},
 		{"tailnet.listener.nkey", "tailnet.listener", "tailnet.listener", func(a *A, s string) { listener(a).NKey = s }},
 		{"listener.nkey", "listener", "listener", func(a *A, s string) { ownListener(a).NKey = s }},
-	}
+	}, catchupSeedRows()...)
 }
 
 // A seed in any string input is refused as a core.InputError naming the input, a list by its own
@@ -516,8 +516,11 @@ func TestClusteredNatsHubHasASeedRowForEveryStringInput(t *testing.T) {
 			case reflect.TypeFor[int](), reflect.TypeFor[*int](), reflect.TypeFor[bool](), reflect.TypeFor[*bool]():
 				continue
 			case reflect.TypeFor[*gcp.ClusteredHubTailnetArgs](), reflect.TypeFor[*gcp.ClusteredHubListenerArgs](), reflect.TypeFor[*nats.AuthCalloutArgs](),
-				reflect.TypeFor[*gcp.ClusteredHubRouteAuthorizationArgs](), reflect.TypeFor[*gcp.TailnetIdentityArgs]():
+				reflect.TypeFor[*gcp.ClusteredHubRouteAuthorizationArgs](), reflect.TypeFor[*gcp.TailnetIdentityArgs](), reflect.TypeFor[*gcp.ClusteredHubCatchupArgs]():
 				names = append(names, stringFields(f.Type.Elem(), prefix+name+".")...)
+				continue
+			case reflect.TypeFor[gcp.ClusteredHubCatchupIdentityArgs]():
+				names = append(names, stringFields(f.Type, prefix+name+".")...)
 				continue
 			}
 			names = append(names, prefix+name)
