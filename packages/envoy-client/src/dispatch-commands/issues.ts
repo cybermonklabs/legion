@@ -67,7 +67,7 @@ import {
   progressText,
   routeText,
 } from "./render-issue";
-import { notSubscribed } from "./results";
+import { notSubscribed, withWriteRecipients } from "./results";
 import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
 
 /** The change line after a components write: what the issue's own attachment became. */
@@ -84,8 +84,32 @@ function componentsChange(input: IssueComponentsInput, after: IssueComponents): 
   }
 }
 
+/** The issue's links without `url`, each other link object kept whole and in its place. A URL the
+ *  issue does not link is refused before any write. */
+function linksWithout<Link extends { readonly url: string }>(
+  issueKey: string,
+  links: readonly Link[],
+  url: string
+): Link[] {
+  const remaining = links.filter((link) => link.url !== url);
+  if (remaining.length === links.length) {
+    throw new Error(`${url} is not linked from ${issueKey}. Nothing was sent.`);
+  }
+  return remaining;
+}
+
+/** The last_seq of the read a link removal computes its remaining set from, which fences the
+ *  removal's PATCH when the caller gave no sequence. A read without a valid one is refused before
+ *  any write, so a removal is never sent unfenced. */
+function removalFence(issueKey: string, before: IssueDetails): number {
+  if (Number.isSafeInteger(before.last_seq) && before.last_seq >= 1) return before.last_seq;
+  throw new Error(
+    `Dispatch read ${issueKey} without a valid last_seq. Nothing was sent. Upgrade the server or use ${fieldFlag("dispatch_issue_update", "expected_sequence")} from your own read.`
+  );
+}
+
 const architectureComponentsAction =
-  'Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
+  "Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 /** What both claim results say when the server answers `legion_managed_status`: on an issue
  *  Legion runs, its daemon owns the status. One copy, since the claim and the release
@@ -213,7 +237,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     // Dispatch answers an `external` reference it already holds with that issue and nothing
     // new, so no related-item check was made and "search before you rely on this being new"
     // does not apply: the first line says so instead.
-    return {
+    const result: DispatchToolResult = {
       text: [
         created.created
           ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
@@ -232,6 +256,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
         ...(created.advice === undefined ? {} : { advice: created.advice }),
       },
     };
+    return withWriteRecipients(result, created);
   } catch (error) {
     if (!(error instanceof DispatchServiceError) || error.code !== "POSSIBLE_DUPLICATE") {
       throw error;
@@ -244,7 +269,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
           const href = linkFor(candidate.href, linkBase);
           return `${candidate.key} [${candidate.status}] ${candidate.title} → ${href}`;
         }),
-        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://dispatch-first.",
+        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://using-dispatch.",
         "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
       ].join("\n"),
       details: { duplicates: candidates },
@@ -278,11 +303,12 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const advancesRevision = optionalNumber(args, "advances_revision");
   // The sequence is the caller's own read of the issue, never this command's: the read below comes
   // after the caller decided, so a write fenced on it would still replace a blocked_by list another
-  // session changed in between.
+  // session changed in between. A link removal is the exception (`fence` below).
   const expectedSequence = optionalNumber(args, "expected_sequence");
   const requestedLinks = Array.isArray(args.external_links)
     ? [...new Set(args.external_links as string[])]
     : undefined;
+  const removeExternalLink = optionalString(args, "remove_external_link");
   // The schema refused an option beside any field but status, reason and expected_sequence,
   // include_children beside unlink_children, and include_children with done.
   const options = issueStatusOptionsOf(args);
@@ -294,6 +320,19 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   }
   if (advances !== undefined) refuseServerWithoutAdvances(before);
   if (dueDate !== undefined) refuseServerWithoutDueDate(before);
+  const existingLinks = before.external_links ?? [];
+  // A removal writes the set this read holds less one URL, so the PATCH is fenced on this read's
+  // last_seq unless the caller gave a sequence: a write another session makes in between is
+  // refused 409 ISSUE_CHANGED rather than undone. The schema keeps it from external_links and a
+  // close, whose reason would move the sequence first.
+  const remainingLinks =
+    removeExternalLink === undefined
+      ? undefined
+      : linksWithout(issueKey, existingLinks, removeExternalLink);
+  const fence =
+    removeExternalLink === undefined
+      ? expectedSequence
+      : (expectedSequence ?? removalFence(issueKey, before));
   // The command replaces the issue's own set. The revision it carries is the caller's alone: a
   // revision says which read the whole set answers, and only a read the caller saw can be that
   // read. The revision of this command's own read would let the set retract a relation another
@@ -324,6 +363,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       closingNote = {
         id: message.id,
         ref: dispatchChildRef(dispatchIssueRef(issueKey), "message", message.id),
+        answer: message,
       };
     } catch (error) {
       if (error instanceof DispatchWriteLandedError) {
@@ -351,15 +391,15 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   // An explicit empty list (only `--clear-external-links` sends one) is a genuine clear: it
   // replaces the set with nothing rather than merging in zero new links, which would just
   // re-send the issue's current links unchanged.
-  const existingLinks = before.external_links ?? [];
   const linked = existingLinks.map((link) => link.url);
   const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
   const sentLinks =
-    requestedLinks === undefined
+    remainingLinks ??
+    (requestedLinks === undefined
       ? undefined
       : requestedLinks.length === 0
         ? []
-        : [...existingLinks, ...newLinks.map((url) => ({ url }))];
+        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
   // A rank with neither neighbour is not a no-op: the server ranks the issue last in its
   // project. So an ordinary update sends no rank key at all.
   const rank =
@@ -392,7 +432,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
       ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
       ...(rank === undefined ? {} : { rank }),
-      ...defined("expected_sequence", expectedSequence),
+      ...defined("expected_sequence", fence),
       actor,
     });
   } catch (error) {
@@ -474,6 +514,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
               ? `already linked ${requestedLinks.join(", ")} ${linkCount}`
               : `linked ${newLinks.join(", ")} ${linkCount}`,
         ]),
+    ...(removeExternalLink === undefined ? [] : [`unlinked ${removeExternalLink} ${linkCount}`]),
     ...(route === undefined
       ? []
       : [after.route === null ? "route cleared" : `route ${after.route}`]),
@@ -505,7 +546,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const adviceLines = renderAdvice(input.tool, after.key, after.advice, {
     setsStatus: status !== undefined,
   });
-  return {
+  const result: DispatchToolResult = {
     text: [
       `${after.key}: ${changes.join("; ")}${await notSubscribed(issueTopic(after.key), input.subscriptions)}`,
       ...adviceLines,
@@ -518,6 +559,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(after.advice === undefined ? {} : { advice: after.advice }),
     },
   };
+  return withWriteRecipients(result, after, {
+    additional: closingNote ? [closingNote.answer] : [],
+  });
 }
 
 /** `dispatch claim`: take the issue's claim for this session, or release the one it holds. */
@@ -565,10 +609,11 @@ export async function claimCommand(context: CommandContext): Promise<DispatchToo
       ? `${claimed}; ${LEGION_OWNS_STATUS} Release the claim when you stop. ${reaches}`
       : `${claimed}; a claim moves nothing, so move it to in_progress with dispatch issue-update when you start, and release the claim when you stop. ${reaches}`;
   }
-  return {
+  const result: DispatchToolResult = {
     text: `${text}${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,
     details: { issue: issueKey, status: after.status, claim: held },
   };
+  return withWriteRecipients(result, after);
 }
 
 /** `dispatch search`: the issues, documents and items matching one query; at a cut, the text each

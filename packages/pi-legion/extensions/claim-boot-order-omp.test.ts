@@ -163,6 +163,11 @@ interface Worker {
   claimSteps(): Promise<z.infer<typeof ClaimStepSchema>[]>;
   /** When the host stamped the role claim's transcript entry, in `Date.now()` time. */
   roleClaimedAt(): Promise<number>;
+  readonly exited: Promise<number>;
+  readonly pid: number;
+  holder(): string;
+  claimCount(): number;
+  claimPaths(): readonly string[];
 }
 
 /**
@@ -171,7 +176,14 @@ interface Worker {
  * claim boot's first-turn bound (LEGION_CLAIM_FIRST_TURN_BOUND_MS), so a case drives that bound
  * rather than waiting out the 30 seconds a deployment runs on.
  */
-async function startWorker(options: { readonly boundMs: number }): Promise<Worker> {
+async function startWorker(options: {
+  readonly boundMs: number;
+  readonly resetFirst?: boolean;
+  readonly takeover?: boolean;
+  readonly predecessor?: string;
+  readonly resetBeforeWrite?: boolean;
+  readonly conditional503?: boolean;
+}): Promise<Worker> {
   const { binary, nats } = setup();
   const { root, home, workspace, sessions } = await ompRoot(
     binary,
@@ -245,8 +257,10 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
     });
     return completeLines(text).map((line) => ClaimStepSchema.parse(JSON.parse(line)));
   };
-  let roleHolder = "";
+  let roleHolder = options.predecessor ?? "";
   let grants = 0;
+  let claimCount = 0;
+  const claimPaths: string[] = [];
   const { base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
@@ -269,6 +283,7 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
         issue: ISSUE,
         role: ROLE,
         generation: 1,
+        ...(options.predecessor ? { replaces: options.predecessor } : {}),
         secret: REGISTRATION_SECRET,
       });
     }
@@ -302,7 +317,40 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
     const sid = typeof body.session_id === "string" ? body.session_id : "";
-    if (url.pathname === "/v1/roles/set") {
+    if (url.pathname === "/v1/roles/set" || url.pathname === "/v1/roles/set-if-holder") {
+      claimCount++;
+      claimPaths.push(url.pathname);
+      if (
+        url.pathname === "/v1/roles/set-if-holder" &&
+        roleHolder !== "" &&
+        roleHolder !== sid &&
+        roleHolder !== body.previous_session_id
+      ) {
+        return Response.json(
+          { error: "role held", role: CLAIM_TOKEN, holder: roleHolder },
+          { status: 409 }
+        );
+      }
+      if (options.conditional503 && claimCount === 2) {
+        return Response.json({ error: "service starting" }, { status: 503 });
+      }
+      if (
+        (options.resetFirst && claimCount <= 2) ||
+        (options.resetBeforeWrite && claimCount === 1)
+      ) {
+        if (!options.resetBeforeWrite) {
+          roleHolder = options.takeover && claimCount === 1 ? "ses_other" : sid;
+        } else if (options.takeover) {
+          roleHolder = "ses_other";
+        }
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new Error("connection reset"));
+            },
+          })
+        );
+      }
       if (body.role === CLAIM_TOKEN && roleHolder === "") {
         bootOrder.push("claim");
         // The next turn of the stand-in's event loop, so the grant goes out before the lane it
@@ -393,6 +441,11 @@ async function startWorker(options: { readonly boundMs: number }): Promise<Worke
   let prompt: Record<string, unknown> | undefined;
   return {
     turns,
+    exited: rpc.exited,
+    pid: rpc.pid,
+    holder: () => roleHolder,
+    claimCount: () => claimCount,
+    claimPaths: () => claimPaths,
     async nextTurn(what) {
       const turn = await waitFor(what, () => turns[taken]);
       taken += 1;
@@ -554,6 +607,83 @@ test.skipIf(skip)(
     // This session was sent nothing, so the turn it ran is the kept message's own.
     expect(worker.turns).toHaveLength(1);
     woken.reply("Read the message.");
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "a worker survives a lost role answer, but exits if another session takes the role",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const recovered = await startWorker({ boundMs: 0, resetFirst: true });
+    await recovered.roleClaimedAt();
+    expect(recovered.claimCount()).toBe(3);
+    expect(recovered.holder()).not.toBe("");
+    process.kill(recovered.pid, 0);
+
+    const contested = await startWorker({ boundMs: 0, resetFirst: true, takeover: true });
+    expect(await contested.exited).toBe(1);
+    expect(contested.claimCount()).toBe(2);
+    expect(contested.holder()).toBe("ses_other");
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "a worker's first hard claim takes the role from its predecessor",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const worker = await startWorker({ boundMs: 0, predecessor: "ses_predecessor" });
+    await worker.roleClaimedAt();
+    expect(worker.claimCount()).toBe(1);
+    expect(worker.holder()).not.toBe("ses_predecessor");
+    process.kill(worker.pid, 0);
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "a lost first claim retries while its predecessor still holds the role",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const worker = await startWorker({
+      boundMs: 0,
+      predecessor: "ses_predecessor",
+      resetBeforeWrite: true,
+    });
+    await worker.roleClaimedAt();
+    expect(worker.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
+    expect(worker.holder()).not.toBe("");
+    expect(worker.holder()).not.toBe("ses_predecessor");
+    process.kill(worker.pid, 0);
+
+    const contested = await startWorker({
+      boundMs: 0,
+      predecessor: "ses_predecessor",
+      resetBeforeWrite: true,
+      takeover: true,
+    });
+    expect(await contested.exited).toBe(1);
+    expect(contested.claimPaths()).toEqual(["/v1/roles/set", "/v1/roles/set-if-holder"]);
+    expect(contested.holder()).toBe("ses_other");
+  },
+  COLD_PANE_GUARD_MS
+);
+
+test.skipIf(skip)(
+  "a worker keeps its conditional claim when a 503 reaches the outer retry",
+  async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
+    const worker = await startWorker({ boundMs: 0, resetFirst: true, conditional503: true });
+    await worker.roleClaimedAt();
+    expect(worker.claimCount()).toBe(3);
+    expect(worker.claimPaths()).toEqual([
+      "/v1/roles/set",
+      "/v1/roles/set-if-holder",
+      "/v1/roles/set-if-holder",
+    ]);
+    expect(worker.holder()).not.toBe("");
+    process.kill(worker.pid, 0);
   },
   COLD_PANE_GUARD_MS
 );

@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Exercise the committed memory-guard-kill-retry declaration through the real stable-proof CLI.
 
-The selector, terminal BEP, provenance and JUnit files are constructed fixtures, not evidence that
-runtime tests ran. The report names every declared parent and leaf; the negative controls change
-its JUnit result while leaving the successful producer and BEP intact, so neither can mask it.
-.github/scripts/ci-unit-results.test.sh tests the evaluator's general rules; this file tests what
-this one declaration requires. --write-fixtures DIR keeps passed, skipped, failed and absent
-artifact trees for direct CLI use.
+The configured plan, terminal BEP, invocation identity and JUnit files are constructed fixtures, not
+evidence that runtime tests ran. The report names every declared parent and leaf; the negative
+controls change its JUnit result while leaving the successful producer and BEP intact, so neither can
+mask it. .github/scripts/ci-unit-results.test.sh tests the evaluator's general rules; this file
+tests what this one declaration requires. --write-fixtures DIR keeps passed, skipped, failed and
+absent artifact trees for direct CLI use.
 """
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,12 +27,14 @@ SCRIPTS = Path(__file__).absolute().parent
 READER = SCRIPTS / ".." / "scripts" / "ci_unit_results.py"
 MEMORY_REPORT = SCRIPTS / "testdata/ci-unit-results/memory-guard-test.xml"
 TARGET = "//packages/daemon/internal/runtime/sandbox:sandbox_test"
+OTHER = "//fixture:other_test"
 PROOF = "memory-guard-kill-retry"
 # Where a refusal names the case list, so a renamed test finds its declaration.
 DECLARATION = f"stable-proofs.json proof '{PROOF}'"
 CONTROL_CASE = "TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt/controller_pod"
-# The identity every fixture leg records and every evaluation expects.
+# The identity the fixture plan and every fixture leg record, and every judgement expects.
 HEAD, RUN_ID, RUN_ATTEMPT = "a" * 40, "1", "1"
+WORKFLOW = ".github/workflows/ci-job-daemon-go.yaml"
 
 
 def write_json(path, value):
@@ -62,16 +65,35 @@ def change_case(root, name, state):
     raise ValueError(f"fixture has no case {name}")
 
 
-def artifact(root, unit, leg, reports):
+def plan_entry(plan_dir, leg, labels):
+    """One requested daemon-go-legs leg of a configured plan, its labels bound by digest and count."""
+    name = f"daemon-go-legs-{leg}"
+    relative = f"configured-plan-labels/{name}.txt"
+    body = "".join(label + "\n" for label in sorted(labels))
+    (plan_dir / relative).parent.mkdir(parents=True, exist_ok=True)
+    (plan_dir / relative).write_text(body)
+    return {
+        "entry": name, "caller": "daemon-go", "unit": "legs", "leg": leg, "architecture": "amd64",
+        "workflow": WORKFLOW, "job": "daemon-go-legs", "matrix": {"leg": leg},
+        "deadline_minutes": 88, "selected": True,
+        "groups": [{
+            "configuration": "daemon-go-legs", "execution": "bazel", "command": "test",
+            "startup_flags": [], "flags": [], "labels_file": relative,
+            "labels_sha256": hashlib.sha256(body.encode()).hexdigest(), "count": len(labels),
+        }],
+    }
+
+
+def artifact(root, leg, reports, plan_sha256):
     """Write every event announced by this small, complete Bazel test invocation, and the leg's
-    provenance as .github/actions/bazel-test records it."""
-    folder = root / "evidence" / ("bazel-bep-" + unit.replace("/", "-") + f"-{leg}")
+    invocation identity as .github/actions/bazel-test records it."""
+    folder = root / "evidence" / f"bazel-bep-daemon-go-legs-{leg}"
     folder.mkdir(parents=True, exist_ok=True)
-    job, name = unit.split("/")
-    write_json(folder / "provenance.json", {"schema": 1, "kind": "bazel-leg", "job": job, "unit": name,
-                                            "leg": str(leg), "head": HEAD, "run_id": RUN_ID,
-                                            "run_attempt": RUN_ATTEMPT})
-    (folder / "targets.txt").write_text("".join(label + "\n" for label in reports))
+    write_json(folder / "invocation.json", {
+        "head": HEAD, "run_id": RUN_ID, "plan_run_attempt": RUN_ATTEMPT, "run_attempt": RUN_ATTEMPT,
+        "plan_sha256": plan_sha256, "workflow": WORKFLOW, "entry": f"daemon-go-legs-{leg}",
+        "configuration": "daemon-go-legs"})
+    (folder / "targets.txt").write_text("".join(label + "\n" for label in sorted(reports)))
     events = [{"id": {"structuredCommandLine": {"commandLineLabel": "canonical"}},
                "structuredCommandLine": {"commandLineLabel": "canonical", "sections": []}}]
     for label, xml in reports.items():
@@ -94,22 +116,29 @@ def artifact(root, unit, leg, reports):
     return folder
 
 
-def fixture(root, reports=None, extra_leg=False):
-    root.mkdir(parents=True, exist_ok=True)
+def fixture(root, reports=None, extra_leg=False, profile="pull-request", planner_failed=False):
+    """A configured plan that requests daemon-go-legs leg 1 (and leg 2 with extra_leg), and each
+    requested leg's artifact. Leg 1 holds the given reports; leg 2 holds an unrelated target."""
     if reports is None:
         reports = {TARGET: ET.parse(MEMORY_REPORT).getroot()}
-    legs = [1, 2] if extra_leg else [1]
-    write_json(root / "changes.json", {"result": "success", "outputs": {
-        "selector_failed": "false", "bazel_units": json.dumps({"daemon-go": {"legs": legs}})}})
-    reached = root / "reached" / "daemon-go"
-    reached.mkdir(parents=True, exist_ok=True)
-    (reached / "legs.1.txt").write_text("".join(label + "\n" for label in reports))
-    first = artifact(root, "daemon-go/legs", 1, reports)
+    legs = {1: reports}
     if extra_leg:
-        other = "//fixture:other_test"
-        (reached / "legs.2.txt").write_text(other + "\n")
-        artifact(root, "daemon-go/legs", 2, {other: report(["TestOther"])})
-    return first
+        legs[2] = {OTHER: report(["TestOther"])}
+    plan_dir = root / "plan"
+    entries = [plan_entry(plan_dir, leg, list(body)) for leg, body in legs.items()]
+    outputs = {"planner_failed": "true" if planner_failed else "false", "held_back": "{}"}
+    document = {
+        "schema": 1, "selection_complete": True, "head": HEAD, "event": "pull_request",
+        "profile": profile, "run_id": RUN_ID, "run_attempt": RUN_ATTEMPT, "ci_base_sha": "b" * 40,
+        "registry_mode": "head", "entries": entries, "outputs": outputs,
+        "requested": {"daemon-go": {"legs": sorted(legs)}},
+    }
+    if planner_failed:
+        document["placement_error"] = "negative control"
+    write_json(plan_dir / "configured-plan.json", document)
+    digest = hashlib.sha256((plan_dir / "configured-plan.json").read_bytes()).hexdigest()
+    folders = {leg: artifact(root, leg, body, digest) for leg, body in legs.items()}
+    return folders[1]
 
 
 def write_controls(root):
@@ -129,11 +158,10 @@ class MemoryGuardProof(unittest.TestCase):
         self.folder = fixture(self.root)
 
     def judge(self, mode="evaluate", output=None):
-        args = [mode, "--proof", PROOF, "--changes", self.root / "changes.json",
-                "--reached", self.root / "reached"]
+        args = [mode, "--proof", PROOF, "--plan", self.root / "plan/configured-plan.json",
+                "--head", HEAD, "--run-id", RUN_ID, "--run-attempt", RUN_ATTEMPT]
         if mode == "evaluate":
-            args += ["--evidence", self.root / "evidence", "--result", "success",
-                     "--head", HEAD, "--run-id", RUN_ID, "--run-attempt", RUN_ATTEMPT]
+            args += ["--evidence", self.root / "evidence", "--result", "success"]
         if output is not None:
             args += ["--github-output", output]
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -199,24 +227,22 @@ class MemoryGuardProof(unittest.TestCase):
         self.assertEqual(output.read_text(),
                          "state=planned\nartifact-name=\nartifact-pattern=bazel-bep-daemon-go-legs-*\n")
         self.expect(self.judge(), 0, "proven")
+        (self.root / "evidence/bazel-bep-daemon-go-legs-2/bep.json").unlink()
+        self.expect(self.judge(), 1, "refused", "bep.json")
 
-    def test_failed_selector_refuses_plan_and_evaluation(self):
-        for changes in ({"result": "failure"}, {"result": "success", "outputs": {"selector_failed": "true"}}):
-            with self.subTest(changes=changes):
-                write_json(self.root / "changes.json", changes)
-                self.expect(self.judge(mode="plan"), 1, "refused")
-                self.expect(self.judge(), 1, "refused")
+    def test_failed_planner_refuses_plan_and_evaluation(self):
+        fixture(self.root, planner_failed=True)
+        self.expect(self.judge(mode="plan"), 1, "refused", "planner_failed")
+        self.expect(self.judge(), 1, "refused", "planner_failed")
 
-    def test_unselected_sandbox_target_is_absent_and_whole_patterns_cover_it(self):
-        fixture(self.root, reports={"//fixture:other_test": report(["TestOther"])})
+    def test_unselected_sandbox_target_is_absent_on_a_pull_request_and_refused_on_a_full_plan(self):
+        unrelated = {OTHER: report(["TestOther"])}
+        fixture(self.root, reports=unrelated)
         self.expect(self.judge(mode="plan"), 0, "absent", TARGET)
         self.expect(self.judge(), 1, "absent", TARGET)
-        fixture(self.root)
-        reached = self.root / "reached/daemon-go/legs.1.txt"
-        reached.write_text("whole\n//packages/daemon/...\n")
-        self.expect(self.judge(), 0, "proven")
-        reached.write_text("whole\n//packages/daemon/...\n-" + TARGET + "\n")
-        self.expect(self.judge(mode="plan"), 0, "absent", TARGET)
+        fixture(self.root, reports=unrelated, profile="full")
+        self.expect(self.judge(mode="plan"), 1, "refused", TARGET)
+        self.expect(self.judge(), 1, "refused", TARGET)
 
     def test_declared_name_filter_policy_refuses_each_filter_spelling(self):
         for name, value in (("test_filter", "TestMemoryGuard"), ("test_arg", "-test.run=TestMemoryGuard"),

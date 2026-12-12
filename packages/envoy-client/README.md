@@ -660,6 +660,15 @@ A granted claim answers `{claimed: true, interest, warnings}`: `warnings` is wha
 says about the claim, each a sentence its caller logs, such as a handover of the replaced session
 it did not make and why, and `[]` when it sent none, as every answer of a listener from before
 the field is.
+`setRole` can opt into `retryUnansweredConditionally`: the first claim keeps its normal rules, and
+a retry after an unanswered attempt requires the role to be unheld or held by the same session
+or the predecessor named by the first claim.
+The client retries connection failures for up to 30 seconds, starting with a 250 ms wait and
+doubling it to at most two seconds. A conditional 503 is returned to the caller unchanged.
+`retryState` preserves the first claim's predecessor and the conditional decision across outer retries.
+An older listener answers the conditional route 405, so the client resumes its normal legacy
+retry rules. An older listener cannot prevent a legacy retry from taking a role another session
+claimed after the unanswered attempt.
 `unregisterSession({sessionID, clientInstanceID?})` deletes the session's registry entry: with an
 instance id the listener deletes it only when the entry carries the same id or none, so a
 departing client instance never deletes the registration a successor instance made under the
@@ -2590,6 +2599,18 @@ a PATCH that fails after the post names the posted message. The result is one li
 `priority cleared` on a clear and `reason posted as message <id> (<ref>)` ahead of a close — and a
 server refusal keeps its `code` (`INVALID_STATUS`, `ISSUE_CLOSED`, `EXTERNAL_LINK_TAKEN`) at the
 head of the thrown message.
+
+`dispatch issue-update --issue <KEY> --remove-external-link <URL>` removes one exact linked URL.
+The command preserves every other link object, its kind and its relative order.
+It sends the remaining set, including `[]` for the last link, in one sequence-fenced PATCH.
+An explicit `--expected-sequence` wins.
+Otherwise the command uses the `last_seq` from the same read that supplied the links and refuses a missing or invalid sequence.
+A URL not linked from the issue exits 1 with `<URL> is not linked from <KEY>. Nothing was sent.`
+Neither refusal sends a PATCH.
+A concurrent update returns `409 ISSUE_CHANGED`, and the command does not retry.
+The removal cannot accompany additions, `--clear-external-links`, a closing reason, `--status done` or status-change options.
+The going catalogue does not take it: it answers `400 GOING_INPUT` before any request and names `dispatch issue-update --remove-external-link`.
+
 Changing an issue's own priority to `0` requires `p0` unless an exception below applies.
 Moves and clears that make work inherit P0 follow the same rule.
 So does `dispatch issue` with no `--priority` under a `--parent` that reads P0.
