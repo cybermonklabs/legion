@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "error": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ErrorBody"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "events": {
+      "items": {
+        "$ref": "#/components/schemas/ProjectedIssueEventV2"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue_key": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue_key",
+    "events",
+    "error"
+  ],
+  "type": "object"
+}

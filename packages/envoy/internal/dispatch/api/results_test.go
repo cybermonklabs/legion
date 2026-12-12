@@ -1239,6 +1239,14 @@ const rateLimitWait = time.Minute
 // repository, so the row it writes is attributed to no issue.
 func linkedRepositoriesGitHub(t *testing.T, linked *linkedGitHub) (http.Handler, *store.Store) {
 	t.Helper()
+	handler, database, _ := linkedRepositoriesGitHubWith(t, linked, testServerOptions{})
+	return handler, database
+}
+
+// linkedRepositoriesGitHubWith shares the repository-keyed GitHub fixture with document
+// persistence and browser-peer tests; no response is simulated by the Dispatch handler.
+func linkedRepositoriesGitHubWith(t *testing.T, linked *linkedGitHub, options testServerOptions) (http.Handler, *store.Store, Deps) {
+	t.Helper()
 	pemText := fixtureAppPEM(t)
 	linked.stateReads, linked.readThroughs, linked.compares = map[string]int{}, map[string]int{}, map[string]int{}
 	mux := http.NewServeMux()
@@ -1372,11 +1380,10 @@ func linkedRepositoriesGitHub(t *testing.T, linked *linkedGitHub) (http.Handler,
 		linked.served = append(linked.served, r.Method+" "+r.URL.Path)
 		linked.mu.Unlock()
 	}})
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase: upstream,
-	})
-	return handler, database
+	options.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}
+	options.githubAPIBase = upstream
+	handler, database, deps, _ := newRegisteredTestServer(t, options)
+	return handler, database, deps
 }
 
 // An issue whose work spans two repositories links the pull request of the second one, and a

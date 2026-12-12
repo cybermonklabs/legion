@@ -93,6 +93,7 @@ func init() {
 	asks.volatile = []volatileMember{{"as_of", readTime}}
 	readRowDrives["GET /api/v2/asks"] = asks
 	read("/asks/{id}", "/asks/$ask?include=thread", `\bfrom\s+ask_followers\s+where\s+ask_id\s*=\s*any\b`)
+	read("/events/pages", "/events/pages?issue=$issue", `\bfrom\s+events\s+e\b`)
 	read("/issues/{key}/artifacts", "/issues/$issue/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	// Even when the first reader populated the response cache, the handler reads its watermark.
 	read("/issues/{key}/comments", "/issues/$issue/comments", `\bfrom\s+comment_watermarks\b`)

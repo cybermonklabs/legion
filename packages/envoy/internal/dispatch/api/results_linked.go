@@ -500,7 +500,11 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	if !own.read || len(own.pulls) == 0 && !linked.read {
 		return noBases(model.ReasonReadFailed)
 	}
-	compared := c.branchesIn(ctx, check, repo, true, len(own.pulls) > 0 || len(linked.repos) > 0)
+	merged := len(own.pulls) > 0 || len(linked.repos) > 0
+	if !merged && check.When == checkWhenAfterMerge {
+		return noBases(model.ReasonNotMerged)
+	}
+	compared := c.branchesIn(ctx, check, repo, true, merged)
 	if len(compared.bases) == 0 && compared.reason == "" {
 		compared = noBases(model.ReasonRepositoryUnreadable)
 	}

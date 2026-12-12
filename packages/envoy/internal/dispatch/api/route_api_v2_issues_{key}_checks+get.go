@@ -9,7 +9,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/checks", Auth: authAny, Versions: onlyV2,
 		Read: declaredRead("GET /api/v1/issues/{key}/results"),
 		Description: "The checks of the issue's Verification document in document order, each with its attributes " +
-			"(ci_repo, the repository, owner/repo, whose CI runs the check's ci_check, served as written and absent " +
+			"(ci_repo, repository applicability for ordinary and CI-derived checks, owner/repo, served as written and absent " +
 			"where the block names none), serves (the references of the statements its " +
 			"block's serves attribute names, each as the block writes it, in the block's order; absent where the block " +
 			"names none), its text - a link's text, never its target, and each dispatch:// address as written - the version " +
@@ -26,8 +26,14 @@ var _ = declareRow(func(s *server) routeRow {
 			"the work has not reached it (with no merged pull request in that repository, its default branch alone; where Dispatch " +
 			"cannot tell which merged last, the merged ones' branches and the default branch); for a default_branch " +
 			"check the repository's default branch; a repository in which the issue links a merged pull request " +
-			"adds its own such branches after them, each carrying repo. Where that list is empty the check carries " +
-			"compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
+			"adds its own such branches after them, each carrying repo. " +
+			"Repository applicability restricts every check class to that repository's actual heads or branches, " +
+			"including the merge required on a branch and the current deploy of a production or graph check. " +
+			"Names ignore case, strip one trailing .git and follow configured repository renames. " +
+			"A result of another repository never counts, even at the same SHA. Missing applicable heads " +
+			"or invalid nonempty scope do not fall back to the issue's repository. A blank ci_repo retains " +
+			"all unscoped required-head obligations. Ordinary checks derive no CI result. " +
+			"Where that list is empty the check carries compared_nothing: no_pull_request (the check's issue holds no pull request), no_repository (the issue " +
 			"resolves to no repository), repository_unreadable (Dispatch's GitHub App cannot read the repository), " +
 			"read_failed (a read Dispatch makes did not answer) or not_merged (an after_merge check whose issue " +
 			"Dispatch holds no merge of, in its own repository or through a linked pull request). Each check carries " +

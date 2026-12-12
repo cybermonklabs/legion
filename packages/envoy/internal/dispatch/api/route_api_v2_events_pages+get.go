@@ -1,0 +1,33 @@
+package api
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+)
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{
+		Method: http.MethodGet, Pattern: "/events/pages", Auth: authAny, Versions: onlyV2,
+		Read: readNoHistory,
+		Description: "Read independent event pages for the repeated issue parameter, 1 to 50 distinct issue keys, " +
+			"in the request's order. issue_before=<key>:<seq>, repeatable once per requested issue, keeps that issue's " +
+			"events below the exclusive seq cursor; no cursor reads its newest events. events_limit is one integer " +
+			"from 1 to 200 (default 200), applied to each issue. Each page equals GET /api/v2/issues/{key}/events " +
+			"with sort=-seq, the same before and limit, projected to only seq, type, created_at and actor, in descending " +
+			"seq order. actor is rendered as on that route, including its proven mark. {pages, events_limit}, each " +
+			"page {issue_key, events, error}; error is null on success, and an absent issue gets empty events and " +
+			"{code: ISSUE_NOT_FOUND, error: no issue <key>} without changing its peers. A page shorter than " +
+			"events_limit is its issue's last page. No payload, trees or total are read or returned. No issues, " +
+			"more than 50, a repeated or empty key, an invalid events_limit, or a cursor naming an unrequested issue " +
+			"or naming one twice is 400 INVALID_QUERY before any event read. A malformed issue_before or a seq " +
+			"outside 0 to 2147483647 is 400 POSITION_INVALID before any event read. Like the per-issue v2 route, " +
+			"this read admits read-only tokens without a cut, refuses as_of as 400 QUERY_KEY_UNKNOWN and refuses " +
+			"a token carrying a cut as 403 AS_OF_TOKEN_NOT_SERVED.",
+		Handler:  s.listEventPagesV2,
+		Resource: "pages", Kind: kindReport,
+		Query:    eventPagesV2Query{},
+		Shape:    routeShape{Status: http.StatusOK, Response: eventPagesV2{}},
+		Refusals: []apicode.Refusal{undeclaredKeyRefusal, positionRefusal},
+	}
+})

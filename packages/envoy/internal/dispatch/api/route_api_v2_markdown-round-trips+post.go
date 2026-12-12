@@ -26,7 +26,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"block id named on two blocks or an element this build cannot create yet, 400 INVALID_ASK_BLOCK for an ask "+
 			"that breaks its content rule, 413 REQUEST_TOO_LARGE for text whose rendering is past the bytes or the "+
 			"elements one document holds, and 400 INVALID_CI_CHECK for a check proved by CI that carries a run, takes "+
-			"a when other than before_merge or names no negative control. A text that breaks two of the rules is "+
+			"a when other than before_merge or names no negative control, or any check whose ci_repo is not one "+
+			"GitHub owner/repo. Valid ordinary applicability needs no ci_check. A text that breaks two of the rules is "+
 			"refused with the first the seed makes. A body without new_document is answered as the most permissive "+
 			"replacement, one over a document that already holds what the text holds, takes the text: with the "+
 			"markdown that replacement stores, or with the first refusal every upload makes of the text. Each refusal "+
