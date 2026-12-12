@@ -4070,10 +4070,10 @@ interface Site {
    */
   claim?: (c: SiteContext) => string;
   /**
-   * The table a read-only site's protected operation reads under its lock (Verification v11's
-   * read witness): docs.historyReplacedUnderLock's doc_updates. The drive holds an ACCESS
-   * EXCLUSIVE lock on it across the release, so the protected SELECT's relation lock request
-   * stands in pg_locks with its virtualtransaction until the sampler has read it (driveSite).
+   * The table a read-only site's protected SELECT reads. Unless the waiting transaction already
+   * holds its relation lock, the holder traps the SELECT with ACCESS EXCLUSIVE across release.
+   * A preheld relation lock instead needs the same backend's SELECT and unchanged transaction
+   * start after release, followed through the transaction's end (followReadTransaction).
    */
   readWitness?: string;
 }
@@ -4262,7 +4262,7 @@ const INTAKE_INSTALLATION_SCOPE = "installation:7";
  * (605c67fb), each a key its in-transaction statement waits on. An issue's sites run on an issue
  * of their own, which the setup makes.
  */
-const SITES: Site[] = [
+export const SITES: Site[] = [
   {
     id: "edit-owner",
     site: "docs.lockArtifactOwner, an edit (POST /api/v1/artifacts/{id}/edits)",
@@ -5564,7 +5564,7 @@ const SITES: Site[] = [
     site: "api.planParentStatusFixUnderLocks (R25's fix, which a boot with DISPATCH_PARENT_STATUS_RULE=on runs)",
     lock: "owner",
     key: issueKey,
-    setup: ["issue", "not-started-parent"],
+    setup: ["issue", "not-started-parent", "settled-documents"],
     reach: "boot",
     eventual: true,
     request: () => ({
@@ -5757,6 +5757,9 @@ const SITES: Site[] = [
     lock: "owner",
     key: issueKey,
     setup: ["issue", "block-ask"],
+    // The close's committed document already withdrew the block. Reopen only its row under the
+    // owner hold so the final sweep has to bring the block back into step in both builds.
+    afterHold: ["ask-open-after-close"],
     on: "aux",
     gate: { door: "document", point: "after-commit", artifact: (c) => c.o.doc ?? "" },
     request: (c) => ({
@@ -5767,11 +5770,13 @@ const SITES: Site[] = [
     }),
     proof: (c) =>
       rowProof(
-        "the issue closed and its block ask withdrawn; the close answers only after its final sweep",
+        "the issue closed, the reopened ask row stayed open, and the final sweep wrote its block after the hold",
         `select 1 from issues i join asks a on a.issue_key = i.key
        where i.key = $1 and i.closed_at is not null and a.block_id = 'lock-wait-question'
-         and a.state = 'resolved' and a.resolution->>'kind' = 'withdrawn'`,
-        [c.o.key ?? ""]
+         and a.state = 'open' and a.resolution is null
+         and exists (select 1 from doc_updates u join artifacts d on d.id = u.artifact_id
+                     where d.issue_key = $1 and u.created_at >= to_timestamp($2::float8 / 1000000))`,
+        [c.o.key ?? "", c.o.heldUs ?? "0"]
       ),
   },
   {
@@ -7005,12 +7010,12 @@ function renameLineRefused(c: SiteContext): SiteProof {
 }
 
 /**
- * historyReplacedClosed proves the replaced-history site's work, which writes no row: the resumed
- * process logged that it closed the document's room once its read under the room lock confirmed
- * the history replaced (closeReplaced, the same line at 605c67fb), in its own log among the
- * harness's logs (ST_BOOT_WORK, the work directory short-transactions.sh hands the phase).
+ * historyReplacedClosed requires the follower's close after its locked read confirmed replacement.
+ * Settlement's close line is not a substitute: at the base it follows settlement's own read,
+ * not necessarily a true verdict from historyReplacedUnderLock. The separate process delays its
+ * settlements beyond the drive's bound so that close cannot race the follower.
  */
-function historyReplacedClosed(c: SiteContext): SiteProof {
+export function historyReplacedClosed(c: SiteContext): SiteProof {
   const log =
     readIfPresent(`${process.env.ST_BOOT_WORK ?? ""}/logs/boot-room-history-replaced.log`) ?? "";
   const closed = log
@@ -7018,7 +7023,9 @@ function historyReplacedClosed(c: SiteContext): SiteProof {
     .some(
       (line) =>
         line.includes('msg="dispatch: closed a document room whose stored history was replaced"') &&
-        line.includes(`room=${c.o.doc ?? ""}`)
+        line.split(/\s+/).includes(`room=${c.o.doc ?? ""}`) &&
+        Date.parse(line.match(/(?:^|\s)time=(\S+)/)?.[1] ?? "") * 1000 >=
+          Number(c.o.releasedUs ?? Infinity)
     );
   return {
     what: "the resumed process's log line that it closed the document's room, its stored history replaced",
@@ -7687,6 +7694,8 @@ export interface ReadTrapRecord {
   taken: boolean;
   samples: ReadTrapSample[];
   timeout: ReadTrapSample | null;
+  /** No request was queued: a waiting transaction already held the read table's relation lock. */
+  skipped?: string;
   error?: string;
 }
 
@@ -7778,6 +7787,51 @@ export async function takeReadTrap(
     if (!record.taken) await holder.unsafe("rollback");
   }
   return record;
+}
+
+/**
+ * Follow a preheld relation lock through the protected SELECT to the transaction's end. Read
+ * continuously across release: these SELECTs can finish between the regular sampler's ticks.
+ * Every observation keeps activity and the relation lock together; ownership without the
+ * actual SELECT, a changed transaction start or a missing end supplies no read witness.
+ */
+async function followReadTransaction(
+  watch: SQL,
+  witness: NonNullable<WaitRecord["read_witness"]>,
+  limitMs: number
+): Promise<void> {
+  witness.activity = [];
+  witness.ended_us = null;
+  const by = performance.now() + limitMs;
+  while (performance.now() < by) {
+    const rows: ReadActivity[] = await watch`
+      select (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us,
+             a.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
+             (extract(epoch from a.xact_start) * 1000000)::float8 as xact_start_us,
+             (extract(epoch from a.query_start) * 1000000)::float8 as query_start_us,
+             coalesce(a.query, '') as query, coalesce(l.virtualtransaction, '') as vxid, l.mode
+      from (values (1)) seed(n)
+      left join pg_stat_activity a on a.pid = ${witness.pid}
+      left join lateral (
+        select virtualtransaction, mode from pg_locks
+        where pid = a.pid and locktype = 'relation'
+          and relation = ${witness.table}::regclass and granted
+        order by mode limit 1
+      ) l on true`;
+    const row = rows[0];
+    if (row === undefined) throw new Error("following the protected read returned no row");
+    row.t_us = Math.round(row.t_us);
+    witness.activity.push(row);
+    if (
+      row.pid !== witness.pid ||
+      row.backend_start_us !== witness.backend_start_us ||
+      row.xact_start_us !== witness.xact_start_us ||
+      (row.vxid !== "" && row.vxid !== witness.vxid)
+    ) {
+      witness.ended_us = row.t_us;
+      return;
+    }
+  }
 }
 
 /**
@@ -8399,11 +8453,9 @@ export interface WaitRecord {
    */
   change_log?: { free: ChangeArrival | null; held: ChangeArrival } | null;
   /**
-   * A read-only site's protected SELECT as the holder's lock on its table held it at the release
-   * (Site.readWitness): the waiting backend and the virtualtransaction its relation lock request
-   * stood in, first seen at seen_us; null where no such request came while the trap was held.
-   * Where the trap could not be taken because a waiting backend's transaction held a lock on the
-   * table (held_mode, its mode), the backend and the virtualtransaction holding it.
+   * The protected read's relation lock. With held_mode it was already granted while this same
+   * virtualtransaction waited; activity then follows that backend's SELECT after release until
+   * xact_start changes or clears. Otherwise the relation lock request was trapped after release.
    */
   read_witness?: {
     table: string;
@@ -8412,9 +8464,22 @@ export interface WaitRecord {
     vxid: string | null;
     seen_us: number | null;
     held_mode?: string;
-    /** An actual SELECT sighted in this session and vxid before its wait. */
-    select?: { query: string; query_start_us: number };
+    xact_start_us?: number;
+    activity?: ReadActivity[];
+    ended_us?: number | null;
   } | null;
+}
+
+/** One drive read of a preheld read transaction's activity and its relation lock identity. */
+interface ReadActivity {
+  t_us: number;
+  pid: number | null;
+  backend_start_us: number | null;
+  xact_start_us: number | null;
+  query_start_us: number | null;
+  query: string;
+  vxid: string;
+  mode: string | null;
 }
 
 /**
@@ -9385,9 +9450,11 @@ function contentionVerdict(
         typeof request.query_start_us === "number" &&
         request.query_start_us >= (record.answer?.sent_us ?? Number.POSITIVE_INFINITY)
     );
-    // A waiting backend whose transaction held a lock on the table before its wait, which kept
-    // the trap out (driveSite), read it in that transaction: the base's form.
+    // Ownership alone proves no SELECT. The drive must see it after release in this same
+    // backend-session, with the waiting transaction's unchanged start and granted relation lock.
     const owned = record.read_witness?.held_mode === undefined ? null : record.read_witness;
+    const ended = owned?.activity?.at(-1);
+    const releasedUs = record.marks.find((mark) => mark.what === "released")?.t_us ?? Infinity;
     const pairs: ContentionPair[] = [];
     for (const request of requests) {
       if (request.locktype !== "advisory") continue;
@@ -9413,10 +9480,27 @@ function contentionVerdict(
         typeof owned.backend_start_us === "number" &&
         owned.backend_start_us === request.backend_start_us &&
         owned.seen_us !== null &&
-        isProtectedSelect(owned.select?.query, readTable) &&
-        (owned.select?.query_start_us ?? 0) >=
-          (record.answer?.sent_us ?? Number.POSITIVE_INFINITY) &&
-        (owned.select?.query_start_us ?? Number.POSITIVE_INFINITY) <= request.first_us
+        owned.vxid === request.vxid &&
+        typeof owned.xact_start_us === "number" &&
+        owned.ended_us !== null &&
+        owned.ended_us !== undefined &&
+        ended !== undefined &&
+        ended.t_us === owned.ended_us &&
+        (ended.xact_start_us !== owned.xact_start_us ||
+          ended.backend_start_us !== owned.backend_start_us ||
+          (ended.vxid !== "" && ended.vxid !== owned.vxid)) &&
+        (owned.activity ?? []).some(
+          (row) =>
+            row.pid === request.pid &&
+            row.backend_start_us === request.backend_start_us &&
+            row.xact_start_us === owned.xact_start_us &&
+            row.vxid === request.vxid &&
+            typeof row.mode === "string" &&
+            row.t_us >= releasedUs &&
+            row.t_us < (owned.ended_us ?? 0) &&
+            isProtectedSelect(row.query, readTable) &&
+            (row.query_start_us ?? 0) >= request.last_us
+        )
       ) {
         pairs.push({
           pid: request.pid,
@@ -10305,7 +10389,7 @@ interface SiteResources {
  * setupSite makes, through the API, what site's request needs, each step in turn (SetupName), and
  * fills c.o with what it made. A step answered anything but 2xx throws, naming it.
  */
-async function setupSite(
+export async function setupSite(
   phase: Phase,
   site: Site,
   c: SiteContext,
@@ -10875,6 +10959,9 @@ async function setupSite(
         "boot-room-history-replaced",
         {
           PGAPPNAME: REPLACED_HISTORY_APPLICATION,
+          DISPATCH_TEST_HOOKS: "1",
+          // No settlement may close this instance in place of the follower whose read is tested.
+          DISPATCH_TEST_SETTLE_DELAY: "24h",
         },
         phase.plan.boot_reach_limit_s
       );
@@ -13629,42 +13716,53 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
     // Every backend waiting now is watched before it is granted, so the write capture records the
     // writes it makes once it holds the lock (startContention).
     await sampler?.mark();
-    // A read-only site's protected SELECT leaves no write to witness it: a lock on the table it
-    // reads, taken in the holder's own transaction before the release, keeps the SELECT's relation
-    // lock request standing in pg_locks, with its virtualtransaction, until the sampler has read
-    // it; the holder's rollback then lets it through (Site.readWitness).
-    const trap =
-      site.readWitness === undefined
-        ? undefined
-        : await takeReadTrap(holder, watch, site.readWitness);
-    record.read_trap = trap;
-    const trapped = trap?.taken === true;
-    if (site.readWitness !== undefined && !trapped) {
-      // The trap's ACCESS EXCLUSIVE lock waits behind any lock on the table. A waiting backend
-      // whose transaction already holds one took it before its wait, in the transaction it waits
-      // in, which is the base's form of a read under the lock (contentionVerdict pairs it); any
-      // other holder leaves the site with no witness.
+    // A waiting transaction can already hold the read table's lock, including one acquired
+    // while preparing a batched SELECT. Queueing ACCESS EXCLUSIVE then makes a deadlock with
+    // the holder's advisory lock. Check first and record why no trap was queued.
+    let followingRead: Promise<void> | undefined;
+    if (site.readWitness !== undefined) {
       const pids = `{${[...new Set(record.waiters.map((waiter) => waiter.pid))].join(",")}}`;
-      const owned: {
-        pid: number;
-        backend_start_us: number;
-        vxid: string;
-        mode: string;
-        t_us: number;
-      }[] = await watch`
+      const owned: (ReadActivity & { mode: string })[] = await watch`
         select l.pid, (extract(epoch from a.backend_start) * 1000000)::float8 as backend_start_us,
+               (extract(epoch from a.xact_start) * 1000000)::float8 as xact_start_us,
                l.virtualtransaction as vxid, l.mode,
                (extract(epoch from clock_timestamp()) * 1000000)::float8 as t_us
         from pg_locks l join pg_stat_activity a on a.pid = l.pid
         where l.locktype = 'relation' and l.relation = ${site.readWitness}::regclass
           and l.granted and l.pid = any(${pids}::int[])
+          and ${holderPid}::int = any(pg_blocking_pids(l.pid))
+          and exists (select 1 from pg_locks pending
+                      where pending.pid = l.pid and not pending.granted
+                        and pending.virtualtransaction = l.virtualtransaction)
         order by l.pid limit 1`;
-      const own = owned[0];
+      const own = owned.find((row) =>
+        record.waiters.some(
+          (waiter) =>
+            row.pid === waiter.pid &&
+            row.backend_start_us === waiter.backend_start_us &&
+            row.vxid === waiter.vxid
+        )
+      );
       if (own === undefined) {
-        record.failures.push(
-          `the holder could not acquire the ${site.readWitness} read trap within its 5 s budget. See read_trap for blockers.`
-        );
+        record.read_trap = await takeReadTrap(holder, watch, site.readWitness);
+        if (!record.read_trap.taken)
+          record.failures.push(
+            `the holder could not acquire the ${site.readWitness} read trap within its 5 s budget. See read_trap for blockers.`
+          );
       } else {
+        record.read_trap = {
+          table: site.readWitness,
+          pid: holderPid,
+          backend_start_us:
+            phase.sessions.find((session) => session.role === "holder")?.backend_start_us ?? 0,
+          budget_ms: 5000,
+          started_us: Math.round(own.t_us),
+          ended_us: Math.round(own.t_us),
+          taken: false,
+          skipped: `waiting transaction ${own.vxid} of backend ${own.pid} already holds ${own.mode} on ${site.readWitness}`,
+          samples: [],
+          timeout: null,
+        };
         record.read_witness = {
           table: site.readWitness,
           pid: own.pid,
@@ -13672,9 +13770,20 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
           vxid: own.vxid,
           seen_us: Math.round(own.t_us),
           held_mode: own.mode,
+          xact_start_us: own.xact_start_us ?? undefined,
         };
+        const followed = followReadTransaction(
+          watch,
+          record.read_witness,
+          plan.complete_limit_s * 1000
+        );
+        followingRead = followed;
+        resources.cleanups.push(() => followed);
+        // Attach a handler before release so a failed observation cannot become an unhandled rejection.
+        void followingRead.catch(() => {});
       }
     }
+    const trapped = record.read_trap?.taken === true;
     const freed = await release();
     release = null;
     const released = mark("released");
@@ -13717,6 +13826,7 @@ async function driveSite(phase: Phase, site: Site, mode: WaitRecord["mode"]): Pr
         mark("read trap released");
       }
     }
+    await followingRead;
     if (site.proofBeforeAnswer) await prove(released);
     await answered();
     const expected = mode === "contention" ? undefined : site.expectedAnswer;
@@ -16510,7 +16620,6 @@ async function runAnalyze(flags: Flags): Promise<number> {
   let activityPid: number | null = null;
   let unpaced = 0;
   const activityHeldOff: NodePauseInput["activityHeldOff"] = [];
-  const protectedSelects = new Map<string, { query: string; query_start_us: number }>();
   const hiddenAcross: NodePauseInput["hidden"] = new Map();
   // The transactions the previous sample saw, in the window or out of it, so a transaction's
   // first absence is the first sample without it wherever that falls; and the transactions one
@@ -16709,14 +16818,6 @@ async function runAnalyze(flags: Flags): Promise<number> {
         observedUs: tUs,
       };
       const key = identity.key;
-      if (
-        vxid !== "" &&
-        text !== undefined &&
-        typeof queryStart === "number" &&
-        ["issues", "doc_updates"].some((table) => isProtectedSelect(text.snippet, table))
-      ) {
-        protectedSelects.set(key, { query: text.snippet, query_start_us: queryStart });
-      }
       let tx = transactions.get(key);
       if (tx === undefined) {
         const bounds = identity.bounds;
@@ -17603,13 +17704,6 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const waits: WaitReport[] = (drivesRan ? run.inputs.lock_waits.sites : []).map(
     ({ id, lock, base_bound, read_witness }) => {
       const record = lockWaits?.waits.find((candidate) => candidate.id === id) ?? null;
-      if (record !== null) {
-        for (const drive of allWaitDrives(record)) {
-          const read = drive.read_witness;
-          if (read?.pid !== null && read?.pid !== undefined && read.backend_start_us !== null)
-            read.select = protectedSelects.get(`${read.pid}:${read.backend_start_us}:${read.vxid}`);
-        }
-      }
       const site = SITES.find((candidate) => candidate.id === id);
       const problems =
         record === null

@@ -31,6 +31,7 @@ import {
   changedWindowMarkdown,
   driveNeedsRetry,
   fillsSettled,
+  historyReplacedClosed,
   type MeaningCatalog,
   type NodePauseInput,
   postgresScramVerifier,
@@ -38,7 +39,9 @@ import {
   type RecoverySnapshot,
   runSiteCleanups,
   SampleOutput,
+  SITES,
   searchIndexBuildState,
+  setupSite,
   siteBounds,
   type WaitRecord,
   withinBound,
@@ -2676,34 +2679,47 @@ test("a write in the protected SELECT transaction fails even after the external 
   expect(result.failures.join("\n")).toContain("the held protected SELECT on issues wrote");
 });
 
+/** A granted relation lock predates release; activity ties the later SELECT to that transaction. */
+function ownedRead(record: ChangedWait, waiter: Tx, table = "issues") {
+  record.contention.requests = (record.contention.requests as Record<string, unknown>[]).filter(
+    (request) => request.locktype !== "relation"
+  );
+  const released = record.marks.find((mark) => mark.what === "released")?.t_us ?? 0;
+  const at = Math.max(released, waiter.to) + 10_000;
+  const selected = {
+    t_us: at,
+    pid: waiter.pid,
+    backend_start_us: BACKEND_START,
+    vxid: waiter.vxid,
+    mode: "AccessShareLock",
+    xact_start_us: waiter.from,
+    query_start_us: at - 1000,
+    query: `select * from ${table} where id = $1`,
+  };
+  const witness = {
+    table,
+    pid: waiter.pid,
+    backend_start_us: BACKEND_START,
+    vxid: waiter.vxid,
+    seen_us: waiter.from + 100_000,
+    held_mode: "RowExclusiveLock",
+    xact_start_us: waiter.from,
+    activity: [
+      selected,
+      { ...selected, t_us: at + 10_000, xact_start_us: null, vxid: "", mode: null },
+    ],
+    ended_us: (at + 10_000) as number | null,
+  };
+  record.read_witness = witness;
+  return witness;
+}
+
 test("a read-only site whose waiting transaction held the table before its wait shares it", () => {
   const result = analyze(
     writeRun({
       waits: withRecord("existing-external-issue", (record, waiter) => {
-        // The trap could not be taken: the waiter's transaction held issues before its wait.
-        record.contention.requests = record.contention.requests.filter(
-          (request) =>
-            !(typeof request === "object" && request !== null && "locktype" in request) ||
-            request.locktype !== "relation"
-        );
-        record.read_witness = {
-          table: "issues",
-          pid: waiter.pid,
-          backend_start_us: BACKEND_START,
-          vxid: waiter.vxid,
-          seen_us: waiter.from + 0.1 * S,
-          held_mode: "RowExclusiveLock",
-        };
+        ownedRead(record, waiter);
       }),
-      transactions: [
-        ...headTries(),
-        {
-          ...(headTry(sites().findIndex((site) => site.id === "existing-external-issue")) as Tx),
-          from: LOAD_END + S,
-          to: LOAD_END + 1.5 * S,
-          query: "select * from issues where id = $1",
-        },
-      ],
     }),
     "head"
   );
@@ -2712,6 +2728,148 @@ test("a read-only site whose waiting transaction held the table before its wait 
   expect(site?.contention?.verdict).toBe("shared");
   expect(result.failures.join("\n")).toContain("issues (RowExclusiveLock held before the wait)");
 });
+
+for (const id of ["existing-external-issue", "parent-status-fix", "room-history-replaced"]) {
+  test(`v20 preheld read: the base controls ${id} with its SELECT after release in the waiting transaction`, () => {
+    const waiters = baselineTransactions().slice(R1_STATEMENTS.length);
+    const waits = sites().map((planned, n) => {
+      const waiter = waiters[n] as Tx;
+      const record = wait(planned, [waiter], "blocked waiter", "shared");
+      if (planned.id === id) ownedRead(record, waiter, planned.read_witness);
+      return record;
+    });
+    const result = analyze(
+      baselineRun(() => true, { waits }),
+      "baseline"
+    );
+    expect(result.failures).toEqual([]);
+    expect(result.lock_waits.find((site) => site.id === id)?.contention?.verdict).toBe("shared");
+    const head = analyze(
+      baselineRun(() => true, { waits }),
+      "head"
+    );
+    expect(head.failures).toContainEqual(
+      expect.stringMatching(new RegExp(`^moved wait ${id}: .*share a virtualtransaction`))
+    );
+  });
+}
+
+for (const fault of [
+  "no SELECT",
+  "different xact_start",
+  "different relation vxid",
+  "reused PID",
+  "before release",
+  "no transaction end",
+  "no relation lock",
+] as const) {
+  test(`v20 preheld read: no base control with ${fault}`, () => {
+    const id = "existing-external-issue";
+    const waiters = baselineTransactions().slice(R1_STATEMENTS.length);
+    const waits = sites().map((planned, n) => {
+      const waiter = waiters[n] as Tx;
+      const record = wait(planned, [waiter], "blocked waiter", "shared");
+      if (planned.id === id) {
+        const witness = ownedRead(record, waiter);
+        const row = witness.activity[0];
+        if (row === undefined) throw new Error("no SELECT in the owned-read fixture");
+        if (fault === "no SELECT") row.query = "select 1";
+        if (fault === "different xact_start") row.xact_start_us = waiter.from + 1;
+        if (fault === "different relation vxid") row.vxid = `${waiter.vxid}1`;
+        if (fault === "reused PID") row.backend_start_us++;
+        if (fault === "before release") row.t_us = waiter.from;
+        if (fault === "no transaction end") witness.ended_us = null;
+        if (fault === "no relation lock") row.mode = null;
+      }
+      return record;
+    });
+    const result = analyze(
+      baselineRun(() => true, { waits }),
+      "baseline"
+    );
+    expect(result.lock_waits.find((site) => site.id === id)?.contention?.verdict).toBeNull();
+    expect(result.failures.join("\n")).toContain("protected SELECT");
+  });
+}
+
+test("v20 room-history-replaced proof requires the follower's close after release, not settlement's independent verdict", () => {
+  const root = join(work, `room-proof-${runs++}`);
+  mkdirSync(join(root, "logs"), { recursive: true });
+  const previous = process.env.ST_BOOT_WORK;
+  process.env.ST_BOOT_WORK = root;
+  const c = {
+    session: "",
+    login: "",
+    project: "",
+    otherProject: "",
+    o: { doc: "room-under-test", releasedUs: String(T0) },
+  };
+  const path = join(root, "logs/boot-room-history-replaced.log");
+  const close = "dispatch: closed a document room whose stored history was replaced";
+  const settled =
+    "dispatch: closed a document room its settlement found on a replaced stored history; settling it again from the store";
+  try {
+    for (const [message, room, time, expected] of [
+      [close, c.o.doc, T0 + S, true],
+      [settled, c.o.doc, T0 + S, false],
+      [close, `${c.o.doc}-another`, T0 + S, false],
+      [close, c.o.doc, T0 - S, false],
+      ["dispatch: confirm a document room's stored history was replaced", c.o.doc, T0 + S, false],
+    ] as const) {
+      writeFileSync(
+        path,
+        `time=${new Date(time / 1000).toISOString()} level=INFO msg="${message}" room=${room}\n`
+      );
+      const proof = historyReplacedClosed(c);
+      expect("answered" in proof && proof.answered).toBe(expected);
+    }
+    writeFileSync(path, "");
+    const missing = historyReplacedClosed(c);
+    expect("answered" in missing && missing.answered).toBe(false);
+  } finally {
+    if (previous === undefined) delete process.env.ST_BOOT_WORK;
+    else process.env.ST_BOOT_WORK = previous;
+  }
+});
+
+for (const id of ["closed-issue-asks", "closed-issue-asks-room"]) {
+  test(`v20 ${id} setup reopens the row under the hold after the close's document commit`, async () => {
+    const planned = SITES.find((site) => site.id === id);
+    if (planned === undefined) throw new Error(`no site ${id}`);
+    expect(planned.afterHold).toEqual(["ask-open-after-close"]);
+    expect(planned.gate).toMatchObject({ door: "document", point: "after-commit" });
+    const statements: { query: string; args: unknown[] }[] = [];
+    const stage = async (strings: TemplateStringsArray, ...args: unknown[]) => {
+      statements.push({ query: strings.join("?"), args });
+      return [{ id: "reopened-ask" }];
+    };
+    const c = {
+      session: "",
+      login: "",
+      project: "",
+      otherProject: "",
+      o: { key: "LW-1", heldUs: String(T0), ask: "" },
+    };
+    const record = { setup: [] } as unknown as Parameters<typeof setupSite>[3];
+    await setupSite(
+      { stage } as unknown as Parameters<typeof setupSite>[0],
+      { ...planned, setup: planned.afterHold ?? [] },
+      c,
+      record,
+      {} as Parameters<typeof setupSite>[4]
+    );
+    expect(statements).toHaveLength(1);
+    expect(statements[0]?.query).toContain("update asks set state = 'open', resolution = null");
+    expect(statements[0]?.query).toContain("state = 'resolved'");
+    expect(statements[0]?.args).toEqual(["LW-1"]);
+    expect(c.o.ask).toBe("reopened-ask");
+    expect(record.setup).toEqual([
+      expect.objectContaining({ name: "ask-open-after-close", status: 200 }),
+    ]);
+    const proof = planned.proof(c, null);
+    expect("sql" in proof && proof.sql).toContain("doc_updates");
+  });
+}
 
 test("a head whose waiting request and protected writes share a virtualtransaction fails", () => {
   const separate = analyze(writeRun({}), "head");

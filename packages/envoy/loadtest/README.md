@@ -6114,8 +6114,12 @@ surviving version to pass the paused room's cursor; it fails if that does not ha
 then takes the room key, and the site's `RESUME` action sends `SIGCONT`. The follower reads the
 notifications it missed, finds the stored history replaced, and waits in
 `historyReplacedUnderLock`. Its application name, `short-transactions-history-replaced`, restricts
-the reach witness to that process. After release, its own log line that it closed this document's
-room proves completion. A failed setup resumes any process it paused before stopping it.
+the reach witness to that process. That process boots with `DISPATCH_TEST_SETTLE_DELAY=24h`,
+beyond the drive's bound, so its settlement cannot close the instance ahead of the follower.
+After release, the follower's own log line naming this exact room proves its locked read found
+replacement. The settlement close line alone is not that proof: at the base it follows a
+different read, not necessarily a true verdict from `historyReplacedUnderLock`.
+A failed setup resumes any process it paused before stopping it.
 
 This reaches the real catch-up, without replacing stored bytes or changing a clock. A local drive
 on the small fixture at `3aebdeb5` paused the room at version 1 and found its stored history starting
@@ -6439,29 +6443,39 @@ The graph census's two batch writers each take their rows' owners first:
   by a build older than the withdrawal leaves it. The boot's repair then withdraws it and writes
   its `ask.resolved` event, which is the proof; the unsettleable document the repair wrote nothing
   for is gone.
-- `closed-issue-asks-room` puts the ask the parked close withdrew open again under the hold, as a
-  reopen between the close's commit and its final sweep leaves it, so the sweep writes the block
-  from the row. Its proof is the issue closed and a document of it written after the hold.
+- `closed-issue-asks` and `closed-issue-asks-room` put the ask the parked close withdrew open again
+  in its row under the hold, after the close's document write commits and before its sweep can
+  take the held owner or room lock. The block stays withdrawn until the sweep writes it from
+  the reopened row. This gives the base's sweep a protected write, not just an answered close.
+  The owner site's proof requires the closed issue, its ask row still open without a resolution,
+  and a document update after the hold; the room site's proof requires the closed issue and
+  a document update after the hold. The close answers only after its final sweep.
 - `existing-external-issue` and `parent-status-fix` carry the read witness on `issues`
   (Verification v11), as `room-history-replaced` does on `doc_updates`: the waiting request is
   paired with the actual protected SELECT of the same invocation and backend session (PID and
   `backend_start`). The baseline requires shared virtualtransactions as well as its long-age/R3
   control. At the head they must differ, and the read transaction may not write even after the
   external trap is released. The parent status fix writes each step in a later transaction.
-  `existing-external-issue` waits for its new issue's documents to settle first, so settlement does not wait on the owner too.
-  The trap's `ACCESS EXCLUSIVE` lock waits behind any lock on the table. Where a waiting
-  backend's own transaction holds one, it took it before its wait, in the transaction it waits
-  in: the drive records that backend's PID, `backend_start`, `vxid` and lock mode.
-  The fallback also needs an actual SELECT sighting in that session and transaction during the
-  same invocation, not ownership of a table lock alone.
-  Any reused PID, uncorrelated read or other holder fails the site.
-  The trap uses one queued `ACCESS EXCLUSIVE` request within the same total 5 s instrumentation
-  budget as the former ten 500 ms attempts.
-  It preserves its queue position ahead of new readers.
+  Both issue-read sites wait for their new issue's documents to settle first, so settlement does
+  not wait on the owner too.
+  Before queueing the trap's `ACCESS EXCLUSIVE` request, the drive reads the waiting backends'
+  granted relation locks. If the waiting transaction already holds the read table's lock, the
+  drive skips the trap: queueing it would deadlock against the holder's advisory lock.
+  `read_trap.skipped` records why no request was queued, and `read_witness` records the backend's
+  PID, `backend_start`, `vxid`, transaction start and granted mode.
+  The drive then reads that backend's activity and relation locks continuously across release,
+  through the transaction's commit or rollback. A base control requires an actual SELECT after
+  release with the same `xact_start`, backend identity and relation-lock `virtualtransaction`
+  as the waiting request. A granted lock alone, an unrelated SELECT, a changed transaction
+  start, a reused PID or a read without an observed transaction end gives no control.
+  At the head the trap stays, and every waiting request must differ from the protected read's
+  transaction; a shared transaction still fails. The expected answer and no write in that held
+  read transaction remain required. A later write in a different transaction is no read witness.
+  When there is no preheld lock, the trap uses one queued `ACCESS EXCLUSIVE` request within a
+  5 s instrumentation budget. It preserves its queue position ahead of new readers.
   `read_trap` records the queued request, `pg_blocking_pids`, blocker sessions and remaining
   relation holders at timeout, with PID, `backend_start`, vxid, transaction start, state, wait and
-  query.
-  A reader still present after the budget leaves the site nonpassing.
+  query. A reader still present after the budget leaves the site nonpassing.
   Transactions blocked by the trap remain in the samples and verdicts.
 - The cursor's no-wait drive counts a second write of the suggestion as a second judgement only
   in another transaction than the later pass's, which writes it twice (it judges it, then marks it
