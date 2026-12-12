@@ -143,16 +143,13 @@ func TestCatchupRequestsFixedSettingsPanicBelowTwoReplicas(t *testing.T) {
 	}
 }
 
-// envoy_sender_budget is a three-copy bucket on file storage keeping one version of each key and
-// no age limit, made as nats.go makes such a bucket.
+// envoy_sender_budget is the stream of a three-copy bucket on file storage keeping one version of
+// each key and no age limit, as nats.go makes such a bucket, but allowing a per-message TTL, with
+// no subject delete marker.
 func TestSenderBudgetFixedSettingsContract(t *testing.T) {
 	t.Parallel()
 	store := topology.SenderBudgetFixedSettings()
 	requireCatchupFixedMetadata(t, store)
-	bucket := nats.KeyValueConfig{Bucket: "envoy_sender_budget", History: 1, Storage: nats.FileStorage, Replicas: 3}
-	if store.Bucket == nil || !reflect.DeepEqual(*store.Bucket, bucket) || len(store.Consumers) != 0 {
-		t.Fatalf("the budget's fixed settings are %+v with consumers %+v, want %+v and none", store.Bucket, store.Consumers, bucket)
-	}
 	want := nats.StreamConfig{
 		Name:              "KV_envoy_sender_budget",
 		Subjects:          []string{"$KV.envoy_sender_budget.>"},
@@ -168,9 +165,13 @@ func TestSenderBudgetFixedSettingsContract(t *testing.T) {
 		MaxConsumers:      -1,
 		AllowDirect:       true,
 		Discard:           nats.DiscardNew,
+		AllowMsgTTL:       true,
 	}
-	if got := store.Config(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("the budget's stream is %+v, want %+v", got, want)
+	if store.Stream == nil || !reflect.DeepEqual(*store.Stream, want) || len(store.Consumers) != 0 {
+		t.Fatalf("the budget's fixed settings are %+v with consumers %+v, want %+v and none", store.Stream, store.Consumers, want)
+	}
+	if store.Name() != "KV_"+topology.SenderBudgetBucket {
+		t.Fatalf("the budget's stream is %s, want the stream of bucket %s", store.Name(), topology.SenderBudgetBucket)
 	}
 }
 
@@ -224,9 +225,10 @@ func TestCatchupFixedSettingsAreIndependentlyMutable(t *testing.T) {
 			store.Consumers[0].Owner = "changed"
 		}},
 		{"budget", topology.SenderBudgetFixedSettings, func(store topology.Store) {
-			store.Bucket.Bucket = "changed"
-			store.Bucket.History = 2
-			store.Bucket.TTL = time.Minute
+			store.Stream.Name = "CHANGED"
+			store.Stream.Subjects[0] = "changed.>"
+			store.Stream.AllowMsgTTL = false
+			store.Stream.SubjectDeleteMarkerTTL = time.Minute
 		}},
 		{"positions", topology.SessionPositionsFixedSettings, func(store topology.Store) {
 			store.Stream.Name = "CHANGED"
@@ -293,7 +295,10 @@ func TestCatchupRequestsSubjectsReachNoSessionSubject(t *testing.T) {
 // stores another context's request, and its durable, made with unlimited delivery, hands the first
 // request over. A client opens the positions bucket on its stream by name and puts a key, and the
 // stream refuses a purge, which sends a rollup header, while the bucket nats.go makes for the same
-// settings takes one. The budget bucket keeps one version of each key with no age limit.
+// settings takes one. A client opens the budget bucket on its stream by name, which keeps one
+// version of each key with no age limit and no subject delete marker, and the stream stores a key
+// whose message carries a per-message TTL, while the bucket nats.go makes for the same settings
+// refuses it.
 func TestCatchupStoresMadeFromTheFixedSettingsHoldTheirRules(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -386,9 +391,30 @@ func TestCatchupStoresMadeFromTheFixedSettingsHoldTheirRules(t *testing.T) {
 
 	budget, err := js.KeyValue(ctx, topology.SenderBudgetBucket)
 	if err != nil {
-		t.Fatalf("open the bucket %s: %v", topology.SenderBudgetBucket, err)
+		t.Fatalf("open the bucket %s on its stream: %v", topology.SenderBudgetBucket, err)
 	}
 	if status, err := budget.Status(ctx); err != nil || status.History() != 1 || status.TTL() != 0 {
 		t.Fatalf("the budget bucket reads as %+v (%v), want one version of each key and no age limit", status, err)
+	}
+	budgets, err := js.Stream(ctx, "KV_"+topology.SenderBudgetBucket)
+	if err != nil {
+		t.Fatalf("read the budget's stream: %v", err)
+	}
+	if made := budgets.CachedInfo().Config; !made.AllowMsgTTL || made.SubjectDeleteMarkerTTL != 0 || made.MaxAge != 0 {
+		t.Fatalf("the server made the budget's stream allowing per-message TTLs %t, with subject delete markers after %v and age %v; want TTLs, no markers and no age", made.AllowMsgTTL, made.SubjectDeleteMarkerTTL, made.MaxAge)
+	}
+	if _, err := js.Publish(ctx, "$KV."+topology.SenderBudgetBucket+"."+sid, []byte("{}"), jetstream.WithMsgTTL(time.Minute)); err != nil {
+		t.Fatalf("the budget's stream refused a key whose message carries a per-message TTL: %v", err)
+	}
+	controlBudget, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "control_budget", History: 1, Storage: jetstream.FileStorage, Replicas: 3})
+	if err != nil {
+		t.Fatalf("create the control bucket nats.go makes for the budget's settings: %v", err)
+	}
+	cluster.AwaitStreamApplied(t, "$G", "KV_control_budget")
+	if status, err := controlBudget.Status(ctx); err != nil || status.History() != 1 || status.TTL() != 0 {
+		t.Fatalf("the control bucket reads as %+v (%v), want the budget's settings", status, err)
+	}
+	if _, err := js.Publish(ctx, "$KV.control_budget."+sid, []byte("{}"), jetstream.WithMsgTTL(time.Minute)); err == nil || !strings.Contains(err.Error(), "per-message TTL is disabled") {
+		t.Fatalf("the control bucket answered a key whose message carries a per-message TTL with %v, want its refusal, so the budget stream's TTLs show nothing", err)
 	}
 }

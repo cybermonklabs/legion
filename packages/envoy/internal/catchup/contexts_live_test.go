@@ -289,7 +289,7 @@ func (r *rig) records(sid, ctx string) []storedRecord {
 	}
 	var out []storedRecord
 	for next := uint64(1); ; {
-		msg, err := bus.NextBySubject(testnats.Context(r.t), r.js, bus.Stream, subject, next)
+		msg, err := catchup.NextBySubject(testnats.Context(r.t), r.js, bus.Stream, subject, next)
 		if errors.Is(err, jetstream.ErrMsgNotFound) {
 			return out
 		}

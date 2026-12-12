@@ -24,17 +24,17 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * ended it before its first provider request. Oh My Pi ends a run so when its router lets no
  * route serve the turn (the route stops `no_route`, `model_cooldown` and `context_overflow`), and
  * when its cost cap or its `--max-time` deadline stops the run (`packages/agent/src/agent-loop.ts`
- * 1666-1670, 1790-1820 and 2122-2165 of cybermonklabs/oh-my-pi at the pinned tag
- * `v18.18.6-sami.20261211-073317`). Each such run did none of the turn's work, and a clean report
+ * 1666-1670, 1790-1820 and 2122-2181 of cybermonklabs/oh-my-pi at the pinned tag
+ * `v18.18.6-sami.20261211-212232`). Each such run did none of the turn's work, and a clean report
  * of it ended the daemon's run of provider errors, so the daemon sent the task again with no
  * notice at six. Such a run is reported refused: a terminal end, with no reply of its own, whose
  * run sent no provider request since its `agent_start` (`requestSent`, the host's
  * `before_provider_request`), and that an abort did not end. The host gives an abort's end neither
  * a `session_stop` pass nor a wait on a background job (`AgentSession.#settleStoppedAgentEnd` and
- * `#emitSessionStopEvent`, `agent-session.ts:8939-8953, 9070-9078` there), so an end with either
+ * `#emitSessionStopEvent`, `agent-session.ts:8967-8981, 9098-9106` there), so an end with either
  * is no abort's. Its message is this plugin's own (`STOPPED_BEFORE_REQUEST`) and it
  * carries no code: the pinned host gives an extension no stop of its router (the stop stays on
- * the agent's own `agent_end`, and `#emitAgentEndNotification`, `:8930-8937`, sends no `stop`).
+ * the agent's own `agent_end`, and `#emitAgentEndNotification`, `:8958-8965`, sends no `stop`).
  * The daemon reads the stop's class from the result of its own prompt, which carries the stop's
  * code. The transcript of a run with no reply can still contain an earlier refusal, which must not
  * give this run that refusal's code or status.

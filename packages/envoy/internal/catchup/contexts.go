@@ -8,10 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
-	"github.com/nats-io/nats.go/micro"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -124,8 +120,8 @@ func (s *Service) contextStateOf(ctx context.Context, sid, cid string) (contextS
 // retirements that take no effect, holds none in force. The uncontended read is one message get
 // of the subject's newest record.
 func (s *Service) recordInForce(ctx context.Context, subject, sid, cid string) (contextState, error) {
-	msg, err := bus.LastBySubject(ctx, s.js, bus.Stream, subject)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := s.store.LastBySubject(ctx, bus.Stream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return contextState{}, nil
 	}
 	if err != nil {
@@ -162,18 +158,18 @@ func (s *Service) recordInForce(ctx context.Context, subject, sid, cid string) (
 			state.record, state.seq, state.held = record, msg.Sequence, true
 			return state, nil
 		}
-		msg = before
+		msg = *before
 	}
 }
 
 // recordBefore is the newest message of subject in ENVOY_NOTIFICATIONS at or after from and below
 // seq, read forward at the stream's leader, one read for each message of the subject there; nil
 // when the subject holds none there.
-func (s *Service) recordBefore(ctx context.Context, subject string, from, seq uint64) (*jetstream.RawStreamMsg, error) {
-	var last *jetstream.RawStreamMsg
+func (s *Service) recordBefore(ctx context.Context, subject string, from, seq uint64) (*bus.SubjectMessage, error) {
+	var last *bus.SubjectMessage
 	for next := from; next < seq; {
-		msg, err := bus.NextBySubject(ctx, s.js, bus.Stream, subject, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := s.store.NextBySubject(ctx, bus.Stream, subject, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			break
 		}
 		if err != nil {
@@ -182,14 +178,14 @@ func (s *Service) recordBefore(ctx context.Context, subject string, from, seq ui
 		if msg.Sequence >= seq {
 			break
 		}
-		last, next = msg, msg.Sequence+1
+		last, next = &msg, msg.Sequence+1
 	}
 	return last, nil
 }
 
 // contextRecordOf is the context record msg holds, refused unless it decodes as one of session sid
 // and context cid.
-func contextRecordOf(msg *jetstream.RawStreamMsg, sid, cid string) (listenerwire.CatchupContextRecord, error) {
+func contextRecordOf(msg bus.SubjectMessage, sid, cid string) (listenerwire.CatchupContextRecord, error) {
 	record, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextRecord](msg.Data)
 	if err != nil {
 		return record, fmt.Errorf("the message %d of %s is no context record: %w", msg.Sequence, msg.Subject, err)
@@ -229,26 +225,26 @@ func (st sessionState) ids() []string {
 }
 
 // sessionContexts reads, at the leader of ENVOY_NOTIFICATIONS, the last sequence over every
-// context subject of session sid first, then the subjects that hold a record (the stream's
-// information, filtered on contextFilter) and each one's state (recordInForce). A record stored
-// after the first read makes a registration conditional on that sequence refused, so a decision on
-// these reads is never stored over a newer record of the session.
+// context subject of session sid first, then the subjects that hold a record (the stream's state
+// with the subjects under contextFilter, every page of them) and each one's state (recordInForce).
+// A record stored after the first read makes a registration conditional on that sequence refused,
+// so a decision on these reads is never stored over a newer record of the session.
 func (s *Service) sessionContexts(ctx context.Context, sid string) (sessionState, error) {
 	filter := contextFilter(sid)
 	state := sessionState{contexts: map[string]contextState{}}
-	newest, err := bus.LastBySubject(ctx, s.js, bus.Stream, filter)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	newest, err := s.store.LastBySubject(ctx, bus.Stream, filter)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return state, nil
 	}
 	if err != nil {
 		return sessionState{}, fmt.Errorf("read the newest context record of session %s: %w", sid, err)
 	}
 	state.last = newest.Sequence
-	info, err := s.notifications.Info(ctx, jetstream.WithSubjectFilter(filter))
+	status, err := s.store.StreamStatus(ctx, bus.Stream, filter)
 	if err != nil {
 		return sessionState{}, fmt.Errorf("read the context subjects of session %s: %w", sid, err)
 	}
-	for subject := range info.State.Subjects {
+	for subject := range status.Subjects {
 		cid, ok := strings.CutPrefix(subject, native.ContextPrefix+sid+".")
 		if !ok || !native.ValidContextID(cid) {
 			continue
@@ -264,7 +260,7 @@ func (s *Service) sessionContexts(ctx context.Context, sid string) (sessionState
 
 // writeRecord stores record on subject with no Nats-Msg-Id, conditional on last, the last sequence
 // the service read of filter, or of subject itself where filter is empty
-// (bus.PublishIfLastSubjectSequence), and answers the sequence it is stored at. stored is false
+// (bus.Client.PublishIfLastSubjectSequence), and answers the sequence it is stored at. stored is false
 // when a write landed after that read: the caller reads again and decides on the newer record. A
 // write whose acknowledgement does not come within recordAttemptWait, or that fails otherwise, is
 // resolved by reading the subject: it is stored when the subject's newest record is this one, of
@@ -277,7 +273,7 @@ func (s *Service) writeRecord(ctx context.Context, subject string, record listen
 	}
 	s.hooks.recordWrites(ctx, subject)
 	attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-	seq, err := bus.PublishIfLastSubjectSequence(attempt, s.js, bus.Stream, &nats.Msg{Subject: subject, Data: data}, filter, last)
+	seq, err := s.store.PublishIfLastSubjectSequence(attempt, bus.Stream, bus.SubjectWrite{Subject: subject, Data: data}, filter, last)
 	cancel()
 	switch {
 	case err == nil:
@@ -288,8 +284,8 @@ func (s *Service) writeRecord(ctx context.Context, subject string, record listen
 		return 0, false, ctx.Err()
 	}
 	s.logger.Info("catch-up reads back a context record whose store it could not confirm", "subject", subject, "kind", record.Kind, "request_id", record.RequestID, "error", err)
-	newest, err := bus.LastBySubject(ctx, s.js, bus.Stream, subject)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	newest, err := s.store.LastBySubject(ctx, bus.Stream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return 0, false, nil
 	}
 	if err != nil {
@@ -338,7 +334,7 @@ func topicRefusal(sid string, topics []string) *listenerwire.CatchupRefusal {
 // session may not follow is refused with its cause (topicRefusal); the codec has already refused
 // more than listenerwire.CatchupTopicsMax topics. Every other registration is register's. A
 // request with no reply subject has no one to answer, and is not taken.
-func (s *Service) serveRegister(ctx context.Context, req micro.Request, request listenerwire.CatchupRegisterRequest) (listenerwire.CatchupRegisterAnswer, bool) {
+func (s *Service) serveRegister(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupRegisterRequest) (listenerwire.CatchupRegisterAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupRegisterAnswer, bool) {
 		return listenerwire.CatchupRegisterAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
@@ -474,8 +470,8 @@ func (s *Service) earlierContexts(ctx context.Context, sid string, contexts []st
 		if err != nil {
 			return nil, err
 		}
-		first, err := bus.NextBySubject(ctx, s.js, bus.Stream, subject, 1)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		first, err := s.store.NextBySubject(ctx, bus.Stream, subject, 1)
+		if errors.Is(err, bus.ErrNoMessage) {
 			continue
 		}
 		if err != nil {
@@ -520,7 +516,7 @@ func (s *Service) firstWatermark(ctx context.Context, sid string, record listene
 // serveFollow is the follow endpoint, envoy.catchup.v1.follow.session.<sid>.<ctx>: the context's
 // accepted set gains the request's topics (changeTopics), each refused with its cause when the
 // session may not follow it (topicRefusal).
-func (s *Service) serveFollow(ctx context.Context, req micro.Request, request listenerwire.CatchupFollowRequest) (listenerwire.CatchupFollowAnswer, bool) {
+func (s *Service) serveFollow(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupFollowRequest) (listenerwire.CatchupFollowAnswer, bool) {
 	answer, owed := s.serveTopics(ctx, req, listenerwire.CatchupVerbFollow, listenerwire.CatchupContextFollow, request.RequestID, request.Topics, func(current []string) []string {
 		return slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(current), request.Topics...))))
 	})
@@ -529,7 +525,7 @@ func (s *Service) serveFollow(ctx context.Context, req micro.Request, request li
 
 // serveUnfollow is the unfollow endpoint, envoy.catchup.v1.unfollow.session.<sid>.<ctx>: the
 // context's accepted set loses the request's topics (changeTopics).
-func (s *Service) serveUnfollow(ctx context.Context, req micro.Request, request listenerwire.CatchupUnfollowRequest) (listenerwire.CatchupUnfollowAnswer, bool) {
+func (s *Service) serveUnfollow(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupUnfollowRequest) (listenerwire.CatchupUnfollowAnswer, bool) {
 	answer, owed := s.serveTopics(ctx, req, listenerwire.CatchupVerbUnfollow, listenerwire.CatchupContextUnfollow, request.RequestID, nil, func(current []string) []string {
 		return slices.DeleteFunc(slices.Sorted(slices.Values(current)), func(topic string) bool { return slices.Contains(request.Topics, topic) })
 	})
@@ -544,7 +540,7 @@ type recordAnswer struct {
 
 // serveTopics answers a follow or an unfollow of the request subject's context: refused with its
 // cause for a topic of followed the session may not follow, else the record changeTopics stores.
-func (s *Service) serveTopics(ctx context.Context, req micro.Request, verb listenerwire.CatchupVerb, kind listenerwire.CatchupContextRecordKind, requestID string, followed []string, change func(current []string) []string) (recordAnswer, bool) {
+func (s *Service) serveTopics(ctx context.Context, req *bus.ServiceRequest, verb listenerwire.CatchupVerb, kind listenerwire.CatchupContextRecordKind, requestID string, followed []string, change func(current []string) []string) (recordAnswer, bool) {
 	sid, cid, ok := sessionContext(req.Subject(), verb)
 	if !ok {
 		return recordAnswer{Refusal: badRequest()}, true
@@ -616,7 +612,7 @@ func (c contextState) next(kind listenerwire.CatchupContextRecordKind, requestID
 // serveRetire is the retire endpoint, envoy.catchup.v1.retire.session.<sid>.<ctx>: it retires the
 // request subject's context alone, since the request names no other, and answers once its
 // retirement record is stored (retire).
-func (s *Service) serveRetire(ctx context.Context, req micro.Request, request listenerwire.CatchupRetireRequest) (listenerwire.CatchupRetireAnswer, bool) {
+func (s *Service) serveRetire(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupRetireRequest) (listenerwire.CatchupRetireAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupRetireAnswer, bool) {
 		return listenerwire.CatchupRetireAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}

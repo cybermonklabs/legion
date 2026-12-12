@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -84,7 +85,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 			r.writer.NotificationUnderID(direct, id, []byte(`{"taken":"`+id+`"}`))
 		}
 		seq := write(requestID)
-		msg, err := bus.NextBySubject(testnats.Context(t), r.js, bus.Stream, subject, seq)
+		msg, err := catchup.NextBySubject(testnats.Context(t), r.js, bus.Stream, subject, seq)
 		if errors.Is(err, jetstream.ErrMsgNotFound) || err == nil && msg.Sequence != seq {
 			t.Errorf("the %s was answered with the sequence %d, which holds no record of %s: its record was lost", kind, seq, subject)
 			continue
@@ -108,7 +109,7 @@ func TestEveryCatchupRecordStoresWithNoMsgIdUnderATakenId(t *testing.T) {
 		r.writer.NotificationUnderID(direct, taken, []byte(`{"taken":"`+taken+`"}`))
 	}
 	letterSeq := letters.deadLettered(request)
-	msg, err := bus.NextBySubject(testnats.Context(t), r.js, bus.Stream, letters.deadLetterSubject(), letterSeq)
+	msg, err := catchup.NextBySubject(testnats.Context(t), r.js, bus.Stream, letters.deadLetterSubject(), letterSeq)
 	if errors.Is(err, jetstream.ErrMsgNotFound) || err == nil && msg.Sequence != letterSeq {
 		t.Fatalf("the dead letter was answered with the sequence %d, which holds no record of %s: its record was lost", letterSeq, letters.deadLetterSubject())
 	}

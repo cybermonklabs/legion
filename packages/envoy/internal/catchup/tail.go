@@ -3,8 +3,7 @@ package catchup
 import (
 	"context"
 
-	"github.com/nats-io/nats.go/micro"
-
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -18,7 +17,7 @@ import (
 // that capture, for the oldest-owed gauge (observeOwed), and makes no reader, so a context already
 // current costs a tail comparison and those reads alone. A read that fails is answered
 // unavailable; a failed read of what the context owes is logged and changes no answer.
-func (s *Service) serveTail(ctx context.Context, req micro.Request, request listenerwire.CatchupTailRequest) (listenerwire.CatchupTailAnswer, bool) {
+func (s *Service) serveTail(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupTailRequest) (listenerwire.CatchupTailAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupTailAnswer, bool) {
 		return listenerwire.CatchupTailAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}

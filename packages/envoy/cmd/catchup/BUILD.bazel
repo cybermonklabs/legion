@@ -22,8 +22,11 @@ go_test(
     srcs = [
         "history_live_test.go",
         "main_live_test.go",
+        "pod_grace_period_live_test.go",
         "settings_live_test.go",
     ],
+    # TestTheCatchupPodGraceCoversTheDrainLimit reads the Deployment gcp:ClusteredNatsHub renders.
+    data = ["//packages/envoy/infra/gcp:testdata/clustered-hub-catchup-deployment.golden"],  # keep
     embed = [":catchup_lib"],
     # Under --config=natslive its live tests run the program's start, which binds loopback ports,
     # and build the program with the host go in the checkout (testcheckout, cmdtest.Build), with the

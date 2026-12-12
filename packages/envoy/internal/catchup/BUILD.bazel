@@ -36,11 +36,7 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsurl",
         "//packages/envoy/topology",
-        "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
-        "@com_github_nats_io_nats_go//micro",
         "@com_github_nats_io_nkeys//:nkeys",
-        "@com_github_nats_io_nuid//:nuid",
     ],
 )
 
@@ -93,5 +89,6 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_go//micro",
+        "@com_github_nats_io_nkeys//:nkeys",
     ],
 )

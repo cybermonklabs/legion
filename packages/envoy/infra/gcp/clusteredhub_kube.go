@@ -101,8 +101,8 @@ func refuseClusteredHubSecret(value pulumi.StringInput, name, input string) pulu
 // newClusteredHubKubernetes registers the hub's Kubernetes children, each the component's child
 // on the Kubernetes provider it builds from kubeconfig: the priority class read, the hub pods'
 // NetworkPolicy, the nats chart and the pods' PodMonitoring, with tailnet the tailnet hosts
-// (newClusteredHubTailnetHosts), and with a session listener that listener
-// (newClusteredHubListener).
+// (newClusteredHubTailnetHosts), with a session listener that listener
+// (newClusteredHubListener), and with catchup the catch-up service (registerClusteredHubCatchup).
 func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name string, args *ClusteredNatsHubArgs, s clusteredHubSettings) error {
 	// The provider is the component's own, so it can promise mutable ConfigMaps: pulumi-kubernetes
 	// replaces a ConfigMap whose data changes otherwise, deleting it first, and a hub pod
@@ -181,18 +181,24 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 			return err
 		}
 	}
-	if s.listener == nil {
+	if s.listener != nil {
+		if err := newClusteredHubListener(ctx, s, classRead, child...); err != nil {
+			return err
+		}
+	}
+	if s.catchup == nil {
 		return nil
 	}
-	return newClusteredHubListener(ctx, s, classRead, child...)
+	return registerClusteredHubCatchup(ctx, s, classRead, child...)
 }
 
 // clusteredHubIngress is what the hub pods' NetworkPolicy admits, by TCP port: NATS's client port
 // from every pod of each client namespace, with tailnet from the component's tailnet hosts, which
-// forward the tailnet's NATS port to it, and with a session listener from that listener, which is
+// forward the tailnet's NATS port to it, with a session listener from that listener, which is
 // a pod of neither kind: it carried the tailnet hosts' labels while it was a container of their
 // pods, and without a rule of its own it would reach NATS only while clientNamespaces happened to
-// name the hub's namespace; the route port from the hub pods alone, which is
+// name the hub's namespace, and with catchup from the catch-up pods, for the same reason; the
+// route port from the hub pods alone, which is
 // all that keeps anything else from joining the cluster, since routes carry no credential unless
 // routeAuthorization has reached authorization; the
 // monitoring port from each monitor namespace, and from none without one, as an empty from would
@@ -204,6 +210,9 @@ func clusteredHubIngress(s clusteredHubSettings) networkingv1.NetworkPolicyIngre
 	}
 	if s.listener != nil {
 		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubListenerSelector(s.name))}))
+	}
+	if s.catchup != nil {
+		ingress = append(ingress, ingressFrom(natsPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubCatchupSelector(s.name))}))
 	}
 	ingress = append(ingress, ingressFrom(clusteredHubClusterPort, networkingv1.NetworkPolicyPeerArray{labelPeer(clusteredHubSelector(s.name))}))
 	if len(s.monitorNamespaces) > 0 {

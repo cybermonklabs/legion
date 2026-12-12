@@ -5,8 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/nats-io/nats.go/micro"
-
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -22,7 +21,7 @@ const badRequestCode = "400"
 type endpoint struct {
 	name    string
 	subject string
-	handle  func(ctx context.Context, req micro.Request) error
+	handle  func(ctx context.Context, req *bus.ServiceRequest) error
 }
 
 // answering is how an endpoint whose requests are Req answers with Ans: a request's request id,
@@ -125,7 +124,7 @@ func (s *Service) endpoints() []endpoint {
 			return listenerwire.CatchupReplayAnswer{RequestID: id, Refusal: refusal}
 		},
 	}
-	session := func(verb listenerwire.CatchupVerb, handle func(context.Context, micro.Request) error) endpoint {
+	session := func(verb listenerwire.CatchupVerb, handle func(context.Context, *bus.ServiceRequest) error) endpoint {
 		return endpoint{name: string(verb), subject: native.CatchupPrefix + string(verb) + ".session.*.*", handle: handle}
 	}
 	read := reads(handler(storedRead, s.serveStoredRead), handler(daemonRead, s.serveDaemonRead))
@@ -164,8 +163,8 @@ func (s *Service) endpoints() []endpoint {
 // does with serve's answer, or answers nothing where serve reports none is owed. A body of a
 // request that adds topics, whose one refusal is its topics list past its bound, is answered
 // too_many_topics instead, and nothing is done (pastTopicsBound).
-func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve func(ctx context.Context, req micro.Request, request Req) (Ans, bool)) func(context.Context, micro.Request) error {
-	return func(ctx context.Context, req micro.Request) error {
+func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve func(ctx context.Context, req *bus.ServiceRequest, request Req) (Ans, bool)) func(context.Context, *bus.ServiceRequest) error {
+	return func(ctx context.Context, req *bus.ServiceRequest) error {
 		request, err := listenerwire.DecodeCatchup[Req](req.Data())
 		if err != nil && a.topics {
 			if cut, past := pastTopicsBound[Req](req.Data(), err); past {
@@ -174,7 +173,7 @@ func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve
 				if err != nil {
 					return err
 				}
-				return req.Respond(encoded)
+				return req.Respond(encoded, nil)
 			}
 		}
 		if err != nil {
@@ -188,7 +187,7 @@ func handler[Req, Ans listenerwire.CatchupWireType](a answering[Req, Ans], serve
 		if err != nil {
 			return err
 		}
-		return req.Respond(encoded)
+		return req.Respond(encoded, nil)
 	}
 }
 
@@ -226,28 +225,28 @@ func pastTopicsBound[Req listenerwire.CatchupWireType](body []byte, err error) (
 // answer. Any other body names no attempt, and the endpoint's answer cannot be written without one,
 // so it answers NATS Services' error answer: no body, with code badRequestCode and the refusal's
 // code as its description, which NATS Services counts among the endpoint's errors.
-func refuseBody[Req, Ans listenerwire.CatchupWireType](req micro.Request, a answering[Req, Ans]) error {
+func refuseBody[Req, Ans listenerwire.CatchupWireType](req *bus.ServiceRequest, a answering[Req, Ans]) error {
 	var fields map[string]json.RawMessage
 	var requestID string
 	if json.Unmarshal(req.Data(), &fields) == nil && json.Unmarshal(fields["request_id"], &requestID) == nil && requestID != "" {
 		refusal := &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalBadRequest}
 		if answer, err := listenerwire.EncodeCatchup(a.refused(requestID, refusal)); err == nil {
-			return req.Respond(answer)
+			return req.Respond(answer, nil)
 		}
 	}
 	return req.Error(badRequestCode, string(listenerwire.CatchupRefusalBadRequest), nil)
 }
 
-// serve is the NATS Services handler of e: it runs e's handler on a goroutine of its own for each
-// request, so the endpoint's requests are answered beside each other rather than one after
-// another, each under a context derived from the stop channel (serviceboot.FromStop). Once Stop
-// has begun, a request still delivered runs on the subscription's goroutine instead, under a
-// context already ended, so Stop's wait for the handlers counts no handler that starts after it.
-// A failed publish of an answer is logged, unless the request named no reply subject, as a
-// forwarded acknowledgement does: no answer is owed to it.
-func (s *Service) serve(e endpoint) micro.HandlerFunc {
-	run := func(req micro.Request) {
-		ctx, cancel := serviceboot.FromStop(context.Background(), s.stop)
+// serve is the NATS Services handler of e (bus.Service.AddEndpoint): it runs e's handler on a
+// goroutine of its own for each request, so the endpoint's requests are answered beside each other
+// rather than one after another, each under a context that also ends as the stop channel closes
+// (serviceboot.FromStop). Once Stop has begun, a request still delivered runs on the subscription's
+// goroutine instead, under a context already ended, so Stop's wait for the handlers counts no
+// handler that starts after it. A failed publish of an answer is logged, unless the request named
+// no reply subject, as a forwarded acknowledgement does: no answer is owed to it.
+func (s *Service) serve(e endpoint) func(context.Context, *bus.ServiceRequest) {
+	run := func(ctx context.Context, req *bus.ServiceRequest) {
+		ctx, cancel := serviceboot.FromStop(ctx, s.stop)
 		defer cancel()
 		s.inFlight.Add(1)
 		defer s.inFlight.Add(-1)
@@ -255,7 +254,7 @@ func (s *Service) serve(e endpoint) micro.HandlerFunc {
 			s.logger.Warn("catch-up answer failed", "endpoint", e.name, "subject", req.Subject(), "error", err)
 		}
 	}
-	return func(req micro.Request) {
+	return func(ctx context.Context, req *bus.ServiceRequest) {
 		s.mu.Lock()
 		stopping := s.stopping
 		if !stopping {
@@ -263,12 +262,12 @@ func (s *Service) serve(e endpoint) micro.HandlerFunc {
 		}
 		s.mu.Unlock()
 		if stopping {
-			run(req)
+			run(ctx, req)
 			return
 		}
 		go func() {
 			defer s.handlers.Done()
-			run(req)
+			run(ctx, req)
 		}()
 	}
 }

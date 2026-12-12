@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsurl"
@@ -94,8 +95,8 @@ func Settings() []serviceboot.Setting {
 		{Name: ResponseThresholdSetting, Type: "duration", Default: defaultResponseThreshold.String(), RuleText: fmt.Sprintf("%s, and above %s + 2 × %s + %s + %s", duration(minResponseThreshold), MaxQueueAgeSetting, ClockSkewSetting, ReadBoundSetting, answerMinute), Description: "R, the response threshold of the session export the store account renders"},
 		{Name: PageBytesSetting, Type: "bytes", Default: "the stored-read page budget of one source at ENVOY_NOTIFICATIONS's source limit, read at start", RuleText: "positive whole number of bytes, at least that budget", Description: "the byte bound of one stored-read page"},
 		{Name: DrainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: duration(minDrainLimit), Description: "how long a stop may take to answer the requests in flight"},
-		{Name: bus.SenderMessagesPerMinuteEnvVar, Type: "integer", Default: "unset, no limit", RuleText: fmt.Sprintf("whole number from 0 to %d; 0 or blank is no limit", bus.MaxSenderMessagesPerMinute), Description: "the messages each sending session sends a minute"},
-		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: "whole number from 1 up, and only beside a rate above 0", Description: "the messages each sending session sends at once"},
+		{Name: bus.SenderMessagesPerMinuteEnvVar, Type: "integer", Default: "unset, no limit", RuleText: fmt.Sprintf("whole number from 0 to %d; 0 or blank is no limit; above %d only beside a burst", bus.MaxSenderMessagesPerMinute, senderbudget.MaxBurst), Description: "the messages each sending session sends a minute"},
+		{Name: bus.SenderMessageBurstEnvVar, Type: "integer", Default: "the rate", RuleText: fmt.Sprintf("whole number from 1 to %d, and only beside a rate above 0; unset, the rate must be at most %d", senderbudget.MaxBurst, senderbudget.MaxBurst), Description: "the messages each sending session sends at once"},
 	}
 }
 
@@ -241,6 +242,9 @@ func (v Values) check() error {
 	case v.SenderMessagesPerMinute > 0 && v.SenderMessageBurst < 1:
 		return fmt.Errorf("invalid %s %d: want at least 1", bus.SenderMessageBurstEnvVar, v.SenderMessageBurst)
 	}
+	if err := senderbudget.CheckBurst(v.SenderMessagesPerMinute, v.SenderMessageBurst); err != nil {
+		return err
+	}
 	for _, d := range []struct {
 		name           string
 		value, minimum time.Duration
@@ -343,7 +347,7 @@ func readWhole(raw string) (int, error) {
 // settings (cmd/listener, parseSenderLimit): each value trimmed and a blank one unset; the rate a
 // whole number from 0 to bus.MaxSenderMessagesPerMinute, with 0 or unset no limit; the burst a
 // whole number of 1 or more, the rate where it is unset, and refused beside no rate, since it would
-// then limit nothing.
+// then limit nothing. Values.check then refuses an effective burst above senderbudget.MaxBurst.
 func readSenderLimit(set map[string]string) (rate, burst int, err error) {
 	rawRate := strings.TrimSpace(set[bus.SenderMessagesPerMinuteEnvVar])
 	rawBurst := strings.TrimSpace(set[bus.SenderMessageBurstEnvVar])

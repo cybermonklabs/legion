@@ -310,6 +310,9 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 			t.Fatalf("the claim after the start row of entry 2 = %+v, want it holding entry 2's task and given entry 2: the case's own premise",
 				machine.Claim())
 		}
+		if !held.PhaseAssignment || held.PhaseAssignmentEntry != 2 {
+			t.Fatalf("the promoted entry left %+v, want a phase assignment of entry 2", held)
+		}
 
 		// The same row runs again, as a row whose run was cut off before it finished does, and
 		// finds the claim holding the very task it carries.

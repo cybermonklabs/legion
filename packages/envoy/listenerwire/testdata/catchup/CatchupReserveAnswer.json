@@ -1,18 +1,18 @@
 {
-  "description": "A reservation's answer: whether it charges the sender's budget, or a refusal: rate_limited with the wait until the budget holds one message, or unavailable.",
+  "description": "A reservation's answer: whether it charges the sender's budget, with the instance a counted reservation's settle names, or a refusal: unavailable with the reason sender_rate_limited and the wait until the sender's empty budget holds one message again, or unavailable.",
   "type": "CatchupReserveAnswer",
   "valid": [
     {
       "name": "a counted reservation",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true,\"instance\":\"00112233445566778899aabbccddeeff\"}}"
     },
     {
       "name": "an uncounted reservation",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":false}}"
     },
     {
-      "name": "rate_limited",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"rate_limited\",\"retry_after_ms\":2000}}"
+      "name": "unavailable, sender_rate_limited",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000,\"reason\":\"sender_rate_limited\"}}"
     },
     {
       "name": "unavailable",
@@ -34,31 +34,31 @@
     },
     {
       "name": "two JSON values",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true}} {}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true,\"instance\":\"00112233445566778899aabbccddeeff\"}} {}"
     },
     {
       "name": "no request id",
-      "value": "{\"result\":{\"counted\":true}}"
+      "value": "{\"result\":{\"counted\":true,\"instance\":\"00112233445566778899aabbccddeeff\"}}"
     },
     {
       "name": "a request id of 31 characters",
-      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true}}"
+      "value": "{\"request_id\":\"123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true,\"instance\":\"00112233445566778899aabbccddeeff\"}}"
     },
     {
       "name": "a request id in upper case",
-      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"counted\":true}}"
+      "value": "{\"request_id\":\"0123456789ABCDEF0123456789ABCDEF\",\"result\":{\"counted\":true,\"instance\":\"00112233445566778899aabbccddeeff\"}}"
     },
     {
       "name": "a request id that is a number",
-      "value": "{\"request_id\":1,\"result\":{\"counted\":true}}"
+      "value": "{\"request_id\":1,\"result\":{\"counted\":true,\"instance\":\"00112233445566778899aabbccddeeff\"}}"
     },
     {
       "name": "a request id of null",
-      "value": "{\"request_id\":null,\"result\":{\"counted\":true}}"
+      "value": "{\"request_id\":null,\"result\":{\"counted\":true,\"instance\":\"00112233445566778899aabbccddeeff\"}}"
     },
     {
       "name": "a request id with an escaped lone surrogate",
-      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true}}"
+      "value": "{\"request_id\":\"\\ud800123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true,\"instance\":\"00112233445566778899aabbccddeeff\"}}"
     },
     {
       "name": "neither result nor refusal",
@@ -66,7 +66,7 @@
     },
     {
       "name": "both result and refusal",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true},\"refusal\":{\"code\":\"unknown\"}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true,\"instance\":\"00112233445566778899aabbccddeeff\"},\"refusal\":{\"code\":\"unknown\"}}"
     },
     {
       "name": "a refusal of an unlisted code",
@@ -110,11 +110,35 @@
     },
     {
       "name": "counted a number",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":1}}"
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":1,\"instance\":\"00112233445566778899aabbccddeeff\"}}"
     },
     {
-      "name": "rate_limited with no retry interval",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"rate_limited\"}}"
+      "name": "counted with no instance",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true}}"
+    },
+    {
+      "name": "uncounted with an instance",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":false,\"instance\":\"00112233445566778899aabbccddeeff\"}}"
+    },
+    {
+      "name": "an instance of 31 characters",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"counted\":true,\"instance\":\"0112233445566778899aabbccddeeff\"}}"
+    },
+    {
+      "name": "the code rate_limited, which no longer is one",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"rate_limited\",\"retry_after_ms\":2000}}"
+    },
+    {
+      "name": "sender_rate_limited beside transfer_pending",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"transfer_pending\",\"retry_after_ms\":2000,\"reason\":\"sender_rate_limited\"}}"
+    },
+    {
+      "name": "an unlisted reason",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":2000,\"reason\":\"busy\"}}"
+    },
+    {
+      "name": "sender_rate_limited with no retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"reason\":\"sender_rate_limited\"}}"
     }
   ]
 }
