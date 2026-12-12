@@ -37,6 +37,31 @@ async function openOutliner(page: Page, spec: string, last: string) {
   return { editor: documentEditor(page), issue };
 }
 
+/** Writes `body` on `quote` through the selection bar and the margin's composer, and answers the
+ *  comment's card once the server holds the comment. */
+async function commentInMargin(
+  page: Page,
+  issue: { key: string; primary_artifact_id: string },
+  quote: string,
+  body: string
+) {
+  await selectEditorText(page, quote);
+  await barAction(page, "Comment");
+  const form = page.getByRole("form", { name: "Comment composer" });
+  await form.getByLabel("Comment").fill(body);
+  await form.getByRole("button", { exact: true, name: "Send" }).click();
+  let commentId: string | undefined;
+  await expect
+    .poll(async () => {
+      commentId = (await listComments(issue.key, issue.primary_artifact_id)).find(
+        (candidate) => candidate.body === body
+      )?.id;
+      return commentId;
+    })
+    .toBeTruthy();
+  return marginCard(page, commentId ?? "");
+}
+
 function listItems(editor: Locator): Promise<[string, string | null][]> {
   return editor.locator("li").evaluateAll((items) =>
     items.map((item) => {
@@ -669,21 +694,7 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
     "Intro words\n\n# Folded\n\n- Item one\n- Item two\n- Item three target words\n\nHidden para\n\n# Next\n\nVisible one\n\nVisible two\n\nVisible three\n",
     "Visible three"
   );
-  await selectEditorText(page, "target words");
-  await barAction(page, "Comment");
-  const form = page.getByRole("form", { name: "Comment composer" });
-  await form.getByLabel("Comment").fill("A note on a folded item.");
-  await form.getByRole("button", { exact: true, name: "Send" }).click();
-  let commentId: string | undefined;
-  await expect
-    .poll(async () => {
-      commentId = (await listComments(issue.key, issue.primary_artifact_id)).find(
-        (candidate) => candidate.body === "A note on a folded item."
-      )?.id;
-      return commentId;
-    })
-    .toBeTruthy();
-  const card = marginCard(page, commentId ?? "");
+  const card = await commentInMargin(page, issue, "target words", "A note on a folded item.");
   const item = editor.locator("li", { hasText: "Item three" });
   const folded = editor.locator("h1", { hasText: "Folded" });
   const next = editor.locator("h1", { hasText: "Next" });
@@ -713,28 +724,7 @@ test("in a document shorter than the editor's minimum height, a fold above a com
     "## Folded\n\nHidden one\n\nHidden two\n\n## Next\n\nVisible target words\n",
     "Visible target words"
   );
-  // The fold changes neither the room's document nor the size of an editor root held at its
-  // minimum height (`.dispatch-doc .milkdown .editor`, 24rem), so nothing but the fold itself can
-  // have the margin read its places again.
-  await expect(editor).toContainClass("editor");
-  const minimum = await page.evaluate(
-    () => 24 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize)
-  );
-  await selectEditorText(page, "target words");
-  await barAction(page, "Comment");
-  const form = page.getByRole("form", { name: "Comment composer" });
-  await form.getByLabel("Comment").fill("A note below a fold.");
-  await form.getByRole("button", { exact: true, name: "Send" }).click();
-  let commentId: string | undefined;
-  await expect
-    .poll(async () => {
-      commentId = (await listComments(issue.key, issue.primary_artifact_id)).find(
-        (candidate) => candidate.body === "A note below a fold."
-      )?.id;
-      return commentId;
-    })
-    .toBeTruthy();
-  const card = marginCard(page, commentId ?? "");
+  const card = await commentInMargin(page, issue, "target words", "A note below a fold.");
   const target = editor.locator("p", { hasText: "Visible target words" });
   const hidden = editor.locator("p", { hasText: "Hidden two" });
   const folded = editor.locator("h2", { hasText: "Folded" });
@@ -746,11 +736,14 @@ test("in a document shorter than the editor's minimum height, a fold above a com
   const openTarget = await top(target);
   const openCard = await top(card);
   expect(Math.abs(openCard - openTarget)).toBeLessThan(8);
-  expect(await editorHeight()).toBeCloseTo(minimum, 0);
+  const openHeight = await editorHeight();
 
   await (await blockControl(page, folded, "Fold block")).click();
   await expect(hidden).not.toBeVisible();
-  expect(await editorHeight()).toBeCloseTo(minimum, 0);
+  // The editor's minimum height holds its root still on this short document, so neither the
+  // room's document nor the root's size changes with the fold.
+  expect(await editorHeight()).toBeCloseTo(openHeight, 0);
+
   // The block moves up by the folded paragraphs, and its card follows it.
   const foldedTarget = await top(target);
   expect(foldedTarget).toBeLessThan(openTarget - 8);

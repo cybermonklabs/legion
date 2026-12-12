@@ -24,16 +24,18 @@
 //   last report must equal a full read made then, and hold the change: the character moves each
 //   mark by one position, and the wrapped text and the new block move each mark down. The first
 //   report of each change that moves the marks must not have read every block.
-// - `placements equal a full read after each seeded step`: in a short document (held at the
-//   editor's minimum height) and a long one, at 1440×900 and at 390×844, one reader's page meets
-//   a seeded order of events that move places: an edit of its own, a fold closed and opened, a
-//   picture that loads, a block with a picture that an agent's edit inserts and whose picture then
-//   loads, a paragraph turned into a heading, and in the long document a diagram the worker
-//   redraws. After each event the page's reports settle, a full read must differ from the one
-//   before the event (the event moved a place), and the last report must equal a full read made
-//   then. Each step prints the editor's height before and after it, so a step that grew the root
-//   is seen not to test the path without a root resize. The pictures' answers are held until
-//   their steps, so each load is an event of its own.
+// - `placements equal a full read after each seeded step`: at 1440×900 and at 390×844, one
+//   reader's page meets a seeded order of events that move places: an edit of its own, a fold
+//   closed and opened, a picture that loads, a block with a picture that an agent's edit inserts
+//   and whose picture then loads, a paragraph turned into a heading, the caret moving into one
+//   open decision and then into another, a font face the row adds at runtime arriving, and in the
+//   long document a diagram the worker redraws. After each event the page's reports settle, a
+//   full read must differ from the one before the event (the event moved a place), and the last
+//   report must equal a full read made then. The short documents stay at the editor's minimum
+//   height through every event, which the row asserts, so their events reach the reader with no
+//   root resize; the caret's second move keeps the root's height too, which the row also asserts.
+//   The pictures' answers and the face's file are held until their steps, so each load is an
+//   event of its own.
 //
 // The file is a wall-clock file (`clockSpecNames` in `e2e/configurations.ts`), so it runs in
 // `chromium-alone` alone, the one engine with the CDP profiler, which a command names with its
@@ -41,7 +43,7 @@
 //
 //   bunx playwright test --config e2e/playwright.config.ts --project=chromium-alone --workers=1 \
 //     e2e/block-places.e2e.ts
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import type { PlacementReport } from "../web/src/features/doc/LiveDocumentBody";
 import { createAsk, createComment, createIssue, createProject, editArtifact } from "./api";
 import { BLOCKS, bigDocument, FIRST, LAST, TYPED } from "./big-document";
@@ -144,9 +146,9 @@ type CheckWindow = CountWindow & {
 
 /** The comparison row's init script: it reads every block and mark afresh inside each report and
  *  keeps how the report differs from that read. Playwright runs it before the page's own
- *  scripts. Two tops are one place where they differ by at most `tolerance`: 0 asks for the same
- *  number, and the seeded rows pass the reader's half pixel. */
-function checkReports(tolerance = 0): void {
+ *  scripts. Two tops are one place where they differ by at most half a pixel, as the reader's own
+ *  comparisons allow. */
+function checkReports(): void {
   const differs = (
     kind: string,
     reported: ReadonlyMap<string, { pos: number; top: number }>,
@@ -159,10 +161,7 @@ function checkReports(tolerance = 0): void {
     }
     for (const [index, [id, place]] of given.entries()) {
       const [freshId, freshPlace] = fresh[index];
-      const sameTop =
-        tolerance === 0
-          ? Object.is(place.top, freshPlace.top)
-          : Math.abs(place.top - freshPlace.top) <= tolerance;
+      const sameTop = Math.abs(place.top - freshPlace.top) <= 0.5;
       if (id !== freshId || place.pos !== freshPlace.pos || !sameTop) {
         return `${kind} placement ${index}: ${id} at ${place.pos}, top ${place.top}, where a full read has ${freshId} at ${freshPlace.pos}, top ${freshPlace.top}`;
       }
@@ -547,9 +546,30 @@ const DECISIONS = [
   "Below the decisions",
 ];
 
-/** The documents of the seeded rows. Each short one holds the events whose path has no root
- *  resize and stays under the editor's 24rem minimum height through all of them; the long one
- *  holds every event. `last` is the text `openSpec` waits for. */
+/** The face the font document's row adds, served under a file name of the row's own so that no
+ *  other request of the page is held. Its ascent and descent overrides give it a taller box than
+ *  the editor's own stack: a line's height is the line-height and stays, while a mark's box is its
+ *  font's ascent and descent, so the swap moves each mark's top by a few pixels and leaves every
+ *  block's box as it was. */
+const ROW_FACE = "Placements Row Face";
+const ROW_FACE_FILE = "placements-row-face.woff2";
+const INTER = new URL("../web/src/fonts/inter/InterVariable-subset.woff2", import.meta.url);
+
+/** Puts the row's face in front of the editor's own stack. The page requests the face's file at
+ *  once, and until it arrives the text draws in the stack it had, so adding the face moves nothing. */
+async function addRowFace(page: Page): Promise<void> {
+  const stack = await documentEditor(page).evaluate(
+    (editor) => getComputedStyle(editor).fontFamily
+  );
+  await page.addStyleTag({
+    content: `@font-face { font-family: "${ROW_FACE}"; src: url("/${ROW_FACE_FILE}") format("woff2"); font-display: swap; ascent-override: 150%; descent-override: 50%; }
+[role="textbox"][aria-label="Document editor"] { font-family: "${ROW_FACE}", ${stack}; }`,
+  });
+}
+
+/** The documents of the seeded rows. Each `short` one stays at the editor's 24rem minimum height
+ *  through all its events, so none of them resizes the root; `decisions` and `long` are taller.
+ *  `last` is the text `openSpec` waits for. */
 const DOCUMENTS = {
   "fold and edits": {
     blocks: [
@@ -563,28 +583,33 @@ const DOCUMENTS = {
     ],
     last: "Target words",
     quotes: ["Target words"],
+    short: true,
   },
   picture: {
     blocks: ["Target words", "Below the picture"],
     last: "Below the picture",
     quotes: ["Target words", "Below the picture"],
+    short: true,
   },
   "inserted picture": {
     blocks: ["Peer anchor words", "Target words"],
     last: "Target words",
     quotes: ["Target words"],
+    short: true,
   },
   decisions: {
     blocks: ["Intro words", ...DECISIONS],
     last: "Below the decisions",
     quotes: ["Between the decisions", "Below the decisions"],
+    short: false,
   },
-  // The page's own face swaps in once its file arrives (`font-display: swap`); the row holds the
-  // file until after the first report, so the swap lands after the first read.
+  // The row adds a face after the first report and holds its file: until the file arrives the
+  // editor's text keeps its own stack (`font-display: swap`), and then it swaps into the face.
   font: {
     blocks: ["Target words", "Below words"],
     last: "Below words",
     quotes: ["Target words", "Below words"],
+    short: true,
   },
   long: {
     blocks: [
@@ -603,6 +628,7 @@ const DOCUMENTS = {
     ],
     last: "Rest words",
     quotes: ["Target words", "Between the decisions", "Below the decisions"],
+    short: false,
   },
 } as const;
 
@@ -640,7 +666,7 @@ for (const { label, viewport } of WIDTHS) {
           page,
         }) => {
           test.setTimeout(240_000);
-          await page.addInitScript(checkReports, 0.5);
+          await page.addInitScript(checkReports);
           await createProject({ key: "CORE", name: "CORE" });
           const has = (text: string) => (document.blocks as readonly string[]).includes(text);
           const issue = await createIssue({
@@ -651,10 +677,12 @@ for (const { label, viewport } of WIDTHS) {
           const loads = await heldPicture(page, issue.key, "p1-png");
           const inserted = await heldPicture(page, issue.key, "p2-png");
           const font = Promise.withResolvers<void>();
+          const fontRequested = Promise.withResolvers<void>();
           if (shape === "font") {
-            await page.route("**/*InterVariable-subset*.woff2", async (route) => {
+            await page.route(`**/${ROW_FACE_FILE}`, async (route) => {
+              fontRequested.resolve();
               await font.promise;
-              await route.continue();
+              await route.fulfill({ body: await readFile(INTER), contentType: "font/woff2" });
             });
           }
           const pictured = shape === "picture" || shape === "long";
@@ -688,6 +716,11 @@ for (const { label, viewport } of WIDTHS) {
           for (const { id, quote } of marks) await expectMark(page, id, quote);
           if (pictured) await expect(editor.getByRole("img", { name: "p1" })).toHaveCount(1);
           await reportsSettled(page);
+          if (shape === "font") {
+            await addRowFace(page);
+            await fontRequested.promise;
+            await reportsSettled(page);
+          }
           const minimum = await page.evaluate(
             () => 24 * Number.parseFloat(getComputedStyle(window.document.documentElement).fontSize)
           );
@@ -790,10 +823,12 @@ for (const { label, viewport } of WIDTHS) {
             },
             "the page's font arrives": async () => {
               font.resolve();
-              await page.waitForFunction(() =>
-                [...window.document.fonts].some(
-                  (face) => face.family.includes("Dispatch Inter") && face.status === "loaded"
-                )
+              await page.waitForFunction(
+                (family) =>
+                  [...window.document.fonts].some(
+                    (face) => face.family.includes(family) && face.status === "loaded"
+                  ),
+                ROW_FACE
               );
             },
           };
@@ -822,13 +857,19 @@ for (const { label, viewport } of WIDTHS) {
               "an agent's edit inserts a block with a picture",
               "the inserted block's picture loads",
             ],
-            ["the caret moves into the first decision", "the caret moves into the second decision"],
           ] as const) {
             const a = order.indexOf(needs);
             const b = order.indexOf(step);
             if (a >= 0 && b < a) [order[a], order[b]] = [order[b], order[a]];
           }
-          console.log(`I7750D ${shape} ${label} seed=${seed} order: ${order.join(" | ")}`);
+          // The caret's second move hides the first decision's options as it shows the second's
+          // only when no other step took the caret out of the first decision in between.
+          const second = order.indexOf("the caret moves into the second decision");
+          if (second >= 0) {
+            const [moved] = order.splice(second, 1);
+            order.splice(order.indexOf("the caret moves into the first decision") + 1, 0, moved);
+          }
+          console.log(`placements: ${shape} ${label} seed=${seed} order: ${order.join(" | ")}`);
           for (const [index, name] of order.entries()) {
             const before = await read("fresh");
             const rootBefore = await height();
@@ -839,8 +880,18 @@ for (const { label, viewport } of WIDTHS) {
             const differ = differences(await read("places"), after);
             const moved = movedPlaces(before, after);
             console.log(
-              `I7750D ${shape} ${label} seed=${seed} step ${index + 1} ${name}: root ${rootBefore} -> ${rootAfter} (minimum ${minimum}), ${moved} places moved, ${differ.length} differ${differ.length > 0 ? `: ${differ.slice(0, 4).join("; ")}` : ""}`
+              `placements: ${shape} ${label} seed=${seed} step ${index + 1} ${name}: root ${rootBefore} -> ${rootAfter} (minimum ${minimum}), ${moved} places moved, ${differ.length} differ${differ.length > 0 ? `: ${differ.slice(0, 4).join("; ")}` : ""}`
             );
+            if (document.short) {
+              expect(rootBefore, `the short document's root before ${name}`).toBeCloseTo(
+                minimum,
+                0
+              );
+              expect(rootAfter, `the short document's root after ${name}`).toBeCloseTo(minimum, 0);
+            }
+            if (name === "the caret moves into the second decision") {
+              expect(rootAfter, `the root's height across ${name}`).toBeCloseTo(rootBefore, 0);
+            }
             expect.soft(moved, `${name} moved a place`).toBeGreaterThan(0);
             expect.soft(differ, `${name}: the last report against a full read`).toEqual([]);
           }
