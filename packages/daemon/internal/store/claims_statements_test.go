@@ -112,7 +112,9 @@ func meteredStore(t *testing.T, dsn string, tracer pgx.QueryTracer) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(raw.Close)
-	return &Store{pool: NewPool(raw)}
+	metered := &Store{pool: NewPool(raw)}
+	metered.pool.UseProject(testProject)
+	return metered
 }
 
 // newPlanFixture seeds a migrated clone with seeds and seals it (pgplan.Seal).
