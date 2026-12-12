@@ -218,7 +218,7 @@ func seedBodies(t *testing.T, s *replaySeeder, p seedIssuePlan, sizes *bodySizes
 			sizes.body("seed "+string(st.Kind), where, body)
 			continue
 		}
-		anchoredBodies(s, docs[c.Anchor.ArtifactID], "seed comment-anchored", where, c.ID, c.Anchor, body, sizes)
+		anchoredBodies(t, s, docs[c.Anchor.ArtifactID], "seed comment-anchored", where, c.ID, c.Anchor, body, sizes)
 	}
 	for _, c := range cp.Resolve {
 		_, actor, err := actorOf(c.ResolvedBy)
@@ -250,7 +250,7 @@ func seedBodies(t *testing.T, s *replaySeeder, p seedIssuePlan, sizes *bodySizes
 			if a.Anchor == nil {
 				sizes.body("seed ask", where, body)
 			} else {
-				anchoredBodies(s, docs[a.Anchor.ArtifactID], "seed ask-anchored", where, a.ID, a.Anchor, body, sizes)
+				anchoredBodies(t, s, docs[a.Anchor.ArtifactID], "seed ask-anchored", where, a.ID, a.Anchor, body, sizes)
 			}
 		}
 		if a.State == "answered" {
@@ -295,13 +295,17 @@ func askBodies(t *testing.T, s *replaySeeder, a replayAsk, docs map[string]*issu
 
 // anchoredBodies measures body anchored at every quote anchored may try for the logged anchor:
 // the choice's candidates, and the choice's without the logged quote.
-func anchoredBodies(s *replaySeeder, d *issueDoc, kind, where, logged string, a *replayAnchor, body map[string]any, sizes *bodySizes) {
+func anchoredBodies(t *testing.T, s *replaySeeder, d *issueDoc, kind, where, logged string, a *replayAnchor, body map[string]any, sizes *bodySizes) {
+	t.Helper()
 	if d == nil {
 		sizes.body(kind, where, body)
 		return
 	}
 	for _, skip := range []bool{false, true} {
-		choice := s.choose(d, logged, a, skip)
+		choice, err := s.choose(d, logged, a, skip)
+		if err != nil {
+			t.Fatalf("choose the anchor of %s: %v", logged, err)
+		}
 		for _, quote := range choice.Candidates {
 			body["anchor"] = anchorField(localPlaceholder, quote, choice)
 			sizes.body(kind, where, body)
