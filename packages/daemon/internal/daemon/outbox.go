@@ -2733,6 +2733,16 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 	}
+	// A row waits here while its architect's pod is released or relaunching, and a re-held copy
+	// comes through here too, so every attempt asks again, of the issue as the read that routed it
+	// holds it (treeSnapshot.phaseRead). A notice no longer true of its issue finishes with one line
+	// before anything wakes its architect, and ends no record (noReaderNoticeEnded): a close-wait
+	// notice is never the notice of a pod no path can read.
+	if read := tree.phaseRead; read != nil && !read.holds {
+		r.log.Info("outbox notice finished without publishing: its issue left verifying",
+			append([]any{"row", row.ID, "kind", payload.Kind, "issue", row.Issue}, read.fields()...)...)
+		return nil
+	}
 	notice, key := payload.Published(row.ID)
 	if held := r.supervisedClaim(architect); stoppedWithTree(tree.root.Lingers(), held) {
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
