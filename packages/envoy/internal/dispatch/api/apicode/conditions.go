@@ -125,6 +125,13 @@ var (
 	// NotThePlan is a plan review of a document that is not its issue's plan, or a plan an upload
 	// stored as a file or an image.
 	NotThePlan = Condition{"plan review of a document that is not the plan"}
+	// CommentInAskThread is a comment of an ask's thread on a route of a comment thread's
+	// followers, which an ask's thread has none of: the ask's are its own.
+	CommentInAskThread = Condition{"comment in an ask's thread"}
+	// ThreadWithoutRoot is a comment whose thread reaches no root comment within the replies a
+	// walk up the thread reads (threadreach.MaxDepth), on a route of a comment thread's
+	// followers, which name a thread by its root.
+	ThreadWithoutRoot = Condition{"comment thread without a root"}
 )
 
 // The conditions of the state the object a request's path names stands in.
@@ -579,16 +586,6 @@ var (
 	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
 	FollowerSessionBlank    = Condition{"follower session blank"}
 	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
-)
-
-// The conditions of a session's follow or leave of a comment thread (thread_followers.go).
-var (
-	// CommentInAskThread is a follow or a leave of the thread of a comment in an ask's thread,
-	// which is the ask's to follow.
-	CommentInAskThread = Condition{"comment in an ask's thread"}
-	// CommentThreadRootless is a follow or a leave of the thread of a comment whose replies reach no
-	// root comment within the depth the outbox walks up (maxThreadFollowDepth).
-	CommentThreadRootless = Condition{"comment thread with no root"}
 )
 
 // The conditions of what a search, a going request, a related search and an opened hit name.

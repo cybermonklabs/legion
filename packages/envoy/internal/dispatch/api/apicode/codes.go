@@ -692,11 +692,11 @@ var (
 	// transition of an answered ask (AskAnswered), so one condition takes one code there (R7).
 	AskClosed = renamed("ASK_CLOSED", http.StatusConflict, "ASK_ANSWERED")
 
-	// ThreadRootless refuses a follow or a leave of a comment whose thread reaches no root comment
-	// within the replies the outbox walks up (maxThreadFollowDepth), which /api/v1 answers under the
-	// comment's code at 409. /api/v2 answers INVALID_COMMENT at 400 (InvalidComment), so it names
-	// this condition apart.
-	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "COMMENT_THREAD_ROOTLESS")
+	// ThreadRootless refuses a comment whose thread reaches no root comment within the replies the
+	// outbox walks up (threadreach.MaxDepth), on the follow, the leave and the list of a comment
+	// thread's followers (thread_followers.go), which /api/v1 answers under the comment's code at
+	// 409. /api/v2 answers INVALID_COMMENT at 400 (InvalidComment), so it names this condition apart.
+	ThreadRootless = renamed("INVALID_COMMENT", http.StatusConflict, "THREAD_ROOTLESS")
 )
 
 // The decoder's codes that no route of c8a44f97 answered (decode_v2.go). /api/v1 answers them

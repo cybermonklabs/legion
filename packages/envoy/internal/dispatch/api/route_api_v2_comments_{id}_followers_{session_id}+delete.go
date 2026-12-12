@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"thread rejoins it. A session's own credential for itself, and a credential holding the person scope for any " +
 			"session; a bearer that holds no person scope names its session in actor, and acting on another session is " +
 			"403 FOLLOWER_FORBIDDEN. 204, also for a session whose leave stands. A comment in an ask's thread is 409 " +
-			"ASK_THREAD: unfollow the ask. 409 COMMENT_THREAD_ROOTLESS for a thread that reaches no root comment, 404 " +
+			"ASK_THREAD: unfollow the ask. 409 THREAD_ROOTLESS for a thread that reaches no root comment, 404 " +
 			"COMMENT_NOT_FOUND.",
 		Handler:  s.unfollowCommentThreadV2,
 		Resource: "followers", Kind: kindItem, Key: "{session_id}",

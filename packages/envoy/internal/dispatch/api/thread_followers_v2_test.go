@@ -84,7 +84,7 @@ func TestAV2ThreadFollowLeavesTheSameStateAsAV1Follow(t *testing.T) {
 // rootlessComment seeds two comments on issue that reply to each other, with SQL as
 // TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoot seeds its legacy
 // replies, and answers one of them: a chain of replies that reaches no root comment within
-// maxThreadFollowDepth replies (comments.reply_to has no acyclicity constraint).
+// threadreach.MaxDepth replies (comments.reply_to has no acyclicity constraint).
 func rootlessComment(t *testing.T, tour *routeTour, issue tourIssue) string {
 	t.Helper()
 	var first, second string
@@ -111,7 +111,7 @@ func rootlessComment(t *testing.T, tour *routeTour, issue tourIssue) string {
 // another session (403 FOLLOWER_FORBIDDEN), a reply in an ask's thread (409 ASK_THREAD, naming the
 // ask's follower route under the version asked), a blank session (400 FOLLOWER_INPUT), a comment
 // that does not exist (404), and a thread that reaches no root (409, INVALID_COMMENT on /api/v1 and
-// COMMENT_THREAD_ROOTLESS on /api/v2). Two conditions take the code another /api/v2 route answers
+// THREAD_ROOTLESS on /api/v2). Two conditions take the code another /api/v2 route answers
 // them with: a path id that names no comment (/api/v1 400 COMMENT_ID_INPUT,
 // /api/v2 404 COMMENT_NOT_FOUND) and a credential without the person scope that sends no body
 // (/api/v1 415, /api/v2 400 ACTOR_KIND). A PUT answers 200 with {session_id, since} and a DELETE

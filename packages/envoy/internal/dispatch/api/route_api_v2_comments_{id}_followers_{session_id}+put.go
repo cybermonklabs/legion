@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"credential holding the person scope for any session; a bearer that holds no person scope names its session " +
 			"in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. Answers 200 the follower, since when the " +
 			"thread reaches it; following a thread that reaches the session already answers the same and writes nothing. " +
-			"A comment in an ask's thread is 409 ASK_THREAD: follow the ask. 409 COMMENT_THREAD_ROOTLESS for a thread " +
+			"A comment in an ask's thread is 409 ASK_THREAD: follow the ask. 409 THREAD_ROOTLESS for a thread " +
 			"that reaches no root comment, 404 COMMENT_NOT_FOUND.",
 		Handler:  s.followCommentThreadV2,
 		Resource: "followers", Kind: kindItem, Key: "{session_id}",
