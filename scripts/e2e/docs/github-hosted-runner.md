@@ -49,6 +49,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `HANDOFF_RECORDS_EVIDENCE_DIR`
 
+- `ISSUE_CREATE_EVIDENCE_DIR`
+
 - `ISSUE_POD_START_EVIDENCE_DIR`
 
 - `ISSUE_POD_START_SMALL_EVIDENCE_DIR`
