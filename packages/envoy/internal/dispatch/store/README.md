@@ -83,7 +83,7 @@ Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no ru
 `TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
 
 **A cold migration of the whole set stays under 20 s.**
-Leg 1 of `envoy-go-race`'s store unit, on `ubuntu-24.04-arm`, builds `cmd/coldmigration` with `-race`, times `Store.Migrate` of an empty database through the whole set on the leg's own Postgres before its tests, prints the time and the binary's `go version -m`, and fails above 20 s; the delivery target is at most 10 s, and the store's tests build their templates from such a migration in that same unit.
+Leg 1 of `envoy-go-race`'s store unit, on `ubuntu-24.04-arm`, builds `cmd/coldmigration` with `-race`, times `Store.Migrate` of an empty database through the whole set on the leg's own Postgres before its tests, prints the time and the binary's `go version -m`, and fails above 20 s; the delivery target is at most 12 s, and the store's tests build their templates from such a migration in that same unit.
 Past the bound, a baseline schema replaces a prefix of the set only when each deployed database records each version of the prefix with the identity the set's file is or names, read from that database's `schema_migrations`, and a test on a real dump of a database the pre-baseline set migrated shows that it upgrades onto the baseline with no migration applied twice and with a fresh database's schema.
 
 **An index on a large table can be built concurrently.**

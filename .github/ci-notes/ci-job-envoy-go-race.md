@@ -48,7 +48,7 @@ Both store test targets carry `no-sandbox`, which `test_tags` (`bazel/sh/defs.bz
 
 Store leg 1 runs the cold-migration command before the store tests and connection sampler use its Postgres service.
 It builds with `-race`, prints `go version -m` as build-mode evidence, and times `Store.Migrate` on an empty database on `ubuntu-24.04-arm`.
-The delivery target remains at most 10 seconds, and the command fails above 20 seconds.
+The delivery target remains at most 12 seconds, and the command fails above 20 seconds.
 The two-build upgrade suite remains in its existing job under `--config=twobuild`.
 
 The store job's ceiling stays at 45 minutes and its Bazel test timeout stays at 1,800 seconds.
