@@ -254,15 +254,16 @@ func memoryProofCPUStatDelta(before, after map[string]uint64) map[string]uint64 
 // memoryProofScanCost attributes the held store's leader reads as the proof bridge's read hook sees
 // them (held.ProofBridge.ReadHooks): how many it asked, the time from each request to its response,
 // the wire and the server, and from each response to its decoded record, the record's decode and
-// validation. It keeps a read's moments only while the read is open, under its key, and drops them
+// validation. It keeps a read's moments only while the read is open, under the number the hook gave
+// that read and never its key, so two reads of one key open at once are timed apart, and drops them
 // at the read's done, or at its response when that is a delete or purge marker, which no decode or
-// done follows. At most limit reads are open at once, so a read the store never finishes (a record
-// it fails to decode) keeps the map bounded; a read past limit, or a read of a key already open, is
-// counted as untimed.
+// done follows. At most limit reads are open at once, so reads the store never finishes (a record
+// it fails to decode) keep the map bounded: a read requested while limit reads are open is counted
+// as untimed, and its later points, which match no open read, change nothing.
 type memoryProofScanCost struct {
 	limit                                 int
 	mu                                    sync.Mutex
-	open                                  map[string]memoryProofOpenRead
+	open                                  map[uint64]memoryProofOpenRead
 	requests, responses, decoded, untimed atomic.Int64
 	waitNanos, decodeNanos                atomic.Int64
 }
@@ -279,19 +280,19 @@ type memoryProofScanCostReading struct {
 }
 
 func newMemoryProofScanCost(limit int) *memoryProofScanCost {
-	return &memoryProofScanCost{limit: limit, open: make(map[string]memoryProofOpenRead, limit)}
+	return &memoryProofScanCost{limit: limit, open: make(map[uint64]memoryProofOpenRead, limit)}
 }
 
-// observe takes one point of a leader read of key, as the read hook passes it, at the moment at.
-func (s *memoryProofScanCost) observe(key, point string, encoded uint64, at time.Time) {
+// observe takes one point of the leader read the hook numbered read, as the hook passes it, at the
+// moment at.
+func (s *memoryProofScanCost) observe(read uint64, point string, encoded uint64, at time.Time) {
 	switch point {
 	case "request":
 		s.requests.Add(1)
 		s.mu.Lock()
-		_, overlap := s.open[key]
-		timed := !overlap && len(s.open) < s.limit
+		timed := len(s.open) < s.limit
 		if timed {
-			s.open[key] = memoryProofOpenRead{requested: at}
+			s.open[read] = memoryProofOpenRead{requested: at}
 		}
 		s.mu.Unlock()
 		if !timed {
@@ -299,29 +300,29 @@ func (s *memoryProofScanCost) observe(key, point string, encoded uint64, at time
 		}
 	case "response":
 		s.mu.Lock()
-		read, ok := s.open[key]
+		moments, ok := s.open[read]
 		if ok && encoded == 0 {
-			delete(s.open, key)
+			delete(s.open, read)
 		} else if ok {
-			read.responded = at
-			s.open[key] = read
+			moments.responded = at
+			s.open[read] = moments
 		}
 		s.mu.Unlock()
 		if ok {
 			s.responses.Add(1)
-			s.waitNanos.Add(int64(at.Sub(read.requested)))
+			s.waitNanos.Add(int64(at.Sub(moments.requested)))
 		}
 	case "decoded":
 		s.mu.Lock()
-		read, ok := s.open[key]
+		moments, ok := s.open[read]
 		s.mu.Unlock()
-		if ok && !read.responded.IsZero() {
+		if ok && !moments.responded.IsZero() {
 			s.decoded.Add(1)
-			s.decodeNanos.Add(int64(at.Sub(read.responded)))
+			s.decodeNanos.Add(int64(at.Sub(moments.responded)))
 		}
 	case "done":
 		s.mu.Lock()
-		delete(s.open, key)
+		delete(s.open, read)
 		s.mu.Unlock()
 	}
 }
@@ -500,29 +501,29 @@ func TestAMemoryProofScanCostKeepsNoKeyPastItsRead(t *testing.T) {
 	at := time.Unix(0, 0)
 	step := func(d time.Duration) time.Time { at = at.Add(d); return at }
 	// A live record: its request, response, decoded record and done.
-	cost.observe("github.a", "request", 0, step(0))
-	cost.observe("github.a", "response", 100, step(3*time.Millisecond))
-	cost.observe("github.a", "decoded", 100, step(2*time.Millisecond))
-	cost.observe("github.a", "done", 100, step(0))
+	cost.observe(1, "request", 0, step(0))
+	cost.observe(1, "response", 100, step(3*time.Millisecond))
+	cost.observe(1, "decoded", 100, step(2*time.Millisecond))
+	cost.observe(1, "done", 100, step(0))
 	// A read that failed: its request, then done with no response.
-	cost.observe("github.b", "request", 0, step(0))
-	cost.observe("github.b", "done", 0, step(time.Millisecond))
+	cost.observe(2, "request", 0, step(0))
+	cost.observe(2, "done", 0, step(time.Millisecond))
 	// A delete marker: its request and an empty response, which no decode or done follows.
-	cost.observe("github.c", "request", 0, step(0))
-	cost.observe("github.c", "response", 0, step(time.Millisecond))
+	cost.observe(3, "request", 0, step(0))
+	cost.observe(3, "response", 0, step(time.Millisecond))
 	want := memoryProofScanCostReading{Requests: 3, Responses: 2, Decoded: 1, WaitNanos: int64(4 * time.Millisecond), DecodeNanos: int64(2 * time.Millisecond)}
 	first := cost.snapshot()
 	if first != want {
 		t.Fatalf("finished reads: %+v; want %+v with none open", first, want)
 	}
-	// Records the store never finishes stay open, at most limit of them: a read past that, and a
-	// second read of an open key, go untimed.
-	cost.observe("github.d", "request", 0, step(0))
-	cost.observe("github.d", "response", 100, step(time.Millisecond))
-	cost.observe("github.e", "request", 0, step(0))
-	cost.observe("github.e", "response", 100, step(time.Millisecond))
-	cost.observe("github.f", "request", 0, step(0))
-	cost.observe("github.d", "request", 0, step(0))
+	// Records the store never finishes stay open, at most limit of them: reads 4 and 5. Reads
+	// requested past that go untimed: read 6, and read 7, a second read of read 4's key.
+	cost.observe(4, "request", 0, step(0))
+	cost.observe(4, "response", 100, step(time.Millisecond))
+	cost.observe(5, "request", 0, step(0))
+	cost.observe(5, "response", 100, step(time.Millisecond))
+	cost.observe(6, "request", 0, step(0))
+	cost.observe(7, "request", 0, step(0))
 	want = memoryProofScanCostReading{Requests: 7, Responses: 4, Decoded: 1, Untimed: 2, Open: 2, WaitNanos: int64(6 * time.Millisecond), DecodeNanos: int64(2 * time.Millisecond)}
 	if got := cost.snapshot(); got != want {
 		t.Fatalf("unfinished reads: %+v; want %+v", got, want)
@@ -531,10 +532,54 @@ func TestAMemoryProofScanCostKeepsNoKeyPastItsRead(t *testing.T) {
 	if want := (memoryProofScanCostReading{Requests: 4, Responses: 2, Untimed: 2, Open: 2, WaitNanos: int64(2 * time.Millisecond)}); since != want {
 		t.Fatalf("reads since the first reading: %+v; want %+v", since, want)
 	}
-	for _, key := range []string{"github.d", "github.e"} {
-		cost.observe(key, "done", 100, step(0))
+	for _, read := range []uint64{4, 5} {
+		cost.observe(read, "done", 100, step(0))
 	}
 	if open := cost.snapshot().Open; open != 0 {
 		t.Fatalf("%d reads open after every done; want none", open)
 	}
+}
+
+func TestAMemoryProofScanCostLetsNoReadChangeAnother(t *testing.T) {
+	t.Parallel()
+	cost := newMemoryProofScanCost(2)
+	ms := func(n int) time.Time { return time.Unix(0, 0).Add(time.Duration(n) * time.Millisecond) }
+	check := func(after string, want memoryProofScanCostReading) {
+		t.Helper()
+		if got := cost.snapshot(); got != want {
+			t.Fatalf("after %s: %+v; want %+v", after, got, want)
+		}
+	}
+	// Reads 1, 2 and 3 are all of one key, github.a, and open at once. Reads 1 and 2 fill the
+	// limit, so read 3 goes untimed.
+	cost.observe(1, "request", 0, ms(0))
+	cost.observe(2, "request", 0, ms(1))
+	cost.observe(3, "request", 0, ms(2))
+	check("three requests", memoryProofScanCostReading{Requests: 3, Untimed: 1, Open: 2})
+	// Read 2 is answered first, and waited 2ms from its own request, not 3ms from read 1's.
+	cost.observe(2, "response", 100, ms(3))
+	check("read 2's response", memoryProofScanCostReading{Requests: 3, Responses: 1, Untimed: 1, Open: 2, WaitNanos: int64(2 * time.Millisecond)})
+	cost.observe(1, "response", 100, ms(5))
+	check("read 1's response", memoryProofScanCostReading{Requests: 3, Responses: 2, Untimed: 1, Open: 2, WaitNanos: int64(7 * time.Millisecond)})
+	// Read 1 is decoded 1ms after its own response, not 3ms after read 2's, and its done leaves
+	// read 2 open.
+	cost.observe(1, "decoded", 100, ms(6))
+	cost.observe(1, "done", 100, ms(6))
+	check("read 1's done", memoryProofScanCostReading{Requests: 3, Responses: 2, Decoded: 1, Untimed: 1, Open: 1, WaitNanos: int64(7 * time.Millisecond), DecodeNanos: int64(time.Millisecond)})
+	// Read 4, another read of github.a, takes the place read 1 left. The untimed read 3 is then
+	// answered, decoded and done before either open read, and changes neither of them nor any count.
+	cost.observe(4, "request", 0, ms(7))
+	cost.observe(3, "response", 100, ms(8))
+	cost.observe(3, "decoded", 100, ms(9))
+	cost.observe(3, "done", 100, ms(9))
+	check("the untimed read's done", memoryProofScanCostReading{Requests: 4, Responses: 2, Decoded: 1, Untimed: 1, Open: 2, WaitNanos: int64(7 * time.Millisecond), DecodeNanos: int64(time.Millisecond)})
+	// Read 2 is decoded 7ms after its own response, not 5ms after read 1's.
+	cost.observe(2, "decoded", 100, ms(10))
+	cost.observe(2, "done", 100, ms(10))
+	check("read 2's done", memoryProofScanCostReading{Requests: 4, Responses: 2, Decoded: 2, Untimed: 1, Open: 1, WaitNanos: int64(7 * time.Millisecond), DecodeNanos: int64(8 * time.Millisecond)})
+	// Read 4 waited 5ms from its own request and is decoded 1ms after its response.
+	cost.observe(4, "response", 100, ms(12))
+	cost.observe(4, "decoded", 100, ms(13))
+	cost.observe(4, "done", 100, ms(13))
+	check("read 4's done", memoryProofScanCostReading{Requests: 4, Responses: 3, Decoded: 3, Untimed: 1, WaitNanos: int64(12 * time.Millisecond), DecodeNanos: int64(9 * time.Millisecond)})
 }

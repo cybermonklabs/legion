@@ -62,9 +62,12 @@ func (ProofBridge) Entries(s *Store) int {
 }
 
 // ReadHooks observes the actual leader request, the response before gob decode,
-// and Revision's post-decode/pre-merge boundary. No record or key is retained by
-// the hook. Restore only after every scan using it has joined.
-func (ProofBridge) ReadHooks(s *Store, hook func(context.Context, delivery.Route, string, string, uint64)) func() {
+// and Revision's post-decode/pre-merge boundary. Each leader read gets a number
+// of its own, counting from 1 in request order, and every point of that read
+// passes it as read: two reads of one key open at once pass two numbers. No
+// record or key is retained by the hook. Restore only after every scan and every
+// other reader of the store using it has joined.
+func (ProofBridge) ReadHooks(s *Store, hook func(ctx context.Context, read uint64, route delivery.Route, key, point string, encoded uint64)) func() {
 	original := s.kv
 	wrapper := &bridgeReadHooks{KeyValue: original.Legacy(), kv: original, hook: hook}
 	s.kv = bus.NewKeyValue(wrapper, original.WatchHandle(), original.Streams())
@@ -73,36 +76,48 @@ func (ProofBridge) ReadHooks(s *Store, hook func(context.Context, delivery.Route
 
 type bridgeReadHooks struct {
 	nats.KeyValue
-	kv   bus.KeyValue
-	hook func(context.Context, delivery.Route, string, string, uint64)
+	kv bus.KeyValue
+	// reads is the number of the latest leader read the hook saw.
+	reads atomic.Uint64
+	hook  func(context.Context, uint64, delivery.Route, string, string, uint64)
 }
 
 func (p *bridgeReadHooks) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
-	prefix, _, _ := strings.Cut(key, ".")
-	route := delivery.Route(prefix)
-	p.hook(ctx, route, key, "request", 0)
+	read := p.reads.Add(1)
+	route := bridgeRoute(key)
+	p.hook(ctx, read, route, key, "request", 0)
 	entry, err := p.kv.NewestFromLeader(ctx, key)
 	if err != nil {
-		p.hook(ctx, route, key, "done", 0)
+		p.hook(ctx, read, route, key, "done", 0)
 		return nil, err
 	}
 	encoded := uint64(len(entry.Value()))
-	p.hook(ctx, route, key, "response", encoded)
-	return &bridgeReadEntry{KeyValueEntry: entry, ctx: ctx, route: route, encoded: encoded, hook: p.hook}, nil
+	p.hook(ctx, read, route, key, "response", encoded)
+	return &bridgeReadEntry{KeyValueEntry: entry, ctx: ctx, read: read, encoded: encoded, hook: p.hook}, nil
 }
 
+// bridgeReadEntry keeps the read's number and not its route, which Revision finds
+// again from the key, so an open read's entry stays in the allocator's 64-byte
+// size class.
 type bridgeReadEntry struct {
 	nats.KeyValueEntry
-	ctx     context.Context
-	route   delivery.Route
-	encoded uint64
-	hook    func(context.Context, delivery.Route, string, string, uint64)
+	ctx           context.Context
+	read, encoded uint64
+	hook          func(context.Context, uint64, delivery.Route, string, string, uint64)
 }
 
 func (e *bridgeReadEntry) Revision() uint64 {
-	e.hook(e.ctx, e.route, e.Key(), "decoded", e.encoded)
-	e.hook(e.ctx, e.route, e.Key(), "done", e.encoded)
+	key := e.Key()
+	route := bridgeRoute(key)
+	e.hook(e.ctx, e.read, route, key, "decoded", e.encoded)
+	e.hook(e.ctx, e.read, route, key, "done", e.encoded)
 	return e.KeyValueEntry.Revision()
+}
+
+// bridgeRoute is the route a held key names: the key's text before its first dot.
+func bridgeRoute(key string) delivery.Route {
+	prefix, _, _ := strings.Cut(key, ".")
+	return delivery.Route(prefix)
 }
 
 // WarmClient fixes runtime goroutine-cache initialization without constructing

@@ -280,7 +280,7 @@ func newMemoryProofRefreshBarrier(keys map[string]bool) *memoryProofRefreshBarri
 	}
 }
 
-func (b *memoryProofRefreshBarrier) observe(ctx context.Context, route delivery.Route, key, point string, encoded uint64) {
+func (b *memoryProofRefreshBarrier) observe(ctx context.Context, _ uint64, route delivery.Route, key, point string, encoded uint64) {
 	if b.keys != nil && !b.keys[key] {
 		return
 	}
@@ -1126,7 +1126,7 @@ type memoryProofComponent struct {
 	cost     *memoryProofScanCost
 	costMark memoryProofCostReading
 	// restoreHooks takes the running processor's held store off the read hook it was booted with,
-	// once its run, and every scan of it, has joined (shutdown).
+	// once its run, every scan of it and every request to its admin server have ended (shutdown).
 	restoreHooks func()
 }
 
@@ -1207,10 +1207,10 @@ func (c *memoryProofComponent) bootProduction(ctx context.Context, scanKeys stri
 	c.p, c.own = p, client
 	reads, scan := &memoryProofLeaderReads{}, &memoryProofScanWatch{first: first, last: last}
 	c.leaderReads, c.scan, c.cost, c.costMark = reads, scan, cost, mark
-	c.restoreHooks = memoryProofAccess.ReadHooks(processor.HeldStoreForTest(p), func(_ context.Context, route delivery.Route, key, point string, encoded uint64) {
+	c.restoreHooks = memoryProofAccess.ReadHooks(processor.HeldStoreForTest(p), func(_ context.Context, read uint64, route delivery.Route, key, point string, encoded uint64) {
 		reads.observe(route, point, encoded)
 		scan.observe(key, point)
-		cost.observe(key, point, encoded, time.Now())
+		cost.observe(read, point, encoded, time.Now())
 	})
 	return c.start(ctx)
 }
@@ -1716,13 +1716,13 @@ func (c *memoryProofComponent) boot(ctx context.Context) error {
 	c.p = p
 	reads := &memoryProofLeaderReads{}
 	c.leaderReads = reads
-	c.restoreHooks = memoryProofAccess.ReadHooks(processor.HeldStoreForTest(c.p), func(ctx context.Context, route delivery.Route, key, point string, encoded uint64) {
+	c.restoreHooks = memoryProofAccess.ReadHooks(processor.HeldStoreForTest(c.p), func(ctx context.Context, read uint64, route delivery.Route, key, point string, encoded uint64) {
 		reads.observe(route, point, encoded)
 		c.orderMu.Lock()
 		barriers := c.refresh
 		c.orderMu.Unlock()
 		if barriers != nil {
-			barriers.observe(ctx, route, key, point, encoded)
+			barriers.observe(ctx, read, route, key, point, encoded)
 		}
 	})
 	for lane, route := range delivery.Routes() {
@@ -1769,9 +1769,11 @@ func (c *memoryProofComponent) start(ctx context.Context) error {
 
 // shutdown stops the processor c holds and frees what its boot opened, whatever of it fails: it
 // releases the refresh barriers and the wire's held requests, cancels the processor's run and
-// joins it, takes its held store off the read hook, stops its admin server within
-// bus.RequestTimeout and closes the client a production boot opened. It returns every failure
-// joined, and nil at once when no processor is held.
+// joins it, stops its admin server within bus.RequestTimeout, which waits for the admin requests
+// the run's join leaves running, takes its held store off the read hook and closes the client a
+// production boot opened. An admin server that does not stop leaves the hook on the store, since a
+// request of it may still read through the hook, and its failure is returned. It returns every
+// failure joined, and nil at once when no processor is held.
 func (c *memoryProofComponent) shutdown() error {
 	if c.p == nil {
 		return nil
@@ -1787,13 +1789,16 @@ func (c *memoryProofComponent) shutdown() error {
 		err = errors.Join(err, <-c.done)
 		c.stop, c.done = nil, nil
 	}
-	if c.restoreHooks != nil {
-		c.restoreHooks()
-	}
+	var adminErr error
 	if c.admin != nil {
 		stopping, cancel := context.WithTimeout(context.Background(), bus.RequestTimeout)
-		err = errors.Join(err, c.admin.Stop(stopping))
+		adminErr = c.admin.Stop(stopping)
 		cancel()
+	}
+	if adminErr != nil {
+		err = errors.Join(err, fmt.Errorf("stop the admin server: %w; its requests may still read the held store, which keeps the read hook", adminErr))
+	} else if c.restoreHooks != nil {
+		c.restoreHooks()
 	}
 	if c.clock != nil {
 		c.keepClock(c.clock)
@@ -3087,7 +3092,7 @@ func (c *memoryProofComponent) allDue(ctx context.Context, count int) (memoryPro
 	// The scan's leader reads beside what the pass tried: a record read live
 	// that the pass never tried was left out of the index it drained.
 	reads := &memoryProofLeaderReads{}
-	restore := memoryProofAccess.ReadHooks(processor.HeldStoreForTest(p), func(_ context.Context, route delivery.Route, _, point string, encoded uint64) {
+	restore := memoryProofAccess.ReadHooks(processor.HeldStoreForTest(p), func(_ context.Context, _ uint64, route delivery.Route, _, point string, encoded uint64) {
 		reads.observe(route, point, encoded)
 	})
 	// Pass has one serial production dispatcher per route. It proves the
