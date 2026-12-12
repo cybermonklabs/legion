@@ -637,9 +637,32 @@ FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
 def units(job):
     return {str(value).split("/", 1)[1] for key, value in (job.get("env") or {}).items()
             if re.fullmatch(r"CONFIGURED_GROUP(_[2-9])?", str(key)) and str(value).startswith(f"{caller}/")}
+# A stable proof's job (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers)
+# runs no unit: it waits for the one job of this file that produces the proof's unit and runs while
+# that job's plan step planned the proof, so its if: reads that step's state and no unit, and
+# ci_ok_classes validates it as a receipt of that producer. It counts as no gate of its own only
+# in exactly that shape: `!cancelled() && needs.<producer>.outputs.<output> == 'planned'`, where
+# <output> is the state of the producer's ci-unit-result step in plan mode for the proof the job
+# evaluates, and the job holds no unit of its own.
+PLANNED = re.compile(r"!cancelled\(\) && needs\.([\w-]+)\.outputs\.([\w-]+) == 'planned'")
+CI_UNIT_RESULT = "./.github/actions/ci-unit-result"
+def proof_job(job, condition):
+    match = PLANNED.fullmatch(condition)
+    needs = job.get("needs")
+    needs = [needs] if isinstance(needs, str) else list(needs or [])
+    if not match or needs != [match[1]] or not isinstance(called.get(match[1]), dict) or units(job):
+        return False
+    proofs = [(step.get("with") or {}).get("proof") for step in job.get("steps") or []
+              if isinstance(step, dict) and step.get("uses") == CI_UNIT_RESULT]
+    producer = called[match[1]]
+    state = re.fullmatch(r"\$\{\{ steps\.([\w-]+)\.outputs\.state \}\}", str((producer.get("outputs") or {}).get(match[2], "")))
+    plans = [step.get("with") or {} for step in producer.get("steps") or []
+             if isinstance(step, dict) and state and step.get("id") == state[1] and step.get("uses") == CI_UNIT_RESULT]
+    return (len(proofs) == 1 and bool(proofs[0]) and len(plans) == 1
+            and plans[0].get("mode") == "plan" and plans[0].get("proof") == proofs[0])
 def own_if(job_id, job):
     condition = condition_text(job.get("if", ""))
-    if not condition:
+    if not condition or proof_job(job, condition):
         return False
     if job_id in holds:
         if holds[job_id] is None:
