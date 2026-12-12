@@ -67,17 +67,12 @@ const (
 
 // cutValue is value as a record carries it, and how many bytes of what the URL rule left of it
 // the record does not carry: the first LineKept bytes of that text once the rule has read value
-// whole, the end moved back to the start of the character the bound falls inside (redact.Bytes),
+// whole, the end moved back to the start of the character the bound falls inside (redact.Head),
 // and 0 where that text is within the bound. The count is of the rule's text, not of value: the
 // rule can make a value longer (a URL's userinfo becomes redact.URLWithCredentials), so a count
 // against value could be none, or less than none, for a value the record does not carry whole.
 func cutValue(value string) (string, int) {
-	redacted := redact.URLCredentials(value)
-	kept, cut := redact.Bytes(redacted, LineKept)
-	if !cut {
-		return kept, 0
-	}
-	return kept, len(redacted) - len(kept)
+	return redact.Head(value, LineKept)
 }
 
 // CutAttrs is the attributes of a record that carries values a helper or a pane chose — a path,
@@ -122,18 +117,19 @@ func CutList(key string, entries []string) []any {
 
 // CutText is text a process of the pane user wrote — the error a helper's act answered, a refusal
 // a pane's shim answered on the worker stream, or an error that quotes either — as the daemon
-// reads it into an error, or into the words of one (redact.Ends): once the URL rule has read it
+// reads it into an error, or into the words of one: the cut a pane's shim makes of a refusal
+// (shimwire.CutAnswerError, redact.Ends), whose bound LineKept is. Once the URL rule has read it
 // whole, text within LineKept is that text whole, and longer text keeps its start and its end,
 // each cut where a character starts, so text of valid UTF-8 stays valid, with
 // ` [<n> bytes cut] ` between them naming the bytes left out there, at most LineKept bytes in all.
-// So a text cut once is read as it was: a refusal a pane's shim cut to the same bound
-// (shimwire.CutAnswerError) keeps the shim's count of the bytes it cut. Both ends are kept because
-// an error says what failed at its start and what to do at its end: the note
-// workspace.RunCommand adds to a failed command, after jj's standard error. Each place that reads
-// such text into an error, or into the words of one, goes through it, so no log line, error wrap
-// or store write reads more of what a pane wrote than LineKept bytes.
+// So a text cut once is read as it was: a refusal the shim cut keeps the shim's count of the bytes
+// it cut, since the two cuts are one. Both ends are kept because an error says what failed at its
+// start and what to do at its end: the note workspace.RunCommand adds to a failed command, after
+// jj's standard error. Each place that reads such text into an error, or into the words of one,
+// goes through it, so no log line, error wrap or store write reads more of what a pane wrote than
+// LineKept bytes.
 func CutText(text string) string {
-	return redact.Ends(text, LineKept)
+	return shimwire.CutAnswerError(text)
 }
 
 // CutError is the error the daemon builds of text a process of the pane user wrote: its message

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
@@ -75,7 +74,6 @@ func TestTheStartRowBringsBackAClaimThatHoldsItsTaskWhenTheSlotComes(t *testing.
 					provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 					},
-					remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 				},
 			}
 

@@ -19,10 +19,10 @@ import (
 
 // workspaceActs is every act the outbox makes on a workspace of this daemon's host: a provision,
 // the preparation of the commits a reviewer's launch reads in the issue's shared clone, the
-// removal of a workspace and of a retired review clone, the read of why a workspace needs
-// provisioning, and the warm-up of a provisioned workspace's codegraph index. The daemon's own
-// are paneActs, built once at boot and handed to newOutbox; a test that builds the outbox by hand
-// puts a stand-in of its own in their place.
+// removal of a workspace, the read of why a workspace needs provisioning, and the warm-up of a
+// provisioned workspace's codegraph index. The daemon's own are paneActs, built once at boot and
+// handed to newOutbox; a test that builds the outbox by hand puts a stand-in of its own in their
+// place.
 //
 // A provision logs lines as it goes, and so does a review preparation or a removal as the pane
 // user (its wait for the shared clone's lock), which the act relays to log, the plain logger its
@@ -39,7 +39,6 @@ type workspaceActs interface {
 	Provision(ctx context.Context, request workspace.Request, token func(context.Context) (string, error), log paneuser.Lines) (workspace.Workspace, error)
 	PrepareReview(ctx context.Context, stateDir string, review reviewObjects, origin reviewOrigin, log paneuser.Lines) error
 	Remove(ctx context.Context, working workspace.Workspace, store sync.Locker, log paneuser.Lines) error
-	RemoveReview(ctx context.Context, dir string) error
 	Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error)
 	WarmCodegraphIndex(ctx context.Context, stateDir, dir string) error
 	CloneLockAcross(clone string) sync.Locker
@@ -193,14 +192,6 @@ func (ownActs) CloneLockAcross(clone string) sync.Locker {
 	return workspace.CloneLock(clone)
 }
 
-// RemoveReview takes the retired review clone at dir, one an earlier build kept for the issue's
-// reviewer, off this host (workspace.RemoveReviewClone), which the removal of its issue's
-// workspace does with the workspace. It holds nothing of the daemon's: no reviewer works in such
-// a clone any more. A directory that is not there is nothing to remove.
-func (ownActs) RemoveReview(_ context.Context, dir string) error {
-	return workspace.RemoveReviewClone(dir)
-}
-
 // Unprovisioned is why the workspace needs a provision before a launch works in it, or "" where
 // it needs none (workspace.Unprovisioned).
 func (a ownActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {
@@ -242,7 +233,7 @@ func (ownActs) WarmCodegraphIndex(_ context.Context, _, dir string) error {
 // daemon's, and the token travels on the one pipe between them, never in the helper's argv or
 // its environment. The directories above a clone and a workspace stay the daemon's to make,
 // which each provision makes before the helper runs (ensureLayout). A retired review clone is the
-// daemon's own, and its removal runs in this process (RemoveReview).
+// daemon's own, and the outbox removes it in this process (outbox.removeWorkspace).
 type paneUserActs struct {
 	// pane is the Unix user the panes run as, whose switch every act runs through.
 	pane *paneuser.Deployment
@@ -337,18 +328,6 @@ func (a paneUserActs) Remove(ctx context.Context, working workspace.Workspace, s
 // lock, and no thread of the daemon's waits on a file of the pane user's.
 func (paneUserActs) CloneLockAcross(string) sync.Locker {
 	return nil
-}
-
-// RemoveReview takes the retired review clone at dir, one an earlier build kept for the issue's
-// reviewer, off this host (workspace.RemoveReviewClone), which the removal of its issue's
-// workspace does with the workspace, in this process as ownActs.RemoveReview does. Every such
-// clone was made by a daemon of an earlier build as its own user, which ran with no pane user,
-// under `reviews`, which no row of the state directory's table hands to the pane user
-// (tmux.StateDirLayout): the pane user writes nothing there, so no pane can have left an entry of
-// its own for this removal to follow, and the clone and every file below it are the daemon's to
-// delete. A directory that is not there is nothing to remove.
-func (paneUserActs) RemoveReview(_ context.Context, dir string) error {
-	return workspace.RemoveReviewClone(dir)
 }
 
 // Unprovisioned is why the workspace needs a provision before a launch works in it, or "" where
@@ -450,15 +429,9 @@ func (a paneUserActs) WarmCodegraphIndex(ctx context.Context, stateDir, dir stri
 // Without a pane user they are made by os.MkdirAll alone, 0700 less the umask and nobody else's,
 // as the daemon has always made them, and neither mode nor group of one that stands is changed.
 func ensureLayout(located workspace.Workspace, modes paneuser.Modes) error {
-	return madeLayout(modes, filepath.Dir(filepath.Dir(located.Dir)), filepath.Dir(located.Dir), filepath.Dir(located.Clone))
-}
-
-// madeLayout makes each of dirs, in the order given, giving the ones it made the mode and group
-// a directory the pane user writes in takes and leaving the ones that stand as they are
-// (paneuser.Modes.MakeDirIfMissing). The order matters: a directory is made under the one above
-// it, which the row before it made.
-func madeLayout(modes paneuser.Modes, dirs ...string) error {
-	for _, dir := range dirs {
+	// The order matters: `workspaces/<owner>/<repo>/` is made under `workspaces/<owner>/`, so the
+	// latter is made first.
+	for _, dir := range []string{filepath.Dir(filepath.Dir(located.Dir)), filepath.Dir(located.Dir), filepath.Dir(located.Clone)} {
 		if err := modes.MakeDirIfMissing(dir, modes.SharedDir()); err != nil {
 			return fmt.Errorf("make the workspace layout directory %s: %w", dir, err)
 		}
@@ -851,7 +824,7 @@ func configureCloneCredentials(ctx context.Context, run workspace.Runner, stateD
 		if err != nil {
 			return fmt.Errorf("set the shared clone %s's git credential helper: %w", clone.Clone, err)
 		}
-		if changed && wrote != nil {
+		if changed {
 			wrote(clone.Clone)
 		}
 	}

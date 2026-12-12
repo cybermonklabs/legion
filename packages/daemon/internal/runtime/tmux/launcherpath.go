@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -65,6 +66,14 @@ func launchPath(panePath, launcher string) string {
 		}
 	}
 	return strings.Join(entries, string(filepath.ListSeparator))
+}
+
+// paneLaunchPath is the PATH r's launches give their panes (launchPath): the launcher directory
+// under r's state directory first, then the pane's own PATH, which is the operator's
+// `runtime.tmux.pane_env` PATH where they set one and the daemon's own as the pane environment
+// carries it where they set none.
+func (r *Runtime) paneLaunchPath() string {
+	return launchPath(cmp.Or(r.operatorEnv["PATH"], r.paneEnv["PATH"]), workerbin.LauncherDir(r.stateDir))
 }
 
 // shadowingTheWrappers is the parenthesis the refusal carries when a directory before the launcher

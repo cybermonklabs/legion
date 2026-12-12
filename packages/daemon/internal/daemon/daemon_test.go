@@ -127,8 +127,8 @@ func tmuxCheckEnviron(stateDir string, values map[string]string) []string {
 }
 
 // bootEnviron gives o the environment a boot of a tmux daemon on cfg needs where the test set
-// none (tmuxBootEnviron), and answers it: every run of a tmux daemon that does not go through
-// startDaemonLogging passes its overrides through here.
+// none (tmuxBootEnviron), and answers it: every run of a tmux daemon passes its overrides through
+// here, whether a test calls run or prepare itself or boots through startDaemonLogging.
 func bootEnviron(cfg config.Config, o overrides) overrides {
 	if o.environ == nil && cfg.Runtime.Name == "tmux" {
 		o.environ = tmuxBootEnviron(cfg.StateDir)
@@ -1475,10 +1475,9 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	}
 	// A tmux boot reads the daemon's PATH and refuses one that is not led by its launcher
 	// directory (readTmux, tmux.CheckLauncherFirst), so a run that sets no environment of its own
-	// is given the one such a boot needs. A test that sets one builds it from tmuxBootEnviron too.
-	if o.environ == nil && cfg.Runtime.Name == "tmux" {
-		o.environ = tmuxBootEnviron(cfg.StateDir)
-	}
+	// is given the one such a boot needs (bootEnviron). A test that sets one builds it from
+	// tmuxBootEnviron too.
+	o = bootEnviron(cfg, o)
 	if o.owedRest == 0 {
 		o.owedRest = testOwedPassRest
 	}

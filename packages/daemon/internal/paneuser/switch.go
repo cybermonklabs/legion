@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 // The ops a daemon sends through a Switch. Each is one act the daemon may no longer make in its
@@ -630,24 +631,14 @@ func NewSwitch(account Account, environ []string, sudo, legion string) (Switch, 
 	case !filepath.IsAbs(legion):
 		return nil, fmt.Errorf("the legion of a pane user switch is %q, which is no absolute path", legion)
 	}
-	path, ok := valueOf(environ, "PATH")
-	if !ok || path == "" {
+	// The last entry of PATH wins (shimwire.EnvValue), as it does for a process started with
+	// environ: a caller that appends a variable to a copy of its environment means the one it
+	// appended.
+	path := shimwire.EnvValue(environ, "PATH")
+	if path == "" {
 		return nil, errors.New("the pane user's environment names no PATH: every helper is told the PATH a pane gets, since sudo's secure_path replaces the one it inherits")
 	}
 	return &commandSwitch{account: account, environ: environ, path: path, sudo: sudo, legion: legion}, nil
-}
-
-// valueOf is the value of name in environ, the os.Environ() form, and whether it is there at
-// all. The last entry of a name wins, as it does everywhere this repository reads such a list
-// (the daemon's envValue, the tmux runtime's environValue): a caller that appends a variable to
-// a copy of its environment means the one it appended.
-func valueOf(environ []string, name string) (string, bool) {
-	for i := len(environ) - 1; i >= 0; i-- {
-		if found, value, ok := strings.Cut(environ[i], "="); ok && found == name {
-			return value, true
-		}
-	}
-	return "", false
 }
 
 // argv is the command one op runs: the helper through sudo, or the helper itself where this
@@ -1080,7 +1071,9 @@ var errLongLine = errors.New("the helper's line is longer than this daemon reads
 
 // readLine reads one line of a helper's output, without its newline, and the error that ended
 // the read: the end of the output, this call's own read deadline, or errLongLine. What a helper
-// wrote before ending without a newline is a line.
+// wrote before ending without a newline is a line. A line the reader's buffer holds whole is
+// answered where it stands in that buffer, valid until the next read, as the answer function's
+// line is (Switch); only a longer one is gathered into a slice of its own.
 func readLine(read *bufio.Reader) ([]byte, error) {
 	var line []byte
 	for {
@@ -1088,8 +1081,12 @@ func readLine(read *bufio.Reader) ([]byte, error) {
 		if len(line)+len(part) > LineBound {
 			return bytes.TrimRight(line, "\r\n"), errLongLine
 		}
+		whole := !errors.Is(err, bufio.ErrBufferFull)
+		if whole && line == nil {
+			return bytes.TrimRight(part, "\r\n"), err
+		}
 		line = append(line, part...)
-		if !errors.Is(err, bufio.ErrBufferFull) {
+		if whole {
 			return bytes.TrimRight(line, "\r\n"), err
 		}
 	}

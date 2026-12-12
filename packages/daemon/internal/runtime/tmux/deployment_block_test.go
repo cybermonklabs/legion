@@ -9,15 +9,16 @@ import (
 )
 
 // runtimeTmuxBlockExtract is the copy of the deployment guide's `runtime.tmux` table committed
-// beside this package: the heading of docs/deployment.md's section on that block, and the table
-// of every variable the runtime sets, empties or removes in a pane, in the guide's own bytes. The
-// rows are read here and never in the guide itself: a test that reads the guide puts the guide in
-// this job's filter — a declared read applies to every compiled source file of a run — and a
-// documentation edit would then start the whole daemon Go lane. This package's
+// in this package's testdata: the heading of docs/deployment.md's section on that block, and the
+// table of every variable the runtime sets, empties or removes in a pane, in the guide's own
+// bytes. It stands in testdata, which no image's build context holds, so an edit of it reaches no
+// worker image. The rows are read here and never in the guide itself: a test that reads the guide
+// puts the guide in this job's filter — a declared read applies to every compiled source file of a
+// run — and a documentation edit would then start the whole daemon Go lane. This package's
 // TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves holds the copy's rows to the
 // runtime's own lists; no test compares the copy with the guide, so the copy is changed in the
 // same commit as the guide's heading or table. The copy's header says the rest.
-const runtimeTmuxBlockExtract = "runtime_tmux_block_extract.txt"
+const runtimeTmuxBlockExtract = "testdata/runtime_tmux_block_extract.txt"
 
 // runtimeTmuxBlockHeading is the heading of the section the table stands under.
 const runtimeTmuxBlockHeading = "## The `runtime.tmux` block"
@@ -106,7 +107,7 @@ func TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves(t *testing.
 }
 
 // runtimeTmuxBlockRows is every row of the table under the block's heading, read out of
-// runtimeTmuxBlockExtract in this package's directory: the variable of the first cell and the act
+// runtimeTmuxBlockExtract in this package's testdata: the variable of the first cell and the act
 // of the second. A row whose act is none of the three, or whose reason is empty, fails by its
 // text.
 func runtimeTmuxBlockRows(t *testing.T) map[blockVariable]bool {

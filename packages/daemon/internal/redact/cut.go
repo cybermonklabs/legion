@@ -42,6 +42,16 @@ func Bytes(text string, n int) (kept string, cut bool) {
 	return headOf(text, n), len(text) > n
 }
 
+// Head is Bytes' cut of text, and how many bytes of what URLCredentials leaves of text it does
+// not keep, 0 when it keeps them all. The count is of the rule's text, not of text: the rule can
+// make a text longer, so a count against text could be none, or less than none, for a text Head
+// does not keep whole. The rule reads text once, as Bytes reads it.
+func Head(text string, n int) (kept string, cut int) {
+	text = URLCredentials(text)
+	kept = headOf(text, n)
+	return kept, len(text) - len(kept)
+}
+
 // headOf is Bytes' cut of text, which the rule has read: text where it is n bytes or fewer, and
 // otherwise its first n bytes, the end moved back as Bytes says.
 func headOf(text string, n int) string {

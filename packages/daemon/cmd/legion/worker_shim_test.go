@@ -136,23 +136,7 @@ func TestWorkerShimBridgesTheChildAndExitsWithItsStatus(t *testing.T) {
 	seen := filepath.Join(dir, "seen")
 
 	daemon := make(chan error, 1)
-	go func() {
-		daemon <- func() error {
-			conn, err := ln.Accept()
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			line, err := shimwire.NewReader(conn).ReadLine()
-			if err != nil {
-				return err
-			}
-			if frame, err := shimwire.Decode(line); err != nil || frame != (shimwire.Hello2{BootToken: "boot-token", ModelTotals: true}) {
-				return errors.New("the first frame was " + string(line))
-			}
-			return shimwire.NewWriter(conn).WriteFrame(shimwire.HelloAck{})
-		}()
-	}()
+	go func() { daemon <- acceptShimHello(ln, "boot-token") }()
 
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"legion", "worker-shim",

@@ -21,7 +21,7 @@ import (
 // puts it right, and the boot re-owns nothing itself. The same state directory boots with no pane
 // user, where every clone is the daemon's own as it always was. A retired review clone under
 // `reviews` is no part of it: the daemon removes one in its own process under either mode
-// (paneUserActs.RemoveReview), so the last row boots under the pane user with one left there.
+// (outbox.removeWorkspace), so the last row boots under the pane user with one left there.
 func TestABootRefusesAWorkspaceTheDaemonOwnsUnderAPaneUser(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")

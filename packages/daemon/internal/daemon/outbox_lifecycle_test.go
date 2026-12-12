@@ -6,7 +6,6 @@ import (
 	"errors"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -73,7 +72,6 @@ func TestAnEarlierGenerationsSuperviseRowNeverActsOnTheNextGeneration(t *testing
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{}, nil
 			},
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		},
 	}
 
@@ -1271,7 +1269,6 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 					provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 						return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 					},
-					remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 				},
 				beforeStartTask: func(context.Context, record.OutboxRow, record.SuperviseRequest) {
 					handedOver = true

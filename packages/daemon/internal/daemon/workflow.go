@@ -117,9 +117,10 @@ type workflowRuntime struct {
 	dispatchProject string
 	stateDir        string
 	log             *slog.Logger
-	// acts is the acts boot chose (newPaneActs), whose reader of the shared clones the backfill
-	// reads the repositories' spellings through (paneActs.SharedClones): under a pane user that
-	// user's helper owns every shared clone and may have left an entry of its own among them.
+	// acts is the acts boot chose (newPaneActs): the outbox makes its workspace acts through them
+	// (newOutbox), and the backfill reads the repositories' spellings through their reader of the
+	// shared clones (paneActs.SharedClones): under a pane user that user's helper owns every shared
+	// clone and may have left an entry of its own among them.
 	acts paneActs
 	// conn is the Envoy NATS connection. It is written only on run's own goroutine while the
 	// daemon boots, once per connect attempt: connect runs there, inside bootprobe.Run, which
@@ -842,8 +843,8 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 // appCalls are the start's App-call bounds (overrides.appCalls): nil, in production, is
 // productionAppCalls.
 //
-// acts is the acts boot chose for this host's workspaces (plan.paneActs), through which the
-// backfill reads the shared clones.
+// acts is the acts boot chose for this host's workspaces (plan.paneActs), which the outbox makes
+// its workspace acts through and through which the backfill reads the shared clones.
 func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
@@ -2889,9 +2890,9 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 	return first
 }
 
-func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, acts workspaceActs, controllerLaunched bool) *outbox {
+func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
-		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, acts, controllerLaunched, w.log)
+		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	return runner
 }
@@ -2921,7 +2922,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
-		supervision.plan.paneActs, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
+		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks

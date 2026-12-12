@@ -3308,7 +3308,6 @@ func (outboxTokens) InstalledOwners(context.Context, appauth.AppRole) ([]string,
 type outboxActs struct {
 	provision     func(context.Context, workspace.Request) (workspace.Workspace, error)
 	remove        func(context.Context, workspace.Workspace, sync.Locker) error
-	removeReview  func(context.Context, string) error
 	unprovisioned func(context.Context, workspace.Workspace) (string, error)
 }
 
@@ -3331,13 +3330,6 @@ func (a outboxActs) Remove(ctx context.Context, working workspace.Workspace, sto
 		return nil
 	}
 	return a.remove(ctx, working, store)
-}
-
-func (a outboxActs) RemoveReview(ctx context.Context, dir string) error {
-	if a.removeReview == nil {
-		return nil
-	}
-	return a.removeReview(ctx, dir)
 }
 
 func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspace) (string, error) {

@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -122,7 +121,6 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 			provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
 			},
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		},
 	}
 	return r

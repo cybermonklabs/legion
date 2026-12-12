@@ -410,9 +410,9 @@ roles: {checker: {type: testing, prompt_file: checker.md}}
 	rt := newComposingRuntime(t)
 	logs := &testlog.Buffer{}
 	log := slog.New(slog.NewJSONHandler(logs, nil))
-	o := fakeRuntime(rt, &built{})
-	// A tmux boot requires a launcher-first PATH. Keep TestMain's explicit gh alongside it.
-	o.environ = tmuxBootEnviron(cfg.StateDir)
+	// A tmux boot requires a launcher-first PATH (bootEnviron). Keep TestMain's explicit gh
+	// alongside it.
+	o := bootEnviron(cfg, fakeRuntime(rt, &built{}))
 	p, err := prepare(cfg, log, o)
 	if err != nil {
 		t.Fatalf("prepare: %v", err)

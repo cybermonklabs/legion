@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -118,7 +117,6 @@ func newChildArchitectRig(t *testing.T) *childArchitectRig {
 				provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
 				},
-				remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 			},
 		},
 	}

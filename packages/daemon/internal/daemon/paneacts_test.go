@@ -132,20 +132,6 @@ func (r *paneUserRig) review() reviewObjects {
 	return reviewObjects{located: r.workspace, git: r.tools["git"], base: strings.Repeat("b", 40), head: strings.Repeat("a", 40), store: &sync.Mutex{}}
 }
 
-// retiredReviewClone is a retired review clone of the rig's issue where workspace.ReviewLocation
-// names it, as a build before the shared review kept it, with its `.jj`.
-func (r *paneUserRig) retiredReviewClone(t *testing.T) string {
-	t.Helper()
-	review, err := workspace.ReviewLocation(r.stateDir, acmeWidgets, "DEMO-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(review, ".jj"), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	return review
-}
-
 // held fails t unless the switch took exactly ops and no tool ran in this process.
 func (r *paneUserRig) held(t *testing.T, ops ...string) {
 	t.Helper()
@@ -195,32 +181,6 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		}
 		if took := here.host.took(); len(took) != 0 {
 			t.Errorf("the review preparation of a daemon with no pane user went through the switch as %q", took)
-		}
-	})
-
-	// A retired review clone is the daemon's own under either mode, kept by a build before the
-	// shared review under a `reviews` the pane user never writes, so its removal is the one act on
-	// a workspace of this host that runs in the daemon's process under a pane user too.
-	t.Run("the outbox removes a retired review clone with the workspace", func(t *testing.T) {
-		t.Parallel()
-		for _, row := range []struct {
-			name string
-			acts func(rig *paneUserRig) paneActs
-		}{
-			{"under a pane user", func(rig *paneUserRig) paneActs { return rig.acts }},
-			{"with no pane user", func(rig *paneUserRig) paneActs { return newPaneActs(nil, rig.tools, "") }},
-		} {
-			rig := newPaneUserRig(t)
-			gone := rig.retiredReviewClone(t)
-			if err := row.acts(rig).RemoveReview(ctx, gone); err != nil {
-				t.Fatalf("the retired review clone's removal %s: %v", row.name, err)
-			}
-			if _, err := os.Lstat(gone); !os.IsNotExist(err) {
-				t.Errorf("%s is still there after the removal %s: %v", gone, row.name, err)
-			}
-			if took := rig.host.took(); len(took) != 0 {
-				t.Errorf("the retired review clone's removal %s went through the switch as %q", row.name, took)
-			}
 		}
 	})
 

@@ -2762,8 +2762,8 @@ func paneUsersSharedClones(stateDir string, passed func(path, why string)) []wor
 // helper may not write, so its first provision would fail halfway through a repository's clone. A
 // deployment that names no pane user is told nothing here: every clone is the daemon's own, as it
 // always was. A retired review clone an earlier build kept under `reviews` is no part of it: the
-// daemon removes it in its own process under either mode (paneUserActs.RemoveReview), and the
-// pane user writes nothing there.
+// daemon removes it in its own process under either mode (outbox.removeWorkspace), and the pane
+// user writes nothing there.
 //
 // readTmux makes it, so the boot and `legion config check` refuse the same state from the same
 // read. The pane user writes the directories these stand in, so a pane may put a symlink, a file

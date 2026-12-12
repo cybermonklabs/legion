@@ -7576,13 +7576,16 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 		return fmt.Errorf("remove workspace for %s: %w", row.Issue, err)
 	}
 	// Remove a retired review clone under the same lock as the issue workspace. Such a clone is
-	// the daemon's own under either mode, so its removal runs in this process
-	// (paneActs.RemoveReview).
+	// the daemon's own under either mode, so its removal runs in this process: a daemon of an
+	// earlier build made it as its own user, with no pane user, under `reviews`, which no row of
+	// the state directory's table hands to the pane user (tmux.StateDirLayout). The pane user
+	// writes nothing there, so no pane can have left an entry of its own for this removal to
+	// follow. A directory that is not there is nothing to remove.
 	review, err := workspace.ReviewLocation(r.stateDir, repo, row.Issue)
 	if err != nil {
 		return fmt.Errorf("locate the review clone of %s: %w", row.Issue, err)
 	}
-	if err := r.acts.RemoveReview(ctx, review); err != nil {
+	if err := workspace.RemoveReviewClone(review); err != nil {
 		return fmt.Errorf("remove the review clone of %s: %w", row.Issue, err)
 	}
 	return nil

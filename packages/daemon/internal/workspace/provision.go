@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -240,10 +239,10 @@ func CheckedOut(ctx context.Context, run Runner, workspace Workspace) (bool, err
 // so the whole read runs in that user's helper (`legion worker-shim host workspace`) and answers
 // this one word (the daemon's outbox.unprovisioned).
 func Unprovisioned(ctx context.Context, run Runner, workspace Workspace) (string, error) {
-	if _, err := os.Stat(workspace.Dir); errors.Is(err, fs.ErrNotExist) {
-		return "missing", nil
-	} else if err != nil {
+	if exists, err := pathExists(workspace.Dir); err != nil {
 		return "", fmt.Errorf("read the workspace %s: %w", workspace.Dir, err)
+	} else if !exists {
+		return "missing", nil
 	}
 	whole, err := CheckedOut(ctx, run, workspace)
 	if err != nil {

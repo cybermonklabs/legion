@@ -658,10 +658,10 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	// The pane's PATH is the launcher directory first, then the pane's own PATH — the operator's
 	// own pane variable (`runtime.tmux.pane_env`) where that names one, else the daemon's own as
-	// the pane environment carries it — with the launcher directory removed (launchPath). The
+	// the pane environment carries it — with the launcher directory removed (paneLaunchPath). The
 	// operator leads the PATH they write with that directory, and boot refuses one that does not,
 	// the pane variable's included (daemon's readTmux, CheckLauncherFirst).
-	path := launchPath(cmp.Or(r.operatorEnv["PATH"], r.paneEnv["PATH"]), workerbin.LauncherDir(r.stateDir))
+	path := r.paneLaunchPath()
 	inner, backendPairs, err := launcher.Launch(spec, Host{StateDir: r.stateDir, Legion: r.legion, Modes: r.pane.Modes()}, promptFile)
 	if err != nil {
 		return runtime.Locator{}, err

@@ -20,25 +20,9 @@ import (
 // symlink leads.
 func TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		// swapped is the name under the state directory the pane user puts its symlink at, and
-		// layout makes the layout the provision would make.
-		swapped string
-		layout  func(t *testing.T, stateDir string, modes paneuser.Modes) error
-	}{
-		{
-			name:    filepath.Join("workspaces", "acme"),
-			swapped: filepath.Join("workspaces", "acme"),
-			layout:  layoutAboveTheWorkspace,
-		},
-		{
-			name:    filepath.Join("repos", "github.com"),
-			swapped: filepath.Join("repos", "github.com"),
-			layout:  layoutAboveTheWorkspace,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	// Each is the name under the state directory the pane user puts its symlink at.
+	for _, name := range []string{filepath.Join("workspaces", "acme"), filepath.Join("repos", "github.com")} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			// The pane user's group is this process's own: a process may give a path only to a
 			// group it is in, and this pod has one user.
@@ -56,7 +40,7 @@ func TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 			}
 			// What the pane user does with a name in a directory it writes: the name the daemon
 			// made, gone, and a symlink of its own there in its place.
-			swapped := filepath.Join(stateDir, tc.swapped)
+			swapped := filepath.Join(stateDir, name)
 			if err := os.RemoveAll(swapped); err != nil {
 				t.Fatal(err)
 			}
@@ -65,7 +49,7 @@ func TestTheWorkspaceLayoutIsMadeNowhereAPaneUsersSymlinkLeadsTo(t *testing.T) {
 			}
 
 			// Whether the provision refuses or goes on is the daemon's to decide.
-			_ = tc.layout(t, stateDir, modes)
+			_ = layoutAboveTheWorkspace(t, stateDir, modes)
 
 			left, err := os.ReadDir(daemons)
 			if err != nil {

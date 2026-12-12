@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -138,7 +137,6 @@ func newNewsPathRig(t *testing.T, approved int, members ...pathMember) *newsPath
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + r.root}, nil
 			},
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		},
 	}
 	return r

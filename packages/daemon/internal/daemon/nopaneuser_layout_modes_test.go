@@ -25,17 +25,16 @@ func TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft(t *test
 	for _, row := range []struct {
 		name string
 		dir  func(t *testing.T, stateDir string) string
-		make func(t *testing.T, stateDir string) error
 	}{
 		{"workspaces/<owner>", func(t *testing.T, stateDir string) string {
 			return filepath.Dir(filepath.Dir(workspaceOf(t, stateDir, repo, issue).Dir))
-		}, provisionLayout(repo, issue)},
+		}},
 		{"workspaces/<owner>/<repo>", func(t *testing.T, stateDir string) string {
 			return filepath.Dir(workspaceOf(t, stateDir, repo, issue).Dir)
-		}, provisionLayout(repo, issue)},
+		}},
 		{"repos/github.com/<owner>", func(t *testing.T, stateDir string) string {
 			return filepath.Dir(workspaceOf(t, stateDir, repo, issue).Clone)
-		}, provisionLayout(repo, issue)},
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			for _, stood := range []struct {
@@ -56,7 +55,8 @@ func TestWithNoPaneUserTheWorkspaceLayoutKeepsTheModeItsWriterAlwaysLeft(t *test
 							t.Fatal(err)
 						}
 					}
-					if err := row.make(t, stateDir); err != nil {
+					// The layout as a provision with no pane user makes it (ownActs.Provision).
+					if err := ensureLayout(workspaceOf(t, stateDir, repo, issue), paneuser.Modes{}); err != nil {
 						t.Fatalf("make the layout with no pane user: %v", err)
 					}
 					info, err := os.Stat(dir)
@@ -80,12 +80,4 @@ func workspaceOf(t *testing.T, stateDir string, repo ghrepo.Repository, issue st
 		t.Fatal(err)
 	}
 	return working
-}
-
-// provisionLayout makes the layout above the issue's clone and workspace as a provision with no
-// pane user makes it (ownActs.Provision).
-func provisionLayout(repo ghrepo.Repository, issue string) func(*testing.T, string) error {
-	return func(t *testing.T, stateDir string) error {
-		return ensureLayout(workspaceOf(t, stateDir, repo, issue), paneuser.Modes{})
-	}
 }

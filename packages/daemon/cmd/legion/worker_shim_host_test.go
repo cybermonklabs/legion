@@ -444,13 +444,7 @@ func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 	}
 
 	var answer paneuser.RunAnswer
-	lines := h.answers()
-	if code, said := h.ended(); code != 0 || len(lines) != 1 {
-		t.Fatalf("the helper exited %d with the lines %q and the standard error %q, want 0 and one line", code, lines, said)
-	}
-	if err := json.Unmarshal([]byte(lines[0]), &answer); err != nil {
-		t.Fatalf("read the answer %q: %v", lines[0], err)
-	}
+	oneAnswer(t, h, &answer)
 	if answer.Exit != -1 || !strings.Contains(answer.Error, "process group was ended") {
 		t.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
 	}

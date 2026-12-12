@@ -119,7 +119,6 @@ func newNewsReconcileRig(t *testing.T) *newsReconcileRig {
 			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + reconcileRoot}, nil
 			},
-			remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 		},
 	}
 	openTree(t, pool, "LEGION", reconcileRoot)

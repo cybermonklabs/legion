@@ -101,8 +101,7 @@ func TestBootRefusesAPrivateNameRuleFileItCannotUse(t *testing.T) {
 				cfg.PrivateNameRulesNamedBy = named
 				want := strings.NewReplacer("{named}", named, "{file}", cfg.PrivateNameRulesFile).Replace(tc.want)
 				var logged testlog.Buffer
-				o := fakeRuntime(fake.NewRuntime(), &built{})
-				o.environ = tmuxBootEnviron(cfg.StateDir)
+				o := bootEnviron(cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
 				err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), o)
 

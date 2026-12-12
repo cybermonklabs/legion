@@ -198,6 +198,30 @@ func TestBytesHoldsEveryBoundary(t *testing.T) {
 	}
 }
 
+// Head keeps what Bytes keeps of the same text and counts the bytes of the rule's text it left
+// out, which is none exactly where Bytes says it did not cut: at every boundary Bytes holds, and
+// for a text within the bound that the rule makes longer than the bound.
+func TestHeadKeepsWhatBytesKeepsAndCountsWhatItLeftOfTheRulesText(t *testing.T) {
+	const (
+		bound = 128
+		span  = 8
+	)
+	cases := append(bytesBoundaryCases(bound, span), bytesBoundaryCase{
+		name: "a URL the rule makes longer than the bound",
+		text: strings.Repeat("a", bound-12) + " https://u@h",
+	})
+	for _, edge := range cases {
+		t.Run(edge.name, func(t *testing.T) {
+			want, wantCut := Bytes(edge.text, bound)
+			got, cut := Head(edge.text, bound)
+			if got != want || cut != len(URLCredentials(edge.text))-len(want) || (cut > 0) != wantCut {
+				t.Fatalf("Head of %s = %q, %d; want Bytes' %q and the %d bytes of the rule's text it left out (cut %t)",
+					edge.name, got, cut, want, len(URLCredentials(edge.text))-len(want), wantCut)
+			}
+		})
+	}
+}
+
 type bytesBoundaryCase struct {
 	name string
 	text string

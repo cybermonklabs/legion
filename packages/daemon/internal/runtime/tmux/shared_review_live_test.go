@@ -11,7 +11,6 @@ package tmux
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -199,19 +198,12 @@ func (p *sharedReviewProof) spec(head string) runtime.SpawnSpec {
 	return spec
 }
 
-// panePath is the PATH rt, a runtime of the rig, gives a reviewer's pane (launchPath): the
-// launcher directory, then the rig's `runtime.tmux.pane_env` PATH (rig.newRuntime), which the
-// reviewer-git-filter control gives its filter's directory right behind the launcher directory.
-// The launcher directory's wrappers are installed over it, so the git wrapper runs the first git
-// that PATH holds after them, as the pane's own does.
-func (p *sharedReviewProof) panePath(rt *Runtime) string {
-	return launchPath(cmp.Or(rt.operatorEnv["PATH"], rt.paneEnv["PATH"]), workerbin.LauncherDir(p.r.stateDir))
-}
-
 func (p *sharedReviewProof) spawn() (sharedReviewLaunch, runtime.Locator, claim.RegisterRequest) {
 	p.t.Helper()
 	spec := p.spec(p.head)
-	if err := workerbin.Install(p.r.stateDir, p.r.legion, p.panePath(p.r.rt), paneuser.Modes{}); err != nil {
+	// The launcher directory's wrappers are installed over the PATH the reviewer's pane gets, so
+	// the git wrapper runs the first git that PATH holds after them, as the pane's own does.
+	if err := workerbin.Install(p.r.stateDir, p.r.legion, p.r.rt.paneLaunchPath(), paneuser.Modes{}); err != nil {
 		p.t.Fatal(err)
 	}
 	loc, err := p.r.rt.Spawn(testwait.Context(p.t), spec)
@@ -440,7 +432,7 @@ func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded
 	x, w := physicalDir(t, x), physicalDir(t, p.ws.Dir)
 	id := newSessionID(t)
 	recorder := p.r.newRuntime(realOmp(omp, recordSession(x, id)))
-	if err := workerbin.Install(p.r.stateDir, p.r.legion, p.panePath(recorder), paneuser.Modes{}); err != nil {
+	if err := workerbin.Install(p.r.stateDir, p.r.legion, recorder.paneLaunchPath(), paneuser.Modes{}); err != nil {
 		t.Fatal(err)
 	}
 	loc, err := recorder.Spawn(testwait.Context(t), spec)
