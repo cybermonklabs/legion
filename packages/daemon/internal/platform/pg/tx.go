@@ -2,6 +2,7 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -28,7 +29,8 @@ type Tx interface {
 	Savepoint(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error
 	// Class is the connection class the transaction counts in.
 	Class() Class
-	// ReadOnly reports whether the transaction began READ ONLY.
+	// ReadOnly reports whether a recognized transaction began READ ONLY. An unrecognized raw
+	// transaction refuses all operations and reports false.
 	ReadOnly() bool
 }
 
@@ -99,27 +101,36 @@ func (b begins) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 // PG is the pool b begins on.
 func (b begins) PG() *Pool { return b.pool }
 
-// FromRaw is the typed transaction over tx, a transaction an old opener of the store began, counted
-// in class. It opens nothing and sends nothing of its own: it only gives the typed API over tx, in
-// one direction. It is read-only where tx began READ ONLY on this layer's pool; a transaction of
-// another pool (a test's pgx pool) it treats as read-write, and the server refuses its writes if it
-// is not. The last pull request of INFRA-8411 deletes it, with the old openers.
+// ErrUnrecognizedRawTx refuses a raw transaction whose access mode this layer cannot know.
+var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not opened by this layer")
+
+// FromRaw is the typed transaction over tx, a transaction an old opener of the store began,
+// counted in class. It opens nothing and sends nothing of its own. Only a transaction opened by
+// this layer records its access mode; an unrecognized or nil raw transaction refuses every
+// statement and savepoint with ErrUnrecognizedRawTx before sending anything. The last pull
+// request of INFRA-8411 deletes it, with the old openers.
 func FromRaw(tx pgx.Tx, class Class) Tx {
 	own, ok := tx.(*storeTx)
-	return &typedTx{raw: tx, class: class, readOnly: ok && own.readOnly}
+	if !ok || own == nil {
+		return &typedTx{class: class, unrecognized: true}
+	}
+	return &typedTx{raw: tx, class: class, readOnly: own.readOnly}
 }
 
 // typedTx is Tx over a pgx transaction of this layer.
 type typedTx struct {
-	raw      pgx.Tx
-	class    Class
-	readOnly bool
+	raw          pgx.Tx
+	class        Class
+	readOnly     bool
+	unrecognized bool
 }
 
 // admit refuses s before it is sent: a statement of no class, a refusal its constructor found
 // (Lock), and in a read-only transaction a Write.
 func (t *typedTx) admit(s Statement) error {
 	switch {
+	case t.unrecognized:
+		return ErrUnrecognizedRawTx
 	case s.kind == 0:
 		return errNoClass
 	case s.err != nil:
@@ -156,6 +167,8 @@ func (t *typedTx) QueryRow(ctx context.Context, s Statement) Row {
 
 func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
 	switch {
+	case t.unrecognized:
+		return errBatch{err: ErrUnrecognizedRawTx}
 	case b.err != nil:
 		return errBatch{err: b.err}
 	case t.readOnly && b.write:
@@ -165,6 +178,9 @@ func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
 }
 
 func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []string, src CopyFromSource) (int64, error) {
+	if t.unrecognized {
+		return 0, ErrUnrecognizedRawTx
+	}
 	if t.readOnly {
 		return 0, fmt.Errorf("%w: %s", ErrStatementClass, KindCopy)
 	}
@@ -172,6 +188,9 @@ func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []stri
 }
 
 func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error {
+	if t.unrecognized {
+		return ErrUnrecognizedRawTx
+	}
 	scope := scopeOf(ctx)
 	if scope != nil && !scope.writing.Load() {
 		scope = nil

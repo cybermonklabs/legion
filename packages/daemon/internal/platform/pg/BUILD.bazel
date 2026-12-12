@@ -44,6 +44,7 @@ go_test(
         "commit_guard_test.go",
         "commit_test.go",
         "distinct_test.go",
+        "from_raw_test.go",
         "guard_test.go",
         "keys_test.go",
         "lock_boundary_test.go",
