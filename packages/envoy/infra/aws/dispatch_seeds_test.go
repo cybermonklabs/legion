@@ -78,7 +78,7 @@ func dispatchSeedRows() []seedRow[envoyaws.DispatchArgs] {
 			return v
 		}},
 		str("vpcId", func(a *A, v string) { a.VpcId = pulumi.String(v) }, "vpc-"+lowerSeed, "vpc-other"),
-		str("subnetIds[1]", func(a *A, v string) { a.SubnetIds = pulumi.ToStringArray([]string{"subnet-a", v}) }, "subnet-"+lowerSeed, "subnet-other"),
+		str("subnetIds[1]", func(a *A, v string) { a.SubnetIds = subnetList("subnet-a", v) }, "subnet-"+lowerSeed, "subnet-other"),
 		str("peers[0].key", func(a *A, v string) { a.Peers[0].Key = v }, lowerSeed, "other-peer"),
 		str("peers[0].securityGroupId", func(a *A, v string) { a.Peers[0].SecurityGroupId = pulumi.String(v) }, "sg-"+lowerSeed, "sg-other"),
 		str("peers[0].ingressLogicalName", func(a *A, v string) { a.Peers[0].IngressLogicalName = v }, "ingress-"+lowerSeed, "other-ingress"),

@@ -20,7 +20,8 @@ import (
 var downloadURL = "https://github.com/cybermonklabs/legion/releases/download/envoy-infra-v${VERSION}"
 
 // New returns the envoy-infra provider serving every component the plugin registers, refusing a
-// fractional number in any integer input before a component decodes it (refuseFractionalIntegers).
+// fractional number in any integer input before a component decodes it (refuseFractionalIntegers),
+// and taking a known-length list sent as one output of the whole list (spreadKnownLists).
 func New() (p.Provider, error) {
 	prov, err := infer.NewProviderBuilder().
 		WithNamespace("sjawhar").
@@ -44,5 +45,5 @@ func New() (p.Provider, error) {
 	if err != nil {
 		return p.Provider{}, err
 	}
-	return refuseFractionalIntegers(prov), nil
+	return refuseFractionalIntegers(spreadKnownLists(prov)), nil
 }

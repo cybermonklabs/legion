@@ -69,6 +69,7 @@ go_library(
 go_test(
     name = "aws_test",
     srcs = [
+        "defaults_wired_test.go",
         "dispatch_defaults_test.go",
         "dispatch_oracle_test.go",
         "dispatch_seeds_test.go",

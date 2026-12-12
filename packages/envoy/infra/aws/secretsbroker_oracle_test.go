@@ -98,7 +98,7 @@ func brokerArgsFromValues(t *testing.T) (*envoyaws.SecretsBrokerArgs, *oracleVal
 		KeyUserRoleArns:     keyUsers,
 		KeyUserAccessTag:    &envoyaws.SecretsBrokerAccessTagArgs{Key: tag["key"].(string), Value: tag["value"].(string)},
 		VpcId:               pulumi.String(v.str(t, "refs.get.vpc_id")),
-		SubnetIds:           pulumi.ToStringArray(v.strs(t, "refs.get_list.private_subnet_ids")),
+		SubnetIds:           subnetList(v.strs(t, "refs.get_list.private_subnet_ids")...),
 		VpcCidr:             pulumi.String(v.str(t, "refs.get_literal.vpc_cidr")),
 		Peers: []envoyaws.DispatchPeerArgs{{
 			Key: "envoy-listener", SecurityGroupId: pulumi.String(v.str(t, "refs.get.envoy_listener_sg_id")), Port: 9020,

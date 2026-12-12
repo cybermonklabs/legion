@@ -302,7 +302,7 @@ func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
 	_, err := fmt.Sscan(v.str(t, "config.albRulePriority"), &priority)
 	require.NoError(t, err)
 	args.Listener.RulePriority = priority
-	args.SubnetIds = pulumi.ToStringArray(v.strs(t, "refs.get_list.private_subnet_ids"))
+	args.SubnetIds = subnetList(v.strs(t, "refs.get_list.private_subnet_ids")...)
 	return dispatchOracleCase{args: args, values: v}
 }
 

@@ -3499,6 +3499,10 @@ makes its own network, security group, ECS cluster, IAM roles and private DNS na
 listener its API token and alarm topic. Name a piece, and the component uses yours and makes none.
 A program usually runs both, the listener connecting to the NATS service's `internalUrl` and taking
 the NATS service's network from its outputs, as the [Python example](#python-example) does.
+[`aws:Dispatch`](#awsdispatch) and [`aws:SecretsBroker`](#awssecretsbroker) take that network the
+same way, on the tailnet too, so the four share one VPC: `internalUrl` is a name in the NATS
+service's private namespace, which answers only inside its VPC, so Dispatch reaches NATS and the
+listener only from there.
 
 What each component does with an input you leave out:
 
@@ -3818,13 +3822,22 @@ envoy-infra:aws:NatsService resource 'example-nats' has a problem: failed to cop
 `subnetIds` is a list of inputs, not an input of a list: each subnet ID may be an output, but the
 list itself must be known when the program runs, since each component counts the subnets to name
 their mount targets and place the service. The generated SDK accepts one output for the whole
-list, such as `subnet_ids=vpc.private_subnet_ids`, and the plugin refuses it:
+list, such as `subnet_ids=vpc.private_subnet_ids`; `aws:NatsService` and `aws:WebhookListener`
+refuse it:
 
 ```text
 copying input "subnetIds": expected destination type to implement pulumi.Input or pulumi.Output, got []pulumi.StringInput
 ```
 
-Pass a list with one entry per subnet, each entry a subnet's ID or its output.
+Pass a list with one entry per subnet, each entry a subnet's ID or its output. `aws:Dispatch` and
+`aws:SecretsBroker` also take one output for the whole list while it is known when the program
+runs, as a stack reference's list is, and give each entry the list's dependencies and secrecy. One
+not known until the update, as a list a resource the same update creates outputs under preview,
+they refuse naming `subnetIds`:
+
+```text
+envoy-infra:aws:Dispatch dispatch: subnetIds is a list not known until the update, so the component cannot count the entries it registers one resource for: pass one entry per subnet, each a subnet's ID or its output
+```
 
 ### Secrets
 
@@ -3956,21 +3969,29 @@ values and the `*.internal.example` hosts stand for your own.
 
 The NATS service makes its network, group, cluster, roles and namespace; the listener, serving no
 webhook, takes the NATS service's network, cluster and namespace from its outputs and makes its own
-group, roles, API token and alarm topic:
+group, roles, API token and alarm topic. Dispatch and the secrets broker, each served on the
+tailnet, take the same network, so there is one VPC; Dispatch takes its Envoy from the pair's
+outputs, and `peers` opens NATS's and the listener's groups to its task on their ports:
 
 ```python
 import pulumi
 import pulumi_aws as aws
+import pulumi_command as command
 import pulumi_random as random
 import sjawhar_envoy_infra as envoy_infra
 
 region = pulumi.Config("aws").require("region")
 
 # Configure this provider as your default aws provider is configured. The listener makes its API
-# token with the random provider.
+# token with the random provider; Dispatch and the broker run their bootstraps with the command
+# provider.
 aws_provider = aws.Provider("envoy-aws", region=region)
+command_provider = command.Provider("envoy-command")
 random_provider = random.Provider("envoy-random")
-components = pulumi.ResourceOptions(providers=[aws_provider, random_provider])
+components = pulumi.ResourceOptions(providers=[aws_provider, command_provider, random_provider])
+# A secret's full ARN, with the six characters Secrets Manager adds: a role the component makes
+# may read exactly the ARN it is given, and a partial ARN matches no secret.
+tailnet_oauth = f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth-AbCdEf"
 
 nats = envoy_infra.aws.NatsService(
     "example-nats",
@@ -3978,9 +3999,7 @@ nats = envoy_infra.aws.NatsService(
     tailscale_image="example.registry/tailscale@sha256:<digest>",
     tailnet_hostname="example-bus",
     tailnet_tags=["tag:example-bus"],
-    # A secret's full ARN, with the six characters Secrets Manager adds: a role the component makes
-    # may read exactly the ARN it is given, and a partial ARN matches no secret.
-    tailnet_client_secret_arn=f"arn:aws:secretsmanager:{region}:000000000000:secret:example/envoy/tailnet-oauth-AbCdEf",
+    tailnet_client_secret_arn=tailnet_oauth,
     opts=components,
 )
 
@@ -3999,15 +4018,61 @@ listener = envoy_infra.aws.WebhookListener(
     opts=components,
 )
 
+# One entry per subnet: each component counts them.
+subnet_ids = [nats.subnet_ids[0], nats.subnet_ids[1]]
+
+dispatch = envoy_infra.aws.Dispatch(
+    "example-dispatch",
+    image="example.registry/envoy@sha256:<digest>",
+    nats_url=nats.internal_url,
+    envoy_url=listener.internal_url,
+    envoy_api_token_secret_arn=listener.api_token_secret_arn,
+    tailnet=envoy_infra.aws.DispatchTailnetArgs(
+        image="example.registry/tailscale@sha256:<digest>",
+        client_secret_arn=tailnet_oauth,
+        tags=["tag:example-dispatch"],
+        hostname="example-dispatch",
+        dns_name="example-dispatch.example-tailnet.ts.net",
+    ),
+    vpc_id=nats.vpc_id,
+    subnet_ids=subnet_ids,
+    peers=[
+        envoy_infra.aws.DispatchPeerArgs(key="nats", security_group_id=nats.security_group_id, port=4222),
+        envoy_infra.aws.DispatchPeerArgs(key="envoy-listener", security_group_id=listener.security_group_id, port=9020),
+    ],
+    opts=components,
+)
+
+broker = envoy_infra.aws.SecretsBroker(
+    "example-secrets",
+    image="example.registry/envoy@sha256:<digest>",
+    tailnet=envoy_infra.aws.SecretsBrokerTailnetArgs(
+        image="example.registry/tailscale@sha256:<digest>",
+        client_secret_arn=tailnet_oauth,
+        tags=["tag:example-secrets"],
+        hostname="example-secrets",
+        dns_name="example-secrets.example-tailnet.ts.net",
+    ),
+    vpc_id=nats.vpc_id,
+    subnet_ids=subnet_ids,
+    opts=components,
+)
+
 pulumi.export("natsUrl", nats.internal_url)
 pulumi.export("listenerUrl", listener.internal_url)
 pulumi.export("apiTokenSecretArn", listener.api_token_secret_arn)
+pulumi.export("dispatchUrl", dispatch.url)
+pulumi.export("brokerUrl", broker.broker_url)
 ```
 
 `subnet_ids` takes one entry per subnet, as [Inputs that take an output](#inputs-that-take-an-output)
-says, so the listener names the NATS service's two private subnets one by one. Its outputs are
-`natsUrl: "nats://example-nats.example-nats.internal:4222"` and
-`listenerUrl: "http://example-listener.example-nats.internal:9020"`.
+says, so the program names the NATS service's two private subnets one by one. Its outputs are
+`natsUrl: "nats://example-nats.example-nats.internal:4222"`,
+`listenerUrl: "http://example-listener.example-nats.internal:9020"`,
+`dispatchUrl: "https://example-dispatch.example-tailnet.ts.net"` and
+`brokerUrl: "https://example-secrets.example-tailnet.ts.net"`.
+`TestTheFourComponentsShareOneNetworkFromTheirDefaults` holds this wiring to one VPC, with
+Dispatch's task reaching NATS on 4222 and the listener on 9020.
 
 #### Every piece named
 
@@ -4179,7 +4244,10 @@ On the tailnet, the sidecar keeps its node's state on an EFS file system of its 
 as a node that outlives its task, and the service runs one task at a time (maximum 100%, minimum
 healthy 0%), so a deploy never starts a second node that would take a suffixed name and leave
 `tailnet.dnsName` serving nothing. Dispatch is down for the length of a task replacement. The
-tailnet needs the component's own network, since a mount target goes in each subnet.
+file system takes a mount target in each subnet, on the component's own network or on the one
+`vpcId` and `subnetIds` name, so Dispatch on the tailnet can run on the Envoy components' network
+and reach `natsUrl` and `envoyUrl` at their `internalUrl`, as
+[the defaults](#the-defaults) wire it.
 
 ### Inputs
 
@@ -4202,7 +4270,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
 | `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these. `secretDeployers` must match the principal that runs `pulumi up` and `pulumi refresh`, which reads back each value it writes, so `secretAdministrators` without `secretDeployers` is refused |
 | `secretPolicies` | none | the resource policies you keep on secrets you pass by ARN; every task that reads them starts after them |
-| `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `listener`, `existingDatabaseServer` and `peers` name groups in your VPC, so each needs them, and `tailnet` needs them unset |
+| `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither. `subnetIds` takes one entry per subnet, each a subnet's ID or its output, or a list known when the program runs (below). `listener`, `existingDatabaseServer` and `peers` name groups in your VPC, so each needs them; `tailnet` takes either network |
 | `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
 | `clusterArn` | `<N>-cluster` | the ECS cluster |
 | `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password |
@@ -4261,10 +4329,11 @@ before the component exists, passes the policy in `secretPolicies`, and checks i
 
 Before it registers anything, each naming its input: `listener` and `tailnet` together, or neither;
 `existingDatabaseServer` beside `databaseMinCapacity` or `databaseMaxCapacity`; an `image` not by
-digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or `subnetIds` alone;
+digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or `subnetIds` alone,
+or a `subnetIds` naming no subnet; `subnetIds` as one list not known until the update, since the
+component counts the subnets it mounts its file system in;
 `listener`, `existingDatabaseServer` or `peers` without `vpcId` and `subnetIds`, since each names a
-group in your VPC; `tailnet` with them, since its node state's file system needs the component's
-own subnets; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
+group in your VPC; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
 shape; `privateDns` without `listener`; `signInClientSecretArn` without `signIn`; an empty
 `signIn.group`; a `broker.url` not on https; a peer key that is not lowercase letters, digits and
 hyphens starting with a letter or digit, or that is repeated, `database` or `https` (the task's own
@@ -4350,7 +4419,7 @@ this package can show.
 | --- | --- | --- |
 | `image` | required | The broker image, by digest. |
 | `certificateArn` + `hostname` [+ `rulePriority`] | one way in required | A certificate for `hostname`; the component makes an internal load balancer admitting 443 from `vpcCidr` (the VPC's when unset), an HTTPS listener answering 404 to any other host, and a host-header rule of `rulePriority` (1). `accessLogs`, `albSecurityGroupDescription` and `privateDns` (a Cloud Map service named the hostname's first label, aliasing the load balancer) belong to this way in. |
-| `tailnet` | one way in required | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serves the broker at `dnsName`, as `aws:Dispatch`'s does: its node joins once, not ephemeral, and keeps its state on `<N>-tsnet-efs` (an encrypted EFS file system with a mount target in each subnet and an access point, mounted at `/var/lib/tailscale`), so it keeps its name across tasks and deploys, and the service runs one task at a time (100/0). Only on the component's own network: with `vpcId` and `subnetIds` it is refused. |
+| `tailnet` | one way in required | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serves the broker at `dnsName`, as `aws:Dispatch`'s does: its node joins once, not ephemeral, and keeps its state on `<N>-tsnet-efs` (an encrypted EFS file system with a mount target in each subnet and an access point, mounted at `/var/lib/tailscale`), so it keeps its name across tasks and deploys, and the service runs one task at a time (100/0). On the component's own network or on the one `vpcId` and `subnetIds` name. |
 | `namePrefix`, `iamPath`, `baseTags`, `adopt` | `""`, `/<N>/`, `{}`, `false` | As `aws:Dispatch`. |
 | `secretsPrefix` | `<namePrefix><N>/` | The Secrets Manager name prefix of the agent secrets the broker serves (`BROKER_SECRETS_PREFIX`). |
 | `environment` | `<namePrefix><N>` | Named in the key's description; the backup metric's `Environment` dimension. |
@@ -4361,7 +4430,7 @@ this package can show.
 | `metadataReaders`, `kmsMetadataReadsSid` | none, `MetadataReads` | Patterns that may describe both keys and nothing else, and that statement's id. |
 | `keyUserRoleArns`, `keyUserAccessTag` | none, `AgentSecretsAccess = manage` | Roles outside the component that, while their session carries the tag, may create and update agent secrets under the key through Secrets Manager. |
 | `secretPolicies` | none | Resource policies you keep on secrets you pass by ARN; the broker's task definition waits for them. |
-| `vpcId` + `subnetIds`, `peers` | own VPC; none | As `aws:Dispatch`: both or neither, and `tailnet` needs them unset. `peers` and `existingDatabase` name groups in your VPC, so each needs `vpcId` and `subnetIds`, and so `certificateArn`: on the component's own VPC no rule could reach them. |
+| `vpcId` + `subnetIds`, `peers` | own VPC; none | As `aws:Dispatch`: both or neither, `subnetIds` one entry per subnet or a list known when the program runs, and `tailnet` takes either network. `peers` and `existingDatabase` name groups in your VPC, so each needs `vpcId` and `subnetIds`. |
 | `clusterArn`, `alarmTopicArn` | own cluster; own topic | |
 | `existingDatabase` | own Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, clusterResourceId}`: a server holding the `agent_secrets` database; the bootstrap runs in it. Unset, the component makes `<N>-aurora` (Postgres 17, 0.5 to `databaseMaxCapacity` (2) ACUs, storage encrypted under the agent secrets' key, IAM sign-in, RDS-managed master secret under that key, 7-day backups, final snapshot, deletion-protected). |
 | `databaseStorageAwsManagedKey` | `false` | Keep the store's storage under the AWS-managed `aws/rds` key instead: the path for adopting a store already encrypted under it, since a change of a cluster's key replaces it. |
@@ -4391,11 +4460,12 @@ yours does the same and checks it against `executionRoleArn` or `taskRoleArn`: `
 
 Before it registers anything, each naming its input: `certificateArn` and `tailnet` together, or
 neither; an `existingDatabase` field left out, or `existingDatabase` beside
-`databaseStorageAwsManagedKey`; `certificateArn` without a `hostname`, or a load balancer input on a tailnet; `tailnet` beside
-`vpcId` and `subnetIds`; `existingDatabase` or `peers` without `vpcId` and `subnetIds`, since each
+`databaseStorageAwsManagedKey`; `certificateArn` without a `hostname`, or a load balancer input on a tailnet;
+`existingDatabase` or `peers` without `vpcId` and `subnetIds`, since each
 names a group in your VPC; a peer key as `aws:Dispatch` refuses one (not lowercase letters, digits
 and hyphens, or repeated, `database` or `https`), or a peer with no group or port; an `image`
-not by digest; `vpcId` or `subnetIds` alone; `existingDatabase` beside `databaseMaxCapacity`, or a
+not by digest; `vpcId` or `subnetIds` alone, a `subnetIds` naming no subnet, or one list not known
+until the update; `existingDatabase` beside `databaseMaxCapacity`, or a
 master user that is not a PostgreSQL role; the sign-in trio incomplete; `apiAccounts`, `services`,
 `serviceLogins` or `podTokenAudience` without `eksOidcIssuerUrl`, or an entry that is not a
 ServiceAccount subject and a lowercase name; a `bootstrapSql` that is not one `BEGIN;`…`COMMIT;`

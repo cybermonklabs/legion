@@ -39,13 +39,22 @@ func minimalDispatchArgs() *envoyaws.DispatchArgs {
 	}
 }
 
+// subnetList is a known-length subnetIds: one entry per subnet.
+func subnetList(ids ...string) pulumi.StringArray {
+	list := make(pulumi.StringArray, len(ids))
+	for i, id := range ids {
+		list[i] = pulumi.String(id)
+	}
+	return list
+}
+
 // listenerDispatchArgs are the minimal inputs served behind a load balancer in the operator's VPC,
 // with sign-in, the broker and Cloud Map, so every optional piece of the service is registered.
 func listenerDispatchArgs() *envoyaws.DispatchArgs {
 	args := minimalDispatchArgs()
 	args.Tailnet = nil
 	args.VpcId = pulumi.String("vpc-example")
-	args.SubnetIds = pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
+	args.SubnetIds = subnetList("subnet-a", "subnet-b")
 	args.Listener = &envoyaws.DispatchListenerArgs{
 		ListenerArn:           pulumi.String("arn:aws:elasticloadbalancing:us-west-2:000000000000:listener/app/example/1/2"),
 		LoadBalancerArnSuffix: pulumi.String("app/example/1"), LoadBalancerDnsName: pulumi.String("example.elb.internal.example"),
@@ -479,15 +488,15 @@ func TestDispatchRefusals(t *testing.T) {
 		{"peers in a VPC the component makes", "peers", func(a *envoyaws.DispatchArgs) {
 			a.Peers = []envoyaws.DispatchPeerArgs{{Key: "nats", SecurityGroupId: pulumi.String("sg-nats"), Port: 4222}}
 		}},
-		{"tailnet in the operator's VPC", "tailnet", func(a *envoyaws.DispatchArgs) {
-			a.VpcId, a.SubnetIds = pulumi.String("vpc-example"), pulumi.ToStringArray([]string{"subnet-a"})
+		{"a vpc with an empty subnet list", "subnetIds", func(a *envoyaws.DispatchArgs) {
+			a.VpcId, a.SubnetIds = pulumi.String("vpc-example"), pulumi.StringArray{}
 		}},
 		{"a client id of no GitHub shape", "githubAppClientId", func(a *envoyaws.DispatchArgs) {
 			a.GithubAppPemSecretArn, a.GithubAppClientId = pulumi.String("arn:p"), "Iv1example0000000000"
 		}},
 		{"an image by tag", "image", func(a *envoyaws.DispatchArgs) { a.Image = "example.registry/envoy:latest" }},
 		{"no envoy url", "envoyUrl", func(a *envoyaws.DispatchArgs) { a.EnvoyUrl = nil }},
-		{"subnets without a vpc", "vpcId", func(a *envoyaws.DispatchArgs) { a.SubnetIds = pulumi.ToStringArray([]string{"s"}) }},
+		{"subnets without a vpc", "vpcId", func(a *envoyaws.DispatchArgs) { a.SubnetIds = subnetList("s") }},
 		{"app pem without a client id", "githubAppClientId", func(a *envoyaws.DispatchArgs) { a.GithubAppPemSecretArn = pulumi.String("arn:p") }},
 		{"privateDns without a listener", "privateDns", func(a *envoyaws.DispatchArgs) {
 			a.PrivateDns = &envoyaws.DispatchPrivateDnsArgs{NamespaceId: pulumi.String("ns")}

@@ -191,7 +191,7 @@ func TestSecretsBrokerTailnetNodeOutlivesItsTask(t *testing.T) {
 // runs there too, behind its load balancer.
 func TestSecretsBrokerOnAnExistingDatabase(t *testing.T) {
 	args := certificateBrokerArgs()
-	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
+	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), subnetList("subnet-a", "subnet-b")
 	args.ExistingDatabase = &envoyaws.SecretsBrokerDatabaseArgs{
 		Endpoint: pulumi.String("db.internal.example"), MasterSecretArn: pulumi.String("arn:aws:secretsmanager:us-west-2:000000000000:secret:rds!cluster-x"),
 		MasterUsername: "admin_user", SecurityGroupId: pulumi.String("sg-db"), ClusterResourceId: pulumi.String("cluster-ABC"),
@@ -220,7 +220,7 @@ func TestSecretsBrokerStorageUnderTheAwsManagedKey(t *testing.T) {
 // read through the component's provider.
 func TestSecretsBrokerCertificateOnANamedVpcReadsItsCidr(t *testing.T) {
 	args := certificateBrokerArgs()
-	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a", "subnet-b"})
+	args.VpcId, args.SubnetIds = pulumi.String("vpc-named"), subnetList("subnet-a", "subnet-b")
 	children, err := runDefaultBroker(t, args)
 	require.NoError(t, err)
 	rule := children["agent-secrets-alb-ingress-https"].Inputs
@@ -247,9 +247,9 @@ func TestSecretsBrokerRefusals(t *testing.T) {
 			a.PrivateDns = &envoyaws.SecretsBrokerPrivateDnsArgs{NamespaceId: pulumi.String("ns")}
 		}},
 		{"an image by tag", "image", func(a *envoyaws.SecretsBrokerArgs) { a.Image = "example.registry/envoy:latest" }},
-		{"subnets without a vpc", "vpcId", func(a *envoyaws.SecretsBrokerArgs) { a.SubnetIds = pulumi.ToStringArray([]string{"s"}) }},
-		{"a tailnet on a named VPC", "tailnet", func(a *envoyaws.SecretsBrokerArgs) {
-			a.VpcId, a.SubnetIds = pulumi.String("vpc-named"), pulumi.ToStringArray([]string{"subnet-a"})
+		{"subnets without a vpc", "vpcId", func(a *envoyaws.SecretsBrokerArgs) { a.SubnetIds = subnetList("s") }},
+		{"a vpc with an empty subnet list", "subnetIds", func(a *envoyaws.SecretsBrokerArgs) {
+			a.VpcId, a.SubnetIds = pulumi.String("vpc-named"), pulumi.StringArray{}
 		}},
 		{"an existing database beside a capacity", "databaseMaxCapacity", func(a *envoyaws.SecretsBrokerArgs) {
 			a.DatabaseMaxCapacity = &capacity
