@@ -1889,6 +1889,15 @@ function writingBoxOf(card: Locator, settled: boolean): Locator {
     : card.locator("[data-ask-answer]").first();
 }
 
+/** A settled card's reply box's own send, Reply, which submits the box's form
+ *  (`AskReplyComposer`). Threads also draws a Reply under each reply's words, a plain button
+ *  that opens a box under that reply, so the send is told from those by its submit type. */
+function replySendOf(card: Locator): Locator {
+  return card
+    .getByRole("button", { exact: true, name: "Reply" })
+    .and(card.locator('[type="submit"]'));
+}
+
 /** The newest reply as the card draws it: the box that holds its byline and its words, which
  *  the box the reader writes in stands next to (`[data-reply]`). The words alone would leave the
  *  reply's own byline standing in the room between the two under Newest first. */
@@ -2198,7 +2207,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
       );
       // Every send stays under its field, and in Newest first every control ends before replies.
       const controls: readonly (readonly [string, Locator])[] = settledHere
-        ? [["Reply", card.getByRole("button", { exact: true, name: "Reply" })]]
+        ? [["Reply", replySendOf(card)]]
         : [
             [
               ASK_FORM_WORDS.answer,
@@ -2295,7 +2304,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
         new URL(response.url()).pathname === `/api/v1/issues/${settled.issueKey}/comments`
     );
     const refreshed = inboxReadAfter(page, answered);
-    await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    await replySendOf(card).click();
     const response = await answered;
     expect(response.ok(), `${where}: the reply is accepted`).toBe(true);
     await response.finished();
