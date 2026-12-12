@@ -68,6 +68,7 @@ go_test(
         "boot_child_test.go",
         "cap_holds_test.go",
         "capfull_resume_test.go",
+        "checked_move_test.go",
         "child_start_status_test.go",
         "children_first_test.go",
         "close_root_test.go",
