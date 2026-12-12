@@ -5,10 +5,12 @@
 # three bazel-diff answers of bazel/testdata/f1 (each over a file the checkout tracks), beside a
 # copy of bazel/bazel_patterns.py and bazel/tree_aggregates.py and a stand-in
 # bazel/tree-aggregates.sh. The stand-in Bazel answers the test-file queries (--output=label) from
-# the case's held labels, the query of the wrappers' inner tests (--output=streamed_jsonproto) from
-# the case's rules, each a line as Bazel prints it, cut to the attributes the script asks for, and
-# the graph checks' queries (--query_file) from the case's Bun test targets and the targets its
-# `missing` file says miss a label; it keeps each of those queries in the case's `queries`.
+# the case's held labels, but the query of the Go test files from the srcs of every go_test of the
+# case's rules, an inner tagged manual too, as Bazel's query does; the query of the wrappers' inner
+# tests (--output=streamed_jsonproto) from the case's rules, each a line as Bazel prints it, cut to
+# the attributes the script asks for; and the graph checks' queries (--query_file) from the case's
+# Bun test targets and the targets its `missing` file says miss a label; it keeps each of those
+# queries in the case's `queries`, and each test-file query in its `label-queries`.
 #
 # The rules are a wrapper, //pkg:x_test, and its inner test, //pkg:x_test_inner, each with every
 # attribute the script compares set, the wrapper's holding the inner's. Cases:
@@ -26,6 +28,9 @@
 #                         wrapper;
 #   file in no target     a test file no target holds still fails, naming it, while the later
 #                         checks still run (an answer with no label at all is no query failure);
+#   Go file in an inner   a Go test file only a wrapper's inner go_test holds passes, from the
+#                         query of every go_test, which leaves out no inner; the same file in the
+#                         srcs of no go_test fails, naming it;
 #   query fails           a failed query of the wrappers fails the check;
 #   lock input missing    a Bun test target that installs without bun.lock fails, naming both;
 #   no Bun test target    a graph with no Bun test target fails, saying so;
@@ -85,14 +90,15 @@ make_tree() {
 tree=$work/tree
 make_tree "$tree"
 
-# The stand-in Bazel: `query --output=label <expression>` prints $STUB_DIR/held, and
-# `query --output=streamed_jsonproto ... <expression>` prints $STUB_DIR/rules.jsonl, or fails
-# when $STUB_DIR/query-fails exists, as a query Bazel cannot answer does. A query in a
-# --query_file, the graph checks', is kept in $STUB_DIR/queries and fails where
-# $STUB_DIR/graph-fails exists; else the query of the Bun test targets prints $STUB_DIR/bun, and a
-# query of the targets that miss labels prints, of the `<label> <target>` lines of
-# $STUB_DIR/missing, the target of each line whose label it names (only the last label, for a
-# query of one file).
+# The stand-in Bazel: `query --output=label <expression>` prints $STUB_DIR/held, but for the query
+# of the Go test files the srcs of each go_test of $STUB_DIR/rules.jsonl, a manual one too; it keeps
+# each such expression in $STUB_DIR/label-queries. `query --output=streamed_jsonproto ...
+# <expression>` prints $STUB_DIR/rules.jsonl, or fails when $STUB_DIR/query-fails exists, as a
+# query Bazel cannot answer does. A query in a --query_file, the graph checks', is kept in
+# $STUB_DIR/queries and fails where $STUB_DIR/graph-fails exists; else the query of the Bun test
+# targets prints $STUB_DIR/bun, and a query of the targets that miss labels prints, of the
+# `<label> <target>` lines of $STUB_DIR/missing, the target of each line whose label it names
+# (only the last label, for a query of one file).
 cat > "$work/bazel" <<'SH'
 #!/usr/bin/env bash
 expression=""
@@ -129,7 +135,14 @@ case " $* " in
       exit 7
     fi
     cat "$STUB_DIR/rules.jsonl" ;;
-  *" --output=label "*) cat "$STUB_DIR/held" ;;
+  *" --output=label "*)
+    printf '%s\n' "${@: -1}" >> "$STUB_DIR/label-queries"
+    if [ "${@: -1}" = 'labels(srcs, kind("^go_test rule$", //...))' ]; then
+      jq -r 'select(.rule.ruleClass == "go_test") | .rule.attribute[]? | select(.name == "srcs") | .stringListValue[]' \
+        "$STUB_DIR/rules.jsonl"
+    else
+      cat "$STUB_DIR/held"
+    fi ;;
   *) echo "stand-in bazel: unexpected $*" >&2; exit 2 ;;
 esac
 SH
@@ -290,6 +303,26 @@ check "it fails" "$(is "$(cat "$work/file.status")" 1)"
 check "it names the test file" "$(contains "$(cat "$work/file.out")" "::error file=pkg/a.test.sh::pkg/a.test.sh is in no Bazel test target")"
 check "the wrappers' check still runs and passes" "$(contains "$(cat "$work/file.out")" "each of the 1 inner tests of wrappers")"
 check "the graph checks still run and pass" "$(contains "$(cat "$work/file.out")" "every Bun test target that installs holds the lock inputs")"
+
+echo "Go file in an inner"
+# A Go test file that only the inner of a wrapper holds: Gazelle's go_test is the inner (tagged
+# ci-inner and manual), and the public test is an sh_test whose srcs hold no Go file.
+make_tree "$work/tree-go"
+printf 'package pkg\n' > "$work/tree-go/pkg/x_test.go"
+git -C "$work/tree-go" add -A
+inner_srcs=$(set_attr srcs '"stringListValue":["//pkg:x_test.go"]')
+{ wrapper; rule //pkg:x_test_inner go_test "${INNER[tags]}" "${INNER[data]}" "$inner_srcs"; } > "$(case_dir go_inner)/rules.jsonl"
+run go_inner "$work/tree-go"
+check "it passes" "$(is "$(cat "$work/go_inner.status")" 0)"
+check "it counts the Go file beside the harness" \
+  "$(contains "$(cat "$work/go_inner.out")" "every test file git tracks is in a Bazel test target (2 files")"
+check "the query of the Go test files reads every go_test, leaving out no inner" \
+  "$(is "$(grep -cxF 'labels(srcs, kind("^go_test rule$", //...))' "$work/go_inner/label-queries")" 1)"
+{ wrapper; rule //pkg:x_test_inner go_test "${INNER[tags]}" "${INNER[data]}"; } > "$(case_dir go_none)/rules.jsonl"
+run go_none "$work/tree-go"
+check "the same file in the srcs of no go_test fails" "$(is "$(cat "$work/go_none.status")" 1)"
+check "it names the Go file" \
+  "$(contains "$(cat "$work/go_none.out")" "::error file=pkg/x_test.go::pkg/x_test.go is in the srcs of no go_test target")"
 
 echo "query fails"
 pair > "$(case_dir query)/rules.jsonl"

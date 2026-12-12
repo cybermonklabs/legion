@@ -4,11 +4,11 @@
 # artifact holds (a go test without -json, a Bun file with no test case, a Lake library, a harness
 # a step runs by its path), a Go run keeps every tag it ran under, a record it cannot read fails the
 # list and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran
-# under the race flag and tags they ran with, the head's graph puts each test in the unit of its
-# class and holds what each wrapper runs (a deadline's src, a Go wrapper's inner test), each job of
-# ci.yaml a merge group runs that runs no unit holds the tests its own steps run, and --compare
-# passes when every test is held, fails naming a test no target of a unit holds, and lists a test
-# the head deleted with its reason.
+# under the race flag and tags they ran with (a wrapper's as its inner's), the head's graph puts
+# each test in the unit of its class and holds what each wrapper runs (a deadline's src, a Go
+# wrapper's inner test), each job of ci.yaml a merge group runs that runs no unit holds the tests
+# its own steps run, and --compare passes when every test is held, fails naming a test no target
+# of a unit holds, and lists a test the head deleted with its reason.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
@@ -516,6 +516,26 @@ check "no runner is held as a harness" "$(lacks "$list" "deadline.sh\|wrapper.sh
 check "no inner test is a target of its own, and every test is in a unit" \
   "$(lacks "$list" "_inner\|^target${tab}\|${tab}no-unit${tab}")"
 check "seven tests in all" "$(is "$(count "$list" "^\(go\|harness\)${tab}")" 7)"
+
+echo "case: a leg's BEP names a Go wrapper's public test, and its inner's package is listed under it"
+# The BEP names the public test alone, an sh_test: Bazel posts no event of an inner, which no
+# pattern names and which is manual.
+mkdir -p "$work/bep-wrap/bazel-bep-test-x86_64-1/ordinary"
+for label in //pkg:race_test //pkg:checked_test; do
+  printf '{"id":{"testResult":{"label":"%s","run":1,"shard":1,"attempt":1}},"testResult":{"status":"PASSED"}}\n' "$label"
+done > "$work/bep-wrap/bazel-bep-test-x86_64-1/ordinary/bep.json"
+status=0
+list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub-wrap-bep.log" STUB_QUERY="$work/wrap.jsonl" \
+  python3 "$tool" --from-bep "$work/bep-wrap" --root "$root" 2> "$work/err") || status=$?
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
+check "one query, of the public tests the leg ran and the inner tests in their data" \
+  "$(is "$(grep -c 'set(//pkg:checked_test //pkg:race_test) in $ran + attr(tags, "\\bci-inner\\b", labels(data, $ran))' "$work/stub-wrap-bep.log")" 1)"
+check "a Go test given a deadline is its inner, a race build, under the public label" \
+  "$(has "$list" "go${tab}pkg tags=- race=on${tab}test-x86_64/x86_64${tab}//pkg:race_test (leg 1)")"
+check "a checked Go wrapper is its inner, a plain build" \
+  "$(has "$list" "go${tab}pkg tags=- race=off${tab}test-x86_64/x86_64${tab}//pkg:checked_test (leg 1)")"
+check "no inner test is listed of its own" "$(lacks "$list" "_inner")"
 
 # --------------------------------------------------------------------------------- --compare
 
