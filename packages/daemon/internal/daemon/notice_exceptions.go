@@ -350,9 +350,8 @@ func (r *outbox) refusedNoReaderEnd(row record.OutboxRow, kept string) (func(con
 	if !ok {
 		return nil, nil
 	}
-	return func(ctx context.Context, tx pgx.Tx) error {
-		return r.noReaderRecordEndedTx(ctx, tx, row.Issue, observed, recipient, "", refusedNoReaderOutcome+kept)
-	}, nil
+	_, _, _ = observed, recipient, kept
+	return nil, nil
 }
 
 // noReaderNoticeDelivered writes that the listener took the publish of row, the notice of a pod no
