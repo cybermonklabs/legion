@@ -164,7 +164,7 @@ The 12-minute limit, 720 s, was first set from those two runs: it held the slowe
 At `a4abda8c`, when the test script ran every file one after another in one process, job 150464797697 took 11 min 55 s and `bun_test` took 643.3 s.
 The JUnit report records 631.7 s in tests: `answers-claude.test.ts` took 150.1 s, `open-asks-hook.test.ts` 105.8 s, `legion-phase-hook-claude.test.ts` 73.2 s and `codex-real.test.ts` 47.9 s.
 The test script ran one file at a time on the four-CPU runner, while the job's other targets took 2.8 s (`lint`), 8.9 s (`typecheck`), 2.4 s (`verify_build`) and 4.1 s (`pack`) beside `bun_test`'s 643.3 s.
-Now `bun_test` runs every file but five with `--parallel=4` (the script's `test:main`), and `bun_test_alone` runs those five one after another in one process (`test:alone`), each file once: `open-asks-hook.test.ts`, then `answers-claude.test.ts`, then `legion-phase-hook-claude.test.ts`, then `stop-open-asks-claude.test.ts` and last `codex-real.test.ts`.
+Now `bun_test` runs every file but five with `--parallel=4` (the script's `test:main`), and `bun_test_alone` runs those five one after another in one process (`test:alone`), each file once, as the script names them: `open-asks-hook.test.ts`, then `answers-claude.test.ts`, then `legion-phase-hook-claude.test.ts`, then `stop-open-asks-claude.test.ts` and then `codex-real.test.ts`.
 `open-asks-hook.test.ts`'s six broker-route rows and its large-summary row must finish their reads within the hook's 3 s production bound, so no other test file runs beside them: the package's `"//"` note (`packages/claude-envoy/package.json`) gives why and the readings.
 The other four drive a real Claude Code or Codex binary, and `codex-real.test.ts`'s real-references row hung beside other files in `bun_test` in job 150545040111 and passed in runs of the files one after another, so those four run beside no other test file either.
 Both commands keep `--timeout=150000` and the row-deadline preload: Bun 1.4.4 forwards the explicit timeout and preload into every parallel worker, so its native kill and shared waits keep the same guard.
@@ -1397,7 +1397,7 @@ A failed planner, unreadable plan or repeated leg returns `refused` and fails th
 The planned legs come from the immutable `configured-plan` artifact (`configured-plan.json` and its
 digest-bound label files), never from whichever legs finished.
 Each leg's evidence is the `bazel-bep-<job>-<unit>-<leg>` artifact that `.github/actions/bazel-test`
-uploads: its `targets.txt`, `invocation.json`, `verdict.json`, its BEP file `bep.json` and each target's native report.
+uploads: its `targets.txt`, `invocation.json`, `verdict.json`, each target's native report and the BEP file `bep.json`.
 The evaluator reads each from a directory of that artifact's name, refuses a planned leg that has
 none, so one artifact never proves two planned legs, and refuses mismatched head, run, plan digest, plan-producer attempt, workflow, entry or configuration.
 Each invocation's execution attempt must be at least the plan-producer attempt and at most the evaluator's current attempt.
