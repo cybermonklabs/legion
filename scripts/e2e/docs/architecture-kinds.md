@@ -106,10 +106,10 @@ removed when the run passes, kept (without the binaries) and printed when it fai
 Every process the run started is stopped on any exit.
 
 **Negative control.**
-A server built from the pull request's base commit, `5b588242a2ec`, reads no kind:
+A server built from a commit before this change reads no kind:
 its parser takes `depends_on` as a list of ids alone, and refuses the checkout's notes at the sync (`cannot unmarshal !!map into []string`), which would be a failure in this proof's first case and no proof of its comparison.
 So the control serves that server the checkout's notes rewritten in the list form it reads, through `ARCHITECTURE_KINDS_E2E_NOTES`, with every component and target as the checkout writes them.
-The base commit's own notes are not that fixture: one note's targets differ from the checkout's, which the driver refuses before any case.
+That commit's own notes are not that fixture: their components or their targets differ from the checkout's, which the driver refuses before any case.
 The sync then passes, and the run fails at the edge comparison, since the base server answers no kind:
 
 ```sh
