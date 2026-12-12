@@ -262,6 +262,7 @@ export function startLegionClaim(deps: {
   const { sessionID } = deps
   const roleWaitMs = deps.roleWaitMs ?? ROLE_CLAIM_WAIT_MS
   const roleRetryMs = deps.roleRetryMs ?? ROLE_CLAIM_RETRY_MS
+  const retryState = { conditioned: false, legacy: false }
 
   const boot = async (): Promise<LegionClaimBoot> => {
     const transcript = await waitForTranscript(
@@ -307,6 +308,8 @@ export function startLegionClaim(deps: {
             sessionID,
             role,
             soft: true,
+            retryUnansweredConditionally: true,
+            retryState,
             clientInstanceID: deps.clientInstanceID,
             ...(replaces ? { previousSessionID: replaces } : {}),
           })
