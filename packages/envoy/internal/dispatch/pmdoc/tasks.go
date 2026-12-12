@@ -1,12 +1,9 @@
 package pmdoc
 
 import (
+	"errors"
 	"fmt"
-	"regexp"
 	"slices"
-
-	"github.com/yuin/goldmark/ast"
-	extensionast "github.com/yuin/goldmark/extension/ast"
 )
 
 type TaskProgress struct {
@@ -14,56 +11,32 @@ type TaskProgress struct {
 	Total int
 }
 
-// CountTasksMarkdown is CountTasks of a stored rendering read as markdown alone: the task items
-// goldmark's tree holds, counted before the Proof schema's refusals (refuseBlocks, Validate) and
-// without converting the tree. A document the schema refuses still has its checkboxes read as
-// Parse reads them, since the task-list extension sets each item's checkbox on the goldmark tree
-// and conversion only copies it (taskCheckbox, which parseListItem reads too). Front matter is
-// read as Parse reads it, an unclosed opener included, so the two agree on every document both
-// can read; a task item emptied of its text is skipped as CountTasks skips it. What is still an
-// error is what the reader itself refuses: markdown nested past its bounds (parseSource). A
-// read-back's budget counts no elements and this read checks no table padding, so neither refuses.
+// CountTasksMarkdown is CountTasks of a stored rendering read as markdown alone: the task items of
+// the engine's strict read, spending a read-back's budget, which counts no elements. A document
+// the strict reader refuses still has its checkboxes read, from the tree of what the browser draws
+// (drawnRead), whose lists are the strict read's. Front matter is read as Parse reads it; a task
+// item emptied of its text is skipped as CountTasks skips it. What is still an error is a read that
+// fails for another reason than a refusal of the markdown.
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
-	defer recoverPanic(&progress, &err, "counting task items")
-	source := []byte(LineFeeds(markdown))
-	_, rest, unclosed := parseFrontmatterBlock(source)
-	root, _, _, err := blockReader.read(source[rest:], unclosed, readBackBudget(), 0)
+	reading, err := readOrDrawn(LineFeeds(markdown), readOptions{frontmatter: true, budget: readBackBudget(), at: fromStart})
 	if err != nil {
 		return TaskProgress{}, err
 	}
-	err = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering {
-			return ast.WalkContinue, nil
-		}
-		item, ok := node.(*ast.ListItem)
-		if !ok {
-			return ast.WalkContinue, nil
-		}
-		checkbox := taskCheckbox(item)
-		if checkbox == nil {
-			return ast.WalkContinue, nil
-		}
-		// The checkbox is the paragraph's first inline; an item whose paragraph holds nothing
-		// else is the empty item CountTasks skips, which the renderer writes as a plain `- `.
-		if checkbox.NextSibling() == nil && item.FirstChild().NextSibling() == nil {
-			return ast.WalkContinue, nil
-		}
-		progress.Total++
-		if checkbox.IsChecked {
-			progress.Done++
-		}
-		return ast.WalkContinue, nil
-	})
-	return progress, err
+	return CountTasks(reading.doc), nil
 }
 
-func taskCheckbox(item *ast.ListItem) *extensionast.TaskCheckBox {
-	first := item.FirstChild()
-	if first == nil {
-		return nil
+// readOrDrawn is readMarkdown under options, or, where the strict reader refuses the markdown for
+// its schema (ErrSchema), its read of what the browser draws (drawnRead). Markdown nested past the
+// reader's bounds (nestingError) stays refused, as the reader itself refuses it.
+func readOrDrawn(markdown string, options readOptions) (engineReading, error) {
+	reading, err := readMarkdown(markdown, options)
+	var nesting nestingError
+	if !errors.Is(err, ErrSchema) || errors.As(err, &nesting) {
+		return reading, err
 	}
-	checkbox, _ := first.FirstChild().(*extensionast.TaskCheckBox)
-	return checkbox
+	options.policy = drawnRead
+	options.budget = nil
+	return readMarkdown(markdown, options)
 }
 
 // CountTasks counts the document's task items as its rendering carries them, nested lists and
@@ -93,14 +66,28 @@ func CountTasks(doc *Node) TaskProgress {
 	return progress
 }
 
-var leadingTaskCheckbox = regexp.MustCompile(`^\[([ xX])\][ \t]+`)
-
+// LeadingTaskCheckbox reports the task checkbox markdown, the text of a list item after its
+// marker, opens with, as the parser reads a task item's checkbox: whether it is checked, and how
+// many bytes of markdown it spans with the spaces and tabs after it.
 func LeadingTaskCheckbox(markdown string) (checked, found bool, width int) {
-	match := leadingTaskCheckbox.FindStringSubmatch(markdown)
-	if match == nil {
+	const marker = "- "
+	reading, err := readMarkdown(marker+markdown, readOptions{policy: drawnRead, syntax: true})
+	if err != nil || reading.syntax == nil || len(reading.syntax.Children) == 0 {
 		return false, false, 0
 	}
-	return match[1] != " ", true, len(match[0])
+	list := reading.syntax.Children[0]
+	if list.Type != "list" || len(list.Children) == 0 {
+		return false, false, 0
+	}
+	item := list.Children[0]
+	if item.Checked == nil || len(item.Children) == 0 || item.Children[0].Type != "paragraph" {
+		return false, false, 0
+	}
+	text := item.Children[0].Children
+	if len(text) == 0 || text[0].From < len(marker) {
+		return false, false, 0
+	}
+	return *item.Checked, true, text[0].From - len(marker)
 }
 
 func TaskItemAt(doc *Node, position int) bool {

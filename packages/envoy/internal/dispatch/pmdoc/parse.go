@@ -14,6 +14,8 @@ import (
 	extensionast "github.com/yuin/goldmark/extension/ast"
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 )
 
 var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
@@ -22,12 +24,10 @@ var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 // parse. Front matter is read apart from it (parseFrontmatterBlock), so an unclosed opener is
 // ordinary markdown. Its list parser opens no empty item that would interrupt a paragraph
 // (emptyItemGuard). display marks the one reader whose parse is for display alone
-// (displayReader), which refuses nothing a reader must still be shown. stored marks the reader of
-// a stored version's own bytes (storedVersionReader, parseStoredDirectiveOpen).
+// (displayReader), which refuses nothing a reader must still be shown.
 type markdownReader struct {
 	md      goldmark.Markdown
 	display bool
-	stored  bool
 }
 
 var blockReader = markdownReader{md: goldmark.New(
@@ -117,23 +117,31 @@ func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 }
 
 // ParseWithSourceStarts parses markdown as Parse does and also answers, for each of the tree's
-// top-level children, the byte offset in markdown where the goldmark block it was converted from
-// starts (startOf): a paragraph's first line, and every other block's recorded position, so a
-// fenced code block starts at its opening fence. Front matter starts at 0. A child converted from
-// no goldmark block (the empty paragraph of a document with no blocks), or from one that records
-// no position, answers -1. Each offset counts markdown's own bytes, the U+0000 the parse reads as
-// U+FFFD included (startsInMarkdown), so a caller cutting markdown at them cuts it where its
-// blocks begin (itemblocks.Split).
+// top-level children, the byte offset in markdown where the block it was read from starts: the
+// first byte of its first line past that line's indentation, so a paragraph's first character, a
+// heading at its marker, an indented code block at its code, a fenced code block at its opening
+// fence, a table at its header row and a typed block at its opener. Front matter starts at 0. A
+// child read from no block of the markdown (the empty paragraph of a document with no blocks)
+// answers -1. Each offset counts markdown's own bytes, so a caller cutting markdown at them cuts it
+// where its blocks begin (itemblocks.Split).
 func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
-	var starts []int
-	doc, err := parseMarkdown(blockReader, markdown, fromStart, true, "", NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
-		starts = startsInMarkdown(sourceStarts(doc, root, rest), markdown)
-	})
+	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: NewWriteBudget(), at: fromStart})
 	if err != nil {
 		return nil, nil, err
 	}
-	EnsureBlockIDs(doc)
-	return doc, starts, nil
+	starts := make([]int, len(reading.doc.Children))
+	for index := range starts {
+		starts[index] = -1
+		if span, ok := spanAt(reading.spans, []int{index}); ok {
+			start := span.From
+			for start < span.To && (markdown[start] == ' ' || markdown[start] == '\t') {
+				start++
+			}
+			starts[index] = start
+		}
+	}
+	EnsureBlockIDs(reading.doc)
+	return reading.doc, starts, nil
 }
 
 // Outline is where a rendering's typed blocks and ATX headings stand (RenderingOutline). Each
@@ -175,20 +183,17 @@ type OutlineTypedBlock struct {
 
 // RenderingOutline reads markdown the renderer wrote, a stored rendering, with the parse
 // ParseRendering makes of it, its tables' padding spending the read-back's budget, and answers
-// its Outline: its headings and typed blocks as the parser places them. A list item's fenced code
-// or typed block, whose closing line carries the item's indentation, so holds no heading after the
-// item and closes none of the document's typed blocks. A caller reads a heading's level and title
-// from its line, from its Start on. Markdown the parser refuses answers that refusal and no
-// outline.
+// its Outline: its headings and typed blocks as the parser places them (outlineOf). A list item's
+// fenced code or typed block, whose closing line carries the item's indentation, so holds no
+// heading after the item and closes none of the document's typed blocks. A caller reads a
+// heading's level and title from its line, from its Start on. Markdown the parser refuses answers
+// that refusal and no outline.
 func RenderingOutline(markdown string) (Outline, error) {
-	var outline Outline
-	_, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int) {
-		outline = outlineOf(root, source, rest, markdown)
-	})
+	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: readBackBudget(), at: fromStart, syntax: true})
 	if err != nil {
 		return Outline{}, err
 	}
-	return outline, nil
+	return outlineOf(reading.syntax, markdown), nil
 }
 
 func parseStamped(markdown string, budget *WriteBudget) (*Node, error) {
@@ -199,12 +204,12 @@ func parseStamped(markdown string, budget *WriteBudget) (*Node, error) {
 // refusal names the caller's line and charges nothing for what the server wrote ahead of it, with
 // mint minting the id of every block left without one (ensureBlockIDs).
 func parseStampedAt(markdown string, at origin, budget *WriteBudget, mint func() string) (*Node, error) {
-	doc, err := parseUnstamped(markdown, at, true, budget)
+	reading, err := readMarkdown(markdown, readOptions{frontmatter: true, budget: budget, at: at})
 	if err != nil {
 		return nil, err
 	}
-	ensureBlockIDs(doc, mint)
-	return doc, nil
+	ensureBlockIDs(reading.doc, mint)
+	return reading.doc, nil
 }
 
 // ParseForWrite parses markdown a caller is writing as Parse does, except that a block id the
@@ -315,10 +320,11 @@ func parseForWrite(markdown string, live *Node, readFrontmatter bool, within str
 // ParseFragmentHolding and ParseFragmentInto carry none, and hold the live document they write
 // into.
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
-	doc, err := parseMarkdown(blockReader, LineFeeds(markdown), fromStart, readFrontmatter, within, budget, nil)
+	reading, err := readMarkdown(LineFeeds(markdown), readOptions{frontmatter: readFrontmatter, within: within, budget: budget, at: fromStart})
 	if err != nil {
 		return nil, err
 	}
+	doc := reading.doc
 	if err := writtenContentError(doc); err != nil {
 		return nil, err
 	}
@@ -408,7 +414,8 @@ func LineFeedAttrs(attrs map[string]any) map[string]any {
 // as the blocks its lines make. at is where markdown stands in what the caller wrote, which a
 // refusal's line number counts from.
 func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *WriteBudget) (*Node, error) {
-	return parseMarkdown(blockReader, markdown, at, readFrontmatter, "", budget, nil)
+	reading, err := readMarkdown(markdown, readOptions{frontmatter: readFrontmatter, budget: budget, at: at})
+	return reading.doc, err
 }
 
 // parseMarkdown is parseUnstamped whose top-level children are those of a block of type within
@@ -418,7 +425,7 @@ func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *Wr
 // of that source, 0 where it read none (a closed front-matter block is never empty).
 // ParseWithSourceStarts reads its starts there (sourceStarts), RenderingOutline its outline
 // (outlineOf) and VersionSource its listing (sourceBlocks). reader is the goldmark configuration
-// the parse reads with: blockReader, but for VersionSource's storedVersionReader.
+// the parse reads with.
 //
 // Every U+0000 in markdown is read as U+FFFD (nulAsReplacement) before any parser sees a byte of
 // it, as CommonMark requires of a reader (§2.3 Insecure characters) and the browser editor's parser
@@ -513,115 +520,93 @@ func parseMarkdownSource(
 	return doc, nil
 }
 
-// sourceStarts is where each of doc's top-level children starts in the markdown parsed: front
-// matter at 0, and every other child where the block of root it was converted from starts
-// (sourceStart), past the front matter's offset bytes. offset is not 0 exactly when the parse read
-// front matter, which then opens doc (parseMarkdown). Each of root's blocks converts to one child
-// (parseBlocks); a child past root's last block, the empty paragraph of a document with no blocks,
-// answers -1.
-func sourceStarts(doc *Node, root ast.Node, offset int) []int {
-	starts := make([]int, len(doc.Children))
-	index := 0
-	if offset > 0 {
-		index = 1
-	}
-	for block := root.FirstChild(); index < len(starts); index++ {
-		starts[index] = -1
-		if block == nil {
-			continue
-		}
-		if start := sourceStart(block); start >= 0 {
-			starts[index] = offset + start
-		}
-		block = block.NextSibling()
-	}
-	return starts
-}
-
-func outlineOf(root ast.Node, source []byte, rest int, markdown string) Outline {
+// outlineOf is the Outline of markdown read from its syntax tree root, every place taken from the
+// parser's: each typed block the document holds, or a typed block holds at its level, from the
+// start of its opening line to the end of its closing line; and each ATX heading that the document
+// or such a typed block holds, directly or inside a list, a quote or a footnote definition. A
+// heading's Start is where its `#` stands, past the markers of the containers holding it, and its
+// LineStart where its line starts. A container's end, which a heading inside it names, is where
+// the container's last line ends before the line ending: up to the line the next block starts on,
+// or to the closing line of the typed block holding it, or to the markdown's end. A typed block a
+// line of its own closes holds children that end before its closing line; one no line of its own
+// closes ends where the typed block holding it ends, since that block's closing line closes both.
+func outlineOf(root *mdengine.SyntaxNode, markdown string) Outline {
 	var outline Outline
-	addHeading := func(start, within, containerEnd int) {
+	// A setext heading's place is its text's first line, which never opens with `#`.
+	atx := func(heading *mdengine.SyntaxNode) bool {
+		return heading.From >= 0 && heading.From < len(markdown) && markdown[heading.From] == '#'
+	}
+	addHeading := func(heading *mdengine.SyntaxNode, within, containerEnd int) {
 		outline.Headings = append(outline.Headings, OutlineHeading{
-			LineStart: rest + lineStart(source, start), Start: rest + start, Within: within, ContainerEnd: containerEnd,
+			LineStart: sourceLineStart(markdown, heading.From), Start: heading.From, Within: within, ContainerEnd: containerEnd,
 		})
 	}
-	var held func(node ast.Node, within, containerEnd int)
-	held = func(node ast.Node, within, containerEnd int) {
-		for child := node.FirstChild(); child != nil; child = child.NextSibling() {
-			if _, heading := child.(*ast.Heading); heading {
-				if start := sourceStart(child); start >= 0 && opensATXHeading(source[start:]) {
-					addHeading(start, within, rest+containerEnd)
+	var held func(node *mdengine.SyntaxNode, within, containerEnd int)
+	held = func(node *mdengine.SyntaxNode, within, containerEnd int) {
+		for index := range node.Children {
+			child := &node.Children[index]
+			switch {
+			case child.Type == "heading":
+				if atx(child) {
+					addHeading(child, within, containerEnd)
 				}
-			} else if first := child.FirstChild(); first != nil && first.Type() == ast.TypeBlock {
+			case syntaxContainers[child.Type]:
 				held(child, within, containerEnd)
 			}
 		}
 	}
-	var walk func(parent ast.Node, within, last int)
-	walk = func(parent ast.Node, within, last int) {
-		for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
-			start := sourceStart(child)
-			if start < 0 {
+	var walk func(parent *mdengine.SyntaxNode, within, last int)
+	walk = func(parent *mdengine.SyntaxNode, within, last int) {
+		for index := range parent.Children {
+			child := &parent.Children[index]
+			if child.From < 0 {
 				continue
 			}
-			switch block := child.(type) {
-			case *ast.Heading:
-				if opensATXHeading(source[start:]) {
-					addHeading(start, within, -1)
+			switch child.Type {
+			case "heading":
+				if atx(child) {
+					addHeading(child, within, -1)
 				}
-			case *typedDirective:
-				closer, end := last, rest+len(source)
+			case "containerDirective":
+				closer, end := last, len(markdown)
 				switch {
-				case block.Closed:
-					closer, end = block.closer, rest+block.end
+				case child.Closed:
+					closer, end = sourceLineStart(markdown, child.To), child.To
 				case within >= 0:
-					// The closing line of the typed block holding it closes both.
 					end = outline.TypedBlocks[within].End
 				}
-				outline.TypedBlocks = append(outline.TypedBlocks, OutlineTypedBlock{Start: rest + lineStart(source, start), End: end, Within: within})
-				walk(block, len(outline.TypedBlocks)-1, closer)
-			case *ast.List, *ast.Blockquote, *extensionast.Footnote:
+				outline.TypedBlocks = append(outline.TypedBlocks, OutlineTypedBlock{Start: sourceLineStart(markdown, child.From), End: end, Within: within})
+				walk(child, len(outline.TypedBlocks)-1, closer)
+			case "list", "blockquote", "footnoteDefinition":
 				containerEnd := last
-				for next := child.NextSibling(); next != nil; next = next.NextSibling() {
-					if at := sourceStart(next); at >= 0 {
-						containerEnd = lineStart(source, at)
+				for next := index + 1; next < len(parent.Children); next++ {
+					if at := parent.Children[next].From; at >= 0 {
+						containerEnd = sourceLineStart(markdown, at)
 						break
 					}
 				}
-				containerEnd = start + len(bytes.TrimRight(source[start:containerEnd], "\n"))
+				containerEnd = child.From + len(strings.TrimRight(markdown[child.From:containerEnd], "\n\r"))
 				held(child, within, containerEnd)
 			}
 		}
 	}
-	walk(root, -1, len(source))
-	if strings.IndexByte(markdown, 0) < 0 {
-		return outline
-	}
-	replacements := replacementsIn(markdown)
-	for index := range outline.Headings {
-		heading := &outline.Headings[index]
-		replacements.inMarkdown(&heading.LineStart)
-		replacements.inMarkdown(&heading.Start)
-		replacements.inMarkdown(&heading.ContainerEnd)
-	}
-	for index := range outline.TypedBlocks {
-		block := &outline.TypedBlocks[index]
-		replacements.inMarkdown(&block.Start)
-		replacements.inMarkdown(&block.End)
-	}
+	walk(root, -1, len(markdown))
 	return outline
 }
 
-// opensATXHeading reports whether text, a heading's text from where it starts, opens as an ATX
-// heading's line does, as goldmark's ATX heading parser reads it: one to six `#`, then a space
-// character or nothing. A setext heading's first line never does, since that parser reads such a
-// line before a paragraph can open on it.
-func opensATXHeading(text []byte) bool {
-	marker := 0
-	for marker < len(text) && text[marker] == '#' {
-		marker++
+// typedContentEnd is the end of an unclosed typed block's last content line, before any trailing
+// blank lines. The parser's children already exclude the container prefixes of those blank lines.
+func typedContentEnd(node *mdengine.SyntaxNode, markdown string) int {
+	for index := len(node.Children) - 1; index >= 0; index-- {
+		if child := node.Children[index]; child.To >= 0 {
+			return child.To
+		}
 	}
-	return marker >= 1 && marker <= 6 && (marker == len(text) || util.IsSpace(text[marker]))
+	end := node.From
+	for end < len(markdown) && markdown[end] != '\n' && markdown[end] != '\r' {
+		end++
+	}
+	return end
 }
 
 // startsInMarkdown is starts, offsets into the source parsed, as offsets into markdown itself,
@@ -751,13 +736,24 @@ func referencedLabels(nodes []*Node) []string {
 }
 
 // ParseInline converts one textblock's worth of inline markdown into inline nodes, spending
-// budget, its caller write's, on the elements it makes. Markdown that forms more than one
-// paragraph, or holds text after its paragraph's last line, is ErrSchema. Every U+0000 in it is
-// read as U+FFFD, as it is in a document's markdown (readInline, parseUnstamped).
+// budget, its caller write's, on the elements it makes. It is read as one paragraph's inline
+// content (the engine's inline read), so a leading list marker, heading marker, fence, quote marker
+// or directive is text. Markdown that forms more than one paragraph is ErrSchema. Every U+0000 in
+// it is read as U+FFFD, as it is in a document's markdown.
 func ParseInline(markdown string, budget *WriteBudget) (nodes []*Node, err error) {
-	if nodes, err = readInline(markdown, inlineMarkdown.run, parser.NewContext(), budget); err != nil {
+	policy := serverRead
+	policy.Inline = true
+	reading, err := readMarkdown(LineFeeds(markdown), readOptions{policy: policy, budget: budget, at: fromStart})
+	if err != nil {
 		return nil, err
 	}
+	switch blocks := reading.doc.Children; {
+	case len(blocks) > 1:
+		return nil, fmt.Errorf("%w: inline markdown forms %d paragraphs", ErrSchema, len(blocks))
+	case len(blocks) == 0 || blocks[0].Type != "paragraph":
+		return nil, fmt.Errorf("%w: inline markdown forms no paragraph", ErrSchema)
+	}
+	nodes = reading.doc.Children[0].Children
 	if err := refuseUncreatable(nodes, nil); err != nil {
 		return nil, err
 	}
@@ -922,20 +918,17 @@ func textOutside(paragraph ast.Node, source []byte) string {
 }
 
 // parseTableRows reads markdown as body rows of a table width cells wide, under a header it writes
-// itself, and reports false when it is not table rows alone. Whether a row is too wide is decided
-// by the parse, as for a whole document (markWideRows), so one row gets one answer on every write
+// itself, and reports false when it is not table rows alone: the parse reads one table, which
+// holds a row for each line of markdown that is not blank. Whether a row is too wide is decided by
+// the parse, as for a whole document (settleTables), so one row gets one answer on every write
 // path; here that refusal is ErrTableWidth.
 func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, bool, error) {
 	if width == 0 {
 		return nil, false, nil
 	}
-	// Blank lines at either end are no rows, and nothing else is trimmed. goldmark's table
-	// transformer trims a row with the Segment trims, whose set is IsSpace's (tab, line feed,
-	// carriage return and space) and not the byte-slice util.TrimLeftSpace's, so a vertical tab, a
-	// form feed or a space outside ASCII is a cell's text; and the first row's indentation decides
-	// whether it is a row at all (markBlockRows), as on every other line.
+	// Blank lines at either end are no rows, and nothing else is trimmed.
 	lines := strings.Split(markdown, "\n")
-	blank := func(line string) bool { return strings.Trim(line, rowSpace) == "" }
+	blank := func(line string) bool { return strings.Trim(line, " \t\r") == "" }
 	start, end := 0, len(markdown)
 	for len(lines) > 0 && blank(lines[0]) {
 		start += len(lines[0]) + 1
@@ -947,12 +940,6 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 	}
 	if len(lines) == 0 {
 		return nil, false, nil
-	}
-	for _, line := range lines {
-		cells, ok := tableRowCells(line)
-		if !ok || tableDelimiterRow(cells) {
-			return nil, false, nil
-		}
 	}
 
 	// The parse reads the caller's rows under two header lines the caller never wrote, after the
@@ -988,60 +975,6 @@ func syntheticTableHeader(width int) string {
 		delimiters[index] = "---"
 	}
 	return "| " + strings.Join(headers, " | ") + " |\n| " + strings.Join(delimiters, " | ") + " |\n"
-}
-
-// rowSpace is what goldmark's table transformer trims from a row and its cells (util.IsSpace: tab,
-// line feed, carriage return, space). A vertical tab, a form feed or a space outside ASCII is a
-// cell's text to it, so the bare-row line check trims no more.
-const rowSpace = " \t\n\r"
-
-func tableRowCells(line string) ([]string, bool) {
-	line = strings.Trim(line, rowSpace)
-	if line == "" {
-		return nil, false
-	}
-
-	cells := make([]string, 0, 2)
-	var cell strings.Builder
-	separatorCount := 0
-	endsWithSeparator := false
-	for index, char := range line {
-		if char == '|' && !escapedByBackslashes(line, index) {
-			cells = append(cells, cell.String())
-			cell.Reset()
-			separatorCount++
-			endsWithSeparator = true
-			continue
-		}
-		cell.WriteRune(char)
-		endsWithSeparator = false
-	}
-	cells = append(cells, cell.String())
-	if separatorCount == 0 {
-		return nil, false
-	}
-	if line[0] == '|' {
-		cells = cells[1:]
-	}
-	if endsWithSeparator {
-		cells = cells[:len(cells)-1]
-	}
-	if len(cells) == 0 {
-		return nil, false
-	}
-	return cells, true
-}
-
-func tableDelimiterRow(cells []string) bool {
-	for _, cell := range cells {
-		value := strings.Trim(cell, rowSpace)
-		value = strings.TrimPrefix(value, ":")
-		value = strings.TrimSuffix(value, ":")
-		if len(value) < 3 || strings.Trim(value, "-") != "" {
-			return false
-		}
-	}
-	return true
 }
 
 func footnoteLabels(root ast.Node) map[int]string {
@@ -1708,4 +1641,15 @@ func closeAnchorMark(marks []Mark) ([]Mark, bool) {
 		}
 	}
 	return marks, false
+}
+
+// taskCheckbox is the checkbox goldmark's task-list extension set on item's first paragraph, or
+// nil. The goldmark conversion the display reader still runs reads it (parseListItem).
+func taskCheckbox(item *ast.ListItem) *extensionast.TaskCheckBox {
+	first := item.FirstChild()
+	if first == nil {
+		return nil
+	}
+	checkbox, _ := first.FirstChild().(*extensionast.TaskCheckBox)
+	return checkbox
 }

@@ -335,6 +335,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib-headless.ts` re-exports the types of legion's own `./syntax-facts` (`SyntaxFacts` and the fact of each node), which the parse list registers (59), and `parseSyntax`'s comment names them.
     Its `parseMarkdown` takes `mintIds`, true by default, and skips `withBlockIds` for a parse that passes false, so a reading of a text for display keeps only the ids its Markdown names, as `blockId: null` does for every parse of an engine.
 
+89. The document service's reads through the JSON engine host.
+    `src/lib-headless.ts` takes `serverChecks`, which its strict parse passes to the parse list (`./server-checks`): the document service's refusals, the first in document order, and a typed block whose content breaks its rule kept as written for the service's own check.
+    Its `parseMarkdown` takes a fifth argument, `EngineReadOptions` from legion's own `./engine-read-options` (`inline`, and `stored` for a stored version's bare typed block openers), applied to the processor it builds, and keys its processors by all of them.
+    It re-exports `readAskBlocks` from legion's own `./ask-block-reader`, the one reader of a document's question blocks.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

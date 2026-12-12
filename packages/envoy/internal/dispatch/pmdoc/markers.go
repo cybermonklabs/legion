@@ -2,8 +2,9 @@ package pmdoc
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 )
 
 type MarkerKind string
@@ -39,26 +40,69 @@ func (m BlockMarker) Markdown() string {
 	}
 }
 
-var (
-	leadingHeadingMarker = regexp.MustCompile(`^[ \t]*(#{1,6})[ \t]+`)
-	leadingOrderedMarker = regexp.MustCompile(`^[ \t]*[0-9]{1,9}[.)][ \t]+`)
-	leadingBulletMarker  = regexp.MustCompile(`^[ \t]*[-*+][ \t]+`)
-)
-
 // LeadingBlockMarker reports the block marker markdown opens with and how many bytes of markdown
-// it spans, so a caller can tell the marker apart from the text that follows it. Leading spaces
-// belong to the marker: a nested item's replacement carries the indent its level renders with.
+// it spans, so a caller can tell the marker apart from the text that follows it, as the parser
+// reads markdown's first block: an ATX heading, or a list's first item, up to where its text
+// starts. Leading spaces belong to the marker: a nested item's replacement carries the indent its
+// level renders with.
 func LeadingBlockMarker(markdown string) (BlockMarker, int) {
-	if match := leadingHeadingMarker.FindStringSubmatch(markdown); match != nil {
-		return BlockMarker{Kind: MarkerHeading, Level: len(match[1])}, len(match[0])
+	block, ok := leadingSyntaxBlock(markdown)
+	if !ok {
+		return BlockMarker{}, 0
 	}
-	if match := leadingOrderedMarker.FindString(markdown); match != "" {
-		return BlockMarker{Kind: MarkerOrdered}, len(match)
-	}
-	if match := leadingBulletMarker.FindString(markdown); match != "" {
-		return BlockMarker{Kind: MarkerBullet}, len(match)
+	switch block.Type {
+	case "heading":
+		if text, ok := firstPlacedChild(block); ok && markdown[block.From] == '#' && block.Depth != nil {
+			return BlockMarker{Kind: MarkerHeading, Level: *block.Depth}, text.From
+		}
+	case "list":
+		if len(block.Children) == 0 {
+			break
+		}
+		item := &block.Children[0]
+		if text, ok := firstPlacedChild(item); ok {
+			width := text.From
+			// A task item's text starts past its checkbox, which is no part of the marker
+			// (LeadingTaskCheckbox reads it): the marker ends past the bullet or number and the
+			// spaces after it.
+			if item.Checked != nil && item.From >= 0 {
+				width = item.From
+				for width < text.From && strings.IndexByte("0123456789", markdown[width]) >= 0 {
+					width++
+				}
+				if width < text.From {
+					width++
+				}
+				for width < text.From && (markdown[width] == ' ' || markdown[width] == '\t') {
+					width++
+				}
+			}
+			if block.Ordered != nil && *block.Ordered {
+				return BlockMarker{Kind: MarkerOrdered}, width
+			}
+			return BlockMarker{Kind: MarkerBullet}, width
+		}
 	}
 	return BlockMarker{}, 0
+}
+
+// leadingSyntaxBlock is the first block of markdown's syntax tree, as the browser draws it
+// (drawnRead), which refuses nothing, and false where it holds none.
+func leadingSyntaxBlock(markdown string) (*mdengine.SyntaxNode, bool) {
+	reading, err := readMarkdown(markdown, readOptions{policy: drawnRead, syntax: true})
+	if err != nil || reading.syntax == nil || len(reading.syntax.Children) == 0 {
+		return nil, false
+	}
+	block := &reading.syntax.Children[0]
+	return block, block.From >= 0
+}
+
+// firstPlacedChild is node's first child, where the parser placed it.
+func firstPlacedChild(node *mdengine.SyntaxNode) (*mdengine.SyntaxNode, bool) {
+	if len(node.Children) == 0 || node.Children[0].From < 0 {
+		return nil, false
+	}
+	return &node.Children[0], true
 }
 
 // MarkerAt returns the marker of the textblock whose own text begins at position, and reports
@@ -172,41 +216,65 @@ func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 }
 
 // HeadingMarker returns the ATX marker a quote carries to select a heading by its text, or the
-// empty string when it carries none. The level is not matched, only the heading-ness.
+// empty string when it carries none: the quote's first line, as the parser reads it, an ATX
+// heading opening at the quote's start and holding text, up to where its text starts. The level is
+// not matched, only the heading-ness.
 func HeadingMarker(quote string) string {
-	marker := atxHeadingMarker.FindString(quote)
-	if marker == quote {
+	block, ok := leadingSyntaxBlock(quote)
+	if !ok || block.Type != "heading" || block.From != 0 || quote[0] != '#' {
 		return ""
 	}
-	return marker
+	text, ok := firstPlacedChild(block)
+	if !ok {
+		return ""
+	}
+	return quote[:text.From]
 }
 
+// unbalancedInlineDelimiters are the delimiters UnbalancedInlineMark names, in the order it asks
+// after them.
 var unbalancedInlineDelimiters = []string{"**", "`"}
 
-// UnbalancedInlineMark reports the inline delimiter a quote opens and never closes. Such a quote
-// can never match the text as rendered, so the miss is about the quote, not the document.
+// UnbalancedInlineMark reports the inline delimiter a quote opens and never closes, as the parser
+// reads the quote's inline Markdown: a `**` or a backtick it reads as text rather than as a mark's
+// or a code span's delimiter, unescaped. Such a quote can never match the text as rendered, so
+// the miss is about the quote, not the document.
 func UnbalancedInlineMark(quote string) (string, bool) {
+	policy := drawnRead
+	policy.Inline = true
+	reading, err := readMarkdown(quote, readOptions{policy: policy, syntax: true})
+	if err != nil || reading.syntax == nil {
+		return "", false
+	}
+	var texts []string
+	walkSyntax(reading.syntax, func(node *mdengine.SyntaxNode) bool {
+		if node.Type == "text" && node.From >= 0 {
+			texts = append(texts, quote[node.From:node.To])
+		}
+		return node.Type != "inlineCode"
+	})
 	for _, delimiter := range unbalancedInlineDelimiters {
-		if countUnescaped(quote, delimiter)%2 == 1 {
-			return delimiter, true
+		for _, text := range texts {
+			if unescapedIndex(text, delimiter) >= 0 {
+				return delimiter, true
+			}
 		}
 	}
 	return "", false
 }
 
-func countUnescaped(text, delimiter string) int {
-	count := 0
+// unescapedIndex is where delimiter first stands in text, written, with no backslash escaping its
+// first character, or -1.
+func unescapedIndex(text, delimiter string) int {
 	for index := 0; index < len(text); {
 		if text[index] == '\\' {
 			index += 2
 			continue
 		}
 		if strings.HasPrefix(text[index:], delimiter) {
-			count++
-			index += len(delimiter)
-			continue
+			return index
 		}
 		index++
 	}
-	return count
+	return -1
 }

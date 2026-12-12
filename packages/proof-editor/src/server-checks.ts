@@ -1,0 +1,353 @@
+/**
+ * The document service's own checks of a strict read, the one assembly's `serverChecks` option
+ * (./lib-headless.ts): what the service refuses that the editor reads, and what it judges itself
+ * on the parsed tree rather than letting the parse draw it.
+ *
+ * - An HTML block is refused: the document schema carries inline HTML only, and the editor's
+ *   parse turns a block of HTML into a paragraph holding it (./html-blocks.ts), which the service
+ *   never stores. The refusal carries the kind `blockHtml`.
+ * - A link reference definition is refused: the service stores no definition, and the editor's
+ *   parse would drop it and resolve the references to it into links.
+ * - A typed block opens only on a line `:::name{…}` (`TYPED_BLOCK_OPENING`), as the service reads
+ *   one; the directive tokenizer also opens one on a bare `:::name`, with a label or with spaces
+ *   before its braces, which the service refuses as a malformed directive. A stored version's own
+ *   bytes (`stored`) may hold a bare opening line of a type the block schema declares, which reads
+ *   as that typed block holding no attributes.
+ * - A footnote definition inside another is refused. A footnote reference that matches its
+ *   definition only by the label as written, not by the labels the parse decodes (`[^&AUML;]`
+ *   beside `[^&auml;]: `), is refused: both are stored decoded and would no longer match once
+ *   written.
+ * - A table row holding text in a cell past its header is refused with the kind `wideRow`; its
+ *   message is the row's cells, the table's width, its text and whether the table is the
+ *   document's first block, which the service words itself.
+ * - Nesting past the service's bounds is refused before anything else, as the service refuses it
+ *   while it parses. Every other refusal here, of the strict reader's typed-block and
+ *   paragraph-line rules included, is the first the tree holds in document order.
+ * - A typed block whose content breaks its content rule is kept as written, and a node Milkdown
+ *   cannot build around its children is built without the content check (`closeUnchecked`), so the
+ *   service holds the tree to its rules itself and refuses it in its own words.
+ */
+
+import type { Node as ProseMirrorNode, NodeType } from "@milkdown/prose/model";
+import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
+import { type BlockSchema, typedBlockRefusal, unsupportedDirectiveReason } from "./block-schema.js";
+import { firstRefusedParagraphLine, TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
+import {
+  firstRefusedTypedDefinition,
+  typedNestingBoundRefusal,
+  unclosedTypedBlock,
+} from "./strict-typed-refusals.js";
+import { markdownSource, openingLineOf } from "./typed-block-drawing.js";
+
+/** The service's checks of one read: `stored` reads a stored version's own bytes. */
+export interface ServerChecks {
+  readonly stored: boolean;
+}
+
+/** A refusal of the read, with the kind a caller tells it apart by. The engine host answers a
+ *  plain `Error` carrying a string `kind` as a refusal (./engine-host.ts). */
+export function readRefusal(message: string, kind: string): Error {
+  return Object.assign(new Error(message), { kind });
+}
+
+/** The message of the refusal of an HTML block, the words the document service refuses it in. */
+export const BLOCK_HTML_REFUSAL = "block HTML is not accepted by Proof";
+
+const DEFINITION_REFUSAL = "unsupported markdown block LinkReferenceDefinition";
+
+const MALFORMED_OPENING =
+  "typed block directives use :::name{...}; Pandoc fenced divs and malformed directives are not supported";
+
+const NESTED_DEFINITION_REFUSAL =
+  "a footnote definition inside another footnote definition, where the browser editor reads a line of = or - continuing the inner one's paragraph as a heading's underline";
+
+/** A footnote label holds no whitespace, so the parse reads `[^x y]: note` as a link reference
+ *  definition whose label starts with `^`. */
+const SPACED_FOOTNOTE_REFUSAL =
+  "a footnote definition whose label holds whitespace, which the browser editor's parser reads as a paragraph";
+
+/** A bare opening line of a stored version: three or more colons and a name, then nothing but
+ *  spaces and tabs. */
+const BARE_OPENING = /^:{3,}([A-Za-z0-9_-]+)[ \t]*$/;
+
+type BlockNode = {
+  type: string;
+  name?: string;
+  value?: string;
+  label?: string | null;
+  identifier?: string;
+  attributes?: Record<string, string>;
+  children?: BlockNode[];
+  position?: { start?: { offset?: number }; end?: { offset?: number } };
+};
+
+/** The mdast nodes whose children are blocks. */
+const BLOCK_CONTAINERS: Record<string, true> = {
+  root: true,
+  blockquote: true,
+  list: true,
+  listItem: true,
+  footnoteDefinition: true,
+  containerDirective: true,
+};
+
+/** How many blocks a document may open inside one another (`maxBlockNesting`). */
+const MAX_BLOCK_NESTING = 100;
+
+/** How many inline marks a textblock may open inside one another: `maxInlineNesting` in
+ *  packages/envoy/internal/dispatch/pmdoc/nesting.go. */
+const MAX_INLINE_NESTING = 100;
+
+/** The mdast blocks the document service counts toward the block bound. */
+const COUNTED_CONTAINERS: Record<string, true> = {
+  blockquote: true,
+  list: true,
+  listItem: true,
+  footnoteDefinition: true,
+  containerDirective: true,
+};
+
+/** The mdast inline nodes the document service counts toward the inline bound. */
+const INLINE_MARKS: Record<string, true> = {
+  emphasis: true,
+  strong: true,
+  delete: true,
+  link: true,
+  linkReference: true,
+  image: true,
+  imageReference: true,
+  inlineCode: true,
+};
+
+/** The mdast blocks that hold inline content. */
+const TEXTBLOCKS: Record<string, true> = { paragraph: true, heading: true, tableCell: true };
+
+/** A paragraph's text a quote opener (`>`, one level) or a list opener (a bullet or an ordered
+ *  marker, the list and its item, two levels) begins, as `./block-nesting` counts them. */
+const LIST_OPENER = /^(?:[-*+]|\d{1,9}[.)])(?:[ \t]|$)/;
+
+function lineAt(source: string, offset: number): number {
+  return source.slice(0, offset).split(/\r?\n|\r/).length;
+}
+
+function inlineDepth(node: BlockNode): number {
+  let deepest = 0;
+  for (const child of node.children ?? []) {
+    deepest = Math.max(deepest, inlineDepth(child) + (INLINE_MARKS[child.type] === true ? 1 : 0));
+  }
+  return deepest;
+}
+
+/**
+ * The document service's nesting bounds, which it refuses and the editor reads otherwise: a
+ * textblock whose inline marks nest past `MAX_INLINE_NESTING`, and a quote or list opener that
+ * `./block-nesting` read as text because it would stand past `MAX_BLOCK_NESTING` blocks, so the
+ * reading the bound changed is refused rather than stored. The refusal names the line of the
+ * opener or the textblock.
+ */
+function refuseNesting(tree: BlockNode, source: string): void {
+  const visit = (node: BlockNode, blocks: number): void => {
+    for (const child of node.children ?? []) {
+      const at = child.position?.start?.offset;
+      if (TEXTBLOCKS[child.type] === true) {
+        if (inlineDepth(child) > MAX_INLINE_NESTING) {
+          throw readRefusal(`line ${lineAt(source, at ?? 0)}: text nested past the inline bound`, "inlineNesting");
+        }
+        if (child.type === "paragraph" && at !== undefined) {
+          const text = source.slice(at);
+          const opens = text.startsWith(">") ? 1 : LIST_OPENER.test(text) ? 2 : 0;
+          if (opens > 0 && blocks + opens > MAX_BLOCK_NESTING) {
+            throw readRefusal(`line ${lineAt(source, at)}: a block opens past the block bound`, "nesting");
+          }
+        }
+        continue;
+      }
+      visit(child, blocks + (COUNTED_CONTAINERS[child.type] === true ? 1 : 0));
+    }
+  };
+  visit(tree, 0);
+}
+
+/** A footnote label as the service compares two: its whitespace runs one space, case folded. */
+function labelKey(label: string): string {
+  return label.replace(/[\t\n\r ]+/g, " ").trim().toLowerCase().toUpperCase();
+}
+
+/**
+ * Refuses a footnote reference that matches its definition only by the labels as written: the
+ * parse matches a reference to a definition by the label as written (`identifier`) and decodes
+ * each label's character references (`label`), and the service stores the decoded labels, which
+ * must match on their own once written.
+ */
+function refuseLabelMatches(tree: BlockNode): void {
+  const definitions = new Map<string, string>();
+  const references: BlockNode[] = [];
+  const visit = (node: BlockNode): void => {
+    for (const child of node.children ?? []) {
+      if (child.type === "footnoteDefinition" && child.identifier !== undefined) {
+        if (!definitions.has(child.identifier)) definitions.set(child.identifier, child.label ?? "");
+      }
+      if (child.type === "footnoteReference") references.push(child);
+      visit(child);
+    }
+  };
+  visit(tree);
+  for (const reference of references) {
+    const definition = definitions.get(reference.identifier ?? "");
+    const label = reference.label ?? "";
+    if (definition !== undefined && labelKey(label) !== labelKey(definition)) {
+      throw readRefusal(
+        `footnote reference ${JSON.stringify(label)} matches its definition ${JSON.stringify(definition)} only as written, before their character references are decoded, which the document's markdown cannot keep`,
+        "unsupportedBlock"
+      );
+    }
+  }
+}
+
+/**
+ * remark transformer: refuses the first block of the tree, in document order, that the service
+ * refuses and the editor reads (the module's doc says which). It runs after the mark plugins,
+ * which read a record mark's spans standing on lines of their own, and before
+ * `remarkHtmlBlockParagraphs` and `remark-inline-links`, which would read an HTML block as a
+ * paragraph and drop a definition.
+ */
+export function remarkServerRefusals(checks: ServerChecks, blockSchema: BlockSchema | undefined) {
+  const declared = new Set((blockSchema?.types ?? []).map((type) => type.name));
+  return (tree: BlockNode, file: { toString(): string }): void => {
+    const source = markdownSource(file);
+    refuseNesting(tree, source);
+    const bound = typedNestingBoundRefusal(tree, file);
+    if (bound !== undefined) throw new Error(bound);
+    const paragraph = firstRefusedParagraphLine(tree, source, unsupportedDirectiveReason);
+    let paragraphOffset = Infinity;
+    if (paragraph !== undefined) {
+      const target = Number(/^line (\d+):/.exec(paragraph)?.[1]);
+      let line = 1;
+      paragraphOffset = 0;
+      for (const ending of source.matchAll(/\r\n|\r|\n/g)) {
+        if (line >= target) break;
+        paragraphOffset = ending.index + ending[0].length;
+        line++;
+      }
+    }
+    const unclosed = unclosedTypedBlock(tree, file);
+    const definition = firstRefusedTypedDefinition(tree);
+    let refusedDefinition = tree;
+    for (const index of definition?.path ?? []) refusedDefinition = refusedDefinition.children![index]!;
+    const visit = (node: BlockNode, inDefinition: boolean): void => {
+      for (const [index, child] of (node.children ?? []).entries()) {
+        if (paragraph !== undefined && paragraphOffset <= (child.position?.start?.offset ?? -1)) {
+          throw new Error(paragraph);
+        }
+        if (node === tree && unclosed?.index === index) throw new Error(unclosed.reason);
+        if (definition !== undefined && child === refusedDefinition) throw new Error(definition.reason);
+        if (child.type === "table") {
+          const width = child.children?.[0]?.children?.length ?? 0;
+          for (const row of child.children?.slice(1) ?? []) {
+            if (row.children?.slice(width).some((cell) => (cell.children?.length ?? 0) > 0)) {
+              const from = row.position?.start?.offset ?? 0;
+              const to = row.position?.end?.offset ?? from;
+              throw readRefusal(
+                JSON.stringify({
+                  cells: row.children.length,
+                  width,
+                  written: source.slice(from, to).trim(),
+                  firstBlock: node === tree && index === 0,
+                }),
+                "wideRow"
+              );
+            }
+          }
+        }
+        if (child.type === "html" && !oneTagAlone(child.value ?? "")) {
+          const line = lineAt(source, child.position?.start?.offset ?? 0);
+          throw readRefusal(`line ${line}: ${BLOCK_HTML_REFUSAL}`, "blockHtml");
+        }
+        if (child.type === "definition") {
+          const footnoteLike = (child.label ?? "").startsWith("^");
+          throw readRefusal(footnoteLike ? SPACED_FOOTNOTE_REFUSAL : DEFINITION_REFUSAL, "unsupportedBlock");
+        }
+        if (child.type === "footnoteDefinition" && inDefinition) {
+          throw readRefusal(NESTED_DEFINITION_REFUSAL, "unsupportedBlock");
+        }
+        if (child.type === "containerDirective") {
+          const line = openingLineOf(child, source);
+          const bare = BARE_OPENING.exec(line)?.[1];
+          const opens =
+            TYPED_BLOCK_OPENING.test(line) ||
+            (checks.stored && bare !== undefined && declared.has(bare));
+          if (!opens) throw new Error(MALFORMED_OPENING);
+          if (blockSchema !== undefined) {
+            const reason = typedBlockRefusal(blockSchema, child);
+            if (reason !== undefined) throw new Error(reason);
+          }
+        }
+        if (BLOCK_CONTAINERS[child.type] === true) {
+          visit(child, inDefinition || child.type === "footnoteDefinition");
+        }
+      }
+    };
+    visit(tree, false);
+    if (paragraph !== undefined) throw new Error(paragraph);
+    refuseLabelMatches(tree);
+  };
+}
+
+/**
+ * Whether an HTML block the parse read, by its text, is one tag alone on its line: an opening or a
+ * closing tag of a name that opens no block of its own kind (`htmlBlockNames`, and for an opening
+ * tag `htmlRawNames`), so the block is micromark's kind 7, one complete tag and nothing else, that
+ * runs to the first blank line and holds that line alone. The service reads such a block as the
+ * paragraph of inline HTML the editor draws it as (`remarkHtmlBlockParagraphs`), and refuses
+ * every other block of HTML: a tag of a block-level or raw-text name, a comment, a declaration, a
+ * processing instruction, CDATA, and a kind-7 block that runs on to a later line.
+ */
+function oneTagAlone(value: string): boolean {
+  const text = value.replace(/^[ \t]+/, "");
+  if (/[\n\r]/.test(text)) return false;
+  const tag = /^<(\/?)([A-Za-z][A-Za-z0-9-]*)/.exec(text);
+  if (tag === null) return false;
+  const name = (tag[2] ?? "").toLowerCase();
+  return !htmlBlockNames.includes(name) && (tag[1] === "/" || !htmlRawNames.includes(name));
+}
+
+/** The part of Milkdown's `ParserState` an unchecked build reads: its stack's elements, each a
+ *  node type with the attributes and the children built so far. */
+export interface ParserStackLike {
+  readonly elements: {
+    type: NodeType;
+    attrs?: Record<string, unknown>;
+    content: ProseMirrorNode[];
+  }[];
+  push(node: ProseMirrorNode): void;
+}
+
+/**
+ * Closes the top element of `state`'s stack as Milkdown does (`createAndFill`) and pushes the node
+ * into its parent, or, where its children break its content rule, builds it with the children it
+ * holds and no check, after an empty paragraph where the rule opens with one and its children do
+ * not, as the document service reads such a block. Milkdown would log and drop the node, its text
+ * with it. Answers the node built.
+ */
+export function closeUnchecked(state: ParserStackLike): ProseMirrorNode {
+  const element = state.elements.pop();
+  if (element === undefined) throw new Error("the parser closed a node it had not opened");
+  const node = buildUnchecked(element.type, element.attrs, element.content);
+  if (state.elements.length > 0) state.push(node);
+  return node;
+}
+
+function buildUnchecked(
+  type: NodeType,
+  attrs: Record<string, unknown> | undefined,
+  content: ProseMirrorNode[]
+): ProseMirrorNode {
+  const built = type.createAndFill(attrs, content);
+  if (built !== null) return built;
+  const paragraph = type.schema.nodes.paragraph;
+  const opensWithParagraph =
+    paragraph !== undefined &&
+    type.contentMatch.matchType(paragraph) !== null &&
+    content[0]?.type !== paragraph;
+  return type.create(attrs, opensWithParagraph ? [paragraph.create(), ...content] : content);
+}

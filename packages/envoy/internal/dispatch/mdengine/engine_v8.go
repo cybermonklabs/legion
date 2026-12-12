@@ -120,7 +120,7 @@ func (e *Engine) Read(ctx context.Context, markdown string, policy ReadPolicy, s
 	if got.Doc == nil {
 		return ReadResult{}, errors.New("mdengine: a read answered no document")
 	}
-	return ReadResult{Doc: got.Doc, Blocks: got.Blocks, Syntax: got.Syntax}, nil
+	return ReadResult{Doc: got.Doc, Blocks: got.Blocks, Syntax: got.Syntax, AskBlocks: got.AskBlocks, Elements: got.Elements}, nil
 }
 
 // Write writes a ProseMirror document, as its JSON, into Markdown.
@@ -178,12 +178,14 @@ type writeRequest struct {
 
 // answer is any answer of the engine (packages/proof-editor/src/engine-host.ts, EngineAnswer).
 type answer struct {
-	Doc      json.RawMessage `json:"doc"`
-	Markdown *string         `json:"markdown"`
-	Blocks   []BlockSpan     `json:"blocks"`
-	Syntax   *SyntaxNode     `json:"syntax"`
-	Refusal  *Refusal        `json:"refusal"`
-	Error    *ScriptError    `json:"error"`
+	Doc       json.RawMessage `json:"doc"`
+	Markdown  *string         `json:"markdown"`
+	Blocks    []BlockSpan     `json:"blocks"`
+	Syntax    *SyntaxNode     `json:"syntax"`
+	AskBlocks []AskBlock      `json:"askBlocks"`
+	Elements  int             `json:"elements"`
+	Refusal   *Refusal        `json:"refusal"`
+	Error     *ScriptError    `json:"error"`
 }
 
 // decodeAnswer reads the engine's answer, or the refusal or the error it answers.

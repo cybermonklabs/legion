@@ -28,6 +28,7 @@ import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 import { attentionHandlers } from "./inline-attention.js";
+import { applyEngineReadOptions, type EngineReadOptions } from "./engine-read-options.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { proofMarkHandler } from "./proof-mark-writer.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
@@ -58,6 +59,8 @@ export interface HeadlessProofEditor {
    * `softBreaks` says (`'space'` by default) and raw HTML as `rawHtml` says (`'refuse'` by
    * default). `'inline'` is the live editor's reading of a paste and of a suggestion's accept: a
    * soft break is the commonmark preset's hard break drawn as a space (./remark-plugins.ts).
+   * `options` are the document service's per-read options (./engine-read-options.ts): one
+   * textblock's inline Markdown, and a stored version's bare typed-block openers.
    *
    * Throws for a source the schema has no node for: a mark span of a kind this schema does not
    * carry. Outside read-only mode, with a `blockSchema`, it also
@@ -74,7 +77,8 @@ export interface HeadlessProofEditor {
     markdown: string,
     softBreaks?: SoftBreaks | "inline",
     rawHtml?: RawHtml,
-    mintIds?: boolean
+    mintIds?: boolean,
+    options?: EngineReadOptions
   ): ProseMirrorNode;
   /**
    * The syntax tree `parseMarkdown` reads `markdown` into under the same policies: mdast's root
@@ -128,11 +132,28 @@ export interface HeadlessProofOptions {
    *  accepts what the document service accepts (`relaxAskContentCheck`). A general read-only
    *  mode, so later read-only rules hang on it too. */
   readOnly?: boolean;
+  /** With a `blockSchema` and outside read-only mode, the document service's own checks
+   *  (./server-checks.ts): the parse refuses the blocks the service refuses that the editor reads
+   *  (an HTML block, a link reference definition, a malformed typed block opening), and a typed
+   *  block whose content breaks its content rule is kept as written, rather than drawn as its
+   *  lines, for the service to hold to its rule. The engine host's strict reads set it
+   *  (./engine-host.ts). */
+  serverChecks?: boolean;
 }
 
-/** The policies of one read: the soft-break one, the raw-HTML one, and whether the typed-block
- *  step runs, as the key of what is built for them. */
-type ReadPolicy = `${SoftBreaks | "inline"} ${RawHtml} ${"typed" | "untyped"}`;
+/** The policies of one read: the soft-break one, the raw-HTML one, whether the typed-block step
+ *  runs, and the read options, as the key of what is built for them. */
+type ReadPolicy =
+  `${SoftBreaks | "inline"} ${RawHtml} ${"typed" | "untyped"} ${"inline" | "blocks"} ${"stored" | "written"}`;
+
+function readPolicy(
+  softBreaks: SoftBreaks | "inline",
+  rawHtml: RawHtml,
+  typedBlockStep: boolean,
+  readOptions: EngineReadOptions
+): ReadPolicy {
+  return `${softBreaks} ${rawHtml} ${typedBlockStep ? "typed" : "untyped"} ${readOptions.inline === true ? "inline" : "blocks"} ${readOptions.stored === true ? "stored" : "written"}`;
+}
 
 /**
  * The marks Milkdown's parser state has opened, over every parse in this process: one for each
@@ -200,20 +221,27 @@ export async function createHeadlessProof(
   // is the only Markdown parse: the live editor's paste, a suggestion's accept and its
   // `setMarkdown` read through an engine of this function as well (./lib.ts), so a body reads
   // there as it reads on every display surface. The schema and plugin list are
-  // policy-independent; only the soft-break and raw-HTML steps differ, so a processor per pair of
-  // policies is built the first time that pair is read with and reused, by the parse into a
-  // document and by the read of the syntax tree alike. The typed-block step reads directives as
-  // `typedBlocks` and `readOnly` say. The writer's own probes of the syntax read without that
-  // step (`typedBlockStep` false): they ask where a line's paragraph ends, which no typed-block
-  // refusal or drawing decides, and a refusal there would stop the writing of a document.
+  // policy-independent; only the soft-break and raw-HTML steps and the read options
+  // (./engine-read-options.ts) differ, so a processor per set of policies is built the first time
+  // that set is read with and reused, by the parse into a document and by the read of the syntax
+  // tree alike. The typed-block step reads directives as `typedBlocks` and `readOnly` say. The
+  // writer's own probes of the syntax read without that step (`typedBlockStep` false), and so
+  // without the document service's checks: they ask where a line's paragraph ends, which no
+  // typed-block refusal or drawing decides, and a refusal there would stop the writing of a
+  // document.
   const buildProcessor = (
     softBreaks: SoftBreaks | "inline",
     rawHtml: RawHtml,
-    typedBlockStep: boolean
-  ) =>
-    applyParseRemarkPlugins(unified().use(remarkParse), {
+    typedBlockStep: boolean,
+    readOptions: EngineReadOptions
+  ) => {
+    const processor = applyParseRemarkPlugins(unified().use(remarkParse), {
       rawHtml,
       softBreaks,
+      serverChecks:
+        typedBlockStep && options.serverChecks === true
+          ? { stored: readOptions.stored === true }
+          : undefined,
       typedBlocks: !typedBlockStep
         ? { mode: "none" }
         : options.typedBlocks === "live"
@@ -226,6 +254,9 @@ export async function createHeadlessProof(
               ? { mode: "strict", blockSchema: options.blockSchema, getSchema: () => schema }
               : { mode: "none" },
     });
+    applyEngineReadOptions(processor, readOptions);
+    return processor;
+  };
 
   /** The processors built so far, one per set of policies: each decides what a parse reads, so a
    *  processor built for one set must never serve another. A processor keeps nothing of one
@@ -234,12 +265,13 @@ export async function createHeadlessProof(
   const processorOf = (
     softBreaks: SoftBreaks | "inline",
     rawHtml: RawHtml,
-    typedBlockStep = true
+    typedBlockStep = true,
+    readOptions: EngineReadOptions = {}
   ) => {
-    const policy: ReadPolicy = `${softBreaks} ${rawHtml} ${typedBlockStep ? "typed" : "untyped"}`;
+    const policy = readPolicy(softBreaks, rawHtml, typedBlockStep, readOptions);
     let processor = processors.get(policy);
     if (processor === undefined) {
-      processor = buildProcessor(softBreaks, rawHtml, typedBlockStep);
+      processor = buildProcessor(softBreaks, rawHtml, typedBlockStep, readOptions);
       processors.set(policy, processor);
     }
     return processor;
@@ -251,7 +283,7 @@ export async function createHeadlessProof(
   const syntaxOf = (processor: ReturnType<typeof buildProcessor>, markdown: string): SyntaxTree =>
     processor.runSync(processor.parse(markdown), markdown) as SyntaxTree;
 
-  /** The parsers built so far, one per pair of policies, each over that pair's processor with the
+  /** The parsers built so far, one per set of policies, each over that set's processor with the
    *  typed-block step. */
   const parsers = new Map<ReadPolicy, (markdown: string) => ProseMirrorNode>();
   const mint = options.blockId === undefined ? mintBlockId : options.blockId;
@@ -259,14 +291,15 @@ export async function createHeadlessProof(
     markdown: string,
     softBreaks: SoftBreaks | "inline" = "space",
     rawHtml: RawHtml = "refuse",
-    mintIds = true
+    mintIds = true,
+    readOptions: EngineReadOptions = {}
   ): ProseMirrorNode => {
-    const policy: ReadPolicy = `${softBreaks} ${rawHtml} typed`;
+    const policy = readPolicy(softBreaks, rawHtml, true, readOptions);
     let parse = parsers.get(policy);
     if (parse === undefined) {
       parse = ParserState.create(
         schema as never,
-        processorOf(softBreaks, rawHtml) as never
+        processorOf(softBreaks, rawHtml, true, readOptions) as never
       ) as unknown as (markdown: string) => ProseMirrorNode;
       parsers.set(policy, parse);
     }
@@ -349,5 +382,6 @@ export {
   isIdentifiedBlock,
   withBlockIds,
 } from "./editor/schema/block-ids";
+export { type AskBlock, type AskBlockTree, readAskBlocks } from "./ask-block-reader.js";
 
 export default createHeadlessProof;

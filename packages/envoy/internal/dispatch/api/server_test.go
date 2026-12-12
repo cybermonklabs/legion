@@ -1159,10 +1159,9 @@ func TestCreateIssueRejectsASpecLineTheBrowserReadsAsBlockHTML(t *testing.T) {
 	if !strings.Contains(refusal, `line 1, "> </a\t>"`) {
 		t.Fatalf("refusal names no line as written: %q", refusal)
 	}
-	// The clause of pmdoc's browserBlockHTML naming what the two parsers read apart, which this
-	// package cannot import and no other refusal of this route carries.
-	if !strings.Contains(refusal, "reads as a block of HTML where goldmark reads the text of a paragraph") {
-		t.Fatalf("refusal carries none of the browser-block-HTML wording: %q", refusal)
+	// The shared parser's block-HTML refusal includes advice for writing the tag as text.
+	if !strings.Contains(refusal, "opens a block of HTML, which the document holds nowhere; escape the < to write it as text") {
+		t.Fatalf("refusal carries none of the block-HTML wording: %q", refusal)
 	}
 }
 

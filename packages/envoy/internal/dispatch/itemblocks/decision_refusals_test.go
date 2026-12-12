@@ -76,8 +76,8 @@ var decisionRefusalRows = []struct {
 		blockType: "ask",
 	},
 	{
-		reason:    "htmlFlowRefusal: browserBlockHTML",
-		trigger:   "a quoted line whose tab opens block HTML for the browser's parser alone",
+		reason:    "block HTML: escape the < to write it as text",
+		trigger:   "a quoted line whose tab opens block HTML",
 		body:      theAsk + "\n\n" + "> </a\t>\n> text\n",
 		position:  1,
 		blockType: "ask",

@@ -3,13 +3,14 @@ package pmdoc
 import (
 	"errors"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// TestParseNamesTheFirstRefusedBlock pins the order refuseBlocks gives refusals: a document holding
-// two refused blocks is refused with the reason of the one written first, whichever kinds they are,
-// since the walk, not conversion, refuses every block.
+// TestParseNamesTheFirstRefusedBlock pins the order the strict reader gives refusals: a document
+// holding two refused blocks is refused with the reason of the one written first, whichever kinds
+// they are.
 func TestParseNamesTheFirstRefusedBlock(t *testing.T) {
 	t.Parallel()
 	blocks := []struct{ name, markdown string }{
@@ -21,13 +22,7 @@ func TestParseNamesTheFirstRefusedBlock(t *testing.T) {
 		{"an invalid attribute value", ":::callout{#b3 kind=\"urgent\" title=\"T\"}\nBody.\n:::\n"},
 		{"a footnote definition inside another", "x[^n]\n\n[^n]: a\n\n    [^m]: b\n"},
 		{"a footnote definition whose label holds whitespace", "[^x y]: note\n"},
-		{"a lazy line after a table in a quote", "> | a |\n> | - |\n> | b |\ntail\n"},
-		{"an ordered item numbered 2 after a table", "| a | b |\n| - | - |\n| 1 | 2 |\n2. a\n"},
-		{"a lone dash under a table after text", "text\n| a | b |\n| - | - |\n| 1 | 2 |\n-\n"},
 		{"a table row holding more cells than its table", "| a | b |\n| - | - |\n| `x | y` | z |\n"},
-		{"indented code after a list", "100. a\n\n    x\n    y\n"},
-		{"indented code after a quote", ">\n    a\n    b\n"},
-		{"a code block whose language holds an escape", "```a\\*b\nx\n```\n"},
 		{"a Pandoc fenced div", "::: {.callout}\nBody.\n:::\n"},
 		{"a leaf directive", "::callout{#b4}\n"},
 	}
@@ -57,35 +52,88 @@ func TestParseNamesTheFirstRefusedBlock(t *testing.T) {
 	}
 }
 
-// A code block's language is refused where an escape or a character reference in it decodes: the
-// browser editor's parser decodes both in the info string's first word, and goldmark keeps them as
-// written. What that parser leaves as written, and the rest of the info string, which both drop,
-// is read as before.
-func TestParseRefusesACodeLanguageTheBrowserDecodes(t *testing.T) {
-	t.Parallel()
-	for _, markdown := range []string{
-		"```a\\*b\nx\n```\n",
-		"```a&amp;b\nx\n```\n",
-		"```a&#42;b\nx\n```\n",
-		"~~~a\\~b\nx\n~~~\n",
-		"- ```q=1\\_x\n  y\n  ```\n",
-	} {
-		if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
-			t.Errorf("Parse(%q) = %v, want a schema refusal", markdown, err)
-		}
+// blockOutline is node's tree as its node types, each with its children in parentheses and each
+// text node with its text, which a test compares with the reading it expects.
+func blockOutline(node *Node) string {
+	if node.Type == "text" {
+		return strconv.Quote(node.Text)
 	}
+	if len(node.Children) == 0 {
+		return node.Type
+	}
+	parts := make([]string, len(node.Children))
+	for index, child := range node.Children {
+		parts[index] = blockOutline(child)
+	}
+	return node.Type + "(" + strings.Join(parts, ",") + ")"
+}
+
+// The server reads shapes goldmark could not store as the browser editor draws them: a lazy line
+// after a quoted table ends the quote, a list item after a table is a list, and indented code after
+// a list or quote ends at each line that list or quote holds open.
+func TestParseReadsWhatOnlyGoldmarkRefused(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, markdown, want string }{
+		{
+			"a lazy line after a table in a quote", "> | a |\n> | - |\n> | b |\ntail\n",
+			`doc(blockquote(table(table_header_row(table_header(paragraph("a"))),table_row(table_cell(paragraph("b"))))),paragraph("tail"))`,
+		},
+		{
+			"an ordered item numbered 2 after a table", "| a | b |\n| - | - |\n| 1 | 2 |\n2. a\n",
+			`doc(table(table_header_row(table_header(paragraph("a")),table_header(paragraph("b"))),table_row(table_cell(paragraph("1")),table_cell(paragraph("2")))),ordered_list(list_item(paragraph("a"))))`,
+		},
+		{
+			"a lone dash under a table after text", "text\n| a | b |\n| - | - |\n| 1 | 2 |\n-\n",
+			`doc(paragraph("text"),table(table_header_row(table_header(paragraph("a")),table_header(paragraph("b"))),table_row(table_cell(paragraph("1")),table_cell(paragraph("2")))),bullet_list(list_item(paragraph)))`,
+		},
+		{
+			"indented code after a list", "100. a\n\n    x\n    y\n",
+			`doc(ordered_list(list_item(paragraph("a"))),code_block("x"),code_block("y"))`,
+		},
+		{
+			"indented code after a quote", ">\n    a\n    b\n",
+			`doc(blockquote(paragraph),code_block("a"),code_block("b"))`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc, err := Parse(test.markdown)
+			if err != nil {
+				t.Fatalf("Parse(%q) = %v, want the browser editor's reading", test.markdown, err)
+			}
+			if got := blockOutline(doc); got != test.want {
+				t.Fatalf("Parse(%q) reads\n%s\nwant\n%s", test.markdown, got, test.want)
+			}
+		})
+	}
+}
+
+// A code block's language is its info string's first word as the browser editor's parser decodes
+// it: an escape or a character reference there decodes, and what that parser leaves as written,
+// and the rest of the info string, which it drops, stays as before.
+func TestParseReadsACodeLanguageAsTheBrowserDecodesIt(t *testing.T) {
+	t.Parallel()
 	for markdown, language := range map[string]string{
-		"```a\\qb\nx\n```\n":     `a\qb`,
-		"```a&bogus;b\nx\n```\n": "a&bogus;b",
-		"```a b\\*c\nx\n```\n":   "a",
-		"```c++\nx\n```\n":       "c++",
+		"```a\\*b\nx\n```\n":         "a*b",
+		"```a&amp;b\nx\n```\n":       "a&b",
+		"```a&#42;b\nx\n```\n":       "a*b",
+		"~~~a\\~b\nx\n~~~\n":         "a~b",
+		"- ```q=1\\_x\n  y\n  ```\n": "q=1_x",
+		"```a\\qb\nx\n```\n":         `a\qb`,
+		"```a&bogus;b\nx\n```\n":     "a&bogus;b",
+		"```a b\\*c\nx\n```\n":       "a",
+		"```c++\nx\n```\n":          "c++",
 	} {
 		doc, err := Parse(markdown)
 		if err != nil {
 			t.Errorf("Parse(%q) = %v, want it read", markdown, err)
 			continue
 		}
-		if got := attrsOf[CodeBlockAttrs](doc.Children[0].Attrs.Core).Language.Value(); got != language {
+		code := firstNodeOfType(doc, "code_block")
+		if code == nil {
+			t.Errorf("Parse(%q) read no code block", markdown)
+			continue
+		}
+		if got := attrsOf[CodeBlockAttrs](code.Attrs.Core).Language.Value(); got != language {
 			t.Errorf("Parse(%q) language = %v, want %q", markdown, got, language)
 		}
 	}
@@ -202,12 +250,10 @@ func TestParseInlineReadsHTMLADocumentIsRefusedFor(t *testing.T) {
 // reasons stand behind them. A footnote definition inside a typed block whose delimiter-like line
 // and narrower setext underline the browser editor's parser reads as a table and a heading holds a
 // block other than a paragraph there (typedDefinitionHoldingBlock). A line whose tab or closing
-// tag of a raw text name opens a block of HTML for that parser, where goldmark's own patterns read
-// the text of a paragraph, is refused by name (browserBlockHTML, html_flow.go): the Proof schema
-// holds no block of HTML, and that parser drops the one it reads together with the container
-// around it, so no tree the document could be stored as reads back. A line that opens a block of
-// kind 6, a tag of a block-level name however unfinished, is refused with them, because that tag
-// is one the two parsers read apart.
+// tag of a raw text name opens a block of HTML for that parser is refused as every block of HTML
+// is, naming its line (blockHTMLReason, engine_read.go): the Proof schema holds no block of HTML.
+// A line that opens a block of kind 6, a tag of a block-level name however unfinished, is refused
+// with them.
 func TestCorpusErrorsOfDefinitionsAndBrowserBlockHTMLAreRefused(t *testing.T) {
 	t.Parallel()
 	for name, refusal := range map[string]string{
@@ -222,16 +268,16 @@ func TestCorpusErrorsOfDefinitionsAndBrowserBlockHTMLAreRefused(t *testing.T) {
 		"warning-typed-block-definition-of-a-bracket-before-a-tabbed-underline":           typedDefinitionHoldingBlock,
 		"written-out-typed-block-definition-before-an-indented-underline":                 typedDefinitionHoldingBlock,
 		"written-out-typed-block-definition-of-other-text-before-an-indented-underline":   typedDefinitionHoldingBlock,
-		"item-text-block-opening-with-a-closing-tag-a-tab-ends":                           browserBlockHTML,
-		"quoted-paragraph-opening-with-a-closing-raw-text-tag":                            browserBlockHTML,
-		"quoted-paragraph-opening-with-a-closing-tag-a-tab-ends":                          browserBlockHTML,
-		"quoted-paragraph-opening-with-a-tab-before-a-tags-slash":                         browserBlockHTML,
-		"quoted-paragraph-opening-with-a-tag-a-tab-follows":                               browserBlockHTML,
-		"quoted-paragraph-then-a-tab-indented-block-tag":                                  browserBlockHTML,
-		"quoted-paragraph-then-a-tab-indented-comment":                                    browserBlockHTML,
-		"quoted-setext-heading-opening-with-a-closing-tag-a-tab-ends":                     browserBlockHTML,
-		"item-paragraph-then-a-tab-indented-unfinished-block-tag":                         browserBlockHTML,
-		"item-paragraph-then-a-tab-indented-closing-block-tag-a-tab-ends":                 browserBlockHTML,
+		"item-text-block-opening-with-a-closing-tag-a-tab-ends":                           blockHTMLReason,
+		"quoted-paragraph-opening-with-a-closing-raw-text-tag":                            blockHTMLReason,
+		"quoted-paragraph-opening-with-a-closing-tag-a-tab-ends":                          blockHTMLReason,
+		"quoted-paragraph-opening-with-a-tab-before-a-tags-slash":                         blockHTMLReason,
+		"quoted-paragraph-opening-with-a-tag-a-tab-follows":                               blockHTMLReason,
+		"quoted-paragraph-then-a-tab-indented-block-tag":                                  blockHTMLReason,
+		"quoted-paragraph-then-a-tab-indented-comment":                                    blockHTMLReason,
+		"quoted-setext-heading-opening-with-a-closing-tag-a-tab-ends":                     blockHTMLReason,
+		"item-paragraph-then-a-tab-indented-unfinished-block-tag":                         blockHTMLReason,
+		"item-paragraph-then-a-tab-indented-closing-block-tag-a-tab-ends":                 blockHTMLReason,
 	} {
 		t.Run(name, func(t *testing.T) {
 			markdown, err := os.ReadFile("testdata/corpus-errors/" + name + ".md")

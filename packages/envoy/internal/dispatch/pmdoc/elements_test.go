@@ -6,6 +6,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cputest"
 )
 
 // A heading weighs four elements, its block and its text, so a document of 16,384 headings weighs
@@ -40,11 +43,10 @@ func TestHardBreaksWeighAsTheirTextAndABlock(t *testing.T) {
 	}
 }
 
-// A caller's mebibyte of any shape that makes elements by the byte is refused before goldmark has
-// built the rest of it: every reader of caller markdown refuses it, a list included, which closes at
-// the guard (elementListGuard), and the refusal allocates a fraction of what reading it whole took
-// (2.6 GB for `)_`, which held a gigabyte at once, LEGION-481). Hard breaks allocate the most,
-// about 130 MiB; a list that stayed open past the guard made an item a line, and took 240 MiB.
+// A caller's mebibyte of any shape that makes elements by the byte is refused before a document is
+// built of it: the engine weighs the syntax tree it parsed and refuses there, for every reader of
+// caller markdown, so the refusal allocates little here, where goldmark's reading of `)_` whole
+// took 2.6 GB. Each refusal logs the CPU time it took.
 func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 	const mebibyte = 1 << 20
 	fill := func(unit string) string { return strings.Repeat(unit, mebibyte/len(unit)+1)[:mebibyte] }
@@ -91,35 +93,23 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 				budget := NewWriteBudget()
 				var before, after runtime.MemStats
 				runtime.ReadMemStats(&before)
-				err := reader.parse(shape.markdown, budget)
+				var err error
+				cpu := cputest.OnThread(func() { err = reader.parse(shape.markdown, budget) })
 				runtime.ReadMemStats(&after)
+				t.Logf("refusing a mebibyte of %s took %v of CPU", shape.name, cpu.Round(time.Millisecond))
 				if !errors.Is(err, shape.want) {
 					t.Fatalf("a mebibyte of %s: %v, want %v", shape.name, err, shape.want)
 				}
-				if shape.want != ErrTooManyElements {
-					// ErrSchema (the nesting guard) stops before the element guard ever counts a
-					// node (nestingRefusal), so there is no node count to check here; its own
-					// allocation stays far under budget regardless of -race or load.
-					if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 160<<20 {
-						t.Errorf("refusing a mebibyte of %s allocated %d MiB, want at most 160 MiB", shape.name, allocated>>20)
-					}
-					return
+				// The engine refuses on the syntax tree, before it builds the document, so this
+				// package builds no tree of the markdown: the refusal allocates the request and
+				// little else here.
+				if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 160<<20 {
+					t.Errorf("refusing a mebibyte of %s allocated %d MiB, want at most 160 MiB", shape.name, allocated>>20)
 				}
-				// The element guard stops goldmark at nodeGuard*MaxDocumentElements nodes however
-				// much markdown is left (elementCount.charge) - a structural cap the parse's own
-				// budget carries, so checking it directly holds under -race's allocator overhead
-				// and under load, where the allocated-bytes check this replaced did not
-				// (LEGION-569): -race alone made refusing a mebibyte of some shapes here allocate
-				// 8-10x what it allocates without it. nodes == 0 would mean the guard never
-				// counted anything - the regression this test exists to catch, a reader that
-				// skips the guard and builds the whole document instead. The upper bound is a
-				// fixed 4*MaxDocumentElements, not derived from nodeGuard, so it still catches a
-				// regression in nodeGuard itself (a looser guard lets through far more nodes than
-				// this ceiling, not fewer) - double the guard's own current cap
-				// (nodeGuard*MaxDocumentElements), slack for however many nodes one charge call may
-				// add past it.
-				if nodes := budget.elements.nodes; nodes == 0 || nodes > 4*MaxDocumentElements {
-					t.Errorf("refusing a mebibyte of %s counted %d nodes, want >0 and at most %d (2x nodeGuard's cap of %d, for slack)", shape.name, nodes, 4*MaxDocumentElements, nodeGuard*MaxDocumentElements)
+				// A refused write is charged past its limit, so nothing after it in the same write
+				// is read.
+				if shape.want == ErrTooManyElements && budget.elements.made <= budget.elements.limit {
+					t.Errorf("refusing a mebibyte of %s left the write %d elements, within its limit of %d", shape.name, budget.elements.made, budget.elements.limit)
 				}
 			})
 		}
@@ -242,16 +232,14 @@ func TestMeasureDocumentCountsWhatAnUploadCounts(t *testing.T) {
 	}
 }
 
-// A refusal at the guard names the line goldmark stopped reading at as that, never as where the
-// weight passed the limit, which a tree the guard left unbuilt cannot tell. A mebibyte of lines of
-// one character each passes the limit on its 65,534th line, a paragraph weighing three and each line
-// one, and the guard stops reading its blocks on line 131,073; 70,000 such lines it stops reading in
-// their inline syntax, on line 61,074, ahead of the 65,534th, where their weight passes the limit.
-func TestARefusalAtTheGuardSaysWhereReadingStopped(t *testing.T) {
+// A refusal names the line where the markdown's weight passes the limit. Lines of one character
+// each pass it on their 65,534th line, a paragraph weighing three and each line one, however many
+// lines follow.
+func TestAnElementRefusalNamesTheLineThatPassesTheLimit(t *testing.T) {
 	t.Parallel()
-	for lines, stopped := range map[int]int{1 << 19: 131_073, 70_000: 61_074} {
+	for _, lines := range []int{1 << 19, 70_000} {
 		_, err := ParseForWrite(strings.Repeat("a\n", lines), nil)
-		if want := fmt.Sprintf("more than 65536 elements, too many to read past line %d;", stopped); !errors.Is(err, ErrTooManyElements) || !strings.Contains(err.Error(), want) {
+		if want := "more than 65536 elements, passing that at line 65534;"; !errors.Is(err, ErrTooManyElements) || !strings.Contains(err.Error(), want) {
 			t.Errorf("%d one-character lines: %v, want a refusal saying %q", lines, err, want)
 		}
 	}

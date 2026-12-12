@@ -145,6 +145,9 @@ func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 		name, markdown string
 		position       int
 		blockType      string
+		// parses marks an opener goldmark's grammar refused that the engine's parse reads: an
+		// unquoted attribute value.
+		parses bool
 	}{
 		{
 			name:      "an opener carrying no attributes",
@@ -175,6 +178,7 @@ func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 			markdown:  ":::ask{urgency=high}\n" + question + ":::\n",
 			position:  1,
 			blockType: "ask",
+			parses:    true,
 		},
 		{
 			name:      "no closing fence at the end of the body",
@@ -220,7 +224,7 @@ func TestFindDecisionCardReadsEveryOpenerTheReaderOpensAnAskOn(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := Parse(test.markdown); err == nil {
+			if _, err := Parse(test.markdown); err == nil && !test.parses {
 				t.Fatal("the body parses, so it no longer drives a refused parse")
 			}
 			card, found := FindDecisionCard(test.markdown)
@@ -279,21 +283,17 @@ func TestFindDecisionCardEndsALineAtALoneCarriageReturn(t *testing.T) {
 	}
 }
 
-// The one opener the rule does not reach: a body whose opening line stands behind a byte-order
-// mark. The browser's parser drops one U+FEFF before it reads the line and opens the `ask`;
-// goldmark reads the mark as the line's first character, so the line is a paragraph and the tree
-// holds no `ask` - and the rewrite opens no line either, since the colon run it looks for does
-// not start where the mark stands. What parts the two is the mark itself and not the opener, so
-// no spelling closes it; the rule drops the mark in its own copy of the body before it reads
-// here (itemblocks.Check).
-func TestFindDecisionCardMissesAnOpenerAByteOrderMarkStandsBefore(t *testing.T) {
+// A body whose opening line stands behind a byte-order mark: the browser's parser drops one U+FEFF
+// before it reads the line and opens the `ask`, and the engine this package reads with is that
+// parser, so the card is found where it stands without the mark.
+func TestFindDecisionCardReadsAnOpenerAByteOrderMarkStandsBefore(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{
 		"\ufeff:::ask\nShip it?\n:::\n",
 		"\ufeff:::ask{urgency=\"med\"}\nShip it?\n:::\n",
 	} {
-		if card, found := FindDecisionCard(markdown); found {
-			t.Fatalf("FindDecisionCard(%q) = %+v, %v, want the measured miss", markdown, card, found)
+		if card, found := FindDecisionCard(markdown); !found || card != (DecisionCard{Position: 1, Type: "ask"}) {
+			t.Fatalf("FindDecisionCard(%q) = %+v, %v, want block 1 (ask)", markdown, card, found)
 		}
 	}
 }

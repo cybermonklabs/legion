@@ -25,6 +25,15 @@ import {
   type SoftBreaks,
 } from "./lib-headless.js";
 import type { MarkdownParsedSpec } from "./proof-schema.js";
+import { type AskBlock, readAskBlocks } from "./ask-block-reader.js";
+import { countElements, type ElementBudget } from "./element-budget.js";
+import type { EngineReadOptions } from "./engine-read-options.js";
+import { closeUnchecked, type ParserStackLike, readRefusal } from "./server-checks.js";
+import { TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
+import { closingFenceOf, markdownSource, openingLineOf } from "./typed-block-drawing.js";
+
+/** What the host throws to end a syntax-only read once the remark steps have left their tree. */
+const SYNTAX_READ = Symbol("syntax read");
 
 /** How a read reads typed blocks: `'strict'` refuses what the document service refuses,
  *  `'readOnly'` draws a refused directive as its lines and drops server attributes, `'live'`
@@ -33,12 +42,18 @@ import type { MarkdownParsedSpec } from "./proof-schema.js";
 export type TypedBlocks = "strict" | "readOnly" | "live" | "none";
 
 /** What a read reads a document as. `mintIds: false` mints no block id, so a block keeps only the
- *  id its Markdown names. */
-export interface ReadPolicy {
+ *  id its Markdown names. `inline` and `stored` are the document service's inline and
+ *  stored-version reads (./engine-read-options.ts). `elements` is the read's share of its write's
+ *  element budget (./element-budget.ts): the read weighs the syntax tree against it before it
+ *  builds the document, refuses with the kind `elements` and the byte offset that passed it, and
+ *  otherwise answers the weight. */
+export interface ReadPolicy extends EngineReadOptions {
   readonly softBreaks: SoftBreaks | "inline";
   readonly rawHtml: RawHtml;
   readonly typedBlocks: TypedBlocks;
   readonly mintIds: boolean;
+  readonly syntaxOnly?: boolean;
+  readonly elements?: ElementBudget;
 }
 
 export type EngineRequest =
@@ -70,10 +85,16 @@ export interface SyntaxNode {
 }
 
 export type EngineAnswer =
-  | { readonly doc: unknown; readonly blocks: BlockSpan[]; readonly syntax?: SyntaxNode }
+  | {
+      readonly doc: unknown;
+      readonly blocks: BlockSpan[];
+      readonly syntax?: SyntaxNode;
+      readonly askBlocks?: AskBlock[];
+      readonly elements?: number;
+    }
   | { readonly markdown: string; readonly blocks: BlockSpan[] }
   | Record<string, never>
-  | { readonly refusal: { readonly message: string; readonly line?: number } }
+  | { readonly refusal: { readonly message: string; readonly line?: number; readonly kind?: string } }
   | { readonly error: { readonly message: string; readonly stack: string } };
 
 export interface EngineHost {
@@ -109,12 +130,14 @@ function assemblyKey(typedBlocks: TypedBlocks, mintIds: boolean): string {
  */
 export function createEngineHost(blockSchema: BlockSchema): EngineHost {
   const tracer = new Tracer();
+  let currentSchema = blockSchema;
   let assemblies: Map<string, HeadlessProofEditor> | undefined;
   let failure: unknown;
   let generation = 0;
   let ready: Promise<void> = Promise.resolve();
 
   const install = (schema: BlockSchema): void => {
+    currentSchema = schema;
     generation += 1;
     const built = generation;
     assemblies = undefined;
@@ -126,6 +149,7 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
           blockSchema: typedBlocks === "none" ? undefined : schema,
           readOnly: typedBlocks === "readOnly",
           typedBlocks: typedBlocks === "live" ? "live" : undefined,
+          serverChecks: typedBlocks === "strict",
           wrapSpec: tracer.wrapSpec,
           wrapHandlers: tracer.wrapHandlers,
         });
@@ -156,23 +180,49 @@ export function createEngineHost(blockSchema: BlockSchema): EngineHost {
 
   const read = (markdown: string, policy: ReadPolicy, syntax: boolean): EngineAnswer => {
     const engine = assembly(policy.typedBlocks, policy.mintIds);
-    const trace = new ReadTrace(markdown, syntax);
+    const trace = new ReadTrace(
+      markdown,
+      syntax || policy.syntaxOnly === true,
+      policy.typedBlocks === "strict",
+      policy.syntaxOnly === true,
+      policy.elements
+    );
     tracer.read = trace;
     let doc: ProseMirrorNode;
     try {
-      // parseMarkdown's type names a document's two readings of a soft break; the parse list's
-      // soft-break step reads the live editor's `'inline'` too, and the parse passes it through.
-      doc = engine.parseMarkdown(markdown, policy.softBreaks as SoftBreaks, policy.rawHtml);
+      // The assembly of the policy's `mintIds` mints or keeps ids itself (`blockId: null`), so
+      // the parse's own `mintIds` stays at its default.
+      doc = engine.parseMarkdown(markdown, policy.softBreaks, policy.rawHtml, true, {
+        inline: policy.inline,
+        stored: policy.stored,
+      });
     } catch (error) {
+      if (error === SYNTAX_READ && trace.syntax !== undefined) {
+        return {
+          doc: { type: "doc", content: [{ type: "paragraph" }] },
+          blocks: [],
+          syntax: trace.syntax,
+          askBlocks: readAskBlocks(trace.syntax, currentSchema),
+        };
+      }
       return refusalOrError(error, policy.typedBlocks === "strict" && trace.root === undefined);
     } finally {
       tracer.read = undefined;
     }
     const blocks = trace.blocks();
     const json = doc.toJSON();
+    const elements = trace.elements === undefined ? {} : { elements: trace.elements };
+    // A read that asks for the syntax tree also answers the question blocks it declares, by the
+    // one ask-block reader (./ask-block-reader.ts).
     return trace.syntax === undefined
-      ? { doc: json, blocks }
-      : { doc: json, blocks, syntax: trace.syntax };
+      ? { doc: json, blocks, ...elements }
+      : {
+          doc: json,
+          blocks,
+          syntax: trace.syntax,
+          askBlocks: readAskBlocks(trace.syntax, currentSchema),
+          ...elements,
+        };
   };
 
   const write = (json: DocumentJSON): EngineAnswer => {
@@ -243,19 +293,25 @@ const TYPED_REFUSAL =
  * such as a `TypeError` is a defect, not a refusal.
  */
 function refusalOrError(error: unknown, beforeTheDocument: boolean): EngineAnswer {
+  const kind =
+    error instanceof Error && "kind" in error && typeof error.kind === "string"
+      ? error.kind
+      : undefined;
   const refused =
     error instanceof Error &&
-    (("code" in error && error.code === "parserMatchError") ||
+    (kind !== undefined ||
+      ("code" in error && error.code === "parserMatchError") ||
       (beforeTheDocument &&
         Object.getPrototypeOf(error) === Error.prototype &&
         TYPED_REFUSAL.test(error.message)));
   if (!refused) return errorAnswer(error);
   const line = REFUSED_LINE.exec(error.message)?.[1];
   return {
-    refusal:
-      line === undefined
-        ? { message: error.message }
-        : { message: error.message, line: Number(line) },
+    refusal: {
+      message: error.message,
+      ...(line === undefined ? {} : { line: Number(line) }),
+      ...(kind === undefined ? {} : { kind }),
+    },
   };
 }
 
@@ -349,12 +405,29 @@ class Tracer {
       const node = args[1] as MdastNode;
       if (node.type === "root") {
         trace.enterRoot(node);
+        if (trace.syntaxOnly) throw SYNTAX_READ;
         tracer.#watchDocument(state);
+      }
+      // A strict server read keeps typed content for the service's tree checks, rather than
+      // letting Milkdown drop a block whose children do not fit.
+      const unchecked = trace.preserveTyped && node.type === "containerDirective";
+      const mutable = state as ParserStateLike & ParserStackLike & { closeNode: () => unknown };
+      const close = mutable.closeNode;
+      if (unchecked) {
+        mutable.closeNode = () => {
+          closeUnchecked(mutable);
+          return mutable;
+        };
       }
       const top = state.top();
       const depth = state.size();
       const count = top?.content.length ?? 0;
-      const result = run.apply(this, args);
+      let result: unknown;
+      try {
+        result = run.apply(this, args);
+      } finally {
+        if (unchecked) mutable.closeNode = close;
+      }
       if (top !== undefined && state.size() === depth && state.top() === top) {
         const built = top.content.length === count + 1 ? top.content[count] : undefined;
         if (built?.isBlock) trace.built.set(built, node);
@@ -370,8 +443,11 @@ class Tracer {
     this.#watched.add(state);
     const toDoc = state.toDoc;
     state.toDoc = () => {
-      const doc = toDoc();
-      if (this.read !== undefined) this.read.raw = doc;
+      const trace = this.read;
+      const doc = trace?.preserveTyped
+        ? closeUnchecked(state as ParserStateLike & ParserStackLike)
+        : toDoc();
+      if (trace !== undefined) trace.raw = doc;
       return doc;
     };
   }
@@ -463,18 +539,42 @@ class ReadTrace {
   /** The mdast tree the remark plugins left, once the document's runner is handed it. */
   root: MdastNode | undefined;
   syntax: SyntaxNode | undefined;
+  /** What the syntax tree weighs, where the read has an element budget. */
+  elements: number | undefined;
   readonly #bytes: (index: number) => number;
+
+  /** The text the tree's offsets count into (`markdownSource`). */
+  readonly #source: string;
+
+  readonly #markdown: string;
 
   constructor(
     markdown: string,
-    readonly wantsSyntax: boolean
+    readonly wantsSyntax: boolean,
+    readonly preserveTyped: boolean,
+    readonly syntaxOnly: boolean,
+    readonly elementBudget?: ElementBudget
   ) {
+    this.#markdown = markdown;
     this.#bytes = utf8Offsets(markdown);
+    this.#source = markdownSource({ toString: () => markdown });
   }
 
+  /** Takes the tree the remark plugins left. A read with an element budget weighs it here, before
+   *  the document is built from it, and refuses markdown that passes the budget. */
   enterRoot(root: MdastNode): void {
     this.root = root;
-    if (this.wantsSyntax) this.syntax = this.#syntaxOf(root);
+    const budget = this.elementBudget;
+    if (!this.wantsSyntax && budget === undefined) return;
+    const syntax = this.#syntaxOf(root);
+    if (this.wantsSyntax) this.syntax = syntax;
+    if (budget === undefined) return;
+    const bytes = new TextEncoder().encode(this.#markdown);
+    const count = countElements(syntax, bytes, budget);
+    if (count.passedAt >= 0) {
+      throw readRefusal(JSON.stringify({ at: count.passedAt }), "elements");
+    }
+    this.elements = count.weight;
   }
 
   #syntaxOf(node: MdastNode): SyntaxNode {
@@ -486,6 +586,13 @@ class ReadTrace {
       from: placed ? this.#bytes(start) : -1,
       to: placed ? this.#bytes(end) : -1,
     };
+    // A typed block's opening line in the form the document service writes, and whether a fence
+    // of its own closes it (`closingFenceOf`), which its place alone does not say.
+    if (node.type === "containerDirective" && placed) {
+      const opening = openingLineOf(node, this.#source);
+      syntax.typedOpening = TYPED_BLOCK_OPENING.test(opening);
+      syntax.closed = closingFenceOf(node, this.#source, opening) !== undefined;
+    }
     for (const field of SYNTAX_FIELDS) {
       if (node[field] !== undefined) syntax[field] = node[field];
     }

@@ -101,6 +101,31 @@ type ReadPolicy struct {
 	// MintIDs mints a block id for each block that names none; without it a block keeps only the
 	// id its Markdown names.
 	MintIDs bool `json:"mintIds"`
+	// Inline reads one textblock's inline Markdown: no construct that opens a block opens, so a
+	// leading list marker, heading marker, fence, quote marker or directive is text. pmdoc's
+	// ParseInline, an edit's inline text, reads with it.
+	Inline bool `json:"inline,omitempty"`
+	// Stored reads a stored version's own bytes: under the strict reader, a bare opening line of a
+	// typed block the block schema declares (`:::requirement`) reads as that block holding no
+	// attributes. pmdoc's VersionSource reads with it.
+	Stored bool `json:"stored,omitempty"`
+	// SyntaxOnly answers the syntax tree the parse's remark steps left, and the question blocks it
+	// declares, before any node of the schema is built, so it answers for markdown no document
+	// holds. pmdoc's ParseTypedDirectiveOpen and QuestionBlocks read with it, and typed blocks
+	// read as `none`.
+	SyntaxOnly bool `json:"syntaxOnly,omitempty"`
+	// Elements is the read's share of its write's element budget: the read weighs the syntax tree
+	// against it before it builds the document, refuses markdown past it (a Refusal of the kind
+	// "elements" whose Message is {"at": the byte offset that passed it}), and answers the weight
+	// (ReadResult.Elements). pmdoc's write budget reads with it.
+	Elements *ElementBudget `json:"elements,omitempty"`
+}
+
+// ElementBudget is how many elements a read may make, and how many bytes its Markdown opens with
+// that the server wrote ahead of the caller's text, which make none.
+type ElementBudget struct {
+	Remaining int `json:"remaining"`
+	Server    int `json:"server"`
 }
 
 // BlockSpan is where the block at Path, the child indices from the document down to it, stands
@@ -120,6 +145,19 @@ type ReadResult struct {
 	Blocks []BlockSpan `json:"blocks"`
 	// Syntax is the mdast tree the parse's remark plugins left, when the read asked for it.
 	Syntax *SyntaxNode `json:"syntax,omitempty"`
+	// AskBlocks is each question block the syntax tree declares, in document order, the first of
+	// each id, when the read asked for the syntax tree: the one ask-block reader's answer
+	// (readAskBlocks of @legion/proof-editor/headless), which pmdoc's QuestionBlocks answers.
+	AskBlocks []AskBlock `json:"askBlocks,omitempty"`
+	// Elements is what the syntax tree weighs, when the read had an element budget.
+	Elements int `json:"elements,omitempty"`
+}
+
+// AskBlock is one question block of a read: its id, and the uuid its copied_from names in its
+// canonical spelling, or "" where it names none.
+type AskBlock struct {
+	ID         string `json:"id"`
+	CopiedFrom string `json:"copiedFrom"`
 }
 
 // WriteResult is what a write answers.
@@ -154,6 +192,11 @@ type SyntaxNode struct {
 	Identifier *string            `json:"identifier,omitempty"`
 	Align      []*string          `json:"align,omitempty"`
 	Value      *string            `json:"value,omitempty"`
+	// The facts of a typed block's container directive: TypedOpening says its opening line is
+	// `:::name{…}`, the form the document service writes, and Closed that a fence of its own
+	// closes it. pmdoc's ParseTypedDirectiveOpen, VersionSource and RenderingOutline read them.
+	TypedOpening bool `json:"typedOpening,omitempty"`
+	Closed       bool `json:"closed,omitempty"`
 }
 
 // Refusal is a strict read's refusal of its Markdown, in the reader's words, with the 1-based line
@@ -161,6 +204,8 @@ type SyntaxNode struct {
 type Refusal struct {
 	Message string `json:"message"`
 	Line    int    `json:"line,omitempty"`
+	// Kind identifies the refusal independently of its words, so pmdoc preserves its sentinels.
+	Kind string `json:"kind,omitempty"`
 }
 
 func (r *Refusal) Error() string { return r.Message }

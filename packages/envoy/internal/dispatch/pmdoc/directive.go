@@ -13,6 +13,8 @@ import (
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 )
 
 var kindTypedDirective = ast.NewNodeKind("TypedDirective")
@@ -69,7 +71,7 @@ func (n *unsupportedDirective) Kind() ast.NodeKind {
 // typedDirectiveParser opens a typed block. display reads an opening line as the browser's
 // tokenizer reads a container directive rather than as a typed block a caller may write
 // (parseDisplayDirectiveOpen): the display read draws every container the schema refuses, so it
-// has to open them all. A stored version's parse reads the line with parseStoredDirectiveOpen.
+// has to open them all.
 type typedDirectiveParser struct{ display bool }
 
 func (p *typedDirectiveParser) Trigger() []byte {
@@ -83,12 +85,9 @@ func (p *typedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.
 		return nil, parser.NoChildren
 	}
 	opening := strings.TrimRight(string(line[offset:]), "\n")
-	read := ParseTypedDirectiveOpen
-	switch {
-	case p.display:
+	read := goldmarkDirectiveOpen
+	if p.display {
 		read = parseDisplayDirectiveOpen
-	case pc.Get(storedOpeningKey) != nil:
-		read = parseStoredDirectiveOpen
 	}
 	name, attrs, ok := read(opening)
 	if !ok {
@@ -246,20 +245,13 @@ func (p *unsupportedDirectiveParser) Trigger() []byte {
 	return []byte{':'}
 }
 
-func (p *unsupportedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, pc parser.Context) (ast.Node, parser.State) {
+func (p *unsupportedDirectiveParser) Open(_ ast.Node, reader gmtext.Reader, _ parser.Context) (ast.Node, parser.State) {
 	line, _ := reader.PeekLine()
 	indent, offset := util.IndentWidth(line, reader.LineOffset())
 	if indent >= 4 || offset >= len(line) {
 		return nil, parser.NoChildren
 	}
 	opening := strings.TrimRight(string(line[offset:]), "\n")
-	// The unsupported-directive parser runs before the typed-block parser, so it leaves to that
-	// parser the bare opening line a stored version's parse opens (parseStoredDirectiveOpen).
-	if pc.Get(storedOpeningKey) != nil {
-		if _, bare := storedBareOpener(opening); bare {
-			return nil, parser.NoChildren
-		}
-	}
 	reason, ok := unsupportedDirectiveReason(opening)
 	if !ok {
 		return nil, parser.NoChildren
@@ -282,18 +274,36 @@ func (p *unsupportedDirectiveParser) CanAcceptIndentedLine() bool {
 	return false
 }
 
-// ParseTypedDirectiveOpen reads one line as the opening line of a typed block: its name and its
-// attributes, with the block's id under BlockIDAttr whichever way the line writes it (`#id` or
-// `id="…"`, TypedBlockIDAttribute). ok is false for a line that opens none, the whole line
-// refused where its attributes are, since the browser editor's parser refuses it too. Spaces and
-// tabs after the attributes' closing brace end the line as nothing at all, as the browser editor's
-// directive tokenizer reads them (directive-container.ts, afterAttributes), so the writer, which
-// writes none, writes the same block back. The line is passed past its indentation and its
-// containers' markers and without its line ending, as the parser passes it
-// (typedDirectiveParser.Open), and this is the one reader of the grammar: a caller outside the
-// document parser - QuestionBlocks, which scans a stored version's lines for its question blocks -
-// reads a line with it rather than with a grammar of its own.
+// ParseTypedDirectiveOpen reads one line as the opening line of a typed block, as the parser reads
+// a typed block's opening line: its name and its attributes, with the block's id under
+// BlockIDAttr whichever way the line writes it (`#id` or `id="…"`, TypedBlockIDAttribute). ok is
+// false for a line that opens none, the whole line refused where its attributes are. The line is
+// passed past its indentation and its containers' markers and without its line ending. It reads
+// the parser's syntax tree before any schema step: a name or a value the block schema does not
+// declare is still read, and the document parse judges it.
 func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
+	colons := colonRun(line)
+	if colons < 3 || strings.ContainsAny(line, "\n\r") {
+		return "", nil, false
+	}
+	markdown := line + "\n" + strings.Repeat(":", colons) + "\n"
+	policy := serverRead
+	policy.TypedBlocks = mdengine.TypedBlocksNone
+	policy.SyntaxOnly = true
+	_, result, err := engineRead(markdown, policy, true)
+	if err != nil || result.Syntax == nil || len(result.Syntax.Children) != 1 {
+		return "", nil, false
+	}
+	directive := result.Syntax.Children[0]
+	if directive.Type != "containerDirective" || directive.From != 0 || directive.Name == nil || !directive.TypedOpening {
+		return "", nil, false
+	}
+	return *directive.Name, openerValues(directive.Attributes), true
+}
+
+// goldmarkDirectiveOpen is the opener read by the goldmark paths still used by the display reader
+// and the writer's internal read-backs. The exported reader uses the engine.
+func goldmarkDirectiveOpen(line string) (string, BlockValues, bool) {
 	colons := colonRun(line)
 	if colons < 3 {
 		return "", nil, false
@@ -312,37 +322,6 @@ func ParseTypedDirectiveOpen(line string) (string, BlockValues, bool) {
 		return "", nil, false
 	}
 	return name, attrs, true
-}
-
-// storedOpeningKey marks the parse of a stored version's own bytes (storedVersionReader), whose
-// directive parsers read an opening line with parseStoredDirectiveOpen.
-var storedOpeningKey = parser.NewContextKey()
-
-// parseStoredDirectiveOpen is ParseTypedDirectiveOpen of an opening line a stored version holds,
-// which also reads a bare opening line (storedBareOpener) as that typed block holding no
-// attributes, as the browser's tokenizer reads it (parseDisplayDirectiveOpen). A stored version
-// can hold such a line, which a write refuses (unsupportedDirectiveReason), so only the parse of a
-// stored version's own bytes (storedOpeningKey) reads it. Every other line reads as
-// ParseTypedDirectiveOpen reads it, so a bare name the schema does not declare is the malformed
-// directive it is everywhere.
-func parseStoredDirectiveOpen(line string) (string, BlockValues, bool) {
-	if name, attrs, ok := ParseTypedDirectiveOpen(line); ok {
-		return name, attrs, true
-	}
-	if name, bare := storedBareOpener(line); bare {
-		return name, BlockValues{}, true
-	}
-	return "", nil, false
-}
-
-// storedBareOpener is the typed block a bare opening line names: three or more colons, then the
-// name of a typed block the installed schema declares, then nothing but spaces and tabs
-// (`:::requirement`). The schema declares directive names alone (validateBlockSchema), so a name
-// it declares holds no space or other character a name cannot.
-func storedBareOpener(line string) (string, bool) {
-	colons := colonRun(line)
-	name := strings.TrimRight(line[colons:], " \t")
-	return name, colons >= 3 && IsTypedBlock(name)
 }
 
 func parseDirectiveAttributes(value string) (BlockValues, error) {
@@ -602,7 +581,7 @@ func unsupportedDirectiveReason(line string) (string, bool) {
 		if line == ":::" {
 			return "", false
 		}
-		if _, _, ok := ParseTypedDirectiveOpen(line); !ok {
+		if _, _, ok := goldmarkDirectiveOpen(line); !ok {
 			return malformedDirectiveReason, true
 		}
 		return "", false

@@ -45,6 +45,7 @@ import { remarkContainerDirectives } from "./lib-remark-directive-plugin.js";
 import { remarkHoistNestedLinks } from "./nested-links.js";
 import { remarkRawHtmlAsText } from "./raw-html.js";
 import { remarkLiveTypedBlocks, remarkReadOnlyDirectives } from "./read-only-directives.js";
+import { remarkServerRefusals, type ServerChecks } from "./server-checks.js";
 import {
   firstRefusedTypedDefinition,
   treeBefore,
@@ -106,11 +107,23 @@ interface ParseRemarkOptions {
   readonly rawHtml: RawHtmlPolicy;
   readonly softBreaks: SoftBreakPolicy;
   readonly typedBlocks: TypedBlocksPolicy;
+  /** The document service's own checks of a strict read (./server-checks.ts): the blocks it
+   *  refuses that the editor reads are refused, and a typed block whose content breaks its rule is
+   *  kept as written for the service's content check rather than drawn as its lines. */
+  readonly serverChecks?: ServerChecks;
 }
 
-/** remark plugin: the raw-HTML step of the list (`RawHtmlPolicy`). */
-function remarkRawHtmlPolicy(options: { readonly rawHtml: RawHtmlPolicy }) {
-  return options.rawHtml === "text" ? remarkRawHtmlAsText() : undefined;
+/** remark plugin: the raw-HTML step of the list (`RawHtmlPolicy`), which refuses an HTML block
+ *  and the other blocks the document service refuses under its checks (`remarkServerRefusals`). */
+function remarkRawHtmlPolicy(options: {
+  readonly rawHtml: RawHtmlPolicy;
+  readonly serverChecks?: ServerChecks;
+  readonly blockSchema?: BlockSchema;
+}) {
+  if (options.rawHtml === "text") return remarkRawHtmlAsText();
+  return options.serverChecks === undefined
+    ? undefined
+    : remarkServerRefusals(options.serverChecks, options.blockSchema);
 }
 
 /** The part of an mdast node `remarkSoftBreakAsInline` reads and writes. */
@@ -188,11 +201,14 @@ function remarkSoftBreakPolicy(options: { readonly softBreaks: SoftBreakPolicy }
 }
 
 /** remark plugin: the typed-block step of the list (`TypedBlocksPolicy`). */
-function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
+function remarkTypedBlocksPolicy(
+  options: TypedBlocksPolicy & { readonly serverChecks?: ServerChecks }
+) {
   switch (options.mode) {
     case "strict": {
       const refuse = remarkTypedBlocks(options.blockSchema);
-      const drawUnfit = remarkUnfitTypedBlocks(options.getSchema());
+      const drawUnfit =
+        options.serverChecks === undefined ? remarkUnfitTypedBlocks(options.getSchema()) : undefined;
       return (tree: MdastNode, file: { toString(): string }): void => {
         const unclosed = unclosedTypedBlock(tree, file);
         // Go names the first refusal it meets in document order, a node before its children. It
@@ -219,7 +235,7 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
         refuse(definition === undefined ? judged : treeBefore(judged, definition.path), file);
         if (definition !== undefined) throw new Error(definition.reason);
         if (unclosed !== undefined) throw new Error(unclosed.reason);
-        drawUnfit(tree, file);
+        drawUnfit?.(tree, file);
       };
     }
     case "readOnly":
@@ -262,12 +278,22 @@ const STEPS: readonly RemarkStep[] = [
   { plugin: remarkSyntaxFacts },
   { plugin: remarkProofMarks },
   { plugin: remarkDispatchMarks },
-  { plugin: remarkRawHtmlPolicy, fromPolicy: ({ rawHtml }) => ({ rawHtml }) },
+  {
+    plugin: remarkRawHtmlPolicy,
+    fromPolicy: ({ rawHtml, serverChecks, typedBlocks }) => ({
+      rawHtml,
+      serverChecks,
+      blockSchema: typedBlocks.mode === "none" ? undefined : typedBlocks.blockSchema,
+    }),
+  },
   { plugin: remarkHtmlBlockParagraphs },
   { plugin: remarkInlineLinks },
   { plugin: remarkHoistNestedLinks },
   { plugin: remarkSoftBreakPolicy, fromPolicy: ({ softBreaks }) => ({ softBreaks }) },
-  { plugin: remarkTypedBlocksPolicy, fromPolicy: ({ typedBlocks }) => typedBlocks },
+  {
+    plugin: remarkTypedBlocksPolicy,
+    fromPolicy: ({ typedBlocks, serverChecks }) => ({ ...typedBlocks, serverChecks }),
+  },
 ];
 
 /** Every remark plugin of the Markdown parse, in the order each parse registers them. */

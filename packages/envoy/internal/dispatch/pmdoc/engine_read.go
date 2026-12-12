@@ -1,0 +1,468 @@
+package pmdoc
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
+)
+
+// This file is the document service's reading of Markdown through the editor's engine (engine.go):
+// each read policy the package's readers take, as an option of the engine's one assembly, and the
+// steps the service takes on the engine's tree before a caller sees it: the content rules
+// (validateWithin), a table's short rows padded on the caller's budget and its wide rows refused,
+// and the elements a write's Markdown makes weighed against its budget.
+
+// serverRead is the read every reader of a document's Markdown that may refuse it takes: a soft
+// break read as a space, raw HTML kept as written, typed blocks held to the block schema with the
+// document service's checks (the engine's strict reader), and no id minted, since this package
+// mints the ids a caller asks for.
+var serverRead = mdengine.ReadPolicy{
+	SoftBreaks:  mdengine.SoftBreaksSpace,
+	RawHTML:     mdengine.RawHTMLRefuse,
+	TypedBlocks: mdengine.TypedBlocksStrict,
+}
+
+// drawnRead is the read of what the browser draws, which refuses nothing: a typed block the schema
+// refuses is drawn as its lines (the engine's read-only reader).
+var drawnRead = mdengine.ReadPolicy{
+	SoftBreaks:  mdengine.SoftBreaksSpace,
+	RawHTML:     mdengine.RawHTMLRefuse,
+	TypedBlocks: mdengine.TypedBlocksReadOnly,
+}
+
+// readOptions is how one read takes markdown.
+type readOptions struct {
+	// policy is the engine's read, serverRead where it is the zero policy.
+	policy mdengine.ReadPolicy
+	// frontmatter reads a closed front-matter block opening the markdown as front matter; without
+	// it such a block reads as the blocks its lines make, as anywhere after a document's start.
+	frontmatter bool
+	// within is the type of the block whose children the markdown's blocks are, "" for a
+	// document's (validateWithin).
+	within string
+	// budget is the caller write's: the cells its tables' short rows are padded with, and, where
+	// it counts elements, the elements the markdown makes. nil pads nothing and counts nothing.
+	budget *WriteBudget
+	// at is where markdown stands in what the caller wrote, which a refusal's line counts from;
+	// the bytes at.server names are the server's and charge no element.
+	at origin
+	// syntax asks the engine for the syntax tree with its places.
+	syntax bool
+	// measure asks the engine what the markdown's elements weigh (engineReading.elements),
+	// against no limit, where budget counts none.
+	measure bool
+}
+
+// engineReading is one read of markdown: the tree, each block's span in markdown and, where the
+// read asked for them, the syntax tree, the question blocks it declares and the weight of its
+// elements. Every offset is a byte offset into the markdown the caller gave.
+type engineReading struct {
+	doc       *Node
+	spans     []mdengine.BlockSpan
+	syntax    *mdengine.SyntaxNode
+	askBlocks []mdengine.AskBlock
+	elements  int
+}
+
+// readMarkdown reads markdown through the engine under options and takes the document service's
+// steps on its tree (this file's doc says which). A refusal of the engine's strict reader is
+// ErrSchema, or the sentinel its kind names (engineRefusal), its line counted from options.at.
+func readMarkdown(markdown string, options readOptions) (reading engineReading, err error) {
+	defer recoverPanic(&reading, &err, "reading markdown")
+	policy := options.policy
+	if policy == (mdengine.ReadPolicy{}) {
+		policy = serverRead
+	}
+	// The engine reads a closed front-matter block opening the markdown as front matter. A read
+	// that takes none reads the markdown after a line ending, which opens no block, so the block's
+	// lines read as they read anywhere after a document's start; every place the engine answers is
+	// moved back over it.
+	source, inserted := markdown, -1
+	if (!options.frontmatter || policy.Inline) && opensFrontMatter(markdown) {
+		inserted = len(markdown) - len(strings.TrimPrefix(markdown, "\ufeff"))
+		source = markdown[:inserted] + "\n" + markdown[inserted:]
+	}
+	// A write that counts elements has the engine weigh the syntax tree against what its budget
+	// has left, before the engine builds the document (element-budget.ts in packages/proof-editor),
+	// with the bytes the server wrote ahead of the caller's markdown weighing nothing.
+	counting := options.budget != nil && options.budget.elements.limit > 0
+	if counting || options.measure {
+		remaining := measuredElements
+		if counting {
+			remaining = options.budget.elements.limit - options.budget.elements.made
+		}
+		server := options.at.server
+		if inserted >= 0 && server > inserted {
+			server++
+		}
+		policy.Elements = &mdengine.ElementBudget{Remaining: remaining, Server: server}
+	}
+	e, err := engine()
+	if err != nil {
+		return engineReading{}, err
+	}
+	result, err := e.Read(context.Background(), source, policy, options.syntax)
+	if err != nil {
+		if at, ok := elementsPassedAt(err); ok {
+			if inserted >= 0 && at > inserted {
+				at--
+			}
+			options.budget.elements.made = options.budget.elements.limit + 1
+			return engineReading{}, options.budget.elements.tooMany("markdown", "passing that at line",
+				options.at.line+lineOf(markdown, at), "; an upload of data rather than prose can go up as a file of another content type")
+		}
+		return engineReading{}, namedRefusal(refusalAt(err, options.at.line, inserted >= 0), markdown, options.at.line)
+	}
+	if inserted >= 0 {
+		unshift(&result, inserted)
+	}
+	doc, err := decodeEngineTree(result.Doc, options.within, options.budget)
+	if err != nil {
+		return engineReading{}, err
+	}
+	if options.within != "" {
+		dropFilledFirstParagraph(doc, result.Blocks)
+	}
+	// The service pads short rows in what it stores; a read of what the browser draws keeps the
+	// rows as the engine read them.
+	var padded []paddedRow
+	if policy.TypedBlocks == mdengine.TypedBlocksStrict {
+		padded = settleTables(doc, result.Blocks)
+	}
+	elements := result.Elements
+	if counting {
+		options.budget.elements.spend(elements, 0)
+	}
+	for _, row := range padded {
+		weight := tableCellWeight * row.cells
+		elements += weight
+		if counting && !options.budget.elements.spend(weight, 0) {
+			return engineReading{}, options.budget.elements.tooMany("markdown", "passing that at line",
+				options.at.line+lineOf(markdown, max(row.from, 0)), "; an upload of data rather than prose can go up as a file of another content type")
+		}
+	}
+	return engineReading{doc: doc, spans: result.Blocks, syntax: result.Syntax, askBlocks: result.AskBlocks, elements: elements}, nil
+}
+
+// measuredElements is the budget a read that only measures its elements weighs them against:
+// more than any markdown the engine reads can make.
+const measuredElements = 1 << 50
+
+// elementsPassedAt is the byte offset where the engine's count of a read's elements passed its
+// budget, where err is that refusal (mdengine.ReadPolicy.Elements).
+func elementsPassedAt(err error) (int, bool) {
+	var refusal *mdengine.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind != "elements" {
+		return 0, false
+	}
+	var passed struct{ At int }
+	if json.Unmarshal([]byte(refusal.Message), &passed) != nil {
+		return 0, false
+	}
+	return passed.At, true
+}
+
+// opensFrontMatter reports whether markdown, past a byte-order mark, opens with a line the engine
+// may read as a front-matter block's opening fence: `---` and nothing after it but spaces and tabs.
+func opensFrontMatter(markdown string) bool {
+	markdown = strings.TrimPrefix(markdown, "\ufeff")
+	line, _, _ := strings.Cut(markdown, "\n")
+	return strings.TrimRight(strings.TrimSuffix(line, "\r"), " \t") == "---"
+}
+
+// refusalLinePrefix is the line a strict reader's refusal names at the start of its words.
+var refusalLinePrefix = regexp.MustCompile(`^line (\d+)`)
+
+// refusalAt is err, the engine's answer to a read, with the line a refusal names counted in what
+// the caller wrote: firstLine is the number of the markdown's first line there, and inserted says
+// the read took a line ending ahead of the markdown (readMarkdown).
+func refusalAt(err error, firstLine int, inserted bool) error {
+	var refusal *mdengine.Refusal
+	if !errors.As(err, &refusal) || refusal.Line == 0 || firstLine == 1 && !inserted {
+		return err
+	}
+	line := refusal.Line + firstLine - 1
+	if inserted {
+		line--
+	}
+	moved := *refusal
+	moved.Line = line
+	moved.Message = refusalLinePrefix.ReplaceAllString(refusal.Message, "line "+strconv.Itoa(line))
+	return &moved
+}
+
+// blockHTMLReason is why a block of HTML cannot be stored, after the line that opens it.
+const blockHTMLReason = "opens a block of HTML, which the document holds nowhere; escape the < to write it as text"
+
+// namedRefusal is engineRefusal of err, with the refusals the strict reader answers as facts for
+// this package to word: a table row wider than its table (wideRow), and an HTML block on its line
+// (ErrBlockHTML) naming that line as markdown writes it, firstLine being the number its first line
+// has in what the caller wrote.
+func namedRefusal(err error, markdown string, firstLine int) error {
+	var refusal *mdengine.Refusal
+	if !errors.As(err, &refusal) {
+		return engineRefusal(err)
+	}
+	if refusal.Kind == "wideRow" {
+		var row struct {
+			Cells, Width int
+			Written      string
+			FirstBlock   bool
+		}
+		if json.Unmarshal([]byte(refusal.Message), &row) != nil {
+			return engineRefusal(err)
+		}
+		wide := wideRow{cells: row.Cells, width: row.Width, opening: openingWords(row.Written), firstBlock: row.FirstBlock}
+		return &engineReadRefusal{refusal: refusal, err: fmt.Errorf("%w: %w", ErrSchema, wide)}
+	}
+	if refusal.Kind != "blockHtml" || refusal.Line == 0 {
+		return engineRefusal(err)
+	}
+	written := ""
+	if index := refusal.Line - firstLine; index >= 0 {
+		lines := strings.Split(LineFeeds(markdown), "\n")
+		if index < len(lines) {
+			written = lines[index]
+		}
+	}
+	return &engineReadRefusal{refusal: refusal, err: fmt.Errorf("%w: line %d, %q, %s", ErrBlockHTML, refusal.Line, written, blockHTMLReason)}
+}
+
+// unshift moves every place of result back over the line ending a read took at inserted.
+func unshift(result *mdengine.ReadResult, inserted int) {
+	back := func(offset int) int {
+		if offset > inserted {
+			return offset - 1
+		}
+		return offset
+	}
+	for index := range result.Blocks {
+		result.Blocks[index].From = back(result.Blocks[index].From)
+		result.Blocks[index].To = back(result.Blocks[index].To)
+	}
+	if result.Syntax != nil {
+		walkSyntax(result.Syntax, func(node *mdengine.SyntaxNode) bool {
+			if node.From >= 0 {
+				node.From, node.To = back(node.From), back(node.To)
+			}
+			return true
+		})
+	}
+}
+
+// decodeEngineTree is the engine's tree as this package's, its marks in the schema's order, held
+// to the schema as the children of a block of type within (validateWithin), a document's where
+// within is "". A refusal of the schema is answered in this package's own words.
+func decodeEngineTree(raw json.RawMessage, within string, budget *WriteBudget) (*Node, error) {
+	// A table's padding is weighed on the tree's shape alone, before the tree is decoded whole, so a
+	// table past the budget costs no tree.
+	if budget != nil && bytes.Contains(raw, []byte(`"type":"table"`)) {
+		var shape tableShape
+		if err := json.Unmarshal(raw, &shape); err != nil {
+			return nil, fmt.Errorf("pmdoc: decode the Markdown engine's tree: %w", err)
+		}
+		if err := chargeTablePadding(&shape, budget); err != nil {
+			return nil, err
+		}
+	}
+	var encoded jsonNode
+	if err := json.Unmarshal(raw, &encoded); err != nil {
+		return nil, fmt.Errorf("pmdoc: decode the Markdown engine's tree: %w", err)
+	}
+	doc, err := encoded.toNode(0)
+	if err != nil {
+		return nil, err
+	}
+	// A read that mints no id leaves a typed block whose Markdown names none with a null id, which
+	// is no id yet: the block is minted one where its caller mints ids (EnsureBlockIDs).
+	Walk(doc, func(node *Node) bool {
+		if node.Attrs.BlockID.state == attrNull {
+			node.Attrs.BlockID = Attr[string]{}
+		}
+		return true
+	})
+	sortNodeMarks(doc)
+	if err := validateWithin(doc, within); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// tableShape is a node of the engine's tree with its type and its children alone, which is all
+// chargeTablePadding weighs.
+type tableShape struct {
+	Type    string       `json:"type"`
+	Content []tableShape `json:"content"`
+}
+
+// chargeTablePadding spends budget on the cells padding each table's short rows would add, every
+// table's in document order, so a table past the budget is refused (ErrTablePadding) before this
+// package builds the tree or pads one row. A table with no body row holds the one empty row the
+// engine reads it with, which no budget pays for.
+func chargeTablePadding(node *tableShape, budget *WriteBudget) error {
+	if node.Type != "table" {
+		for index := range node.Content {
+			if err := chargeTablePadding(&node.Content[index], budget); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if len(node.Content) == 0 {
+		return nil
+	}
+	rows := node.Content
+	if len(rows) == 2 && len(rows[1].Content) == 0 {
+		rows = rows[:1]
+	}
+	width := len(node.Content[0].Content)
+	var padding tablePadding
+	for _, row := range rows {
+		padding.written += min(len(row.Content), width)
+		padding.implied += width
+	}
+	return budget.add(padding)
+}
+
+// dropFilledFirstParagraph takes off the empty paragraph the engine fills a document in with
+// ahead of blocks that only a typed block admits (a reading), where the markdown's blocks are a
+// block's children: the markdown wrote no such paragraph, since a paragraph it writes is never
+// empty, and no span places one.
+func dropFilledFirstParagraph(doc *Node, spans []mdengine.BlockSpan) {
+	if len(doc.Children) < 2 || doc.Children[0].Type != "paragraph" || len(doc.Children[0].Children) != 0 {
+		return
+	}
+	for _, span := range spans {
+		if len(span.Path) == 1 && span.Path[0] == 0 {
+			return
+		}
+	}
+	doc.Children = doc.Children[1:]
+}
+
+// spanAt is the span of the block at path, or false where the read placed none.
+func spanAt(spans []mdengine.BlockSpan, path []int) (mdengine.BlockSpan, bool) {
+	for _, span := range spans {
+		if len(span.Path) != len(path) {
+			continue
+		}
+		same := true
+		for index := range path {
+			same = same && span.Path[index] == path[index]
+		}
+		if same {
+			return span, true
+		}
+	}
+	return mdengine.BlockSpan{}, false
+}
+
+// paddedRow is a table row the read padded, and the cells it added.
+type paddedRow struct {
+	from  int
+	cells int
+}
+
+// settleTables holds each table of doc, in document order, to the document service's reading of
+// a table, whose padding chargeTablePadding has spent already: every row as wide as its header.
+// The strict reader refuses a body row holding text in a cell past the header (wideRow); the empty
+// cells past the header are dropped here, and each short row is padded with empty cells of its
+// columns' alignments. A table with no body row holds the one empty row the engine reads it with.
+// It answers each padded row.
+func settleTables(doc *Node, spans []mdengine.BlockSpan) []paddedRow {
+	type placedTable struct {
+		node *Node
+		path []int
+	}
+	var tables []placedTable
+	var collect func(*Node, []int)
+	collect = func(node *Node, path []int) {
+		if node.Type == "table" {
+			tables = append(tables, placedTable{node: node, path: append([]int(nil), path...)})
+			return
+		}
+		if isInlineNodeType(node.Type) {
+			return
+		}
+		for index, child := range node.Children {
+			collect(child, append(path, index))
+		}
+	}
+	collect(doc, nil)
+	var padded []paddedRow
+	for _, table := range tables {
+		header := table.node.Children[0]
+		width := len(header.Children)
+		for index, row := range table.node.Children {
+			if index == 0 || len(row.Children) == 0 {
+				continue
+			}
+			from := -1
+			if span, ok := spanAt(spans, append(append([]int(nil), table.path...), index)); ok {
+				from = span.From
+			}
+			if len(row.Children) > width {
+				row.Children = row.Children[:width]
+			}
+			if missing := width - len(row.Children); missing > 0 {
+				for column := len(row.Children); column < width; column++ {
+					alignment := attrsOf[TableCellAttrs](header.Children[column].Attrs.Core).Alignment
+					row.Children = append(row.Children, &Node{
+						Type: "table_cell", Attrs: tableCellAttrs(alignment), Children: []*Node{{Type: "paragraph"}},
+					})
+				}
+				padded = append(padded, paddedRow{from: from, cells: missing})
+			}
+		}
+	}
+	return padded
+}
+
+// walkSyntax calls visit with node and each node below it, a node ahead of its children, and
+// skips the children of a node visit answers false for.
+func walkSyntax(node *mdengine.SyntaxNode, visit func(*mdengine.SyntaxNode) bool) {
+	if !visit(node) {
+		return
+	}
+	for index := range node.Children {
+		walkSyntax(&node.Children[index], visit)
+	}
+}
+
+// syntaxContainers are the syntax tree's blocks that the document service counts toward
+// maxNesting: a quote, a list and its items, a typed block and a footnote definition.
+var syntaxContainers = map[string]bool{
+	"blockquote": true, "list": true, "listItem": true, "containerDirective": true, "footnoteDefinition": true,
+}
+
+// lineOf is the 0-based line markdown's byte at offset stands on: a line ends at a line feed, a
+// carriage return and a line feed, or a lone carriage return.
+func lineOf(markdown string, offset int) int {
+	line := 0
+	for index := range min(offset, len(markdown)) {
+		switch markdown[index] {
+		case '\n':
+			line++
+		case '\r':
+			if index+1 >= len(markdown) || markdown[index+1] != '\n' {
+				line++
+			}
+		}
+	}
+	return line
+}
+
+// sourceLineStart is where the line holding markdown's byte at offset starts.
+func sourceLineStart(markdown string, offset int) int {
+	for offset > 0 && markdown[offset-1] != '\n' && markdown[offset-1] != '\r' {
+		offset--
+	}
+	return offset
+}

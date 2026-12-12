@@ -1,7 +1,6 @@
 package pmdoc
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -11,26 +10,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/yuin/goldmark"
-	"github.com/yuin/goldmark/ast"
-	"github.com/yuin/goldmark/extension"
-	extensionast "github.com/yuin/goldmark/extension/ast"
-	"github.com/yuin/goldmark/parser"
-	gmtext "github.com/yuin/goldmark/text"
 )
 
-// The budget pays for the cells goldmark's table transformer will pad before it runs, so
-// findTableRows must read the table goldmark reads: whether one forms, where its header is, and how
-// many cells it writes, split where the browser editor's parser ends a cell goldmark does not, and
-// holds once padded. A header that parser reads otherwise than its delimiter row - wider, whose
-// cells past the delimiter row goldmark drops, or narrower, which goldmark pads out - makes no
-// table there, so findTableRows finds none where goldmark would form one. Where that parser reads
-// a table after a pair of rows it refused, which goldmark reads no table in at all, the lines of
-// the refused pair are left a paragraph before the table (textBeforeTable), so the transformer
-// reads the header findTableRows read. Each shape here, and every paragraph of the corpus
-// fixtures, is read by both, the transformer on a copy apart from any document.
-func TestFindTableRowsReadsWhatGoldmarkReads(t *testing.T) {
+// The document service holds every table it stores to its header's width: the strict reader
+// refuses a body row holding text in a cell past the header (wideRow), and Parse drops a row's
+// empty cells past the header and pads a short row with empty cells. Each shape here - headers
+// wider or narrower than their delimiter rows, escaped and doubly escaped pipes, code spans,
+// tables after text, lazy and indented lines - every corpus document, and 21,174 seeded random
+// tables of code spans, escaped pipes, backslashes and marks in a quote, a list or neither, each
+// followed by a paragraph of the same, is read so or refused for a wide row alone.
+func TestEveryTableReadsAsWideAsItsHeader(t *testing.T) {
 	t.Parallel()
 	shapes := []string{
 		"| a | b |\n| - | - |\n| 1 | 2 |\n",
@@ -70,100 +59,83 @@ func TestFindTableRowsReadsWhatGoldmarkReads(t *testing.T) {
 		"q\n-|-\nx\n-|\ny\n",
 		"| a |\n| - | - |\n| b |\n| - |\n| 1 |\n",
 	}
-	for _, shape := range shapes {
-		assertTableModelMatchesGoldmark(t, shape, splitLines([]byte(shape)), []byte(shape))
+	inputs := map[string]string{}
+	for index, shape := range shapes {
+		inputs[fmt.Sprintf("shape %d", index)] = shape
 	}
 	entries, err := os.ReadDir(filepath.Join("testdata", "corpus"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain := goldmark.New()
-	paragraphs := 0
 	for _, entry := range entries {
 		source, err := os.ReadFile(filepath.Join("testdata", "corpus", entry.Name()))
 		if err != nil {
 			t.Fatal(err)
 		}
-		_ = ast.Walk(plain.Parser().Parse(gmtext.NewReader(source)), func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-			if paragraph, ok := node.(*ast.Paragraph); ok && entering && paragraph.Lines().Len() > 1 {
-				paragraphs++
-				assertTableModelMatchesGoldmark(t, entry.Name(), paragraph.Lines(), source)
+		inputs[entry.Name()] = string(source)
+	}
+	tokens := []string{"`", "``", "\\|", "\\\\|", "\\", "a", " ", "*", "**", "_", "~~", "[", "](u)", "<b>", "|", "`a\\|b`", "`\\\\|`", "` \\| `"}
+	random := rand.New(rand.NewPCG(465, 2))
+	cell := func() string {
+		var text strings.Builder
+		for range 1 + random.IntN(8) {
+			text.WriteString(tokens[random.IntN(len(tokens))])
+		}
+		return text.String()
+	}
+	// The same seeded sequence goldmark's comparison drew: 21,174 tables, 5,000 of which it compared.
+	for index := range 21174 {
+		prefix := []string{"", "> ", "- "}[random.IntN(3)]
+		var source strings.Builder
+		source.WriteString(prefix + "| h | h |\n")
+		indent := strings.Repeat(" ", len(prefix))
+		if prefix == "> " {
+			indent = prefix
+		}
+		source.WriteString(indent + "| - | - |\n")
+		for range 1 + random.IntN(4) {
+			source.WriteString(indent + "|")
+			for range 1 + random.IntN(3) {
+				source.WriteString(" " + cell() + " |")
 			}
-			return ast.WalkContinue, nil
+			source.WriteString("\n")
+		}
+		source.WriteString("\n" + cell() + "\n")
+		inputs[fmt.Sprintf("random table %d", index)] = source.String()
+	}
+	tables, wide := 0, 0
+	for name, markdown := range inputs {
+		doc, err := Parse(markdown)
+		if err != nil {
+			if errors.Is(err, ErrSchema) && strings.Contains(err.Error(), "where its table has") {
+				wide++
+				continue
+			}
+			// A corpus document may be refused for a block other than a table.
+			if !strings.HasPrefix(name, "random table") && !strings.HasPrefix(name, "shape") {
+				continue
+			}
+			t.Errorf("%s, %q: %v, want it read or refused for a wide row", name, markdown, err)
+			continue
+		}
+		Walk(doc, func(node *Node) bool {
+			if node.Type != "table" {
+				return true
+			}
+			tables++
+			width := len(node.Children[0].Children)
+			for _, row := range node.Children {
+				if len(row.Children) != width {
+					t.Errorf("%s, %q: a row of %d cells in a table of %d", name, markdown, len(row.Children), width)
+				}
+			}
+			return true
 		})
 	}
-	if paragraphs == 0 {
-		t.Fatal("the corpus fixtures hold no paragraph of two lines or more")
+	if tables == 0 || wide == 0 {
+		t.Fatalf("%d tables read and %d wide rows refused; want both", tables, wide)
 	}
-}
-
-func assertTableModelMatchesGoldmark(t *testing.T, name string, lines *gmtext.Segments, source []byte) {
-	t.Helper()
-	rows, found, _ := findTableRows(tableLines{lines: lines, source: source}, 1)
-	trial := ast.NewParagraph()
-	trial.SetLines(lines)
-	holder := ast.NewDocument()
-	holder.AppendChild(holder, trial)
-	// Goldmark's transformer, followed by the splits pmdoc makes in the table it forms
-	// (splitAtEvenEscapedPipes), and the paragraph it leaves of the text before a table goldmark
-	// reads none of (textBeforeTable). It reads a copy of lines, which keep their segments.
-	lazyTableRows{table: extension.NewTableParagraphTransformer()}.transform(trial, rows, gmtext.NewReader(source), parser.NewContext())
-	var table *extensionast.Table
-	for child := holder.FirstChild(); child != nil; child = child.NextSibling() {
-		if formed, ok := child.(*extensionast.Table); ok {
-			table = formed
-		}
-	}
-	header := 0
-	if table != nil {
-		if before, ok := table.PreviousSibling().(*ast.Paragraph); ok {
-			header = before.Lines().Len()
-		}
-		// The browser editor's parser reads a table only where its header row holds as many cells
-		// as its delimiter row (headerCells).
-		written := tabExpandedLine(lines.At(header), source)
-		if cells := headerCells(written, source); cells != len(table.Alignments) {
-			if found {
-				t.Errorf("%q: findTableRows found a table under a header of %d cells, which the browser editor's parser reads as no table over %d columns", name, cells, len(table.Alignments))
-			}
-			return
-		}
-	}
-	if found != (table != nil) {
-		t.Errorf("%q: findTableRows found a table = %v, goldmark formed one = %v", name, found, table != nil)
-		return
-	}
-	if table == nil {
-		return
-	}
-	var written, implied int
-	for row := table.FirstChild(); row != nil; row = row.NextSibling() {
-		for cell := row.FirstChild(); cell != nil; cell = cell.NextSibling() {
-			implied++
-			if cell.Lines().Len() > 0 {
-				written++
-			}
-		}
-	}
-	padding := rows.padding(lines, source)
-	if rows.header != header || padding.written != written || padding.implied != implied {
-		t.Errorf("%q: findTableRows read header %d, %d cells written of %d; goldmark read header %d, %d of %d",
-			name, rows.header, padding.written, padding.implied, header, written, implied)
-	}
-}
-
-// splitLines is source's lines, each a segment holding its line ending, as a paragraph holds them.
-func splitLines(source []byte) *gmtext.Segments {
-	lines := gmtext.NewSegments()
-	for start := 0; start < len(source); {
-		end := start + bytes.IndexByte(source[start:], '\n') + 1
-		if end <= start {
-			end = len(source)
-		}
-		lines.Append(gmtext.NewSegment(start, end))
-		start = end
-	}
-	return lines
+	t.Logf("%d inputs: %d tables read, %d refused for a wide row", len(inputs), tables, wide)
 }
 
 // Every table goldmark reads is paid for before its cells are built, however it is written: body
@@ -456,137 +428,3 @@ func TestParseEndsACellAtAPipeAfterAnEvenRunOfBackslashes(t *testing.T) {
 	}
 }
 
-// unescapeTablePipes leaves the tree goldmark's table AST transformer, which pmdoc no longer
-// registers, leaves: on every corpus fixture, and on seeded random tables of code spans, escaped
-// and doubly escaped pipes, backslashes and marks, in a quote or a list or not, each followed by a
-// paragraph of the same, the two make the same nodes over the same bytes. Goldmark's transformer
-// walks only the cells goldmark's row reader made, so where pmdoc splits one at a `|` after an
-// even run of backslashes (splitAtEvenEscapedPipes) it leaves the escaped pipes of the cells split
-// off as written, where the browser editor's parser, as unescapeTablePipes does, takes their
-// backslash out; such an input is no comparison, and the split cells are tested against the
-// browser editor's reading (TestParseEndsACellAtAPipeAfterAnEvenRunOfBackslashes).
-func TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes(t *testing.T) {
-	t.Parallel()
-	read := func(source []byte) (ast.Node, gmtext.Reader, parser.Context) {
-		reader := gmtext.NewReader(source)
-		pc := parser.NewContext()
-		pc.Set(writeBudgetKey, NewWriteBudget())
-		return blockReader.md.Parser().Parse(reader, parser.WithContext(pc)), reader, pc
-	}
-	plain := goldmark.New(goldmark.WithExtensions(extension.Table))
-	// splits reports whether goldmark's own row reader makes a cell of source holding a `|` that
-	// pmdoc ends the cell at.
-	splits := func(source []byte) bool {
-		split := false
-		_ = ast.Walk(plain.Parser().Parse(gmtext.NewReader(source)), func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-			if entering && node.Kind() == extensionast.KindTableCell && node.Lines().Len() > 0 {
-				line := node.Lines().At(0)
-				split = split || pipeAfterEvenBackslashes(string(line.Value(source)))
-			}
-			return ast.WalkContinue, nil
-		})
-		return split
-	}
-	tables, unescaped, compared, skipped := 0, 0, 0, 0
-	compare := func(name string, source []byte) {
-		t.Helper()
-		if splits(source) {
-			skipped++
-			return
-		}
-		compared++
-		ours, _, _ := read(source)
-		untouched := goldmarkTree(ours, source)
-		unescapeTablePipes(ours, source)
-		theirs, reader, pc := read(source)
-		extension.NewTableASTTransformer().Transform(theirs.(*ast.Document), reader, pc)
-		got, want := goldmarkTree(ours, source), goldmarkTree(theirs, source)
-		if got != want {
-			t.Errorf("%s, %q:\nunescapeTablePipes left\n%s\ngoldmark's transformer left\n%s", name, source, got, want)
-		}
-		if strings.Contains(want, "TableCell") {
-			tables++
-		}
-		if want != untouched {
-			unescaped++
-		}
-	}
-	entries, err := os.ReadDir(filepath.Join("testdata", "corpus"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		source, err := os.ReadFile(filepath.Join("testdata", "corpus", entry.Name()))
-		if err != nil {
-			t.Fatal(err)
-		}
-		compare(entry.Name(), source)
-	}
-	tokens := []string{"`", "``", "\\|", "\\\\|", "\\", "a", " ", "*", "**", "_", "~~", "[", "](u)", "<b>", "|", "`a\\|b`", "`\\\\|`", "` \\| `"}
-	random := rand.New(rand.NewPCG(465, 2))
-	cell := func() string {
-		var text strings.Builder
-		for range 1 + random.IntN(8) {
-			text.WriteString(tokens[random.IntN(len(tokens))])
-		}
-		return text.String()
-	}
-	// 5,000 random inputs are compared, however many a split takes out.
-	for index, start := 0, compared; compared < start+5000; index++ {
-		prefix := []string{"", "> ", "- "}[random.IntN(3)]
-		var source strings.Builder
-		source.WriteString(prefix + "| h | h |\n")
-		indent := strings.Repeat(" ", len(prefix))
-		if prefix == "> " {
-			indent = prefix
-		}
-		source.WriteString(indent + "| - | - |\n")
-		for range 1 + random.IntN(4) {
-			source.WriteString(indent + "|")
-			for range 1 + random.IntN(3) {
-				source.WriteString(" " + cell() + " |")
-			}
-			source.WriteString("\n")
-		}
-		// A code span outside any table keeps its backslash.
-		source.WriteString("\n" + cell() + "\n")
-		compare(fmt.Sprintf("random table %d", index), []byte(source.String()))
-	}
-	if tables == 0 || unescaped == 0 {
-		t.Fatalf("%d inputs read a table and %d had a pipe unescaped; want both", tables, unescaped)
-	}
-	t.Logf("%d inputs compared, %d read a table, %d had a pipe unescaped; %d split a cell and were not compared", compared, tables, unescaped, skipped)
-}
-
-// pipeAfterEvenBackslashes reports whether value holds a `|` the browser editor's parser ends a
-// table cell at (escapedByBackslashes).
-func pipeAfterEvenBackslashes(value string) bool {
-	for index := range len(value) {
-		if value[index] == '|' && !escapedByBackslashes(value, index) {
-			return true
-		}
-	}
-	return false
-}
-
-// goldmarkTree is root's nodes, one a line, indented by depth: each node's kind, and a text's bytes
-// in source with its segment's bounds.
-func goldmarkTree(root ast.Node, source []byte) string {
-	var tree strings.Builder
-	_ = ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering {
-			return ast.WalkContinue, nil
-		}
-		depth := 0
-		for parent := node.Parent(); parent != nil; parent = parent.Parent() {
-			depth++
-		}
-		fmt.Fprintf(&tree, "%s%s", strings.Repeat("  ", depth), node.Kind())
-		if text, ok := node.(*ast.Text); ok {
-			fmt.Fprintf(&tree, " [%d,%d) %q", text.Segment.Start, text.Segment.Stop, text.Segment.Value(source))
-		}
-		tree.WriteByte('\n')
-		return ast.WalkContinue, nil
-	})
-	return tree.String()
-}

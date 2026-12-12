@@ -18,6 +18,19 @@ export type MdastNode = {
   };
 };
 
+/** The part of a node the source-span readers below read. They write nothing, so a read-only
+ *  tree, such as the engine host's (./engine-host.ts), is read through them as it stands. */
+type SpanNode = {
+  readonly type: string;
+  readonly name?: string;
+  readonly data?: { readonly directiveLabel?: boolean };
+  readonly children?: readonly SpanNode[];
+  readonly position?: {
+    readonly start?: { readonly offset?: number };
+    readonly end?: { readonly offset?: number };
+  };
+};
+
 type TypedBlockDecision = {
   schema: Schema;
   /** The parsed text, as `markdownSource` returns it, which the tree's offsets count into. */
@@ -40,7 +53,7 @@ export function markdownSource(file: { toString(): string }): string {
 }
 
 /** The paragraph remark makes of a directive's `[label]`, which its opening line already shows. */
-function isLabel(node: MdastNode): boolean {
+function isLabel(node: SpanNode): boolean {
   return node.type === "paragraph" && node.data?.directiveLabel === true;
 }
 
@@ -91,7 +104,7 @@ function fitsContentRule(schema: Schema, name: string, children: MdastNode[]): b
  * Where `node` ends in the source. A node a remark plugin made without a position, such as a
  * block-level mark span, ends where its last child does.
  */
-function sourceEnd(node: MdastNode): number | undefined {
+function sourceEnd(node: SpanNode): number | undefined {
   const end = node.position?.end?.offset;
   if (end !== undefined) return end;
   const last = node.children?.at(-1);
@@ -99,7 +112,7 @@ function sourceEnd(node: MdastNode): number | undefined {
 }
 
 /** Where the container directive `node` starts and ends in the source. */
-function directiveSpan(node: MdastNode): { readonly start: number; readonly end: number } {
+function directiveSpan(node: SpanNode): { readonly start: number; readonly end: number } {
   const start = node.position?.start?.offset;
   const end = node.position?.end?.offset;
   if (start === undefined || end === undefined) {
@@ -113,7 +126,7 @@ function directiveSpan(node: MdastNode): { readonly start: number; readonly end:
 /** The container directive `node`'s opening line as written in `source`, from its first colon,
  *  where micromark starts the directive past any indentation, to the line's "\r" or "\n", as
  *  micromark ends lines, or to the end of the source. */
-export function openingLineOf(node: MdastNode, source: string): string {
+export function openingLineOf(node: SpanNode, source: string): string {
   const { start } = directiveSpan(node);
   let end = start;
   while (end < source.length && source[end] !== "\n" && source[end] !== "\r") end++;
@@ -132,7 +145,7 @@ export function openingLineOf(node: MdastNode, source: string): string {
  * document that it finds unclosed (./strict-typed-refusals.ts).
  */
 export function closingFenceOf(
-  node: MdastNode,
+  node: SpanNode,
   source: string,
   opening: string
 ): string | undefined {

@@ -1,10 +1,7 @@
 package pmdoc
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"runtime/debug"
 	"strings"
@@ -86,42 +83,16 @@ func readForDisplay(markdown string, mode DisplayMode, syntax bool) (read displa
 }
 
 // displayEngineRead reads text, which holds line feeds alone and no U+0000, through the engine
-// under policy, with its front matter: the tree the engine draws, with no id minted and its marks
-// in the schema's order, and, where syntax asks for it, the syntax tree with its places in text.
-// A read the engine refuses answers its *mdengine.Refusal.
+// under policy, with its front matter, by the document service's one read (readMarkdown): the tree
+// the engine draws, short table rows padded and its elements weighed on a fresh write budget, and,
+// where syntax asks for it, the syntax tree with its places in text. A read the engine refuses
+// answers its refusal, which the caller draws as literal text.
 func displayEngineRead(text string, policy mdengine.ReadPolicy, syntax bool) (*Node, *mdengine.SyntaxNode, error) {
-	e, err := engine()
+	reading, err := readMarkdown(text, readOptions{policy: policy, frontmatter: true, budget: NewWriteBudget(), syntax: syntax})
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := e.Read(context.Background(), text, policy, syntax)
-	if err != nil {
-		return nil, nil, err
-	}
-	var encoded jsonNode
-	if err := json.Unmarshal(result.Doc, &encoded); err != nil {
-		return nil, nil, fmt.Errorf("pmdoc: decode the Markdown engine's tree: %w", err)
-	}
-	doc, err := encoded.toNode(0)
-	if err != nil {
-		return nil, nil, err
-	}
-	// A typed block whose Markdown names no id holds a null one, which is no id.
-	var unnamed func(node *Node)
-	unnamed = func(node *Node) {
-		if node.Attrs.BlockID.state == attrNull {
-			node.Attrs.BlockID = Attr[string]{}
-		}
-		for _, child := range node.Children {
-			unnamed(child)
-		}
-	}
-	unnamed(doc)
-	sortNodeMarks(doc)
-	if err := doc.Validate(); err != nil {
-		return nil, nil, err
-	}
-	return doc, result.Syntax, nil
+	return reading.doc, reading.syntax, nil
 }
 
 // syntaxPlaces is the places of a display read's syntax tree root in text, the text the read took

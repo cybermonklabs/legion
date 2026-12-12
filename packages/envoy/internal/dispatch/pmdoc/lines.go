@@ -93,10 +93,6 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	if reader.display {
 		pc.Set(displayParseKey, true)
 	}
-	// A stored version's reader's parse is marked as one (parseStoredDirectiveOpen).
-	if reader.stored {
-		pc.Set(storedOpeningKey, true)
-	}
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)
 }

@@ -6,8 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/yuin/goldmark/ast"
-
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -57,109 +56,112 @@ type TypedSource struct {
 // version's own bytes takes, rather than a rendering of them, whose ranges index markdown that
 // was never stored.
 //
-// The parse reads markdown as every reader of a document does: each CR LF and each lone carriage
-// return ends a line (LineFeeds), and each U+0000 reads as U+FFFD (parseMarkdown). Each range is
-// mapped back to the bytes markdown holds, so it cuts them, line endings and all. It reads with the
-// document parser (storedVersionReader), refusing what that parser refuses except the opening
-// line parseStoredDirectiveOpen reads. A version holding an element this build does not know is
-// ErrUnknownElement, as a stored rendering read back is refused (ParseRenderingWithBlockIDs). The
-// parse spends the read-back's budget, since a stored version is a reading of what a write stored.
-// It mints no block id, so it reads the same listing from the same bytes every time.
+// The read takes markdown as every reader of a document does: each CR LF and each lone carriage
+// return ends a line (LineFeeds), and each U+0000 reads as U+FFFD. Each range is mapped back to the
+// bytes markdown holds, so it cuts them, line endings and all. It reads with the strict reader,
+// refusing what that reader refuses except a bare opening line of a declared typed block (the
+// engine's stored read, `stored` in ./engine-read-options.ts of packages/proof-editor). A version
+// holding an element this build does not know is ErrUnknownElement, as a stored rendering read
+// back is refused (ParseRenderingWithBlockIDs). The parse spends the read-back's budget, since a
+// stored version is a reading of what a write stored. It mints no block id, so it reads the same
+// listing from the same bytes every time.
 func VersionSource(markdown string) ([]SourceBlock, error) {
 	normalized := LineFeeds(markdown)
-	var blocks []SourceBlock
-	_, err := parseMarkdown(storedVersionReader, normalized, fromStart, true, "", readBackBudget(), func(doc *Node, root ast.Node, _ []byte, rest int) {
-		blocks = sourceBlocks(doc, typedSpans(root), storedOffsets(markdown, normalized, rest))
-	})
+	policy := serverRead
+	policy.Stored = true
+	reading, err := readMarkdown(normalized, readOptions{policy: policy, frontmatter: true, budget: readBackBudget(), at: fromStart, syntax: true})
 	if err != nil {
 		return nil, err
 	}
-	return blocks, nil
+	return sourceBlocks(reading.doc, typedSpans(reading.syntax, normalized), storedOffsets(markdown, normalized)), nil
 }
 
-// storedVersionReader is blockReader marked as the reader of a stored version's own bytes
-// (markdownReader.stored, parseStoredDirectiveOpen). VersionSource alone reads with it.
-var storedVersionReader = markdownReader{md: blockReader.md, stored: true}
-
-// typedSpan is one typed block of a parse's goldmark tree: its name, the attributes its opening
-// line holds, and its range in the source parsed (TypedSource).
-type typedSpan struct {
-	name     string
-	attrs    BlockValues
-	from, to int
-}
-
-// typedSpans is every typed block of root, a parse's goldmark tree, in document order, a block
-// ahead of the blocks it holds, which is the order the conversion writes them into the tree
-// (parseBlock). enclosing, in the walk, is the end of the typed block whose children are walked,
-// or -1 where their parent is no typed block.
-func typedSpans(root ast.Node) []typedSpan {
-	var spans []typedSpan
-	var walk func(parent ast.Node, enclosing int)
-	walk = func(parent ast.Node, enclosing int) {
-		for child := parent.FirstChild(); child != nil; child = child.NextSibling() {
-			directive, typed := child.(*typedDirective)
-			if !typed {
-				if first := child.FirstChild(); first != nil && first.Type() == ast.TypeBlock {
-					walk(child, -1)
-				}
-				continue
-			}
-			span := typedSpan{name: directive.Name, attrs: directive.Attrs, from: directive.opener, to: directive.end}
-			if !directive.Closed && enclosing >= 0 {
-				span.to = enclosing
-			}
-			spans = append(spans, span)
-			walk(directive, span.to)
-		}
-	}
-	walk(root, -1)
-	return spans
-}
-
-// storedOffsets maps an offset into source, the bytes a parse of normalized read past rest bytes
-// of front matter (parseMarkdown), to the offset of the same byte in markdown, the bytes stored:
-// past the front matter, back over each U+FFFD the parse read in place of a U+0000
-// (nulReplacements), and back over each CR LF that normalized holds as one line feed (LineFeeds).
+// storedOffsets maps an offset into normalized, LineFeeds of markdown, to the offset of the same
+// byte in markdown, the bytes stored: back over each CR LF that normalized holds as one line feed.
 // A lone carriage return took one byte and gave one, and moves nothing.
-func storedOffsets(markdown, normalized string, rest int) func(int) int {
-	var nuls nulReplacements
-	if strings.IndexByte(normalized, 0) >= 0 {
-		nuls = replacementsIn(normalized)
+func storedOffsets(markdown, normalized string) func(int) int {
+	if len(markdown) == len(normalized) {
+		return func(offset int) int { return offset }
 	}
 	var joined []int
-	if len(markdown) != len(normalized) {
-		joined = joinedLineEndings(markdown, len(markdown)-len(normalized))
-	}
-	return func(offset int) int {
-		offset += rest
-		nuls.inMarkdown(&offset)
-		earlier, _ := slices.BinarySearch(joined, offset)
-		return offset + earlier
-	}
-}
-
-// joinedLineEndings is where LineFeeds(markdown) holds each line feed it wrote for a CR LF of
-// markdown, in order, each an offset into the text LineFeeds writes: the CR LF at markdown's i,
-// after k CR LFs, is the line feed at i-k. joins is how many there are: the bytes LineFeeds took
-// out, one carriage return for each.
-func joinedLineEndings(markdown string, joins int) []int {
-	joined := make([]int, 0, joins)
 	for index := 0; index+1 < len(markdown); index++ {
 		if markdown[index] == '\r' && markdown[index+1] == '\n' {
 			joined = append(joined, index-len(joined))
 			index++
 		}
 	}
-	return joined
+	return func(offset int) int {
+		earlier, _ := slices.BinarySearch(joined, offset)
+		return offset + earlier
+	}
 }
 
-// sourceBlocks is the listing of doc, the tree converted from the goldmark tree spans were read
-// from: each block that is no inline node, in document order, with its path, and each typed one
-// with the next of spans, its range mapped to the stored bytes by stored. The conversion makes one
-// typed node of each typed block, in the goldmark tree's order, and adds no typed node of its own,
-// so the two orders agree; a listing that finds otherwise is a fault of the parser's, which
-// parseMarkdown answers as ErrPanic.
+// typedSpan is one typed block of a read's syntax tree: its name, the attributes its opening line
+// holds, and its range in the markdown read (TypedSource).
+type typedSpan struct {
+	name     string
+	attrs    BlockValues
+	from, to int
+}
+
+// typedSpans is every typed block of root, a read's syntax tree, in document order, a block ahead
+// of the blocks it holds, which is the order the read builds them into the tree. A typed block a
+// line of its own closes ends where that line ends (closedTypedBlock); one held in a typed block
+// that no line of its own closes ends where the block holding it ends; any other ends where the
+// last line it holds ends, past no blank line, line ending or trailing space after it.
+func typedSpans(root *mdengine.SyntaxNode, markdown string) []typedSpan {
+	var spans []typedSpan
+	var walk func(parent *mdengine.SyntaxNode, enclosing int)
+	walk = func(parent *mdengine.SyntaxNode, enclosing int) {
+		for index := range parent.Children {
+			child := &parent.Children[index]
+			if child.Type != "containerDirective" {
+				walk(child, -1)
+				continue
+			}
+			span := typedSpan{name: stringOr(child.Name), attrs: openerValues(child.Attributes), from: child.From, to: child.To}
+			if !child.Closed {
+				span.to = len(strings.TrimRight(markdown[:typedContentEnd(child, markdown)], " \t\r\n"))
+				if enclosing >= 0 {
+					span.to = enclosing
+				}
+			}
+			spans = append(spans, span)
+			walk(child, span.to)
+		}
+	}
+	walk(root, -1)
+	return spans
+}
+
+// openerValues is a typed block's opening line's attributes as the syntax tree holds them, as
+// BlockValues: the id under BlockIDAttr, every other attribute as the string it reads as.
+func openerValues(attributes map[string]*string) BlockValues {
+	values := BlockValues{}
+	for name, value := range attributes {
+		if value == nil {
+			continue
+		}
+		if name == "id" {
+			name = BlockIDAttr
+		}
+		values[name] = *value
+	}
+	return values
+}
+
+func stringOr(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+// sourceBlocks is the listing of doc, the tree read beside the syntax tree spans were read from:
+// each block that is no inline node, in document order, with its path, and each typed one with
+// the next of spans. The read makes one typed node of each typed block, in the syntax tree's order,
+// and adds no typed node of its own, so the two orders agree; a listing that finds otherwise is a
+// fault of the reader's, which readMarkdown answers as ErrPanic.
 func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBlock {
 	var blocks []SourceBlock
 	next := 0
@@ -173,7 +175,7 @@ func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBl
 			block := SourceBlock{Path: string(path), Type: child.Type, SavedID: child.ID()}
 			if IsTypedBlock(child.Type) {
 				if next == len(spans) || spans[next].name != child.Type {
-					panic(fmt.Sprintf("the listing of a version reached typed block %s, a %s, past what the goldmark tree holds", block.Path, child.Type))
+					panic(fmt.Sprintf("the listing of a version reached typed block %s, a %s, past what the syntax tree holds", block.Path, child.Type))
 				}
 				span := spans[next]
 				next++
@@ -185,7 +187,7 @@ func sourceBlocks(doc *Node, spans []typedSpan, stored func(int) int) []SourceBl
 	}
 	walk(doc, nil)
 	if next != len(spans) {
-		panic(fmt.Sprintf("the listing of a version holds %d typed blocks where the goldmark tree holds %d", next, len(spans)))
+		panic(fmt.Sprintf("the listing of a version holds %d typed blocks where the syntax tree holds %d", next, len(spans)))
 	}
 	return blocks
 }

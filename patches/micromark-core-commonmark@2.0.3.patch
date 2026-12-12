@@ -1,5 +1,105 @@
+diff --git a/dev/lib/attention.js b/dev/lib/attention.js
+index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3df063af4faf38ac8cea281565645e071f75a68b 100644
+--- a/dev/lib/attention.js
++++ b/dev/lib/attention.js
+@@ -31,7 +31,15 @@ export const attention = {
+  * @type {Resolver}
+  */
+ // eslint-disable-next-line complexity
+-function resolveAllAttention(events, context) {
++function resolveAllAttention(input, context) {
++  /** @type {Array<Event>} */
++  const events = []
++  // A failed walk has the same answer for closers with the same marker, opening flag, and
++  // length modulo three: those are all the closer's fields the matching test reads. Keep where
++  // each such walk started, so the next walks only events not yet ruled out. A match rewrites
++  // events from its opener on, so each saved place past that opener moves back before it.
++  const attentionBottom = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
++  let cursor = 0
+   let index = -1
+   /** @type {number} */
+   let open
+@@ -50,11 +58,20 @@ function resolveAllAttention(events, context) {
+   /** @type {number} */
+   let offset
+ 
+-  // Walk through all events.
+-  //
+-  // Note: performance of this is fine on an mb of normal markdown, but it’s
+-  // a bottleneck for malicious stuff.
+-  while (++index < events.length) {
++  // Append input as the walk reaches it. A match then replaces only a tail of the events seen,
++  // not a middle of the whole input: splicing that middle moves every later event for each
++  // match, which costs the square of the length on a run of `)_`.
++  while (++index < events.length || cursor < input.length) {
++    if (index === events.length) {
++      events.push(input[cursor++])
++      // A match replaces the closer's exit together with its enter.
++      if (
++        events[index][0] === 'enter' &&
++        events[index][1].type === 'attentionSequence'
++      ) {
++        events.push(input[cursor++])
++      }
++    }
+     // Find a token that can close.
+     if (
+       events[index][0] === 'enter' &&
+@@ -62,17 +79,22 @@ function resolveAllAttention(events, context) {
+       events[index][1]._close
+     ) {
+       open = index
++      const marker = context.sliceSerialize(events[index][1]).charCodeAt(0)
++      const key =
++        (marker === codes.asterisk ? 0 : 6) +
++        (events[index][1]._open ? 3 : 0) +
++        (events[index][1].end.offset - events[index][1].start.offset) % 3
++      const bottom = attentionBottom[key]
+ 
+       // Now walk back to find an opener.
+-      while (open--) {
++      while (open-- > bottom) {
+         // Find a token that can open the closer.
+         if (
+           events[open][0] === 'exit' &&
+           events[open][1].type === 'attentionSequence' &&
+           events[open][1]._open &&
+           // If the markers are the same:
+-          context.sliceSerialize(events[open][1]).charCodeAt(0) ===
+-            context.sliceSerialize(events[index][1]).charCodeAt(0)
++          context.sliceSerialize(events[open][1]).charCodeAt(0) === marker
+         ) {
+           // If the opening can close or the closing can open,
+           // and the close size *is not* a multiple of three,
+@@ -182,11 +204,15 @@ function resolveAllAttention(events, context) {
+           }
+ 
+           splice(events, open - 1, index - open + 3, nextEvents)
++          for (let key = 0; key < attentionBottom.length; key++) {
++            if (attentionBottom[key] > open - 1) attentionBottom[key] = open - 1
++          }
+ 
+           index = open + nextEvents.length - offset - 2
+           break
+         }
+       }
++      if (open < bottom) attentionBottom[key] = index
+     }
+   }
+ 
+@@ -198,8 +224,8 @@ function resolveAllAttention(events, context) {
+       events[index][1].type = 'data'
+     }
+   }
+-
+-  return events
++  splice(input, 0, input.length, events)
++  return input
+ }
+ 
+ /**
 diff --git a/dev/lib/label-end.js b/dev/lib/label-end.js
-index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..751a512de58921c916817ecfbb8c854228caa97d 100644
+index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..9cdaeec44e08711deb59888540813e6f15434ee8 100644
 --- a/dev/lib/label-end.js
 +++ b/dev/lib/label-end.js
 @@ -2,6 +2,7 @@
@@ -95,7 +195,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..751a512de58921c916817ecfbb8c8542
      effects.enter(types.labelEnd)
      effects.enter(types.labelMarker)
      effects.consume(code)
-@@ -359,10 +394,83 @@ function tokenizeLabelEnd(effects, ok, nok) {
+@@ -359,16 +394,97 @@ function tokenizeLabelEnd(effects, ok, nok) {
     */
    function labelEndNok(code) {
      labelStart._balanced = true
@@ -179,6 +279,108 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..751a512de58921c916817ecfbb8c8542
  /**
   * @this {TokenizeContext}
   *   Context.
+  * @type {Tokenizer}
+  */
+ function tokenizeResource(effects, ok, nok) {
++  const self = this
++  /** @type {number} */
++  let titleOpen
++  /** @type {number} */
++  let titleMarker
++  /** @type {number | undefined} */
++  let titleClose
++
+   return resourceStart
+ 
+   /**
+@@ -480,10 +596,33 @@ function tokenizeResource(effects, ok, nok) {
+       code === codes.apostrophe ||
+       code === codes.leftParenthesis
+     ) {
++      // A later title reads a suffix of a failed title's scan, to the same closing marker or
++      // to the end of the text. Its content starts after its opening marker, no backslash, so
++      // no escape run straddles that start. The scan is therefore in the same state there.
++      // Keep a failed range per closing marker and text tokenizer, including titles that
++      // closed but whose following resource end failed. Keep the earliest scan to the end
++      // (`eof`) even when a later failure replaces the range. Without this, each `[a](x (` of
++      // a run scans the rest of the text again.
++      const marker =
++        code === codes.leftParenthesis ? codes.rightParenthesis : code
++      const open = self.now().offset
++      const failed = self._resourceTitleFailed
++        ? self._resourceTitleFailed[marker]
++        : undefined
++
++      if (
++        failed &&
++        (open >= failed.eof || (failed.from <= open && open < failed.to))
++      ) {
++        return nok(code)
++      }
++
++      titleOpen = open
++      titleMarker = marker
+       return factoryTitle(
+         effects,
+         resourceTitleAfter,
+-        nok,
++        resourceTitleMissing,
+         types.resourceTitle,
+         types.resourceTitleMarker,
+         types.resourceTitleString
+@@ -493,6 +632,35 @@ function tokenizeResource(effects, ok, nok) {
+     return resourceEnd(code)
+   }
+ 
++  /**
++   * At the end of the text, in a title that no closing marker ended.
++   *
++   * @type {State}
++   */
++  function resourceTitleMissing(code) {
++    titleFailed(Infinity)
++    return nok(code)
++  }
++
++  /**
++   * Where a title that failed opened, and up to where a later one fails with it.
++   *
++   * @param {number} to
++   *   Offset of the failed title's closing marker, or `Infinity` where it had none.
++   * @returns {undefined}
++   *   Nothing.
++   */
++  function titleFailed(to) {
++    if (!self._resourceTitleFailed) self._resourceTitleFailed = {}
++    const failed = self._resourceTitleFailed[titleMarker]
++    const eof = failed ? failed.eof : Infinity
++    self._resourceTitleFailed[titleMarker] = {
++      from: titleOpen,
++      to,
++      eof: to === Infinity ? Math.min(eof, titleOpen) : eof
++    }
++  }
++
+   /**
+    * In resource, after title, at optional whitespace.
+    *
+@@ -504,6 +672,8 @@ function tokenizeResource(effects, ok, nok) {
+    * @type {State}
+    */
+   function resourceTitleAfter(code) {
++    // The closing marker, one character, stands before the code.
++    titleClose = self.now().offset - 1
+     return markdownLineEndingOrSpace(code)
+       ? factoryWhitespace(effects, resourceEnd)(code)
+       : resourceEnd(code)
+@@ -528,6 +698,7 @@ function tokenizeResource(effects, ok, nok) {
+       return ok
+     }
+ 
++    if (titleClose !== undefined) titleFailed(titleClose)
+     return nok(code)
+   }
+ }
 diff --git a/dev/lib/list.js b/dev/lib/list.js
 index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..0de401bc8b59d4015292292e490a6f162fc2e761 100644
 --- a/dev/lib/list.js
@@ -221,8 +423,92 @@ index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..0de401bc8b59d4015292292e490a6f16
  
    /** @type {State} */
    function onBlank(code) {
+diff --git a/lib/attention.js b/lib/attention.js
+index 1040eb0498e88cae2a24997296689f56add69a0c..e4acec4da41466218b7942ad76fd1dbe104c5e93 100644
+--- a/lib/attention.js
++++ b/lib/attention.js
+@@ -28,7 +28,15 @@ export const attention = {
+  * @type {Resolver}
+  */
+ // eslint-disable-next-line complexity
+-function resolveAllAttention(events, context) {
++function resolveAllAttention(input, context) {
++  /** @type {Array<Event>} */
++  const events = [];
++  // A failed walk has the same answer for closers with the same marker, opening flag, and
++  // length modulo three: those are all the closer's fields the matching test reads. Keep where
++  // each such walk started, so the next walks only events not yet ruled out. A match rewrites
++  // events from its opener on, so each saved place past that opener moves back before it.
++  const attentionBottom = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
++  let cursor = 0;
+   let index = -1;
+   /** @type {number} */
+   let open;
+@@ -47,21 +55,30 @@ function resolveAllAttention(events, context) {
+   /** @type {number} */
+   let offset;
+ 
+-  // Walk through all events.
+-  //
+-  // Note: performance of this is fine on an mb of normal markdown, but it’s
+-  // a bottleneck for malicious stuff.
+-  while (++index < events.length) {
++  // Append input as the walk reaches it. A match then replaces only a tail of the events seen,
++  // not a middle of the whole input: splicing that middle moves every later event for each
++  // match, which costs the square of the length on a run of `)_`.
++  while (++index < events.length || cursor < input.length) {
++    if (index === events.length) {
++      events.push(input[cursor++]);
++      // A match replaces the closer's exit together with its enter.
++      if (events[index][0] === 'enter' && events[index][1].type === 'attentionSequence') {
++        events.push(input[cursor++]);
++      }
++    }
+     // Find a token that can close.
+     if (events[index][0] === 'enter' && events[index][1].type === 'attentionSequence' && events[index][1]._close) {
+       open = index;
++      const marker = context.sliceSerialize(events[index][1]).charCodeAt(0);
++      const key = (marker === 42 ? 0 : 6) + (events[index][1]._open ? 3 : 0) + (events[index][1].end.offset - events[index][1].start.offset) % 3;
++      const bottom = attentionBottom[key];
+ 
+       // Now walk back to find an opener.
+-      while (open--) {
++      while (open-- > bottom) {
+         // Find a token that can open the closer.
+         if (events[open][0] === 'exit' && events[open][1].type === 'attentionSequence' && events[open][1]._open &&
+         // If the markers are the same:
+-        context.sliceSerialize(events[open][1]).charCodeAt(0) === context.sliceSerialize(events[index][1]).charCodeAt(0)) {
++        context.sliceSerialize(events[open][1]).charCodeAt(0) === marker) {
+           // If the opening can close or the closing can open,
+           // and the close size *is not* a multiple of three,
+           // but the sum of the opening and closing size *is* multiple of three,
+@@ -144,10 +161,14 @@ function resolveAllAttention(events, context) {
+             offset = 0;
+           }
+           splice(events, open - 1, index - open + 3, nextEvents);
++          for (let key = 0; key < attentionBottom.length; key++) {
++            if (attentionBottom[key] > open - 1) attentionBottom[key] = open - 1;
++          }
+           index = open + nextEvents.length - offset - 2;
+           break;
+         }
+       }
++      if (open < bottom) attentionBottom[key] = index;
+     }
+   }
+ 
+@@ -158,7 +179,8 @@ function resolveAllAttention(events, context) {
+       events[index][1].type = 'data';
+     }
+   }
+-  return events;
++  splice(input, 0, input.length, events);
++  return input;
+ }
+ 
+ /**
 diff --git a/lib/label-end.js b/lib/label-end.js
-index 927808f648bac3803c8149d3b24c97e6def7e103..e87326955606ec400db5ba4b08a77fcb2f856834 100644
+index 927808f648bac3803c8149d3b24c97e6def7e103..21e9080520dd48d998c4aa6d2139d6a69bec782a 100644
 --- a/lib/label-end.js
 +++ b/lib/label-end.js
 @@ -64,6 +64,8 @@ function resolveAllLabelEnd(events) {
@@ -292,7 +578,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e87326955606ec400db5ba4b08a77fcb
      effects.enter("labelEnd");
      effects.enter("labelMarker");
      effects.consume(code);
-@@ -311,10 +334,71 @@ function tokenizeLabelEnd(effects, ok, nok) {
+@@ -311,16 +334,84 @@ function tokenizeLabelEnd(effects, ok, nok) {
     */
    function labelEndNok(code) {
      labelStart._balanced = true;
@@ -364,6 +650,93 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..e87326955606ec400db5ba4b08a77fcb
  /**
   * @this {TokenizeContext}
   *   Context.
+  * @type {Tokenizer}
+  */
+ function tokenizeResource(effects, ok, nok) {
++  const self = this;
++  /** @type {number} */
++  let titleOpen;
++  /** @type {number} */
++  let titleMarker;
++  /** @type {number | undefined} */
++  let titleClose;
+   return resourceStart;
+ 
+   /**
+@@ -412,11 +503,55 @@ function tokenizeResource(effects, ok, nok) {
+    */
+   function resourceBetween(code) {
+     if (code === 34 || code === 39 || code === 40) {
+-      return factoryTitle(effects, resourceTitleAfter, nok, "resourceTitle", "resourceTitleMarker", "resourceTitleString")(code);
++      // A later title reads a suffix of a failed title's scan, to the same closing marker or
++      // to the end of the text. Its content starts after its opening marker, no backslash, so
++      // no escape run straddles that start. The scan is therefore in the same state there.
++      // Keep a failed range per closing marker and text tokenizer, including titles that
++      // closed but whose following resource end failed. Keep the earliest scan to the end
++      // (`eof`) even when a later failure replaces the range. Without this, each `[a](x (` of
++      // a run scans the rest of the text again.
++      const marker = code === 40 ? 41 : code;
++      const open = self.now().offset;
++      const failed = self._resourceTitleFailed ? self._resourceTitleFailed[marker] : undefined;
++      if (failed && (open >= failed.eof || (failed.from <= open && open < failed.to))) {
++        return nok(code);
++      }
++      titleOpen = open;
++      titleMarker = marker;
++      return factoryTitle(effects, resourceTitleAfter, resourceTitleMissing, "resourceTitle", "resourceTitleMarker", "resourceTitleString")(code);
+     }
+     return resourceEnd(code);
+   }
+ 
++  /**
++   * At the end of the text, in a title that no closing marker ended.
++   *
++   * @type {State}
++   */
++  function resourceTitleMissing(code) {
++    titleFailed(Infinity);
++    return nok(code);
++  }
++
++  /**
++   * Where a title that failed opened, and up to where a later one fails with it.
++   *
++   * @param {number} to
++   *   Offset of the failed title's closing marker, or `Infinity` where it had none.
++   * @returns {undefined}
++   *   Nothing.
++   */
++  function titleFailed(to) {
++    if (!self._resourceTitleFailed) self._resourceTitleFailed = {};
++    const failed = self._resourceTitleFailed[titleMarker];
++    const eof = failed ? failed.eof : Infinity;
++    self._resourceTitleFailed[titleMarker] = {
++      from: titleOpen,
++      to,
++      eof: to === Infinity ? Math.min(eof, titleOpen) : eof
++    };
++  }
++
+   /**
+    * In resource, after title, at optional whitespace.
+    *
+@@ -428,6 +563,8 @@ function tokenizeResource(effects, ok, nok) {
+    * @type {State}
+    */
+   function resourceTitleAfter(code) {
++    // The closing marker, one character, stands before the code.
++    titleClose = self.now().offset - 1;
+     return markdownLineEndingOrSpace(code) ? factoryWhitespace(effects, resourceEnd)(code) : resourceEnd(code);
+   }
+ 
+@@ -449,6 +586,7 @@ function tokenizeResource(effects, ok, nok) {
+       effects.exit("resource");
+       return ok;
+     }
++    if (titleClose !== undefined) titleFailed(titleClose);
+     return nok(code);
+   }
+ }
 diff --git a/lib/list.js b/lib/list.js
 index dd3368ecbc8a1995cfdaab38b08738f01b4c02b1..d7081cf036b7977506f6867d08636481ac3a30cc 100644
 --- a/lib/list.js

@@ -6,48 +6,62 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/cputest"
+	"github.com/sjawhar/envoy/internal/dispatch/mdengine"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/heavybodies"
 )
 
 // TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly checks two bodies: unclosed
-// directive openers followed by a long line, and directive openers followed by closers.
-// The parser must refuse the bare directive at both sizes. Counted work must grow linearly
-// with the number of openers and stay bounded per character. The API checks both full bodies.
-// The growth leaves count the refusal, not the work of building the body.
+// directive openers followed by a long line, and directive openers followed by closers. The
+// parser must refuse the bare directive at both sizes, an eighth of the openers and all of them
+// (an eighth of the first body's 2,000), and on each full body. The read runs in the engine, so
+// its CPU time is measured on the thread that runs it (cputest.MeasureThread), the least of three
+// samples at each size: the larger size costs at most its size ratio times 1.25 of the smaller,
+// and neither passes the adapter's CPU limit.
 func TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly(t *testing.T) {
-	runLinearRow(t)
-}
-
-// nestedDirectiveShapes measures the refusal at two opener counts an eighth-to-whole step apart.
-func nestedDirectiveShapes() []countedShape {
-	var leaves []countedShape
+	t.Parallel()
 	for _, directive := range heavybodies.NestedDirectives() {
-		leaf := linearShape(directive.Name, "ParseForWrite", "opener")
-		whole := directive.Openers
-		if directive.ID == "directive-openers-then-long-line" {
-			whole /= 8
-		}
-		leaf.sizes = [2]int{whole / growthStep, whole}
-		leaf.ceilingAtFullBody = true
-		leaf.reading = nestedDirectiveReadings[directive.ID]
-		name := leaf.name
-		leaf.prepare = func(t *testing.T, openers int) (int, int, func() countedResult) {
-			body := directive.Body(openers)
-			return openers, len(body), func() countedResult {
-				_, err := ParseForWrite(body, nil)
-				return countedResult{text: expectVerdict(t, name, malformedDirectiveReason, len(body), err)}
+		t.Run(directive.Name, func(t *testing.T) {
+			refused := func(body string) {
+				if _, err := ParseForWrite(body, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), malformedDirectiveReason) {
+					t.Fatalf("%s at %d bytes: %v, want the refusal of a malformed directive", directive.Name, len(body), err)
+				}
 			}
-		}
-		leaves = append(leaves, leaf)
+			refused(directive.Markdown)
+			whole := directive.Openers
+			if directive.ID == "directive-openers-then-long-line" {
+				whole /= 8
+			}
+			sizes := [2]int{whole / growthStep, whole}
+			var least [2]time.Duration
+			for side, openers := range sizes {
+				body := directive.Body(openers)
+				for sample := range 3 {
+					cpu := cputest.MeasureThread(func(runs int) func() {
+						return func() {
+							for range runs {
+								refused(body)
+							}
+						}
+					})
+					t.Logf("%d openers (%d bytes), sample %d: CPU %v", openers, len(body), sample+1, cpu)
+					if sample == 0 || cpu < least[side] {
+						least[side] = cpu
+					}
+				}
+				if least[side] >= mdengine.DefaultCPULimit {
+					t.Errorf("%d openers took %v of CPU, past the adapter's limit of %v", openers, least[side], mdengine.DefaultCPULimit)
+				}
+			}
+			ratio := float64(sizes[1]) / float64(sizes[0])
+			if growth := float64(least[1]) / float64(least[0]); growth > ratio*1.25 {
+				t.Errorf("%d -> %d openers: CPU %v -> %v grows %.2fx, at most %.2fx (the size ratio times 1.25)",
+					sizes[0], sizes[1], least[0], least[1], growth, ratio*1.25)
+			}
+		})
 	}
-	return leaves
-}
-
-// Refusal growth readings and full-body ceilings (Go 1.27.3).
-var nestedDirectiveReadings = map[string]countedReading{
-	"directive-openers-then-long-line": {past: 917.5890410958904, most: 60.07148387096774, scanMost: 1, pastMost: 2877.8527397260277, bytesPastMost: 1683.579908675799, targetC: 7.751141552511416, bytesTargetC: 7.751141552511416},
-	"directive-openers-then-closers":   {past: 1644, most: 182.9711111111111, scanMost: 1, pastMost: 6200.25, bytesPastMost: 5806.022857142857, targetC: 4.5, bytesTargetC: 4.5},
 }
 
 // A document write reads 32 typed blocks nested inside one another. The blocks are closed with
