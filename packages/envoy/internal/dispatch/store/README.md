@@ -343,3 +343,87 @@ A record an older build stored can also hold `rarest_words` and `broadened_state
 The `fallback_reason=none` filter includes records of shape `keyword-busy`.
 The access log's `search_shape` is `keyword-busy` for this fallback, including at a past time.
 The search coverage statement's timeout leaves its counts unknown, not zero.
+
+## Meaning codes
+
+Each comment and document window that holds a vector also has a binary key and a half-precision copy of that vector, kept beside it (migrations `20261210033016` and `20261210033017`):
+`meaning_codes_comment` and `meaning_codes_document` hold one row per window, with its owner's id, issue, project and author, its author's kind, its model and `embedded_at`, and its key, `binary_quantize(embedding)` as `bit(1536)`;
+`meaning_halfvecs` holds the window's vector as `halfvec(1536)` and the blocks it covers.
+The author's kind, `author_kind`, is the actor kind of the comment's author or of the document's creator: `user` for a person, `session` for an agent session.
+Each code table has a partial index of the rows whose `author_kind` is `user` (`meaning_codes_comment_person`, `meaning_codes_document_person`) on `(model, project_key)` that carries every column a scan of the keys reads, so a search that keeps a person's words alone can read that index alone.
+No search reads them in this release.
+A later release ranks the comment and document arms of meaning search by an exact Hamming scan of the keys, with every filter of the search applied below the scan's limit, and rescores the nearest few thousand by their half-precision vectors, since the arms today read every vector of their kind and cannot answer inside the search's bound.
+
+Triggers keep the tables in step with every write of a window's vector, in the writing transaction, once a statement over its changed rows, whichever build writes it:
+the queue's embed, its settling of a window with nothing to embed, the window writer's drop of a window or change of its covers, an embedder's change of identity, a deleted comment's tombstone, the seed, a truncate.
+A document's removal deletes the document's windows too, through `meaning_owner_removed` on `artifacts`, so its codes go with it.
+The queue's claims and retries write no code.
+Each set of vectors search can read has its own tables, made and dropped by `meaning_codes_create_set` and `meaning_codes_drop_set`:
+the current set, the vectors of `embeddings`, is the one above, which migration `20261210033017` makes, and a later set of `embedding_set_rows` gets the same three tables with the suffix `_s<id>`.
+
+The vectors stored before the triggers are coded by the meaning codes fill (`api.RunMeaningCodesFill`, lease `meaning-codes-fill`), which records each set's progress in its row of `meaning_codes_sets`:
+`fill` codes each window with a vector in key order, 500 a batch, comments then documents;
+`sweep` codes what the fill skipped while a writer held it and that writer rolled back, and counts the windows still uncoded after each pass;
+`reconcile` deletes each code whose window no longer holds a vector of its model, and each half-precision row with no code;
+`done` is the end.
+One server process runs it at a time, after the embeddings `project_key` fill on that fill's goroutine and lease-pool connection (`cmd/dispatch/startup_store_loops.go`); a process that finds the lease held tries again every minute, so a set an operator unpauses starts within a minute, and the fill stops for good once every set of `meaning_codes_sets` reads done.
+A sweep or reconcile that still finds rows after three passes stops and logs `dispatch: the meaning codes fill stopped at a set whose passes are spent` at ERROR; the set stays in its phase, and `update meaning_codes_sets set sweeps = 0 where suffix = '<suffix>'` lets it try again.
+Each batch is one short transaction that waits on no row a writer holds and replaces no row a trigger wrote.
+After each batch the fill sleeps the longer of what `DISPATCH_MEANING_FILL_DUTY` and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` ask for (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)).
+It logs `dispatch: the meaning codes fill began a set`, then `dispatch: the meaning codes fill is coding` every 30 s with the set, phase, kind, codes written, batches, write-ahead log bytes a second and duty it kept, and `dispatch: the meaning codes fill finished a set` with its totals and duration.
+
+The fill starts paused on a deployment whose `embeddings` already held comment or document window vectors when migration `20261210033017` registered the current set, as production's does:
+its first pass writes a code and a half-precision row for every such window, some 20 GB on production, and the person indexes about 320 bytes more for each window a person wrote (at most about 1.4 GB, were every window a person's), so an operator records a backup taken after the deploy before it runs.
+A fresh database, a test template and the seed's database start done, and their triggers code every vector they gain.
+While a set is paused the fill writes nothing, logs `dispatch: the meaning codes fill of a set is paused; it starts once the set's row is unpaused` once, and reads the row again every minute.
+
+To run the first fill on a deployment:
+
+1. After the deploy, read the set's row:
+   `select suffix, phase, kind, id, sweeps, paused, requires_backup, backup_ref from meaning_codes_sets;`
+   The current set (`suffix = ''`) reads `fill`, paused, requiring a backup.
+
+2. Take a backup of the database (on Cloud SQL, an on-demand backup of the instance), and note its id and time.
+
+3. Record it and unpause, in one statement:
+   `update meaning_codes_sets set backup_ref = '<backup id and time>', paused = false where suffix = '';`
+   The row's check refuses `paused = false` while `requires_backup` holds and `backup_ref` is empty.
+
+4. Within a minute the log reads `dispatch: the meaning codes fill began a set`.
+   Watch `dispatch: the meaning codes fill is coding` for its rate and the database's write-ahead log and replication lag, and the instance's free storage.
+
+5. Pause it when the instance's free storage falls under 10 GB, or the lag grows past what the deployment allows:
+   `update meaning_codes_sets set paused = true where suffix = '';`.
+   The batch running finishes, the next does not start, and the cursor stays where it stands; unpausing resumes from it.
+
+Once the row reads `done`, the four counts of this statement are all 0: the windows with a vector and an owner that have no code, those that have no half-precision row, the codes whose window holds no vector of their model, and the half-precision rows that have no code.
+Each reads the rows' keys and no vector (`TestTheRunbookCountsCatchEveryMissingOrExtraKey` holds this block to each of the four).
+
+```sql
+select
+  (select count(*) from embeddings e
+    where e.kind in ('comment_block', 'document_block')
+      and e.embedding is not null and e.model is not null and e.embedded_at is not null
+      and not exists (select 1 from meaning_codes_comment c where e.kind = 'comment_block' and c.id = e.id)
+      and not exists (select 1 from meaning_codes_document c where e.kind = 'document_block' and c.id = e.id)
+      and exists (select 1 from meaning_code_owner(e.kind, e.id))) as missing_codes,
+  (select count(*) from embeddings e
+    where e.kind in ('comment_block', 'document_block')
+      and e.embedding is not null and e.model is not null and e.embedded_at is not null
+      and not exists (select 1 from meaning_halfvecs h where h.kind = e.kind and h.id = e.id)
+      and exists (select 1 from meaning_code_owner(e.kind, e.id))) as missing_halves,
+  (select count(*) from meaning_codes_comment c
+    where not exists (select 1 from embeddings e where e.kind = 'comment_block' and e.id = c.id
+                        and e.embedding is not null and e.embedded_at is not null and e.model = c.model))
+  + (select count(*) from meaning_codes_document c
+    where not exists (select 1 from embeddings e where e.kind = 'document_block' and e.id = c.id
+                        and e.embedding is not null and e.embedded_at is not null and e.model = c.model)) as extra_codes,
+  (select count(*) from meaning_halfvecs h
+    where not exists (select 1 from meaning_codes_comment c where h.kind = 'comment_block' and c.id = h.id)
+      and not exists (select 1 from meaning_codes_document c where h.kind = 'document_block' and c.id = h.id)) as orphan_halves;
+```
+
+The full comparison of every row, key and vector included, is `MeaningCodesDifferences`; it reads every window's vector, so it is for a restored copy of the corpus (`packages/envoy/scripts/corpus-copy.sh`), not production.
+
+Rolling back past this release is an image rollback alone: nothing in it reads the tables, and the triggers keep them current under the earlier build's writes too.
+The migrations' `down.sql` files remove them by hand, in reverse version order, `20261210033020` to `20261210033015`.

@@ -11,7 +11,7 @@
 -- before it may run:
 -- `update meaning_codes_sets set backup_ref = '<backup id and time>', paused = false where suffix = ''`
 -- is the one statement that starts the first fill, and the check refuses it without backup_ref
--- (cmd/dispatch/README.md, "Meaning codes", has the operator's steps).
+-- (store's README.md, "Meaning codes", has the operator's steps).
 --
 -- What it locks. Each create trigger takes SHARE ROW EXCLUSIVE on embeddings until the commit: a
 -- read waits for nothing, a write of embeddings waits for the migration. The function reads

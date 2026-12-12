@@ -70,7 +70,8 @@ func (startup *startupState) startStoreLoops() {
 	// DISPATCH_MEANING_FILL_DUTY and DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND, and stops for
 	// good once every set's codes are done. A set an operator paused writes nothing, and the fill
 	// reads its row again each minute; a deployment's first fill starts paused until a backup is
-	// recorded (cmd/dispatch/README.md, "Meaning codes"). Nothing in this release reads the codes.
+	// recorded (internal/dispatch/store/README.md, "Meaning codes"). Nothing in this release reads
+	// the codes.
 	go func() {
 		api.RunEmbeddingProjectKeyFill(ctx, database, embeddingFillsLeases)
 		api.RunMeaningCodesFill(ctx, database, embeddingFillsLeases, boot.MeaningCodesFillPacing)

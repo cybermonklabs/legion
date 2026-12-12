@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -570,18 +569,18 @@ func uncodeMeaningWindows(t *testing.T, database *Store) {
 		paused = false, requires_backup = false where suffix = ''`)
 }
 
-// runbookCountsStatement is the statement cmd/dispatch/README.md's "Meaning codes" gives an
+// runbookCountsStatement is the statement this package's README.md, "Meaning codes", gives an
 // operator to read, once a set is done, that every window's code and half-precision row stand and
 // nothing else does: the first sql block of that section.
 func runbookCountsStatement(t *testing.T) string {
 	t.Helper()
-	readme, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "..", "packages/envoy/cmd/dispatch/README.md"))
+	readme, err := os.ReadFile("README.md")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, section, found := strings.Cut(string(readme), "\n### Meaning codes\n")
+	_, section, found := strings.Cut(string(readme), "\n## Meaning codes\n")
 	if !found {
-		t.Fatal(`cmd/dispatch/README.md holds no section "### Meaning codes"`)
+		t.Fatal(`store's README.md holds no section "## Meaning codes"`)
 	}
 	_, block, found := strings.Cut(section, "\n```sql\n")
 	statement, _, closed := strings.Cut(block, "\n```")
