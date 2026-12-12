@@ -16,7 +16,9 @@
 // owner-steps rig (ownerStepsRig), whose claimant holds an implementer working; nothing completes
 // or stops that task. What is stood in for lies outside the document and the registration:
 // GitHub, Envoy's listener and the panes, which the package's fake runtime launches and the driver
-// plays. No model is called.
+// plays. No model is called. Where the caller names the dispatch command of the pi-envoy release
+// Legion's pods run (sizeDispatchCLIEnv), the driver also reads the document that holds size 90
+// with that command's `doc-read --blocks`.
 package daemon
 
 import (
@@ -60,6 +62,11 @@ const sizeMost = 10000
 // sizeSteps is the steps attribute of the one task, a, of every plan this driver writes.
 const sizeSteps = "implementer reviewer"
 
+// sizeDispatchCLIEnv names the optional dispatch command of the pi-envoy release Legion's pods run,
+// an executable the caller gives, such as a wrapper that runs that release's dist/dispatch.js with
+// bun. Unset, the deployed command's read of the document stays a person's record.
+const sizeDispatchCLIEnv = "LEGION_E2E_SIZE_DISPATCH_CLI"
+
 var (
 	// sizeRule is the words of Dispatch's refusal of a size that is no whole number of minutes
 	// from 1 to sizeMost, in a read and in a write.
@@ -80,16 +87,21 @@ var sizeRefused = []string{"1h30m", "90m", "0", "-1", "+5", "10001", "1.5", "30s
 // TestPlanTaskSizeLive proves c-size-document's and c-size-plan's parts that a program drives. The
 // ordinary build reads size and refuses to create one, and refuses a size in the unit form in a
 // parse and in a write. The candidate writer creates, changes and removes a size, every API read
-// giving it as a JSON number, and refuses every value outside the integer form with no stored
-// change; the ordinary build then reads every version the writer stored. Over the candidate
-// writer, a plan whose second version changes only a running task's size is taken, and the task,
-// its step, its phase entry and its worker stay as they were.
+// giving it as a JSON number, and the deployed dispatch command, where the caller names one, lists
+// every block of the document that holds size 90; the writer refuses every value outside the
+// integer form with no stored change, and the ordinary build then reads every version the writer
+// stored. Over the candidate writer, a plan whose second version changes only a running task's
+// size is taken, and the task, its step, its phase entry and its worker stay as they were.
 func TestPlanTaskSizeLive(t *testing.T) {
 	t.Parallel()
 	proof := newLiveProof(t, "scripts/e2e/plan-task-size.sh")
 	root := requiredSizeInput(t, testbuild.RootEnv)
 	reader := requiredSizeInput(t, "LEGION_E2E_SIZE_READER_BINARY")
 	writer := requiredSizeInput(t, "LEGION_E2E_SIZE_WRITER_BINARY")
+	cli := ""
+	if os.Getenv(sizeDispatchCLIEnv) != "" {
+		cli = requiredSizeInput(t, sizeDispatchCLIEnv)
+	}
 	options := scratchDispatchOptions{root: root, binary: reader}
 	if log := os.Getenv(liveDaemonLogEnv); log != "" {
 		options.log = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
@@ -123,7 +135,7 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		d.start()
 		requireSizeSchema(doc, size.CreatableSince)
 		proof.note("candidate writer %s serves block schema version %d, which creates size", writer, size.CreatableSince)
-		plan, sizes := candidateWritesSize(doc, conn, key)
+		plan, sizes := candidateWritesSize(doc, conn, key, cli)
 
 		// The ordinary build reads every version the candidate stored, and the live document, at its
 		// own version over the raised store.
@@ -230,17 +242,23 @@ func ordinaryRefusesSize(r *ownerStepsRig, conn *pgx.Conn, issue string) {
 }
 
 // candidateWritesSize is the candidate writer's part of c-size-document on issue: it creates the
-// plan size-values.md with size 90, gives task a each size of sizeChanges in turn through the edit
-// route, reading every version through each API read, and then refuses each size of sizeRefused
-// in a replacement of the document's text, in an edit and in the creation of another document,
-// leaving the document, its versions and the issue's documents as they were. It answers the plan's
-// id and the size of each version it stored, in order.
-func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue string) (string, []string) {
+// plan size-values.md with size 90, which cli, the deployed dispatch command where the caller
+// names one, reads with doc-read --blocks (readSizeBlocksWithCLI); it gives task a each size of
+// sizeChanges in turn through the edit route, reading every version through each API read, and
+// then refuses each size of sizeRefused in a replacement of the document's text, in an edit and in
+// the creation of another document, leaving the document, its versions and the issue's documents
+// as they were. It answers the plan's id and the size of each version it stored, in order.
+func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue, cli string) (string, []string) {
 	t := r.t
 	t.Helper()
 	plan := r.document("size-values.md", sizePlan("90"))
 	sizes := []string{"90"}
-	requireSizeDocument(r, conn, plan, 1, "90")
+	created := requireSizeDocument(r, conn, plan, 1, "90")
+	if cli == "" {
+		r.note("%s is unset: the deployed dispatch command's doc-read --blocks of the document that holds size=\"90\" was not run, and stays a person's record", sizeDispatchCLIEnv)
+	} else {
+		readSizeBlocksWithCLI(r, cli, issue, "size-values.md", created.Listed)
+	}
 	for _, size := range sizeChanges {
 		status, body := sizeEdit(r, plan, size)
 		r.note("the candidate's edit giving size %q: HTTP %d %s", size, status, body)
@@ -276,8 +294,35 @@ func candidateWritesSize(r *ownerStepsRig, conn *pgx.Conn, issue string) (string
 	return plan, sizes
 }
 
-// requiredSizeInput is the absolute path the environment variable name holds, which the test
-// requires.
+// readSizeBlocksWithCLI runs cli, the dispatch command of the release Legion's pods run, as an omp
+// session's shell runs it (cliShell) with the running Dispatch's base and agent token:
+// `doc-read --issue <issue> --artifact <name> --blocks`. It records the command, its exit status
+// and both its streams, and fails the test unless the command exits 0 and prints, for each block
+// GET /api/v1/artifacts/{id}/blocks listed, a line whose first word is that block's id.
+func readSizeBlocksWithCLI(r *ownerStepsRig, cli, issue, name string, listed []sizeBlock) {
+	r.t.Helper()
+	args := []string{"doc-read", "--issue", issue, "--artifact", name, "--blocks"}
+	shell := cliShell{t: r.t, dir: r.t.TempDir(), session: "ses_size_reader", base: r.dispatch.base, token: r.dispatch.token}
+	out, code := shell.run(nil, cli, args...)
+	r.note("%s %s: exit %d\nstdout:\n%s\nstderr:\n%s", cli, strings.Join(args, " "), code, out.stdout, out.stderr)
+	if code != 0 {
+		r.t.Fatalf("the deployed dispatch command's doc-read --blocks of %s exited %d", name, code)
+	}
+	printed := map[string]bool{}
+	for _, line := range strings.Split(string(out.stdout), "\n") {
+		if words := strings.Fields(line); len(words) > 0 {
+			printed[words[0]] = true
+		}
+	}
+	for _, block := range listed {
+		if !printed[block.ID] {
+			r.t.Fatalf("the deployed dispatch command's doc-read --blocks of %s prints no line for block %s (%s), which GET /api/v1/artifacts/{id}/blocks lists",
+				name, block.ID, block.Type)
+		}
+	}
+}
+
+// requiredSizeInput is the absolute path the environment variable name holds, which must name one.
 func requiredSizeInput(t *testing.T, name string) string {
 	t.Helper()
 	value := os.Getenv(name)

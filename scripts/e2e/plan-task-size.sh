@@ -4,20 +4,24 @@
 # which this script builds with `-tags e2e` unless LEGION_E2E_SIZE_DRIVER names one) runs the
 # ordinary Dispatch build and the candidate writer in turn on one disposable database:
 #   - c-size-document: the ordinary build reads plan_task.size, refuses to create one, and refuses
-#     the unit form in a parse and in a write; the candidate writer creates size="90", changes it,
-#     removes it and writes 120, 1 and 10000, every API read giving the JSON number, and refuses
-#     each value outside the integer form with no stored change; the ordinary build then reads
-#     every version the candidate stored;
+#     the unit form in a parse and in a write; the candidate writer creates size="90", which the
+#     deployed dispatch command lists with doc-read --blocks where LEGION_E2E_SIZE_DISPATCH_CLI
+#     names it, changes it, removes it and writes 120, 1 and 10000, every API read giving the JSON
+#     number, and refuses each value outside the integer form with no stored change; the ordinary
+#     build then reads every version the candidate stored;
 #   - c-size-plan: over the candidate writer, the daemon takes a plan carrying size="45" and then
 #     its second version, which changes only that task's size to 90, while the task's implementer
 #     works, and the task, its step, its phase entry and its worker stay as they were.
 # The caller supplies the ordinary build and the overlay-built candidate writer
 # (LEGION_E2E_SIZE_READER_BINARY and LEGION_E2E_SIZE_WRITER_BINARY), a writable TMPDIR, and a
 # disposable loopback PostgreSQL with pgvector whose role creates and drops databases
-# (LEGION_TEST_PG_DSN). The shared wrapper requires go, awk, python3 and libpq, and uses a native
-# nats-server from LEGION_E2E_NATS_BIN or installs its pinned version. The daemon's boot also needs
-# git and jj 0.38 or later. This script builds no Dispatch and changes no production setting; the
-# driver raises only its disposable store's block types to the writer's version.
+# (LEGION_TEST_PG_DSN). LEGION_E2E_SIZE_DISPATCH_CLI, optional, is the absolute path of an
+# executable dispatch command of the pi-envoy release Legion's pods run, such as a wrapper that runs
+# that release's dist/dispatch.js with bun; unset, the driver logs that it did not run that read,
+# which stays a person's record. The shared wrapper requires go, awk, python3 and libpq, and uses a
+# native nats-server from LEGION_E2E_NATS_BIN or installs its pinned version. The daemon's boot
+# also needs git and jj 0.38 or later. This script builds no Dispatch and changes no production
+# setting; the driver raises only its disposable store's block types to the writer's version.
 # See docs/plan-task-size.md for the build commands, the observations and the controls.
 set -euo pipefail
 

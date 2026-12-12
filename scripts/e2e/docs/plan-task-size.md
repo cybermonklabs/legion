@@ -16,6 +16,10 @@ The project uses `config.Project{}`, with no experiment override.
 
 - `LEGION_E2E_SIZE_WRITER_BINARY`: the absolute path of the candidate writer: Dispatch built from the same source, with only the embedded manifest's `version` raised to `size.creatable_since`, 18.
 
+- `LEGION_E2E_SIZE_DISPATCH_CLI`: an optional absolute path of an executable `dispatch` command of the pi-envoy release Legion's pods run when the check runs, such as a wrapper that runs that release's `dist/dispatch.js` with bun.
+  The driver runs it as an omp session's shell runs the CLI (`cliShell`, `internal/daemon/handoff_records_live_test.go`): its home, configuration, state and `TMPDIR` under a directory of its own, `DISPATCH_HOST=omp`, a session of its own, and `DISPATCH_URL` and `DISPATCH_TOKEN` naming the candidate's Dispatch and its agent token.
+  Unset, the driver logs that it did not run that read.
+
 - `LEGION_E2E_NATS_BIN`: an optional native nats-server executable.
   The shared wrapper otherwise installs its pinned nats-server into its own scratch directory.
 
@@ -53,6 +57,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   bash scripts/e2e/plan-task-size.sh     # → "plan task size e2e: PASS in <n>s", exit 0
 ```
 
+To read the document with the deployed command too, add `LEGION_E2E_SIZE_DISPATCH_CLI=<wrapper>` to the run, where `<wrapper>` is an executable script holding `exec bun <the release's dist/dispatch.js> "$@"`.
+
 The driver first boots the ordinary build on a disposable store, which that build migrates, at its own schema version, 16.
 It then stops that process, raises the disposable store's block-type versions to 18 and starts the candidate on the same database.
 It asserts that the candidate actually serves 18: an embedded-only raise is insufficient because `pmdoc.Install` reads the store schema.
@@ -68,7 +74,10 @@ The driver records each refusal's status and body.
 The candidate creates `size="90"`, changes it to 45, removes it, and writes 120, 1 and 10000 through the edit route, one version each.
 Each version is read as the live text with its token and version (`GET /api/v1/artifacts/{id}/text?blocks=true`), as `/api/v2`'s document read with `include=text,blocks`, as `GET /api/v1/artifacts/{id}/blocks`, as the stored version (`GET /api/v1/artifacts/{id}/versions/{n}?blocks=true`), as the stored version rows, and as the daemon client's typed plan read.
 Each text holds the plan document's `size="<n>"`, each attribute list gives `size` of kind `minutes` as the JSON number `<n>`, the daemon's plan read holds its decimal text, and a removed size is absent from all of them.
-It then attempts each refused value in a replacement upload of the document's text, in an edit and in the creation of another document:
+Right after the candidate creates the first version, holding `size="90"`, and where `LEGION_E2E_SIZE_DISPATCH_CLI` names a command, the driver runs `<command> doc-read --issue <issue> --artifact size-values.md --blocks` against the candidate.
+It records the command, its exit status and its whole stdout and stderr, and requires exit 0 and, for each block `GET /api/v1/artifacts/{id}/blocks` lists, a printed line whose first word is that block's id.
+Where no command is named, it logs one line saying that read was not run and stays a person's record, and goes on.
+The driver then attempts each refused value on the candidate in a replacement upload of the document's text, in an edit and in the creation of another document:
 
 - `1h30m`, `90m`, `0`, `-1`, `+5`, `10001`, `1.5` and `30s`.
 
@@ -84,7 +93,7 @@ Nothing calls `stop_task`, finishes the task or replaces its worker, and no prod
 
 The wrapper requires the driver's own PASS line; a skip or an unmatched test name is not a successful proof.
 The evidence records observations, not a production deployment result.
-The deployed `dispatch doc-read --blocks` read, the read of the three texts that tell owners and planners about `size`, and production's `/healthz` are a person's records outside this driver.
+The read of the three texts that tell owners and planners about `size` and production's `/healthz` are a person's records outside this driver, and so is the deployed `dispatch doc-read --blocks` read when `LEGION_E2E_SIZE_DISPATCH_CLI` names no command.
 
 ## External controls
 
