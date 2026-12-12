@@ -9,4 +9,4 @@ body: |-
   same rows, in the same order, under the same parents, in the same states and folded alike.
 time: 2026-12-10T15:26:25Z
 custom:
-    Issue: outline-incremental-build
+    Issue: pr8667
