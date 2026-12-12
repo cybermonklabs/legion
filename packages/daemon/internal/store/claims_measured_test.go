@@ -497,19 +497,56 @@ type spreadSeed struct {
 }
 
 // liveReadRow is one live read on the second seed in one plan form: as its store function sent it,
-// with storetext.LiveReadPageCost, and the same statement with the same values as PostgreSQL plans it alone.
+// with storetext.LiveReadPageCost, and the same statement with the same values as PostgreSQL plans it
+// alone; and, for a read main has (spreadMainTexts), main's statement sent as main's function sends
+// it, on main's storage.
 type liveReadRow struct {
 	key         string
 	read, alone pgplan.Measurement
+	main        *pgplan.Measurement
 }
 
-// measuredBlockBound holds the three measured exceptions to their absolute block counts.
+// spreadMainTexts is main's statement of each live read whose function main also has, by the read's
+// inventory line: the walk's dump of it at main b1706c03, and the arguments main's function sends,
+// out of the ones the read now sends. RecordClaimsTx now also takes the Dispatch project and the
+// clock ($2 and $3), and its issues moved from $2 to $4.
+var spreadMainTexts = map[string]struct {
+	path string
+	args func(now []any) []any
+}{
+	"internal/store Store.RecordClaimsTx 1": {"testdata/claims-record-at-b1706c03.txt", func(now []any) []any { return []any{now[0], now[3]} }},
+}
+
+// spreadBlockBound is the most blocks a live read may read through its function on the second seed,
+// what that bound is, and whether there is one. A read main has may read no more than main's
+// function reads there. ShownClaimsTx and recordedNames have no function on main: they are held by
+// the first seed alone (recordedNames by its pin, ShownClaimsTx by main's read of every claim), and
+// their difference from their own plain statement is printed, not bounded. That difference moves
+// with the seed's empty pages and the statement's form: at main b1706c03 RecordClaimsTx's plain
+// statement read 20,319 blocks where this change's reads 20,303, while both functions read 20,326.
+// Every other live read may read no more than its own statement alone.
+func spreadBlockBound(key string, aloneTotal, mainTotal int64) (int64, string, bool) {
+	switch key {
+	case "internal/store Store.RecordClaimsTx 1":
+		return mainTotal, "main's function read", true
+	case "internal/store Store.ShownClaimsTx 1", "internal/store recordedNames 1":
+		return 0, "", false
+	default:
+		return aloneTotal, "the same statement alone", true
+	}
+}
+
+// measuredBlockBound holds the three measured exceptions to their absolute block counts. The owner
+// accepted them as the measured numbers (INFRA-8885). recordedNames and RecentClaimIssues are
+// measured at main b1706c03: main's eight new claims columns (migrations 20261210175931,
+// 20261211074433 and 20261211130303) widen every seeded row, so the ten-times heap holds 20,143
+// pages where it held 17,625, and both reads grew with it (from 18,840 and 19,760).
 func measuredBlockBound(key string, mainTotal, growth int64) (int64, string) {
 	switch key {
 	case "internal/store recordedNames 1":
-		return 18840, "the recorded-names pin of 18840"
+		return 19295, "the recorded-names pin of 19295"
 	case "internal/record Postgres.RecentClaimIssues 1":
-		return 19760, "the recent-issues pin of 19760"
+		return 20136, "the recent-issues pin of 20136"
 	case "internal/store upsertClaim 1":
 		return 47, "the upsert pin of 47"
 	case "internal/store Store.EveryClaimOfProjectTx 1":
@@ -519,26 +556,25 @@ func measuredBlockBound(key string, mainTotal, growth int64) (int64, string) {
 	}
 }
 
-// spreadBlockBound permits three measured blocks only for these three reads.
-func spreadBlockBound(key string, aloneTotal int64) int64 {
-	switch key {
-	case "internal/store Store.RecordClaimsTx 1", "internal/store Store.ShownClaimsTx 1", "internal/store recordedNames 1":
-		return aloneTotal + 3
-	default:
-		return aloneTotal
-	}
-}
-
 func exceedsBlockBound(actual, bound int64) bool { return actual > bound }
 
 // measureSpreadSeed measures each read on the spread seed through its function and as the same
-// statement in a plain transaction. Three reads allow the measured three-block difference;
-// every other read must not exceed the plain statement.
+// statement in a plain transaction, and each read main has (spreadMainTexts) as main's function
+// sends main's statement, on a copy of the seed with main's indexes (claims_reads) and without this
+// change's migration. spreadBlockBound says which of the three each read is held to.
 func measureSpreadSeed(t *testing.T) spreadSeed {
 	t.Helper()
 	ctx := context.Background()
 	dsn, seeding, counts := seededBeforeClaimsReads(t, measuredSpreadSeed)
 	seed := spreadSeed{counts: counts}
+	migrateThrough(t, seeding, claimsReadsVersion)
+	vacuumMeasuredClaims(t, seeding)
+	seeding.Close()
+	mainDSN := pgplan.Copy(t, dsn)
+	seeding, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
 	migrateThrough(t, seeding, shownClaimsVersion)
 	vacuumMeasuredClaims(t, seeding)
 	if err := seeding.pool.QueryRow(ctx, `select pg_relation_size('claims') / current_setting('block_size')::bigint,
@@ -552,6 +588,9 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 	meter := pgplan.New(t, "claims")
 	st := meteredStore(t, dsn, meter)
 	defer st.Close()
+	mainMeter := pgplan.New(t, "claims")
+	mainStore := meteredStore(t, mainDSN, mainMeter)
+	defer mainStore.Close()
 	calls := liveReadCalls(ctx, st)
 	for _, key := range liveReads {
 		meter.Reset()
@@ -581,6 +620,35 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 			t.Errorf("%s's statement with no planner setting on the second seed was not measured in both plan forms", key)
 			continue
 		}
+		var main *pgplan.Statement
+		if spec, ok := spreadMainTexts[key]; ok {
+			texts := readStatementTexts(t, spec.path)[key]
+			if len(texts) != 1 {
+				t.Errorf("%s holds %d texts of %s, want one", spec.path, len(texts), key)
+				continue
+			}
+			mainMeter.Reset()
+			if err := Transact(ctx, mainStore.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := storetext.LiveRead(ctx, tx, func() (struct{}, error) {
+					rows, err := tx.Query(ctx, texts[0], spec.args(read[0].Args)...)
+					if err != nil {
+						return struct{}{}, err
+					}
+					rows.Close()
+					return struct{}{}, rows.Err()
+				})
+				return err
+			}); err != nil {
+				t.Errorf("main's %s through main's function on the second seed: %v", key, err)
+				continue
+			}
+			sent := mainMeter.Statements()
+			if len(sent) != 1 || len(sent[0].Measured) != 2 {
+				t.Errorf("main's %s on the second seed was not measured in both plan forms", key)
+				continue
+			}
+			main = sent[0]
+		}
 		if key == "internal/record Postgres.RecentClaimIssues 1" {
 			requireThroughClaimsLive(t, key, read[0])
 			requireThroughClaimsLive(t, key, alone[0])
@@ -589,10 +657,15 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 			row := liveReadRow{key: key, read: read[0].Measured[form], alone: alone[0].Measured[form]}
 			readBlocks, aloneBlocks := pgplan.SharedBlocks(t, row.read.Plan), pgplan.SharedBlocks(t, row.alone.Plan)
 			readTotal, aloneTotal := readBlocks.Hit+readBlocks.Read, aloneBlocks.Hit+aloneBlocks.Read
-			bound := spreadBlockBound(key, aloneTotal)
-			if exceedsBlockBound(readTotal, bound) {
-				t.Errorf("%s, %s plan on the second seed: %d shared blocks a call through the function, above the bound %d (the same statement alone read %d)",
-					key, row.read.Form, readTotal, bound, aloneTotal)
+			var mainTotal int64
+			if main != nil {
+				row.main = &main.Measured[form]
+				mainBlocks := pgplan.SharedBlocks(t, row.main.Plan)
+				mainTotal = mainBlocks.Hit + mainBlocks.Read
+			}
+			if bound, what, held := spreadBlockBound(key, aloneTotal, mainTotal); held && exceedsBlockBound(readTotal, bound) {
+				t.Errorf("%s, %s plan on the second seed: %d shared blocks a call through the function, above %s, %d (the same statement alone read %d)",
+					key, row.read.Form, readTotal, what, bound, aloneTotal)
 			}
 			seed.rows = append(seed.rows, row)
 		}
@@ -626,9 +699,10 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 //
 // The bounded reads use the live index or the issue-lifecycle index and scan no claims
 // sequentially. On a second seed of the same rows, whose live claims lie on every page of claims,
-// each reads no more blocks than the same statement without a planner setting, except the three
-// reads whose measured allowance is three blocks (spreadBlockBound). RecentClaimIssues retains
-// its caller's planner setting.
+// RecordClaimsTx reads no more blocks through its function than main's function reads, LiveClaimsTx
+// and RecentClaimIssues no more than their own statement without a planner setting, and
+// ShownClaimsTx and recordedNames, which main has no function of, are printed and held by the first
+// seed alone (spreadBlockBound). RecentClaimIssues retains its caller's planner setting.
 // The table's second section holds both reads and the second seed's pages.
 // The seeds are too large for each CI run: it skips without LEGION_CLAIMS_MEASURE.
 func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
@@ -1019,5 +1093,14 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			strings.TrimPrefix(row.key, "internal/"), row.read.Form, read.Hit, alone.Hit, read.Read, alone.Read,
 			read.Hit+read.Read, alone.Hit+alone.Read, row.read.RowsRead, row.alone.RowsRead,
 			row.read.Workers, row.alone.Workers, row.read.ExecutionTime, row.alone.ExecutionTime)
+	}
+	table.WriteString("\nThe reads main has, through this change's function and main's, on the second seed (the bound):\n\n")
+	table.WriteString("| Read | Plan | Hits + reads function → main's function |\n| --- | --- | ---: |\n")
+	for _, row := range spread.rows {
+		if row.main == nil {
+			continue
+		}
+		read, main := pgplan.SharedBlocks(t, row.read.Plan), pgplan.SharedBlocks(t, row.main.Plan)
+		fmt.Fprintf(&table, "| %s | %s | %d → %d |\n", strings.TrimPrefix(row.key, "internal/"), row.read.Form, read.Hit+read.Read, main.Hit+main.Read)
 	}
 }
