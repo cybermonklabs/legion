@@ -51,8 +51,9 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		if err != nil {
 			t.Fatalf("read the bucket's stream: %v", err)
 		}
+		// Every claim this build makes carries an ID, and ClaimStillHeld refuses an empty one.
 		claimed := func(st *State) {
-			st.Claim = &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: now, Verify: true}
+			st.Claim = &SettlementClaim{ID: "record-wait-holder", Hash: st.Hash(), Generation: st.Generation, ClaimedAt: now, Verify: true}
 			st.VerifiedRev, st.VerifiedStream = first, stream
 		}
 		st, _ := r.put(h, claimed)
