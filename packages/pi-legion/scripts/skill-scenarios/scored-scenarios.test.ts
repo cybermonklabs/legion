@@ -153,6 +153,6 @@ test("scored-job.sh runs each scored scenario's own steps, from its row, and ref
   const none = job("owner-planning", "head");
   expect({ code: none.code, stdout: none.stdout }).toEqual({ code: 2, stdout: "" });
   expect(none.stderr).toStartWith(
-    "scored-job: owner-planning is no scenario a Job runs: scored-scenarios.ts: owner-planning is no scored scenario"
+    "scored-job: owner-planning is no scenario a Job runs (fix-judge or a scored scenario): scored-scenarios.ts: owner-planning is no scored scenario"
   );
 });
