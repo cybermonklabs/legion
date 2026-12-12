@@ -513,13 +513,17 @@ AUDITED_GO_SCRIPTS = {
         (("packages/envoy/scripts/store-live-check.test.sh",
           "ae1c633d7bdf3f6258d028fc85f6cdb3fdc20b96eeeca780f7b7d5df53ca92aa"),)),
     "packages/envoy/loadtest/replay.sh": AuditedScript(
-        "f038dfe026ec6bad46cbab1915b78b56e5c45c6cb46e67af6199b984b8058293", (),
+        "d8b22567abf31583169b789f0eb1d7d7c9c3b1b43dc60e9e2e28a9e58e5ae13e", (),
         "its go test is replay-seed-patch-check's, a verb of stack.sh, which sources it and dispatches "
         "cmd_replay_seed_patch_check only for that verb; no target or workflow runs it. "
         "run-step.test.sh runs stack.sh setup with a stand-in go; start_postgres reads and sets "
-        "Postgres preload and compression settings without calling the replay test",
+        "Postgres preload and compression settings without calling the replay test. "
+        "run-step.test.sh also sources it, to run wait_block_index_backfill against a faked sql, "
+        "and calls no verb of it",
         (("packages/envoy/loadtest/stack.sh",
-          "166a6ca007a96c09cf9486fa22e2e86901da4bbc79ec652ebf61e73a72e7c44b"),)),
+          "a6d6fb2ae1c0d872061249dd9f6b014bdd6b72936644e11f2f5c639e0f5708b1"),
+         ("packages/envoy/loadtest/run-step.test.sh",
+          "ca5fb4d7a785ace117471d5bd26099fac9bed7ebd99389e604679e1374e5435c"))),
     "packages/envoy/infra/scripts/quoted-path-control.sh": AuditedScript(
         "e2bab476436802948915954a1b33ebcb816ffc44ee76c42f68a691763fa9fe86",
         (("packages/envoy/infra", 'go test -c -race -o "$test_bin" ./gcp'),),
