@@ -135,6 +135,35 @@ test("a first read does not take a sibling's answer that an event's refresh stil
   }
 });
 
+test("a first read does not take a sibling's answer while the refresh an event made is out", async () => {
+  const held = holdingEach();
+  const { client, path, target, thread } = gatheredAskReads(held);
+  trackQueryFetches(client);
+  const unsubscribe = new QueryObserver(client, thread).subscribe(() => undefined);
+  try {
+    await until("the thread's first read is sent", () => held.sent.length === 1);
+    held.release();
+    await until("the thread holds its first answer", () => client.getQueryData(thread.queryKey));
+    const refetch = client.refetchQueries({ exact: true, queryKey: thread.queryKey });
+    await until("the thread's second read is sent", () => held.sent.length === 2);
+    refreshQueries(client, [{ queryKey: ["ask-thread"] }]);
+    held.release();
+    await refetch;
+    await until("the refresh the event owed the thread is sent", () => held.sent.length === 3);
+    // The scheduler forgave the debt as it sent that read, and the body from before the event is
+    // still the thread's, with no stale mark.
+    expect(client.getQueryState(thread.queryKey)?.isInvalidated).toBe(false);
+    const answer = client.fetchQuery(target);
+    await until("the ask's own read is sent", () => held.sent.length === 4);
+    held.release();
+    expect(await answer).toEqual({ read: path });
+  } finally {
+    unsubscribe();
+    held.release();
+    client.clear();
+  }
+});
+
 test("a first read does not take a sibling's answer while an event's check waits on its fetch", async () => {
   const held = holdingEach();
   const { client, path, target, thread } = gatheredAskReads(held);

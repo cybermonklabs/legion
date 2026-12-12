@@ -361,9 +361,10 @@ function singleRead(
  * at the page's next flush, and no reader's hold keeps it back. A first read takes, with no
  * request, the answer another query holds of the same single read where that query says its
  * answer may stand for its siblings' (`referenceReadAnswersSiblings`: every event that refreshes
- * them refreshes it), so two keys of one read make one member; it takes none whose event refresh
- * is still owed (`owesRefresh`), none an event marked stale and none whose last read failed.
- * Elsewhere, `options` as they are.
+ * them refreshes it), so two keys of one read make one member. It takes none with a fetch out,
+ * since the scheduler forgives an event's refresh as it starts that fetch, and none whose event
+ * refresh is still owed (`owesRefresh`), none an event marked stale and none whose last read
+ * failed. Elsewhere, `options` as they are.
  */
 export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
   options: TOptions,
@@ -387,6 +388,7 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
             query.meta?.referenceRead === read &&
             query.meta?.referenceReadAnswersSiblings === true &&
             query.state.status === "success" &&
+            query.state.fetchStatus === "idle" &&
             !query.state.isInvalidated &&
             !owesRefresh(context.client, query) &&
             query.state.data !== undefined,
