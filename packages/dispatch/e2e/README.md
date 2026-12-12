@@ -460,8 +460,8 @@ The harness does not enable RUM for the OIDC sign-in test or when B runs a relea
 `DISPATCH_E2E_SIGNIN=oidc` signs people in as a deployment does instead of through dev sign-in:
 the harness also starts `packages/envoy/cmd/dev-oidc-issuer` (`e2e/run-signin-issuer.sh`), and
 both servers take it as their sign-in issuer, under one `DISPATCH_SIGNING_KEY` per run. Only
-`e2e/signin.multiprocess.e2e.ts` runs then, which starts a sign-in at `/auth/start` on Dispatch A
-and completes it at `/auth/callback` on B:
+`e2e/signin.multiprocess.e2e.ts` runs then, the page capture below aside. It starts a sign-in at
+`/auth/start` on Dispatch A and completes it at `/auth/callback` on B:
 
 ```bash
 DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password=dispatch&sslmode=disable' \
@@ -470,6 +470,35 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 
 It needs `DISPATCH_E2E_PROCESSES=2`, which `e2e:multiprocess:run` sets and `e2e:multiprocess`
 reaches through it; any value other than `oidc` or unset is refused.
+
+`DISPATCH_E2E_PAGE_CAPTURE=1`, under `DISPATCH_E2E_SIGNIN=oidc` with `DISPATCH_E2E_PROCESSES=2`, runs `e2e/question-map-capture.e2e.ts` alone, in the sign-in spec's place: the capture of the question-map page that the load test's scenario replays (`packages/envoy/loadtest/README.md`, "The paired page capture").
+Any value other than `1` or unset is refused, and so is `1` without `oidc`, at load (`e2e/harness-signin.ts`); unset, no run selects the file, and CI's `oidc` step does not run it.
+Its one row, `captures the retained question page with production cookie membership`, signs a fresh browser context in through `/auth/start`, the issuer and `/auth/callback`, and reads the login from `/auth/whoami`.
+It seeds the page graph of `e2e/question-map-fixture.ts` as the agent, with that login as the project's default assignee, and requires the graph it seeded to equal the graph of `DISPATCH_E2E_PAGE_GRAPH` (`packages/envoy/loadtest/testdata/map-page-seed.json`).
+On a fresh page of that context it records, through Chromium's own network events and on the browser's clock, every request the page sends from its navigation to issue A's Conversation, whether Chromium answered it from its own HTTP cache (`from_cache`; the cache stays on), each socket it opens, and, for each question-map read, the document its answer named.
+The trace's `ids` map the seed's real ids and keys to the graph's synthetic ids, the signed-in login to `me`, and the session the seed writes as, `e2e-seed`, to `writer`.
+It waits for the four texts to draw their settled ask links, for every question-map answer to be read and for the load to go quiet (`expectLoadSettled`), and writes `trace.json` to its output directory and to `DISPATCH_E2E_CAPTURE_OUT`, with `DISPATCH_E2E_CAPTURE_ARM` (`main` or `candidate`) and `DISPATCH_E2E_CAPTURE_COMMIT` (the build's 40-hex commit) in it.
+The trace holds no cookie, header, token or callback code, and the row fails, writing nothing, where a request of the page load carries the sign-in's `code` or `state`.
+`packages/envoy/loadtest/capture-pages.sh` runs it once for each of two builds; by hand, from this package, with both servers on one build:
+
+```bash
+DISPATCH_E2E_SIGNIN=oidc DISPATCH_E2E_PROCESSES=2 \
+DISPATCH_E2E_PAGE_CAPTURE=1 DISPATCH_E2E_QUESTION_MAP_SHAPE=ci \
+DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin \
+DISPATCH_E2E_SERVER_BIN="$ARM_OUT/envoy-dispatch" \
+DISPATCH_E2E_SERVER_WEB_DIST="$ARM_OUT/web" \
+DISPATCH_E2E_PAGE_GRAPH="$PWD/../envoy/loadtest/testdata/map-page-seed.json" \
+DISPATCH_E2E_CAPTURE_ARM=main DISPATCH_E2E_CAPTURE_COMMIT="$(<"$ARM_OUT/COMMIT")" \
+DISPATCH_E2E_CAPTURE_OUT="$ARM_OUT" \
+bunx playwright test --config e2e/playwright.config.ts --project=chromium \
+  e2e/question-map-capture.e2e.ts \
+  --grep ' captures the retained question page with production cookie membership$' \
+  --workers=1 --retries=0 --trace=off --output="$ARM_OUT/capture"
+```
+
+Playwright matches `--grep` against the project, the file and the title joined by spaces, so the pattern anchors the title's end alone.
+
+`$ARM_OUT` is a directory `packages/envoy/scripts/build-dispatch-build.sh` built.
 
 The rows `k-one-row`, `k-bar` and `k-no-growth` of `e2e/table-controls.stub.e2e.ts` each attach `table-controls coverage`: a JSON record of every check the row completed, each by its page, its size, the state or act it read, and the check (`e2e/table-controls-coverage.ts`).
 `k-one-row` and `k-no-growth` open each page once at each size for the checks they make on it, `k-one-row` reading the header line of the Inbox and of its drawer on that visit, but where a state needs a page of its own: both open the priorities page's two fault tabs, and `k-no-growth` reads the priority page under two narrowings, a word in its search box and its Unclaimed flag, each with its own acts on a page opened afresh.
@@ -822,8 +851,21 @@ than passing unseen.
 
 `signInSpecs`:
 The one spec of DISPATCH_E2E_SIGNIN=oidc (e2e/harness-signin.ts), whose servers sign people in
-through the dev OIDC issuer alone: it runs only then, and every other multiprocess spec, which
-signs in through dev sign-in, runs only without it.
+through the dev OIDC issuer alone: it runs only then, short of a page capture run (the paragraph
+of `pageCaptureSpecs`), and every other multiprocess spec, which signs in through dev sign-in,
+runs only without it.
+
+`pageCaptureSpecs`:
+The question-map page capture, `e2e/question-map-capture.e2e.ts` (`pageCaptureSpecs`,
+e2e/configurations.ts), which runs only where DISPATCH_E2E_PAGE_CAPTURE=1 selects it under
+DISPATCH_E2E_SIGNIN=oidc and DISPATCH_E2E_PROCESSES=2: the two-process project then runs it in
+place of the sign-in spec, so CI's own `oidc` step never reaches it.
+It is no `*.multiprocess.e2e.ts`, so `chromium`, `iphone`, `webkit` and `firefox` name it in
+their `testIgnore`, as they name the other special files: without it `chromium`, which selects
+by file, would run it in the default run, where it has neither the issuer nor its inputs.
+e2e/__tests__/no-browser-rows.test.ts lists the suite under the selector too, and
+e2e/tools/row-map.ts, whose listings never select it, leaves it out as it leaves out the
+multiprocess files.
 
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:
@@ -946,7 +988,8 @@ Move it only on a measurement of the same shape.
 
 `multiprocessProjects`:
 Two-process mode's one project: the multiprocess specs, in Chromium, the sign-in spec alone under
-DISPATCH_E2E_SIGNIN=oidc and every other one without it, the two-builds spec among them only
+DISPATCH_E2E_SIGNIN=oidc, or the page capture alone where DISPATCH_E2E_PAGE_CAPTURE=1 is set beside
+it, and every other one without it, the two-builds spec among them only
 where the run names a B (`namesBuildB` in `e2e/playwright.config.ts`).
 `retries: 0`, against the one retry the run takes on CI, and for a reason of its own: the
 `-alone` projects (`aloneProjects` in `e2e/playwright.config.ts`) also set it, but their argument is about the wall clock and does not

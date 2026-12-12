@@ -85,7 +85,7 @@ func TestDashboardChoice(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			kind, url, err := probeDashboard(ctx, tc.srv.URL)
+			kind, url, err := probeDashboard(ctx, tc.srv.URL, nil)
 			if err != nil {
 				t.Fatalf("probeDashboard: %v", err)
 			}
@@ -121,7 +121,7 @@ func TestDashboardChoice(t *testing.T) {
 	t.Run("a build that serves neither", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(http.NotFound))
 		defer srv.Close()
-		_, _, err := probeDashboard(context.Background(), srv.URL)
+		_, _, err := probeDashboard(context.Background(), srv.URL, nil)
 		if err == nil || !strings.Contains(err.Error(), "serves no dashboard stream") {
 			t.Fatalf("err = %v, want the refusal naming both answers", err)
 		}

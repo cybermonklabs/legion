@@ -37,6 +37,7 @@ import {
   busProjectNames,
   clockProjectNames,
   multiprocessSpecs,
+  pageCaptureSpecs,
   rowsOfListing,
   stubProjectNames,
 } from "../configurations";
@@ -188,11 +189,16 @@ if (missing.length > 0) {
 }
 // And the other direction: a file that declares the real stack and whose every row moved, or that
 // no listed project runs any more, tells a reader something that is no longer true. No project of
-// these two listings runs the multiprocess files, which declare the real stack all the same.
+// these two listings runs the multiprocess files, which declare the real stack all the same, nor
+// the question-map page capture, which only DISPATCH_E2E_PAGE_CAPTURE=1 selects
+// (`pageCaptureSpecs`, e2e/configurations.ts).
 const unused = Object.entries(declarations)
   .filter(
     ([file, { choice }]) =>
-      choice === "real" && !multiprocessSpecs.test(file) && !realFileSet.has(file)
+      choice === "real" &&
+      !multiprocessSpecs.test(file) &&
+      !pageCaptureSpecs.test(file) &&
+      !realFileSet.has(file)
   )
   .map(([file]) => file);
 if (unused.length > 0) {

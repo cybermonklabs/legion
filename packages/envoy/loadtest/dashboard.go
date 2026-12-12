@@ -20,15 +20,20 @@ const (
 )
 
 // probeDashboard asks the Dispatch at dispatch which dashboard stream it serves, once, before the
-// window: it dials the live socket, and, when that is refused, asks for the SSE feed. It returns
-// the kind (dashboardLive or dashboardSSE) and the URL the step's streams open. A build that
-// serves neither is an error naming what each answered: the step would measure no frames.
-func probeDashboard(ctx context.Context, dispatch string) (string, string, error) {
+// window: it dials the live socket, and, when that is refused, asks for the SSE feed, each as
+// probeViewer named as people says (personAuth), refused before anything is sent when people
+// signed no probeViewer in. It returns the kind (dashboardLive or dashboardSSE) and the URL the
+// step's streams open. A build that serves neither is an error naming what each answered: the
+// step would measure no frames.
+func probeDashboard(ctx context.Context, dispatch string, people *personAuth) (string, string, error) {
 	liveURL, err := liveSocketURL(dispatch)
 	if err != nil {
 		return "", "", err
 	}
-	header := http.Header{"X-Dispatch-User": {"viewer-probe"}}
+	header, err := people.header(probeViewer, http.MethodGet)
+	if err != nil {
+		return "", "", fmt.Errorf("probe the dashboard stream: %w", err)
+	}
 	dialer := &websocket.Dialer{HandshakeTimeout: 10 * time.Second}
 	conn, resp, dialErr := dialer.DialContext(ctx, liveURL, header)
 	if dialErr == nil {

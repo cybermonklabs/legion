@@ -8,10 +8,16 @@
 #     [--out <dir>] [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>]
 #     [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>]
 #     [--editors 0] [--editor-rate 2] [--editor-docs 10] [--before-window <script>]
+#     [--page-scenario <scenario.json>] [--scenario-check-version <version>]
 #
 # --schedule varies the load over the window: each factor multiplies --events and --requests for its
 # duration, and the window is the schedule's total (a --duration given must equal it). Both flags go
 # to `loadgen run` as -schedule and -recovery-ref-p99 (README.md, "Load schedule and recovery").
+# --page-scenario names the question page's frozen scenario.json, which `loadgen run` replays beside
+# the load from ten clients signed in by cookie and records in scenario-summary.json (README.md, "The
+# question page's replay"); it goes to `loadgen run` as -page-scenario with its absolute path, and a
+# path that names no file is refused before the step starts. --scenario-check-version goes as
+# -scenario-check-version.
 #
 #   run-step.sh <name> --replay [--rate F] [--reads RHO] [--read-mix M] [--uploads U]
 #     [--rng-seed N] [--from D --to D] [--roster N] [--keys-file FILE] [--warmup D]
@@ -240,7 +246,7 @@ while [ $# -gt 0 ]; do
   fi
   if $replay; then
     case $flag in
-      --events | --sessions | --requests | --duration | --grace | --event-mix | --route-mix | --human | --live | --editors | --editor-rate | --editor-docs)
+      --events | --sessions | --requests | --duration | --grace | --event-mix | --route-mix | --human | --live | --editors | --editor-rate | --editor-docs | --page-scenario | --scenario-check-version)
         die "$flag is not a replay flag: a --replay step sends the bundle's logged writes"
         ;;
       --rate | --reads | --read-mix | --uploads | --from | --to | --roster) flag=--replay-${flag#--} ;;
@@ -269,7 +275,7 @@ while [ $# -gt 0 ]; do
       --events) have_events=true ;;
       --sessions) have_sessions=true ;;
       --requests) have_requests=true ;;
-      --duration | --warmup | --grace | --event-mix | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions) ;;
+      --duration | --warmup | --grace | --event-mix | --human | --live | --rng-seed | --xact-interval | --schedule | --recovery-ref-p99 | --live-stale | --restart-at | --mention-frac | --mentions | --scenario-check-version) ;;
       --editors | --editor-rate | --editor-docs) ;;
       --live-resume)
         case $value in
@@ -285,6 +291,7 @@ while [ $# -gt 0 ]; do
         continue
         ;;
       --route-mix) value=$(abs_file --route-mix "$value") ;;
+      --page-scenario) value=$(abs_file --page-scenario "$value") ;;
       *) die "unknown flag '$flag'" ;;
     esac
   fi

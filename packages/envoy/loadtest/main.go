@@ -21,10 +21,20 @@ commands:
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
   seed-polls       add the polls run's fixtures to that seed (question blocks, copies, reply chains,
-                   asks, messages, session answer windows) through Dispatch; writes polls-seed.json
+                   asks, messages, session answer windows) and the question page's graph
+                   (testdata/map-page-seed.json) through Dispatch; writes polls-seed.json
+  page-scenario-build
+                   the question page's frozen scenario.json from two arms' capture traces and the
+                   page graph, its real ids replaced by the graph's synthetic ids
+  polls-maps-check under the stack's cookie sign-in (polls-check.sh): check that Dispatch takes no
+                   identity header, sign person-seed in, and read as that person the question map of
+                   every polls-seed.json fixture and page source; exit 1 naming an id that answers
+                   other than the seed recorded
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
-  run              one load step against the stack in stack.json; writes summary.json and profiles
+  run              one load step against the stack in stack.json; writes summary.json and profiles;
+                   with -page-scenario it also replays the question page's scenario from ten
+                   clients signed in by cookie and writes scenario-summary.json
   loop-seed-plan   plan the Verified Linux spec loop's own seed, without a stack; writes loopseed.plan.json
   loop-seed-write  write that plan to a Dispatch through its API, resumably
                    (public.loadtest_loop_ids maps each planned object to the one it created);
@@ -57,7 +67,12 @@ commands:
                    no proposal past 30 unit sessions at once, every measurement of R6 present and
                    a pass or a fail for each criterion of R8; exit 1 on a failed clause
   server-latency   the server's time per route from a step's dispatch.log request lines (count,
-                   p50, p95, p99, max, 5xx, mean db_ms) and a verdict per route; exit 1 on a fail
+                   p50, p95, p99, max, 4xx, 5xx, mean db_ms and db_wait_ms) and a verdict per route;
+                   with --scenario each of the page scenario's routes in a row of its own, by its
+                   clients' User-Agents, credited against scenario-summary.json; exit 1 on a fail
+  signin-check     a scenario step's proof that its people were signed in by cookie before its
+                   window (dispatch.log, signins.json, scenario-summary.json and the people rows
+                   of the stack's Postgres); exit 1 naming each failed condition
   codepaths        CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
@@ -110,6 +125,10 @@ func main() {
 		err = runSeedRefs(os.Args[2:])
 	case "seed-polls":
 		err = runSeedPolls(os.Args[2:])
+	case "page-scenario-build":
+		err = runPageScenarioBuild(os.Args[2:])
+	case "polls-maps-check":
+		err = runPollsMapsCheck(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
@@ -150,6 +169,8 @@ func main() {
 		err = runStepCheck(os.Args[2:])
 	case "server-latency":
 		err = runServerLatency(os.Args[2:])
+	case "signin-check":
+		err = runSignInCheck(os.Args[2:])
 	case "codepaths":
 		err = runCodepaths(os.Args[2:])
 	case "backlog":

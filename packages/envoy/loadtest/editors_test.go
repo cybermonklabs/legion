@@ -204,12 +204,12 @@ func TestEditorUpdateAppliesOnARoomAndRelays(t *testing.T) {
 	d := &editorDoc{key: "LGA-0001", artifactID: room, editors: 2}
 	stats := newEditorStats()
 	ctx := context.Background()
-	a, err := dialEditor(ctx, url, "person-0", schema, d, stats)
+	a, err := dialEditor(ctx, url, "person-0", schema, nil, d, stats)
 	if err != nil {
 		t.Fatalf("connect editor a: %v", err)
 	}
 	t.Cleanup(a.close)
-	b, err := dialEditor(ctx, url, "person-1", schema, d, stats)
+	b, err := dialEditor(ctx, url, "person-1", schema, nil, d, stats)
 	if err != nil {
 		t.Fatalf("connect editor b: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestDialEditorReturnsTheProcessHeader(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := openDocsTestServe(t, openDocsTestConfig{process: tc.process})
 			d := &editorDoc{key: "LGA-0001", artifactID: room, editors: 1}
-			c, err := dialEditor(context.Background(), s.wsURL(room), "person-0", schema, d, newEditorStats())
+			c, err := dialEditor(context.Background(), s.wsURL(room), "person-0", schema, nil, d, newEditorStats())
 			if err != nil {
 				t.Fatalf("connect the editor: %v", err)
 			}

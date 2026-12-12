@@ -229,6 +229,8 @@ func viewerName(socket int) string { return "viewer-" + strconv.Itoa(socket) }
 type liveSockets struct {
 	url    string
 	dialer *websocket.Dialer
+	// people names each socket's viewer at its dial (personAuth): nil is the identity header.
+	people *personAuth
 	// nonce is the run's marker nonce, whose markers readLive finds in the frames.
 	nonce int64
 	// retry is the wait before the next dial without resume; with it, reconnectDelay says.
@@ -261,8 +263,12 @@ func (s *liveSockets) reconnects() []reconnectRec {
 	return append([]reconnectRec(nil), s.recs...)
 }
 
-// run drives socket i until ctx ends.
+// run drives socket i until ctx ends. A viewer people signed no session in for never dials.
 func (s *liveSockets) run(ctx context.Context, i int) {
+	header, err := s.people.header(viewerName(i), http.MethodGet)
+	if err != nil {
+		return
+	}
 	var lastID int64
 	var sockEnd time.Time
 	opened, staleDue := false, i < s.stale
@@ -272,7 +278,6 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 	if clk == nil {
 		clk = clock.Real()
 	}
-	header := http.Header{"X-Dispatch-User": {viewerName(i)}}
 	for ctx.Err() == nil {
 		reconnect := opened && s.resume
 		rec := reconnectRec{Socket: i}

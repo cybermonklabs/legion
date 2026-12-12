@@ -11,6 +11,7 @@ import {
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
+  pageCaptureSpecs,
   projectsOnCommandLine,
   stubProjectNames,
   stubSpecs,
@@ -18,7 +19,7 @@ import {
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
 import { binaryB, harnessProcessCount } from "./harness-processes";
-import { harnessSignIn } from "./harness-signin";
+import { harnessPageCapture, harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
 import { stubOrigin } from "./stub/origin";
@@ -114,11 +115,18 @@ const testTimeout = 60_000;
 const actionTimeout = 45_000;
 
 // Two-process Chromium project with `retries: 0` because the multiprocess CI job writes no blob
-// report and would hide flaky retries (e2e/README.md, "The Playwright configuration").
+// report and would hide flaky retries (e2e/README.md, "The Playwright configuration"). Under
+// `oidc` it runs the sign-in spec, or the question-map page capture alone where
+// DISPATCH_E2E_PAGE_CAPTURE=1 selects it (`pageCaptureSpecs`, e2e/configurations.ts).
 const multiprocessProjects = [
   {
     name: "chromium",
-    testMatch: harnessSignIn === "oidc" ? signInSpecs : multiprocessSpecs,
+    testMatch:
+      harnessSignIn === "oidc"
+        ? harnessPageCapture
+          ? pageCaptureSpecs
+          : signInSpecs
+        : multiprocessSpecs,
     testIgnore:
       harnessSignIn === "oidc"
         ? undefined
@@ -152,12 +160,14 @@ const layoutRuleSpecs = /\/layout-rule\.stub\.e2e\.ts$/;
 // timing, bus or visual projects (e2e/README.md, "The Playwright configuration").
 const parallelProjects = [
   // Desktop Chromium runs every general spec and skips phone-only, WebKit-only, bus, clock,
-  // visual, multiprocess and stub rows (e2e/README.md, "The Playwright configuration").
+  // visual, multiprocess, page-capture and stub rows (e2e/README.md, "The Playwright
+  // configuration").
   {
     name: "chromium",
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      pageCaptureSpecs,
       clockSpecPattern,
       busSpecPattern,
       visualSpecs,
@@ -172,6 +182,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      pageCaptureSpecs,
       clockSpecPattern,
       busSpecPattern,
       visualSpecs,
@@ -188,6 +199,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      pageCaptureSpecs,
       clockSpecPattern,
       busSpecPattern,
       visualSpecs,
@@ -234,6 +246,7 @@ const parallelProjects = [
     testIgnore: [
       plainHttpSpecs,
       multiprocessSpecs,
+      pageCaptureSpecs,
       clockSpecPattern,
       busSpecPattern,
       visualSpecs,

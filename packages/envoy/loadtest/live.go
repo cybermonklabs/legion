@@ -150,8 +150,9 @@ func readLive(conn *websocket.Conn, nonce, since int64, now func() time.Time, on
 }
 
 // liveSocketURL is the ws:// (or wss://) URL of Dispatch's GET /ws/live, from its http(s) base.
-// The load generator authenticates its dashboard viewers through the trusted identity header as
-// signed-in pages do, so its socket names web_build=dev.
+// The load generator signs its dashboard viewers in as signed-in pages are, through the trusted
+// identity header or by a session cookie (personAuth), and Dispatch refuses a signed-in socket
+// that names no build (WEB_BUILD_REQUIRED), so its socket names web_build=dev.
 func liveSocketURL(dispatch string) (string, error) {
 	query := "?" + contracts.LiveSocketWebBuildParam + "=dev"
 	if rest, ok := strings.CutPrefix(dispatch, "http://"); ok {

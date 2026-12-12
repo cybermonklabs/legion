@@ -3,9 +3,9 @@
 #
 # Proves, without a real stack, what run-step.sh, run-series.sh, restart-step.sh and stack.sh
 # refuse and do on a LOADTEST_ROOT: one step or series at a time per root, each step's refusals
-# before its build, the quiet-box gate, --before-window, and stack.sh's refusal of an old Postgres
-# root and its stop of that root's own postgres alone. It fakes `go` on PATH and supplies
-# PostgreSQL 18 prerequisite metadata in a fake bin directory.
+# before its build, the quiet-box gate, --before-window, --page-scenario, and stack.sh's refusal of
+# an old Postgres root and its stop of that root's own postgres alone. It fakes `go` on PATH and
+# supplies PostgreSQL 18 prerequisite metadata in a fake bin directory.
 # The fake `go` records each call with the name of the run that made it, and the
 # first run's call blocks on a FIFO, so the first run stays inside `stack.sh setup` while the test
 # starts a second run on the same root.
@@ -54,7 +54,10 @@
 # postgres, (t) `stack.sh stop postgres` on a root whose pidfile names another root's postgres
 # (the recorded executable, with another -D) exits 0 and leaves that process running; (u) `stack.sh
 # stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
-# pg/data) exits 0, and that process is gone.
+# pg/data) exits 0, and that process is gone; and back on the faked stack, (v) a step's
+# --page-scenario, given as a relative path, reaches loadgen run as -page-scenario with the file's
+# absolute path, and one that names no file is refused before the step starts, with no stack.sh
+# call and a not-run record.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -758,3 +761,45 @@ if ((rc != 0)); then
   exit 1
 fi
 printf 'PASS: stop stops this root'"'"'s own postgres\n'
+
+# (v) On the faked stack: --page-scenario, given as a path relative to the directory the step runs
+# in, reaches loadgen run as -page-scenario with the file's absolute path, and
+# --scenario-check-version as -scenario-check-version; a --page-scenario that names no file is
+# refused before the step starts, with no stack.sh call, leaving its not-run record.
+readonly scenario_dir="${temporary_dir}/scenario-dir"
+mkdir -p "$scenario_dir"
+printf '{}\n' >"${scenario_dir}/scenario.json"
+scenario_file="$(cd "$scenario_dir" && pwd -P)/scenario.json"
+: >"${relay_root}/stack-calls"
+rm -f "${relay_root}/loadgen-run-args"
+: >"${relay_root}/end-window"
+rc=0
+(cd "$scenario_dir" && "${relay_env[@]}" LOADTEST_TEST_LOADGEN=window \
+  bash "${relay_dir}/run-step.sh" scenario-step "${step_args[@]}" --page-scenario scenario.json --scenario-check-version v13) \
+  >"${temporary_dir}/scenario-output" 2>&1 || rc=$?
+value_of() { awk -v flag="$1" 'prev == flag { print; exit } { prev = $0 }' "${relay_root}/loadgen-run-args"; }
+if ((rc != 0)) || [[ ! -f "${relay_root}/loadgen-run-args" ]] ||
+  [[ "$(value_of -page-scenario)" != "$scenario_file" ]] || [[ "$(value_of -scenario-check-version)" != v13 ]]; then
+  cat "${temporary_dir}/scenario-output" >&2
+  [[ ! -f "${relay_root}/loadgen-run-args" ]] || { printf -- '--- loadgen run args ---\n' >&2; cat "${relay_root}/loadgen-run-args" >&2; }
+  printf 'FAIL: --page-scenario scenario.json did not reach loadgen run as -page-scenario %s (exit %d)\n' "$scenario_file" "$rc" >&2
+  exit 1
+fi
+printf 'PASS: --page-scenario reaches loadgen run as -page-scenario with the file'"'"'s absolute path\n'
+
+: >"${relay_root}/stack-calls"
+rm -f "${relay_root}/loadgen-run-args"
+rc=0
+"${relay_env[@]}" LOADTEST_TEST_LOADGEN=window bash "${relay_dir}/run-step.sh" scenario-missing "${step_args[@]}" \
+  --page-scenario "${scenario_dir}/no-such-scenario.json" >"${temporary_dir}/scenario-missing-output" 2>&1 || rc=$?
+if ((rc != 1)) || [[ -s "${relay_root}/stack-calls" ]] || [[ -e "${relay_root}/loadgen-run-args" ]] ||
+  ! grep -qF -- "--page-scenario names ${scenario_dir}/no-such-scenario.json, which is not a file" "${temporary_dir}/scenario-missing-output"; then
+  cat "${temporary_dir}/scenario-missing-output" >&2
+  printf -- '--- stack-calls ---\n' >&2
+  cat "${relay_root}/stack-calls" >&2
+  printf 'FAIL: a --page-scenario that names no file was not refused before the step started (exit %d)\n' "$rc" >&2
+  exit 1
+fi
+expect_record "a step whose --page-scenario names no file" "${relay_root}/runs/scenario-missing.not-run.json" 1 \
+  "--page-scenario names ${scenario_dir}/no-such-scenario.json, which is not a file"
+printf 'PASS: a --page-scenario that names no file is refused before the step starts\n'
