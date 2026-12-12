@@ -121,6 +121,9 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	if pull.Merged {
 		return false, w.recordReadMerge(ctx, pr, pull, "merged:"+w.mergeabilityEventID(pr, answeredAt))
 	}
+	if pull.State == "closed" {
+		return false, w.recordReadClose(ctx, pr, pull, "closed:"+w.mergeabilityEventID(pr, answeredAt))
+	}
 	fact, err := w.applyMergeabilityAnswer(ctx, github, pr, pull, readAt, w.mergeabilityEventID(pr, answeredAt))
 	if err != nil && ctx.Err() == nil {
 		w.log.Warn("apply whether a pull request's head can be merged into its base; the issue's next read applies it again",

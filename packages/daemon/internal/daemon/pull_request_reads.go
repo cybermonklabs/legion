@@ -116,6 +116,13 @@ func (w *workflowRuntime) recordReadMerge(ctx context.Context, pr record.PullReq
 	return err
 }
 
+// recordReadClose applies an unmerged close as the corresponding webhook would.
+func (w *workflowRuntime) recordReadClose(ctx context.Context, pr record.PullRequest, pull githubPullRequest, eventID string) error {
+	_, err := intake.ApplyFact(ctx, w.pool, "github", eventID,
+		intake.PullRequestClosed{Repo: pr.Repo, Number: pr.Number, HeadSHA: pull.Head.SHA, UpdatedAt: pull.UpdatedAt}, w.handlers...)
+	return err
+}
+
 // applyMergeability is the merge-queue read's head-bound prepare-and-apply callback.
 // Unlike the authoritative readers, it does not replace a REST answer with a merge at
 // another head; the queue's own merged branch handles its pull-request answer.
