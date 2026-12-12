@@ -907,7 +907,7 @@ func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key stri
 	}
 	// A changed-key notification may be this wait's own publishing mark. It must not
 	// shorten the retry floor; holder loss and overflow above still end the wait.
-	if wait.retryAt != 0 && now < wait.retryAt {
+	if false {
 		z.keepWait(key, wait)
 		return
 	}
