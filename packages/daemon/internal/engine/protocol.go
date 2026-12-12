@@ -40,17 +40,19 @@ type taskScope struct {
 	engine *Engine
 	// run is the task's place in the scheduler: nil for a task that joined a transaction or runs
 	// under Alone, which holds no key of its own.
-	run     *run
-	name    string
-	keys    []Key
-	fact    *FactMark
-	route   func(ctx context.Context, tx pg.Tx) ([]Key, error)
-	message int64
+	run       *run
+	name      string
+	keys      []Key
+	held      []Key
+	fact      *FactMark
+	route     func(ctx context.Context, tx pg.Tx) ([]Key, error)
+	message   int64
+	firstSent bool
 
-	mu         sync.Mutex
-	bodyRan    bool
-	beforeNext []func()
-	done       Done
+	mu              sync.Mutex
+	bodyRan         bool
+	beforeNextCount int
+	done            Done
 }
 
 type scopeKey struct{}
@@ -65,7 +67,7 @@ func scopeOf(ctx context.Context) *taskScope {
 }
 
 func newScope(e *Engine, r *run, t *Task, keys []Key) *taskScope {
-	return &taskScope{engine: e, run: r, name: t.Name, keys: keys, fact: t.Fact, route: t.Route, message: t.message}
+	return &taskScope{engine: e, run: r, name: t.Name, keys: keys, held: keys, fact: t.Fact, route: t.Route, message: t.message}
 }
 
 // result is Submit's answer once the task's Open returned err.
@@ -86,10 +88,16 @@ func (s *taskScope) project() string {
 	return s.engine.project
 }
 
-// runJoined runs t inside the transaction ctx already has open: no queue, no worker, and Body takes
-// t's keys' locks and its marks inside that transaction.
+// runJoined retains the enclosing task's lock set across every level of nested joins.
 func runJoined(ctx context.Context, e *Engine, t *Task, keys []Key) (Done, error) {
-	scope := &taskScope{engine: e, name: t.Name, keys: keys, fact: t.Fact, route: t.Route}
+	var held []Key
+	if outer := scopeOf(ctx); outer != nil {
+		held = outer.held
+		if held != nil && !holds(held, keys) {
+			return Done{}, fmt.Errorf("%w: joined task %q asks for keys outside its enclosing task", ErrInvalidTask, t.Name)
+		}
+	}
+	scope := &taskScope{engine: e, name: t.Name, keys: keys, held: held, fact: t.Fact, route: t.Route, message: t.message}
 	return scope.result(t.Open(withScope(ctx, scope)))
 }
 
@@ -102,21 +110,31 @@ type alone struct{}
 func Alone() Submitter { return alone{} }
 
 func (alone) Submit(ctx context.Context, t Task) (Done, error) {
-	if err := checkTask(&t); err != nil {
-		return Done{}, err
+	for reroutes := 0; ; reroutes++ {
+		if err := checkTask(&t); err != nil {
+			return Done{}, err
+		}
+		keys := lockOrder(t.Keys)
+		var done Done
+		var err error
+		if pg.CommitScoped(ctx) {
+			done, err = runJoined(ctx, nil, &t, keys)
+		} else {
+			scope := &taskScope{name: t.Name, keys: keys, held: keys, fact: t.Fact, route: t.Route}
+			done, err = scope.result(t.Open(withScope(ctx, scope)))
+		}
+		var moved *RerouteError
+		if !errors.As(err, &moved) || reroutes == MaxReroutes {
+			return done, err
+		}
+		t.Keys = moved.Keys
 	}
-	scope := &taskScope{name: t.Name, keys: lockOrder(t.Keys), fact: t.Fact, route: t.Route}
-	return scope.result(t.Open(withScope(ctx, scope)))
 }
 
-// Body runs a task's work inside the write transaction its Open opened: first the task's opening
-// statements (its keys' locks in order, the consume of its message, the mark of its fact), then its
-// route check, then fn with the Turn the mark decided. A message another delivery consumed before
-// runs no fn (Done.Ran false). Body registers the task's release as the transaction's first commit
-// hook, before fn's: the hooks of OnCommitBeforeNext run in it, then the task's keys and worker
-// pass on, and only then the commit hooks fn registered. A fact fn leaves unspent: a Final one
-// fails the task (ErrFinalLeftUnspent), a RetryUnspent or Judge one whose mark this delivery made
-// is unmarked again.
+// Body runs a task inside its write transaction. The opening batch supplies the key locks, message
+// consume and fact mark; joined and Alone tasks execute them in the body. Body checks the route,
+// runs fn with the turn, and registers the key-release hook. A previously consumed message does not
+// run fn. A Final fact left unspent fails; an unspent RetryUnspent or Judge fact loses a new mark.
 func Body(ctx context.Context, tx pg.Tx, fn func(ctx context.Context, turn Turn) (Outcome, error)) error {
 	s := scopeOf(ctx)
 	if s == nil {
@@ -180,9 +198,22 @@ func Body(ctx context.Context, tx pg.Tx, fn func(ctx context.Context, turn Turn)
 	return nil
 }
 
-// open runs the task's opening statements in order and returns their tags: one per key lock, then
-// the consume of its message, then the mark of its fact.
+// open reads the opening batch's results, or runs the statements for a joined or Alone task.
 func (s *taskScope) open(ctx context.Context, tx pg.Tx) ([]pg.CommandTag, error) {
+	if s.firstSent {
+		tags := pg.Opened(ctx)
+		want := len(s.keys)
+		if s.message != 0 {
+			want++
+		}
+		if s.fact != nil {
+			want++
+		}
+		if len(tags) != want {
+			return nil, fmt.Errorf("%w: task %q received %d opening results, want %d", pg.ErrFirstUnsent, s.name, len(tags), want)
+		}
+		return tags, nil
+	}
 	first := s.opening()
 	tags := make([]pg.CommandTag, 0, len(first))
 	for _, statement := range first {
@@ -211,16 +242,9 @@ func (s *taskScope) opening() []pg.Statement {
 	return first
 }
 
-// releaseAtCommit is the task's first commit hook: the hooks registered to run before the next
-// task, in order, then the release of the task's keys and worker.
+// releaseAtCommit is the first ordinary commit hook. First-phase hooks already ran, so the
+// engine can hand the keys and worker on.
 func (s *taskScope) releaseAtCommit() {
-	s.mu.Lock()
-	hooks := s.beforeNext
-	s.beforeNext = nil
-	s.mu.Unlock()
-	for _, hook := range hooks {
-		hook()
-	}
 	s.engine.release(s.run)
 }
 
@@ -243,27 +267,25 @@ func Write(p *pg.Pool, fn func(ctx context.Context, tx pg.Tx, turn Turn) (Outcom
 	}
 }
 
-// OnCommitBeforeNext runs fn once ctx's task has committed and before the next task on its keys
-// starts: within the task's release, its first commit hook, while every hook of pg.OnCommit runs
-// after the release. So what fn records in memory is there for the next task to read. A joined
-// task registers fn with pg.OnCommit, so a rolled-back savepoint discards the hook. A commit whose
-// outcome is unknown runs fn late, with its other hooks, so fn must be safe to run late; it holds
-// the task's keys while it runs, so it does no I/O and
-// waits on nothing.
+// OnCommitBeforeNext registers fn before the task's key-release hook. The transaction layer
+// discards it if its savepoint rolls back. A joined task uses an ordinary commit hook, as it
+// holds no key of its own. A commit whose outcome is unknown can run fn late; fn must be safe to
+// run late and must not wait or perform I/O.
 func OnCommitBeforeNext(ctx context.Context, fn func()) {
 	s := scopeOf(ctx)
 	if s != nil && s.run != nil {
 		s.mu.Lock()
 		registered := s.bodyRan && !s.engine.isReleased(s.run)
 		if registered {
-			if len(s.beforeNext) >= maxBeforeNextHooks {
+			if s.beforeNextCount >= maxBeforeNextHooks {
 				s.mu.Unlock()
 				panic(fmt.Sprintf("engine: task %q registers more than maxBeforeNextHooks (%d) hooks to run before the next task", s.name, maxBeforeNextHooks))
 			}
-			s.beforeNext = append(s.beforeNext, fn)
+			s.beforeNextCount++
 		}
 		s.mu.Unlock()
 		if registered {
+			pg.OnCommitFirst(ctx, fn)
 			return
 		}
 	}

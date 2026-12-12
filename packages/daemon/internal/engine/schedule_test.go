@@ -303,8 +303,7 @@ func TestSubmitWaitsAtTheQueueBoundHoldingNothing(t *testing.T) {
 	testwait.Eventually(t, "every place is free", func() bool { return e.Series().QueuedTasks == 0 })
 }
 
-// A task that submits, outside any transaction, a task on a key it still holds is refused at once
-// (the new task would wait for the task that waits for it); a task on a key it does not hold runs.
+// A task outside a transaction cannot wait for another task while holding a worker.
 func TestASubmitOnAKeyItsTaskHoldsIsRefused(t *testing.T) {
 	t.Parallel()
 	e := newEngine(t, engine.Config{})
@@ -316,7 +315,7 @@ func TestASubmitOnAKeyItsTaskHoldsIsRefused(t *testing.T) {
 		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		_, inner = e.Submit(bounded, task("same key", func(context.Context) error { return nil }, engine.Tree("A"), engine.Tree("B")))
-		_, other = e.Submit(ctx, task("other key", func(context.Context) error { otherRan = true; return nil }, engine.Tree("C")))
+		_, other = e.Submit(bounded, task("other key", func(context.Context) error { otherRan = true; return nil }, engine.Tree("C")))
 		return nil
 	}, engine.Tree("A")))
 	if err != nil {
@@ -325,8 +324,23 @@ func TestASubmitOnAKeyItsTaskHoldsIsRefused(t *testing.T) {
 	if !errors.Is(inner, engine.ErrSelfWait) {
 		t.Fatalf("a task's Submit on a key it holds returned %v, want ErrSelfWait", inner)
 	}
-	if other != nil || !otherRan {
-		t.Fatalf("a task's Submit on another key returned %v (ran %t), want it run", other, otherRan)
+	if !errors.Is(other, engine.ErrSelfWait) || otherRan {
+		t.Fatalf("a task's Submit on another key returned %v (ran %t), want ErrSelfWait", other, otherRan)
+	}
+}
+
+func TestNestedSubmitOutsideTransactionWithOneWorkerIsRefused(t *testing.T) {
+	t.Parallel()
+	e := newEngine(t, engine.Config{Workers: 1})
+	var nested error
+	_, err := e.Submit(context.Background(), task("outer", func(ctx context.Context) error {
+		bounded, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancel()
+		_, nested = e.Submit(bounded, task("inner", func(context.Context) error { return nil }, engine.Tree("B")))
+		return nil
+	}, engine.Tree("A")))
+	if err != nil || !errors.Is(nested, engine.ErrSelfWait) {
+		t.Fatalf("outer = %v, nested = %v; want ErrSelfWait, not a worker deadlock", err, nested)
 	}
 }
 

@@ -147,12 +147,11 @@ func New(cfg Config) (*Engine, error) {
 }
 
 // Submit runs t once it heads the queue of each of its keys and a worker is free, and returns
-// when t's Open has returned. It refuses an invalid task (ErrInvalidTask), a fact whose kind the
-// owner table does not list (ErrUnownedFact), and a task on a key the submitting context's own
-// task still holds outside its transaction (ErrSelfWait), each before t's Open runs. A Submit on a
-// context inside an open write transaction joins it: Open runs at once, with no queue and no
-// worker, and its Body takes its keys' locks inside that transaction. A Submit whose ctx ends while
-// it waits returns ctx's error and leaves no place, key position or connection behind. A task
+// when t's Open has returned. It refuses an invalid task (ErrInvalidTask), an unowned fact
+// (ErrUnownedFact), or a nested task that waits outside its enclosing transaction (ErrSelfWait).
+// A Submit inside an open write transaction joins it, without a queue or worker; if it belongs to
+// an engine task, the joined task may use only keys the enclosing task already holds. A Submit
+// whose context ends while it waits leaves no place, key position or connection behind. A task
 // whose Route moved runs again on its new keys, at most MaxReroutes times.
 func (e *Engine) Submit(ctx context.Context, t Task) (Done, error) {
 	for reroutes := 0; ; reroutes++ {
@@ -177,7 +176,7 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 	if pg.CommitScoped(ctx) {
 		return runJoined(ctx, e, &t, keys)
 	}
-	if outer := scopeOf(ctx); outer != nil && outer.engine == e && outer.run != nil && overlaps(outer.keys, keys) && !e.isReleased(outer.run) {
+	if outer := scopeOf(ctx); outer != nil && outer.engine != nil && outer.run != nil && !outer.engine.isReleased(outer.run) {
 		return Done{}, fmt.Errorf("%w: %q inside %q on %v", ErrSelfWait, t.Name, outer.name, keys)
 	}
 	select {
@@ -194,7 +193,9 @@ func (e *Engine) submit(ctx context.Context, t Task) (Done, error) {
 	}
 	scope := newScope(e, r, &t, keys)
 	defer e.release(r)
-	err := t.Open(withScope(pg.InClass(ctx, pg.ClassFacts), scope))
+	scope.firstSent = true
+	openCtx := pg.WithFirst(pg.InClass(ctx, pg.ClassFacts), scope.opening()...)
+	err := t.Open(withScope(openCtx, scope))
 	return scope.result(err)
 }
 

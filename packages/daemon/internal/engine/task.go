@@ -18,10 +18,9 @@ type FactMark struct {
 
 // Task is one write the engine runs: at most one task runs on each of its keys at a time.
 //
-// Open opens exactly one write transaction on the ctx it is given and calls Body inside it, which
-// runs the task's opening statements and then its handlers. The engine calls Open on the
-// submitting goroutine once the task heads the queue of each of its keys and a worker is free; it
-// holds no connection before that.
+// Open opens exactly one write transaction on the ctx it is given and calls Body inside it. The
+// engine declares the opening statements on that context, then calls Open once the task heads
+// each key's queue and a worker is free. It holds no connection before that.
 type Task struct {
 	// Name says what the task is, for logs.
 	Name string
@@ -65,13 +64,12 @@ type Submitter interface {
 const maxTaskKeys = 16
 
 var (
-	// ErrInvalidTask is Submit's refusal of a task it cannot run: no keys or an invalid one, more
-	// than maxTaskKeys keys, Global beside another key, no Root, no Open, or a fact mark with no
-	// kind, id or policy. The error says which.
+	// ErrInvalidTask refuses invalid keys, roots, marks, or a joined task asking for a key its
+	// enclosing engine task does not hold.
 	ErrInvalidTask = errors.New("engine: invalid task")
-	// ErrSelfWait is Submit's refusal of a task on a key the submitting context's own task holds
-	// outside its transaction: the new task would wait for the task that waits for it.
-	ErrSelfWait = errors.New("engine: a task submits a task on a key it holds and would wait for itself")
+	// ErrSelfWait refuses a nested submit outside the running task's transaction: it would hold
+	// a worker while waiting for another.
+	ErrSelfWait = errors.New("engine: a running task cannot wait for another outside its transaction")
 )
 
 // checkTask returns ErrInvalidTask, saying why, for a task Submit cannot run.
