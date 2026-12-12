@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -54,7 +55,8 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("subscribe responder: %v", err)
 				}
-				if err := responder.Flush(); err != nil {
+				flushCtx, _ := clock.WithShownDeadline(testwait.Context(t))
+				if err := responder.FlushWithContext(flushCtx); err != nil {
 					t.Fatalf("flush responder subscription: %v", err)
 				}
 
@@ -80,23 +82,29 @@ func TestEachRequestFormAnswersEachConnectionEvent(t *testing.T) {
 
 				awaitFact := func(what string, fact <-chan struct{}) {
 					t.Helper()
-					select {
-					case <-fact:
-					case <-call.done:
-						t.Fatalf("control: %s returned early while waiting for %s: reply=%v err=%v", form.name, what, call.value, call.err)
-					case <-reqCtx.Done():
-						t.Fatalf("control: gave up waiting for %s at the test's deadline", what)
-					}
+					testwait.Until(t, what, func() (bool, bool) {
+						select {
+						case <-call.done:
+							t.Fatalf("control: %s returned early while waiting for %s: reply=%v err=%v", form.name, what, call.value, call.err)
+						default:
+						}
+						select {
+						case <-fact:
+							return true, true
+						default:
+							return false, false
+						}
+					})
 				}
 				awaitFact("request to begin reply wait", waiting)
 				awaitFact("responder to answer request", responded)
 
 				// The server delivers the responder's reply before answering the client's flush,
 				// so the reply bytes are queued in the request's inbox once both flushes pass.
-				if err := responder.Flush(); err != nil {
+				if err := responder.FlushWithContext(flushCtx); err != nil {
 					t.Fatalf("control: flush responder reply: %v", err)
 				}
-				if err := conn.Flush(); err != nil {
+				if err := conn.FlushWithContext(flushCtx); err != nil {
 					t.Fatalf("control: flush client connection: %v", err)
 				}
 
