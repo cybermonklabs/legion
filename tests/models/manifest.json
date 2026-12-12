@@ -131,13 +131,21 @@
       "depths": {
         "ci": {
           "limit": "5m",
+          "holds": "simulate",
           "simulate": { "seed": "0x51a7", "samples": 10000, "steps": 20 },
           "exhaustive": {
             "main": "ci_fold.qnt",
             "module": "ci_fold_finite",
             "workers": 2,
             "heap": "4G"
-          }
+          },
+          "legs": [
+            {
+              "name": "model",
+              "stages": ["typecheck", "test", "simulate", "exhaustive", "go-tests"]
+            },
+            { "name": "faults", "stages": ["go-tests"], "faults": true }
+          ]
         },
         "deep": {
           "simulate": { "samples": 200000, "steps": 40 },
