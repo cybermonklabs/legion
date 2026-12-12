@@ -5,7 +5,7 @@ description: >-
   .github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel). It reads the
   targets ci.yaml's first job wrote for this leg,
   bazel-reached/<job>/<unit>.<leg>.txt of the artifact bazel-reached, and runs
-  `bazel <startup-flags> <command> --config=ci <flags>` on them, with the Build Event Protocol
+  `bazel <command> --config=ci <flags>` on them, with the Build Event Protocol
   file kept. A file that reads `whole` and then the unit's patterns is a unit the first job runs
   whole: this leg expands the patterns with bazel query (`tests(...)` for a test unit, the
   patterns themselves for a build) and takes its share, the same contiguous run of the sorted
@@ -40,9 +40,11 @@ description: >-
   in one step and not the other would give the two different targets. A list-only step runs no
   unit, and `bazel/bazel-select.sh units` reads it as none.
 
-  Bazel must be on PATH (.github/actions/setup-bazel). A Go-test caller also needs go on PATH for
-  `go tool test2json`, which its setup-bazel step's `host-go: 'true'` puts there. A missing Go
-  tool fails event conversion.
+  Bazel must be on PATH (.github/actions/setup-bazel), and takes the job's startup options from
+  the startup line setup-bazel's `startup-flags` writes into ~/.bazelrc, as every Bazel command of
+  the job does, so no command replaces the server another started. A Go-test caller also needs go
+  on PATH for `go tool test2json`, which its setup-bazel step's `host-go: 'true'` puts there. A
+  missing Go tool fails event conversion.
   The job's own steps start the services and install the tools the unit's tests use.
   This action decides nothing about which tests a change reaches.
 inputs:
@@ -73,12 +75,6 @@ inputs:
     description: >-
       The unit's own Bazel flags after --config=ci (a configuration, --test_timeout, --test_env,
       --test_filter, ...), as words split on whitespace: no quoting, so a value is one word.
-    required: false
-    default: ""
-  startup-flags:
-    description: >-
-      Bazel startup options, placed before the command (the race units' --host_jvm_args=-Xmx1g),
-      as words split on whitespace.
     required: false
     default: ""
   command:
@@ -129,7 +125,6 @@ runs:
         UNIT: ${{ inputs.unit }}
         LEG: ${{ inputs.leg }}
         FLAGS: ${{ inputs.flags }}
-        STARTUP_FLAGS: ${{ inputs.startup-flags }}
         COMMAND: ${{ inputs.command }}
         GO_CPU_EXEC: ${{ inputs.go-cpu-exec }}
         LIST_ONLY: ${{ inputs.list-only }}
@@ -218,7 +213,6 @@ runs:
         fi
         echo "bazel-test: $JOB/$UNIT leg $LEG of $legs runs $(wc -l < "$out/targets.txt") target(s):"
         cat "$out/targets.txt"
-        read -r -a startup <<<"$STARTUP_FLAGS"
         read -r -a flags <<<"$FLAGS"
         extra=()
         [ "$COMMAND" != test ] || extra+=(--nozip_undeclared_test_outputs)
@@ -237,7 +231,7 @@ runs:
         fi
         # The steps below read each test.log the BEP file names from the runner's disk. With the
         # remote cache, Bazel's default names it by a bytestream:// URI, not a file:// path.
-        bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
+        bazel "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" \
           --build_event_json_file="$out/bep.json" --nobuild_event_json_file_path_conversion \
           --target_pattern_file="$out/targets.txt"
 

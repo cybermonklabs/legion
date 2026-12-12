@@ -2,12 +2,18 @@
 # host-go.sh: makes the Go SDK Bazel already uses the job's host go, what actions/setup-go does
 # with the same Go and no download of its own.
 #
-# rules_go's go_sdk extension takes its version from go.work (MODULE.bazel's go_sdk.from_file) and
+# rules_go's go_sdk extension takes its version from go.work (`MODULE.bazel#go_sdk.from_file`) and
 # fetches that go.dev archive into Bazel's output base, from the repository cache setup-bazel
-# restored before this step. rules_go's go_bin_for_host target (go/tools/go_bin_runner, the go
-# binary of the Go toolchain resolved for the host, which `bazel run @rules_go//go` runs) names that
-# SDK's bin/go; the query fetches the SDK and builds nothing. A job whose tests build Go under Bazel
-# fetches the same SDK for its first test anyway, so here it is only fetched first.
+# restored before this step. The extension also writes the repository go_host_compatible_sdk_label,
+# whose defs.bzl names the first SDK that runs on the host (rules_go's go/private/extensions.bzl,
+# host_compatible_toolchain; Gazelle reads the same file). This script finds that repository and
+# the SDK's through `bazel mod dump_repo_mapping`, fetches both with `bazel fetch --repo` and reads
+# the output base with `bazel info`: none of the three loads or analyses a target, so the Bazel
+# server it starts carries no analysis that a later command would discard.
+#
+# Each of these commands reads ~/.bazelrc, where setup-bazel writes the job's startup-flags as a
+# startup line, as every later Bazel command of the job does, so they all take the server this
+# step starts rather than replacing it.
 #
 # Then, as setup-go does: GOTOOLCHAIN=local into $GITHUB_ENV, the SDK's bin and `go env GOPATH`'s
 # bin onto $GITHUB_PATH (the GOPATH bin first, as setup-go leaves them), and the version, without
@@ -15,8 +21,8 @@
 # cache key that names the Go version is the one a setup-go job saved.
 #
 # The SDK must be the Go go.work names (its toolchain line, else its go line, as rules_go reads it):
-# a query that names no file, more than one, a file that is not an executable go, or a go of
-# another version fails the step, naming what it found.
+# a repository map that names no repository it should, a defs.bzl that names no SDK, an SDK whose
+# bin/go is no executable go, or a go of another version fails the step, naming what it found.
 set -euo pipefail
 
 fail() {
@@ -32,20 +38,37 @@ want=$(sed -n 's/^toolchain go\([0-9][0-9.a-z]*\)$/\1/p' "$work")
 [ -n "$want" ] || fail "go.work names no Go version in a toolchain or go line"
 
 # Bazel writes its client's environment into the build events of a command that writes them, and
-# the server this query starts serves the job's later commands: neither holds the OIDC request.
+# the server this step starts serves the job's later commands: neither holds the OIDC request.
 unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-query=$(bazel cquery --config=ci --output=files @rules_go//go/tools/go_bin_runner:go_bin_for_host) ||
-  fail "bazel cquery of @rules_go//go/tools/go_bin_runner:go_bin_for_host failed (its output is above)"
-[ -n "$query" ] ||
-  fail "bazel cquery of @rules_go//go/tools/go_bin_runner:go_bin_for_host named no file, not the one go of Bazel's Go SDK"
-mapfile -t files <<<"$query"
-named=$(printf "'%s', " "${files[@]}")
-[ "${#files[@]}" -eq 1 ] ||
-  fail "bazel cquery of @rules_go//go/tools/go_bin_runner:go_bin_for_host named ${#files[@]} files (${named%, }), not the one go of Bazel's Go SDK"
-output_base=$(bazel info --config=ci output_base) || fail "bazel info output_base failed (its output is above)"
-go="$output_base/${files[0]}"
-[ "${go##*/}" = go ] && [ -f "$go" ] && [ -x "$go" ] ||
-  fail "Bazel's Go SDK names $go as its go, which is no executable go"
+
+# mapped <repository> <name>: the canonical name that <repository>'s repository map gives <name>.
+# The map is one JSON object of names to canonical names, neither of which holds a quote.
+mapped() {
+  local map
+  map=$(bazel mod --lockfile_mode=error dump_repo_mapping "$1") ||
+    fail "bazel mod dump_repo_mapping '$1' failed (its output is above)"
+  [[ $map =~ \"$2\":\"([^\"]+)\" ]] ||
+    fail "the repository map of '${1:-the main repository}' names no $2"
+  printf '%s' "${BASH_REMATCH[1]}"
+}
+
+fetch() {
+  bazel fetch --config=ci --repo="@@$1" ||
+    fail "bazel fetch --repo=@@$1 failed (its output is above)"
+}
+
+rules_go=$(mapped '' rules_go)
+label_repo=$(mapped "$rules_go" go_host_compatible_sdk_label)
+fetch "$label_repo"
+output_base=$(bazel info --config=ci output_base) ||
+  fail "bazel info output_base failed (its output is above)"
+defs="$output_base/external/$label_repo/defs.bzl"
+sdk_name=$(sed -n 's|^HOST_COMPATIBLE_SDK = Label("@\([^/"]*\)//:host_compatible_root_file")$|\1|p' "$defs" 2>/dev/null) || true
+[ -n "$sdk_name" ] || fail "$defs names no host-compatible Go SDK"
+sdk=$(mapped "$label_repo" "$sdk_name")
+fetch "$sdk"
+go="$output_base/external/$sdk/bin/go"
+[ -f "$go" ] && [ -x "$go" ] || fail "Bazel's Go SDK $sdk holds no executable bin/go at $go"
 have=$(GOTOOLCHAIN=local "$go" env GOVERSION) || fail "$go env GOVERSION failed"
 [ "$have" = "go$want" ] || fail "Bazel's Go SDK at $go is ${have:-no Go version}, and go.work names go$want"
 goroot=$(GOTOOLCHAIN=local "$go" env GOROOT)

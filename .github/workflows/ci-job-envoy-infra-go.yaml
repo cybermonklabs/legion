@@ -186,6 +186,7 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
           host-go: 'true'
+          startup-flags: --host_jvm_args=-Xmx1g
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's
       # envoy-infra job fills it with both vets, the host go builds of the two vet targets below.
       # The race tests are a Bazel run, whose objects Bazel's caches hold.
@@ -218,7 +219,6 @@ jobs:
           job: envoy-infra-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-build
-          startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=1800
       # Run the quoted GCP fixtures' named tests once under each forcing of TMPDIR (a space, a
       # single quote, a question mark), and keep each sample's native events. Its record goes

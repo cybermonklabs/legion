@@ -185,8 +185,7 @@ jobs:
           persist-credentials: false
 
       # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
-      - &setup_bazel
-        id: setup-go
+      - id: setup-go
         name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -343,7 +342,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - *setup_bazel
+      # The startup options of every Bazel command of the race jobs, the race step's and the
+      # merge-order step's included, which setup-bazel writes into ~/.bazelrc, so they all take the
+      # server its host go starts.
+      # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
+      - &setup_bazel_race
+        id: setup-go
+        name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: daemon-go
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          export-go-env: 'true'
+          host-go: 'true'
+          startup-flags: --host_jvm_args=-Xmx1g
 
       # go-daemon, for the host go this job's tests and its ceiling step run. Its race build is for
       # forced-order.sh in daemon-go-legs: Bazel's caches hold this job's race-built tests.
@@ -425,7 +439,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: race-daemon
           leg: ${{ matrix.leg }}
-          startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=1800 --test_env=LEGION_KEPT_PROPERTY_RUNS
       - name: Report the service's peak connections
         if: always()
@@ -500,7 +513,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - *setup_bazel
+      - *setup_bazel_race
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -592,7 +605,6 @@ jobs:
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: race
-          startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=900 --test_env=LEGION_KEPT_PROPERTY_RUNS
       - name: Report the service's peak connections
         if: always() && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race'] != null)

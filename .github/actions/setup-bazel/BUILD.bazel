@@ -15,8 +15,10 @@ harness_test(
 )
 
 # Job test (ci-job-test.yaml's native step): setup-bazel's host go, from a stand-in bazel and a
-# stand-in Go SDK, and each broken copy (a missing SDK, another version, a query naming no file or
-# two, a failed query or info, a GOROOT of another go, a go.work with no version) failing by name.
+# stand-in Go SDK, with no command that analyses a target and the startup flags on each, and each
+# broken copy (a repository map that fails or lacks a repository, a failed fetch or info, a defs.bzl
+# naming no SDK, a missing SDK, another version, a GOROOT of another go, a go.work with no version)
+# failing by name.
 harness_test(
     name = "host_go_test",
     src = "host-go.test.sh",

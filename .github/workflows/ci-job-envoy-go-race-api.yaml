@@ -113,6 +113,7 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
           host-go: 'true'
+          startup-flags: --host_jvm_args=-Xmx1g
       # go-envoy-race, restored only, as envoy-go-race restores it.
       # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -217,7 +218,6 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           unit: legs
           leg: ${{ matrix.leg }}
-          startup-flags: --host_jvm_args=-Xmx1g
           flags: --config=race --test_timeout=4200
       - name: Report the service's peak connections
         if: always()

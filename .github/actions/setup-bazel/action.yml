@@ -8,7 +8,8 @@ description: >-
   that does not serve the bytes, from the copy in ghcr.io/cybermonklabs/legion/ci.
 
   It then writes ~/.bazelrc, which every Bazel command of the job reads (bazel-diff's queries
-  among them), with a repository cache at /tmp/legion-bazel/repository-cache and a disk cache at
+  among them), with the job's `startup-flags` as a startup line, a repository cache at
+  /tmp/legion-bazel/repository-cache and a disk cache at
   /tmp/legion-bazel/disk-cache: one fixed path outside the runner's work directory, which a
   `container:` job's steps see as the same string as a bare job's, so a container job restores
   what a fill on a bare runner saved
@@ -87,6 +88,14 @@ inputs:
       as the output go-version; a job that sets this runs no actions/setup-go.
     required: false
     default: "false"
+  startup-flags:
+    description: >-
+      Bazel startup options of every Bazel command of the job, as words split on whitespace (the
+      race units' --host_jvm_args=-Xmx1g): written as a `startup` line of ~/.bazelrc, which each
+      command reads, so the first command's server, the host-go step's where the job sets that,
+      serves every later one, and no step passes startup options of its own.
+    required: false
+    default: ""
   restore-cache:
     description: >-
       'false' to skip restoring the Actions caches (for jobs that only verify the installed
@@ -118,6 +127,7 @@ runs:
         JOB: ${{ inputs.job }}
         RESTORE_CACHE: ${{ inputs.restore-cache }}
         RESTORE_DISK_CACHE: ${{ inputs.restore-disk-cache }}
+        STARTUP_FLAGS: ${{ inputs.startup-flags }}
       run: |
         set -euo pipefail
         if [ "$RESTORE_CACHE" != false ] && [ "$RESTORE_DISK_CACHE" != false ] && [ -z "$JOB" ]; then
@@ -187,8 +197,11 @@ runs:
         # cache as well. Under /tmp, not $RUNNER_TEMP: the runner gives a container job's steps
         # $RUNNER_TEMP as /__w/_temp, and the restores below hash their path into the entry's
         # version, so a path under it would miss in a container every entry a bare fill saved
-        # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel).
+        # (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel). The startup line
+        # gives every command the same startup options, so none of them replaces the server
+        # another started (.github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk).
         {
+          [ -z "$STARTUP_FLAGS" ] || echo "startup $STARTUP_FLAGS"
           echo "common --repository_cache=/tmp/legion-bazel/repository-cache"
           echo "common --disk_cache=/tmp/legion-bazel/disk-cache"
         } > "$HOME/.bazelrc"
@@ -318,8 +331,9 @@ runs:
       run: printf 'setup-bazel remote-cache=%s\n' "$USE"
 
     # After the caches and the remote cache's start, so the SDK comes from the repository cache
-    # restored above and the Bazel server this starts reads the same ~/.bazelrc as every later
-    # command of the job. The matcher is setup-go's own, so a go error line keeps its annotation.
+    # restored above and the Bazel server this starts reads the same ~/.bazelrc, its startup line
+    # included, as every later command of the job, which then takes that server. The matcher is
+    # setup-go's own, so a go error line keeps its annotation.
     # why: .github/ci-notes/ci-caches.md#a-bazel-jobs-host-go-is-bazels-go-sdk
     - if: inputs.host-go == 'true'
       id: host-go

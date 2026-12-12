@@ -930,19 +930,27 @@ the PATH `.bazelrc` passes them (`test --test_env=PATH`), the ceiling step's
 The host go is the Go SDK Bazel already uses. rules_go's go_sdk extension takes its version from
 go.work (`MODULE.bazel#go_sdk.from_file`) and fetches that go.dev archive, whose sha256
 MODULE.bazel.lock's facts hold, into Bazel's output base, from the repository cache setup-bazel
-restores first. `.github/actions/setup-bazel/host-go.sh` asks Bazel for rules_go's
-go_bin_for_host target (`@rules_go//go/tools/go_bin_runner:go_bin_for_host`, the go of the
-toolchain resolved for the host, which `bazel run @rules_go//go` runs), a query that fetches the
-SDK and builds nothing, and then does what setup-go does: GOTOOLCHAIN=local for the job, the SDK's
-bin and the GOPATH bin first on PATH, and the version as the output go-version, the string
-setup-go's output of that name gives. A query that names no go, a go that is not one, or a go of
-another version than go.work's fails the step by name (`host-go.test.sh` holds each case).
+restores first. The extension also writes the repository go_host_compatible_sdk_label, whose
+defs.bzl names the first SDK that runs on the host, the one rules_go's go_bin_for_host target
+(`bazel run @rules_go//go`) resolves as well. `.github/actions/setup-bazel/host-go.sh` finds that
+repository and the SDK's with `bazel mod dump_repo_mapping`, fetches both with
+`bazel fetch --repo` and reads the output base with `bazel info`: none of the three loads or
+analyses a target, so the step leaves the job's later Bazel commands no analysis to discard. The
+server it starts serves every later Bazel command of the job, bazel-select's queries and every
+bazel-test step included, because each of them reads the same ~/.bazelrc and none passes startup
+options of its own: setup-bazel writes the job's `startup-flags` there as a startup line. Where
+one step of a job needs a startup option, every command of the job takes it (the race jobs'
+`--host_jvm_args=-Xmx1g`, their merge-order test's included). Then the step does what setup-go does:
+GOTOOLCHAIN=local for the job, the SDK's bin and the GOPATH bin first on PATH, and the version as
+the output go-version, the string setup-go's output of that name gives. A repository map that
+names no repository it should, a defs.bzl that names no SDK, an SDK with no executable go, or a go
+of another version than go.work's fails the step by name (`host-go.test.sh` holds each case).
 
 Why: Go 1.27.3 is in no hosted runner's tool cache, so setup-go downloaded and unpacked the whole
 toolchain in every job, 8 s at the median and 35 s in lint on arm64: in the 24 hours from
 2026-12-10T16:30Z, 6,376 runner-minutes across 43,889 jobs. A job whose tests build Go under
-Bazel unpacks the same SDK for its first build anyway, so there the host go costs Bazel's query
-and no second download.
+Bazel unpacks the same SDK for its first build anyway, so there the host go costs the server's
+start, which the job's later commands take, the two fetches and no second download.
 
 What it changes for the Go families: nothing in their keys. Such a job gives its setup-bazel step
 the id setup-go, so each key line that names `steps.setup-go.outputs.go-version` reads the same in
