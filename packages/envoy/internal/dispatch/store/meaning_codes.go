@@ -115,13 +115,13 @@ func (s *Store) MeaningCodesDifferences(ctx context.Context, set MeaningCodeSet)
 	dimension := fmt.Sprint(set.Dimension)
 	actual := func(kind string) string {
 		return `select '` + kind + `'::text as kind, coalesce(c.id, h.id) as id, c.owner_id, c.issue_key, c.project_key,
-		               c.author_id, c.model, c.embedded_at, c.bits, h.embedding, h.covers
+		               c.author_id, c.author_kind, c.model, c.embedded_at, c.bits, h.embedding, h.covers
 		          from ` + set.CodeTable(kind) + ` c
 		          full join (select * from ` + set.HalfvecTable() + ` where kind = '` + kind + `') h on h.id = c.id`
 	}
 	rows, err := s.Pool.Query(ctx, `
 		with expected as (
-			select e.kind, e.id, o.owner_id, o.issue_key, o.project_key, o.author_id, `+source.model+` as model, e.embedded_at,
+			select e.kind, e.id, o.owner_id, o.issue_key, o.project_key, o.author_id, o.author_kind, `+source.model+` as model, e.embedded_at,
 			       public.binary_quantize(e.embedding)::bit(`+dimension+`) as bits,
 			       e.embedding::public.halfvec(`+dimension+`) as embedding, e.covers
 			  from `+source.table+` e cross join lateral public.meaning_code_owner(e.kind, e.id) o
@@ -135,6 +135,7 @@ func (s *Store) MeaningCodesDifferences(ctx context.Context, set MeaningCodeSet)
 		                   case when x.issue_key is distinct from a.issue_key then 'issue_key' end,
 		                   case when x.project_key is distinct from a.project_key then 'project_key' end,
 		                   case when x.author_id is distinct from a.author_id then 'author_id' end,
+		                   case when x.author_kind is distinct from a.author_kind then 'author_kind' end,
 		                   case when x.model is distinct from a.model then 'model' end,
 		                   case when x.embedded_at is distinct from a.embedded_at then 'embedded_at' end,
 		                   case when x.bits is distinct from a.bits then 'bits' end,
@@ -142,8 +143,8 @@ func (s *Store) MeaningCodesDifferences(ctx context.Context, set MeaningCodeSet)
 		                   case when x.covers is distinct from a.covers then 'covers' end)
 		       end
 		  from expected x full join actual a on a.kind = x.kind and a.id = x.id
-		 where (x.owner_id, x.issue_key, x.project_key, x.author_id, x.model, x.embedded_at, x.bits, x.embedding, x.covers)
-		       is distinct from (a.owner_id, a.issue_key, a.project_key, a.author_id, a.model, a.embedded_at, a.bits, a.embedding, a.covers)
+		 where (x.owner_id, x.issue_key, x.project_key, x.author_id, x.author_kind, x.model, x.embedded_at, x.bits, x.embedding, x.covers)
+		       is distinct from (a.owner_id, a.issue_key, a.project_key, a.author_id, a.author_kind, a.model, a.embedded_at, a.bits, a.embedding, a.covers)
 		    or a.id is null or x.id is null
 		 order by 1`, source.args...)
 	if err != nil {

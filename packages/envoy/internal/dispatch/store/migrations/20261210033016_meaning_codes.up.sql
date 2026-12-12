@@ -33,9 +33,12 @@
 -- The owner's facts, meaning_code_owner. The owner of a document window is the doc artifact its
 -- id begins with; of a comment window, the comment its "comment/<uuid>" begins with. The project is
 -- embeddings_owner_project_key's rule (20261109120000): a document's own, and a comment's issue's,
--- else the project of the document it is on. A window whose owner is gone, or of no project (a
--- session's document), has no owner and no code. No route moves an item between projects or
--- issues, and no write changes an author, so the facts a row is written with stay true.
+-- else the project of the document it is on. The author is the comment's author or the document's
+-- created_by: its id, and its kind, the Actor kind of the write ('user' for a person, 'session'
+-- for an agent session; model.Actor), which a search that keeps a person's words alone filters on.
+-- A window whose owner is gone, or of no project (a session's document), has no owner and no
+-- code. No route moves an item between projects or issues, and no write changes an author, so the
+-- facts a row is written with stay true.
 --
 -- The triggers. meaning_codes_create_set puts four on a set's source, each once a statement, over
 -- the statement's transition tables; the current set's are:
@@ -75,10 +78,13 @@
 -- removal route clears no window row, and a window left behind would keep a code whose owner is
 -- gone.
 --
--- Sizes. Each code row is about 368 bytes, its key held inline (storage plain); each
+-- Sizes. Each code row is about 376 bytes, its key held inline (storage plain); each
 -- half-precision row about 3.1 KB, its vector inline (plain) and its id and covers kept in the
 -- row unless the row would not fit a page (main), so no rescore reads TOAST. The code tables
--- vacuum after 1 % of inserts and 2 % of changes, and analyze after 2 %.
+-- vacuum after 1 % of inserts and 2 % of changes, and analyze after 2 %. Each code table's
+-- partial index of a person's windows (_person) holds about 320 bytes for each row whose
+-- author_kind is 'user' and nothing for any other, and carries every column a scan of a person's
+-- keys reads, so that scan is an index-only scan once the table is vacuumed.
 --
 -- What it locks. The create trigger on artifacts takes SHARE ROW EXCLUSIVE on it until the commit:
 -- a read waits for nothing, a write of artifacts waits for the migration. No other table this
@@ -108,9 +114,9 @@ create table public.meaning_codes_sets (
 );
 
 create function public.meaning_code_owner(p_kind text, p_id text)
-returns table (owner_id uuid, issue_key text, project_key text, author_id text)
+returns table (owner_id uuid, issue_key text, project_key text, author_id text, author_kind text)
 language sql stable as $$
-  select a.id, a.issue_key, a.project_key, a.created_by ->> 'id'
+  select a.id, a.issue_key, a.project_key, a.created_by ->> 'id', a.created_by ->> 'kind'
     from public.artifacts a
    where p_kind = 'document_block'
      and a.id = case when split_part(p_id, '#', 1) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
@@ -118,7 +124,7 @@ language sql stable as $$
      and a.kind = 'doc'
      and a.project_key is not null
   union all
-  select c.id, c.issue_key, coalesce(i.project_key, d.project_key), c.author ->> 'id'
+  select c.id, c.issue_key, coalesce(i.project_key, d.project_key), c.author ->> 'id', c.author ->> 'kind'
     from public.comments c
     left join public.issues i on i.key = c.issue_key
     left join public.artifacts d on d.id = c.artifact_id
@@ -190,6 +196,7 @@ begin
   issue_key text,
   project_key text not null,
   author_id text,
+  author_kind text,
   model text not null,
   embedded_at timestamptz not null,
   bits bit(%s) storage plain not null
@@ -200,6 +207,8 @@ begin
     execute pg_catalog.format('create index %I on public.%I (issue_key, model) where issue_key is not null', v_table || '_issue', v_table);
     execute pg_catalog.format('create index %I on public.%I (owner_id, model)', v_table || '_owner', v_table);
     execute pg_catalog.format('create index %I on public.%I (model, embedded_at)', v_table || '_embedded', v_table);
+    execute pg_catalog.format('create index %I on public.%I (model, project_key) include (id, owner_id, issue_key, embedded_at, bits) where author_kind = ''user''',
+      v_table || '_person', v_table);
   end loop;
   execute pg_catalog.format($f$create table public.%I (
   kind text not null check (kind in ('comment_block', 'document_block')),
@@ -216,7 +225,7 @@ language sql as $body$
      where k.kind in ('comment_block', 'document_block')
   ), owned as materialized (
     select e.kind, e.id, %s as model, e.embedded_at, e.covers, e.embedding,
-           o.owner_id, o.issue_key, o.project_key, o.author_id
+           o.owner_id, o.issue_key, o.project_key, o.author_id, o.author_kind
       from keys k
       join public.%I e on %se.kind = k.kind and e.id = k.id
       cross join lateral public.meaning_code_owner(e.kind, e.id) o
@@ -230,25 +239,27 @@ language sql as $body$
   ), forget_halves as (
     delete from public.%I h using unowned u where h.kind = u.kind and h.id = u.id
   ), code_comments as (
-    insert into public.%I as c (id, owner_id, issue_key, project_key, author_id, model, embedded_at, bits)
-    select id, owner_id, issue_key, project_key, author_id, model, embedded_at, public.binary_quantize(embedding)::bit(%s)
+    insert into public.%I as c (id, owner_id, issue_key, project_key, author_id, author_kind, model, embedded_at, bits)
+    select id, owner_id, issue_key, project_key, author_id, author_kind, model, embedded_at, public.binary_quantize(embedding)::bit(%s)
       from owned where kind = 'comment_block'
     on conflict (id) do update
       set owner_id = excluded.owner_id, issue_key = excluded.issue_key, project_key = excluded.project_key,
-          author_id = excluded.author_id, model = excluded.model, embedded_at = excluded.embedded_at, bits = excluded.bits
-      where (c.owner_id, c.issue_key, c.project_key, c.author_id, c.model, c.embedded_at, c.bits)
+          author_id = excluded.author_id, author_kind = excluded.author_kind, model = excluded.model,
+          embedded_at = excluded.embedded_at, bits = excluded.bits
+      where (c.owner_id, c.issue_key, c.project_key, c.author_id, c.author_kind, c.model, c.embedded_at, c.bits)
             is distinct from (excluded.owner_id, excluded.issue_key, excluded.project_key, excluded.author_id,
-                              excluded.model, excluded.embedded_at, excluded.bits)
+                              excluded.author_kind, excluded.model, excluded.embedded_at, excluded.bits)
   ), code_documents as (
-    insert into public.%I as c (id, owner_id, issue_key, project_key, author_id, model, embedded_at, bits)
-    select id, owner_id, issue_key, project_key, author_id, model, embedded_at, public.binary_quantize(embedding)::bit(%s)
+    insert into public.%I as c (id, owner_id, issue_key, project_key, author_id, author_kind, model, embedded_at, bits)
+    select id, owner_id, issue_key, project_key, author_id, author_kind, model, embedded_at, public.binary_quantize(embedding)::bit(%s)
       from owned where kind = 'document_block'
     on conflict (id) do update
       set owner_id = excluded.owner_id, issue_key = excluded.issue_key, project_key = excluded.project_key,
-          author_id = excluded.author_id, model = excluded.model, embedded_at = excluded.embedded_at, bits = excluded.bits
-      where (c.owner_id, c.issue_key, c.project_key, c.author_id, c.model, c.embedded_at, c.bits)
+          author_id = excluded.author_id, author_kind = excluded.author_kind, model = excluded.model,
+          embedded_at = excluded.embedded_at, bits = excluded.bits
+      where (c.owner_id, c.issue_key, c.project_key, c.author_id, c.author_kind, c.model, c.embedded_at, c.bits)
             is distinct from (excluded.owner_id, excluded.issue_key, excluded.project_key, excluded.author_id,
-                              excluded.model, excluded.embedded_at, excluded.bits)
+                              excluded.author_kind, excluded.model, excluded.embedded_at, excluded.bits)
   )
   insert into public.%I as h (kind, id, embedding, covers)
   select kind, id, embedding::public.halfvec(%s), covers from owned

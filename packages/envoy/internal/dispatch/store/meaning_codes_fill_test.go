@@ -166,8 +166,8 @@ func staleMeaningCodesBatch(hold func(context.Context, pgx.Tx)) func(context.Con
 				select * from jsonb_to_recordset($1::jsonb) as r (kind text, id text, model text, embedded_at timestamptz,
 				                                                  covers text[], bits text, half text)
 			), coded as (
-				insert into `+set.CodeTable(kind)+` (id, owner_id, issue_key, project_key, author_id, model, embedded_at, bits)
-				select r.id, o.owner_id, o.issue_key, o.project_key, o.author_id, r.model, r.embedded_at, r.bits::bit(1536)
+				insert into `+set.CodeTable(kind)+` (id, owner_id, issue_key, project_key, author_id, author_kind, model, embedded_at, bits)
+				select r.id, o.owner_id, o.issue_key, o.project_key, o.author_id, o.author_kind, r.model, r.embedded_at, r.bits::bit(1536)
 				  from read r cross join lateral meaning_code_owner(r.kind, r.id) o
 				on conflict (id) do update set model = excluded.model, embedded_at = excluded.embedded_at, bits = excluded.bits
 				returning 1

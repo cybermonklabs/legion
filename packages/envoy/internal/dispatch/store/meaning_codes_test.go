@@ -636,3 +636,112 @@ func TestTheRunbookCountsCatchEveryMissingOrExtraKey(t *testing.T) {
 		t.Errorf("after a code was left under another model too the counts = %v; want [1 1 1 1]", got)
 	}
 }
+
+// A code row carries its window's author kind: the Actor kind of the comment's author or of the
+// document's created_by, 'user' for a person and 'session' for an agent session (model.Actor). A
+// search that keeps a person's words alone reads the rows of kind 'user', through each code
+// table's partial covering index of them (_person). Here a person and a session each write a
+// comment and a document with a window: the triggers write each window's kind as the window is
+// stored, and the fill writes the same kinds once the windows stand as windows stored before the
+// triggers.
+//
+// Negative control: a meaning_code_owner that reads the author's id in place of its kind writes
+// the ids, through the triggers and through the fill, and the check reports every window.
+func TestACodeCarriesItsAuthorsKind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openTestStore(t)
+	execMeaning(t, database.Pool, `insert into projects (key, name, default_assignee) values ('AUTH', 'AUTH', 'alice@d.example')`)
+	execMeaning(t, database.Pool, `insert into issues (key, project_key, number, title, created_by, rank)
+		values ('AUTH-1', 'AUTH', 1, 'Who wrote it', '{"kind":"user","id":"alice"}', 'A')`)
+	type window struct{ kind, id, author string }
+	var windows []window
+	for _, author := range []struct{ kind, id string }{{"user", "carl"}, {"session", "ses_author_kind"}} {
+		actor := fmt.Sprintf(`{"kind":%q,"id":%q}`, author.kind, author.id)
+		var comment, document string
+		if err := database.Pool.QueryRow(ctx, `insert into comments (issue_key, author, body)
+			values ('AUTH-1', $1::jsonb, 'A remark') returning id::text`, actor).Scan(&comment); err != nil {
+			t.Fatalf("store %s's comment: %v", author.kind, err)
+		}
+		if err := database.Pool.QueryRow(ctx, `insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ('AUTH-1', 'AUTH', $1::text, $1::text || '.md', 'doc', $2::jsonb) returning id::text`,
+			"notes-"+author.kind, actor).Scan(&document); err != nil {
+			t.Fatalf("store %s's document: %v", author.kind, err)
+		}
+		windows = append(windows,
+			window{MeaningCodeComment, "comment/" + comment + "#b1", author.kind},
+			window{MeaningCodeDocument, document + "#b-000001", author.kind})
+	}
+	for i, w := range windows {
+		execMeaning(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+			values ($1::text, $2::text, 'the text of ' || $2::text, md5($2::text), md5($2::text), 'seed-embed', `+meaningVectorSQL("$3::int")+`, now(), array['b1'])`,
+			w.kind, w.id, i+1)
+	}
+	// mismatches is one line for each window whose code row does not carry its author's kind, a
+	// window with no row among them.
+	mismatches := func() []string {
+		t.Helper()
+		rows, err := database.Pool.Query(ctx, `select id, coalesce(author_kind, 'null') from meaning_codes_comment
+			union all select id, coalesce(author_kind, 'null') from meaning_codes_document`)
+		if err != nil {
+			t.Fatalf("read the author kinds: %v", err)
+		}
+		stored := map[string]string{}
+		for rows.Next() {
+			var id, kind string
+			if err := rows.Scan(&id, &kind); err != nil {
+				t.Fatalf("read the author kinds: %v", err)
+			}
+			stored[id] = kind
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("read the author kinds: %v", err)
+		}
+		var wrong []string
+		for _, w := range windows {
+			if stored[w.id] != w.author {
+				wrong = append(wrong, fmt.Sprintf("%s %s: author_kind %q, want %q", w.kind, w.id, stored[w.id], w.author))
+			}
+		}
+		return wrong
+	}
+	if wrong := mismatches(); len(wrong) > 0 {
+		t.Errorf("through the triggers: %s", strings.Join(wrong, "; "))
+	}
+	requireMeaningCodesTrue(t, database, currentMeaningCodeSet, "after the triggers")
+	for _, table := range []string{"meaning_codes_comment", "meaning_codes_document"} {
+		var def string
+		if err := database.Pool.QueryRow(ctx, `select coalesce(pg_get_indexdef(to_regclass('public.' || $1::text || '_person')), '')`, table).Scan(&def); err != nil {
+			t.Fatalf("read %s's person index: %v", table, err)
+		}
+		if want := "CREATE INDEX " + table + "_person ON public." + table +
+			" USING btree (model, project_key) INCLUDE (id, owner_id, issue_key, embedded_at, bits) WHERE (author_kind = 'user'::text)"; def != want {
+			t.Errorf("%s's person index = %q; want %q", table, def, want)
+		}
+	}
+	uncodeMeaningWindows(t, database)
+	fillMeaningCodesToDone(t, database, currentMeaningCodeSet)
+	if wrong := mismatches(); len(wrong) > 0 {
+		t.Errorf("through the fill: %s", strings.Join(wrong, "; "))
+	}
+	requireMeaningCodesTrue(t, database, currentMeaningCodeSet, "after the fill")
+
+	// The control: the author's id read in place of its kind, in both arms of the owner's facts.
+	owner := meaningCodesFunctionDef(t, database, "meaning_code_owner")
+	if reads := strings.Count(owner, "->> 'kind'"); reads != 2 {
+		t.Fatalf("meaning_code_owner reads %d author kinds; the control swaps two", reads)
+	}
+	execMeaning(t, database.Pool, strings.ReplaceAll(owner, "->> 'kind'", "->> 'id'"))
+	execMeaning(t, database.Pool, `update embeddings set embedded_at = embedded_at + interval '1 second' where kind in ('comment_block', 'document_block')`)
+	byTriggers := mismatches()
+	uncodeMeaningWindows(t, database)
+	fillMeaningCodesToDone(t, database, currentMeaningCodeSet)
+	byFill := mismatches()
+	if len(byTriggers) != len(windows) || len(byFill) != len(windows) {
+		t.Errorf("with the author's id read as its kind, the check reported %d windows through the triggers and %d through the fill; want all %d each",
+			len(byTriggers), len(byFill), len(windows))
+	} else {
+		t.Logf("control: with the author's id read as its kind, through the triggers %s; through the fill %s",
+			strings.Join(byTriggers, "; "), strings.Join(byFill, "; "))
+	}
+}

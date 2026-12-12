@@ -6558,8 +6558,10 @@ A ranking or latency change is measured on a restored copy of the production cor
 ### Meaning codes
 
 Each comment and document window that holds a vector also has a binary key and a half-precision copy of that vector, kept beside it (migrations `20261210033016` and `20261210033017`):
-`meaning_codes_comment` and `meaning_codes_document` hold one row per window, with its owner's id, issue, project and author, its model and `embedded_at`, and its key, `binary_quantize(embedding)` as `bit(1536)`;
+`meaning_codes_comment` and `meaning_codes_document` hold one row per window, with its owner's id, issue, project and author, its author's kind, its model and `embedded_at`, and its key, `binary_quantize(embedding)` as `bit(1536)`;
 `meaning_halfvecs` holds the window's vector as `halfvec(1536)` and the blocks it covers.
+The author's kind, `author_kind`, is the actor kind of the comment's author or of the document's creator: `user` for a person, `session` for an agent session.
+Each code table has a partial index of the rows whose `author_kind` is `user` (`meaning_codes_comment_person`, `meaning_codes_document_person`) on `(model, project_key)` that carries every column a scan of the keys reads, so a search that keeps a person's words alone can read that index alone.
 No search reads them in this release.
 A later release ranks the comment and document arms of meaning search by an exact Hamming scan of the keys, with every filter of the search applied below the scan's limit, and rescores the nearest few thousand by their half-precision vectors, since the arms today read every vector of their kind and cannot answer inside the search's bound.
 
@@ -6581,7 +6583,7 @@ After each batch the fill sleeps the longer of what `DISPATCH_MEANING_FILL_DUTY`
 It logs `dispatch: the meaning codes fill began a set`, then `dispatch: the meaning codes fill is coding` every 30 s with the set, phase, kind, codes written, batches, write-ahead log bytes a second and duty it kept, and `dispatch: the meaning codes fill finished a set` with its totals and duration.
 
 The fill starts paused on a deployment whose `embeddings` already held comment or document window vectors when migration `20261210033017` registered the current set, as production's does:
-its first pass writes a code and a half-precision row for every such window, some 20 GB on production, so an operator records a backup taken after the deploy before it runs.
+its first pass writes a code and a half-precision row for every such window, some 20 GB on production, and the person indexes about 320 bytes more for each window a person wrote (at most about 1.4 GB, were every window a person's), so an operator records a backup taken after the deploy before it runs.
 A fresh database, a test template and the seed's database start done, and their triggers code every vector they gain.
 While a set is paused the fill writes nothing, logs `dispatch: the meaning codes fill of a set is paused; it starts once the set's row is unpaused` once, and reads the row again every minute.
 

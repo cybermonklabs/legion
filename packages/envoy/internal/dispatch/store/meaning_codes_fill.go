@@ -379,11 +379,11 @@ func meaningCodesBatchSQL(phase string, set MeaningCodeSet, kind, after string) 
 				   for share of e skip locked
 			) r
 		), owned as materialized (
-			select b.*, o.owner_id, o.issue_key, o.project_key, o.author_id
+			select b.*, o.owner_id, o.issue_key, o.project_key, o.author_id, o.author_kind
 			  from batch b cross join lateral public.meaning_code_owner(b.kind, b.id) o
 		), coded as (
-			insert into ` + set.CodeTable(kind) + ` (id, owner_id, issue_key, project_key, author_id, model, embedded_at, bits)
-			select id, owner_id, issue_key, project_key, author_id, model, embedded_at, bits from owned
+			insert into ` + set.CodeTable(kind) + ` (id, owner_id, issue_key, project_key, author_id, author_kind, model, embedded_at, bits)
+			select id, owner_id, issue_key, project_key, author_id, author_kind, model, embedded_at, bits from owned
 			on conflict (id) do nothing
 			returning 1
 		), halved as (
