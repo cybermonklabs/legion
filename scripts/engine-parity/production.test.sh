@@ -98,7 +98,7 @@ chunked=$(scratch_for chunked)
 invoke chunked "$chunked" PATH="$shim:$PATH" ENGINE_PARITY_CHUNK_BYTES=150000 ENGINE_PARITY_PAGE_BYTES=60000 \
   ENGINE_PARITY_TEXT_ROWS=40 ENGINE_PARITY_POPULATION_ROWS=100 ENGINE_PARITY_PAGE_LOG="$root/pages.tsv" -- --budget 3000
 status=$?
-chunks=$(grep -c '^production: chunk ' "$root/chunked.err")
+chunks=$(grep -c '^production: chunk [0-9]' "$root/chunked.err")
 if [ "$status" = 0 ] && [ "$chunks" -ge 3 ] && cmp -s "$root/whole.out" "$root/chunked.out"; then
   ok "the chunked run ($chunks chunks) prints the whole run's totals"
 else
@@ -124,7 +124,7 @@ if [ "$(cat "$root/psql.max")" = 1 ]; then
 else
   fail "connections" "$(cat "$root/psql.max") statements ran at once"
 fi
-if grep -q 'computed' "$root/chunked.err" && awk '/^production: chunk /{ for (i = 1; i <= NF; i++) { if ($(i+1) == "texts,") t += $i; if ($(i+1) == "computed,") c += $i } } END { exit !(c < t) }' "$root/chunked.err"; then
+if grep -q 'computed' "$root/chunked.err" && awk '/^production: chunk [0-9]/{ for (i = 1; i <= NF; i++) { if ($(i+1) == "texts,") t += $i; if ($(i+1) == "computed,") c += $i } } END { exit !(c < t) }' "$root/chunked.err"; then
   ok "a text that occurs again is computed once and counted at each occurrence"
 else
   fail "deduplication" "every occurrence was computed"
@@ -136,7 +136,7 @@ space=$(scratch_for space)
 # A ratio no volume's free space meets, gVisor's reported 9.2e18 bytes of an emptyDir included.
 invoke space "$space" ENGINE_PARITY_PEAK_RATIO=1000000000000000 -- --budget 3000
 status=$?
-if [ "$status" = 1 ] && grep -q 'refuses to start' "$root/space.err" && ! grep -q '^production: chunk ' "$root/space.err" \
+if [ "$status" = 1 ] && grep -q 'refuses to start' "$root/space.err" && ! grep -q '^production: chunk [0-9]' "$root/space.err" \
   && [ ! -e "$space/state" ] && [ -z "$(texts_left "$space")" ]; then
   ok "the run refuses to start where the scratch directory lacks the measured space"
 else
