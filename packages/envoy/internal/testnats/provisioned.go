@@ -65,11 +65,15 @@ func WithMaxBytesCap(limit int64) ProvisionOption {
 	return func(p *provisioning) { p.maxBytesCap = limit }
 }
 
-// FixtureMaxBytesCap is the cap (WithMaxBytesCap) a Go test or harness gives a server with no file
-// store limit of its own, 8 MiB: every row then reserves at most that much, so the table's rows
-// fit the file store of any machine's disk, and the package's shared server (URL) holds the
-// reservations of every test that runs beside another on it.
+// FixtureMaxBytesCap is the cap (WithMaxBytesCap) a Go test or harness gives a server with a
+// disk-backed store and no file store limit of its own, 8 MiB per row. The package's shared server
+// (URL) keeps this cap for the reservations of every test that runs beside another on it.
 const FixtureMaxBytesCap int64 = 8 << 20
+
+// MemoryFilesystemMaxBytesCap caps each row for StartOnMemoryFilesystem on a 64 MiB /dev/shm.
+// nats-server allows 75% of free space: 48 MiB when empty. The 23 rows in topology.Declared
+// reserve at most 23 × 1 MiB = 23 MiB at one copy, leaving 25 MiB unreserved.
+const MemoryFilesystemMaxBytesCap int64 = 1 << 20
 
 // WithoutSessionConsumersBucket leaves the session consumers' selection bucket
 // (topology.SessionConsumersBucket) out of the table, for a fixture of tests that start listeners:

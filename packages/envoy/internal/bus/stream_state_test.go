@@ -33,7 +33,7 @@ const streamReadBehindALostOne = time.Second
 func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
-	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.MemoryFilesystemMaxBytesCap))
 	owner, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
