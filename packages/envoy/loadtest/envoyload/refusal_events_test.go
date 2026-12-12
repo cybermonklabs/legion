@@ -167,7 +167,7 @@ func refusalTestAuth(t *testing.T) AuthClusterSpec {
 	if err != nil {
 		t.Fatal(err)
 	}
-	edge, err := NewEdgeGenerationUser("edge-a", "machine-e", []string{"LOAD"}, "password")
+	edge, err := NewEdgeGenerationUser("edge-a", "machine-e", []string{workloadProject}, "password")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +178,7 @@ func refusalTestAuth(t *testing.T) AuthClusterSpec {
 func refusalTestStandIn(t *testing.T) *BrokerStandIn {
 	t.Helper()
 	standIn, err := NewBrokerStandIn(BrokerStandInConfig{BearerToken: "the-bearer", Identities: map[string]oauthwire.Introspection{},
-		ProjectRepos: map[string][]string{"LOAD": {"example/load"}}})
+		ProjectRepos: map[string][]string{workloadProject: {"example/load"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func refusalEvent(cause string, count int) ScheduledEvent {
 	params := map[string]any{"cause": cause, "count": count, "listener": "listener-a"}
 	switch {
 	case refusalMakers[cause].edge:
-		params["listener"], params["project"], params["claim_listener"] = "edge-a", "LOAD", "listener-a"
+		params["listener"], params["claim_listener"] = "edge-a", "listener-a"
 	case refusalMakers[cause].route == refusalAtStart:
 		params["listener"], params["machine_id"] = "listener-b", "machine-b"
 	}
@@ -358,7 +358,7 @@ func TestEachStandInMakerChangesTheAnswerOnlyForItsOwnToken(t *testing.T) {
 			return ok && a.Active && !a.Held && a.NotHeldUntil > 0 && a.NotHeldUntil < time.Now().Unix()
 		},
 		"token_not_admitted": func(a oauthwire.Introspection, ok bool) bool {
-			return ok && a.Active && !slices.Contains(a.Projects, "LOAD")
+			return ok && a.Active && !slices.Contains(a.Projects, workloadProject)
 		},
 		"broker_unreachable":   func(_ oauthwire.Introspection, ok bool) bool { return !ok },
 		"repositories_unknown": func(_ oauthwire.Introspection, ok bool) bool { return !ok },

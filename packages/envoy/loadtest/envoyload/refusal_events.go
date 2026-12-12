@@ -230,8 +230,10 @@ func makeRegistrationRefusal(ctx context.Context, e *EventContext, event Schedul
 		return record, errors.New("registration_refusal names no listener")
 	}
 	record.Fields["listener"] = run.listener
-	if run.project = eventString(event.Params, "project"); maker.edge && run.project == "" {
-		return record, fmt.Errorf("registration_refusal: %s is made at an edge listener, and names no project it serves", cause)
+	// An edge cause is made for the project the run's edge serves: the workload's own project,
+	// unless the event names another.
+	if run.project = eventString(event.Params, "project"); run.project == "" {
+		run.project = workloadProject
 	}
 	if run.count, err = eventCount(event.Params, "count", 1); err != nil {
 		return record, err
