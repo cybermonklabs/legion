@@ -262,7 +262,7 @@ func (p *Pool) acquire(ctx context.Context) (*pgxpool.Conn, *handout, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, nil, err
 	}
-	counter, class := p.counts.of(ClassOf(ctx))
+	counter, class := p.counts.of(ClassFacts)
 	asked := time.Now()
 	conn, err := p.pool.Acquire(ctx)
 	counter.observe(time.Since(asked))
