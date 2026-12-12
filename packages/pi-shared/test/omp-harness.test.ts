@@ -533,9 +533,6 @@ describe("the mark of an agent's requests", () => {
     }
   }
 
-  // A directory named *.md is no prompt, so a prompt directory whose only *.md entry is one holds no
-  // prompt and is refused by name, as one holding only a non-Markdown file is, rather than failing
-  // on the read of a directory.
   for (const directory of ["agents", "roles"] as const) {
     test(`the ${directory} directory whose only *.md entry is a directory is refused by name`, () => {
       const root = path.join(made, `prompt-directories-${randomUUID()}`);

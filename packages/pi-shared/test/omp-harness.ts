@@ -1159,9 +1159,8 @@ export function systemText(request: Request): string {
     .join("\n");
 }
 
-/** The `*.md` files under `directory`, at any depth, a symlink to a file counting as one and a
- *  directory named `*.md` not; throws naming `directory` when it is missing or holds none, so a
- *  run without its prompts fails rather than compares an agent with nothing. */
+/** The `*.md` files under `directory`, at any depth; throws naming `directory` when it is missing
+ *  or holds none, so a run without its prompts fails rather than compares an agent with nothing. */
 function markdownFiles(directory: string): string[] {
   if (!existsSync(directory)) throw new Error(`${directory} does not exist`);
   const files = readdirSync(directory, { recursive: true, encoding: "utf8" })
