@@ -64,6 +64,9 @@ func (r *Refusal) Error() string {
 // subject transform, a mirror and each metadata key the row does not declare but the server's own.
 // nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
 // removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
+// A row that declares atomic batch publishes (topology.Store.AllowAtomic) has its stream made with
+// allow_atomic on, which nats.go's StreamConfig cannot carry (createConfig); a stream of such a row
+// that lacks the key gets it, and Apply never turns it off there (compareStream).
 //
 // It never lowers a byte limit, a message limit, a per-subject message limit (a bucket's history),
 // an age, a replica count or a consumer's limit of unacknowledged deliveries, where a limit of 0 or
@@ -110,7 +113,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 		return nil, nil, fmt.Errorf("read %s: %w", named(name, ""), err)
 	}
 	if !found {
-		if err := makeStream(ctx, conn, store.Config()); err != nil {
+		if err := makeStream(ctx, conn, createConfig{StreamConfig: store.Config(), AllowAtomicPublish: store.AllowAtomic}); err != nil {
 			return nil, nil, err
 		}
 		changes := []Change{{Stream: name}}
@@ -195,8 +198,17 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 	return changes, refusals, nil
 }
 
+// createConfig is the configuration a create of a store's stream sends: the row's Config, with the
+// allow_atomic its row declares (topology.Store.AllowAtomic), which nats.go v1.55.0's StreamConfig
+// cannot carry.
+type createConfig struct {
+	nats.StreamConfig
+	// AllowAtomicPublish is allow_atomic: atomic batch publishes.
+	AllowAtomicPublish bool `json:"allow_atomic,omitempty"`
+}
+
 // makeStream creates the stream config declares.
-func makeStream(ctx context.Context, conn Requester, config nats.StreamConfig) error {
+func makeStream(ctx context.Context, conn Requester, config createConfig) error {
 	body, err := json.Marshal(config)
 	if err == nil {
 		err = request(ctx, conn, streamCreateSubject(config.Name), body, nil)

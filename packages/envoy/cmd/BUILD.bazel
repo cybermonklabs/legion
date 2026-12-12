@@ -15,6 +15,7 @@ filegroup(
     srcs = [
         ":all_files",
         "//packages/envoy/cmd/architecture-check:all_files",
+        "//packages/envoy/cmd/catchup:all_files",
         "//packages/envoy/cmd/ci-report:all_files",
         "//packages/envoy/cmd/cipher:all_files",
         "//packages/envoy/cmd/cipher-devrelay:all_files",

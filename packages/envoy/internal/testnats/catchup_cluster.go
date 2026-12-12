@@ -53,6 +53,19 @@ type CatchupClusterConfig struct {
 	DaemonTokens []string
 	// SessionIDs are the session ids each given a session user in the session account.
 	SessionIDs []string
+	// StoreUsers are further users of the store account, each held to exactly its grant: the users
+	// of another service a test runs beside catch-up on the same accounts, fan-out's among them.
+	// None by default.
+	StoreUsers []StoreUser
+}
+
+// StoreUser is a user of a catch-up cluster's store account beyond its fixed users
+// (CatchupClusterConfig.StoreUsers).
+type StoreUser struct {
+	// User is the user's nkey and the inbox prefix of its connections.
+	User CatchupUser
+	// Publish and Subscribe are the only subjects the user may publish and subscribe to.
+	Publish, Subscribe []string
 }
 
 // CatchupUser is one nkey user of a catch-up cluster, with the inbox prefix its grant lets it take
@@ -109,14 +122,14 @@ type CatchupCluster struct {
 // StartCatchupCluster starts three in-process servers routed as one cluster (StartClusterConfig),
 // each with the same two accounts, and returns once the cluster is ready (AwaitReady):
 //
-//   - CatchupStoreAccount, with JetStream, holds the users of CatchupCluster's fields, one daemon
-//     user for each of config.DaemonTokens, which publishes only its trusted read
-//     (native.DaemonReadSubject) and subscribes only to its reply prefix
-//     (native.DaemonReplyPrefix), and the no_auth_user AwaitReady connects as, which may only ask
-//     JetStream for the account's information. No user of it but the operator may subscribe to
-//     catchupImportReplies or >. It exports each subject of listenerwire.CatchupSessionExports as a
-//     service whose response threshold is config.ResponseThreshold, and the live subjects
-//     (native.SessionLivePrefix) as a stream.
+//   - CatchupStoreAccount, with JetStream, holds the users of CatchupCluster's fields, each of
+//     config.StoreUsers, held to its grant, one daemon user for each of config.DaemonTokens, which
+//     publishes only its trusted read (native.DaemonReadSubject) and subscribes only to its reply
+//     prefix (native.DaemonReplyPrefix), and the no_auth_user AwaitReady connects as, which may
+//     only ask JetStream for the account's information. No user of it but the operator, and a
+//     store user whose grant names them, may subscribe to catchupImportReplies or >. It exports
+//     each subject of listenerwire.CatchupSessionExports as a service whose response threshold is
+//     config.ResponseThreshold, and the live subjects (native.SessionLivePrefix) as a stream.
 //   - CatchupSessionAccount, with JetStream disabled, holds one session user for each of
 //     config.SessionIDs, which publishes only its own requests under each export
 //     (envoy.catchup.v1.*.session.<sid>.>) and subscribes only to its own live subjects and its own
@@ -157,6 +170,11 @@ func StartCatchupCluster(t testing.TB, config CatchupClusterConfig) *CatchupClus
 			t.Fatalf("a catch-up cluster's session ids name %q twice", sid)
 		}
 		c.sessions[sid] = newCatchupUser(t, "")
+	}
+	for _, user := range config.StoreUsers {
+		if user.User.Public == "" {
+			t.Fatalf("a catch-up cluster's store user names no nkey: %+v", user)
+		}
 	}
 	c.Cluster = StartClusterConfig(t, 3, c.authorization(t, config))
 	return c
@@ -268,6 +286,9 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 		}
 		daemon := c.daemons[token]
 		store = append(store, userEntry(daemon.Public, []string{read}, []string{daemon.InboxPrefix + ".>"}))
+	}
+	for _, user := range config.StoreUsers {
+		store = append(store, userEntry(user.User.Public, user.Publish, user.Subscribe))
 	}
 	var sessions []string
 	for _, sid := range config.SessionIDs {

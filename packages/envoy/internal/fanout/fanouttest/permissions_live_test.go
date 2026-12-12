@@ -1,0 +1,140 @@
+//go:build natslive
+
+package fanouttest_test
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+// Fan-out's storage user holds only its grant. On a rig whose stores Stores made, the server
+// refuses the user's publish into the agent-input family, into a role's mailbox and on the
+// sender-notice lane, notifications.envoy.kept.session.<project>.<sid>, and its reads of
+// envoy_transfers, a subscription to the bucket's keys and a direct get of one; JetStream stores
+// its readiness report on the shared wake lane and a project's wake on the project's public lane
+// and on its private one. The proxy between the user and the cluster recorded every one of those
+// publishes, in the order the connection sent them.
+func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
+	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
+	fanouttest.Stores(t, rig.Connect(t, 0, rig.Operator), fanouttest.Options{})
+	conn, proxy := rig.ConnectFanout(t, 1)
+
+	const sid = "ses_fanout_grant"
+	agentInput, err := native.AgentInputSubject("infra", sid, native.AgentInputInstruction)
+	if err != nil {
+		t.Fatalf("the agent-input subject: %v", err)
+	}
+	roleMailbox, err := native.RoleMailboxSubject("INFRA", "implementer")
+	if err != nil {
+		t.Fatalf("the role mailbox subject: %v", err)
+	}
+	transferKey, err := native.TransferKeySubject(sid)
+	if err != nil {
+		t.Fatalf("the transfer key subject: %v", err)
+	}
+	var sent []string
+	for _, subject := range []string{
+		agentInput,
+		roleMailbox,
+		bus.KeptTopicPrefix + "session.INFRA." + sid,
+		"$JS.API.DIRECT.GET.KV_" + native.TransfersBucket + "." + transferKey,
+	} {
+		requirePublishRefused(t, conn, subject)
+		sent = append(sent, subject)
+	}
+	requireSubscriptionRefused(t, conn, "$KV."+native.TransfersBucket+".>")
+
+	public, err := listenerwire.ProjectWakeSubject("INFRA", false)
+	if err != nil {
+		t.Fatalf("the public wake lane: %v", err)
+	}
+	private, err := listenerwire.ProjectWakeSubject("INFRA", true)
+	if err != nil {
+		t.Fatalf("the private wake lane: %v", err)
+	}
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the storage user's JetStream: %v", err)
+	}
+	now := time.Now().UnixMilli()
+	for _, wake := range []struct {
+		subject string
+		report  listenerwire.WakeReport
+	}{
+		{bus.LegionWakeTopic, listenerwire.WakeReport{Kind: listenerwire.WakeKindFanoutReady, At: now, Service: "envoy-fanout"}},
+		{public, listenerwire.WakeReport{Kind: listenerwire.WakeKindAgentMessage, Session: sid, At: now, Service: "envoy-fanout"}},
+		{private, listenerwire.WakeReport{Kind: listenerwire.WakeKindAgentMessage, Session: sid, At: now, Service: "envoy-fanout"}},
+	} {
+		body, err := json.Marshal(wake.report)
+		if err != nil {
+			t.Fatalf("encode the wake report: %v", err)
+		}
+		ack, err := js.Publish(wake.subject, body, natsgo.MsgId(wake.subject), natsgo.Context(testnats.Context(t)))
+		if err != nil || ack.Stream != bus.Stream {
+			t.Fatalf("store a wake on %s as fan-out's storage user: %+v, %v; want it stored in %s", wake.subject, ack, err, bus.Stream)
+		}
+		sent = append(sent, wake.subject)
+	}
+
+	if recorded := proxy.TakeSubjects(t); !inOrder(sent, recorded) {
+		t.Fatalf("the proxy recorded %q, want every publish the storage user sent, in order: %q", recorded, sent)
+	}
+}
+
+// requirePublishRefused publishes on subject as conn and fails the test unless the server refused
+// the publish with its permissions violation (requireRefusal).
+func requirePublishRefused(t *testing.T, conn *natsgo.Conn, subject string) {
+	t.Helper()
+	if err := conn.Publish(subject, []byte("{}")); err != nil {
+		t.Fatalf("send the publish on %s: %v", subject, err)
+	}
+	requireRefusal(t, conn, "Publish to", subject)
+}
+
+// requireSubscriptionRefused subscribes to subject as conn and fails the test unless the server
+// refused the subscription with its permissions violation (requireRefusal).
+func requireSubscriptionRefused(t *testing.T, conn *natsgo.Conn, subject string) {
+	t.Helper()
+	if _, err := conn.SubscribeSync(subject); err != nil {
+		t.Fatalf("send the subscription to %s: %v", subject, err)
+	}
+	requireRefusal(t, conn, "Subscription to", subject)
+}
+
+// requireRefusal flushes conn and fails the test unless the connection's last error is the
+// server's permissions violation for kind ("Publish to" or "Subscription to") subject. The server
+// reads a connection's operations in order and sends its refusal of one before its answer to the
+// flush after it, and nats.go records the refusal as the connection's last error as it reads it,
+// so a refusal is there once the flush returns, and an operation the server took leaves an earlier
+// refusal there, which names another subject, or none at all.
+func requireRefusal(t *testing.T, conn *natsgo.Conn, kind, subject string) {
+	t.Helper()
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush after the %s %s: %v", kind, subject, err)
+	}
+	if err := conn.LastError(); !errors.Is(err, natsgo.ErrPermissionViolation) || !strings.Contains(err.Error(), kind+` "`+subject+`"`) {
+		t.Fatalf("after the %s %s the connection's last error is %v, want the server's permissions violation for it", kind, subject, err)
+	}
+}
+
+// inOrder reports whether every subject of want is in got, in want's order: a publish nats.go
+// sends again after no responder answered it is recorded again beside itself.
+func inOrder(want, got []string) bool {
+	for _, subject := range got {
+		if len(want) > 0 && subject == want[0] {
+			want = want[1:]
+		}
+	}
+	return len(want) == 0
+}

@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "topology",
     srcs = [
+        "fixed_infra-7053.go",
         "fixed_infra-8632.go",
         "fixed_infra-8633.go",
         "topology.go",

@@ -256,7 +256,7 @@
       "protocol": "This model specifies the delivery promise of Envoy's native delivery: fan-out's fenced, checkpointed copies into session mailboxes, and each session's catch-up, live delivery, change of scope and explicit gaps.",
       "owner": "INFRA-8631",
       "dir": "tests/models/delivery-promise",
-      "code": ["packages/envoy/listenerwire/native"],
+      "code": ["packages/envoy/listenerwire/native", "packages/envoy/internal/fanout"],
       "quint": {
         "main": "delivery_promise.qnt",
         "module": "deliveryPromise",

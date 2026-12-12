@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `topology` gains `MailboxFixedSettings`, `TransfersFixedSettings` and `PresenceFixedSettings`
+  outside `Declared`: ENVOY_MAILBOXES, `envoy_transfers` and `envoy_presence` without capacity.
+  `internal/topology`'s `Apply` makes the stream of a row that declares `AllowAtomic` with atomic
+  batch publishes allowed, and `Check` holds `allow_atomic` on such a stream, where `Apply` turns it
+  on and never off. `internal/fanout/fanouttest` is the rig of fan-out's tests: its stores made
+  through `Apply`, the native path's two accounts with fan-out's storage user, and a connection whose
+  published subjects a proxy records. `internal/testnats` gains `StartImageCluster`, a JetStream
+  cluster of NATS containers on a network of their own, and the catch-up cluster takes further
+  store-account users.
+time: 2026-12-12T06:03:57Z
+custom:
+    Issue: INFRA-8633

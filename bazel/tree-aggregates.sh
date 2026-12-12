@@ -62,6 +62,7 @@ TREES=(
   packages/envoy/internal/dispatch/api
   packages/envoy/internal/dispatch/docs
   packages/envoy/internal/dispatch/store/storetest
+  packages/envoy/internal/fanout
   packages/envoy/internal/fold
   packages/envoy/modelreplay/fixturelock
   packages/pi-envoy

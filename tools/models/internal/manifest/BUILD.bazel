@@ -44,6 +44,7 @@ go_test(
         "//:.github/ci-tools.yaml",  # keep
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
+        "//packages/envoy/internal/fanout:tree",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
         "//packages/envoy/listenerwire/native:all_files",  # keep
         "//packages/envoy/modelreplay/deliverypromise:all_files",  # keep

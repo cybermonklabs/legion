@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "all_files")  # keep
+
+# The directory of fan-out's packages, a package only for the aggregate of its packages below, which
+# the delivery-promise model's checks hold, since the model's manifest names the directory as its
+# code (tests/models/manifest.json, bazel/tree-aggregates.sh).
+
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/envoy/internal/fanout/fanouttest:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
