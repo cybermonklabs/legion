@@ -2720,6 +2720,10 @@ type derivation struct {
 	// plan over that very list takes repeated, and a plan over any other - another render of
 	// the same document - works out its own.
 	merged []model.ArtifactBlock
+	// parentsCompared says the stream checked every stored parent projection
+	// against the graph. A mismatch is in moved, even when the version did not
+	// move the block, so the parent planner still reads and repairs it.
+	parentsCompared bool
 }
 
 // places records that the pass places the block id whatever its text says: the index holds the
@@ -2804,12 +2808,11 @@ func sameBlocks(a, b []model.ArtifactBlock) bool {
 
 // deriveBlocks streams the stored rows of the document, compares each of the version's blocks
 // with the row the index holds for it and records on the index the ids the pass must read, the
-// ids it must place and the ids the version no longer holds. The stream reads of each row only
-// what the comparison reads - the block's id, its state and the block it sits in - and in no
-// order: each row finds its block of the version through the permutation (blockPositionOf), so
-// the database neither sorts the document's rows nor joins them to anything, and the rows of the
-// blocks the comparison found a difference at are read whole afterwards, in one statement for
-// those ids alone (storedBlocksOf).
+// ids it must place and the ids the version no longer holds. The stream reads each
+// row's id, state and parent without decoding it. While an owed or stale stand
+// remains, it also compares every projected parent against the graph and retains
+// mismatches for the parent planner. Other passes join nothing to the block rows.
+// Rows whose text or node differs are read whole afterwards (storedBlocksOf).
 //
 // The buffer it takes is the pass's one buffer (blockPositions): the permutation of the
 // version's blocks by id, which the plan after it reads for the ids more than one block holds
@@ -2827,7 +2830,12 @@ func (i *BlockIndex) deriveBlocks(ctx context.Context, q store.Queryer, artifact
 	// The blocks of the version a stored row named, a bit a block: what is left are the blocks
 	// the index holds no row for, which the version writes afresh.
 	matched := make([]uint64, (len(blocks)+63)/64)
-	rows, err := q.Query(ctx, derivedBlocksQuery, artifactID)
+	query := derivedBlocksQuery
+	if i.stand.owed || i.stand.stale() {
+		query = derivedBlocksWithParentsQuery
+		i.derived.parentsCompared = true
+	}
+	rows, err := q.Query(ctx, query, artifactID)
 	if err != nil {
 		return fmt.Errorf("stream the blocks of %s: %w", artifactID, err)
 	}
@@ -2839,9 +2847,10 @@ func (i *BlockIndex) deriveBlocks(ctx context.Context, q store.Queryer, artifact
 		position, held := blockPositionOf(blocks, order, id)
 		if held {
 			matched[position/64] |= 1 << (position % 64)
-			if !holdsBlockID(blocks, holders[position], parent) {
-				// The version holds the block in another block than the row names, a move its
-				// own text does not show: the pass places it whatever its sum (blockPlacements).
+			if !holdsBlockID(blocks, holders[position], parent) ||
+				i.derived.parentsCompared && string(raw[3]) != "1" {
+				// A projected move or an unproved graph parent needs the full
+				// parent comparison, even when the block's text did not change.
 				i.derived.places(blocks[position].ID)
 			}
 		}
@@ -3006,20 +3015,39 @@ func (i *BlockIndex) deriveQueued(markdown string, blocks []model.ArtifactBlock,
 	slices.Sort(i.derived.deleted)
 }
 
-// derivedBlocksQuery is the statement the derived read streams: the id, the state and the parent
-// of every row of the document, in whatever order the database reads them. The state carries the
-// two things the comparison reads of a row - the sha256 of its text and whether it names the
-// block's node - as one text, so the merge reads a row out of the raw bytes the connection holds
-// and decodes nothing per row; the parent is the block the index holds the row's block in, which
-// the merge compares with the block the version's own blocks hold it in (blockHolders), so one
-// scan of the document's rows answers both what the version changed and what it moved. The rows
-// of the blocks it finds a difference at are read whole in a statement of their own
-// (storedBlocksOf), so the database joins nothing to the document's rows and sorts none of them.
-const derivedBlocksQuery = `
+// derivedBlockColumns are read as raw bytes by the derived scan: the state ends
+// in whether the row names its node, beside the text sum and projected parent.
+const derivedBlockColumns = `
 	select b.block_id,
 	       b.text_sha256 || case when b.node_kind is not null and b.node_address is not null then '1' else '0' end,
-	       b.parent_block_id
+	       b.parent_block_id`
+
+const derivedBlocksQuery = derivedBlockColumns + `
 	from document_blocks b
+	where b.artifact_id = $1
+`
+
+// derivedBlocksWithParentsQuery verifies every stored projection against the
+// graph during a drain or stale-index pass. The extra byte costs no per-row
+// decoding or retained record. A missing parent or an extra asserted parent
+// selects the block for planBlockParents, which uses the version's own parent,
+// including an answered reading's ask rather than its projected block.
+var derivedBlocksWithParentsQuery = derivedBlockColumns + `,
+	       (select case when coalesce(bool_or(current.wanted), false)
+	                              and count(*) filter (where not current.wanted) = 0
+	                       then '1' else '0' end
+	        from (
+	            select held.to_kind = case when b.parent_block_id is null then 'artifact' else '` + BlockNodeKind + `' end
+	                   and held.to_id = case when b.parent_block_id is null then a.ref_key
+	                                        else a.ref_key || '#' || b.parent_block_id end as wanted
+	            from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
+	`t.from_kind = '`+BlockNodeKind+`' and t.from_id = a.ref_key || '#' || b.block_id
+	 and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+	            ) held
+	            where held.asserted
+	        ) current)
+	from document_blocks b
+	join artifacts a on a.id = b.artifact_id
 	where b.artifact_id = $1
 `
 

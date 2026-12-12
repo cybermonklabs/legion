@@ -28,14 +28,17 @@ Sparse fragment parses use the rendering layout's staged-element records for unt
 They read changed blocks from the current tree, so deleting the last holder also removes permission to write that staged element.
 
 Derived block indexing trusts unchanged parent projections only while this build's graph statement is current and no backfill mark remains.
-A drain (the backfill's, a deferred version's or the forms drain's, which marks the document first) or a stale statement compares every block's parent against the graph.
-Otherwise a pass compares the blocks the version changed or moved, and the readings of answered asks whose ask block it changed, so an edit costs its change and not the document's readings.
+A drain or stale statement verifies every parent against the graph in the derived row scan, retaining only mismatches for the parent planner.
+The planner also compares every answered reading on those passes, since its graph parent can be an ask rather than its projected block.
+Without that scan, a drain compares every parent in the planner.
+An ordinary current-index pass compares only blocks the version changed or moved, and readings whose ask block it changed.
 
 A sparse batch fills its input blocks while resolving operations.
 An edit fills a sparse block before an operation addresses its id, including an `into` target.
 Compare inserted block ids with that filled input, not a snapshot of the ids taken before resolution.
 Database-backed table-anchor checks run before a mutation, with their snapshots verified inside it.
 A failed sparse batch classifies schema errors against the restored input, so its refusal matches a whole-tree operation.
+Once the batch has finished its input comparisons, its retained tree rebases stand-in indexes to the state it wrote, so later version-block reads address that state rather than the input.
 Whole reads inside a speculation use the ordinary lock-free document reader, so text embeds and schema refusals are judged by the same rules as reads outside a transaction.
 Strict-reader refusals are recorded with each flagged block at load or commit and follow that block through splices.
 Conditional ID repair takes the first cached refusal in current document order; it does not reread the document to classify the refusal.

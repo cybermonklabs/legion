@@ -671,6 +671,11 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// The tree before the write has served every use it has, so it is let go before the record's
 	// decode check (LEGION-504).
 	before, weighedFrom = pmdoc.ValidDocument{}, nil
+	if batch != nil {
+		// Batch locators and comparisons needed the input indexes. From here the
+		// tree describes the state the write left, which later block reads use.
+		pmdoc.RebaseSparseDocument(tree.Node())
+	}
 	// The commit note takes the rendering only when the room's published state matches the
 	// state vector this operation read inside its speculation.
 	var rendering publishedRendering
