@@ -796,6 +796,11 @@ export function AskBody({
   // A live session keeps its name, attribution and state mark inline, so the first name line
   // stays beside the avatar. The space before the mark collapses where the line wraps, so a
   // wrapped mark starts at the 28 px text indent. Its link's touch target takes no room in the row.
+  // Where tooltips are drawn the name is in the link colour, and the byline takes off the
+  // underline an inline name carries (`SessionAgentName`'s `inline`): the name is a link pressed
+  // on its own, not one inside running prose (`styles.css`'s `[data-byline-name]`). Inside
+  // `NoTooltips` the name is in the ink, where the underline is what says it is a link, so it
+  // keeps it.
   const badge = isApproval ? null : <RewriteBadge {...rewriting.badge} />;
   const bylineFit = useCardLineFit({ badged: !isApproval });
   const sourceLine = (
@@ -822,7 +827,7 @@ export function AskBody({
         >
           {displayedAsk.author.id === "" ? null : (
             <span
-              className="min-h-(--byline-box) min-w-0 max-w-full font-medium leading-(--byline-box) [overflow-wrap:normal] [&_[data-agent-name]]:[overflow-wrap:normal] [&_[data-agent-name]_a]:py-0!"
+              className={`min-h-(--byline-box) min-w-0 max-w-full font-medium leading-(--byline-box) [overflow-wrap:normal] [&_[data-agent-name]]:[overflow-wrap:normal] [&_[data-agent-name]_a]:py-0! ${tooltips ? "[&_[data-agent-name]_a]:no-underline" : ""}`}
               data-ask-asker-name=""
               data-byline-name=""
               data-byline-asker=""
@@ -842,8 +847,11 @@ export function AskBody({
             data-byline-asked=""
             {...marks?.pageChrome}
           >
+            {/* The dot stands in the middle of the line's 8 px gap before "asked": its 4 px box
+                runs from 6 px to 2 px left of the word, so it is as far from the name as from
+                the word. */}
             {displayedAsk.author.id === "" ? null : (
-              <span aria-hidden="true" className="absolute -left-2 w-1 text-center">
+              <span aria-hidden="true" className="absolute -left-1.5 w-1 text-center">
                 ·
               </span>
             )}
