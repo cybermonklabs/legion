@@ -56,7 +56,7 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	seedFirstMessagePlan(t, r, issue, implementer)
 	assertFirstMessageClaimVisible(t, r, implementer)
 	assertNoFirstMessageClaim(t, r, tester)
-	serveFirstMessageGitHub(t, r, issue, liveRepo, "main")
+	serveFirstMessageGitHub(t, r, issue, firstMessageLiveRepository)
 	assertNoFirstMessageClaim(t, r, reviewer)
 	r.boot()
 	r.awaitReady(implementer)
@@ -88,7 +88,7 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	r.step("a-real-dispatch-mention-starts-the-future-reviewer", func() {
 		// A reviewer reviews only a recorded pull request, and waits for one (INFRA-8837 R1);
 		// TestAReviewerFirstMessageWaitsForItsPullRequest proves the wait.
-		recordFirstMessagePullRequest(t, r, issue, liveRepo)
+		recordFirstMessagePullRequest(t, r, issue, firstMessageLiveRepository)
 		r.front.blockRole(reviewer)
 		text := "FIRST-DISPATCH-INPUT-" + issue
 		postFirstMessageComment(t, r.scratch.base, issue, reviewer, text)
@@ -100,27 +100,43 @@ func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
 	})
 }
 
-// firstMessagePullRequest and firstMessagePullRequestHead are the pull request a first-message
-// proof records for its issue, so that its reviewer, which reviews only recorded commits
-// (INFRA-8837 R1), can start.
-const (
-	firstMessagePullRequest     = 86
-	firstMessagePullRequestHead = "1111111111111111111111111111111111111111"
-)
+// firstMessagePullRequest is the number of the pull request a first-message proof records for its
+// issue, so that its reviewer, which reviews only recorded commits (INFRA-8837 R1), can start.
+const firstMessagePullRequest = 86
 
-// serveFirstMessageGitHub points the rig's daemon at a GitHub stand-in for issue's repository repo,
-// whose default branch is base: it answers the repository-role reads every launch makes (the
-// branch's commit, no role file) and GET /pulls/86 for issue's pull request, which a reviewer's
-// launch reads for its base. liveRepo is liveGitHub's; another repository, such as the issue-pod
-// proof's, is answered the same way here. Call it before the daemon boots.
-func serveFirstMessageGitHub(t *testing.T, r *rig, issue, repo, base string) {
+// firstMessageRepository is the repository a first-message proof's issue is on, as its GitHub
+// stand-in answers it: its default branch, the commit that branch and the pull request's base
+// stand at, and the pull request's head.
+type firstMessageRepository struct {
+	name, branch, base, head string
+}
+
+// firstMessageLiveRepository is liveGitHub's repository, whose commits no pane fetches.
+var firstMessageLiveRepository = firstMessageRepository{
+	name: liveRepo, branch: "main", base: liveBaseSHA, head: "1111111111111111111111111111111111111111",
+}
+
+// firstMessagePodRepository is the issue-pod proof's repository as GitHub holds it: the pod clones
+// it and fetches the recorded review commits from it, so the base and head are commits it has,
+// its master and test branches'.
+var firstMessagePodRepository = firstMessageRepository{
+	name: burstableLiveRepository.String(), branch: "master",
+	base: "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d", head: "b3cbd5bbd7e81436d2eee04537ea2b4c0cad4cdf",
+}
+
+// serveFirstMessageGitHub points the rig's daemon at a GitHub stand-in for issue's repository
+// repo: it answers the repository-role reads every launch makes (the branch's commit, no role file)
+// and GET /pulls/86 for issue's pull request, which a reviewer's launch reads for its base.
+// liveRepo is liveGitHub's; another repository, the issue-pod proof's, is answered the same way
+// here. Call it before the daemon boots.
+func serveFirstMessageGitHub(t *testing.T, r *rig, issue string, repo firstMessageRepository) {
 	t.Helper()
-	github := &liveGitHub{t: t, base: base, sha: firstMessagePullRequestHead, key: issue,
+	github := &liveGitHub{t: t, base: repo.branch, sha: repo.head, key: issue,
 		number: firstMessagePullRequest, also: map[string]any{}}
 	handle := github.ServeHTTP
-	if repo != liveRepo {
+	if repo.name != liveRepo {
 		handle = func(w http.ResponseWriter, req *http.Request) {
-			if req.Method != http.MethodGet || !answerFirstMessageRepository(t, w, req.URL.Path, issue, repo, base) {
+			if req.Method != http.MethodGet || !answerFirstMessageRepository(t, w, req.URL.Path, issue, repo) {
 				github.ServeHTTP(w, req)
 			}
 		}
@@ -130,27 +146,27 @@ func serveFirstMessageGitHub(t *testing.T, r *rig, issue, repo, base string) {
 }
 
 // answerFirstMessageRepository answers a GET of path in repo as liveGitHub answers liveRepo's:
-// the repository with its default branch base, every branch at liveBaseSHA but issue's at
-// firstMessagePullRequestHead, no role file and an empty tree at any commit, and pull request 86
-// from issue's branch onto base. It says whether path was one of these.
-func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, issue, repo, base string) bool {
-	rest, ours := strings.CutPrefix(path, "/repos/"+repo)
+// the repository with its default branch, every branch at repo.base but issue's at repo.head, no
+// role file and an empty tree at any commit, and pull request 86 from issue's branch onto the
+// default branch. It says whether path was one of these.
+func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, issue string, repo firstMessageRepository) bool {
+	rest, ours := strings.CutPrefix(path, "/repos/"+repo.name)
 	if !ours {
 		return false
 	}
 	var answer any
 	switch {
 	case rest == "":
-		answer = map[string]any{"full_name": repo, "default_branch": base}
+		answer = map[string]any{"full_name": repo.name, "default_branch": repo.branch}
 	case rest == fmt.Sprintf("/pulls/%d", firstMessagePullRequest):
 		answer = map[string]any{"number": firstMessagePullRequest, "state": "open", "mergeable": true,
-			"base": map[string]string{"ref": base, "sha": liveBaseSHA},
-			"head": map[string]string{"ref": "legion/" + issue, "sha": firstMessagePullRequestHead}}
+			"base": map[string]string{"ref": repo.branch, "sha": repo.base},
+			"head": map[string]string{"ref": "legion/" + issue, "sha": repo.head}}
 	case strings.HasPrefix(rest, "/git/ref/heads/"):
 		branch := strings.TrimPrefix(rest, "/git/ref/heads/")
-		sha := liveBaseSHA
+		sha := repo.base
 		if branch == "legion/"+issue {
-			sha = firstMessagePullRequestHead
+			sha = repo.head
 		}
 		answer = map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": sha, "type": "commit"}}
 	case strings.HasPrefix(rest, "/git/trees/"):
@@ -168,13 +184,13 @@ func answerFirstMessageRepository(t *testing.T, w http.ResponseWriter, path, iss
 	return true
 }
 
-// recordFirstMessagePullRequest records issue's open pull request in repo, the one
+// recordFirstMessagePullRequest records issue's open pull request in repo at repo.head, the one
 // serveFirstMessageGitHub answers.
-func recordFirstMessagePullRequest(t *testing.T, r *rig, issue, repo string) {
+func recordFirstMessagePullRequest(t *testing.T, r *rig, issue string, repo firstMessageRepository) {
 	t.Helper()
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo,
-			Number: firstMessagePullRequest, Branch: "legion/" + issue, HeadSHA: firstMessagePullRequestHead,
+		return r.records.PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: repo.name,
+			Number: firstMessagePullRequest, Branch: "legion/" + issue, HeadSHA: repo.head,
 			State: record.PullRequestOpen, Failing: []string{}})
 	}); err != nil {
 		t.Fatalf("record %s's pull request: %v", issue, err)

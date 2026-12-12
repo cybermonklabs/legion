@@ -73,7 +73,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 		rigSeed{issue: issue2, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 	seedFirstMessagePlan(t, r, issue, implementer)
 	seedFirstMessagePlan(t, r, issue2, implementer2)
-	serveFirstMessageGitHub(t, r, issue, liveRepo, "main")
+	serveFirstMessageGitHub(t, r, issue, firstMessageLiveRepository)
 
 	// No pull request is recorded yet.
 	assertNoFirstMessageClaim(t, r, reviewer)
@@ -119,7 +119,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 
 	r.step("in-keep", func() {
 		// Record the pull request within the message's keep: the next try starts the reviewer.
-		recordFirstMessagePullRequest(t, r, issue, liveRepo)
+		recordFirstMessagePullRequest(t, r, issue, firstMessageLiveRepository)
 		r.front.unblockRole(reviewer)
 		firstMessageAwaitInput(t, r, reviewer, text)
 		waitFirstMessageStartSettled(t, r, issue, reviewer)
