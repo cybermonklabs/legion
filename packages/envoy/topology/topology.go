@@ -3,10 +3,11 @@
 // stream with Dispatch's durable, the listener state bucket, the measurement job's stream and the
 // Legion task bucket. Each call to Declared returns fresh values that callers may change.
 //
-// The package imports the standard library, nats.go and legiontasks, for the task bucket's name,
-// and nothing else of the Envoy module. natsgrant builds the topology service's grant from this
-// table and imports internal/bus, and internal/bus takes the listener state bucket's name from
-// here, so an import of either package would make a cycle.
+// The package imports the standard library, nats.go, legiontasks, for the task bucket's name, and
+// listenerwire/native, for the native buckets' names, and nothing else of the Envoy module.
+// natsgrant builds the topology service's grant from this table and imports internal/bus, and
+// internal/bus takes the listener state bucket's name from here, so an import of either package
+// would make a cycle.
 package topology
 
 import (
