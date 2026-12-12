@@ -309,6 +309,8 @@ func TestRankRevisionsFollowInputChanges(t *testing.T) {
 		{"project setting", `insert into project_rank_orders (project_key, rank_order) values ('REV', 'board_rank_alone')`, "", "REV", true},
 		{"title", `update issues set title = 'another title' where key = 'REV-1'`, "REV-1", "", false},
 		{"claim", `update issues set claimed_by = '{"kind":"user","id":"bob"}', claimed_at = now() where key = 'REV-1'`, "REV-1", "", false},
+		{"comment", `insert into comments (issue_key, author, body) values ('REV-1', '{"kind":"user","id":"bob"}', 'comment')`, "REV-1", "", false},
+		{"task progress", `update issues set tasks_done = 1, tasks_total = 1, tasks_version = 1 where key = 'REV-1'`, "REV-1", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ran[tc.name] = true
@@ -380,4 +382,39 @@ func rankQueryColumns(t *testing.T, db *store.Store) []string {
 		t.Fatal("PostgreSQL returned no rank query column dependencies")
 	}
 	return columns
+}
+
+// The decision watches every issue in the priority chain, not only the priority source.
+func TestRankRevisionsIncludeIntermediatePriorityAncestors(t *testing.T) {
+	db := storetest.Open(t)
+	seed(t, db, `insert into projects (key, name, default_assignee) values ('REV', 'Revision', 'alice')`)
+	seed(t, db, `insert into issues (key, project_key, number, title, created_by, rank, priority)
+		values ('REV-1', 'REV', 1, 'child', '{"kind":"user","id":"alice"}', 'a', null),
+		       ('REV-2', 'REV', 2, 'parent', '{"kind":"user","id":"alice"}', 'b', null),
+		       ('REV-3', 'REV', 3, 'grandparent', '{"kind":"user","id":"alice"}', 'c', 2)`)
+	seed(t, db, `update issues set parent_key = 'REV-2' where key = 'REV-1';
+		update issues set parent_key = 'REV-3' where key = 'REV-2'`)
+	read := func() Loaded {
+		t.Helper()
+		loaded, err := Load(t.Context(), snapshot(t, db), "REV", nil, []string{"REV-1"}, nil, nil)
+		if err != nil || loaded.Unread != nil {
+			t.Fatalf("read rank: %v, unread %+v", err, loaded.Unread)
+		}
+		return loaded
+	}
+	before := read()
+	for _, key := range []string{"REV-1", "REV-2", "REV-3"} {
+		if _, ok := before.revisions.Issues[key]; !ok {
+			t.Fatalf("priority chain revision for %s is absent: %+v", key, before.revisions)
+		}
+	}
+	seed(t, db, `update issues set priority = 0 where key = 'REV-3'`)
+	after := read()
+	if after.revisions.Issues["REV-3"] <= before.revisions.Issues["REV-3"] {
+		t.Fatalf("grandparent revision did not advance: before %+v, after %+v", before.revisions, after.revisions)
+	}
+	if before.candidates["REV-1"].Base.Priority == nil || after.candidates["REV-1"].Base.Priority == nil ||
+		*before.candidates["REV-1"].Base.Priority != 2 || *after.candidates["REV-1"].Base.Priority != 0 {
+		t.Fatalf("grandparent priority did not change the child's rank: before %+v, after %+v", before.candidates["REV-1"], after.candidates["REV-1"])
+	}
 }

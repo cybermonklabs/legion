@@ -940,7 +940,7 @@ func TestIssueEventsCarryTheRankRevision(t *testing.T) {
 	broker := NewBroker()
 	for _, tc := range []struct {
 		name, update string
-		want int64
+		want         int64
 	}{
 		{"title", `update issues set title = 'renamed' where key = 'PP-1'`, 0},
 		{"rank", `update issues set rank = 'A' where key = 'PP-1'`, 1},
@@ -971,7 +971,9 @@ func TestIssueEventsCarryTheRankRevision(t *testing.T) {
 			if err := tx.QueryRow(ctx, `select payload from events where id = $1`, event.ID).Scan(&raw); err != nil {
 				t.Fatal(err)
 			}
-			var stored struct { RankRevision *int64 `json:"rank_revision"` }
+			var stored struct {
+				RankRevision *int64 `json:"rank_revision"`
+			}
 			if err := json.Unmarshal(raw, &stored); err != nil || stored.RankRevision == nil || *stored.RankRevision != tc.want {
 				t.Fatalf("stored payload = %s (%v), want revision %d", raw, err, tc.want)
 			}
@@ -979,5 +981,45 @@ func TestIssueEventsCarryTheRankRevision(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// A setting change and its project event commit the same revision.
+func TestProjectEventsCarryTheRankRevision(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seedEventOwners(t, db)
+	ctx := t.Context()
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if _, err := tx.Exec(ctx, `insert into project_rank_orders (project_key, rank_order) values ('PP', 'board_rank_alone')`); err != nil {
+		t.Fatal(err)
+	}
+	event, err := NewBroker().Append(ctx, tx, model.Event{
+		ProjectKey: new("PP"), Type: "project.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.Project{Key: "PP", RankOrder: "board_rank_alone"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, ok := event.Payload.(model.Project)
+	if !ok || payload.RankRevision == nil || *payload.RankRevision != 1 {
+		t.Fatalf("returned project payload = %#v, want revision 1", event.Payload)
+	}
+	var stored struct {
+		RankRevision *int64 `json:"rank_revision"`
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, `select payload from events where id = $1`, event.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &stored); err != nil || stored.RankRevision == nil || *stored.RankRevision != 1 {
+		t.Fatalf("stored project payload = %s (%v), want revision 1", raw, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
 	}
 }

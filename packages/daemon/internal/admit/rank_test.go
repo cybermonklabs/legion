@@ -653,3 +653,20 @@ func TestRankReadFencesAnAncestorPriorityChange(t *testing.T) {
 		t.Fatal("an ancestor's priority change did not invalidate the decision")
 	}
 }
+
+func TestRankRevisionStillFencesANewDependency(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedWaiting(t, pool, rankFirst, "A")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	answer.Revisions = &record.RankReadSet{Issues: map[string]int64{rankFirst: 0}, Projects: map[string]int64{}}
+	applyUnsettled(t, pool, "rank-test", "new-dependency", intake.ForeignIssue{
+		Key: "OTHER-4", Seq: 2, RankRevision: new(int64(1)), Status: "todo", Blockers: []string{rankFirst},
+	}, a)
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if holdsSlot(t, pool, rankFirst) || readTestRank(t, pool, a).Unread == nil {
+		t.Fatal("a new dependency into the read set did not invalidate the decision")
+	}
+}

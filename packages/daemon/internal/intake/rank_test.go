@@ -20,6 +20,8 @@ func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 		payload string
 		want    Fact
 	}{
+		{"revision", "project.updated", `{"key":"CAPTURE","rank_order":"board_rank_alone","rank_revision":3}`,
+			ProjectUpdated{Project: "CAPTURE", Seq: 6, RankRevision: new(int64(3))}},
 		{"setting", "project.updated", `{"key":"CAPTURE","rank_order":"board_rank_alone"}`, update},
 		{"older Dispatch", "project.updated", `{"key":"CAPTURE"}`, update},
 		{"unknown", "project.updated", `{"rank_order":"something_else"}`, update},
@@ -74,6 +76,28 @@ func TestDecodeOnlyWatchedForeignIssues(t *testing.T) {
 		if got, err := decodeMessage(subject, "CAPTURE", nil, nil, []byte("not an envelope"), watch); err != nil || got.Fact != nil {
 			t.Errorf("watch %t: decoded %+v, %v, want no fact and no error", watch != nil, got, err)
 		}
+	}
+}
+
+func TestRankRevisionIsReadFromAnIssueEvent(t *testing.T) {
+	t.Parallel()
+	raw := []byte(`{"id":301,"issue_key":"OTHER-7","project":"OTHER","seq":31,"type":"issue.updated","payload":{"key":"OTHER-7","status":"todo","blocked_by":[],"rank_revision":4}}`)
+	decoded, err := decodeForeignIssueEvent("OTHER-7", raw, func(string, []string) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	fact, ok := decoded.fact.(ForeignIssue)
+	if !ok || fact.RankRevision == nil || *fact.RankRevision != 4 {
+		t.Fatalf("foreign event = %#v, want rank revision 4", decoded.fact)
+	}
+	own := []byte(`{"id":302,"issue_key":"CAPTURE-7","project":"CAPTURE","seq":32,"notify":false,"type":"issue.updated","payload":{"key":"CAPTURE-7","status":"todo","rank_revision":5}}`)
+	observed, _, err := DecodeDispatchEvent("CAPTURE", "CAPTURE-7", own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue, ok := observed.(DispatchIssue)
+	if !ok || issue.RankRevision == nil || *issue.RankRevision != 5 {
+		t.Fatalf("own event = %#v, want rank revision 5", observed)
 	}
 }
 
