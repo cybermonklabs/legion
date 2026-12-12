@@ -65,6 +65,7 @@ import {
   type ReferenceChangesPayload,
   type ReplyBlock,
   ReplyBlockSchema,
+  readDispatchPayload,
   retriesUnderKey,
   retryNoRoute,
   SEARCH_MEMBERS_EVERY_BUILD_READS,
@@ -1974,4 +1975,131 @@ test("a search carrying anything beyond them goes to GET /api/v1/search/results"
   // The rule reads the request's own keys, so a member added after this test was written routes
   // itself without anyone remembering to list it here.
   expect(everyBuildReadsSearch({ q: "astrolabe", component: "search" })).toBe(false);
+});
+
+// Negative control: a decoder that does not declare parent/ancestors drops the stored chain;
+// one that substitutes [] for an absent chain turns pending ancestry into a known root.
+test("issue list membership survives inbound decoding", async () => {
+  const liveFixture = JSON.parse(
+    await Bun.file(new URL("../fixtures/live/event.json", import.meta.url)).text()
+  ) as { event: Record<string, unknown> };
+  const samples = (await Bun.file(
+    new URL("../fixtures/dispatch-issue-list-api-capture.json", import.meta.url)
+  ).json()) as {
+    events: {
+      numeric: Record<string, unknown>;
+      nullable: Record<string, unknown>;
+      priority_write: Record<string, unknown>;
+      unlink_comment: Record<string, unknown>;
+    };
+  };
+  const captured = DispatchEventSchema.parse(samples.events.numeric);
+  expect(captured.issue_list).toEqual({
+    status: "todo",
+    labels: ["ui"],
+    assignee: "octocat@example.com",
+    parent: null,
+    ancestors: [],
+    resolved_priority: 1,
+  });
+  const capturedReading = readDispatchPayload(samples.events.numeric);
+  expect(capturedReading.kind).toBe("event");
+  if (capturedReading.kind === "event") {
+    expect(capturedReading.event.issue_list).toEqual(captured.issue_list);
+  }
+
+  const nullableEvent = samples.events.nullable;
+  const parsedNullable = DispatchEventSchema.parse(nullableEvent);
+  expect(parsedNullable.issue_list).toEqual({
+    status: "triage",
+    labels: [],
+    assignee: null,
+    parent: null,
+    ancestors: [],
+    resolved_priority: null,
+  });
+  expect(parsedNullable.issue_list && "resolved_priority" in parsedNullable.issue_list).toBe(true);
+  const nullableReading = readDispatchPayload(nullableEvent);
+  expect(nullableReading.kind).toBe("event");
+  if (nullableReading.kind === "event") {
+    expect(nullableReading.event.issue_list).toEqual(parsedNullable.issue_list);
+    expect(
+      nullableReading.event.issue_list && "resolved_priority" in nullableReading.event.issue_list
+    ).toBe(true);
+  }
+
+  const priorityWriteEvent = samples.events.priority_write;
+  const parsedPriorityWrite = DispatchEventSchema.parse(priorityWriteEvent);
+  expect(parsedPriorityWrite.issue_list).toEqual({
+    status: "in_progress",
+    labels: ["ui"],
+    assignee: "octocat@example.com",
+    parent: null,
+  });
+  expect(
+    parsedPriorityWrite.issue_list && "resolved_priority" in parsedPriorityWrite.issue_list
+  ).toBe(false);
+  const priorityWriteReading = readDispatchPayload(priorityWriteEvent);
+  expect(priorityWriteReading.kind).toBe("event");
+  if (priorityWriteReading.kind === "event") {
+    expect(priorityWriteReading.event.issue_list).toEqual({
+      status: "in_progress",
+      labels: ["ui"],
+      assignee: "octocat@example.com",
+      parent: null,
+    });
+    expect(
+      priorityWriteReading.event.issue_list &&
+        "resolved_priority" in priorityWriteReading.event.issue_list
+    ).toBe(false);
+  }
+
+  // A real unlink helper comment comes from the same marked transaction as the parent change.
+  const unlinkCommentEvent = samples.events.unlink_comment;
+  const parsedUnlinkComment = DispatchEventSchema.parse(unlinkCommentEvent);
+  expect(parsedUnlinkComment.issue_list).toEqual({
+    status: "todo",
+    labels: ["ui"],
+    assignee: null,
+    parent: null,
+  });
+  expect(
+    parsedUnlinkComment.issue_list && "resolved_priority" in parsedUnlinkComment.issue_list
+  ).toBe(false);
+  const unlinkReading = readDispatchPayload(unlinkCommentEvent);
+  expect(unlinkReading.kind).toBe("event");
+  if (unlinkReading.kind === "event") {
+    expect(unlinkReading.event.issue_list).toEqual(parsedUnlinkComment.issue_list);
+    expect(
+      unlinkReading.event.issue_list && "resolved_priority" in unlinkReading.event.issue_list
+    ).toBe(false);
+  }
+
+  for (const sample of [parsedPriorityWrite, parsedUnlinkComment]) {
+    expect(sample.issue_list && "ancestors" in sample.issue_list).toBe(false);
+  }
+  // A child's chain must survive both inbound readers as nearest-first keys, not just roots.
+  const childEvent = {
+    ...samples.events.numeric,
+    issue_list: {
+      status: "todo",
+      labels: ["ui"],
+      assignee: null,
+      parent: "CAP-2",
+      resolved_priority: 1 as const,
+      ancestors: ["CAP-2", "CAP-1"],
+    },
+  };
+  expect(DispatchEventSchema.parse(childEvent).issue_list).toEqual(childEvent.issue_list);
+  const childReading = readDispatchPayload(childEvent);
+  expect(childReading.kind).toBe("event");
+  if (childReading.kind === "event") {
+    expect(childReading.event.issue_list).toEqual(childEvent.issue_list);
+  }
+
+  const { issue_list: _omitted, ...olderEvent } = liveFixture.event;
+  const parsedOlder = DispatchEventSchema.parse(olderEvent);
+  expect(parsedOlder.issue_list).toBeUndefined();
+  expect("issue_list" in parsedOlder).toBe(false);
+  expect(readDispatchPayload(olderEvent).kind).toBe("event");
 });

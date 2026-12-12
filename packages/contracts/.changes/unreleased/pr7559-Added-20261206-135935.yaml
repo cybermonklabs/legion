@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The v2 issue-list contracts declare signed status, rank, priority, updated and created
+  sorts, and none, project, status and priority groupings on both list routes.
+time: 2026-12-06T13:59:35Z
+custom:
+    Issue: pr7559

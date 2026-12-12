@@ -47,9 +47,9 @@ type pendingEvent struct {
 	// that record (model.MentionCopyHolderSQL). It is read beside the event's id, before every
 	// column a row can fail to scan, so a row that did not scan has it too (readRows).
 	ownerSeq int
-	// failure is why the row cannot be published as it was read - it did not scan, or its actor or
-	// payload JSON did not decode - and failureLog is the predicate it reports under. Such an
-	// event has no destinations: it is backed off, and holds back no other event.
+	// failure is why the row cannot be published as it was read - it did not scan, or its actor,
+	// payload or issue_list JSON did not decode - and failureLog is the predicate it reports under.
+	// Such an event has no destinations: it is backed off, and holds back no other event.
 	failure    error
 	failureLog string
 }
@@ -144,7 +144,7 @@ const readBatchSQL = `
 	)
 	select e.id, coalesce(i.last_seq, ar.last_seq, p.last_seq, 0),
 	       e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''),
-	       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.attempt_count,
+	       e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.issue_list, e.attempt_count,
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       coalesce(case when i.claimed_by ->> 'kind' = 'session' then i.claimed_by ->> 'id' end, ''),
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
@@ -185,7 +185,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 	defer rows.Close()
 	for rows.Next() {
 		var item pendingEvent
-		var actor, payload, refused []byte
+		var actor, payload, issueList, refused []byte
 		var destinations []pgtype.Text
 		var owner *string
 		if err := rows.Scan(
@@ -200,6 +200,7 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			&item.event.Notify,
 			&item.event.CreatedAt,
 			&payload,
+			&issueList,
 			&item.attempts,
 			&destinations,
 			&refused,
@@ -243,6 +244,9 @@ func readRows(ctx context.Context, deps Deps, inFlight []string) (pending []pend
 			} else if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
 				item.failure = fmt.Errorf("decode event payload: %w", err)
 				item.failureLog = "dispatch outbox: decode event payload"
+			} else if err := item.event.ScanIssueList(issueList); err != nil {
+				item.failure = err
+				item.failureLog = "dispatch outbox: decode event issue_list"
 			} else if refused != nil {
 				if err := json.Unmarshal(refused, &item.refused); err != nil {
 					item.failure = fmt.Errorf("decode event refused destinations: %w", err)

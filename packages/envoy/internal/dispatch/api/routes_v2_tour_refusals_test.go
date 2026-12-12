@@ -81,6 +81,18 @@ var tourRefusals = map[string][]tourRefusal{
 		{Name: "no window", Change: refusalWithoutWindow, Code: apicode.SearchRecordsWindowOver24Hours},
 		{Name: "a window of 24 hours and one second", Change: refusalWindowOverADay, Code: apicode.SearchRecordsWindowOver24Hours},
 	},
+	"GET /api/v2/issues": {
+		{Name: "an after that is no position of the order", Change: refusalQuery("after", "yesterday"), Code: apicode.PositionInvalid},
+		{Name: "an after whose created_at is no time", Change: refusalQuery("after", "backlog,U,yesterday,TOUR-1"), Code: apicode.PositionInvalid},
+		{Name: "an after whose status the lifecycle does not hold", Change: refusalQuery("after", "shipped,U,2026-01-02T03:04:05Z,TOUR-1"), Code: apicode.PositionInvalid},
+		{Name: "an after of one field more than the order's", Change: refusalQuery("after", tourIssuePosition+",TOUR-2"), Code: apicode.PositionInvalid},
+		{Name: "an after of one field fewer than the order's", Change: refusalQuery("after", "backlog,U,TOUR-1"), Code: apicode.PositionInvalid},
+		{Name: "an after beside an offset", Change: refusalQueries("after", tourIssuePosition, "offset", "7"), Code: apicode.InvalidQuery},
+		{Name: "an after beside route_status", Change: refusalQueries("after", tourIssuePosition, "route_status", "live"), Code: apicode.InvalidQuery},
+	},
+	"GET /api/v2/projects/{key}/issues": {
+		{Name: "an after, which only the list across projects takes", Change: refusalQuery("after", tourIssuePosition), Code: apicode.QueryKeyUnknown},
+	},
 	"POST /api/v2/search-records/{id}/opened-hits": {
 		{Name: "an id that is no uuid", Change: refusalPath("id", "not-a-uuid"), Code: apicode.SearchRecordNotFound},
 		{Name: "another person's search", Change: refusalAsBob, Code: apicode.SearchRecordNotYours},
@@ -345,6 +357,21 @@ func refusalQuery(name, value string) func(*testing.T, *routeTour, tourRequest) 
 		return request
 	}
 }
+
+// refusalQueries adds each of pairs, a query key and then its value, to the step's query, after
+// any value the step's request holds.
+func refusalQueries(pairs ...string) func(*testing.T, *routeTour, tourRequest) tourRequest {
+	return func(_ *testing.T, _ *routeTour, request tourRequest) tourRequest {
+		for index := 0; index+1 < len(pairs); index += 2 {
+			request.Query = withQueryValue(request.Query, pairs[index], pairs[index+1])
+		}
+		return request
+	}
+}
+
+// tourIssuePosition is a position of GET /api/v2/issues's default order, status,rank,created_at,key,
+// written as an answer's row names its fields: a row the list need not hold.
+const tourIssuePosition = "backlog,U,2026-01-02T03:04:05Z,TOUR-1"
 
 // refusalQueryReplaced sets the query key name to value alone, in place of any value the step's
 // request holds: a key the route takes once is refused when given twice, whatever the value.

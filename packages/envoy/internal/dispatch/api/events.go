@@ -36,7 +36,11 @@ const (
 	maxEventReplay = 1000
 )
 
-const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload
+// eventSelect is the select list every read of the log by the API scans (readEventRows, and
+// loadCommentCreatedEvent), the issue_list (model.EventIssueList) last, as the event's insert
+// stored it: an event no issue owns, and one written before the column was, holds null there and
+// is read with no issue_list.
+const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq, e.type, e.actor, e.notify, e.created_at, e.payload, e.issue_list
 	from events e
 	left join issues i on i.key = e.issue_key
 	left join artifacts ar on ar.id = e.artifact_id`
@@ -96,8 +100,11 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 // It goes out under an ETag over the cut and its own bytes, and is kept under no key
 // (writePastListAnswer). It leaves out what the records at the cut do not give
 // (eventPageAtTheCut).
+//
+// Each event's parent and ancestors are cut for the reader (cutEvents), so the page's bytes are
+// the reader's: what it sees is in the validator (eventFeedETag), and so in the kept answer's key.
 func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.eventReader(w, r)
 	if !ok {
 		return
 	}
@@ -116,7 +123,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		etag := s.eventFeedETag(lastSeq, createdAt, options, trees)
+		etag := s.eventFeedETag(lastSeq, createdAt, options, viewer, trees)
 		if answerNotModified(w, r, etag) {
 			return
 		}
@@ -128,6 +135,10 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	events, err := s.readEvents(r.Context(), who, issueOwner(r.PathValue("key")), options)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.cutEvents(r.Context(), viewer, events); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -153,7 +164,8 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 // eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed
-// it is, that issue's newest event sequence and the query that pages it, closed with the lines
+// it is, that issue's newest event sequence, the query that pages it and what its reader sees,
+// which decides the parent and ancestors each event names (writeSight), closed with the lines
 // both lists' ETags carry (listETag): one line per part, then the hash of them. It names no issue
 // key: a validator is compared against the one URL that gave it.
 //
@@ -169,7 +181,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 // reaches again too (commentListETag). It is the same fact, read the same way, that tells the
 // event relay an event log that was reset under its cursor from one that merely went quiet
 // (events.EventLogWasReset).
-func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, trees bool) string {
+func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventListOptions, viewer *model.Viewer, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "created=%d\nlast_seq=%d\nafter=%d\nbefore=%d\nhas_before=%t\ndescending=%t\nlimit=%d\n",
 		createdAt.UnixMicro(), lastSeq, options.after, options.before, options.hasBefore, options.descending, options.limit)
@@ -179,6 +191,7 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 	for _, kind := range options.excludeTypes {
 		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
 	}
+	writeSight(hash, viewer)
 	return s.listETag(hash, trees)
 }
 
@@ -216,9 +229,10 @@ func (s *server) issueEventSequence(ctx context.Context, key string) (int, time.
 // At a cut the page also ends at the newest event id at the cut (newestEventIDAtTheCut). The wait
 // for the horizon runs with no cut: it reads no table as it stood at the cut, and where the
 // horizon observes through the shared pool, which binds each statement under a cut, the begin of
-// its observation would be refused.
+// its observation would be refused. Each event's parent and ancestors are cut for the reader
+// (cutEvents).
 func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
-	who, ok := s.actingReader(w, r)
+	who, viewer, ok := s.eventReader(w, r)
 	if !ok {
 		return
 	}
@@ -248,6 +262,10 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 	}
 	events, err := s.readEventsAfterID(r.Context(), who, after, through, limit)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := s.cutEvents(r.Context(), viewer, events); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -462,7 +480,7 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 	events := []model.Event{}
 	for rows.Next() {
 		var event model.Event
-		var actor, payload []byte
+		var actor, payload, issueList []byte
 		if err := rows.Scan(
 			&event.ID,
 			&event.IssueKey,
@@ -474,11 +492,15 @@ func (s *server) readEventRows(ctx context.Context, who model.Actor, query strin
 			&event.Notify,
 			&event.CreatedAt,
 			&payload,
+			&issueList,
 		); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(actor, &event.Actor); err != nil {
 			return nil, fmt.Errorf("decode event actor: %w", err)
+		}
+		if err := event.ScanIssueList(issueList); err != nil {
+			return nil, err
 		}
 		event.Payload = json.RawMessage(payload)
 		events = append(events, event)

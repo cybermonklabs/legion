@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { advancesIssuesQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
 import { claimIsTakeable } from "../issue/ClaimChip";
+import { type ListAddress, listParameters } from "../issues-list/list-declaration";
 import { useAgentText } from "../refs/AgentName";
 import type { AgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";
@@ -16,9 +17,23 @@ const PARENT_READS_IN_FLIGHT = 8;
  * issues that advance one priority, where `advances` is the priority node's id and the server
  * narrows the listing by it (`GET /api/v1/issues?advances=<id>`). A priority belongs to no
  * project, so a scoped table lists the work of every project and stands on none of them: it
- * can make no write that names a project, and it offers none (`issues-table-actions.ts`).
+ * can make no write that names a project, and it offers none (`issues-table-actions.ts`). Each
+ * of the two the table reads whole (`WholeListing`). The Issues list's table lists the issues
+ * of every project the reader may see, a page at a time (`AcrossListing`).
  */
-export type IssueListing = { readonly project: string } | AdvancesListing;
+export type IssueListing = WholeListing | AcrossListing;
+
+/** A listing the table reads whole and narrows, sorts, groups and pages itself: a project's, or
+ *  the work advancing one priority (`useIssueTableItems`). */
+export type WholeListing = { readonly project: string } | AdvancesListing;
+
+/**
+ * The Issues list across projects at `/issues`: the issues of every project the reader may see,
+ * as its address (`across`, `features/issues-list/list-address.ts`) names its view, filters,
+ * grouping and order, which the server applies, a page at a time (`useIssueListPages`). The table
+ * reads no ancestry, and neither filters, sorts, groups nor pages a row itself.
+ */
+export type AcrossListing = { readonly across: ListAddress };
 
 /**
  * The issues of every project the server narrows by what they advance: one priority's id, or
@@ -65,15 +80,19 @@ export function listsQueued(listing: IssueListing): boolean {
 }
 
 /** The name what a table keeps of its listing is held under: the ancestry it walked and the
- *  action a reload interrupted. Two listings of different rows never share one. */
+ *  action a reload interrupted, and for the Issues list the view its box shows (`DataTable`'s
+ *  `viewKey`), named by the list's server parameters in their one order. Two listings of
+ *  different rows never share one. */
 export const listingName = (listing: IssueListing): string =>
   "project" in listing
     ? listing.project
-    : [
-        `advances:${listing.advances}`,
-        ...(listing.own ? ["own"] : []),
-        ...(listing.statuses ?? []),
-      ].join(":");
+    : "across" in listing
+      ? `across:${JSON.stringify(listParameters(listing.across))}`
+      : [
+          `advances:${listing.advances}`,
+          ...(listing.own ? ["own"] : []),
+          ...(listing.statuses ?? []),
+        ].join(":");
 
 /**
  * One project's issues as the table shows them - or, under a scope, every project's issues that
@@ -89,7 +108,7 @@ export const listingName = (listing: IssueListing): string =>
  * reloaded, a closed parent renamed somewhere else keeps the title it was read with.
  */
 export function useIssueTableItems(
-  listing: IssueListing,
+  listing: WholeListing,
   { wantsDone, registry }: { wantsDone: boolean; registry: AgentRegistry }
 ) {
   const queryClient = useQueryClient();

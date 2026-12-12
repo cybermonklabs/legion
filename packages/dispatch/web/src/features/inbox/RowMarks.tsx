@@ -12,6 +12,7 @@ import { badgeBlocking } from "../../theme/shell-classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
+import { PRIORITY_DESCRIPTION } from "../issue/priority-description";
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
 import type { InboxRowType } from "./list-row";
@@ -61,9 +62,12 @@ export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactN
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
   return (
     <span
+      aria-description={PRIORITY_DESCRIPTION}
+      aria-label={words ?? `P${level}`}
       className={`inline-flex shrink-0 items-center rounded-sm px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${tone.bg} ${tone.text}`}
       data-inbox-priority={`P${level}`}
-      {...(words === undefined ? {} : { "aria-label": words, role: "img", title: words })}
+      role="img"
+      title={words}
     >
       P{level}
     </span>

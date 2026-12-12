@@ -27,6 +27,8 @@ type jsonShape struct {
 	items            *jsonShape
 	anyOf            []*jsonShape
 	enum             []any
+	hasConst         bool
+	constValue       any
 	pattern          *regexp.Regexp
 	minimum          *float64
 	maximum          *float64
@@ -119,6 +121,9 @@ func readShape(raw json.RawMessage) (*jsonShape, error) {
 			}
 		case "enum":
 			err = json.Unmarshal(value, &shape.enum)
+		case "const":
+			shape.hasConst = true
+			err = json.Unmarshal(value, &shape.constValue)
 		case "pattern":
 			var expression string
 			if err = json.Unmarshal(value, &expression); err == nil {
@@ -152,6 +157,9 @@ func (shape *jsonShape) holds(value any) bool {
 		return false
 	}
 	if shape.enum != nil && !slices.ContainsFunc(shape.enum, func(allowed any) bool { return jsonEqual(value, allowed) }) {
+		return false
+	}
+	if shape.hasConst && !jsonEqual(value, shape.constValue) {
 		return false
 	}
 	switch typed := value.(type) {

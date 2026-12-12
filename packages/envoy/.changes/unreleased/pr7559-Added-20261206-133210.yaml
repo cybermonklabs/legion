@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Every Dispatch event an issue owns carries `issue_list`, the issue's `status`, `labels`,
+  `assignee` and `resolved_priority` as the event's write left them, beside its payload. A comment,
+  a message and an ask carry them too, so a list that holds no row of the issue can tell from the
+  event alone whether the issue belongs in it. The event's insert reads them in the statement that
+  moves the issue's `updated_at`, the resolved priority from the issue's stored row of
+  `issue_resolved`, and stores them in the new `events.issue_list` column (migration
+  `20261206131324_events_issue_list`); a later write never changes them. `resolved_priority` is
+  null where the issue resolves none, and absent, which a reader takes as unknown, where the insert
+  cannot know it: on every event of a write batch marked `ResolvedPriorityPending` by a write that
+  moved a priority or a parent, and on an event of an issue with no stored row yet. Every read of
+  the log answers the member: the issue, document and whole-log event lists of `/api/v1` and
+  `/api/v2`, the live
+  socket's replay and live events, and the outbox's envelopes. An event no issue owns, and one
+  written before this release or by the release before it during a rollout, carries no `issue_list`. A
+  reader built before it ignores the member.
+time: 2026-12-06T13:32:10Z
+custom:
+  Issue: pr7559

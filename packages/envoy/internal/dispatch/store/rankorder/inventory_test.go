@@ -302,7 +302,7 @@ func boardRankOrders(text string, visit func(offset int, clause string, valid bo
 var boardOrderTerm = regexp.MustCompile(`(?i)^\s*(?:\?|(?:\w+\s*\.\s*)?\w+(?:\s+collate\s+"c")?)(?:\s+(asc|desc))?\s*$`)
 
 // boardOrderList reports whether text is an order list that names rank, the text a statement
-// splices after its own `order by` (orderedIssueListingQuery's "order by " + order): it holds no
+// splices after its own `order by` (issueListingQuery's "order by " + answerOrder): it holds no
 // `order by`, each of its terms is an order term, and either it is declared under a name that says
 // order or one of its terms has a direction, which a list of selected columns does not.
 func boardOrderList(text string, named bool) bool {
@@ -428,7 +428,7 @@ func TestEveryBoardOrderIsTheOneOrder(t *testing.T) {
 			t.Errorf("%s: board rank must be followed by created_at and key in the same direction: %s", member, order.clause)
 		}
 	}
-	// The listing's orders are declared apart from the `order by` that orderedIssueListingQuery
+	// The listing's orders are declared apart from the `order by` that issueListingQuery
 	// puts before them, so the scan must find each of them as a declaration.
 	const listing = "internal/dispatch/api/issue_queries.go"
 	for _, name := range []string{"issueListOrder", "issueRankOrder", "issueRankOrderDesc"} {

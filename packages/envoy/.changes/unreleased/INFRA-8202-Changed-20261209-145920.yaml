@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Both v2 issue lists break the ties of their creation and last-update orders (`sort=created`,
+  `sort=-created`, `sort=updated` and `sort=-updated`, under every group) by issue key in byte
+  order (`collate "C"`) on the server, whatever the database's collation, as the project group
+  already orders project keys and the rank sort orders ranks. `issues_created_order`,
+  `issues_group_project_created_order` and `issues_group_status_created_order` end on
+  `created_at desc, key collate "C" desc`, so the creation pages still read them into the page
+  limit, and a page after a position still seeks them from the position. The status, rank and
+  priority orders keep breaking their last tie by key in the database's collation, and their
+  indexes are unchanged.
+time: 2026-12-09T14:59:20Z
+custom:
+    Issue: INFRA-8202

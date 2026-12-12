@@ -39,7 +39,8 @@ var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
 
 // ownerRowTables are the tables whose rows are owners (store.LockOwner): an issue, a document no
 // issue owns, a project. A writer serialises on the owner's advisory lock, and the only row locks
-// on these tables are the write phase's own (ownerRowLockSites).
+// on these tables are ownerRowLockSites': the write phase's own and the boot fill of
+// issue_last_event's.
 var ownerRowTables = []string{"issues", "artifacts", "projects"}
 
 // ownerRowLockSites are the places allowed to lock an owner row, keyed by the file that declares
@@ -48,9 +49,14 @@ var ownerRowTables = []string{"issues", "artifacts", "projects"}
 // `for share` on its parent's row in the write phase, just before inserting the child, when the
 // parent-status rule is on. If the close updates first, the create waits and reads `done`. If
 // the create takes the share lock first, the close waits and sees the new child in its second read.
+// The boot fill of issue_last_event (store's fillIssueLastEventIDsBatch) takes its batch's issue
+// rows `for no key update skip locked` before it writes each one's row of issue_last_event, so it
+// never waits on a row a writer holds, holds the locks only for its short batch transaction, and
+// takes no other owner row's lock after them.
 var ownerRowLockSites = map[string][]string{
-	"internal/dispatch/api/issue_create.go": {"createIssueFrom"},
-	"internal/dispatch/store/ownerlock.go":  {"QueueOwnerRow"},
+	"internal/dispatch/api/issue_create.go":            {"createIssueFrom"},
+	"internal/dispatch/store/issue_last_event_fill.go": {"fillIssueLastEventIDsBatch"},
+	"internal/dispatch/store/ownerlock.go":             {"QueueOwnerRow"},
 }
 
 var (
@@ -67,8 +73,8 @@ var (
 // writer holding the room lock then deadlocks against whoever holds the owner row.
 //
 // The second is the owner lock's: no statement takes any row lock - `for update`, `for no key
-// update`, `for share` or `for key share` - on issues, artifacts or projects, outside the
-// write-phase exceptions (ownerRowLockSites). A writer serialises on its owner's advisory lock
+// update`, `for share` or `for key share` - on issues, artifacts or projects, outside the sites
+// ownerRowLockSites allows. A writer serialises on its owner's advisory lock
 // (store.LockOwner), which assigns no transaction id; a row lock does, so taking one in a
 // transaction's read phase would hold that id across every read. An owner row locked by a
 // writer that skips the advisory lock no longer excludes a reader that takes it. A missed
@@ -148,7 +154,7 @@ func TestNoForUpdateOnOwnerTables(t *testing.T) {
 			strings.Join(ownerLockTables, ", "), strings.Join(forUpdates, "\n\t"))
 	}
 	if len(rowLocks) > 0 {
-		t.Errorf("a row lock on %s is refused outside the two write-phase exceptions (store.QueueOwnerRow and api.createIssueFrom):\n\t%s\n"+
+		t.Errorf("a row lock on %s is refused outside ownerRowLockSites (store.QueueOwnerRow and api.createIssueFrom in the write phase, store.fillIssueLastEventIDsBatch in the boot fill of issue_last_event):\n\t%s\n"+
 			"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) "+
 			"and read the row plainly in the statement after it.",
 			strings.Join(ownerRowTables, ", "), strings.Join(rowLocks, "\n\t"))

@@ -610,6 +610,10 @@ func (stream *gatedStream) SendWait(ctx context.Context, frame any) error {
 
 func (stream *gatedStream) Holds(string) bool { return false }
 
+// Caller is a caller with no credential, which resolves to no viewer: the subscription cuts every
+// issue key an event names, and these streams' events name none above a root.
+func (stream *gatedStream) Caller() model.Actor { return model.Actor{} }
+
 // next is the next frame the subscription sent. Its one bound is the test binary's deadline less
 // testwait's margin.
 func (stream *gatedStream) next(t *testing.T, what string) any {
@@ -1044,7 +1048,9 @@ const liveFixtureEventBody = "**Ship it** on Friday."
 
 // liveFixtureEvent is the event fixtures/live/event.json's frame carries: a comment written on an
 // issue, as the event log reads it back. Its payload stores markdown, so the frame carries the
-// tree of that body as every live event frame carries the trees of the texts it holds.
+// tree of that body as every live event frame carries the trees of the texts it holds, and the
+// issue owns it, so it carries the issue's list fields beside the payload as every event of an
+// issue does.
 func liveFixtureEvent() model.Event {
 	return model.Event{
 		ID:        42,
@@ -1056,6 +1062,9 @@ func liveFixtureEvent() model.Event {
 		Notify:    true,
 		CreatedAt: time.Date(2026, 10, 14, 9, 30, 0, 0, time.UTC),
 		Payload:   json.RawMessage(`{"id":"3f2b1c8e-5a44-4a1e-9c6f-0a1b2c3d4e5f","body":"` + liveFixtureEventBody + `"}`),
+		IssueList: &model.EventIssueList{
+			Status: "todo", Labels: []string{"ui"}, Assignee: new("octocat@example.com"), Parent: model.KnownParent(nil), ResolvedPriority: json.RawMessage("1"), Ancestors: []string{},
+		},
 	}
 }
 

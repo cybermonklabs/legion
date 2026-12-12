@@ -9,9 +9,9 @@ suggestions, artifacts, and durable event history. The Go server in
 
 `AuthGate` requests `GET /auth/whoami` and sends unauthenticated visitors to the
 Google sign-in flow. All application requests are same-origin. React Router serves
-the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
-settings page at `/settings`; TanStack Query and the live socket's events
-feed keep the issue, Inbox, documents, and sidebar current.
+the Inbox at `/`, the Issues list across projects at `/issues`, an issue workspace at
+`/issues/:key/*`, and settings at `/settings`; TanStack Query and live-socket events
+keep the issue, Inbox, documents, sidebar and loaded list pages current.
 
 The desktop shell has a sidebar, issue content, and review margin. Issue content has Spec,
 Conversation, Children, Artifacts, and Activity tabs; the Conversation lists one card per
@@ -46,6 +46,27 @@ too: the refresh scheduler judges a failed fetch's check on what the failure lea
 a first load is no data, so the event's own check decides by the read's address.
 It also refreshes the issue's coverage, results and decisions, whose links depend on indexed
 blocks.
+
+## Issues across projects
+
+`/issues` lists issues from the projects the reader can see.
+Mine, Triage, Pinned and All select the view.
+The address also holds the project, status, priority, label and assignee filters, grouping and order.
+The server applies them before returning each bounded page and its exact total.
+The list uses the total only to decide whether another page follows.
+
+Roots only includes an issue whose parent the reader cannot see.
+Parent selects either Direct children or the Whole subtree, without passing through a hidden issue.
+Choosing Roots only clears Parent, and choosing Parent clears Roots only.
+Label and assignee options come from loaded rows and the selected address values.
+
+In board order, drag a row or focus it and press `Shift+J` or `Shift+K` to move it.
+The move names the shown neighbours in the one order across projects.
+A grouped move stays inside its group.
+Other orders disable rank moves.
+Each project's board keeps that project's relative order.
+
+The browser checks and fixture-capture commands are documented in `e2e/README.md`.
 
 ## Code in Markdown
 
@@ -135,10 +156,13 @@ Open exactly the printed `127.0.0.1` origin: `localhost` is another `Host`, and 
 it (`421 HOST_MISMATCH`). Ctrl-C stops every process it started, and so does a failure at any
 step; the database's container stays.
 
-Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given: it must be a single
-`postgres://` URL whose host (its `host` query parameter when it has one, as for libpq) is
-`127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory, and it is emptied and reseeded on
-every start. Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
+Its inputs are the harness's own. `DATABASE_URL`, when set, is used as given.
+It must be a single `postgres://` URL.
+Every host in its `host` query parameters, or the URL's host when none exist, must be
+`127.0.0.1`, `localhost`, `[::1]` or a Unix socket directory.
+An empty host selects libpq's default socket.
+The command empties and reseeds the database on every start.
+Unset, the command runs `packages/envoy/scripts/dev-postgres.sh`, which creates,
 starts or reuses the `dispatch-pg` container, and creates database `dispatch_local` in it once.
 That script runs the container from its pinned image, pgvector on PostgreSQL 18, the version
 Dispatch's tests and dev databases run; Dispatch's migrations need its `vector` extension. They

@@ -157,6 +157,45 @@ export const issueFields = {
 export const IssueSchema = z.strictObject(issueFields).readonly();
 
 /**
+ * The list fields of the issue an event belongs to, as the event's write left them: the event
+ * envelope's `issue_list` (`DispatchEvent`), on every event an issue owns. Dispatch reads them in
+ * the statement that appends the event, so an event of a status, a label or an assignee write
+ * carries what it wrote, and every other event of the issue, a comment, a message or an ask among
+ * them, what the issue stood at. A list tests an issue it holds no row of against
+ * its view and its filters by them, with no read. They carry no project, which the envelope's
+ * `project` names, and no pin, which is one reader's own and goes on no event every reader is
+ * sent. The reading is tolerant: a field a later Dispatch adds is dropped.
+ */
+export const DispatchEventIssueListSchema = z
+  .object({
+    status: issueFields.status,
+    labels: issueFields.labels,
+    assignee: issueFields.assignee,
+    /** The issue's own parent as its row stood when the event was appended: its key, or null for
+     *  a known root. Absent means unknown, never a root: an event a Dispatch release before the
+     *  member wrote carries none, and so does one such a release writes while a newer one rolls
+     *  out. A reader of an event whose parent it may not read gets null. */
+    parent: issueFields.parent.optional(),
+    /** The priority the issue resolves to, as Dispatch's stored copy of it held it when the event
+     *  was written: its own priority, else that of the nearest issue above it that has one, and
+     *  null where it resolves none. Absent where Dispatch could not know it then: an event of a
+     *  transaction that moved a priority or a parent, whose stored copy moves at its commit, and
+     *  an event of an issue with no stored copy yet, as one its own transaction created. A reader
+     *  takes an absent priority as unknown, never as none. */
+    resolved_priority: issueFields.resolved_priority,
+    /** The stored keys above the issue, nearest first (parent first), up to the root or 32
+     *  links. [] is a known root chain. Absent means unknown: the write batch changed a priority
+     *  or parent, the issue has no stored resolved row, or that row's ancestry is not filled yet.
+     *  The append reads this in the same by-key lookup as resolved_priority, with no chain walk.
+     *  A reader gets the chain ending before the first issue it may not read, so that issue and
+     *  every one above it are left out. */
+    ancestors: z.array(z.string()).optional(),
+  })
+  .readonly();
+
+export type DispatchEventIssueList = z.output<typeof DispatchEventIssueListSchema>;
+
+/**
  * Whether an issue's route reaches a running session right now: `live` when a live session
  * holds the role or the routed session is live, `no_holder` when nobody live holds the role (it
  * is unclaimed or its holder's session lapsed) or the session is not live, `unknown` when the

@@ -35,19 +35,21 @@ import type {
   DecisionKeptEventPayload,
   DocumentRetiredEventPayload,
 } from "./dispatch-api-documents";
-import type {
-  CheckResultEventPayload,
-  CheckResultRetractedEventPayload,
-  ChildEventPayload,
-  ChildStatusEventPayload,
-  DeployRecordedEventPayload,
-  IssueClaimEventPayload,
-  IssueDeployedEventPayload,
-  IssueEventPayload,
-  IssuePullRequestAttributionEventPayload,
-  IssuePullRequestClosedEventPayload,
-  IssueReleasedEventPayload,
-  IssueRoleHoldersChangedEventPayload,
+import {
+  type CheckResultEventPayload,
+  type CheckResultRetractedEventPayload,
+  type ChildEventPayload,
+  type ChildStatusEventPayload,
+  type DeployRecordedEventPayload,
+  type DispatchEventIssueList,
+  DispatchEventIssueListSchema,
+  type IssueClaimEventPayload,
+  type IssueDeployedEventPayload,
+  type IssueEventPayload,
+  type IssuePullRequestAttributionEventPayload,
+  type IssuePullRequestClosedEventPayload,
+  type IssueReleasedEventPayload,
+  type IssueRoleHoldersChangedEventPayload,
 } from "./dispatch-api-issues";
 import type {
   MessageAcceptedEventPayload,
@@ -112,6 +114,12 @@ interface DispatchEventBase {
    *  published copy's `quiet` instead (`PublishedDispatchEvent`). */
   readonly notify: boolean;
   readonly created_at: string;
+  /** The list fields of the issue the event belongs to, as the event's write left them
+   *  (`DispatchEventIssueList`), including its parent and known nearest-first ancestors, each
+   *  cut for the reader it is sent to. Present on every event an issue owns, whatever its type.
+   *  Absent from an event no issue owns and from one written before the member existed. A missing
+   *  parent or missing ancestry means unknown, never a root. */
+  readonly issue_list?: DispatchEventIssueList;
   /** The display tree of every stored text the payload carries, keyed by that text's path in
    *  this envelope (`payload.body`, `payload.options.0.label`). It rides beside the payload, so
    *  each payload keeps the shape its readers know. Absent unless the request sent
@@ -452,6 +460,7 @@ export type PublishedDispatchEvent = DispatchEvent & { readonly quiet?: boolean 
  */
 export const DispatchEventSchema = z.object({
   issue_key: z.string().nullable(),
+  issue_list: DispatchEventIssueListSchema.optional(),
   artifact_id: z.string().nullish(),
   project: z.string().optional(),
   type: z.string(),

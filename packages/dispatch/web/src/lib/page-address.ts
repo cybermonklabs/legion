@@ -21,11 +21,12 @@ import {
  *
  * Every page keeps its own parameter names - the Inbox's `?assignee=`, the project's `?label=`,
  * the Agents page's `?machine=`, the Delivery page's facets, the priorities page's `?p.sort=` -
- * but the pages this module serves do not reach for the address themselves. In the eight
+ * but the pages this module serves do not reach for the address themselves. In the nine
  * features `components/one-definition.test.ts` names in `ADDRESS_FEATURES` - `agents`,
- * `architecture`, `artifacts`, `delivery`, `inbox`, `priorities`, `project` and `search` - that
- * test refuses `useSearchParams`, `useLocation`, React Router's own `<Navigate>` (a page there
- * redirects through `AddressRedirect`), a hand-built `URLSearchParams`, a `navigate` or a
+ * `architecture`, `artifacts`, `delivery`, `inbox`, `issues-list`, `priorities`, `project` and
+ * `search` - that test refuses `useSearchParams`, `useLocation`, React Router's own
+ * `<Navigate>` (a page there redirects through `AddressRedirect`), a hand-built
+ * `URLSearchParams`, a `navigate` or a
  * `<Link>` to a query of the page's own, the browser's own location (`window.location`, the bare
  * `location` and its other names), and `history.pushState` or `history.replaceState`, so for
  * those pages the address is read and written here alone and there is one rule for how a
@@ -45,9 +46,10 @@ import {
  *   a reader who picks four facets and then presses Back expects to leave the page, not to walk
  *   back through four picks, and a reader typing in a search box would otherwise push one entry
  *   per letter. Every write below passes `{ replace: true }`. The one way to push an entry is
- *   `useAddressNavigate`'s explicit `{ replace: false }`, for a move that has always pushed:
- *   picking an artifact's version, so Back returns to the version the reader came from, the
- *   move off a document the reader has just removed, taking off the List's chip of the issues a
+ *   `useAddressNavigate`'s explicit `{ replace: false }`, for a change the reader must retrace:
+ *   each control change of the Issues list; picking an artifact's version, so Back returns to
+ *   the version the reader came from; the move off a document the reader has just removed;
+ *   taking off the List's chip of the issues a
  *   link names (`only=`), so Back gives that narrowing back, taking off the Inbox's agent chip,
  *   so Back gives the agent's asks back, and the Architecture page's move to another component,
  *   by a key or a link, so Back returns to the level the reader came from (its change of
@@ -197,7 +199,7 @@ export interface AddressRedirectProps {
  * whole id a short one stood for. Like every write here that does not ask to push, it replaces
  * the history entry, so Back leaves for the page the reader came from instead of returning to an
  * address that only sends them on again. It is React Router's `<Navigate>`, which no page of the
- * eight features draws for itself.
+ * nine features draws for itself.
  */
 export function AddressRedirect({ keepQuery = false, to }: AddressRedirectProps): ReactElement {
   const { search } = usePageAddress();

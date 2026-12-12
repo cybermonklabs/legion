@@ -8,11 +8,24 @@ import type {
 } from "@tanstack/react-table";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import {
+  type CSSProperties,
+  createRef,
+  type ReactNode,
+  type RefObject,
+  useLayoutEffect,
+  useState,
+} from "react";
 import { MOUSE_CSS, SIZE_CSS, sizeUnder } from "../__tests__/control-size";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { openList, optionNames, rows as optionsOf, pickNamed } from "../__tests__/list-picks";
-import { endWindowScroll, watchScrolls } from "../__tests__/scroll-box";
+import {
+  endWindowScroll,
+  installResizeObserver,
+  scrollBoxTo,
+  watchScrolls,
+} from "../__tests__/scroll-box";
+import { sortableRowPlace } from "../features/issues-list/list-moves";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { useKeymapScope } from "../features/shell/keymap";
 import { selectedCardBg } from "../theme/classes";
@@ -22,6 +35,7 @@ import {
   DataTable,
   DataTableCells,
   DataTableGroupRow,
+  type DataTableModel,
   type DataTableNames,
   type DataTableProps,
   HAND_OFF_CONTAINER_ATTRIBUTE,
@@ -1161,15 +1175,6 @@ function manyDeploys(count: number): Deploy[] {
   }));
 }
 
-/** The scroll a browser makes and reports: happy-dom scrolls no box, so the test moves it and
- *  fires the event the virtualizer reads its window from. */
-function scrollBoxTo(box: HTMLElement, top: number): void {
-  act(() => {
-    box.scrollTop = top;
-    box.dispatchEvent(new Event("scroll"));
-  });
-}
-
 /** The place each drawn line of `table` says it holds among the table's rows. */
 const places = (table: HTMLElement) =>
   [...table.querySelectorAll("tbody tr[data-index]")].map((line) =>
@@ -1301,4 +1306,468 @@ test("a nearest-edge hand-off waits for an undrawn row and places its measured c
   expect(target.getBoundingClientRect().bottom).toBe(600);
   await endWindowScroll();
   expect(box.scrollTop).toBe(1603);
+});
+
+/** The style a drag leaves on a sortable row it translates by `y` px, as a browser computes it:
+ *  `SortableListRow`'s `translate3d` reads back as this `matrix`, and every box has a computed
+ *  origin, where happy-dom computes either only from the style it is given. */
+function translatedBy(y: number): CSSProperties {
+  return { transform: `matrix(1, 0, 0, 1, 0, ${y})`, transformOrigin: "0px 0px" };
+}
+
+/** A server-ordered caller deliberately keeping client sort, filter, grouping and page state:
+ *  none of them may change the rows the server answered. */
+function ServerDeploys({
+  rows = DEPLOYS,
+  group,
+  hasMore = false,
+  modelRef,
+  onNearEnd,
+  translations,
+  viewKey = "server",
+}: {
+  rows?: Deploy[];
+  group?: (row: Deploy) => { value: string; label: string };
+  hasMore?: boolean;
+  modelRef?: RefObject<DataTableModel<Deploy> | null>;
+  onNearEnd?: () => void;
+  /** Draws each row as the Issues list draws a sortable one, marked as `SortableListRow` marks
+   *  it and with a control inside it, painted by its own value here in px as a drag translates
+   *  it (`translatedBy`), and keeps the reader's place as that list does (`sortableRowPlace`). */
+  translations?: ReadonlyMap<string, number>;
+  viewKey?: string;
+}): ReactNode {
+  const layout = useTableLayout("server-deploys", LAYOUT_COLUMNS);
+  const model = useDataTable({
+    columns: COLUMNS,
+    getRowId: (row: Deploy) => row.id,
+    layout,
+    names: DEPLOY_NAMES,
+    onColumnFiltersChange: () => {},
+    onGlobalFilterChange: () => {},
+    onGroupingChange: () => {},
+    onPaginationChange: () => {},
+    onSortingChange: () => {},
+    rowHeight: LINE_PX,
+    rows,
+    serverOrder: { group },
+    state: {
+      columnFilters: [{ id: "service", value: "no service matches this" }],
+      globalFilter: "no row matches this",
+      grouping: ["region"],
+      pagination: { pageIndex: 3, pageSize: 1 },
+      sorting: [{ id: "minutes", desc: true }],
+    },
+    viewKey,
+  });
+  useLayoutEffect(() => {
+    if (modelRef !== undefined) modelRef.current = model;
+  });
+  return (
+    <DataTable
+      empty="No server deploys."
+      filterCounts={NO_COUNTS}
+      hasMore={hasMore}
+      label="Server deploys"
+      model={model}
+      noun={DEPLOY_NOUN}
+      onNearEnd={onNearEnd}
+      onOpenFilterChange={() => {}}
+      openFilter={undefined}
+      placeRect={translations === undefined ? undefined : sortableRowPlace}
+      renderGroup={({ entry: { row }, index, measure }) => (
+        <DataTableGroupRow
+          columns={COLUMNS.length}
+          expanded={row.getIsExpanded()}
+          heading={String(row.groupingValue)}
+          index={index}
+          label="Client group"
+          measure={measure}
+          onToggle={row.getToggleExpandedHandler()}
+          width={300}
+        />
+      )}
+      renderRow={({ row, index, measure }) => {
+        if (translations === undefined) {
+          return (
+            <tr data-deploy-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
+              <DataTableCells row={row} />
+            </tr>
+          );
+        }
+        const by = translations.get(row.id);
+        return (
+          <tr
+            data-deploy-row={row.id}
+            data-index={index}
+            data-list-drag-handle={row.id}
+            ref={measure}
+            style={by === undefined ? undefined : translatedBy(by)}
+            tabIndex={-1}
+          >
+            <DataTableCells row={row} trailing={<button type="button">Open {row.id}</button>} />
+          </tr>
+        );
+      }}
+      scrollTestId="server-deploys-scroll"
+    />
+  );
+}
+
+/**
+ * Lays `ServerDeploys`' box out as a browser would, which happy-dom does not: the box 600 px tall
+ * at the window's top, its header 60 px, and under the header each drawn line after the spacer
+ * above it, at its height in `heights` by its `data-index`, else `LINE_PX`, as far up as the box
+ * is scrolled. An element inside a line takes the line's box. A line's own translation
+ * (`translatedBy`) paints it, and what it holds, that far from where it is laid out. A point of
+ * the window names the row painted there.
+ */
+function layOutServerDeploys(heights: ReadonlyMap<number, number>): void {
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.matches("[data-testid='server-deploys-scroll']")) {
+      return new DOMRect(0, 0, 1000, 600);
+    }
+    if (this.matches("thead, th")) return new DOMRect(0, 0, 100, 60);
+    const row = this.closest<HTMLTableRowElement>("tr[data-index]");
+    if (row === null) return new DOMRect(0, 0, 100, 40);
+    const box = row.closest<HTMLElement>("[data-testid='server-deploys-scroll']");
+    let top = 60 - (box?.scrollTop ?? 0);
+    for (const line of row.parentElement?.children ?? []) {
+      if (line === row) break;
+      const index = line.getAttribute("data-index");
+      top +=
+        index === null
+          ? Number.parseFloat((line as HTMLElement).style.height) || 0
+          : (heights.get(Number(index)) ?? LINE_PX);
+    }
+    const painted = Number(/, (-?[\d.]+)\)$/.exec(row.style.transform)?.[1] ?? 0);
+    return new DOMRect(0, top + painted, 100, heights.get(Number(row.dataset.index)) ?? LINE_PX);
+  });
+  restores.push(() => rect.mockRestore());
+  // Hit-testing follows the same variable-height geometry when content moves under the pointer.
+  const point = spyOn(document, "elementFromPoint").mockImplementation((x, y) => {
+    const box = document.querySelector("[data-testid='server-deploys-scroll']");
+    if (box === null) return null;
+    const view = box.getBoundingClientRect();
+    if (x < view.left || x >= view.right || y < view.top || y >= view.bottom) return null;
+    for (const row of box.querySelectorAll("[data-deploy-row]")) {
+      const at = row.getBoundingClientRect();
+      if (x >= at.left && x < at.right && y >= at.top && y < at.bottom) return row;
+    }
+    return null;
+  });
+  restores.push(() => point.mockRestore());
+}
+
+/**
+ * Draws `ServerDeploys` over 100 deploys, translated as `translations` says, laid out as a
+ * browser would (`linesTall`, `layOutServerDeploys`) with each row at its height in `heights`,
+ * its box as tall as what it holds and moved by `scrollTo` as a browser moves it, its observers
+ * told of a change when a row says so (`installResizeObserver`), and scrolled 1,200 px down.
+ */
+function drawHeldServerDeploys(translations?: ReadonlyMap<string, number>) {
+  const sizes = installResizeObserver();
+  restores.push(sizes.restore);
+  linesTall(600);
+  const heights = new Map<number, number>();
+  layOutServerDeploys(heights);
+  const modelRef = createRef<DataTableModel<Deploy>>();
+  const deploys = manyDeploys(100);
+  const view = draw(
+    <ServerDeploys modelRef={modelRef} rows={deploys} translations={translations} />
+  );
+  const virtualizer = modelRef.current?.virtualizer;
+  if (virtualizer === undefined) throw new Error("table model missing");
+  const box = screen.getByTestId("server-deploys-scroll");
+  Object.defineProperty(box, "scrollHeight", {
+    configurable: true,
+    get: () => 60 + deploys.length * LINE_PX + heights.size * LINE_PX,
+  });
+  const scroll = spyOn(box, "scrollTo").mockImplementation((options) => {
+    if (typeof options === "object" && options.top !== undefined) box.scrollTop = options.top;
+  });
+  restores.push(() => scroll.mockRestore());
+  scrollBoxTo(box, 1200);
+  return { box, deploys, heights, modelRef, sizes, view, virtualizer };
+}
+
+test("a place survives stationary pointer boundary events, and a reader who leaves it gets normal resize compensation", async () => {
+  // happy-dom lays out no table: these row heights and the rendered spacers define its geometry.
+  // The browser regression exercises the real layout and ResizeObserver delivery.
+  const { box, deploys, heights, modelRef, sizes, view, virtualizer } = drawHeldServerDeploys();
+  const user = userEvent.setup();
+  const row = screen.getByRole("row", { name: /\bd35\b/ });
+  const root = row.closest("table")?.parentElement;
+  if (root == null) throw new Error("anchor root missing");
+  const top = row.getBoundingClientRect().top;
+  await user.pointer({ coords: { clientX: 10, clientY: top + 5 }, target: row });
+  expect(document.querySelector('[data-deploy-row="d21"]')).not.toBeNull();
+  heights.set(20, 80);
+  sizes.resize(root);
+  expect(box.scrollTop).toBe(1240);
+  expect(row.getBoundingClientRect().top).toBe(top);
+  scrollBoxTo(box, box.scrollTop);
+
+  // unhover changes only the target, retaining the same coordinates. Such boundary events
+  // also occur when content moves under a resting pointer, and must not discard its place.
+  await user.unhover(row);
+  heights.set(21, 80);
+  sizes.resize(root);
+  expect(box.scrollTop).toBe(1280);
+  expect(row.getBoundingClientRect().top).toBe(top);
+  expect(screen.getByRole("row", { name: /\bd35\b/ })).toBe(row);
+  scrollBoxTo(box, box.scrollTop);
+
+  // The reader really moves onto the row and away to another point. No focus or host keeps
+  // a place now, so the virtualizer must compensate an above-fold measurement itself.
+  await user.pointer({ coords: { clientX: 20, clientY: top + 5 }, target: row });
+  await user.pointer({ coords: { clientX: 1100, clientY: 0 }, target: document.body });
+  heights.set(22, 80);
+  act(() => virtualizer.resizeItem(22, 80));
+  expect(box.scrollTop).toBe(1320);
+  expect(row.getBoundingClientRect().top).toBe(top);
+  expect(screen.getByRole("row", { name: /\bd35\b/ })).toBe(row);
+  scrollBoxTo(box, box.scrollTop);
+
+  view.rerender(<ServerDeploys modelRef={modelRef} rows={deploys} viewKey="another-view" />);
+  expect(box.scrollTop).toBe(0);
+  scrollBoxTo(box, 0);
+  await endWindowScroll();
+});
+
+test("sortable translations do not scroll a held place, but real growth still does", async () => {
+  // happy-dom lays out and paints no table: the row heights, the rendered spacers and each row's
+  // translation define its geometry (`layOutServerDeploys`). A drag's translation moves no row in
+  // the layout, so no step below scrolls the box but d21's growth, by exactly that growth, once.
+  const held = drawHeldServerDeploys(new Map());
+  const { box, deploys, heights, modelRef, sizes, view, virtualizer } = held;
+  const user = userEvent.setup();
+  const sortable = (translations: ReadonlyMap<string, number>) => (
+    <ServerDeploys modelRef={modelRef} rows={deploys} translations={translations} />
+  );
+  const line = (id: string): HTMLElement => {
+    const drawn = box.querySelector<HTMLElement>(`[data-deploy-row="${id}"]`);
+    if (drawn === null) throw new Error(`${id} is not drawn`);
+    return drawn;
+  };
+  const carried = line("d35");
+  const root = carried.closest("table")?.parentElement;
+  if (root == null) throw new Error("anchor root missing");
+  // d35, then d36 and d37 under it, each LINE_PX tall, as laid out before any drag.
+  const top = carried.getBoundingClientRect().top;
+  await user.pointer({ coords: { clientX: 10, clientY: top + 5 }, target: carried });
+
+  // The held row is carried two rows down and the two under it move up into its place, in a
+  // commit of the table's own.
+  view.rerender(
+    sortable(
+      new Map([
+        ["d35", 80],
+        ["d36", -40],
+        ["d37", -40],
+      ])
+    )
+  );
+  expect(carried.getBoundingClientRect().top).toBe(top + 80);
+  expect(box.scrollTop).toBe(1200);
+  // Told of a change again and again while nothing is laid out anew, the anchor moves nothing.
+  sizes.resize(root);
+  sizes.resize(root);
+  expect(box.scrollTop).toBe(1200);
+  // The drag's own commit carries the row further, which no commit of the table's sees.
+  Object.assign(carried.style, translatedBy(100));
+  sizes.resize(root);
+  expect(carried.getBoundingClientRect().top).toBe(top + 100);
+  expect(box.scrollTop).toBe(1200);
+
+  // The hand moves onto the neighbour moved aside, d36, painted where the held row was laid out:
+  // its place is where d36 is laid out.
+  const neighbour = line("d36");
+  expect(neighbour.getBoundingClientRect().top).toBe(top);
+  await user.pointer({ coords: { clientX: 20, clientY: top + 5 }, target: neighbour });
+  expect(box.scrollTop).toBe(1200);
+  view.rerender(
+    sortable(
+      new Map([
+        ["d35", 120],
+        ["d36", -20],
+        ["d37", -40],
+        ["d38", -40],
+      ])
+    )
+  );
+  expect(neighbour.getBoundingClientRect().top).toBe(top + 20);
+  expect(box.scrollTop).toBe(1200);
+  sizes.resize(root);
+  expect(box.scrollTop).toBe(1200);
+
+  // The focus moves to a control of d37 while d37 is painted a row up: the place is that
+  // control's, where its row is laid out.
+  const control = within(line("d37")).getByRole("button", { name: "Open d37" });
+  act(() => control.focus());
+  expect(control).toHaveFocus();
+  expect(control.getBoundingClientRect().top).toBe(top + 40);
+  expect(box.scrollTop).toBe(1200);
+  view.rerender(
+    sortable(
+      new Map([
+        ["d35", 120],
+        ["d36", -20],
+        ["d37", -20],
+        ["d38", -40],
+      ])
+    )
+  );
+  expect(control.getBoundingClientRect().top).toBe(top + 60);
+  expect(box.scrollTop).toBe(1200);
+  Object.assign(line("d37").style, translatedBy(-10));
+  sizes.resize(root);
+  sizes.resize(root);
+  expect(control.getBoundingClientRect().top).toBe(top + 70);
+  expect(box.scrollTop).toBe(1200);
+
+  // d21, above every row the drag paints, grows by a row while the drag lasts: real layout,
+  // made up for once and by exactly its growth, the control left where the reader saw it.
+  expect(document.querySelector('[data-deploy-row="d21"]')).not.toBeNull();
+  heights.set(20, 80);
+  sizes.resize(root);
+  expect(box.scrollTop).toBe(1240);
+  expect(control.getBoundingClientRect().top).toBe(top + 70);
+  scrollBoxTo(box, box.scrollTop);
+  sizes.resize(root);
+  sizes.resize(root);
+  expect(box.scrollTop).toBe(1240);
+  expect(control.getBoundingClientRect().top).toBe(top + 70);
+  // The window drawn at the corrected offset is one run of rows, each the height it is laid out
+  // at, d21's growth among them, each starting where the one before it ends, under a spacer as
+  // tall as the rows above them.
+  const items = virtualizer.getVirtualItems();
+  const drawn = [...box.querySelectorAll<HTMLElement>("tbody tr[data-index]")];
+  expect(drawn.map((each) => Number(each.dataset.index))).toEqual(items.map((item) => item.index));
+  expect(items.map((item) => item.index)).toContain(20);
+  for (const [at, item] of items.entries()) {
+    expect(item.size).toBe(heights.get(item.index) ?? LINE_PX);
+    if (at > 0) {
+      expect(item.index).toBe((items[at - 1]?.index ?? Number.NaN) + 1);
+      expect(item.start).toBe(items[at - 1]?.end ?? Number.NaN);
+    }
+  }
+  const spacer = box.querySelector<HTMLElement>("tbody tr[aria-hidden]");
+  expect(Number.parseFloat(spacer?.style.height ?? "")).toBe(items[0]?.start ?? Number.NaN);
+
+  // The drop's transitions end and no row is translated: the rows are painted where they are
+  // laid out, and nothing is made up for.
+  view.rerender(sortable(new Map()));
+  expect(control.getBoundingClientRect().top).toBe(top + 80);
+  expect(control).toHaveFocus();
+  expect(box.scrollTop).toBe(1240);
+  sizes.resize(root);
+  expect(box.scrollTop).toBe(1240);
+  await endWindowScroll();
+});
+
+test("server order leaves sorting, filtering, grouping and paging to the server", async () => {
+  draw(<ServerDeploys />);
+  const table = await screen.findByRole("table", { name: "Server deploys" });
+  expect(listed(table)).toEqual(["d1", "d2", "d3"]);
+  expect(table.querySelectorAll("[data-list-group]")).toHaveLength(0);
+});
+
+test("server groups appear only at neighbouring value changes, with their name and no count", async () => {
+  const [first, second, third] = DEPLOYS;
+  if (first === undefined || second === undefined || third === undefined) throw new Error("seed");
+  draw(
+    <ServerDeploys
+      group={(row) => ({ value: row.region, label: row.region === "eu" ? "Europe" : "America" })}
+      rows={[first, third, second, { ...first, id: "d4" }]}
+    />
+  );
+  const table = await screen.findByRole("table", { name: "Server deploys" });
+  const lines = [...table.querySelectorAll("tbody tr[data-index]")];
+  expect(
+    lines.map((row) => row.getAttribute("data-list-group") ?? row.getAttribute("data-deploy-row"))
+  ).toEqual(["eu", "d1", "d3", "us", "d2", "eu", "d4"]);
+  const groups = [...table.querySelectorAll("[data-list-group]")];
+  expect(groups.map((row) => row.textContent)).toEqual(["Europe", "America", "Europe"]);
+  for (const group of groups) expect(group.querySelector("button")).toBeNull();
+});
+
+test("near-end reads once per row count from the visible range, not its overscan, and again after growth", async () => {
+  linesTall(600);
+  let reads = 0;
+  const onNearEnd = () => {
+    reads += 1;
+  };
+  const view = draw(<ServerDeploys hasMore onNearEnd={onNearEnd} rows={manyDeploys(60)} />);
+  const box = screen.getByTestId("server-deploys-scroll");
+  expect(reads).toBe(0);
+  scrollBoxTo(box, 800);
+  await endWindowScroll();
+  expect(reads).toBe(0);
+  scrollBoxTo(box, 1200);
+  await endWindowScroll();
+  expect(reads).toBe(1);
+  view.rerender(<ServerDeploys hasMore onNearEnd={onNearEnd} rows={manyDeploys(60)} />);
+  scrollBoxTo(box, 0);
+  scrollBoxTo(box, 1200);
+  await endWindowScroll();
+  expect(reads).toBe(1);
+  view.rerender(<ServerDeploys hasMore onNearEnd={onNearEnd} rows={manyDeploys(70)} />);
+  expect(reads).toBe(1);
+  scrollBoxTo(box, 2000);
+  await endWindowScroll();
+  expect(reads).toBe(2);
+  view.rerender(<ServerDeploys onNearEnd={onNearEnd} rows={manyDeploys(80)} />);
+  scrollBoxTo(box, 3200);
+  await endWindowScroll();
+  expect(reads).toBe(2);
+});
+
+test("near-end reads nothing for an empty list or when no more rows follow", async () => {
+  let reads = 0;
+  const onNearEnd = () => {
+    reads += 1;
+  };
+  const view = draw(<ServerDeploys hasMore onNearEnd={onNearEnd} rows={[]} />);
+  expect(reads).toBe(0);
+  view.rerender(<ServerDeploys onNearEnd={onNearEnd} />);
+  expect(reads).toBe(0);
+});
+
+test("j and k cross server headings without focusing them or stopping twice on a row", async () => {
+  const user = userEvent.setup();
+  draw(
+    <KeymapProvider>
+      <Scope />
+      <ServerDeploys group={(row) => ({ value: row.region, label: row.region })} />
+    </KeymapProvider>
+  );
+  const table = await screen.findByRole("table", { name: "Server deploys" });
+  const row = (key: string) => table.querySelector(`[data-deploy-row="${key}"]`);
+  await user.keyboard("j");
+  expect(row("d1")).toHaveFocus();
+  await user.keyboard("j");
+  expect(row("d2")).toHaveFocus();
+  await user.keyboard("j");
+  expect(row("d3")).toHaveFocus();
+  await user.keyboard("k");
+  expect(row("d2")).toHaveFocus();
+  for (const heading of table.querySelectorAll("[data-list-group]")) {
+    expect(heading).not.toHaveAttribute("tabindex");
+  }
+});
+
+test("near-end starts afresh for another view even when its first page has the same row count", () => {
+  let reads = 0;
+  const onNearEnd = () => {
+    reads += 1;
+  };
+  const view = draw(<ServerDeploys hasMore onNearEnd={onNearEnd} />);
+  expect(reads).toBe(1);
+  view.rerender(<ServerDeploys hasMore onNearEnd={onNearEnd} />);
+  expect(reads).toBe(1);
+  view.rerender(<ServerDeploys hasMore onNearEnd={onNearEnd} viewKey="another" />);
+  expect(reads).toBe(2);
 });

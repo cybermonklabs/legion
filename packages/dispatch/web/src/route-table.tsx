@@ -41,6 +41,8 @@ export const ROUTE_LOADERS = {
     import("./features/artifacts/AgentArtifactPage").then((module) => module.AgentArtifactPage),
   machines: () => import("./features/machines/MachinesPage").then((module) => module.MachinesPage),
   machine: () => import("./features/machines/MachinePage").then((module) => module.MachinePage),
+  issues: () =>
+    import("./features/issues-list/IssuesListPage").then((module) => module.IssuesListPage),
   issue: () => import("./features/issue-page/IssuePage").then((module) => module.IssuePage),
   priorities: () =>
     import("./features/priorities/PrioritiesPage").then((module) => module.PrioritiesPage),

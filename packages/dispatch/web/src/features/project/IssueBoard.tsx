@@ -3,12 +3,8 @@ import {
   closestCorners,
   DndContext,
   type DragEndEvent,
-  MouseSensor,
   pointerWithin,
-  TouchSensor,
   useDroppable,
-  useSensor,
-  useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -82,6 +78,7 @@ import {
 } from "./board-model";
 import { useBoardMoves } from "./board-moves";
 import { CollapsedColumn } from "./CollapsedColumn";
+import { useDragSensors, useDropClickGuard } from "./drag-gesture";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";
 import { LabelsGroup, OpenedLabelsContext } from "./LabelsGroup";
@@ -455,54 +452,17 @@ export function IssueBoard({
     [matches, userState.data]
   );
   const { error, moveCard, moveCardToLane, question } = useBoardMoves(project, labels, isVisible);
-  const sensors = useSensors(
-    useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
-    useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
-  );
+  const sensors = useDragSensors();
   // While a card is in flight the scroller must not snap: dnd-kit auto-scrolls the board when
   // the pointer nears an edge, and with mandatory snapping every scroll tick jumps a whole
   // column, so one drag near the edge flies to the far end. Snapping is for finger swipes at
   // rest, so it is switched off from lift to drop.
   const [dragging, setDragging] = useState(false);
-  // The click that trails a drop (mouseup or touchend on the card) is stopped by dnd-kit before
-  // React sees it, which is enough for buttons but not for the title link: the browser's own
-  // navigation still runs and reloads the app on the issue page. The drop itself marks that
-  // click as the drag's, rather than a window of milliseconds after it: the browser fires the
-  // click in the gesture that was dropped, however long a busy main thread takes to deliver it,
-  // and a window that has lapsed by then lets the drop navigate away from the board. The mark is
-  // spent by the first click after the drop, and the press that begins the next gesture - of a
-  // pointer or of a key, since `o` and Enter open the focused card by clicking its link - drops
-  // it, so a drop that draws no click of its own (a touch drag, a drag the browser cancels)
-  // never swallows a later one. Only the board's own clicks are cancelled - a link elsewhere on
-  // the page must keep working meanwhile.
+  // The click that trails a drop on a card, whose title link would otherwise reload the app on
+  // the issue page, is the drag's (`useDropClickGuard`); only the board's own clicks are
+  // cancelled.
   const boardRef = useRef<HTMLElement>(null);
-  const clickBelongsToDrop = useRef(false);
-  useEffect(() => {
-    // `capture: true` on `window` is load-bearing, not decoration: the keymap listens for keys on
-    // window's bubble phase (`shell/KeymapProvider.tsx`), and `o` and Enter open the focused card
-    // by clicking its link, so this has to have dropped the mark before that key is acted on. In
-    // the bubble phase it would run after the click it is meant to let through.
-    const forgetDrop = () => {
-      clickBelongsToDrop.current = false;
-    };
-    const cancelTrailingClick = (event: MouseEvent) => {
-      if (!clickBelongsToDrop.current) {
-        return;
-      }
-      clickBelongsToDrop.current = false;
-      if (event.target instanceof Node && boardRef.current?.contains(event.target)) {
-        event.preventDefault();
-      }
-    };
-    window.addEventListener("keydown", forgetDrop, { capture: true });
-    window.addEventListener("pointerdown", forgetDrop, { capture: true });
-    window.addEventListener("click", cancelTrailingClick, { capture: true });
-    return () => {
-      window.removeEventListener("keydown", forgetDrop, { capture: true });
-      window.removeEventListener("pointerdown", forgetDrop, { capture: true });
-      window.removeEventListener("click", cancelTrailingClick, { capture: true });
-    };
-  }, []);
+  const markDropClick = useDropClickGuard(boardRef);
   // The title link is both the hover-card trigger and part of the whole-card drag activator, and
   // the click that would dismiss an open card after the drop is the one swallowed above - so a
   // lift closes the card (open or still pending) itself. The lift marks the gesture's click as
@@ -510,12 +470,12 @@ export function IssueBoard({
   // flick fast enough to release before that commit - which a stalled main thread makes of any
   // flick - ends with no drop event at all, and the mark has to be there already.
   const liftCard = () => {
-    clickBelongsToDrop.current = true;
+    markDropClick();
     closeRefPreview();
     setDragging(true);
   };
   const landCard = () => {
-    clickBelongsToDrop.current = true;
+    markDropClick();
     setDragging(false);
   };
   const columns = useMemo(

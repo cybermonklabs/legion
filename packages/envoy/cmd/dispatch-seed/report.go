@@ -124,7 +124,7 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 			union all
 			select i.key, c.depth + 1 from issues i join chain c on i.parent_key = c.key)
 			select 'depth ' || depth || '=' || count(*) from chain group by depth order by depth`},
-		{"children per parent", `select 'max=' || max(children) || ' issues with children=' || count(*)
+		{"children per parent", `select 'max=' || coalesce(max(children), 0) || ' issues with children=' || count(*)
 			from (select parent_key, count(*) as children from issues where parent_key is not null group by parent_key) p`},
 		{"issues with 3 or more blockers", `select count(*)::text from (
 			select issue_key from issue_links where kind = 'blocked_by' group by issue_key having count(*) >= 3) b`},

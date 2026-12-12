@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `schemas/dispatch-openapi-v2.json` declares each row of `GET /api/v2/issues` and
+  `GET /api/v2/projects/{key}/issues` as `IssueListItemV2`: the issue summary with an added
+  `last_event_id`, the id of the issue's newest event, null where it has none, which an older
+  reader ignores. The last-update orders (`sort=updated` and `sort=-updated`) order by that id, 0
+  for an issue with no event, then the key in byte order, and the `after` position of
+  `GET /api/v2/issues` for them is `last_event_id,key` in place of `updated_at,key`.
+time: 2026-12-10T20:26:55Z
+custom:
+    Issue: INFRA-8202

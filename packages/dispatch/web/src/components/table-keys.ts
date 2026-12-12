@@ -3,6 +3,7 @@ import { type RefObject, useLayoutEffect, useRef } from "react";
 import { type KeymapScope, useKeymap } from "../features/shell/keymap";
 import { closestMatching } from "../features/shell/roving";
 import { CONTROL } from "./control-names";
+import type { DisplayRow } from "./DataTable";
 
 /** The attribute a page puts on the element that holds one table's control row, its box and its
  *  pager (the issue table's section), so another table's page-wide keys read a focus anywhere in
@@ -59,6 +60,12 @@ export type FocusRow = (
  *  key the table does not hold focuses nothing. */
 const NOTHING_PENDING = (): void => undefined;
 
+/** Whether a line of the table is one of its rows: neither the heading of a server's group
+ *  (`serverGroup`) nor the heading of a group of its own (`getIsGrouped`). */
+function isLeaf<TData>({ row, serverGroup }: DisplayRow<TData>): boolean {
+  return serverGroup === undefined && !row.getIsGrouped();
+}
+
 /**
  * The keys a reader walks the table's rows with, under the ids and words the caller gives, the
  * same ids and palette rows the list they replace had: two keys move between rows, two open the
@@ -79,7 +86,7 @@ export function useRowKeymap<TData>({
   scrollRef,
   scrollToIndex,
 }: {
-  displayRows: readonly { row: Row<TData> }[];
+  displayRows: readonly DisplayRow<TData>[];
   keymap: RowKeymap;
   /** Shows a measured target whole, from the box's position before any virtual scroll. */
   landNearest: (element: HTMLElement, from?: number) => void;
@@ -120,7 +127,7 @@ export function useRowKeymap<TData>({
       }
       return NOTHING_PENDING;
     }
-    const index = displayRows.findIndex(({ row }) => row.id === key && !row.getIsGrouped());
+    const index = displayRows.findIndex((entry) => isLeaf(entry) && entry.row.id === key);
     if (index === -1) return NOTHING_PENDING;
     const from = placement === "nearest" ? scrollRef.current?.scrollTop : undefined;
     const pending = { from, key, onLand, selector };
@@ -131,7 +138,7 @@ export function useRowKeymap<TData>({
     };
   };
   const moveFocus = (direction: 1 | -1) => {
-    const leaves = displayRows.filter(({ row }) => !row.getIsGrouped());
+    const leaves = displayRows.filter(isLeaf);
     const current = leaves.findIndex(
       ({ row }) => row.id === focusedRow()?.getAttribute(rowAttribute)
     );
@@ -178,7 +185,7 @@ export function useRowKeymap<TData>({
           return (
             (around === null ||
               (scrollRef.current !== null && around.contains(scrollRef.current))) &&
-            displayRows.some(({ row }) => !row.getIsGrouped())
+            displayRows.some(isLeaf)
           );
         };
   const { select } = keymap;

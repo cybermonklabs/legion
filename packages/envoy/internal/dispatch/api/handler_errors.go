@@ -162,9 +162,14 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 			return
 		}
 		writeError(w, r, apiErr.code, apiErr.message)
+		name, status, _ := codePair(requestAPIVersion(r), apiErr.code)
 		// A 500 the handler named is a server fault like any other, so the operator's log shows it.
-		if name, status, _ := codePair(requestAPIVersion(r), apiErr.code); status == http.StatusInternalServerError && !closed {
+		if status == http.StatusInternalServerError && !closed {
 			slog.Error("dispatch: API handler failed", "code", name, "error", err)
+		}
+		if apiErr.code == apicode.WriteConflict && !closed {
+			slog.Warn("dispatch: projection write conflicted with a write in flight",
+				"code", name, "sqlstate", "40001", "route", r.Pattern)
 		}
 		return
 	}

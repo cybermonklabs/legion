@@ -143,15 +143,12 @@ type visibilityArgument struct {
 // whether it is the server's own (all), the projects it sees, whether any project is private, and
 // the projects its credential's list names (Viewer.Lists, which ListsClause reads).
 func VisibilityArgument(viewer model.Viewer) []byte {
-	argument := visibilityArgument{Open: viewer.Open, All: viewer.All, Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists}
+	argument := visibilityArgument{Open: viewer.Open, All: viewer.All, Sees: SeenProjects(viewer), Private: viewer.AnyPrivate, Lists: viewer.Lists}
 	if viewer.Person != "" {
 		argument.Person = &viewer.Person
 	}
 	if viewer.Session != "" {
 		argument.Session = &viewer.Session
-	}
-	if argument.Sees == nil {
-		argument.Sees = []string{}
 	}
 	if argument.Lists == nil {
 		argument.Lists = []string{}
@@ -172,6 +169,31 @@ func ListsClause(projectExpr, viewerParam string) string {
 func ProjectClause(projectExpr, viewerParam string) string {
 	return clause("ProjectClause", fmt.Sprintf(`(%s or (%s::jsonb->'sees') ? (%s))`,
 		ViewerFlag(viewerParam, "all"), viewerParam, projectExpr))
+}
+
+// SeenProjectClause passes a row of the project projectExpr names when the viewer sees that
+// project: the rows ProjectClause passes, with the projects read off a text[] the statement binds
+// at seesParam (SeenProjects of the viewer whose visibility argument viewerParam binds) rather
+// than off the argument's jsonb. ProjectClause tests each row with the jsonb's `?`, which no index
+// can serve, so a count through it reads every row; an index can serve `project_key = any(...)`,
+// so a count of the rows of the projects a viewer sees can read an index instead. It passes every
+// row only for the server's own viewer (Viewer.All, model.ServerViewer), read off viewerParam's
+// "all": a person who sees every project still takes the membership test, so a key outside its
+// list fails for it. TestTheSeenProjectClausePassesTheRowsProjectClausePasses holds it to
+// ProjectClause's answer.
+func SeenProjectClause(projectExpr, viewerParam, seesParam string) string {
+	return clause("SeenProjectClause", fmt.Sprintf(`(%s or (%s) = any(%s::text[]))`,
+		ViewerFlag(viewerParam, "all"), projectExpr, seesParam))
+}
+
+// SeenProjects is the text[] SeenProjectClause binds at seesParam: the projects viewer sees
+// (Viewer.Sees), the list VisibilityArgument puts in the visibility argument's "sees", and an
+// empty list, never nil, for a viewer that sees none.
+func SeenProjects(viewer model.Viewer) []string {
+	if viewer.Sees == nil {
+		return []string{}
+	}
+	return viewer.Sees
 }
 
 // HiddenPrivateProjectClause passes a row of the project keyExpr names when that project is

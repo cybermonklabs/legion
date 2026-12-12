@@ -94,6 +94,26 @@ export function claimIsTakeable(
   return claimTakeableNow({ holder_state: "unresponsive" }, registry.lastSeen(claim.actor.id), now);
 }
 
+interface ClaimChipProps {
+  author?: boolean;
+  claim: IssueClaim | null;
+  inRow?: boolean;
+  liveness?: ClaimHolderLiveness;
+  wraps?: boolean;
+  /** False for event-refreshed lists: name the stored holder from cached titles alone, with no
+   *  registry request, poll registration, running-state mark or claim-liveness judgement. */
+  live?: boolean;
+}
+
+/** A claim drawn as the value of a row of Details (`inRow` inside `NoTooltips`): a block of text,
+ *  not a flex box, so a part that does not fit breaks across lines as a sentence does rather than
+ *  moving whole to a line of its own. Below 1280 px the holder's name, an inline link, takes 6 px
+ *  of padding above and below for a finger (`styles.css`'s `.dispatch-inline-link`), which moves
+ *  no line: the 28 px line keeps that padded box off the letters of the lines above and below it,
+ *  which text-sm's own 20 px line would let it reach into. From 1280 px the link has no padding,
+ *  and the line is text-sm's own. */
+const DETAILS_CLAIM_CLASS = `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`;
+
 /**
  * "Claimed by <holder> · <age>" wherever an issue is shown: the issue header's state row, a
  * List row, a Board card. The holder is drawn by `AgentName`, as every agent is: its current
@@ -148,20 +168,62 @@ export function claimIsTakeable(
  * session's name runs as long as its writer made it and no column could hold every one on a
  * line. Every chip that is a pill, on one line, has the full radius, and on more than one 8 px
  * corners, read off the drawn chip (`usePillWrapped`), so its fill holds its words.
+ *
+ * `live={false}` draws only Holder, with its name from the registry's cache or the stamped
+ * title. It registers no poll, makes no request and draws neither running state nor liveness;
+ * event-refreshed lists use this form rather than enabling the registry's poll.
  */
-export function ClaimChip({
+export function ClaimChip({ live = true, ...props }: ClaimChipProps): ReactNode {
+  return live ? <LiveClaimChip {...props} /> : <CachedClaimChip {...props} />;
+}
+
+/** The no-poll form has one group, Holder: the claim label and cached name, with no running
+ *  state. The name wraps where the host asks, and otherwise truncates within the pill. */
+function CachedClaimChip({ author = false, claim, inRow = false, wraps = false }: ClaimChipProps) {
+  const text = useAgentText();
+  const page = usePageWords();
+  const tooltips = useTooltips();
+  const inDetails = page !== null && inRow;
+  const pill = usePillWrapped(claim !== null && !inDetails);
+  if (claim === null) return null;
+  const holder =
+    claim.actor.kind === "session"
+      ? text.sessionText(claim.actor.id, claim.actor.origin?.session_title)
+      : author
+        ? text.author(claim.actor)
+        : text.label(claim.actor);
+  return (
+    <span
+      className={
+        inDetails
+          ? DETAILS_CLAIM_CLASS
+          : `${pillClassName("selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
+      }
+      data-testid="issue-claim"
+      ref={pill.ref}
+      title={tooltips ? `Claimed by ${holder}` : undefined}
+    >
+      {inDetails ? null : (
+        <span className="shrink-0" {...page?.pageChrome}>
+          {page?.PROPERTY_LABELS.claim ?? "Claimed by"}{" "}
+        </span>
+      )}
+      {page !== null || wraps ? (
+        <span className="min-w-0 [overflow-wrap:anywhere]">{holder}</span>
+      ) : (
+        <TruncatedText>{holder}</TruncatedText>
+      )}
+    </span>
+  );
+}
+
+function LiveClaimChip({
   author = false,
   claim,
   inRow = false,
   liveness,
   wraps = false,
-}: {
-  author?: boolean;
-  claim: IssueClaim | null;
-  inRow?: boolean;
-  liveness?: ClaimHolderLiveness;
-  wraps?: boolean;
-}): ReactNode {
+}: ClaimChipProps): ReactNode {
   const registry = useAgentRegistry(claim?.actor.kind === "session");
   const tooltips = useTooltips();
   const page = usePageWords();
@@ -237,14 +299,7 @@ export function ClaimChip({
     <span
       className={
         inDetails
-          ? // A block of text, not a flex box, so a part that does not fit breaks across lines as
-            // a sentence does rather than moving whole to a line of its own. Below 1280 px the
-            // holder's name, an inline link, takes 6 px of padding above and below for a finger
-            // (`styles.css`'s `.dispatch-inline-link`), which moves no line: the 28 px line keeps
-            // that padded box off the letters of the lines above and below it, which text-sm's
-            // own 20 px line would let it reach into. From 1280 px the link has no padding, and
-            // the line is text-sm's own.
-            `block min-w-0 max-w-full text-sm leading-7 [overflow-wrap:anywhere] xl:leading-5 ${pageInkText}`
+          ? DETAILS_CLAIM_CLASS
           : // Every pill is in the shape that wraps (`pillClassName`'s `wraps`), so Since can move
             // under Holder; inside `NoTooltips` its tone is the new issue page's (`onPage`).
             `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`

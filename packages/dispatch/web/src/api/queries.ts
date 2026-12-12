@@ -394,9 +394,12 @@ export const projectDefaultAssigneesQuery = () =>
     queryFn: () => api.listProjectDefaultAssignees(),
   });
 
+/** The key root every board move carries, whatever its project (`boardMoveMutationKey`). */
+export const BOARD_MOVE_KEY = ["board-move"] as const;
+
 /** The mutation key every board move on `project` carries; `projectIssuesQuery` waits on it. */
 export const boardMoveMutationKey = (project: string): readonly unknown[] => [
-  "board-move",
+  ...BOARD_MOVE_KEY,
   project,
 ];
 
@@ -433,16 +436,20 @@ export const projectIssuesQuery = (project: string, labels: readonly string[], o
     },
   });
 
-/** Resolves once no board move on `project` is pending; rejects if the fetch is cancelled first. */
-function boardMovesSettled(context: QueryFunctionContext, project: string): Promise<void> {
+/** Resolves once no board move on `project` is pending, or no board move anywhere when omitted.
+ *  Rejects if the waiting fetch is cancelled first. Project boards keep their narrower wait. */
+export function boardMovesSettled(context: QueryFunctionContext, project?: string): Promise<void> {
   const { client } = context;
-  const filters = { mutationKey: boardMoveMutationKey(project) };
+  const filters = {
+    mutationKey: project === undefined ? BOARD_MOVE_KEY : boardMoveMutationKey(project),
+  };
   if (client.isMutating(filters) === 0) {
     return Promise.resolve();
   }
   // Read only here: once a fetch reads its signal, query-core cancels it when the last observer
   // unmounts, which a fetch that is not waiting has no reason to invite.
   const { signal } = context;
+  if (signal.aborted) return Promise.reject(signal.reason);
   const settled = Promise.withResolvers<void>();
   const stop = () => {
     unsubscribe();

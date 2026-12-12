@@ -1833,7 +1833,7 @@ func claimFallbackCopies(ctx context.Context, deps Deps) ([]fallbackCopy, error)
 // fallbackEventsQuery is loadFallbackEvents's one statement, named as fallbackClaimQuery is.
 const fallbackEventsQuery = `
 		select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq,
-		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, '')
+		       e.type, e.actor, e.notify, e.created_at, e.payload, e.issue_list, coalesce(ar.slug, '')
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
@@ -1853,10 +1853,10 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (fallbackEvent, error) {
 		var item fallbackEvent
-		var actor, payload []byte
+		var actor, payload, issueList []byte
 		if err := row.Scan(
 			&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.Project, &item.event.Seq,
-			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug,
+			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &issueList, &item.slug,
 		); err != nil {
 			return fallbackEvent{}, err
 		}
@@ -1865,6 +1865,9 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 		}
 		if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
 			return fallbackEvent{}, fmt.Errorf("decode event %d payload: %w", item.event.ID, err)
+		}
+		if err := item.event.ScanIssueList(issueList); err != nil {
+			return fallbackEvent{}, fmt.Errorf("decode event %d: %w", item.event.ID, err)
 		}
 		return item, nil
 	})

@@ -754,7 +754,7 @@ type speedScan struct {
 func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, arguments []any) speedScan {
 	t.Helper()
 	ctx := context.Background()
-	issues, _, err := corpus.server.scanIssuePage(ctx, query, arguments)
+	issues, _, err := corpus.server.scanIssuePage(ctx, query, arguments, false)
 	if err != nil {
 		t.Fatalf("scan a page of the listing: %v", err)
 	}
@@ -764,7 +764,7 @@ func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, argume
 	}
 	var failed error
 	scan.allocs = testing.AllocsPerRun(speedScanRuns, func() {
-		if _, _, err := corpus.server.scanIssuePage(ctx, query, arguments); err != nil {
+		if _, _, err := corpus.server.scanIssuePage(ctx, query, arguments, false); err != nil {
 			failed = err
 		}
 	})
@@ -779,11 +779,13 @@ func speedScanAllocs(t *testing.T, corpus speedCorpusShape, query string, argume
 
 // speedLiterals writes a statement's arguments as the list an EXECUTE names after the statement,
 // since an EXECUTE under EXPLAIN takes no bound parameter: a string, a flag, a number, a list of
-// strings, an empty list of numbers and a time are every value the arguments of the reads counted
-// here hold, and any other stops the test rather than be written wrong. Each is written as pgx
-// sends it: a nil list of strings and a nil time as null, as GET /api/v2/issues sends the keys of
-// no ref= (issueListFiltersV2's $19) and a window it was given no bound of, and an empty list as
-// '{}'. A statement that takes no argument is named with no list.
+// strings, an empty list of numbers, a time and a null are every value the arguments of the reads
+// counted here hold, and any other stops the test rather than be written wrong. Each is written as
+// pgx sends it: a nil list of strings and a nil time as null, as GET /api/v2/issues sends the keys
+// of no ref= (issueListFiltersV2's $19) and a window it was given no bound of, an untyped nil as
+// null, as a position binds a priority of none (issuePositionValues), an int64 in decimal, as a
+// position binds an event id, and an empty list as '{}'. A statement that takes no argument is
+// named with no list.
 func speedLiterals(t *testing.T, arguments []any) string {
 	t.Helper()
 	if len(arguments) == 0 {
@@ -795,10 +797,17 @@ func speedLiterals(t *testing.T, arguments []any) string {
 		switch value := argument.(type) {
 		case string:
 			literals = append(literals, quote(value))
+		case []byte:
+			// The issue list binds access.VisibilityArgument as JSONB.
+			literals = append(literals, quote(string(value)))
 		case bool:
 			literals = append(literals, strconv.FormatBool(value))
 		case int:
 			literals = append(literals, strconv.Itoa(value))
+		case int64:
+			literals = append(literals, strconv.FormatInt(value, 10))
+		case nil:
+			literals = append(literals, "null")
 		case []string:
 			if value == nil {
 				literals = append(literals, "null")
@@ -836,7 +845,7 @@ func speedLiterals(t *testing.T, arguments []any) string {
 // them. The issue below it inherits all twenty, which is the walk the measurement is of.
 func assertSpeedPage(t *testing.T, corpus speedCorpusShape, query string, arguments []any, readsRelation bool) {
 	t.Helper()
-	issues, total, err := corpus.server.scanIssuePage(context.Background(), query, arguments)
+	issues, total, err := corpus.server.scanIssuePage(context.Background(), query, arguments, false)
 	if err != nil {
 		t.Fatalf("read a page of the listing: %v", err)
 	}

@@ -263,8 +263,8 @@ const repoRenamePassException = "none, and none to take: these build the stateme
 // cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
 // no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
 // the fill names at run time (CursorFill.table), which is the shape this scan cannot read
-// (unspelledTableWrites), and that table is priority_members_fill, priority_members_fields_fill or
-// issue_resolved_fill, no item row. The batch's other writes are the fill's own statements over its
+// (unspelledTableWrites), and that table is priority_members_fill, priority_members_fields_fill,
+// issue_resolved_fill or issue_resolved_ancestors_fill, no item row. The batch's other writes are the fill's own statements over its
 // issues: the recompute (priority_members_recompute, issue_resolved_recompute), or the fields
 // fill's update of priority_members' rows and, in its last batch, its delete of the rows whose
 // issue is gone, which write priority_members or issue_resolved, no item row either, so there is
@@ -272,7 +272,7 @@ const repoRenamePassException = "none, and none to take: these build the stateme
 // exclusive, the advisory lock the projections' triggers take shared or exclusive, and its
 // progress row's, for the length of the batch.
 const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
-	"(priority_members_fill, priority_members_fields_fill or issue_resolved_fill), no item row, and " +
+	"(priority_members_fill, priority_members_fields_fill, issue_resolved_fill or issue_resolved_ancestors_fill), no item row, and " +
 	"the batch's other writes are the fill's own statements (priority_members_recompute, " +
 	"issue_resolved_recompute, or the fields fill's update of priority_members' rows and its last " +
 	"batch's delete of the rows whose issue is gone), which write priority_members or " +

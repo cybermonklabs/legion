@@ -1743,12 +1743,16 @@ That is about 285,000 vectors at `--scale 1`, the count the rule before windows 
 
 ```sh
 cd packages/envoy
-go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--no-migrate]
+go run ./cmd/dispatch-seed --database-url <url> [--scale <f>] [--projects <n>] [--issues <n>] [--no-migrate]
 ```
 
 `--database-url` is required.
 `--scale` defaults to 1 and multiplies every row count, keeping the proportions and the text sizes;
 `--scale 0.01` is about 200 issues.
+`--projects` (1 to 999,999) and `--issues` (1 to 20,000,000) replace those two counts, without multiplying them by the scale.
+Without them the defaults stay 10 projects and 20,000 issues per scale.
+For example, `--scale 1 --projects 24 --issues 221230` writes 221,230 issues in 24 projects.
+A count outside its bound exits 2 before opening the database.
 The command migrates the database itself with `store.Migrate`, as the other subcommands do, and never by booting a server, whose background loops would write to the data set it is building;
 `--no-migrate` skips that step for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
 Seed replies inherit their parent's owner and ask thread.
@@ -2604,6 +2608,7 @@ Through the previous build it adds a decision, a reading and an ask's `shaped` t
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
 Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
+Beside the previous release it holds the stored sort values (`TestTwoBuildsKeepTheStoredSortValuesEqualToTheirSources` in `twobuild_stored_sort_values_test.go`): once this tree's fills of `issue_resolved` and of its copies read done, after each write of that release, which knows no copy, to an issue (a create, a priority set and cleared, a move under a parent and out of it, a status change, a comment and a board move), and after a status change with no event and a delete of an issue's newest event beside them, an explicit query of the copies against their sources reads every issue's copies of its `rank`, `created_at`, `project_key`, `status` and newest event id equal to `issues` and `issue_last_event`, and `issue_resolved` equals the walk, so this tree's deferred triggers keep the copies for that release's writes.
 It also runs the page admission across the earlier build's departure.
 Beside the previous release, a page of this tree is admitted by that release's numbers, and it stays writable throughout when they are this tree's own.
 For the refusal rows `build-dispatch-build.sh` also builds the protocol-0 release `legion-envoy-v30.20.2` with `--commit edb69e0d7588ec037847182e74a04a343a0664c9`: the tests require its publish and its registration to fail on a migrated database, and require this build's migration to refuse while that release still serves.
@@ -3168,6 +3173,27 @@ It stops with the two delivery intakes, under the same 15 s from the signal, bef
 
 Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
+
+**`issue_last_event` and its boot fill.**
+`20261203094524` creates `issue_last_event` (a new, empty table and two plain indexes; its foreign key takes SHARE ROW EXCLUSIVE on `issues` for the short transaction, under the runner's lock timeout), and `20261203094525` adds three statement triggers on `events` (create function and create trigger alone, so the census exempts it from the table-size limit).
+Both sit below the newest version a deployed database holds; boot applies them all the same, as it applies every version it has not recorded.
+The fill of the rows of the events stored before the triggers (`store.FillIssueLastEventIDs`) runs after the migrations and before the server listens, and keeps no progress row: each batch locks up to 500 issues (`store.IssueLastEventIDFillBatch`) that have an event and no row, `for no key update skip locked`, and upserts each one's newest event id under the triggers' guard; a batch that locks nothing is followed by a count that waits on no lock, and while an issue with an event still has no row the fill waits from 100 ms doubling to 2 s and tries again, failing after 5 minutes.
+A batch refused with `40001`, which a copy write of `issue_resolved` at its commit raises (below), writes nothing and runs again after the same backoff, failing once refusals pass the same 5 minutes.
+The boot logs `dispatch: issue_last_event fill committed a batch` for each batch and `dispatch: filled issue_last_event for the events stored before this release` with the total; a failed fill logs `dispatch: fill issue_last_event for the events stored before this release` and exits 1, so the release before keeps serving in a roll, and every process of this release serves over a full table: the last-update orders of `GET /api/v2/issues` read it with no test of a fill.
+
+**`issue_resolved`'s copies of the list's order fields.**
+`20261210120000` adds nullable copies of `rank` (collate "C"), `created_at`, `project_key`, `status` and `last_event_id` to `issue_resolved` (a catalog write, holding ACCESS EXCLUSIVE on `issue_resolved` alone under a 500 ms lock timeout) and creates the functions of their writers; `20261210120001` creates the deferred triggers on `issues` that run `issues_issue_resolved_values` and `20261210120002` those on `issue_last_event` that run `issue_last_event_issue_resolved` (each SHARE ROW EXCLUSIVE on its one table, under a 500 ms lock timeout); `20261210120003` creates the progress row of the copies' fill, done from the start where `issues` held no row; `20261210120004` to `20261210120009` build six indexes concurrently, one migration each.
+`issues_issue_resolved_values` writes the four issue fields at the commit of a write that changes one of them, an insert included, with or without an event; `issue_last_event_issue_resolved` writes `last_event_id` at the commit of each insert, change (up or down) or delete of the issue's row of `issue_last_event`.
+Each takes the priority_members key through `priority_members_trigger_lock` before its row, in the mode the stored fields of `priority_members` take it (shared, or exclusive where a twin marked the transaction), writes only its own issue's row and only where a copy changes, and sets only its own columns, so neither overwrites the other's copy or the recompute's columns.
+The two share one first-write mark, `dispatch.issue_resolved_copy_waited`, set by `issue_resolved_copy_lock`: a transaction's first copied row may wait for its holder, and each later one is taken `for no key update skip locked`; where a plain read then finds the row there, held by another transaction, the commit is refused with SQLSTATE 40001 and message `priority_members_recompute: a target issue's row is held by a write in flight`.
+`writeIssue` answers that refusal as `503 WRITE_CONFLICT` with `Retry-After: 1`, preserves the original PostgreSQL cause for retry classification, and applies nothing from the refused transaction.
+It adds no retry of its own; retry a status-change step under the same `Idempotency-Key` to continue from that step, keeping earlier committed steps.
+A row the transaction already holds is never refused, so a move between equal ranks or a priority move beside no other writer refuses nothing.
+The copies' fill, `store.FillIssueResolvedValues` (`api.RunIssueResolvedValuesFill`), runs in the background with no lease as the fill of `issue_resolved` does: 200 issues a batch (`store.IssueResolvedValuesBatch`), each batch taking the key exclusive, its progress row, and the rows of `issue_resolved` it writes `for no key update`, with no `skip locked`, since no writer holds a row under the exclusive key; it locks no row of `issues` or `issue_last_event`.
+Its last batch writes every row whose copies are still owed (a null copy of the issue's fields, or a null `last_event_id` where `issue_last_event` holds a row), found by one scan of `issue_resolved` beside `issue_last_event`, and records done only where none is owed and the fill of `issue_resolved` reads done; otherwise it fails, logs `dispatch: the issue_resolved values fill failed` and tries again after 30 s.
+It logs `dispatch: the issue_resolved values fill began`, `… is filling`, `… finished`, and `… has nothing to do` where its row reads done.
+The priority orders, `sort=rank` and `sort=-created` grouped by priority, and `sort=-updated` grouped by status or priority of `GET /api/v2/issues` walk the copies' indexes where the request names no project, once its row reads done, tested in the statement that reads the page, and sort the filtered rows until then.
+An earlier release names its own columns of `issue_resolved`, so it serves beside the copies, and its writes fire both writers; a rollback leaves the columns, the triggers and the progress row, which go on keeping the copies.
 
 **A migration must leave the release before it able to read and write the schema.**
 A rolling update runs the old build and the new build against one database at once (Running more than one process, above), and the old build applies no compatibility shim:
@@ -3947,6 +3973,29 @@ A process reads the record at its first such listing, again at most once a secon
 The tests run it; the `census` subcommand does not.
 A rollback to the release before leaves the table, its function, its triggers and the progress row in place: that release neither reads nor fills the table, its writes still fire the triggers, which keep the rows right, and a fill it cut short resumes from its cursor once this release boots again.
 
+Migrations `20261208100000_issue_resolved_ancestors` and `20261208100001_issue_resolved_ancestors_fill` add stored ancestry without resetting the original `issue_resolved_fill` record.
+`20261208100000` adds `issue_resolved.ancestors text[]`, nullable with no default, and replaces `issue_resolved_recompute` with the same signature.
+Each recomputed row stores the keys above its issue, nearest first (parent first), to the root or the existing 32-link bound; a root stores `'{}'`.
+The single climb now continues above the old resolution stop, but its three flags keep their existing step rules: all are false above that stop, so none of those additional rows changes the repository, depth flag, priority, priority source or component owner.
+The changed-row comparison includes ancestry, and the existing parent-update trigger already recomputes the whole subtree.
+Rows written before this migration keep `ancestors` null until the fill reaches them: null means unknown, never an empty chain.
+The previous build names its own columns and calls the unchanged recompute signature, so both builds serve beside this additive change.
+
+The column migration holds `ACCESS EXCLUSIVE` on `issue_resolved` for a catalog-only add: it reads and rewrites no existing row, and replacing the function locks no table.
+Its 500 ms `lock_timeout` ends an attempt waiting for that lock, releasing writers queued behind the attempt; once acquired, the lock covers only the catalog write, not a backfill.
+It locks no second existing table, so it cannot hold an `issues` lock while waiting for a write that reaches `issue_resolved` at commit.
+`20261208100001` touches only its new singleton progress table, `issue_resolved_ancestors_fill`, and records `migration_xid = pg_current_xact_id()` strictly after the recompute replacement commits.
+Both migrations' censuses answer `0`; the first is catalog-only and the second touches no existing table.
+
+Every process starts `api.RunIssueResolvedAncestorsFill` at boot with no lease.
+Its dedicated `store.IssueResolvedAncestorsFill` uses `CursorFill`: wait past `migration_xid`, take `priority_members_lock` exclusive before the progress row, recompute one keyset batch with `issue_resolved_recompute(keys, false)`, advance the cursor, and commit.
+A restart resumes from the committed cursor; the last batch records `done` and `completed_at`.
+The ancestry batch size starts at 500 (`store.IssueResolvedAncestorsBatch`) and is independent of the original fill's size so deployment measurements can tune it without changing that fill.
+It logs `dispatch: the issue_resolved ancestors fill began`, `… is filling` every 30 s, `… finished`, `… is waiting for transactions older than the migration`, or `… has nothing to do: every issue stored before this release has its ancestors`.
+A transient failure logs at ERROR and retries about 30 s later; a missing progress row or table logs once and stops.
+The event append reads ancestors in the same by-key lookup as resolved priority, with no walk, and leaves ancestors absent on a pending batch, an absent stored row or a null stored chain.
+Rolling back leaves both migrations in place; triggers still keep ancestry, and the dedicated fill resumes when this build returns.
+
 Migration `20261205120502_merge_window_passes_watched_at` adds `merge_window_passes.watched_at`, `timestamptz not null default now()`: when the merge window's evaluator began reading each repository.
 The first write that inserts a repository's row stores the pass's watched time, whether it is the pending upsert, `recordMintRetry`, or `beginGiveWayMint`.
 No later write moves `watched_at`; every replica counts a never-read repository's 15 minutes from that first stored time and names it in the give-way's title.
@@ -3992,7 +4041,7 @@ An issue enters and leaves it as its status or close changes; an event append ch
 It is built `concurrently`, outside the runner's transaction, as `20261117100010` is, and its census answers `0`.
 
 The lock of `priority_members`: every writer of the table takes the advisory transaction lock that `priority_members_lock` spells (`hashtext('dispatch-priority-members'), 0`) before it reads a source row, and holds it to the end of its transaction.
-`priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the three fills (the membership's, the fields' and `issue_resolved`'s) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
+`priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and each batch of the four fills (the membership's, the fields', `issue_resolved`'s and its ancestry's) take it exclusive: two recomputes each read what the other may write, so they run one after the other, and a recompute deletes and inserts the rows of every issue it reaches, which no other writer may update beside it.
 The three triggers of `20261206010101` take it shared (`priority_members_lock_shared`): each writes only the rows of the one issue whose `issues` row the write that fired it holds, so two of them over one issue already run one after the other on that row, and two over two issues write no row in common.
 So appends that commit at once do not wait for each other, and each waits only for a recompute or a fill batch: a recompute that read the issue before the write committed has committed before the trigger updates the issue's rows, and one that runs after it reads the write.
 The four take it through `priority_members_trigger_lock`, which first refuses any isolation but READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while they waited; every write of the server runs under it.
@@ -4821,6 +4870,12 @@ The columns are a catalog change that rewrites no row, and the `ALTER` holds `ev
 The previous release neither reads nor writes them, so the two roll side by side.
 An event that release records keeps the values this release wrote last, or null, and every event written since - by either release - moves its owner's `last_seq` past them, so a copy this release sends waits until this release records the event again: while the previous release holds the publisher hold, copies on an owner with an unpublished earlier event wait longer, and pass none of its events.
 This release also writes both again for every unpublished event a batch reads not due, when either changed.
+
+Migration `20261206131324_events_issue_list` adds `events.issue_list`, nullable `jsonb` with no default: on an event an issue owns, that issue's `status`, `labels`, `assignee`, `parent`, `resolved_priority` and known `ancestors` as the event's write left them (`model.EventIssueList`).
+The event's insert writes it, in the statement that moves the issue's `updated_at` (`events.Broker.QueueAppend`), and nothing writes it again.
+Every read of the log selects it beside the payload and answers it as the event's `issue_list` member, left out where the column is null: on an event no issue owns, and on each event written before the migration or by the release before it.
+The column is a catalog change that rewrites no row, and the `ALTER` holds `events` `ACCESS EXCLUSIVE` for that alone; its census answers `0`, and no backfill writes it, since an issue's present fields are not the ones it had when an earlier event was written.
+The previous release neither reads nor writes it, so the two roll side by side; rolling back past it is an image rollback alone, and `20261206131324_events_issue_list.down.sql` drops the column by hand once no process of this release serves.
 
 Migration `20261120021308_search_text_versions` creates two new tables, which the keyword fill writes (Background loops, above) and a search at a past time reads (Search, below).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask.
@@ -7386,6 +7441,7 @@ Each item below names a rule, then what a caller meets.
   Every list answers `{items, total, limit, offset}`, with the route's own `limit` bounds (50 and 200 where it had none): a `limit` outside them is `400 INVALID_LIMIT` naming the bound, and an `offset` that is no integer of 0 or more `400 INVALID_OFFSET`.
   The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting the global log costs about ten times its page and counting the dismissed threads counts every thread the caller has ever dismissed.
   A log reads `after` and `before` in its one position field (`seq` for an issue's and a document's events, `id` for the global log, `source_seq` for the references, `<time>,<id>` for the caller's dismissed threads and for a comment's or a message's corrections); an `after` past the log's last position, or a value not written as that field is, is `400 POSITION_INVALID` naming the parameter and the field, and a `before` past the end answers the newest page.
+  A collection whose row declares a position of each of its orders (`routeRow.Positions`, which only `GET /api/v2/issues` declares) reads `after` alone, the page after a row of its own order: the row's order values in the list's own order, then its key, comma-joined; it answers `offset` 0 and its exact `total`, and its index entry names each order's position in `positions` (`sort`, `group`, `field`), as its OpenAPI operation does in `x-positions`.
 
 - Refusals
 
@@ -7785,6 +7841,13 @@ Each item below names a path with its method and identity, then its purpose.
   A process with `DISPATCH_NATS_DISABLED=1` keeps them in its own memory, where this route reads them.
   A process with NATS publishes them to the stream, and answers `404 QUEUED_ON_BUS` here.
   Not mounted otherwise.
+
+- `/api/v2/_test/projects/{key}/visibility` (POST; cookie, trusted header, or bearer; `DISPATCH_TEST_HOOKS=1`)
+
+  `{visibility: "public" | "private"}` changes the project's visibility and appends its `project.access_changed` event in one transaction.
+  It answers the project's access after the change.
+  `/api/v1/projects/{key}/_test/visibility` serves the same hook.
+  Neither route is mounted with test hooks off.
 
 - `/ws/live` (GET; cookie, trusted header, or bearer)
 
@@ -8244,6 +8307,48 @@ Each item below names a path with its method and identity, then its purpose.
   `404 SOURCE_MAP_NOT_FOUND` for a name that does not match `^[A-Za-z0-9._-]+\.js\.map$`, which reads nothing, and for one no build stored;
   `503 SOURCE_MAPS_BUSY` with `Retry-After: 1` for a read that cannot start within 3 seconds while the process runs 4 map reads at once, which hold at most 32 MiB, half of what the static handler holds for another build's assets, and for one whose read of the database does not end within 3 seconds while its caller waits, the bound the static handler sets on its own read of an asset there.
   `/api/v1` serves no map, and no static path does (above).
+
+- `/api/v2/issues` and `/api/v2/projects/{key}/issues` (GET; cookie, trusted header, or bearer)
+
+  List and count only issues of projects the caller may see.
+  Both envelopes add `visible_projects`, the sorted project keys the caller sees on every page, including an empty page and a caller who sees every project.
+  Only the server's internal viewer answers that member as `null`.
+  Both lists accept repeatable `assignee` values: `me` for the calling person (the same `person` scope as `pinned=true`), a canonical login, or `none` for an issue with no assignee; any named value matches.
+  Repeatable `without_label` values keep issues with none of those labels, case-folded by the same rule as `label`; the two filters combine with AND.
+  `sort` is `status` (the default), `rank`, `priority`, `updated` or `created`; prefix any value with `-` for its exact reverse, including all tie breakers.
+  Status uses lifecycle order, then rank, creation time and key; rank uses byte order, then creation time and key.
+  Priority uses resolved P0 through P3, then no priority, then rank, creation time and key; its reverse puts no priority first.
+  Updated uses `last_event_id`, the id of the issue's newest event, 0 for an issue with none (so `sort=-updated`, newest first, lists those last in their group), and created uses its timestamp; each then breaks its tie by key in byte order (`collate "C"`) whatever the database's collation; status, rank and priority break their last tie by key in the database's collation.
+  `group` is `none` (the default), `project`, `status` or `priority`, ordered first by project key in byte order, lifecycle status, or resolved P0 through P3 and none last.
+  Groups stay ascending even when the selected sort descends.
+  Both lists keep `limit` and `offset`, and an exact `total` under the same filters and visibility as the page.
+  The page and `total` keep the issues of the projects the caller sees, bound as a `text[]` beside the caller's visibility argument, whose `all` passes every issue for the server's internal viewer alone (`access.SeenProjectClause`, `issueListAccessFilterV2`): an index of `issues` by project can serve that test, where the argument's jsonb test (`access.ProjectClause`), which the hierarchy filters below and each row's `parent` and `ancestors` still read, tests every row.
+  Three hierarchy filters narrow both lists in SQL, before the page cut and `total`, beside every other filter, sort and group (R7 of INFRA-8202):
+  `roots=true` keeps the issues with no parent the caller may read (none, a parent row that is gone, or one in a project the caller does not see), so such an issue is a root to that caller;
+  `parent=<key>` keeps the direct children of the named issue, and none where the caller may not read it, as for a key no issue holds;
+  `ancestor=<key>` keeps the whole subtree below the named issue through `parent_key`, across projects, up to 32 links and never the issue itself, walking from an issue the caller may read and stepping only into issues it may read (`issueSubtreeTermV2`, which reads each step's children through `issues_parent_key` and the walk's issues by key, so it reads the subtree and not the table).
+  So an issue under one the caller may not see is in no subtree above that issue.
+  The three are alternatives: a request naming two is `400 INVALID_QUERY` naming both.
+  Each row's `parent` is null where the caller may not read it.
+  Every row, on every page, in every order and group and under any hierarchy filter or none, also carries `ancestors`, nearest first, from `issue_resolved.ancestors`, ending before the first issue the caller may not read (`issueListAncestorsCutV2`, read by key in the page's own statement, with no walk).
+  So a root and an issue whose parent the caller may not read carry `[]`; `ancestors` is absent only where the stored chain is unknown, and `/api/v1/issues` answers none.
+  Every row also carries `last_event_id`, the id of the issue's newest event, read by key from `issue_last_event` in the page's own statement, `null` where the issue has none; `/api/v1/issues` answers none.
+  Ungrouped creation pages use `issues_created_order` on `(created_at desc, key collate "C" desc)`.
+  On `/api/v2/issues` with no `project`, `sort=rank` and `sort=-created` pages grouped by project or status read `issues_group_project_rank_order`, `issues_group_project_created_order`, `issues_group_status_rank_order` or `issues_group_status_created_order` into the page limit (`groupedIssueListsV2`); the two creation indexes end on `created_at desc, key collate "C" desc` as `issues_created_order` does; a request naming projects, and the project route, sort the filtered rows for those orders.
+  `sort=-updated` pages with no group, and on `/api/v2/issues` with no `project` those grouped by project, walk `issue_last_event`'s indexes, `(last_event_id, key collate "C")` backwards and `(project_key collate "C", last_event_id desc, key collate "C" desc)`, into the page limit and read the issues with no event after the walk (`updatedIssueListsV2`, `lastEventPageRows`); the boot fills `issue_last_event` before the server listens, so the walk tests no fill.
+  Both the tail's existence test and its rows read `issues` until `issue_resolved_values_fill` reads done in the page's statement (`issueResolvedValuesFilled`).
+  Once done, they probe the existing `issue_resolved_priority_last_event_order` for each `coalesce(priority, 4)` value from 0 through 4 and `coalesce(last_event_id, 0) = 0`, then join `issues` by key with the same tail conditions; the completed fill and the deferred copy trigger make a null copy exactly an issue with no row of `issue_last_event`, and the readiness gate runs only one source.
+  On `/api/v2/issues` with no `project`, `sort=priority` and `sort=-priority` with no group, `sort=priority` grouped by priority, project or status, `sort=rank` and `sort=-created` grouped by priority, and `sort=-updated` grouped by status or priority walk an index of `issue_resolved`'s copies of their sort fields (`issueResolvedOrders`) once `issue_resolved_values_fill` reads done, tested in the statement that reads the page (`issueResolvedValuesFilled`), and sort the filtered rows until then.
+  Every other page of the priority and last-update orders sorts the filtered rows; no index goes on `issues.updated_at`.
+  `/api/v2/issues` alone also takes `after=<position>`, the page after a row of its own order, which a deep page reads in place of `offset`: the row's value of each field of the order's position, comma-joined with no escaping, the group's field first, then the sort's, a field again where the order sorts by it twice, then the key (`issueListPositions`, which the route's row declares).
+  The sorts' positions are `status,rank,created_at,key` (`sort=status`, the default), `rank,created_at,key`, `priority,rank,created_at,key`, `last_event_id,key` and `created_at,key`; `group=project`, `group=status` or `group=priority` puts `project`, `status` or `priority` before them, so `group=status&sort=status` is `status,status,rank,created_at,key`, and a descending sort reads its ascending one's fields.
+  `project` is the issue's project key, `status` its lifecycle status, `priority` its `resolved_priority`, 0 to 3 or `none`, `rank` its rank, `created_at` its time in RFC 3339 as the answer writes it, to the microsecond, `last_event_id` its `last_event_id` in decimal, 0 where that is `null`, and `key` its key.
+  The page answers `offset` 0 and the exact `total` of the whole filtered list, the rows before the position among them, and a position past the last row answers an empty page beside that total.
+  The position reaches the page term alone (`positionSeeks`), never the count: a page of an order an index serves reads that index from the position, by one row comparison where the order sorts every field one way and by two seeks merged in order where the group ascends under a descending sort (`sort=-created` or `sort=-updated` under a group), and a page no index serves, or one of `issueResolvedOrders` before the copies' fill reads done, sorts the filtered rows after it.
+  `after` beside an `offset` other than 0, or beside `route_status` (whose page is cut in Go after the roster's read), is `400 INVALID_QUERY` naming both, and a position that is not the order's, a field more or fewer or a value of another type, is `400 POSITION_INVALID` naming `after` and the order's fields; `/api/v2/projects/{key}/issues` takes no `after` (`400 QUERY_KEY_UNKNOWN`).
+  A project's list answers `404 PROJECT_NOT_FOUND` when the project does not exist or the caller may not see it.
+  With `DISPATCH_TEST_HOOKS=1`, each answer of either list carries `Server-Timing: app;dur=<ms>`, from the handler chain's start through its last write.
+  The header is absent with test hooks off.
 
 - `/api/v1/issues?project=&status=&parent=&priority=&advances=&own=&updated_since=&closed_since=&closed_before=&route_status=&moved=&limit=&offset=` (GET; cookie, trusted header, or bearer)
 
@@ -10225,6 +10330,18 @@ A document version also names each block it changed or deleted that something ci
 An issue write that adds or removes a `blocked_by` entry names each blocker it added or removed, whose `referenced_by_count` counts the edge, and an `issue.created` names every blocker the new issue holds.
 A changed target that is an issue's own content (a document of the issue or a block of it, an ask of it or a part of it, a comment, a message, or a block of one) also names that issue, as a target of kind `issue`, once and after the other targets, unless the write names that issue already; a comment, a message and their blocks still name no target of their own.
 Those issues count toward the cap of `issue` (`refs.CountedChangeLimit`), so a page holding that issue's references read (`GET /api/v1/issues/{key}/references`, whose `linked_from` lists what links into the issue's content) refreshes it on that target.
+Every event an issue owns carries `issue_list` beside its payload: the issue's `status`, `labels`, `assignee`, `parent`, `resolved_priority` and known `ancestors` as the event's write left them (`model.EventIssueList`), a comment, a message and an ask as much as an `issue.*` event.
+The event's insert reads them in the statement that moves the issue's `updated_at`, so a list ordered by last update tests an issue it holds no row of against its view and its filters from the event alone, with no read.
+They name no project, which the envelope's `project` does, and no pin, which is one person's own; and they are the event's own record, which a later write does not change.
+The resolved priority is the issue's stored row of `issue_resolved`, read by its key, and null where the issue resolves none; it is left out, which a reader takes as unknown, where the insert cannot know it: on every event of a transaction whose write batch is marked `ResolvedPriorityPending` (`store.WriteBatch.MarkResolvedPriorityPending`) because it moved a priority or a parent, since that table's triggers recompute at the commit, and on an event of an issue that has no stored row yet, as one its own transaction created.
+The parent is the issue row's own `parent_key`, null for a root, as the statement reads it; the member is on every event the insert writes, and absent, which a reader takes as unknown and never as a root, from an event a release before it stored (`model.EventIssueList.Parent`, raw JSON with three states).
+The same by-key lookup of `issue_resolved` reads `ancestors`, nearest first, without another lookup or a chain walk.
+Ancestors are absent on the pending batch, when the stored row is absent, or while the stored column is null; `[]` means a known empty root chain, never unknown.
+Both are stored whole, and every read that hands a stored event to a reader cuts a copy for that reader (`model.Event.CutAncestryFor`, `internal/dispatch/api/issue_ancestry_reads.go`), on `issue_list` and on the top-level `parent` and `ancestors` of `issue.created`, `issue.updated` and `issue.closed`: a parent the reader may not read is null, and `ancestors` ends before the first issue the reader may not read, leaving out that issue and every one above it; an unknown parent or chain stays absent.
+The reads that cut are the v1 and v2 issue, document and global event lists, each resolving its caller's viewer once a request (`access.Resolve`), whose feeds' ETags and kept answers name what that caller sees; the `/ws/live` events view, which cuts each relayed event per subscriber from one read of the projects the relayed page names, resolves its viewer after its replay's read and at each catch-up, and again after `project.access_changed`, `access_group.changed` and `project.created`; and a comment mention's delivery frame, whose session recipient Dispatch holds no credential of, so it is cut as for a caller that resolves to no viewer (parent null, `ancestors` `[]` where known).
+The outbox's envelope is not cut: INFRA-3862's rule delivers or drops each message whole per token.
+`TestTheIssueListCaptureIsWhatTheHandlersAnswer` commits reproducible decoder samples through production handlers; its `-update` flag rewrites `packages/contracts/fixtures/dispatch-issue-list-api-capture.json`, including a child comment and pending priority-write and unlink samples.
+An event no issue owns carries no `issue_list`, and neither does an event written before the field or, while a release rolls, by a process of the release before it.
 Each field is absent from an event written before it existed.
 
 ## Dispatch topics
@@ -10407,7 +10524,7 @@ Each item below names a status and code, then its meaning.
 
 - `400 POSITION_INVALID`
 
-  `/api/v2` alone: a log's `after` past its last written position, or an `after` or `before` not written as the log's position field is, naming the parameter and the field.
+  `/api/v2` alone: a log's `after` past its last written position, or an `after` or `before` not written as the log's position field is, naming the parameter and the field; and an `after` of `GET /api/v2/issues` that is no position of the order the request names (a field more or fewer, or a value of another type), naming `after` and the order's fields.
 
 - `400 STATE_INVALID`, `400 INVALID_KIND`
 

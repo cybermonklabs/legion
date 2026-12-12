@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Both v2 issue lists sort by status, rank, resolved priority, last update or creation, in
+  either direction with every tie breaker reversed. Project, status and priority groups
+  stay in ascending order. Pages retain all filters, reader visibility and exact totals;
+  ungrouped creation pages use the creation-time index.
+time: 2026-12-06T13:59:35Z
+custom:
+    Issue: pr7559

@@ -2005,6 +2005,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
+    ["issues-list"],
   ]);
   const child = event("result.recorded", {
     check_block_id: "k1",
@@ -2020,6 +2021,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    ["issues-list"],
   ]);
 });
 
@@ -2036,6 +2038,7 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
+    ["issues-list"],
   ]);
 });
 
@@ -2045,6 +2048,8 @@ test("closing a pull request does not refresh verification results", () => {
     { exact: true, queryKey: ["issue", "CORE-1"] },
     { queryKey: ["events", "CORE-1"] },
     { queryKey: ["issues", "project", "CORE"] },
+    // The Issues list's target: its `when` decides which loaded page the event moved.
+    { queryKey: ["issues-list"], when: expect.any(Function) },
   ]);
 });
 
@@ -2065,6 +2070,7 @@ test("a retracted result refreshes the results of the check's issue and of the r
     ["issues", "project", "CORE"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
+    ["issues-list"],
   ]);
 });
 

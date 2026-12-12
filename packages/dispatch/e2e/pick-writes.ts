@@ -9,7 +9,7 @@
  *  and that of dispatch://INFRA-1196, whose icon rail opens the navigation that holds Peek and
  *  whose Details holds the repository. The rows live in the spec files of the pages they drive
  *  (`project.e2e.ts`, `board.e2e.ts`, `issues-table.e2e.ts`, `inbox-drawer.e2e.ts`,
- *  `inbox-reading-pane.e2e.ts`); this module holds no row. */
+ *  `inbox-reading-pane.e2e.ts`, `issues-list-move.e2e.ts`); this module holds no row. */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
@@ -21,8 +21,9 @@ import { drawer, peekTrigger } from "./inbox-drawer";
 import { keptWrites, pendingWrites } from "./keyed-writes";
 import { settledState } from "./settled";
 
-/** At least how long `holdIssuePatches` holds each save: long enough for a row to make its next
- *  pick, reload, or have a read sent and answered while the save is out, as a slow network would. */
+/** How long `holdIssuePatches` holds each save unless its row names another hold: long enough for
+ *  a row to make its next pick, reload, or have a read sent and answered while the save is out, as
+ *  a slow network would. */
 export const PICK_HOLD_MS = 3_000;
 
 /** One save (`PATCH /issues/<KEY>`) as the route held it: what it carried, when it reached the
@@ -49,20 +50,25 @@ export interface HeldPatches {
   /** How many saves the route holds now. */
   readonly holding: () => number;
   /** Lets each save held now, and each the page makes after, through to the server once it has
-   *  been held `PICK_HOLD_MS`. */
+   *  been held for its hold (`holdMs`). */
   readonly release: () => void;
 }
 
 /**
- * Holds every save of `issueKey` the page makes - a pick, a board move, a key of the issue page -
- * with Playwright's route control, each for at least `PICK_HOLD_MS` and until the row lets the
- * saves go (`release`), then passes it on to the server. The write store sends the writes of one
- * issue one at a time (`web/src/features/writes/write-store.ts`, one line per `issue:<KEY>`), so
- * a held save keeps every save behind it off the wire. A save still held when its document
- * reloads is passed on all the same, as the browser sent it: the reloaded page sends it again
- * under the same `Idempotency-Key`, and the server applies the key once.
+ * Holds every save of `issueKey` the page makes - a pick, a board move, a move in the Issues list,
+ * a key of the issue page - with Playwright's route control, each for at least `holdMs`
+ * (`PICK_HOLD_MS` unless the row names another) and until the row lets the saves go (`release`),
+ * then passes it on to the server. The write store sends the writes of one issue one at a time
+ * (`web/src/features/writes/write-store.ts`, one line per `issue:<KEY>`), so a held save keeps
+ * every save behind it off the wire. A save still held when its document reloads is passed on all
+ * the same, as the browser sent it: the reloaded page sends it again under the same
+ * `Idempotency-Key`, and the server applies the key once.
  */
-export async function holdIssuePatches(page: Page, issueKey: string): Promise<HeldPatches> {
+export async function holdIssuePatches(
+  page: Page,
+  issueKey: string,
+  { holdMs = PICK_HOLD_MS }: { holdMs?: number } = {}
+): Promise<HeldPatches> {
   const path = `/api/v1/issues/${issueKey}`;
   const released = Promise.withResolvers<void>();
   const sent: HeldPatch[] = [];
@@ -77,7 +83,7 @@ export async function holdIssuePatches(page: Page, issueKey: string): Promise<He
     try {
       // The hold is the row's whole point: the save stays out at least this long, and until the
       // row lets it go, so the next pick, reload or read happens while it is out.
-      await Promise.all([heldFor(patch.arrivedAt), released.promise]);
+      await Promise.all([heldFor(patch.arrivedAt, holdMs), released.promise]);
       patch.held = false;
       await route.fallback();
       forwarded.push(patch.body);
@@ -92,13 +98,13 @@ export async function holdIssuePatches(page: Page, issueKey: string): Promise<He
   return { forwarded, holding: () => holding, release: () => released.resolve(), sent };
 }
 
-/** Sleeps until `Date.now()` reads `PICK_HOLD_MS` past `arrivedAt`. A timer runs on the
- *  monotonic clock, and `Date.now()`, which a row reads a hold by (`HeldPatch`), on the wall
- *  clock, each in whole milliseconds, so one `sleep(PICK_HOLD_MS)` can end while `Date.now()`
- *  still reads 2999 ms (CI run 44781930916, `board.e2e.ts`'s priority-lane row): the hold is
- *  ended by the clock that reads it. */
-async function heldFor(arrivedAt: number): Promise<void> {
-  for (let left = PICK_HOLD_MS; left > 0; left = PICK_HOLD_MS - (Date.now() - arrivedAt)) {
+/** Sleeps until `Date.now()` reads `holdMs` past `arrivedAt`. A timer runs on the monotonic
+ *  clock, and `Date.now()`, which a row reads a hold by (`HeldPatch`), on the wall clock, each in
+ *  whole milliseconds, so one `sleep(PICK_HOLD_MS)` can end while `Date.now()` still reads
+ *  2999 ms (CI run 44781930916, `board.e2e.ts`'s priority-lane row): the hold is ended by the
+ *  clock that reads it. */
+async function heldFor(arrivedAt: number, holdMs: number): Promise<void> {
+  for (let left = holdMs; left > 0; left = holdMs - (Date.now() - arrivedAt)) {
     // What is left of the hold by `Date.now()`: the save stays out this long, so the row's
     // next pick, reload or read happens while it is out.
     await sleep(left);

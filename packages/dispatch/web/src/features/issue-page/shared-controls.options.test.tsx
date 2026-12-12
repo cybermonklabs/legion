@@ -700,6 +700,15 @@ test("the header variant draws the person and the priority bars on the trigger o
       });
       expect(trigger).toHaveAccessibleName(`Priority of CORE-1 ${label}`);
       expect(badgeTrigger).toHaveAccessibleName(`Priority of CORE-1 ${label}`);
+      for (const control of [trigger, badgeTrigger]) {
+        if (level === null) {
+          expect(control).not.toHaveAttribute("aria-describedby");
+        } else {
+          expect(control).toHaveAccessibleDescription(
+            /The level is a classification\. The level does not order delivery rank:/
+          );
+        }
+      }
       expect(await offered(trigger, 5)).toEqual(await offered(badgeTrigger, 5));
       expectHeaderWrapper(wrapper);
     } finally {

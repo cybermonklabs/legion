@@ -159,6 +159,39 @@ const ownerClosedAtJSON = `coalesce((
 				from (select closed_at at time zone 'UTC' as at from issues where key = $1) c),
 				'null'::jsonb)`
 
+// issueListColumn stores the owning issue's status, labels, assignee and parent as this statement
+// reads its row. The parent member is on every event it writes, null for a root, so every event
+// it writes knows its parent; an event a release before the member stored has none, which a
+// reader takes as unknown (model.EventIssueList.Parent). The same by-key read of issue_resolved
+// supplies both the resolved priority and the nearest-first ancestors; the insert walks no parent
+// chain. A marked batch ($8, ResolvedPriorityPending) or an absent stored row supplies neither
+// stored value.
+// A stored null ancestors supplies no ancestors member: unknown, not the known empty root chain.
+// The entire member is null only where no issue owns the event.
+const issueListColumn = `(select jsonb_build_object(
+					'status', i.status,
+					'labels', to_jsonb(i.labels),
+					'assignee', i.assignee,
+					'parent', i.parent_key)
+				|| coalesce((select jsonb_build_object('resolved_priority', r.priority)
+					|| case when r.ancestors is not null
+						then jsonb_build_object('ancestors', r.ancestors) else '{}'::jsonb end
+					from issue_resolved r
+					where r.issue_key = i.key
+					  and not $8::boolean),
+					'{}'::jsonb)
+				from issues i where i.key = $1)`
+
+// issueRowNewestEvent is the newest event of the issue an append updates, which the append reads
+// where the issue has no row of issue_last_event yet (store.IssueNewestEventID): the key is the
+// issue's as the append's update of issues returns it. issueLastEventUpsertGuard is the conflict
+// clause of the append's upsert of that row, aliased stored (store.IssueLastEventOnConflict).
+// Both are built once, since the append's statement is assembled on each append.
+var (
+	issueRowNewestEvent       = store.IssueNewestEventID("issue.key")
+	issueLastEventUpsertGuard = store.IssueLastEventOnConflict("stored")
+)
+
 // QueueAppend queues e's append on a write phase's batch: its owner's lock and row
 // (store.QueueOwnerRow), which take the transaction's id, and the insert, which takes the next sequence
 // from the owner row as it stands when the insert runs and advances the row's last_seq (and an
@@ -166,10 +199,13 @@ const ownerClosedAtJSON = `coalesce((
 // then records the event's own id (opened_event_id) through the id sequence's currval, the id the
 // insert just took, and an issue.closed's payload takes closed_at from its issue's row
 // (ownerClosedAtPayload). So no value of one statement is read in Go before the next one is sent.
-// appended receives the event as written - its id, sequence, time, the owner's project and the
-// payload as stored - once the batch has read those statements' results, before any statement
-// queued after them is read. A statement queued right after these may name the event's id as
-// store.LatestEventID.
+// The insert also stores, on an event an issue owns, that issue's list fields as the
+// transaction's earlier statements left them (model.EventIssueList, issueListColumn), in the
+// statement that moves the issue's updated_at, and reads them back with the row it wrote.
+// appended receives the event as written - its id, sequence, time, the owner's project, the
+// payload as stored and the issue's list fields - once the batch has read those statements'
+// results, before any statement queued after them is read. A statement queued right after these
+// may name the event's id as store.LatestEventID.
 //
 // A caller with several events to write queues each of them here: the batch sends them all in one
 // round trip, so the transaction's statements grow with the events but its round trips do not.
@@ -239,16 +275,32 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	// An issue's update also writes the event's created_at and seq as the row's last_event_at and
 	// last_event_at_seq (20261125143901), in the same statement, so the pair names last_seq's own
 	// event wherever this release wrote last_seq, and the priorities read takes its newest event
-	// from the row (api's priorityReadQuery). It takes no statement and no lock of its own.
+	// from the row (api's priorityReadQuery); with last_seq and updated_at, those are all it
+	// writes, and no index of issues covers any of them, so the update stays heap-only.
+	// The same statement keeps the issue's row of issue_last_event (20261203094524): it upserts
+	// the greatest of the stored id (or the issue's existing newest event id, issueRowNewestEvent,
+	// where the issue has no row before the fill reaches it) and appended.id, under the key and
+	// project key the update of issues returns, so it reads no issue row more, and changes a stored
+	// row only where its id is lower (store.IssueLastEventOnConflict). It writes the row once per
+	// event, so 20261203094525's after-insert statement trigger on events finds the row current and
+	// writes nothing for this build's appends, while it keeps every other writer in step. It adds
+	// no statement and no second write of the issues row, and no lock but the one its write of the
+	// issue_last_event row takes, after the issues row's. A row it inserts or raises fires
+	// 20261210120002's deferred trigger, which copies the id onto issue_resolved at the commit.
 	// An issue.closed that carries its issue's row takes closed_at from that row in the same
-	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores.
+	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores. So does an
+	// event an issue owns take that issue's list fields (issueListColumn): the event of a status,
+	// a label or an assignee write carries the values it wrote, and any other event of the issue
+	// the values it stands at, so a list can tell from any event of an issue whether the issue is
+	// a row of it. They are read once, here, and never again: a later write appends an event of
+	// its own with what it leaves.
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
-	args := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify}
+	baseArgs := []any{e.IssueKey, e.ArtifactID, e.ProjectKey, e.Type, actor, payload, e.Notify, false}
 	if logins != nil {
-		loginsSQL, loginsArgs := logins.SQL(8)
+		loginsSQL, loginsArgs := logins.SQL(9)
 		storedPayload = `$6::jsonb || jsonb_build_object('thread_logins', (` + loginsSQL + `))`
 		storedLogins = `payload->'thread_logins'`
-		args = append(args, loginsArgs...)
+		baseArgs = append(baseArgs, loginsArgs...)
 	}
 	if _, carriesOwnerSeq := e.Payload.(ownerLastSeqPayload); carriesOwnerSeq {
 		storedPayload = `jsonb_set(` + storedPayload + `, '{last_seq}', to_jsonb(` + nextOwnerSeq + `))`
@@ -261,27 +313,41 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	}
 	// A withdrawal is for Dispatch readers only. It must not appear owed to an older
 	// outbox lease holder during a roll, so settle it in the insert without a destination.
-	batch.Queue("", `
+	batch.QueueBuilt("", `
 		with appended as (
-			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at, issue_list)
 			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-				case when $4 = 'message.withdrawn' then now() end)
-			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at
+				case when $4 = 'message.withdrawn' then now() end, `+issueListColumn+`)
+			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at, issue_list
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
 				updated_at = greatest(issues.updated_at, appended.created_at)
 			from appended where issues.key = $1
+			returning issues.key, issues.project_key, appended.id
+		), issue_last as (
+			insert into issue_last_event as stored (key, project_key, last_event_id)
+			select issue.key, issue.project_key, greatest(coalesce(
+				(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
+			from issue
+			`+issueLastEventUpsertGuard+`
 		), artifact as (
 			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
 		), project as (
 			update projects set last_seq = appended.seq from appended where projects.key = $3
 		)
-		select id, seq, created_at, thread_logins, closed_at from appended
-	`, args...).QueryRow(func(row pgx.Row) error {
+		select id, seq, created_at, thread_logins, closed_at, issue_list from appended
+	`, func() ([]any, error) {
+		baseArgs[7] = batch.ResolvedPriorityPending()
+		return baseArgs, nil
+	}).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
 		var closedAt *time.Time
-		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt); err != nil {
+		var issueList []byte
+		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &issueList); err != nil {
 			return fmt.Errorf("insert event: %w", err)
+		}
+		if err := event.ScanIssueList(issueList); err != nil {
+			return err
 		}
 		if logins != nil {
 			withLogins, err := withThreadLogins(event.Payload, threadLogins)

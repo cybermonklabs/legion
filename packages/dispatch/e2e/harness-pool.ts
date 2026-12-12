@@ -29,6 +29,7 @@
  *  answers; and the stack lines below name every port of every stack, so the log of such a run
  *  still shows the collision.
  */
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -46,6 +47,7 @@ import {
   stackPostgres,
 } from "./harness-postgres";
 import { isDispatchProcess } from "./harness-processes";
+import { stackPassSharedInput } from "./harness-stack-pass";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
 import { controlPortVariable } from "./process-control";
@@ -72,6 +74,9 @@ export interface StackPoolOptions {
   /** Whether each stack runs a bus (`e2e/harness-bus.ts`): the run's projects are all bus
    *  projects (`busRunOf`, e2e/configurations.ts), which `e2e/global-setup.ts` reads. */
   readonly bus?: boolean;
+  /** Give each newly owned dev-sign-in stack the inherited-rank bridge's shared signing input.
+   *  Absent for every run that cannot reach that bridge (`e2e/harness-stack-pass.ts`). */
+  readonly stackPass?: boolean;
   /** Listener table forwarded to `startHarness`, for harness tests that run stand-in listeners
    *  (`e2e/__tests__/harness-control.test.ts`). */
   readonly listeners?: readonly HarnessListener[];
@@ -475,6 +480,8 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         // one core each rather than four (e2e/run-server.sh). One stack passes it too, and the
         // script leaves Go's own sizing alone at one.
         own.DISPATCH_E2E_STACK_COUNT = String(count);
+        if (options.stackPass === true)
+          own[stackPassSharedInput] = randomBytes(32).toString("base64url");
         const url = database?.url ?? given;
         if (url !== "") own.DATABASE_URL = url;
         // The stack's own bus, which e2e/run-server.sh hands the server as its NATS_URLS and
