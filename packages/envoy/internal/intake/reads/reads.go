@@ -112,6 +112,11 @@ type Reads struct {
 	verifyFailed map[string]verifyFailure
 	readFailed   map[string]verifyFailure
 	currentness  map[currentnessKey]currentness
+	// answered is each verify request this process deleted (doneVerifying). The verify requests are
+	// listed from the watch's copy of the bucket, which takes a delete in some time after it lands,
+	// so a listing in between would read an answered head from GitHub again. forgetCurrentness bounds
+	// it by the requests the copy still holds.
+	answered map[currentnessKey]struct{}
 	// readsListedAt is when the read requests were last listed.
 	readsListedAt time.Time
 
@@ -135,6 +140,7 @@ func New(config Config) (*Reads, error) {
 		verifyFailed: map[string]verifyFailure{},
 		readFailed:   map[string]verifyFailure{},
 		currentness:  map[currentnessKey]currentness{},
+		answered:     map[currentnessKey]struct{}{},
 	}
 	r.pool = newPool(r)
 	return r, nil
@@ -263,6 +269,9 @@ func (r *Reads) pass(ctx context.Context, wait bool) {
 		return j
 	}
 	for _, request := range requests {
+		if r.answeredBefore(request) {
+			continue
+		}
 		if j := take(request.Head, request.Revision); j != nil {
 			j.verify = &request
 		}

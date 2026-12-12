@@ -96,8 +96,8 @@ func (r *Reads) forgetFailures(now time.Time) {
 	}
 }
 
-// forgetCurrentness bounds the memo by the requests the watch still holds: a successor's revision,
-// episode or stream gets its own read, even at the same head.
+// forgetCurrentness bounds the memo, and the answered requests, by the requests the watch still
+// holds: a successor's revision, episode or stream gets its own read, even at the same head.
 func (r *Reads) forgetCurrentness(requests []contracts.CIVerifyRequest) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -110,6 +110,20 @@ func (r *Reads) forgetCurrentness(requests []contracts.CIVerifyRequest) {
 			delete(r.currentness, key)
 		}
 	}
+	for key := range r.answered {
+		if !held[key] {
+			delete(r.answered, key)
+		}
+	}
+}
+
+// answeredBefore reports whether this process deleted request at its revision, episode and stream
+// (Reads.answered), so a listing that still holds it reads no copy the bucket no longer has.
+func (r *Reads) answeredBefore(request contracts.CIVerifyRequest) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_, ok := r.answered[keyOf(request)]
+	return ok
 }
 
 // failure records one failed answer of a request at now in failures, keyed by key, and returns
@@ -460,11 +474,16 @@ func (r *Reads) read(ctx context.Context, writer Writer, request contracts.CIRea
 	r.config.Logger.Info("intake reads read a held head from GitHub", lineFields...)
 }
 
-// doneVerifying deletes request where the key still holds it at its revision.
+// doneVerifying deletes request where the key still holds it at its revision, and remembers a
+// delete that landed (Reads.answered).
 func (r *Reads) doneVerifying(ctx context.Context, writer Writer, request contracts.CIVerifyRequest) {
 	if err := writer.DoneVerifying(ctx, request.Head, request.Revision); err != nil {
 		r.config.Logger.Warn("intake reads did not delete a verify request", append(fields(request.Head, request.Revision), "error", err.Error())...)
+		return
 	}
+	r.mu.Lock()
+	r.answered[keyOf(request)] = struct{}{}
+	r.mu.Unlock()
 }
 
 // doneReading deletes request where the key still holds it at its revision.

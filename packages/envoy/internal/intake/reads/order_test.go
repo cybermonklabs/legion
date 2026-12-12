@@ -315,6 +315,58 @@ func TestTheReadsRunAtMostEightAtOnceAndTenRequestsASecond(t *testing.T) {
 	}
 }
 
+// A verify request the reads answered and deleted is not read from GitHub again by a pass whose
+// listing still holds it: the watch's copy of the bucket takes the delete in some time after it
+// lands, and a pass in between lists the answered request at the same revision. The second pass
+// here lists exactly what the first did.
+func TestAnAnsweredVerifyRequestIsNotReadAgainFromAListingTakenBeforeItsDelete(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, 0)
+	head := rigHead("widgets", 1)
+	r.writeVerify(head)
+	r.awaitListed(head)
+	open := r.open
+	var listed []contracts.CIVerifyRequest
+	r.open = func() (reads.Writer, error) {
+		writer, err := open()
+		if err != nil {
+			return nil, err
+		}
+		return firstListing{Writer: writer, listed: &listed}, nil
+	}
+	r.reads.Pass(r.ctx)
+	if r.verifyPending(head) {
+		t.Fatalf("the first pass left the verify request of %+v in the bucket; log:\n%s", head, r.logs.String())
+	}
+	r.reads.Pass(r.ctx)
+	if len(listed) != 1 {
+		t.Fatalf("the passes listed %d verify requests, want the one of %+v", len(listed), head)
+	}
+	for _, path := range []string{runPathOf(head), suitePathOf(head), statusPathOf(head)} {
+		if got := r.github.Count(path); got != 1 {
+			t.Fatalf("GitHub received %d requests for %s, want 1", got, path)
+		}
+	}
+}
+
+// firstListing is a writer whose every listing of the verify requests is its first one, as the
+// watch's copy lists a request before it takes in the request's delete.
+type firstListing struct {
+	reads.Writer
+	listed *[]contracts.CIVerifyRequest
+}
+
+func (w firstListing) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyRequest, error) {
+	if *w.listed == nil {
+		listed, err := w.Writer.VerifyRequests(ctx)
+		if err != nil {
+			return nil, err
+		}
+		*w.listed = listed
+	}
+	return *w.listed, nil
+}
+
 // A read request of a head the fold holds no record of, a merged head at any age, is answered
 // with a whole read (R10): the read request of cybermonklabs/legion#5874's merged head, which the
 // processor's record names closed, its check runs, check suites and statuses served from GitHub's
