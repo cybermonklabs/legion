@@ -20,6 +20,8 @@ package docs
 import (
 	"context"
 	"fmt"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +51,16 @@ const editIndexAllocAttempts = 2
 // behaviour: at the base, where the index pass reads every stored row of the document, the first
 // row fails through the EDITCOST-EXPECTED marker.
 func TestAnEditsIndexAllocatesInProportion(t *testing.T) {
-	// Not parallel: it measures allocation.
+	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
+	logEditCostRuntime(t, "ambient")
+	oldMaxProcs := runtime.GOMAXPROCS(1)
+	defer func() {
+		runtime.GOMAXPROCS(oldMaxProcs)
+		logEditCostRuntime(t, "restored")
+	}()
+	oldGCPercent := debug.SetGCPercent(20)
+	defer debug.SetGCPercent(oldGCPercent)
+	logEditCostRuntime(t, "guarded")
 	warm := map[int]uint64{}
 	for _, paragraphs := range editIndexAllocSizes {
 		warm[paragraphs] = editIndexAllocMeasure(t, paragraphs, false)

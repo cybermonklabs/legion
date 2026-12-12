@@ -16,6 +16,8 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"runtime/debug"
+	"runtime/metrics"
 	"strings"
 	"testing"
 
@@ -40,6 +42,16 @@ func editCostAllocated(attempts int, run func()) uint64 {
 		}
 	}
 	return least
+}
+
+// logEditCostRuntime records the measurement conditions outside allocation sampling. The tests'
+// GC restorer runs before their processor restorer, which logs both restored numeric values.
+func logEditCostRuntime(t *testing.T, phase string) {
+	t.Helper()
+	values := [...]metrics.Sample{{Name: "/gc/gogc:percent"}}
+	metrics.Read(values[:])
+	t.Logf("allocation-runtime phase=%s go=%s NumCPU=%d GOMAXPROCS=%d GOGC=%d",
+		phase, runtime.Version(), runtime.NumCPU(), runtime.GOMAXPROCS(0), int64(values[0].Value.Uint64()))
 }
 
 // editCostBlockHolding is the id of the top-level block of the document whose text holds phrase,
@@ -90,7 +102,16 @@ const editCostFootnoteAttempts = 3
 // edited paragraph refers to, and then a thousand of them beside a thousand blocks of another
 // kind holding the same bytes, whose two edits allocate alike.
 func TestAnAgentEditReadsTheForkOnceAndTouchesOnlyItsBlocks(t *testing.T) {
-	// Not parallel: its last row measures allocation, which the tests beside it would add to.
+	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
+	logEditCostRuntime(t, "ambient")
+	oldMaxProcs := runtime.GOMAXPROCS(1)
+	defer func() {
+		runtime.GOMAXPROCS(oldMaxProcs)
+		logEditCostRuntime(t, "restored")
+	}()
+	oldGCPercent := debug.SetGCPercent(20)
+	defer debug.SetGCPercent(oldGCPercent)
+	logEditCostRuntime(t, "guarded")
 	markdown := proseFixture1MiB(t)
 	service, artifactID := editCostRoom(t, markdown)
 	// editCostRoom seeds the fixture over createDocument's placeholder version 1, which no pass
@@ -336,7 +357,16 @@ func editCostBlockReference(t *testing.T, service *Service, artifactID, block st
 // blocks and on one of 10,000, allocates within a kibibyte of the same. At the base, where
 // refs.BlockTargets builds a map of every block of the document, this row fails.
 func TestAnEditsPointerCheckAllocatesInProportion(t *testing.T) {
-	// Not parallel: measures allocation.
+	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
+	logEditCostRuntime(t, "ambient")
+	oldMaxProcs := runtime.GOMAXPROCS(1)
+	defer func() {
+		runtime.GOMAXPROCS(oldMaxProcs)
+		logEditCostRuntime(t, "restored")
+	}()
+	oldGCPercent := debug.SetGCPercent(20)
+	defer debug.SetGCPercent(oldGCPercent)
+	logEditCostRuntime(t, "guarded")
 	measured := map[int]uint64{}
 	allocs := map[int]float64{}
 	for _, blocks := range []int{100, 10_000} {
@@ -407,7 +437,16 @@ func TestAnEditsPointerCheckAllocatesInProportion(t *testing.T) {
 // state the document holds, which the base's encode of it allocates by itself. The row after it
 // is a document whose encode would pass that cap, refused with this tree's own words.
 func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
-	// Not parallel: measures allocation.
+	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
+	logEditCostRuntime(t, "ambient")
+	oldMaxProcs := runtime.GOMAXPROCS(1)
+	defer func() {
+		runtime.GOMAXPROCS(oldMaxProcs)
+		logEditCostRuntime(t, "restored")
+	}()
+	oldGCPercent := debug.SetGCPercent(20)
+	defer debug.SetGCPercent(oldGCPercent)
+	logEditCostRuntime(t, "guarded")
 	service, artifactID := editCostCreatedRoom(t, proseFixture100KiB(t))
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the document's room: %v", err)
@@ -416,6 +455,28 @@ func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
 	// A browser's typing past the threshold: text inserted and taken out again in one
 	// transaction, which advances the document's clocks and leaves its rendering as it was.
 	editCostAdvanceClocks(t, service, artifactID, 1_100_000)
+	// Retained margin records make an actual whole-state copy larger than the edit's own
+	// allocation. Each is a valid comment record under the per-record and total margin limits;
+	// none changes the edited paragraph or pads the state with discarded writes.
+	const retainedComments = 16_384
+	record, err := toPlain(MarkRecord{
+		Kind: "comment", By: ActorRef(editCostBrowser), CreatedAt: "2026-01-01T00:00:00Z",
+		Text: "An untouched margin comment.",
+	})
+	if err != nil {
+		t.Fatalf("build the retained margin record: %v", err)
+	}
+	if size := marginText(record); size > maxMarginRecordBytes || retainedComments*size > maxMarginBytes {
+		t.Fatalf("%d retained comments of %d bytes exceed the margin limits", retainedComments, size)
+	}
+	if err := editCostBrowserWrite(service, artifactID, "Paragraph 0 holds", func(txn *crdt.Transaction, _ *crdt.YXmlText) {
+		marks := txn.GetMap(marksMapName)
+		for index := range retainedComments {
+			marks.Set(txn, fmt.Sprintf("00000000-0000-4000-8000-%012d", index), record)
+		}
+	}); err != nil {
+		t.Fatalf("retain untouched margin records: %v", err)
+	}
 	live := service.srv.GetDoc(artifactID)
 	if live == nil {
 		t.Fatal("no room holds the document")
@@ -427,12 +488,20 @@ func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
 	if clocks <= maxUpdateItems {
 		t.Fatalf("the document's clocks sum to %d, want them past the %d one update decodes", clocks, maxUpdateItems)
 	}
-	state := len(crdt.EncodeStateAsUpdateV1(live, nil))
+	encoded := crdt.EncodeStateAsUpdateV1(live, nil)
+	if err := crdt.ApplyUpdateV1(newDocumentCopy(), encoded, nil); err != nil {
+		t.Fatalf("the retained state does not decode within the production limits: %v", err)
+	}
+	state := len(encoded)
+	if got := len(live.GetMap(marksMapName).Entries()); got != retainedComments {
+		t.Fatalf("the document retains %d margin records, want %d", got, retainedComments)
+	}
+	encoded = nil
 	versions := latestVersionNumber(t, service, artifactID)
 	ops := []model.EditOp{{Op: "replace", Find: "Paragraph 4 holds", With: "Paragraph 4 firmly holds"}}
 
 	var outcome EditOutcome
-	var err error
+	err = nil
 	allocated := editCostAllocated(1, func() { outcome, err = editCostApply(service, artifactID, ops, nil) })
 	if err != nil {
 		t.Fatalf("the edit answered %v, want it taken", err)
@@ -456,7 +525,35 @@ func TestADecodableStatePastTheClockThresholdIsNotCopied(t *testing.T) {
 		t.Fatalf("load the second document's room: %v", err)
 	}
 	editCostUndecodableState(t, refused, refusedID)
-	_, err = editCostApply(refused, refusedID, []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}}, nil)
+	refusalOps := []model.EditOp{{Op: "replace", Find: "Bravo paragraph stands", With: "Bravo paragraph still stands"}}
+	fixtureTree, fixtureErr := treeOf(refused.srv.GetDoc(refusedID))
+	if fixtureErr != nil {
+		t.Fatalf("read the refusal fixture's schema: %v", fixtureErr)
+	}
+	intendedTree, intendedMarkdown, fixtureErr := editCostAnswerOf(t, fixtureTree, refusalOps...)
+	if fixtureErr != nil {
+		t.Fatalf("the intended edit fails before the state-count guard: %v", fixtureErr)
+	}
+	if _, fixtureErr := pmdoc.ValidateDocument(intendedTree, "the refusal fixture's intended edit"); fixtureErr != nil {
+		t.Fatalf("the intended edit is outside the document schema: %v", fixtureErr)
+	}
+	intendedSize := pmdoc.MeasureDocument(intendedMarkdown)
+	marginBytes := 0
+	for _, entry := range refused.srv.GetDoc(refusedID).GetMap(marksMapName).Entries() {
+		if size := marginText(entry); size > maxMarginRecordBytes {
+			t.Fatalf("the refusal fixture's margin record holds %d bytes, max %d", size, maxMarginRecordBytes)
+		} else {
+			marginBytes += size
+		}
+	}
+	anchorBytes := anchorText(intendedTree)
+	t.Logf("undecodable-state intended_schema=valid markdown_bytes=%d max_bytes=%d elements=%d max_elements=%d margin_bytes=%d max_margin=%d anchor_bytes=%d max_anchor=%d",
+		intendedSize.Bytes, pmdoc.MaxDocumentBytes, intendedSize.Elements, pmdoc.MaxDocumentElements,
+		marginBytes, maxMarginBytes, anchorBytes, maxAnchorBytes)
+	if intendedSize.TooLong() || intendedSize.TooHeavy() || marginBytes > maxMarginBytes || anchorBytes > maxAnchorBytes {
+		t.Fatal("the refusal fixture's intended edit exceeds a limit other than the state-count cap")
+	}
+	_, err = editCostApply(refused, refusedID, refusalOps, nil)
 	if !IsTooLarge(err) {
 		t.Fatalf("the edit of a document whose state passes the cap answered %v, want the refusal this tree gives", err)
 	}
@@ -478,20 +575,65 @@ func editCostAdvanceClocks(t *testing.T, service *Service, artifactID string, le
 }
 
 // editCostUndecodableState has a browser write more items into one paragraph than one update
-// decodes, each insert at the text's start so no two merge. The row that uses it is the Job's: a
-// document of a million items costs the memory a million items cost.
+// decodes. Each insert at the text's start keeps its item separate. The browser sends two
+// individually decodable updates, rather than a server write that would refuse and roll back
+// the fixture itself. Deleting separated characters keeps the text within its byte bound without
+// letting the deleted items merge into one. The room's full state alone exceeds the item cap.
 func editCostUndecodableState(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	if err := editCostBrowserWrite(service, artifactID, "Alpha paragraph", func(txn *crdt.Transaction, text *crdt.YXmlText) {
-		for range maxUpdateItems + 16 {
-			text.Insert(txn, 0, "x", nil)
+	ctx := context.Background()
+	for chunk := range 2 {
+		var update []byte
+		var writeErr error
+		if err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+			before := doc.StateVector()
+			transact(func(txn *crdt.Transaction) {
+				text := openingTextInTransaction(txn, "")
+				if text == nil {
+					writeErr = fmt.Errorf("the document holds no paragraph")
+					return
+				}
+				for range maxUpdateItems/2 + 8 {
+					text.Insert(txn, 0, "x", nil)
+				}
+				if chunk == 1 {
+					for at := 2 * (4096 - 1); at >= 0; at -= 2 {
+						text.Delete(txn, at, 1)
+					}
+				}
+			})
+			update = crdt.EncodeStateAsUpdateV1(doc, before)
+		}); err != nil {
+			t.Fatalf("write a browser update below the item cap: %v", err)
 		}
-	}); err != nil && !IsTooLarge(err) {
-		t.Fatalf("write a state past the cap: %v", err)
+		if writeErr != nil {
+			t.Fatal(writeErr)
+		}
+		items, counted := updateItems(update)
+		t.Logf("undecodable-state component=%d items=%d maxUpdateItems=%d bytes=%d", chunk+1, items, maxUpdateItems, len(update))
+		if !counted || items > maxUpdateItems {
+			t.Fatalf("component %d declares %d items (counted=%t), max %d", chunk+1, items, counted, maxUpdateItems)
+		}
+		if err := validateUpdate(update, maxUpdateItems); err != nil {
+			t.Fatalf("component %d cannot decode under the update budget: %v", chunk+1, err)
+		}
+		awaitRoomAppends(t, service, artifactID, "reach persistence", service.waitForPendingUpdates)
+		awaitRoomAppends(t, service, artifactID, "become durable", service.waitForDurableAppends)
 	}
 	live := service.srv.GetDoc(artifactID)
 	if live == nil {
 		t.Fatal("no room holds the document whose state passes the cap")
+	}
+	var structs int
+	_, countErr := live.Speculate(0, nil, func(*crdt.Transaction) error { return nil },
+		crdt.WithoutFormatCleanup(), crdt.WithoutPendingRetry(),
+		crdt.WithEncodeStructCount(func(count int) { structs = count }))
+	if countErr != nil {
+		t.Fatalf("count the installed full state as the production guard does: %v", countErr)
+	}
+	t.Logf("undecodable-state whole_structs=%d maxUpdateItems=%d", structs, maxUpdateItems)
+	if structs <= maxUpdateItems {
+		t.Fatalf("the document holds %d structs, want more than maxUpdateItems=%d", structs, maxUpdateItems)
 	}
 	if err := crdt.ApplyUpdateV1(newDocumentCopy(), crdt.EncodeStateAsUpdateV1(live, nil), nil); err == nil {
 		t.Fatal("the document's state decodes into one update, so the row's fixture never reached the cap")
@@ -569,7 +711,16 @@ func openingTextInTransaction(txn *crdt.Transaction, prefix string) *crdt.YXmlTe
 // fail, the bound cannot see the fault it is for, and its numbers go to the issue's architect
 // before it stands.
 func TestARepeatedPhraseAllocatesNothingPerUnselectedMatch(t *testing.T) {
-	// Not parallel: measures allocation.
+	// Not parallel: changes GOMAXPROCS and GOGC for allocation measurements.
+	logEditCostRuntime(t, "ambient")
+	oldMaxProcs := runtime.GOMAXPROCS(1)
+	defer func() {
+		runtime.GOMAXPROCS(oldMaxProcs)
+		logEditCostRuntime(t, "restored")
+	}()
+	oldGCPercent := debug.SetGCPercent(20)
+	defer debug.SetGCPercent(oldGCPercent)
+	logEditCostRuntime(t, "guarded")
 	const phrase = "the shared phrase"
 	const selected = "Alpha paragraph holds " + phrase + " the edit rewrites.\n"
 	first := 0
