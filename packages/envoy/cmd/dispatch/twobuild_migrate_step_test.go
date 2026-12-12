@@ -152,7 +152,7 @@ func TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick(t 
 	ready := startLaneReadStream(t, b.b, "/readyz", 25*time.Millisecond)
 	ready.waitForAnswer(t)
 	ask, answered := openEarlierAsk(t, old, issue)
-	requireAskTick(t, b, ask, answered, answered)
+	requireStatedWithinInterval(t, ask, requireAskTick(t, b, ask, answered), answered)
 	ready.finish(t, 0)
 	requireReadyz(t, b.b.url(""), time.Second)
 }
@@ -184,7 +184,7 @@ func TestTheFirstCandidateIsReadyThoughAnOlderBuildWroteAnAskAfterTheStep(t *tes
 	}
 	unlock()
 	waitReadyz(t, b.b)
-	requireAskTick(t, b, ask, answered, time.Time{})
+	requireAskTick(t, b, ask, answered)
 	reads.finish(t, 0)
 }
 
@@ -261,19 +261,23 @@ func markedAsk(t *testing.T, db *store.Store, ask string) bool {
 		from asks a where a.id = $1::uuid`, ask)
 }
 
+// askStated is the ask's INSERT and UPDATE witness times and its stating tick's start.
+type askStated struct {
+	opened, marked, started time.Time
+}
+
 // requireAskTick joins the ask's committed node, fact and marker witnesses to the source-side
 // batch logs (requireAskWriteSource): by ask ID, backend and transaction, or, for the
 // block-index pass's bare-node line, which names no transaction, by ask ID, backend and a commit
 // no earlier than the witness. It then requires the first tick whose actual batch membership
 // includes ask to be its facts writer. An empty asks-pass read before the bare node exists is
 // not eligible, even if it ran after the older build's commit.
-// Where answered (the test's time after the older build's 201) is set, the insert trigger and
+// The answered argument is the test's time after the older build's 201: the insert trigger and
 // the 201 bracket that commit, and no tick before the stating one may have read the asks owed
-// after the 201, in a pass that can find the ask, without it (requireFirstAskTick). Where
-// boundFrom (that 201 again, or zero for no bound) is set, the stating tick must start within
-// one interval after it. The wait still allows two intervals so that a late writer's evidence is
-// present when that tighter bound fails.
-func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered, boundFrom time.Time) {
+// after the 201, in a pass that can find the ask, without it (requireFirstAskTick). It answers
+// the stating tick's times: when the ask was opened, when it was marked and when that tick
+// started.
+func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered time.Time) askStated {
 	t.Helper()
 	opened := readAskWrite(t, b.database, ask, "INSERT")
 	if opened.Marked {
@@ -326,14 +330,6 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered, boundFrom 
 	if !firstTick.Equal(started) {
 		t.Errorf("the first eligible tick did not state ask %s: first read it on tick %s, facts and marking were written by tick %s", ask, firstTick, started)
 	}
-	if !boundFrom.IsZero() {
-		t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, float64(marked.At.Sub(opened.At).Microseconds())/1000)
-		t.Logf("the tick that stated ask %s started %.1f ms after the earlier build opened it", ask, float64(started.Sub(opened.At).Microseconds())/1000)
-		t.Logf("the tick that stated ask %s started %s after the earlier build's 201; the 201 was %s after its insert trigger", ask, started.Sub(boundFrom), boundFrom.Sub(opened.At))
-		if started.Sub(boundFrom) > docs.BlockIndexReconcileInterval {
-			t.Errorf("the tick that stated ask %s started %s after the earlier build's 201, want at most one %s tick interval", ask, started.Sub(boundFrom), docs.BlockIndexReconcileInterval)
-		}
-	}
 	for line := range strings.Lines(output) {
 		if strings.Contains(line, "decisions step backfill; the next tick tries again") ||
 			strings.Contains(line, "decisions step tick; the next tick tries again") {
@@ -341,6 +337,21 @@ func requireAskTick(t *testing.T, b *twoBuilds, ask string, answered, boundFrom 
 		}
 	}
 	t.Logf("the candidate's decisions tick stated ask %s", ask)
+	return askStated{opened: opened.At, marked: marked.At, started: started}
+}
+
+// requireStatedWithinInterval requires the tick that stated ask to start within one tick
+// interval (docs.BlockIndexReconcileInterval) after the earlier build's 201, answered.
+// requireAskTick's wait still allows two intervals so that a late writer's evidence is present
+// when this tighter bound fails.
+func requireStatedWithinInterval(t *testing.T, ask string, stated askStated, answered time.Time) {
+	t.Helper()
+	t.Logf("ask %s was stated %.1f ms after the earlier build opened it", ask, float64(stated.marked.Sub(stated.opened).Microseconds())/1000)
+	t.Logf("the tick that stated ask %s started %.1f ms after the earlier build opened it", ask, float64(stated.started.Sub(stated.opened).Microseconds())/1000)
+	t.Logf("the tick that stated ask %s started %s after the earlier build's 201; the 201 was %s after its insert trigger", ask, stated.started.Sub(answered), answered.Sub(stated.opened))
+	if stated.started.Sub(answered) > docs.BlockIndexReconcileInterval {
+		t.Errorf("the tick that stated ask %s started %s after the earlier build's 201, want at most one %s tick interval", ask, stated.started.Sub(answered), docs.BlockIndexReconcileInterval)
+	}
 }
 
 type askWriteWitness struct {
@@ -446,8 +457,8 @@ func requireAskWriteSource(t *testing.T, output, ask, writer string, witness ask
 // before that read's SQL snapshot, including a read that began while the older build's request
 // was still committing.
 //
-// Where answered (the test's time after the older build's 201) is set, it also fails each read
-// of a tick before stating that could not have missed ask, and did:
+// It also fails each read of a tick before stating that could not have missed ask, and did
+// (answered is the test's time after the older build's 201):
 //   - it succeeded;
 //   - it started after the 201, which follows the insert's commit: read_at is logged truncated
 //     to the millisecond, so a read_at after answered proves it;
@@ -458,10 +469,6 @@ func requireAskWriteSource(t *testing.T, output, ask, writer string, witness ask
 //     plus that millisecond at or before read_at; the witness's own time is the insert's,
 //     before its transaction commits);
 //   - and its ask_ids do not hold the ask.
-//
-// Where answered is zero that rule has no bound and is skipped: the INSERT witness is the
-// trigger's time inside the older build's transaction, which commits later, so nothing the test
-// records proves that a read after it could see the ask.
 func requireFirstAskTick(t *testing.T, output, ask string, opened, answered time.Time, node askWriteWitness, nodeCommitted, stating time.Time) time.Time {
 	t.Helper()
 	type reads struct{ objects, asks int }
@@ -506,7 +513,7 @@ func requireFirstAskTick(t *testing.T, output, ask string, opened, answered time
 			if first.IsZero() || tick.Before(first) {
 				first = tick
 			}
-		} else if !answered.IsZero() && tick.Before(stating) && succeeded && at.After(answered) &&
+		} else if tick.Before(stating) && succeeded && at.After(answered) &&
 			decisionStepLogAttr(t, line, "after") < ask {
 			var finds bool
 			switch pass {

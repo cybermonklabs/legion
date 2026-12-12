@@ -678,7 +678,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-five names are leased. The thirteen timer loops also record each pass in duty_passes
+// Twenty-nine names are leased. The thirteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -717,6 +717,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (api.RunEmbeddingProjectKeyFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill).
 //   - parent-status-fix: R25's one-time fix of parents' statuses (api.RunParentStatusFix).
+//   - retire-plain-refresh-tokens, restore-decided-wordings, fill-review-content-hashes and
+//     rename-repositories: the four sequential boot repairs (bootRepairJobs in cmd/dispatch),
+//     which share R25's fix's caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
