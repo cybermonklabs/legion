@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -20,6 +22,63 @@ import (
 // cutStream is the three-copy stream the create rows make.
 func cutStream(name string) natsgo.StreamConfig {
 	return natsgo.StreamConfig{Name: name, Subjects: []string{strings.ToLower(name) + ".>"}, Replicas: 3, Storage: natsgo.FileStorage, MaxAge: time.Hour}
+}
+
+func TestWatchStreamWritesRecordsCreatesUpdatesAndDeletes(t *testing.T) {
+	t.Parallel()
+	_, url := Start(t)
+	writes := WatchStreamWrites(t, url)
+	conn := Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	streams, err := jetstream.New(conn, RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open JetStream to seal a stream: %v", err)
+	}
+	const stream = "WATCHED"
+	for _, row := range []struct {
+		name string
+		run  func(t *testing.T)
+		want []string
+	}{
+		{"create", func(t *testing.T) {
+			CreateStreamOn(t, conn, natsgo.StreamConfig{Name: stream, Subjects: []string{"watched"}})
+		}, []string{"$JS.API.STREAM.CREATE." + stream}},
+		{"read", func(t *testing.T) {
+			if _, err := js.StreamInfo(stream); err != nil {
+				t.Fatalf("read %s: %v", stream, err)
+			}
+		}, nil},
+		{"update", func(t *testing.T) {
+			if err := SealStream(Context(t), streams, stream); err != nil {
+				t.Fatal(err)
+			}
+			info, err := js.StreamInfo(stream)
+			if err != nil {
+				t.Fatalf("read %s after sealing: %v", stream, err)
+			}
+			if !info.Config.Sealed {
+				t.Fatalf("stream %s was not sealed", stream)
+			}
+		}, []string{"$JS.API.STREAM.UPDATE." + stream}},
+		{"delete", func(t *testing.T) {
+			if err := js.DeleteStream(stream); err != nil {
+				t.Fatalf("delete %s: %v", stream, err)
+			}
+		}, []string{"$JS.API.STREAM.DELETE." + stream}},
+	} {
+		if !t.Run(row.name, func(t *testing.T) {
+			row.run(t)
+			if got := writes.Take(t); !slices.Equal(got, row.want) {
+				t.Errorf("recorded stream writes = %v, want %v", got, row.want)
+			}
+		}) {
+			break
+		}
+	}
 }
 
 // dropAtCreate holds every message between cluster's members from now until the first create of

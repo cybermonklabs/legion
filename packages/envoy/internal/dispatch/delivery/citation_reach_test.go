@@ -285,7 +285,7 @@ func wholeBodyURLs(citations []wholeBodyCitation) []string {
 	slices.SortStableFunc(citations, func(a, b wholeBodyCitation) int { return cmp.Compare(a.at, b.at) })
 	urls := []string{}
 	for _, c := range citations {
-		urls = appendUnique(urls, c.url)
+		urls = appendUniqueByScan(urls, c.url)
 	}
 	return urls
 }
