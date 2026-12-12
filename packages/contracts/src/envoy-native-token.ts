@@ -1,6 +1,6 @@
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import { contextId } from "./envoy-native-context";
-import { ENVOY_TRANSFER_LIMITS } from "./envoy-native-records";
+import { ENVOY_TRANSFER_LIMITS, ENVOY_VISIBLE_ASCII_PATTERN } from "./envoy-native-records";
 import { readNativeJson } from "./envoy-native-text";
 import { GITHUB_TOPIC_PREFIX } from "./subject";
 
@@ -72,12 +72,11 @@ export interface TokenAnswer {
   readonly projects: readonly string[];
 }
 
-/** Visible ASCII alone: the rule of a transfer key's target profile and version. */
-const VISIBLE_ASCII = /^[\x21-\x7e]+$/;
-
 /** Whether `value` is visible ASCII of at most `max` bytes, which is its length in characters. */
 function isVisibleText(value: unknown, max: number): value is string {
-  return typeof value === "string" && value.length <= max && VISIBLE_ASCII.test(value);
+  return (
+    typeof value === "string" && value.length <= max && ENVOY_VISIBLE_ASCII_PATTERN.test(value)
+  );
 }
 
 /** Whether `value` is a list of project keys, each once and in bytewise order. A project key is
