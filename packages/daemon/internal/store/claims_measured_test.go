@@ -240,6 +240,10 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 	}
 }
 
+const measuredClaimToken = "legion-alpha-alpha-7-implementer"
+const measuredBootToken = "legion-alpha-alpha-8-architect"
+const measuredBootHash = "measured-boot-token-hash"
+
 // measuredSeed writes ten times production's claims of project alpha: 141,000 claims, 25,200 of
 // them live (5,040 issues of five roles each, ALPHA-1 to ALPHA-5040) and 115,800 retired (23,160
 // closed issues, ALPHA-10001 to ALPHA-33160), under 26 trees (roots ALPHA-1, ALPHA-201, …,
@@ -381,6 +385,13 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int,
 	dsn, st := beforeClaimsReads(t)
 	if _, err := st.pool.Exec(ctx, seed); err != nil {
 		t.Fatalf("seed ten times production's claims: %v", err)
+	}
+	tag, err := st.pool.Exec(ctx, "update claims set boot_token_hash = $1 where token = $2", []byte(measuredBootHash), measuredBootToken)
+	if err != nil {
+		t.Fatalf("seed the measured boot-token lookup: %v", err)
+	}
+	if tag.RowsAffected() != 1 {
+		t.Fatalf("seed the measured boot-token lookup: updated %d claims, want one", tag.RowsAffected())
 	}
 	for _, statement := range []string{withoutAutovacuum, "alter table claims set (fillfactor = 70)", "vacuum full claims",
 		"alter table claims alter column failure set statistics 1000"} {
@@ -758,7 +769,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		members = append(members, "ALPHA-"+strconv.Itoa(i))
 	}
 	roots := []string{"ALPHA-1", "ALPHA-201", "ALPHA-401", "ALPHA-601", "ALPHA-801"}
-	token := claim.Token("legion-alpha-alpha-7-implementer")
+	token := claim.Token(measuredClaimToken)
 	sweepAt := time.Now()
 	// Each standalone claim read sends the same statement as its transactional form.
 	calls := map[string]func() error{
@@ -819,6 +830,32 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		}),
 		"internal/store PodRecords.ClaimInReleaseBySession 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, _, _, err := pods.ClaimInReleaseBySession(ctx, tx, "ses-l2")
+			return err
+		}),
+		"internal/store ClaimTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
+			_, err := ClaimTx(ctx, tx, token)
+			return err
+		}),
+		"internal/store Store.ClaimByBootTokenHash 1": func() error {
+			c, found, err := nowStore.ClaimByBootTokenHash(ctx, []byte(measuredBootHash))
+			if err == nil && (!found || c.Token != claim.Token(measuredBootToken)) {
+				return fmt.Errorf("boot-token lookup found %t, claim %s; want %s", found, c.Token, measuredBootToken)
+			}
+			return err
+		},
+		"internal/store Store.ReadClaim 1": func() error {
+			c, found, err := nowStore.ReadClaim(ctx, token)
+			if err == nil && (!found || c.Token != token) {
+				return fmt.Errorf("token lookup found %t, claim %s; want %s", found, c.Token, token)
+			}
+			return err
+		},
+		// This is the same readClaims call that readIdleView makes after its first claim read.
+		"internal/store readIdleView 2": tx(func(ctx context.Context, tx pgx.Tx) error {
+			claims, err := readClaims(ctx, tx, " where c.project = $1 and c.issue = $2", "alpha", "ALPHA-7")
+			if err == nil && len(claims) != 5 {
+				return fmt.Errorf("idle-view claim read found %d claims, want five", len(claims))
+			}
 			return err
 		}),
 		"internal/store Store.ClaimOfProjectTx 1": func() error { _, _, err := nowStore.ClaimOfProject(ctx, "alpha", token); return err },
