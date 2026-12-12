@@ -655,8 +655,16 @@ It stores the document, then has a reader who may not write open a numbered vers
 priority whose description is it.
 It cold-loads the issue's spec page, types at the end of the deepest text block, and writes and
 reads the edited document back.
-The runner gives every step a deadline, so a page that hangs fails that step and the row goes on
-in a fresh context.
+The runner gives every step a deadline, so a page that hangs fails that step softly and the row
+goes on to its next sample or step.
+Each fresh page, stored page and cold load opens a context of its own, but the writing before any
+edit runs in the first fresh page and the typing in the last cold load: when that page failed, that
+step fails without running and opens no context.
+A context close that throws or passes its deadline fails the row softly too.
+In CI, Playwright goes on to a row's next step after a missed deadline, but the 6-minute bound of
+the `chromium-alone` leg's browser step bounds the whole leg, so a row that spends more on missed
+deadlines than that bound's margin ends the leg at that step, which fails by name
+([the alone job's budget](../../../.github/ci-notes/dispatch-browser.md#alone-budget)).
 `DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages, cold loads and presses each row takes: a
 whole number from 1, in decimal digits, and 1 where it is unset or empty, which is the lane's
 run; any other text is refused as the file loads.

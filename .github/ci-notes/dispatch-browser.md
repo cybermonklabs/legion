@@ -101,6 +101,7 @@ The set-up and data-build maxima are over that job's own legs in that run (six s
 Each job sum is the sum its own section writes, with the browser step's bound replaced by the one above and the two Bazel steps added at their maxima; each job's head comment writes it out.
 The alone row is chromium-alone's, whose browser step also runs `conversation-large.e2e.ts` and `deep-documents.e2e.ts`: its 293 s in job 150594178574 of run 48960447382, after `deep-documents` joined `chromium-alone` ([the alone job's budget](#alone-budget)); the other legs' bound stays 3 minutes, from 141 s.
 Its set-up is 10 s, the most "Set up Bazel" took over the four alone legs of run 48960447382 (chromium-bus, job 150594178567), above the 5 s of the cold run the other maxima are read from; its data build keeps that cold run's 62 s, above the 44 to 53 s the legs of run 48960447382 took.
+Its Bazel target, `//packages/dispatch:e2e_chromium_alone`, takes Bazel's `long` timeout, 900 s, above the browser step's 6 minutes, so the step's bound fires first: the target's attempt in run 48960447382 took 273.68 s, and 274 x 1.15 = 315 s passes `moderate`'s 300 s, which the other three alone targets keep ([the alone job's budget](#alone-budget)).
 The multiprocess job's browser step runs the two-builds rows, the dashboard rows and the sign-in row in one target (//packages/dispatch:e2e_multiprocess), so its longest is the sum of the three steps' longest in the sections below: 216 s (the two-builds rows' pod figure with the retention rolls), 202 s and 13 s, 431 s.
 The two-builds rows run first (`bun run e2e:multiprocess:run -- two-builds.multiprocess`), with DISPATCH_E2E_WEB_DIST_B the `web/` of the previous build the job built under `$RUNNER_TEMP/dispatch-previous` and the retention step's build on DISPATCH_E2E_RETENTION_BUILD, which the step passes through `--test_env`; then `bun run e2e:multiprocess:run`, then the sign-in (`DISPATCH_E2E_SIGNIN=oidc bunx playwright test`).
 The multiprocess and embedder steps pass HOME too: the Chromium their jobs' install steps put there is under the runner's HOME.
@@ -1170,9 +1171,20 @@ longest reading that completed then, 224 x 1.15 = 257.6 s gave the step 5 minute
 `deep-documents` joined the leg's specs with its five rows, and on pull-request run 48960447382,
 at 3001de2a450e, the step took 293 s (job 150594178574, 10:26:57Z to 10:31:50Z), and its whole
 job 444 s. From that reading, the longest that completed: 293 x 1.15 = 336.95 s, rounded up to
-6 minutes. The other legs keep 141 x 1.15 = 162 s -> 3 min, which none of them came near: in
-that run they took 59 s (firefox-alone), 65 s (webkit-alone) and 44 s (chromium-bus). A leg
-that outruns its budget fails the browser step by name.
+6 minutes. Bazel's timeout on the leg's target must sit above that bound too. The BEP of that
+run records `testAttemptDurationMillis` 273680 for `//packages/dispatch:e2e_chromium_alone`, an
+attempt of 273.68 s, under `testTimeoutSeconds` 300, Bazel's `moderate`: 274 x 1.15 = 315 s
+passes 300 s, so that target takes `long`, 900 s (packages/dispatch/BUILD.bazel). 900 s is above
+the step's 360 s, so the step's bound fires first and fails the step by name. The other legs keep
+141 x 1.15 = 162 s -> 3 min, which none of them came near: in that run they took 59 s
+(firefox-alone), 65 s (webkit-alone) and 44 s (chromium-bus). Their targets keep `moderate`,
+whose 300 s is above those 3 minutes. A leg that outruns its budget fails the browser step by
+name.
+
+What still holds in CI: Playwright goes on to a `deep-documents` row's next step after a missed
+deadline, but the leg's 6-minute step bound bounds the whole leg. The longest completed step,
+293 s, leaves that bound 67 s, so a row that spends more than that on missed deadlines ends the
+leg at the browser step, which fails by name.
 
 The job's sum counts the longest leg's browser step, chromium-alone's 360 s, four bounded
 artifact attempts (120 s each), the 435 s above for the steps without a budget and the two

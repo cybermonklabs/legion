@@ -6,8 +6,7 @@
 /**
  * The browser row of check c-deep-load: each of the five deep corpus documents (`DOCUMENTS`)
  * through the live editor and through every page that loads a stored tree, in Chromium. Each
- * document is a row of its own, so a hang fails that document's row alone and sharding spreads
- * them. A row runs five steps:
+ * document is a row of its own, so a hang fails that document's row alone. A row runs five steps:
  *
  * (1) In `SAMPLES` fresh pages, a context each, the seeded short spec opens, its document socket
  *     is cut (`documentTransport`), and the live editor's `setDocumentJSON` takes the corpus
@@ -32,20 +31,24 @@
  *     (`recordFirstScreen`).
  * (5) In the last of those pages, connected, the caret goes to the end of the deepest text block
  *     and `TYPED` is pressed `SAMPLES` times. Each press is timed in the page, from its keydown to
- *     the animation frame after its character lands in the editor (`recordTyping`). Once the
- *     document holds every typed character, step (2)'s writing and read-back run against the
- *     edited document and keep its bytes as `<document>-edited.md`.
+ *     a task queued in the first animation frame after its character lands in the editor, which
+ *     runs once that frame is drawn (`recordTyping`). Once the document holds every typed
+ *     character, step (2)'s writing and read-back run against the edited document and keep its
+ *     bytes as `<document>-edited.md`.
  *
  * Deadlines. Every call into a page, page load, request to Dispatch, run of the headless engine
  * and context close has a deadline this runner enforces (`within`, and for the engine, which runs
  * synchronously, its subprocess timeout). No timer in the page bounds anything, since a page
  * whose main thread does not return would hold that timer too. A step past its deadline fails
  * softly, naming the document, the step and the bound. Its context is closed within `CLOSE_MS`,
- * and one that does not close is logged. The row then goes on to its next sample or step in a
- * fresh context. A tree crosses between the runner and the page as JSON text, both ways, through
- * `evaluateAsJsonText` (`e2e/json-text.ts`), because Playwright's serialized form of a tree nests
- * about five JSON levels a node, and past Chromium's DevTools-protocol nesting limit the call
- * gets no answer while the page idles.
+ * and a close that throws or passes that deadline is logged and fails the row softly too. The row
+ * then goes on to its next sample or step. Steps (1), (3) and (4) open a fresh context for each
+ * page. Step (2) runs in step (1)'s first page and step (5) in step (4)'s last cold load: when
+ * that page failed, the step fails without running and opens no context. A tree crosses between
+ * the runner and the page as JSON text, both ways, through `evaluateAsJsonText`
+ * (`e2e/json-text.ts`), because Playwright's serialized form of a tree nests about five JSON
+ * levels a node, and past Chromium's DevTools-protocol nesting limit the call gets no answer while
+ * the page idles.
  *
  * Samples. `DISPATCH_E2E_DEEP_SAMPLES` is the count of fresh pages in step (1), of cold loads in
  * step (4) and of presses in step (5). It is a whole number from 1, written in decimal digits,
@@ -133,7 +136,8 @@ const KEY_TO_DISPLAY_P90_MS = 200;
 const CALL_MS = 10_000;
 /** The deadline of each page load to its drawn editor, and of each context's opening. */
 const LOAD_MS = 30_000;
-/** The deadline of each context close. A close that passes it is logged and the row goes on. */
+/** The deadline of each context close. A close that passes it, or that throws, fails the row
+ *  softly and the row goes on. */
 const CLOSE_MS = 30_000;
 /** The deadline of each request to the harness's Dispatch. */
 const SERVER_MS = 30_000;
@@ -181,9 +185,8 @@ const PROJECT = "DEEP";
 /** The short spec step (1) opens each page on, before its tree goes in. */
 const SEED_TEXT = "Seed paragraph.";
 /** The title of the issue that holds `SEED_TEXT`. It shares no term with any document's name, so
- *  step (3)'s issue, whose title is the document's name alone, is not refused as a duplicate of
- *  it: titled `Seed for list-nested-49-deep-with-blank-lines`, the seed shared six terms with
- *  that document's issue, which Dispatch refused `409 POSSIBLE_DUPLICATE`. */
+ *  Dispatch's duplicate check does not refuse step (3)'s issue, whose title is the document's
+ *  name alone, as `409 POSSIBLE_DUPLICATE`. */
 const SEED_TITLE = "Seed paragraph";
 /** The character step (5) types. The page counts the editor's copies of it before the first
  *  press, so a document that holds it already reads the same. */
@@ -212,7 +215,8 @@ type Ms = number | null;
 type FirstScreen = { drawnAt?: number };
 
 /** What a page records of the presses (`recordTyping`), each list by press, in the page's time:
- *  each keydown, and the animation frame after each character's landing in the editor. */
+ *  each keydown, and a task queued in the first animation frame after each character's landing
+ *  in the editor, which runs once that frame is drawn. */
 type TypingRecord = { readonly pressed: number[]; readonly shown: number[] };
 
 /** The deepest text block of a document, the first in document order where two are as deep:
@@ -590,10 +594,11 @@ function deepestBlock(editor: Locator, placeCaret: boolean): Promise<Deepest> {
 
 /** Records, in the page, each press of `typed` into the editor `editor` draws (`TypingRecord`):
  *  the keydown's time (`event.timeStamp`, caught in the capture phase before the editor sees the
- *  key), and the time of the first animation frame after a MutationObserver on the editor sees
- *  the character land in its text, the frame that draws it. Both are the page's clock. How many
- *  copies of the character the editor held before the first press, and how many presses have
- *  landed, the page function keeps to itself. */
+ *  key), and the time of a task queued in the first animation frame after a MutationObserver on
+ *  the editor sees the character land in its text. The task runs once that frame is drawn, not
+ *  before its style, layout and paint. Both are the page's clock. How many copies of the character
+ *  the editor held before the first press, and how many presses have landed, the page function
+ *  keeps to itself. */
 function recordTyping(editor: Locator, typed: string): Promise<void> {
   return editor.evaluate((dom, character) => {
     const count = () => (dom.textContent ?? "").split(character).length - 1;
@@ -613,9 +618,11 @@ function recordTyping(editor: Locator, typed: string): Promise<void> {
       while (landed < counted) {
         const press = landed;
         landed += 1;
-        requestAnimationFrame(() => {
-          record.shown[press] = performance.now();
-        });
+        requestAnimationFrame(() =>
+          setTimeout(() => {
+            record.shown[press] = performance.now();
+          }, 0)
+        );
       }
     }).observe(dom, { characterData: true, childList: true, subtree: true });
   }, typed);
@@ -754,19 +761,27 @@ class DeepRow {
     return { answeredAsReader, context, page, pageErrors };
   }
 
-  /** Closes `context` within `CLOSE_MS`, and logs one that does not close by then. */
+  /** Closes `context` within `CLOSE_MS`. A close that throws before then, or that passes that
+   *  deadline, is logged and fails the row softly at `what`, and one that passes it is kept in the
+   *  evidence's `unclosed`. */
   private async closeContext(context: BrowserContext, what: string): Promise<void> {
     if (!this.open.delete(context)) return;
     const closing = (async () => {
       await context.unrouteAll({ behavior: "ignoreErrors" });
       await context.close();
     })().catch((error: unknown) => {
-      console.log(`${this.name}: closing the context of ${what} threw ${String(error)}`);
+      const line = `${this.name}: closing the context of ${what} threw ${String(error)}`;
+      console.log(line);
+      return line;
     });
-    if ((await within(CLOSE_MS, closing)) === PAST) {
+    const answer = await within(CLOSE_MS, closing);
+    if (answer === PAST) {
       const line = `${this.name}: the context of ${what} did not close within its ${seconds(CLOSE_MS)} deadline`;
       console.log(line);
       this.evidence.unclosed.push(line);
+      this.fail(what, line);
+    } else if (typeof answer === "string") {
+      this.fail(what, answer);
     }
   }
 
