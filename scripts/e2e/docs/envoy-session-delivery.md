@@ -83,7 +83,7 @@ Everything is built from the checkout, by the script itself unless a prebuilt in
 - a Claude Code session, `legion claude-bridge -- claude -p --input-format stream-json
   --output-format stream-json --verbose --replay-user-messages --thinking-display summarized …`,
   configured as `packages/daemon/internal/runtime/tmux/claude.go` configures a Legion pane:
-  an MCP config that runs claude-envoy's `dist/envoy-channel.js`, both plugin directories, `LEGION_CLAUDE_INBOX` from the bridge.
+  an MCP config that runs claude-envoy's `dist/envoy-channel.js`, the claude-envoy plugin directory and the implementer's generated plugin directories, `LEGION_CLAUDE_INBOX` from the bridge.
   The claude-envoy plugin is the run's own copy, built from this checkout into its work directory (`packages/claude-envoy/scripts/build.ts --out`), since a pull request's tree carries no fresh `dist/` or `legion/`.
   Claude Code is `bunx --package @anthropic-ai/claude-code@<version> claude`.
 

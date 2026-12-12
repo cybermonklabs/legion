@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -44,17 +45,10 @@ const sessionSuccessorsPattern = "/v1/sessions/{session}/successors"
 // The read runs within the route's budget (listenerSendRequestBudget) of the request's own
 // context, as the registry route's does, on the listener's clock (listenerDeps.clk, the real one
 // in every deployment), as is each read of a principal inside it (recordedPrincipal), and one that
-// did not answer is the bus-unavailable 503 with Retry-After: 1
-// (writeBusUnavailable). A listener whose known-session bucket is not open can read no principal
-// any session registered as, so it names no successor, as the claim route refuses every handover
-// there (knownBucketNotOpenRefusal), and answers 200 rather than 503: the bucket opens only once
-// an attempt of the store's own succeeds (session.KnownSessions says how often it attempts),
-// which on a listener whose NATS grant does not carry the bucket is not before the grant does,
-// and Dispatch would answer every successor's reply 503 for as long as that lasts. So a
-// successor's reply Dispatch reads this for in the window before an attempt opens the bucket is
-// refused 403, which its sender does not retry. The route reads another session's records by
-// design, so a broker token is not narrowed to its own session here, as the registry route's read
-// is not.
+// did not answer is the bus-unavailable 503 with Retry-After: 1 (writeBusUnavailable).
+// While the store is not open, keep the empty 200 answer that older readers expect.
+// Mark the read pending for authenticated Dispatch so a handover check can retry.
+// A broker token can read another session's records here, as it can on the registry route.
 //
 // An edge listener reads the records too: its grant (natsgrant.Edge) keeps the stream's
 // STREAM.INFO, though it publishes no takeover lane and so writes no record of its own; the
@@ -75,7 +69,8 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
 		principal, successors, err := handoverSuccessors(ctx, d.clk(), d.client, d.known, sessionID)
-		if err != nil {
+		readPending := errors.Is(err, session.ErrKnownSessionsUnavailable)
+		if err != nil && !readPending {
 			writeBusUnavailable(w, fmt.Errorf("read the sessions that replaced session %s: %w", sessionID, err))
 			return
 		}
@@ -86,10 +81,13 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		// Dispatch holds a successor's reply to this principal (lookUpRoleHolderReply), so it is
 		// named only beside a session it is the principal of, and only to Dispatch itself.
-		if len(shown) == 0 || d.dispatchPrincipal == "" || verifiedPrincipal(r) != d.dispatchPrincipal {
+		fromDispatch := d.dispatchPrincipal != "" && verifiedPrincipal(r) == d.dispatchPrincipal
+		if len(shown) == 0 || !fromDispatch {
 			principal = ""
 		}
-		writeJSON(w, http.StatusOK, listenerwire.SessionSuccessors{SessionID: sessionID, Principal: principal, Successors: shown})
+		writeJSON(w, http.StatusOK, listenerwire.SessionSuccessors{
+			SessionID: sessionID, Principal: principal, Successors: shown, ReadPending: fromDispatch && readPending,
+		})
 	}
 }
 
@@ -102,14 +100,14 @@ func sessionSuccessorsHandler(d *listenerDeps) http.HandlerFunc {
 // bound on their hops. A session is followed only while its last registration names that
 // principal, the rule each record was written under (handoverRefusal); one that does not is not
 // named, nor is any session only it leads to. Each session is read once, so a chain that comes
-// back round ends there. A sessionID whose principal nobody recorded, or the bucket holds no
-// record of, has none, and so has every session on a listener whose known-session store cannot
-// answer (principalUnavailable: its bucket is not open, or it has no store). A read that did not
-// answer - one the request's budget ended before the whole chain was read among them - is the
-// error, never a list that names part of the chain. Each read of a principal is bounded on clk
-// (recordedPrincipal).
+// back round ends there. A session with no recorded principal has no confirmed successors.
+// An unavailable store returns ErrKnownSessionsUnavailable. An unfinished read never returns a
+// partial chain. Each read of a principal is bounded on clk (recordedPrincipal).
 func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Client, known *session.KnownSessions, sessionID string) (string, []string, error) {
 	principal, state, err := recordedPrincipal(ctx, clk, known, sessionID)
+	if err == nil && state == principalUnavailable {
+		return "", nil, session.ErrKnownSessionsUnavailable
+	}
 	if err != nil || state != principalRecorded {
 		return "", []string{}, err
 	}
@@ -130,6 +128,9 @@ func handoverSuccessors(ctx context.Context, clk clock.Timeouts, client *bus.Cli
 				other, state, err := recordedPrincipal(ctx, clk, known, successor)
 				if err != nil {
 					return "", nil, err
+				}
+				if state == principalUnavailable {
+					return "", nil, session.ErrKnownSessionsUnavailable
 				}
 				if state == principalRecorded && other == principal {
 					successors = append(successors, successor)
