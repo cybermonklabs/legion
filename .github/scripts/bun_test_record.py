@@ -110,6 +110,15 @@ def beside(report: Path, suffix: str) -> Path:
     return report.with_name(report.name + suffix)
 
 
+def held(path: Path):
+    """Whether `path` is a file, and None; or False and the OSError its lookup raised: a name or
+    component longer than the filesystem's name limit, or a directory it may not search."""
+    try:
+        return path.is_file(), None
+    except OSError as error:
+        return False, error
+
+
 def runs(directory: Path) -> list:
     return sorted({p for p in directory.rglob(f"*{REPORT}") if p.is_file()}
                   | {p.with_name(p.name[:-len(MARKER)]) for p in directory.rglob(f"*{REPORT}{MARKER}") if p.is_file()})
@@ -133,12 +142,10 @@ def write_exit(path: Path, status: int, errors, start=None) -> None:
 
 
 def read_exit(path: Path):
-    try:
-        held = path.is_file()
-    except OSError as error:
-        # A name longer than the filesystem's name limit, or a directory it may not search.
+    found, error = held(path)
+    if error is not None:
         return None, f"its exit status file {path.name} cannot be looked up: {error}"
-    if not held:
+    if not found:
         return None, None
     try:
         text = path.read_text()
@@ -156,12 +163,10 @@ def read_exit(path: Path):
 
 
 def read_pattern(path: Path):
-    try:
-        held = path.is_file()
-    except OSError as error:
-        # A name longer than the filesystem's name limit, or a directory it may not search.
+    found, error = held(path)
+    if error is not None:
         return None, f"its -t pattern {path.name} cannot be looked up: {error}"
-    if not held:
+    if not found:
         return None, None
     try:
         pattern = path.read_text()

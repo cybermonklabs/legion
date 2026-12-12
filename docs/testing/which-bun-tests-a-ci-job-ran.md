@@ -1,8 +1,9 @@
 # Which bun tests a CI job ran
 
 - A native bun test step of `ci.yaml`'s run runs its bun test under `.github/scripts/bun_test_run.py`, such as `.github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch` or `.github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib` at the root (`ci-job-test.yaml`).
-  A package's suite that runs as a Bazel `bun_test` target, such as `//packages/pi-shared:bun_test`, does not use that wrapper or keep the record this page describes.
-  Its record is the Bazel leg's `bazel-bep-<job>-<unit>-<leg>` artifact, with each target's `test.xml` and `test.log` and the leg's `test-results.jsonl` execution records, which [Which tests a CI job ran](which-tests-a-ci-job-ran.md) describes.
+  A package's suite that runs as a Bazel `bun_test` target, such as `//packages/pi-shared:bun_test`, does not use that wrapper.
+  Its record is its Bazel leg's `bazel-bep-<job>-<unit>-<leg>` artifact, which the Bazel `bun_test` bullet below describes.
+  [Which tests a CI job ran](which-tests-a-ci-job-ran.md) describes that artifact's `test-results.jsonl` execution records.
   The wrapper adds bun's JUnit reporter (`--reporter=junit --reporter-outfile`) and writes the record of the run under `$RUNNER_TEMP/bun-test-reports/`, at the path of the working directory then the name it is given (`scripts-dispatch.xml` for a step at the root):
   the report, `<report>.run` before bun starts, `<report>.t` for a `-t` pattern, and `<report>.exit` once bun has ended, with bun's exit status and error count.
   At status 0 the count is zero, because bun 1.4.4 exits non-zero when its summary counts an error.
@@ -38,7 +39,7 @@
   The artifact is kept for the repository's retention, 90 days, and is public, as the log is.
 
 - A Bazel `bun_test` target (`bazel/bun/defs.bzl`) runs bun under `bazel/bun/runner.sh`, which adds bun's JUnit reporter with Bazel's `XML_OUTPUT_FILE` as its outfile, so the target's `test.xml` is bun's report.
-  `.github/actions/bazel-test` uploads each leg it runs as the artifact `bazel-bep-<job>-<unit>-<leg>`: the Build Event Protocol file `bep.json`, the leg's `targets.txt`, and each target's testlogs directory.
+  `.github/actions/bazel-test` uploads each leg it runs as the artifact `bazel-bep-<job>-<unit>-<leg>`: the Build Event Protocol file `bep.json`, the leg's `targets.txt`, its `test-results.jsonl` execution records, and each target's testlogs directory, which holds its `test.xml` and `test.log`.
   The artifact names no check run, and a later attempt that re-runs the leg replaces it, so it holds the last attempt that ran the leg.
 
 - `.github/scripts/check-workflow-files.sh`'s rule 10 (`.github/scripts/bun_test_steps.py`) refuses a bare `bun test` or `bun run test…` in a form the rule reads.
@@ -82,6 +83,8 @@
   Where more than one job matches (two jobs of one called workflow, or two legs of a matrix, that ran at once), the job list cannot say which ran the leg, and the artifact's name already names it.
   The reader then prints the tests with a null `job_id`, `job` set to the caller the jobs share, and no `unknown` line, since the record is whole.
   Where no job matches, it prints the tests with a null job and adds an `unknown` line, as for a wrapper's artifact named for no job.
+  A result Bazel reused from its cache (`cachedLocally`, or `executionInfo.cachedRemotely`, in its `testResult` event) keeps the `test.xml` of an earlier run: none of its tests ran in this job.
+  Each row read from it carries `"execution": "reused-local"` or `"reused-remote"`, as `test-results.jsonl` names it, and `--require-file` counts only rows without `execution`.
 
 - A Bazel leg's record is unknown when a `bun_test` result names no `test.xml` or one the artifact does not hold, or when its `test.xml` is not bun's report (Bazel writes a `test.xml` of its own for a target whose bun wrote none).
   It is also unknown when a `bazel test` holds no result for a `bun_test` target that the leg's `targets.txt` or `bep.json` names, or when Bazel's status for the target is neither PASSED nor FLAKY and its report shows no failure that explains it.
@@ -104,7 +107,8 @@
   Before extracting any member it refuses an archive with more than 10,000 zip members.
   It bounds the sum of extracted file sizes to 64 MiB per artifact.
   For a wrapper artifact this includes every member.
-  For a Bazel artifact it first extracts the bounded `bep.json` and `targets.txt`, then only the reports its `bun_test` results name and any `<report>.t` pattern sidecars, using the same target, testlogs-path and sidecar rules as the report reader.
+  For a Bazel artifact it first extracts the bounded `bep.json` and `targets.txt`, then only the reports that the results of targets named `bun_test` or `bun_test_<lane>` name, and any `<report>.t` pattern sidecars, using the report reader's testlogs-path and sidecar rules.
+  It chooses those reports by the target's name alone, never by a BUILD file under `--root`, so a store kept under one `--root` reads the same under another.
   The bound includes those metadata files, all selected reports and their pattern sidecars together.
   Unrelated Go logs, Go reports and other test outputs are neither extracted nor read.
 

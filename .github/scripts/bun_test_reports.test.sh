@@ -85,9 +85,11 @@ jobs.write_text(json.dumps([first, {**first, "id": 102, "name": "ok / ok"}]))
 EOF
 }
 
-read_store() {
+read_store() { # read_store <store> [reader argument]...: the reader on the store alone, --offline
+  local dir=$1
+  shift
   set +e
-  out=$("$python" "$reader" --store "$1" --offline 2>&1)
+  out=$("$python" "$reader" --store "$dir" --offline "$@" 2>&1)
   status=$?
   set -e
 }
@@ -1165,14 +1167,8 @@ EOF
   done
   printf '%s\n' "${@%=*}" > "$leg/targets.txt"
 }
-read_bazel() { # read_bazel <store> [reader argument]...: the reader on the store, --root the scratch workspace
-  local dir=$1
-  shift
-  set +e
-  out=$("$python" "$reader" --store "$dir" --offline --root "$ws" "$@" 2>&1)
-  status=$?
-  set -e
-}
+# read_bazel <store> [reader argument]...: read_store, --root the scratch workspace
+read_bazel() { read_store "$1" --root "$ws" "${@:2}"; }
 bz_xml="bazel-bep-bz-bz-1/testlogs/packages/bz/bun_test/test.xml"
 # The Bazel fixtures need both reports bun_xml has the real bun write: a missing or empty one stops
 # the harness here, before any Bazel reader check runs.
@@ -1229,6 +1225,34 @@ check "unrequired, the report reads whole without b.test.ts: exits 0" "$(is "$st
 read_bazel "$work/s-bazel-no-file" --require-file packages/bz/src/b.test.ts --require-file packages/bz/src/a.test.ts
 check "required, the file with no entry is UNKNOWN and fails, and the file with entries is not" \
   "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "no record of the run holds an entry of the required file packages/bz/src/b.test.ts, so whether its tests ran is unknown"}$')" 1:1:true)"
+
+echo "case: a Bazel result reused from a cache is no test the job ran: its rows say so, and hold no required file"
+# A result Bazel took from its local or remote cache (cachedLocally, or executionInfo.cachedRemotely)
+# keeps the test.xml of an earlier run. Each row of it carries that reuse, and a required file only
+# such rows hold is UNKNOWN, while the leg's other target, whose result Bazel ran, reads as before.
+reuse_result() { # reuse_result <store> <JSON object>: //scripts/bz:bun_test's testResult, with the object's fields
+  "$python" - "$1/bazel-bep-bz-bz-1/bep.json" "$2" <<'EOF'
+import json, sys
+bep, fields = sys.argv[1], json.loads(sys.argv[2])
+lines = [json.loads(line) for line in open(bep)]
+for event in lines:
+    if event["id"].get("testResult", {}).get("label") == "//scripts/bz:bun_test":
+        event["testResult"].update(fields)
+open(bep, "w").writelines(json.dumps(event) + "\n" for event in lines)
+EOF
+}
+bazel_store "$work/s-bazel-reused" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+reuse_result "$work/s-bazel-reused" '{"cachedLocally": true}'
+read_bazel "$work/s-bazel-reused" --require-file scripts/bz/c.test.ts --require-file packages/bz/src/a.test.ts
+check "a locally reused result: its row carries reused-local, and the five rows of the result Bazel ran carry none" \
+  "$(is "$(grep -c '"report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "file": "scripts/bz/c.test.ts", .*"execution": "reused-local"}$' <<<"$out"):$(grep -c '//packages/bz:bun_test", "file"' <<<"$out"):$(grep -c '//packages/bz:bun_test", "file".*"execution"' <<<"$out" || true)" 1:5:0)"
+check "required, the reused result's file is UNKNOWN and fails, and the ran result's file is not" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "no record of the run holds an entry of the required file scripts/bz/c.test.ts, so whether its tests ran is unknown"}$')" 1:1:true)"
+bazel_store "$work/s-bazel-reused-remote" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+reuse_result "$work/s-bazel-reused-remote" '{"executionInfo": {"cachedRemotely": true}}'
+read_bazel "$work/s-bazel-reused-remote" --require-file scripts/bz/c.test.ts
+check "a remotely reused result: its row carries reused-remote, and its required file is UNKNOWN" \
+  "$(is "$status:$(unknowns):$(grep -c '"report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "file": "scripts/bz/c.test.ts", .*"execution": "reused-remote"}$' <<<"$out"):$(contains "$out" 'required file scripts/bz/c.test.ts')" 1:1:1:true)"
 
 echo "case: a Bazel bun_test target's test.xml that is not bun's report, or a result that names none, is UNKNOWN"
 bazel_store "$work/s-bazel-bazel-xml" //packages/bz:bun_test=FAILED
@@ -1450,18 +1474,22 @@ echo "case: a test.xml path component longer than the filesystem allows stays UN
 # A result's test.xml URI can name a testlogs path the filesystem refuses: a component longer than
 # its name limit makes the artifact's lookup of that report raise. That stays an unknown line of
 # that result, and the reader still prints the rows of the leg's other target.
-bazel_store "$work/s-bazel-long-xml" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
-"$python" - "$work/s-bazel-long-xml/bazel-bep-bz-bz-1/bep.json" "$too_long" <<'EOF'
+retarget_xml() { # retarget_xml <bep.json> <old> <new>: //packages/bz:bun_test's test.xml URI, its <old> replaced by <new>
+  "$python" - "$@" <<'EOF'
 import json, sys
-bep, part = sys.argv[1:]
+bep, old, new = sys.argv[1:]
 lines = [json.loads(line) for line in open(bep)]
 for event in lines:
     if event["id"].get("testResult", {}).get("label") == "//packages/bz:bun_test":
         for output in event["testResult"]["testActionOutput"]:
             if output["name"] == "test.xml":
-                output["uri"] = output["uri"].replace("/testlogs/packages/bz/bun_test/", f"/testlogs/packages/bz/{part}/")
+                output["uri"] = output["uri"].replace(old, new)
 open(bep, "w").writelines(json.dumps(event) + "\n" for event in lines)
 EOF
+}
+bazel_store "$work/s-bazel-long-xml" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
+retarget_xml "$work/s-bazel-long-xml/bazel-bep-bz-bz-1/bep.json" /testlogs/packages/bz/bun_test/ \
+  "/testlogs/packages/bz/$too_long/"
 read_bazel "$work/s-bazel-long-xml"
 check "overlong test.xml path component stays UNKNOWN beside the other target's rows" \
   "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 301, "job": "bz / bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "clause 2: it has no report: '):$(contains "$out" Traceback):$(grep -c '"status"' <<<"$out" || true):$(row 'c passes')" '1:1:true:false:1:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
@@ -1473,18 +1501,8 @@ echo "case: a test.xml of the longest name the filesystem allows, whose -t patte
 longest_name="$(printf 'a%.0s' $(seq 251)).xml"
 bazel_store "$work/s-bazel-long-name" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
 mv "$work/s-bazel-long-name/$bz_xml" "$work/s-bazel-long-name/${bz_xml%/*}/$longest_name"
-"$python" - "$work/s-bazel-long-name/bazel-bep-bz-bz-1/bep.json" "$longest_name" <<'EOF'
-import json, sys
-bep, name = sys.argv[1:]
-lines = [json.loads(line) for line in open(bep)]
-for event in lines:
-    if event["id"].get("testResult", {}).get("label") == "//packages/bz:bun_test":
-        for output in event["testResult"]["testActionOutput"]:
-            if output["name"] == "test.xml":
-                output["uri"] = output["uri"].replace("/testlogs/packages/bz/bun_test/test.xml",
-                                                      f"/testlogs/packages/bz/bun_test/{name}")
-open(bep, "w").writelines(json.dumps(event) + "\n" for event in lines)
-EOF
+retarget_xml "$work/s-bazel-long-name/bazel-bep-bz-bz-1/bep.json" /testlogs/packages/bz/bun_test/test.xml \
+  "/testlogs/packages/bz/bun_test/$longest_name"
 read_bazel "$work/s-bazel-long-name"
 check "a report of the longest name, whose -t pattern lookup fails, stays UNKNOWN beside the other target's rows" \
   "$(is "$status:$(unknowns):$(contains "$out" '^{"job_id": 301, "job": "bz / bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "clause 2: its -t pattern a\{251\}\.xml\.t cannot be looked up: '):$(contains "$out" Traceback):$(grep -c '"status"' <<<"$out" || true):$(row 'c passes')" '1:1:true:false:1:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
@@ -1531,12 +1549,6 @@ answer "actions/runs/7/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg 
 # a new id with its first run's start and end, whose artifact is 101's.
 answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
 answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 9, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
-read_run() {
-  set +e
-  out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" "$reader" 7 --repo acme/repo ${1:+--store "$1"} 2>&1)
-  status=$?
-  set -e
-}
 read_run_of() { # read_run_of <run> [reader argument]...: the reader on the run, gh the stand-in
   local run=$1
   shift
@@ -1545,6 +1557,8 @@ read_run_of() { # read_run_of <run> [reader argument]...: the reader on the run,
   status=$?
   set -e
 }
+# read_run [store]: the reader on run 7, keeping what it downloads in the store where one is given
+read_run() { read_run_of 7 ${1:+--store "$1"}; }
 
 echo "case: a later attempt's copy of a job it did not re-run is read as that job, not as a job whose record is missing"
 store "$work/s8" "$work/t-ok"
@@ -1557,11 +1571,11 @@ check "and no unknown line" "$(is "$(unknowns)" 0)"
 check "keeps the attempt in the store's job list" "$(contains "$(cat "$work/s8/jobs.json")" '"id": 101, "name": "pkg / pkg", "conclusion": "success", "attempt": 1')"
 
 echo "case: a job re-run in a later attempt prints each attempt's tests with its attempt"
-zipped() { # zipped <dir> <zip>: the artifact GitHub serves for an uploaded directory
-  python3 - "$1" "$2" <<'EOF'
+zipped() { # zipped <dir> <zip> [a]: the artifact GitHub serves for an uploaded directory; with a, its files added to <zip>
+  python3 - "$1" "$2" "${3:-w}" <<'EOF'
 import sys, zipfile
 from pathlib import Path
-with zipfile.ZipFile(sys.argv[2], "w") as z:
+with zipfile.ZipFile(sys.argv[2], sys.argv[3]) as z:
     for p in sorted(Path(sys.argv[1]).rglob("*")):
         if p.is_file():
             z.write(p, p.relative_to(sys.argv[1]).as_posix())
@@ -1666,20 +1680,46 @@ set -e
 check "no gh on PATH: exits 1 with the run line, and no traceback" \
   "$(is "$status:$(contains "$out" '"run": "7", "unknown": "the run.s jobs or artifacts could not be read: gh could not start: '):$(contains "$out" Traceback)" 1:true:false)"
 
-# Archive/cache regressions use only the existing gh stand-in and isolated stores.
+# The cases below read runs 9 to 13 through the gh stand-in, into stores of their own: which members
+# of an archive the reader unpacks and the bounds it holds them to, and which refused, missing or
+# cached artifacts the store's inventory keeps UNKNOWN or usable.
 answer "actions/runs/9" '{"id": 9, "run_attempt": 1}'
 answer "actions/runs/9/attempts/1/jobs?per_page=30" "$(cat "$(answer_file 'actions/runs/8/attempts/1/jobs?per_page=30')")"
 archive_source="$work/archive-source"
 archive_zip="$(answer_file actions/artifacts/20/zip)"
-archive_with_go_log() {
-  zipped "$1" "$2"
-  "$python" - "$2" <<'EOF'
+# A Go target's testlogs, which no read unpacks: a test.log of 65 MiB, above the bound, and a test.xml
+# that is no bun report. Built once; archive_with_go_log adds a leg's files to a copy of it.
+go_log_zip="$work/go-log.zip"
+"$python" - "$go_log_zip" <<'EOF'
 import sys, zipfile
-with zipfile.ZipFile(sys.argv[1], "a", zipfile.ZIP_DEFLATED) as z:
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
     with z.open("testlogs/packages/go/go_test/test.log", "w") as log:
         for _ in range(65):
             log.write(b"x" * (1024 * 1024))
     z.writestr("testlogs/packages/go/go_test/test.xml", "<not-a-bun-report/>")
+EOF
+archive_with_go_log() { # archive_with_go_log <dir> <zip>: the Go target's testlogs and, as zipped adds them, <dir>'s files
+  cp "$go_log_zip" "$2"
+  zipped "$1" "$2" a
+}
+padded_zip() { # padded_zip <dir> <zip> <member name>...: zipped, deflated, each member of those names padded to 32 MiB
+  "$python" - "$@" <<'EOF'
+import sys, zipfile
+from pathlib import Path
+source, archive, names = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+    for path in sorted(source.rglob("*")):
+        if not path.is_file():
+            continue
+        with z.open(path.relative_to(source).as_posix(), "w") as member:
+            data = path.read_bytes()
+            member.write(data)
+            if path.name in names:
+                remaining = 32 * 1024 * 1024 - len(data)
+                while remaining:
+                    chunk = min(remaining, 1024 * 1024)
+                    member.write(b" " * chunk)
+                    remaining -= chunk
 EOF
 }
 archive_refusal() { # archive_refusal <reason> <artifact id>: the shared failed-artifact fixture
@@ -1734,24 +1774,7 @@ read_run_of 9 --store "$work/s-archive-metadata-bound" --root "$ws"
 check "oversized BEP: exits 1 before reading it" \
   "$(is "$status:$(contains "$out" 'its members unpack to 67,108,865 bytes, above the bound of 67,108,864 bytes'):$(contains "$out" Traceback)" 1:true:false)"
 bazel_store "$archive_source/aggregate" //packages/bz:bun_test=FAILED //scripts/bz:bun_test=PASSED
-"$python" - "$archive_source/aggregate/bazel-bep-bz-bz-1" "$archive_zip" <<'EOF'
-import sys, zipfile
-from pathlib import Path
-source = Path(sys.argv[1])
-with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as z:
-    for path in sorted(source.rglob("*")):
-        if not path.is_file():
-            continue
-        with z.open(path.relative_to(source).as_posix(), "w") as member:
-            data = path.read_bytes()
-            member.write(data)
-            if path.suffix == ".xml":
-                remaining = 32 * 1024 * 1024 - len(data)
-                while remaining:
-                    chunk = min(remaining, 1024 * 1024)
-                    member.write(b" " * chunk)
-                    remaining -= chunk
-EOF
+padded_zip "$archive_source/aggregate/bazel-bep-bz-bz-1" "$archive_zip" test.xml
 answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 20, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
 read_run_of 9 --store "$work/s-archive-aggregate-bound" --root "$ws"
 check "selected files together exceed the bound: exits 1 without publishing reports" \
@@ -1909,30 +1932,31 @@ check "selected pattern sidecar: preserves unselected and todo classifications l
 read_bazel "$work/s-archive-pattern"
 check "selected pattern sidecar: preserves unselected and todo classifications offline" \
   "$(is "$status:$(unknowns):$(contains "$(row 'outer > is skipped')" '"status": "unselected"'):$(contains "$(row 'is to do')" '"status": "todo"')" 0:0:true:true)"
-"$python" - "$archive_source/pattern/bazel-bep-bz-bz-1" "$archive_zip" <<'EOF'
-import sys, zipfile
-from pathlib import Path
-source = Path(sys.argv[1])
-with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as z:
-    for path in sorted(source.rglob("*")):
-        if not path.is_file():
-            continue
-        with z.open(path.relative_to(source).as_posix(), "w") as member:
-            data = path.read_bytes()
-            member.write(data)
-            if path.name in ("test.xml", "test.xml.t"):
-                remaining = 32 * 1024 * 1024 - len(data)
-                while remaining:
-                    chunk = min(remaining, 1024 * 1024)
-                    member.write(b" " * chunk)
-                    remaining -= chunk
-EOF
+padded_zip "$archive_source/pattern/bazel-bep-bz-bz-1" "$archive_zip" test.xml test.xml.t
 read_run_of 9 --store "$work/s-archive-pattern-bound" --root "$ws"
 check "pattern sidecar and report share the bound: refuses before publishing rows" \
   "$(is "$status:$(contains "$out" 'its members unpack to .*above the bound of 67,108,864 bytes'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
 read_bazel "$work/s-archive-pattern-bound"
 check "pattern sidecar bound refusal: remains UNKNOWN offline" \
   "$(is "$status:$(contains "$out" 'its members unpack to .*above the bound of 67,108,864 bytes'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
+
+echo "case: selective extraction does not depend on --root, so a store kept under one root reads under another"
+# The live read's root gives bun_test_x_test to a harness_test, so that read leaves the target out;
+# the offline read's root gives the name to a bun_test call, so it reads the target's report, which
+# the live read extracted all the same.
+mkdir -p "$work/root-bun-x/packages/bz"
+printf 'bun_test(name = "bun_test_x_test")\n' > "$work/root-bun-x/packages/bz/BUILD.bazel"
+bazel_store "$archive_source/root" //packages/bz:bun_test_x_test=FAILED
+mkdir -p "$archive_source/root/bazel-bep-bz-bz-1/testlogs/packages/bz/bun_test_x_test"
+cp "$testlogs/packages/bz/bun_test/test.xml" "$archive_source/root/bazel-bep-bz-bz-1/testlogs/packages/bz/bun_test_x_test/"
+zipped "$archive_source/root/bazel-bep-bz-bz-1" "$archive_zip"
+answer "actions/runs/9/artifacts?per_page=100" '{"artifacts": [{"id": 20, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 9 --store "$work/s-archive-root" --root "$ws"
+check "live, under a root that gives the name to a harness_test: exits 0, printing nothing of the target" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
+read_bazel "$work/s-archive-root" --root "$work/root-bun-x"
+check "offline, under a root that gives the name to a bun_test call: reads its report, with no unknown line" \
+  "$(is "$status:$(unknowns):$(contains "$out" 'holds no'):$(row 'outer > inner > passes')" '0:0:false:{"attempt": 1, "file": "packages/bz/src/a.test.ts", "job_id": 301, "line": 4, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test_x_test", "status": "pass"}')"
 
 echo "case: a first live read stopped right after it writes the job list leaves its known leg UNKNOWN offline"
 # The reader's own CLI under an observer that ends the process with no cleanup (os._exit, as a kill

@@ -52,10 +52,14 @@ its tests are printed with a null job_id, `job` the caller those jobs share and 
 they share (else null), and the record is not unknown for it. A later
 attempt that re-runs a leg replaces its artifact (the action uploads with overwrite), so a leg's
 tests are read from the last attempt that ran it.
+A result Bazel reused rather than ran (its testResult event's `cachedLocally`, or its
+`executionInfo.cachedRemotely`) describes an earlier run, not a test the job ran: each row read
+from it ends with `"execution": "reused-local"` or `"reused-remote"`, as ci_unit_results.execution
+names it. The rows of a result Bazel ran, and of a wrapper's record, have no `execution`.
 
 --require-file PATH (repeatable) names a test file, from the repository's root, whose tests the
 caller needs: a run whose records hold no entry of it is UNKNOWN, since printing no test of a file
-shows nothing about it.
+shows nothing about it. A row of a reused Bazel result is no such entry.
 
 Where a record is not whole it prints an `unknown` line instead of keeping quiet, and exits 1.
 These are every such line:
@@ -97,7 +101,7 @@ These are every such line:
       name the targets Bazel had not reached;
     - a bazel-bep-* artifact's tests match no job of the run: they are printed with a null
       job_id, job and attempt;
-    - a required file has no entry in any record.
+    - a required file has no entry in any record (a row of a reused Bazel result is none).
 
 A job with no step of that name runs no bun test under the wrapper (rule 10 of
 check-workflow-files.sh holds every job that does to one), and is not listed; a Bazel leg it ran
@@ -119,8 +123,9 @@ UNKNOWN. Malformed or unreadable inventories are refused in both live and offlin
 
 Each compressed artifact is bounded to 64 MiB and 10,000 zip members. A wrapper artifact's entire
 unpacked size is bounded to 64 MiB. For a Bazel artifact that bound covers only bep.json,
-targets.txt, the reports its bun_test results name, and their .t pattern sidecars if present:
-unrelated logs and outputs are not unpacked.
+targets.txt, the reports of the results of targets named as defs.bzl names a bun_test target, and
+their .t pattern sidecars if present: unrelated logs and outputs are not unpacked. The name alone
+chooses those reports, not a BUILD file under --root, so a store reads the same under any root.
 """
 import argparse
 import ast
@@ -141,7 +146,7 @@ from pathlib import Path, PurePosixPath
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bun_test_record import PATTERN, PREFIX, UPLOAD_STEP, beside, read_report, read_run, runs  # noqa: E402
+from bun_test_record import PATTERN, PREFIX, UPLOAD_STEP, beside, held, read_report, read_run, runs  # noqa: E402
 
 # A job that ended so: its steps after the cancel did not run.
 CUT_SHORT = ("cancelled", "timed_out")
@@ -228,17 +233,68 @@ def load_jobs(path: Path) -> list:
     return jobs
 
 
+def load_inventory(path: Path) -> dict:
+    """The artifact inventory --store kept, each artifact's name mapped to its id and refusal, held
+    to the shape main writes; {} where the store holds none (a new store, or one an older reader
+    kept)."""
+    try:
+        inventory = json.loads(path.read_text())
+    except FileNotFoundError:
+        return {}
+    if not isinstance(inventory, dict) or any(
+            not isinstance(record, dict)
+            or "id" not in record or not (record["id"] is None or isinstance(record["id"], int))
+            or "refusal" not in record
+            or not (record["refusal"] is None or isinstance(record["refusal"], str))
+            for record in inventory.values()):
+        raise ValueError("it is not an artifact id/refusal map")
+    return inventory
+
+
+def inventory_record(old, artifact, kept: bool) -> dict:
+    """A live read's inventory record of one artifact, from `old`, the record the store kept (None
+    for none), `artifact`, the run's listing of it (None where the run lists none), and `kept`,
+    whether the store holds its directory: the listed id, else the old one; and no refusal where
+    those cached files are usable (the old record holds no refusal and no id the listing changes),
+    else why the artifact has no usable files: MISSING, EXPIRED, or PENDING, a download to come."""
+    cached = kept and (old is None or (old["refusal"] is None and (
+        artifact is None or old["id"] is None or old["id"] == artifact["id"])))
+    if artifact:
+        ident = artifact["id"]
+    elif old:
+        ident = old["id"]
+    else:
+        ident = None
+    if cached:
+        refusal = None
+    elif artifact is None:
+        refusal = MISSING
+    elif artifact["expired"]:
+        refusal = EXPIRED
+    else:
+        refusal = PENDING
+    return {"id": ident, "refusal": refusal}
+
+
+def stored_artifacts(store: Path) -> set:
+    """The names of the store's artifact directories: each named for a wrapper or Bazel artifact,
+    and none the .partial directory of a download cut short."""
+    return {p.name for p in store.iterdir()
+            if p.is_dir() and not p.name.endswith(PARTIAL) and p.name.startswith((PREFIX, BAZEL_PREFIX))}
+
+
 def run_artifacts(repo: str, run: str) -> dict:
     return {a["name"]: a for page in gh(repo, f"actions/runs/{run}/artifacts?per_page=100", paginate=True)
             for a in page["artifacts"] if a["name"].startswith((PREFIX, BAZEL_PREFIX))}
 
 
-def download(repo: str, artifact: dict, into: Path, root: Path = ROOT):
+def download(repo: str, artifact: dict, into: Path):
     """Unpacks the files this reader needs, or gives the reason it could not. The compressed
     download and the sum of extracted file sizes are each bounded to ARTIFACT_LIMIT. A Bazel leg
-    needs only BEP, TARGETS, the reports its bun_test results name and their pattern sidecars;
-    wrapper artifacts keep the whole archive's bound. Every zip is held to MEMBER_LIMIT before
-    any extraction."""
+    needs only BEP, TARGETS, and the reports and pattern sidecars of the results of the targets
+    bun_target names: the label alone chooses them, never a BUILD file under --root, so the store
+    reads the same under any root. Wrapper artifacts keep the whole archive's bound. Every zip is
+    held to MEMBER_LIMIT before any extraction."""
     bound = f"the bound of {ARTIFACT_LIMIT:,} bytes"
     listed = artifact.get("size_in_bytes")
     if not isinstance(listed, int):
@@ -279,10 +335,10 @@ def download(repo: str, artifact: dict, into: Path, root: Path = ROOT):
             partial.mkdir(parents=True, exist_ok=True)
             zipped.extractall(partial, needed)
             if bazel and (partial / BEP).is_file():
-                leg, why = read_bep(partial / BEP, functools.partial(is_bun_target, root))
+                leg, why = read_bep(partial / BEP, bun_target)
                 if not why:
                     reports = {selected.relative_to(partial).as_posix()
-                               for _, _, _, outputs in leg["results"]
+                               for _, _, _, outputs, _ in leg["results"]
                                if (path := kept(partial, outputs.get("test.xml"))) is not None
                                for selected in (path, beside(path, PATTERN))}
                     needed = [member for member in members if member.filename in reports]
@@ -309,12 +365,23 @@ def is_bun_target(root: Path, label) -> bool:
     return found is not None and not other_target(root, *found)
 
 
+def execution(result: dict) -> str:
+    """How Bazel came by a testResult event's result: reused-local (cachedLocally), reused-remote
+    (executionInfo.cachedRemotely) or executed, as ci_unit_results.execution reads it, which this
+    does not import: its import puts bazel/ on sys.path."""
+    if result.get("cachedLocally") is True:
+        return "reused-local"
+    if result.get("executionInfo", {}).get("cachedRemotely") is True:
+        return "reused-remote"
+    return "executed"
+
+
 def read_bep(path: Path, bun):
     """What a leg's bep.json, one build event a line, says of its bun_test targets, each a label
     `bun` takes: the command, the start of the Bazel command in epoch seconds (None where its
     started event gives none), whether a buildFinished event ended it, the bun_test labels its
     patterns expanded to or Bazel configured, and each bun_test testResult event as (label, (run,
-    shard, attempt), status, {output name: URI}). The reason it cannot be read instead."""
+    shard, attempt), status, {output name: URI}, execution()). The reason it cannot be read instead."""
     try:
         lines = path.read_text().splitlines()
     except (OSError, UnicodeDecodeError) as error:
@@ -349,7 +416,7 @@ def read_bep(path: Path, bun):
                 label = ident["testResult"]["label"]
                 leg["bun"].add(label)
                 leg["results"].append((label, tuple(ident["testResult"].get(k, 1) for k in ("run", "shard", "attempt")),
-                                       result.get("status", "NO_STATUS"), outputs))
+                                       result.get("status", "NO_STATUS"), outputs, execution(result)))
         except (ValueError, RecursionError, KeyError, TypeError, AttributeError) as error:
             return None, f"holds a {BEP} that does not parse at line {number}: {type(error).__name__}: {error}"
     return leg, None
@@ -393,12 +460,14 @@ def bun_calls(root: Path, package: str):
     if package and ("\\" in package or "\0" in package
                     or any(part in ("", ".", "..") for part in package.split("/"))):
         return None, None, f"the package {package!r} is not a canonical relative POSIX package"
-    try:
-        build = next((root / package / file for file in ("BUILD.bazel", "BUILD") if (root / package / file).is_file()),
-                     None)
-    except OSError as error:
-        # A component longer than the filesystem's name limit, or a directory it may not search.
-        return None, None, f"the BUILD file of the package {package or '(the root)'} cannot be looked up: {error}"
+    build = None
+    for file in ("BUILD.bazel", "BUILD"):
+        found, error = held(root / package / file)
+        if error is not None:
+            return None, None, f"the BUILD file of the package {package or '(the root)'} cannot be looked up: {error}"
+        if found:
+            build = root / package / file
+            break
     if build is None:
         return None, None, f"{root} holds no BUILD file of the package {package or '(the root)'}"
     try:
@@ -533,7 +602,7 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
         yield leg_unknown(f"holds a bun_test target, and no job of the run whose name begins with the job it names "
                           f"ran when its Bazel command started ({when}), so its tests are printed with no job")
     resulted = set()
-    for label, (ran, shard, attempt), status, outputs in leg["results"]:
+    for label, (ran, shard, attempt), status, outputs, provenance in leg["results"]:
         resulted.add(label)
         report = f"{name} {label}" + ("" if (ran, shard, attempt) == (1, 1, 1) else
                                       f" (run {ran}, shard {shard}, attempt {attempt})")
@@ -551,14 +620,12 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
             yield {**of, "unknown": f"clause 2: it has no report: its Bazel result names its test.xml at "
                                     f"{outputs['test.xml']!r}, no testlogs path the artifact keeps"}
             continue
-        try:
-            held = path.is_file()
-        except OSError as error:
-            # A component longer than the filesystem's name limit, or a directory it may not search.
+        found, error = held(path)
+        if error is not None:
             yield {**of, "unknown": f"clause 2: it has no report: the artifact's "
                                     f"{path.relative_to(where).as_posix()}, its test.xml, cannot be looked up: {error}"}
             continue
-        if not held:
+        if not found:
             yield {**of, "unknown": f"clause 2: it has no report: the artifact holds no "
                                     f"{path.relative_to(where).as_posix()}, its test.xml"}
             continue
@@ -566,8 +633,10 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
         if why:
             yield {**of, "unknown": f"clause 2: {why}"}
             continue
+        # A reused result's report is of an earlier run, no test this job ran, and its rows say so.
+        reused = {} if provenance == "executed" else {"execution": provenance}
         for row in rows:
-            yield {**of, **row}
+            yield {**of, **row, **reused}
         for failure in failed:
             yield {**of, "unknown": f"clause 4: {failure}"}
         if status not in PASSING and not failed and not any(row["status"] == "fail" for row in rows):
@@ -605,16 +674,7 @@ def main() -> int:
 
     inventory_path = store / "artifacts.json"
     try:
-        inventory = json.loads(inventory_path.read_text())
-        if not isinstance(inventory, dict) or any(
-                not isinstance(record, dict)
-                or "id" not in record or not (record["id"] is None or isinstance(record["id"], int))
-                or "refusal" not in record
-                or not (record["refusal"] is None or isinstance(record["refusal"], str))
-                for record in inventory.values()):
-            raise ValueError("it is not an artifact id/refusal map")
-    except FileNotFoundError:
-        inventory = {}
+        inventory = load_inventory(inventory_path)
     except (OSError, ValueError, RecursionError) as error:
         return run_unknown(f"the store {store} holds no artifact inventory this reader wrote: artifacts.json: {error}")
 
@@ -643,19 +703,9 @@ def main() -> int:
         except (ValueError, KeyError, TypeError) as error:
             return run_unknown(f"the run's jobs or artifacts could not be read: {type(error).__name__}: {error}")
         previous = inventory
-        inventory = {}
-        directories = {p.name for p in store.iterdir()
-                       if p.is_dir() and not p.name.endswith(PARTIAL)
-                       and p.name.startswith((PREFIX, BAZEL_PREFIX))}
-        for name in previous.keys() | artifacts.keys() | directories:
-            artifact = artifacts.get(name)
-            old = previous.get(name)
-            cached = name in directories and (old is None or old["refusal"] is None and (
-                artifact is None or old["id"] is None or old["id"] == artifact["id"]))
-            inventory[name] = {
-                "id": artifact["id"] if artifact else old["id"] if old else None,
-                "refusal": None if cached else MISSING if artifact is None else
-                EXPIRED if artifact["expired"] else PENDING}
+        directories = stored_artifacts(store)
+        inventory = {name: inventory_record(previous.get(name), artifacts.get(name), name in directories)
+                     for name in previous.keys() | artifacts.keys() | directories}
         # Publish the inventory before the job list and downloads: an empty job list must not hide
         # known pending legs offline. A pending replacement must not make old files evidence of success.
         save_inventory()
@@ -668,7 +718,7 @@ def main() -> int:
                 record = inventory[name] = {"id": None, "refusal": MISSING}
             else:
                 shutil.rmtree(where, ignore_errors=True)
-                record["refusal"] = download(args.repo, artifacts[name], where, args.root)
+                record["refusal"] = download(args.repo, artifacts[name], where)
             save_inventory()
         if record and record["refusal"]:
             return record["refusal"]
@@ -682,7 +732,7 @@ def main() -> int:
         print(json.dumps({"run": args.run, "unknown": why}))
         unknown += 1
 
-    # The file of each test printed, for --require-file.
+    # The file of each test the run ran, for --require-file: a row of a reused result is none.
     entries = set()
     read = set()
     for job in jobs:
@@ -724,8 +774,7 @@ def main() -> int:
             for reason in reasons:
                 job_unknown(reason, report)
     # The artifacts the run lists, and those the store keeps.
-    available = set(inventory) | {p.name for p in store.iterdir()
-                                  if p.is_dir() and not p.name.endswith(PARTIAL)}
+    available = set(inventory) | stored_artifacts(store)
     # A job's artifact is found by the job's upload step, so an artifact of a job whose step has
     # another name, or of no job the run lists, would be passed over; it is named instead.
     named = {n for n in available if n.startswith(PREFIX)}
@@ -743,7 +792,7 @@ def main() -> int:
             print(json.dumps(line))
             if "unknown" in line:
                 unknown += 1
-            else:
+            elif "execution" not in line:
                 entries.add(posixpath.normpath(line["file"]))
     for path in dict.fromkeys(args.require_file):
         if posixpath.normpath(path) not in entries:
