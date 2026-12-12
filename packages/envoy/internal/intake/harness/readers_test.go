@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -237,17 +238,29 @@ func TestIntakeReadersNative(t *testing.T) {
 
 	// Wait for readers. If a control broke topic or generation, wait until both
 	// durable consumers have acknowledged s1Msg.Sequence so the refusal/drop is
-	// proven deterministically rather than by an arbitrary timeout alone.
+	// proven deterministically rather than by an arbitrary timeout alone. Each
+	// consumer's outcome is recorded: one short of that sequence, or one whose
+	// state could not be read, proves no drop.
 	var obs1 ReadersObservation
+	ackFloors := map[string]string{}
 	if s1TopicOK && s1GenOK {
 		obs1, err = readers.AwaitBounded(t, s1Env, s1Msg.Sequence, 45*time.Second)
 	} else {
-		readersAwaitConsumerAckFloor(t, stack, readers.Consumer, s1Msg.Sequence, 25*time.Second)
-		readersAwaitConsumerAckFloor(t, stack, bus.DispatchDeliveryDurable, s1Msg.Sequence, 25*time.Second)
+		for _, durable := range []string{readers.Consumer, bus.DispatchDeliveryDurable} {
+			ackFloors[durable] = "reached"
+			if ackErr := readersAwaitConsumerAckFloor(t, stack, durable, s1Msg.Sequence, 25*time.Second); ackErr != nil {
+				ackFloors[durable] = ackErr.Error()
+			}
+		}
 		obs1, err = readers.AwaitBounded(t, s1Env, s1Msg.Sequence, 2*time.Second)
 	}
-	step1DaemonB, _ := readers.ReadDaemon(repo, prB, "", sharedSHA, 0, "")
-	step1WindowB, _ := readers.ReadWindow(repo, prB, sharedSHA)
+	// PR B's daemon row was seeded and read at readiness, and ReadWindow answers
+	// a missing window row with Present false and no error: an error from either
+	// read is a failed read, never PR B's absence.
+	step1DaemonB, step1DaemonBErr := readers.ReadDaemon(repo, prB, "", sharedSHA, 0, "")
+	step1WindowB, step1WindowBErr := readers.ReadWindow(repo, prB, sharedSHA)
+	step1DaemonBUnchecked := step1DaemonBErr == nil && step1DaemonB.CheckedHead == ""
+	step1WindowBAbsent := step1WindowBErr == nil && !step1WindowB.Present
 	daemonRefusedMissingGen := strings.Contains(readers.FullLog(), "generation is absent or not a whole number")
 	s1DaemonOK := err == nil &&
 		obs1.Daemon.ProcessedEventCount == 1 &&
@@ -257,22 +270,26 @@ func TestIntakeReadersNative(t *testing.T) {
 		slices.Equal(obs1.Daemon.Failing, []string{"build"}) &&
 		obs1.Daemon.HeadRunSettlementMatches == 1 &&
 		len(obs1.Daemon.HeadRunSteps) == 1 &&
-		step1DaemonB.CheckedHead == ""
+		step1DaemonBUnchecked
 	verdict.Assert(t, "settlement-1-daemon-recorded", s1DaemonOK, map[string]any{
 		"await_error":                 readersErrString(err),
 		"daemon_refused_missing_gen":  daemonRefusedMissingGen,
+		"consumer_ack_floors":         ackFloors,
 		"daemon_pr_a":                 obs1.Daemon,
-		"daemon_pr_b_still_unchecked": step1DaemonB.CheckedHead == "",
+		"daemon_pr_b_still_unchecked": step1DaemonBUnchecked,
+		"daemon_pr_b_read_error":      readersErrString(step1DaemonBErr),
 	})
 	s1WindowOK := obs1.Window.Present &&
 		!obs1.Window.Unread &&
 		obs1.Window.Generation == s1Sum.Generation &&
 		obs1.Window.Snapshot == s1Sum.Snapshot &&
 		slices.Equal(obs1.Window.FailedChecks, []string{"build"}) &&
-		!step1WindowB.Present
+		step1WindowBAbsent
 	verdict.Assert(t, "settlement-1-window-recorded", s1WindowOK, map[string]any{
+		"consumer_ack_floors":      ackFloors,
 		"window_pr_a":              obs1.Window,
-		"window_pr_b_still_absent": !step1WindowB.Present,
+		"window_pr_b_still_absent": step1WindowBAbsent,
+		"window_pr_b_read_error":   readersErrString(step1WindowBErr),
 	})
 	ledger = append(ledger, readersLedgerEntry{Step: "step-1-initial-checks", Kind: "intermediate_observation", Observation: obs1})
 	if !s1TopicOK || !s1GenOK || !s1DaemonOK || !s1WindowOK {
@@ -314,7 +331,9 @@ func TestIntakeReadersNative(t *testing.T) {
 	)
 
 	obs2 := readers.Await(t, s2Env, s2Msg.Sequence)
-	step2WindowB, _ := readers.ReadWindow(repo, prB, sharedSHA)
+	// As at step 1, a failed read of PR B's window row is no proof it is absent.
+	step2WindowB, step2WindowBErr := readers.ReadWindow(repo, prB, sharedSHA)
+	step2WindowBAbsent := step2WindowBErr == nil && !step2WindowB.Present
 	s2StepsInOrder := len(obs2.Daemon.HeadRunSteps) == 2 &&
 		obs2.Daemon.HeadRunSteps[0].Generation == int64(s1Sum.Generation) &&
 		obs2.Daemon.HeadRunSteps[0].Snapshot == s1Sum.Snapshot &&
@@ -346,12 +365,13 @@ func TestIntakeReadersNative(t *testing.T) {
 			obs2.Window.Snapshot == s2Sum.Snapshot &&
 			len(obs2.Window.FailedChecks) == 0 &&
 			readersHasCheckRun(obs2.Window.CheckRuns, "build", 910003, "success") &&
-			!step2WindowB.Present,
+			step2WindowBAbsent,
 		map[string]any{
 			"s1_updated_at":            obs1.Window.UpdatedAt,
 			"s2_updated_at":            obs2.Window.UpdatedAt,
 			"window_pr_a":              obs2.Window,
-			"window_pr_b_still_absent": !step2WindowB.Present,
+			"window_pr_b_still_absent": step2WindowBAbsent,
+			"window_pr_b_read_error":   readersErrString(step2WindowBErr),
 		},
 	)
 	ledger = append(ledger, readersLedgerEntry{Step: "step-2-rerun-same-sha", Kind: "intermediate_observation", Observation: obs2})
@@ -443,8 +463,12 @@ func TestIntakeReadersNative(t *testing.T) {
 		t.Fatalf("duplicate publish did not create a distinct delivery sequence: ack=%+v cursor=%d", dupAck, cursor)
 	}
 	cursor = dupAck.Sequence
-	readersAwaitConsumerAckFloor(t, stack, readers.Consumer, dupAck.Sequence, 30*time.Second)
-	readersAwaitConsumerAckFloor(t, stack, bus.DispatchDeliveryDurable, dupAck.Sequence, 30*time.Second)
+	// Unchanged rows prove a duplicate drop only once both durable consumers have
+	// acknowledged the duplicate's sequence: a consumer short of it, a missing
+	// one, or one whose state could not be read leaves the duplicate unconsumed.
+	daemonAckErr := readersAwaitConsumerAckFloor(t, stack, readers.Consumer, dupAck.Sequence, 30*time.Second)
+	dispatchAckErr := readersAwaitConsumerAckFloor(t, stack, bus.DispatchDeliveryDurable, dupAck.Sequence, 30*time.Second)
+	duplicateConsumed := daemonAckErr == nil && dispatchAckErr == nil
 
 	dupDaemonA, err := readers.ReadDaemon(repo, prA, s2Env.EventID, sharedSHA, int64(s2Sum.Generation), s2Sum.Snapshot)
 	if err != nil {
@@ -460,7 +484,8 @@ func TestIntakeReadersNative(t *testing.T) {
 	windowSameUpdatedAt := obs2.Window.UpdatedAt != nil && dupWindowA.UpdatedAt != nil &&
 		dupWindowA.UpdatedAt.Equal(*obs2.Window.UpdatedAt)
 	verdict.Assert(t, "duplicate-envelope-once-only",
-		dupDaemonA.ProcessedEventCount == 1 &&
+		duplicateConsumed &&
+			dupDaemonA.ProcessedEventCount == 1 &&
 			daemonSameProcessedAt &&
 			daemonLoggedDup &&
 			dupDaemonA.HeadRunSettlementMatches == 1 &&
@@ -470,16 +495,18 @@ func TestIntakeReadersNative(t *testing.T) {
 			dupWindowA.Snapshot == s2Sum.Snapshot &&
 			windowSameUpdatedAt,
 		map[string]any{
-			"duplicate_sequence":         dupAck.Sequence,
-			"original_sequence":          s2Msg.Sequence,
-			"event_id":                   s2Env.EventID,
-			"daemon_processed_count":     dupDaemonA.ProcessedEventCount,
-			"daemon_processed_at_before": obs2.Daemon.ProcessedAt,
-			"daemon_processed_at_after":  dupDaemonA.ProcessedAt,
-			"daemon_logged_duplicate":    daemonLoggedDup,
-			"daemon_head_run_steps":      len(dupDaemonA.HeadRunSteps),
-			"window_updated_at_before":   obs2.Window.UpdatedAt,
-			"window_updated_at_after":    dupWindowA.UpdatedAt,
+			"duplicate_sequence":                dupAck.Sequence,
+			"daemon_consumer_ack_floor_error":   readersErrString(daemonAckErr),
+			"dispatch_consumer_ack_floor_error": readersErrString(dispatchAckErr),
+			"original_sequence":                 s2Msg.Sequence,
+			"event_id":                          s2Env.EventID,
+			"daemon_processed_count":            dupDaemonA.ProcessedEventCount,
+			"daemon_processed_at_before":        obs2.Daemon.ProcessedAt,
+			"daemon_processed_at_after":         dupDaemonA.ProcessedAt,
+			"daemon_logged_duplicate":           daemonLoggedDup,
+			"daemon_head_run_steps":             len(dupDaemonA.HeadRunSteps),
+			"window_updated_at_before":          obs2.Window.UpdatedAt,
+			"window_updated_at_after":           dupWindowA.UpdatedAt,
 		},
 	)
 	ledger = append(ledger, readersLedgerEntry{
@@ -541,7 +568,10 @@ func TestIntakeReadersNative(t *testing.T) {
 		reconcileWindow = w
 		return readersHasCheckRun(w.CheckRuns, "lint", 910005, "")
 	})
-	noUnsettledEnvelope := !readersHasSettlementAfter(t, stack, cursor, repo, prA, sharedSHA)
+	// An inspection of the stream that could not read it whole is no proof that
+	// nothing was published.
+	unsettledPublished, unsettledErr := readersHasSettlementAfter(t, stack, cursor, repo, prA, sharedSHA)
+	noUnsettledEnvelope := unsettledErr == nil && !unsettledPublished
 	daemonStillAtS2, err := readers.ReadDaemon(repo, prA, s2Env.EventID, sharedSHA, int64(s2Sum.Generation), s2Sum.Snapshot)
 	if err != nil {
 		t.Fatal(err)
@@ -583,6 +613,7 @@ func TestIntakeReadersNative(t *testing.T) {
 			"ci_record_generation_before_settle": ciState.Generation,
 			"reconcile_observed_unsettled_lint":  reconcileObserved,
 			"no_unsettled_envelope_published":    noUnsettledEnvelope,
+			"unsettled_envelope_read_error":      readersErrString(unsettledErr),
 			"reconcile_window_row":               reconcileWindow,
 			"daemon_before_s4_generation":        daemonStillAtS2.Generation,
 			"final_s4_observation":               obs4,
@@ -753,6 +784,11 @@ func readersDeriveReview(t testing.TB, template []byte, repo, owner, name string
 	}
 }
 
+// readersAwaitSettlement scans the stream after afterSeq for the head's checks
+// settlement. Its cursor passes a sequence only once that sequence was read or
+// the stream answered that it holds no message there: any other failed read
+// ends the poll at that sequence, the next poll reads it again, and a wait that
+// ends on such a read names its error.
 func readersAwaitSettlement(t testing.TB, stack *Stack, afterSeq uint64, repo string, number int, sha string, minCheckRunID uint64) (*nats.RawStreamMsg, contracts.Envelope, map[string]json.RawMessage, cistore.Summary) {
 	t.Helper()
 	_, js := stack.Provisioning(t)
@@ -761,19 +797,26 @@ func readersAwaitSettlement(t testing.TB, stack *Stack, afterSeq uint64, repo st
 	var foundEnv contracts.Envelope
 	var foundRaw map[string]json.RawMessage
 	var foundSum cistore.Summary
+	var readErr error
 	next := afterSeq + 1
 	ok := testwait.Holds(waitBound(t, 60*time.Second), 150*time.Millisecond, func() bool {
 		info, err := js.StreamInfo(bus.Stream)
 		if err != nil {
+			readErr = fmt.Errorf("read %s stream info: %w", bus.Stream, err)
 			return false
 		}
+		readErr = nil
 		if next < info.State.FirstSeq {
 			next = info.State.FirstSeq
 		}
 		for ; next > 0 && next <= info.State.LastSeq; next++ {
 			msg, err := js.GetMsg(bus.Stream, next)
-			if err != nil {
+			if errors.Is(err, nats.ErrMsgNotFound) {
 				continue
+			}
+			if err != nil {
+				readErr = fmt.Errorf("read %s seq %d: %w", bus.Stream, next, err)
+				return false
 			}
 			var env contracts.Envelope
 			if json.Unmarshal(msg.Data, &env) != nil || env.Payload == "" {
@@ -808,25 +851,33 @@ func readersAwaitSettlement(t testing.TB, stack *Stack, afterSeq uint64, repo st
 		return false
 	})
 	if !ok || foundMsg == nil {
-		t.Fatalf("no settlement envelope published after seq %d for %s#%d@%s (min_run=%d)\nprocessor:\n%s\nreceiver:\n%s",
-			afterSeq, repo, number, sha, minCheckRunID, stack.Processor().LogTail(80), stack.Receiver().LogTail(40))
+		t.Fatalf("no settlement envelope published after seq %d for %s#%d@%s (min_run=%d, last read error %q)\nprocessor:\n%s\nreceiver:\n%s",
+			afterSeq, repo, number, sha, minCheckRunID, readersErrString(readErr), stack.Processor().LogTail(80), stack.Receiver().LogTail(40))
 	}
 	return foundMsg, foundEnv, foundRaw, foundSum
 }
 
-func readersHasSettlementAfter(t testing.TB, stack *Stack, afterSeq uint64, repo string, number int, sha string) bool {
+// readersHasSettlementAfter reports whether the stream holds a checks settlement
+// of the head after afterSeq. Only a sequence the stream answers holds no
+// message is passed unread: any other failed read, of the stream's state or of
+// one sequence, returns its error, since an inspection that did not read every
+// sequence proves nothing absent.
+func readersHasSettlementAfter(t testing.TB, stack *Stack, afterSeq uint64, repo string, number int, sha string) (bool, error) {
 	t.Helper()
 	_, js := stack.Provisioning(t)
 	info, err := js.StreamInfo(bus.Stream)
 	if err != nil {
-		return false
+		return false, fmt.Errorf("read %s stream info: %w", bus.Stream, err)
 	}
 	wantNum := strconv.Itoa(number)
 	start := max(afterSeq+1, info.State.FirstSeq)
 	for seq := start; seq <= info.State.LastSeq; seq++ {
 		msg, err := js.GetMsg(bus.Stream, seq)
-		if err != nil {
+		if errors.Is(err, nats.ErrMsgNotFound) {
 			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("read %s seq %d: %w", bus.Stream, seq, err)
 		}
 		var env contracts.Envelope
 		if json.Unmarshal(msg.Data, &env) != nil || env.Payload == "" {
@@ -837,24 +888,33 @@ func readersHasSettlementAfter(t testing.TB, stack *Stack, afterSeq uint64, repo
 			continue
 		}
 		if sum.Kind == "checks" && sum.Repo == repo && sum.Number == wantNum && sum.SHA == sha {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
-func readersAwaitConsumerAckFloor(t testing.TB, stack *Stack, durable string, seq uint64, bound time.Duration) {
+// readersAwaitConsumerAckFloor waits until durable has acknowledged the stream
+// through seq and holds nothing pending or awaiting acknowledgement, and returns
+// nil only then. A consumer whose state could not be read, a missing one
+// included, never counts as having consumed: the error names that read, or the
+// last state read.
+func readersAwaitConsumerAckFloor(t testing.TB, stack *Stack, durable string, seq uint64, bound time.Duration) error {
 	t.Helper()
 	_, js := stack.Provisioning(t)
-	if !testwait.Holds(waitBound(t, bound), 100*time.Millisecond, func() bool {
-		info, err := js.ConsumerInfo(bus.Stream, durable)
-		if err != nil || info == nil {
-			return false
-		}
-		return info.AckFloor.Stream >= seq && info.NumPending == 0 && info.NumAckPending == 0
+	var info *nats.ConsumerInfo
+	var readErr error
+	if testwait.Holds(waitBound(t, bound), 100*time.Millisecond, func() bool {
+		info, readErr = js.ConsumerInfo(bus.Stream, durable)
+		return readErr == nil && info != nil && info.AckFloor.Stream >= seq && info.NumPending == 0 && info.NumAckPending == 0
 	}) {
-		t.Logf("consumer %s did not reach ack floor %d within %s", durable, seq, bound)
+		return nil
 	}
+	if readErr != nil || info == nil {
+		return fmt.Errorf("consumer %s did not reach ack floor %d within %s: read its state: %v", durable, seq, bound, readErr)
+	}
+	return fmt.Errorf("consumer %s did not reach ack floor %d within %s: ack floor %d, %d pending, %d awaiting acknowledgement",
+		durable, seq, bound, info.AckFloor.Stream, info.NumPending, info.NumAckPending)
 }
 
 func readersHasCheckRun(runs []cistore.CheckRunRef, name string, id uint64, conclusion string) bool {

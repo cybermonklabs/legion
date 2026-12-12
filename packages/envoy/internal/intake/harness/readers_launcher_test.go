@@ -530,7 +530,7 @@ type Readers struct {
 	exportDir    string
 	cmd          *exec.Cmd
 	done         chan struct{}
-	exit         int
+	waitErr      error
 	daemonPool   *pgxpool.Pool
 	dispatchPool *pgxpool.Pool
 	secrets      []string
@@ -664,11 +664,10 @@ func StartReaders(t testing.TB, stack *Stack, repo string, heads []ReadersHead) 
 		r.fixture = readersFixtures[apiBase]
 		readersFixturesMu.Unlock()
 	}
+	// waitErr is written before done closes, so a reader after <-done sees the
+	// helper's real exit: nil only for status 0.
 	go func() {
-		_ = cmd.Wait()
-		if cmd.ProcessState != nil {
-			r.exit = cmd.ProcessState.ExitCode()
-		}
+		r.waitErr = cmd.Wait()
 		_ = logFile.Close()
 		close(done)
 	}()
@@ -792,8 +791,10 @@ func (r *Readers) running() bool {
 	}
 }
 
-// Stop closes observation pools and cleanly terminates the daemon helper
-// process by exact PID so it shuts down the daemon and drops its clone DB.
+// Stop closes observation pools, then terminates the daemon helper process by
+// exact PID so it shuts down the daemon and drops its clone DB, and joins its
+// exit. A helper that exits other than with status 0 fails the test with its
+// wait error, one that had already exited before Stop included.
 func (r *Readers) Stop(t testing.TB) {
 	t.Helper()
 	if r.stopped {
@@ -808,7 +809,11 @@ func (r *Readers) Stop(t testing.TB) {
 		r.dispatchPool.Close()
 		r.dispatchPool = nil
 	}
-	if r.cmd != nil && r.cmd.Process != nil && r.running() {
+	if r.cmd == nil || r.cmd.Process == nil || r.done == nil {
+		return
+	}
+	exitedBeforeStop := !r.running()
+	if !exitedBeforeStop {
 		_ = r.cmd.Process.Signal(syscall.SIGCONT)
 		if err := r.cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			t.Errorf("stop daemon reader helper: %v", err)
@@ -820,8 +825,17 @@ func (r *Readers) Stop(t testing.TB) {
 		case <-timer.C:
 			_ = r.cmd.Process.Kill()
 			<-r.done
-			t.Errorf("daemon reader helper needed SIGKILL after SIGTERM:\n%s", r.LogTail(80))
+			t.Errorf("daemon reader helper needed SIGKILL after SIGTERM (%v):\n%s", r.waitErr, r.LogTail(80))
+			return
 		}
+	}
+	<-r.done
+	if r.waitErr != nil {
+		when := "after SIGTERM"
+		if exitedBeforeStop {
+			when = "before Stop"
+		}
+		t.Errorf("daemon reader helper exited %s: %v:\n%s", when, r.waitErr, r.LogTail(80))
 	}
 }
 

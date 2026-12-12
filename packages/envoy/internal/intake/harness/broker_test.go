@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"syscall"
 	"testing"
@@ -18,8 +20,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const (
@@ -47,9 +51,12 @@ func (s *Stack) startBroker(t testing.TB, configure func(testing.TB, string)) {
 		t.Fatal("fixture provenance must name one owner/repository")
 	}
 	s.fixtureRepository = provenance.Repository
+	// The script's psql and the broker's pgx both read this URL.
+	databaseURL := brokerPostgresURL(t, s.adminURL)
+	s.secrets = append(s.secrets, databaseURL)
 	// The shell has no signal trap while it waits for its broker. Its owned
 	// broker PID is terminated first so wait completes and the EXIT trap runs.
-	s.broker = s.program("broker-stack", "bash", map[string]string{"DEV_BROKER_POSTGRES_URL": s.adminURL, "DEV_BROKER_INTAKE": "1", "DEV_BROKER_PROXIED_GITHUB_IP": testport.LoopbackIP().String(), "DEV_BROKER_GITHUB_APP_ID": GitHubAppID, "DEV_BROKER_GITHUB_APP_SLUG": appSlug, "DEV_BROKER_INTAKE_GITHUB_OWNER": owner, "DEV_BROKER_INTAKE_READ_PROFILE": readProfile, "DEV_BROKER_INTAKE_APP_PROFILE": appProfile, "DEV_BROKER_GITHUB_FIXTURES_DIR": s.FixtureDir})
+	s.broker = s.program("broker-stack", "bash", map[string]string{"DEV_BROKER_POSTGRES_URL": databaseURL, "DEV_BROKER_INTAKE": "1", "DEV_BROKER_PROXIED_GITHUB_IP": testport.LoopbackIP().String(), "DEV_BROKER_GITHUB_APP_ID": GitHubAppID, "DEV_BROKER_GITHUB_APP_SLUG": appSlug, "DEV_BROKER_INTAKE_GITHUB_OWNER": owner, "DEV_BROKER_INTAKE_READ_PROFILE": readProfile, "DEV_BROKER_INTAKE_APP_PROFILE": appProfile, "DEV_BROKER_GITHUB_FIXTURES_DIR": s.FixtureDir})
 	s.broker.Args = []string{"scripts/dev-broker.sh"}
 	s.broker.buildEnvironment = true
 	s.broker.launch(t)
@@ -98,6 +105,188 @@ func (s *Stack) startBroker(t testing.TB, configure func(testing.TB, string)) {
 	s.checkBrokerIdentity(t)
 	for _, name := range []string{"broker", "dev-oidc-issuer", "dev-airlock-stands", "agent-secrets", "agent-secrets-helper", "agent-secrets-devrelay"} {
 		s.Binaries[name] = filepath.Join(s.BrokerDir, "bin", name)
+	}
+}
+
+// brokerPostgresURL is plain, a URL plainPostgresURL answered, as both readers
+// of dev-broker.sh's database URL take it: psql, through libpq, creates, checks
+// and drops the broker's database, and the broker connects with pgx, each with
+// no PG* variable. pgx sends each query setting it does not read itself
+// (pgconn.Config.RuntimeParams: timezone from PGTZ, a search_path pair) to the
+// server as a startup parameter of that name, while libpq refuses a query key it
+// does not know ("invalid URI query parameter") and sends under its own name only
+// application_name, client_encoding, options and replication. So each other
+// runtime parameter moves into options as one "-c key=value" switch, after
+// options' own switches: the server applies those in order and then the separate
+// parameters, so a parameter that won over a switch of its name still wins. A key
+// holding '-' or '=' stays a pair, which both readers refuse as before: a
+// switch's name ends at its first '=', and the server reads its '-' as '_'.
+// Every other pair stays byte for byte.
+func brokerPostgresURL(t testing.TB, plain string) string {
+	t.Helper()
+	config, err := pgx.ParseConfig(plain)
+	if err != nil {
+		t.Fatal("Postgres URL does not parse")
+	}
+	var keys []string
+	for key := range config.RuntimeParams {
+		switch key {
+		case "application_name", "client_encoding", "options", "replication":
+		default:
+			if !strings.ContainsAny(key, "-=") {
+				keys = append(keys, key)
+			}
+		}
+	}
+	if len(keys) == 0 {
+		return plain
+	}
+	sort.Strings(keys)
+	options := config.RuntimeParams["options"]
+	// The server drops a last backslash that escapes nothing; before the space
+	// that follows it here, it would escape that space.
+	if trailing := len(options) - len(strings.TrimRight(options, `\`)); trailing%2 == 1 {
+		options = options[:len(options)-1]
+	}
+	var switches []string
+	if options != "" {
+		switches = append(switches, options)
+	}
+	moved := map[string]bool{"options": true}
+	for _, key := range keys {
+		switches = append(switches, "-c", optionsWord(key+"="+config.RuntimeParams[key]))
+		moved[key] = true
+	}
+	prefix, query, _ := strings.Cut(plain, "?")
+	var pairs []string
+	for _, pair := range strings.Split(query, "&") {
+		key, _, _ := strings.Cut(pair, "=")
+		if pair != "" && !moved[postgresURLValue(t, key)] {
+			pairs = append(pairs, pair)
+		}
+	}
+	pairs = append(pairs, postgresQueryPair("options", strings.Join(switches, " ")))
+	return prefix + "?" + strings.Join(pairs, "&")
+}
+
+// optionsWord is word as one argument of a Postgres options setting, which the
+// server splits at each unescaped space, a backslash taking the byte after it
+// literally (pg_split_opts).
+func optionsWord(word string) string {
+	var escaped strings.Builder
+	for i := range len(word) {
+		if c := word[i]; c == '\\' || strings.IndexByte(" \t\n\v\f\r", c) >= 0 {
+			escaped.WriteByte('\\')
+		}
+		escaped.WriteByte(word[i])
+	}
+	return escaped.String()
+}
+
+// The broker's database URL gives psql the session it gives the broker's pgx,
+// each started with no PG* variable, as dev-broker.sh's children are. psql, run
+// through scripts/lib/pg-url.sh as the script runs it (the URL without its
+// password as psql's argument, the password in PGPASSWORD), and pgx on the same
+// URL each read from the test server: TimeZone from the parent's PGTZ, which wins
+// over a TimeZone switch of options as pgx's separate startup parameter did; the
+// last of two search_path pairs; a query setting holding a space, a '+' and a
+// backslash; options' own escaped space and its last backslash, which escapes
+// nothing; and application_name, which libpq sends itself. pgx on
+// plainPostgresURL's URL, which the broker read before, reads the same.
+// Control: hand psql plainPostgresURL's URL, and libpq refuses its timezone pair
+// as an invalid URI query parameter; write the moved settings before options' own
+// switches, and TimeZone reads Asia/Tokyo; escape no space, or keep the last
+// backslash, and the server refuses a stray command-line argument; move
+// application_name into options too, and psql reads its own fallback, "psql".
+func TestTheBrokersPostgresURLGivesPsqlAndPgxOneSession(t *testing.T) {
+	// Not parallel: t.Setenv models the parent's PGTZ and the children's clean environment.
+	server := os.Getenv("LEGION_TEST_PG_DSN")
+	if server == "" {
+		t.Fatal("set LEGION_TEST_PG_DSN to the disposable Postgres server")
+	}
+	if _, err := exec.LookPath("psql"); err != nil {
+		t.Fatalf("psql: %v", err)
+	}
+	pgURL := testcheckout.In(t, "../../../scripts/lib/pg-url.sh")
+	// A PGTZ of the runner's own would become the server URL's timezone pair,
+	// which each row's PGTZ, an environment setting, could not override.
+	t.Setenv("PGTZ", "")
+	database := testdb.DatabaseOn(t, plainPostgresURL(t, server), "", "intake_broker_url")
+	const query = `select json_build_object('TimeZone', current_setting('TimeZone'), 'search_path', current_setting('search_path'),` +
+		` 'application_name', current_setting('application_name'), 'harness.note', current_setting('harness.note', true),` +
+		` 'harness.opt', current_setting('harness.opt', true), 'harness.tail', current_setting('harness.tail', true))::text`
+	for _, tc := range []struct {
+		name, pairs string
+		want        map[string]string
+	}{
+		{"PGTZ alone", "", map[string]string{"TimeZone": "Etc/GMT+3"}},
+		{
+			"options and query settings",
+			`options=-c%20TimeZone%3DAsia%2FTokyo%20-c%20harness.opt%3Dx%5C%20y%20-c%20harness.tail%3Dt%5C&search_path=harness_a&search_path=harness_b,public&harness.note=a%20b+c%5Cd&application_name=harness+app`,
+			map[string]string{"TimeZone": "Etc/GMT+3", "search_path": "harness_b,public", "harness.note": `a b+c\d`, "harness.opt": "x y", "harness.tail": "t", "application_name": "harness+app"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := database
+			if tc.pairs != "" {
+				source += "&" + tc.pairs
+			}
+			isolatePostgresEnvironment(t)
+			t.Setenv("PGTZ", "Etc/GMT+3")
+			plain := plainPostgresURL(t, source)
+			isolatePostgresEnvironment(t)
+			broker := brokerPostgresURL(t, plain)
+			config, err := pgx.ParseConfig(broker)
+			if err != nil {
+				t.Fatal("pgx does not parse the broker's URL")
+			}
+			withhold := func(text string) string {
+				for _, secret := range []string{source, plain, broker, database, config.Password} {
+					if secret != "" {
+						text = strings.ReplaceAll(text, secret, "[credential withheld]")
+					}
+				}
+				return text
+			}
+			decode := func(reader, text string) map[string]string {
+				t.Helper()
+				var settings map[string]string
+				if err := json.Unmarshal([]byte(strings.TrimSpace(text)), &settings); err != nil {
+					t.Fatalf("%s's session settings do not decode", reader)
+				}
+				return settings
+			}
+			ctx := testwait.Context(t)
+			psql := exec.CommandContext(ctx, "bash", "-c", `. "$1" && pg_url_run "$DEV_BROKER_POSTGRES_URL" psql -v ON_ERROR_STOP=1 -Atqc "$2"`, "bash", pgURL, query)
+			psql.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "LANG=C.UTF-8", "DEV_BROKER_POSTGRES_URL=" + broker}
+			var stderr bytes.Buffer
+			psql.Stderr = &stderr
+			out, err := psql.Output()
+			if err != nil {
+				t.Fatalf("psql on the broker's URL failed (%v): %s", err, withhold(stderr.String()))
+			}
+			sessions := map[string]map[string]string{"psql on the broker's URL": decode("psql", string(out))}
+			for reader, databaseURL := range map[string]string{"pgx on the broker's URL": broker, "pgx on plainPostgresURL's URL": plain} {
+				conn, err := pgx.Connect(ctx, databaseURL)
+				if err != nil {
+					t.Fatalf("%s does not connect: %s", reader, withhold(err.Error()))
+				}
+				var text string
+				err = conn.QueryRow(ctx, query).Scan(&text)
+				_ = conn.Close(ctx)
+				if err != nil {
+					t.Fatalf("%s reads no session settings: %s", reader, withhold(err.Error()))
+				}
+				sessions[reader] = decode(reader, text)
+			}
+			for reader, settings := range sessions {
+				for key, want := range tc.want {
+					if got := settings[key]; got != want {
+						t.Errorf("%s reads %s = %q, want %q", reader, key, got, want)
+					}
+				}
+			}
+		})
 	}
 }
 

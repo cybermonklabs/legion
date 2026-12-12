@@ -73,5 +73,10 @@ body: |-
   every check and job concluded, two minutes after the newest provider change, and a fresh whole
   read of the head finds nothing added or changed. Every failed Actions read holds the request,
   and Repair C's fenced retirement still decides an obsolete one.
+  Native proof readers reject incomplete SQL or stream inspections and require both consumers
+  to acknowledge a duplicate before judging unchanged records as a duplicate drop.
+  The runner checks each health response independently and reports failed helper exits.
+  Its Postgres adapter preserves connection settings across isolated child environments and
+  supplies equivalent runtime settings to the broker's pgx and psql connections.
 custom:
   Issue: pr7752

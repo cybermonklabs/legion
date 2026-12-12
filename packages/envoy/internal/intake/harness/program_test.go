@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // Program is one restartable program. Its exported fields describe the current
@@ -73,14 +74,15 @@ func (p *Program) Start(t testing.TB) {
 		if !p.healthyBody {
 			return true
 		}
-		var health struct {
-			Status string `json:"status"`
-		}
-		if json.Unmarshal(body, &health) != nil || health.Status != "healthy" {
+		// Each answer decodes into its own zero Health, so an empty, null or
+		// status-less /healthz body cannot pass on the status /readyz gave.
+		var ready listenerwire.Health
+		if json.Unmarshal(body, &ready) != nil || ready.Status != listenerwire.HealthHealthy {
 			return false
 		}
 		body, status = getHTTP("http://" + p.MetricsAddress + "/healthz")
-		return status == http.StatusOK && json.Unmarshal(body, &health) == nil && health.Status == "healthy"
+		var health listenerwire.Health
+		return status == http.StatusOK && json.Unmarshal(body, &health) == nil && health.Status == listenerwire.HealthHealthy
 	})
 }
 

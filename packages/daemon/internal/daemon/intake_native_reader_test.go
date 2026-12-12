@@ -175,6 +175,11 @@ func TestIntakeNativeReaderProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal("read the daemon database name")
 	}
+	// The stop context is armed before the ready file exists: the harness's
+	// SIGTERM after readiness must reach the return below, which runs the test's
+	// cleanups, never SIGTERM's default action, which ends the process without them.
+	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer cancel()
 	ready, err := json.MarshalIndent(map[string]any{
 		"database":   parsed.ConnConfig.Database,
 		"daemon_url": d.base,
@@ -198,8 +203,6 @@ func TestIntakeNativeReaderProcess(t *testing.T) {
 		_ = os.Remove(tmpReady)
 		t.Fatal(err)
 	}
-	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer cancel()
 	<-stop.Done()
 }
 

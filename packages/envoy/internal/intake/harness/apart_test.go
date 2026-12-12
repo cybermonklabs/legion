@@ -282,6 +282,10 @@ func apartNative(t *testing.T, baseline bool) {
 				old := *p
 				p.Rollout(t)
 				r.logs[name+"-old"] = old.LogTail(1000000)
+				// old shares the drained instance: Rollout returns only after
+				// that instance's exit was joined, so this reads its real code.
+				<-old.current.done
+				transition.ExitCode = old.current.exit
 			}
 			transition.CurrentPID = p.PID()
 		}

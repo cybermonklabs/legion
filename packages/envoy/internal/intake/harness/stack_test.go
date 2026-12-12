@@ -5,19 +5,26 @@ package harness
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgservicefile"
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
@@ -645,53 +653,670 @@ func writeJSON(t testing.TB, path string, value any) {
 	}
 }
 
-// plainPostgresURL accepts libpq URLs and keyword DSNs, including socket-only
-// runners, and removes pgxpool-only query keys before a child reads the URL.
+// plainPostgresURL freezes pgx's connection settings before children replace
+// HOME and drop PG* from their environment. Service settings override environment
+// settings, and the source DSN overrides both. Resolved service/servicefile and
+// pool_* query pairs are removed; every other raw pair stays byte for byte.
+// New pairs encode spaces as %20, not '+'.
+// Host and port lists stay in query settings, which pgx reads over the resolved
+// single-server authority. The resolved database also occupies the path so a
+// child can replace it with its private database.
 func plainPostgresURL(t testing.TB, dsn string) string {
 	t.Helper()
-	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
-		parsed, err := url.Parse(dsn)
-		if err != nil {
-			t.Fatal("Postgres URL does not parse")
-		}
-		pairs := []string{}
-		for _, pair := range strings.Split(parsed.RawQuery, "&") {
-			key, _, _ := strings.Cut(pair, "=")
-			key, err = url.QueryUnescape(key)
-			if err != nil {
-				t.Fatal("Postgres URL query does not parse")
-			}
-			if pair != "" && !strings.HasPrefix(key, "pool_") {
-				pairs = append(pairs, pair)
-			}
-		}
-		parsed.RawQuery = strings.Join(pairs, "&")
-		if parsed.Host == "" {
-			parsed.Host = "localhost"
-		}
-		return parsed.String()
-	}
 	config, err := pgx.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal("Postgres DSN does not parse")
 	}
-	query := url.Values{}
-	for key, value := range config.RuntimeParams {
-		if !strings.HasPrefix(key, "pool_") {
-			query.Set(key, value)
+	source := map[string]string{}
+	var rawPairs []string
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		source, rawPairs = postgresURLSettings(t, dsn)
+	} else {
+		for _, setting := range keywordSettings(dsn) {
+			key := setting.key
+			if key == "dbname" {
+				key = "database"
+			}
+			// pgx ignores an empty user in keyword syntax, but not in a URL query.
+			if key != "user" || setting.value != "" {
+				source[key] = setting.value
+			}
 		}
 	}
-	host := config.Host
-	if strings.HasPrefix(host, "/") {
-		query.Set("host", host)
+	settings := postgresEnvironmentSettings()
+	service, hasService := source["service"]
+	if !hasService {
+		service, hasService = settings["service"]
+	}
+	if hasService {
+		servicePath, given := source["servicefile"]
+		if !given {
+			servicePath = settings["servicefile"]
+		}
+		file, err := pgservicefile.ReadServicefile(servicePath)
+		if err != nil {
+			t.Fatal("read Postgres service file")
+		}
+		entry, err := file.GetService(service)
+		if err != nil {
+			t.Fatal("read Postgres service settings")
+		}
+		for key, value := range entry.Settings {
+			if key == "dbname" {
+				key = "database"
+			}
+			settings[key] = value
+		}
+	}
+	for key, value := range source {
+		settings[key] = value
+	}
+	if _, given := settings["host"]; !given {
+		settings["host"] = config.Host
+	}
+	if _, given := settings["port"]; !given {
+		settings["port"] = strconv.Itoa(int(config.Port))
+	}
+	rawKeys := map[string]bool{}
+	for _, pair := range rawPairs {
+		key, _, _ := strings.Cut(pair, "=")
+		rawKeys[postgresURLValue(t, key)] = true
+	}
+	var keys []string
+	for key := range settings {
+		switch key {
+		case "user", "password", "database", "service", "servicefile":
+			// Identity occupies userinfo/path. Service values are already resolved.
+		default:
+			if !rawKeys[key] && !strings.HasPrefix(key, "pool_") {
+				keys = append(keys, key)
+			}
+		}
+	}
+	sort.Strings(keys)
+	pairs := make([]string, 0, len(keys)+len(rawPairs))
+	for _, key := range keys {
+		pairs = append(pairs, postgresQueryPair(key, settings[key]))
+	}
+	// Keep raw pairs and their order. Only relative file paths need a later
+	// absolute spelling of the same setting because children also change cwd.
+	pairs = append(pairs, rawPairs...)
+	for _, key := range []string{"passfile", "sslcert", "sslkey", "sslrootcert"} {
+		value := settings[key]
+		if value == "" || filepath.IsAbs(value) || key == "sslrootcert" && value == "system" {
+			continue
+		}
+		absolute, err := filepath.Abs(value)
+		if err != nil {
+			t.Fatal("resolve Postgres connection file path")
+		}
+		pairs = append(pairs, postgresQueryPair(key, absolute))
+	}
+	host := net.JoinHostPort(config.Host, strconv.Itoa(int(config.Port)))
+	if strings.HasPrefix(config.Host, "/") {
 		host = "localhost"
-	} else {
-		host = net.JoinHostPort(host, strconv.Itoa(int(config.Port)))
 	}
-	query.Set("port", strconv.Itoa(int(config.Port)))
-	if config.TLSConfig == nil {
-		query.Set("sslmode", "disable")
-	}
-	u := url.URL{Scheme: "postgres", Host: host, Path: "/" + config.Database, RawQuery: query.Encode(), User: url.UserPassword(config.User, config.Password)}
+	u := url.URL{Scheme: "postgres", Host: host, Path: "/" + config.Database, RawQuery: strings.Join(pairs, "&"), User: url.UserPassword(config.User, config.Password)}
 	return u.String()
+}
+
+// These are pgconn.parseEnvSettings' names in the pinned pgx version. No public
+// pgx helper exposes this mapping or the TLS settings before they become a
+// tls.Config; exporting only RuntimeParams would lose those connection options.
+var postgresEnvironmentKeys = map[string]string{
+	"PGHOST":               "host",
+	"PGPORT":               "port",
+	"PGDATABASE":           "database",
+	"PGUSER":               "user",
+	"PGPASS" + "WORD":      "pass" + "word",
+	"PGPASSFILE":           "passfile",
+	"PGAPPNAME":            "application_name",
+	"PGCONNECT_TIMEOUT":    "connect_timeout",
+	"PGSSLMODE":            "sslmode",
+	"PGSSLKEY":             "sslkey",
+	"PGSSLCERT":            "sslcert",
+	"PGSSLCERTMODE":        "sslcertmode",
+	"PGSSLSNI":             "sslsni",
+	"PGSSLROOTCERT":        "sslrootcert",
+	"PGSSLPASS" + "WORD":   "sslpass" + "word",
+	"PGSSLNEGOTIATION":     "sslnegotiation",
+	"PGTARGETSESSIONATTRS": "target_session_attrs",
+	"PGSERVICE":            "service",
+	"PGSERVICEFILE":        "servicefile",
+	"PGTZ":                 "timezone",
+	"PGOPTIONS":            "options",
+	"PGMINPROTOCOLVERSION": "min_protocol_version",
+	"PGMAXPROTOCOLVERSION": "max_protocol_version",
+	"PGCHANNELBINDING":     "channel_binding",
+	"PGREQUIREAUTH":        "require_auth",
+}
+
+func postgresEnvironmentSettings() map[string]string {
+	settings := map[string]string{}
+	// pgx derives these defaults from the parent's HOME, not the child's.
+	if home, err := os.UserHomeDir(); err == nil {
+		settings["passfile"] = filepath.Join(home, ".pgpass")
+		settings["servicefile"] = filepath.Join(home, ".pg_service.conf")
+		cert := filepath.Join(home, ".postgresql", "postgresql.crt")
+		key := filepath.Join(home, ".postgresql", "postgresql.key")
+		if _, err := os.Stat(cert); err == nil {
+			if _, err := os.Stat(key); err == nil {
+				settings["sslcert"], settings["sslkey"] = cert, key
+			}
+		}
+		root := filepath.Join(home, ".postgresql", "root.crt")
+		if _, err := os.Stat(root); err == nil {
+			settings["sslrootcert"] = root
+		}
+	}
+	for name, key := range postgresEnvironmentKeys {
+		value, present := os.LookupEnv(name)
+		if value != "" || present && key == "sslcertmode" {
+			settings[key] = value
+		}
+	}
+	return settings
+}
+
+// postgresURLSettings reads a URI already accepted by pgx. net/url cannot read
+// all pgx authorities (socket paths and host lists with distinct ports), so split
+// those components as pgconn.parseURLSettings does, then use PathUnescape rather
+// than QueryUnescape: pgx treats '+' literally throughout a URI.
+func postgresURLSettings(t testing.TB, dsn string) (map[string]string, []string) {
+	t.Helper()
+	_, rest, _ := strings.Cut(dsn, "://")
+	settings := map[string]string{}
+	if i := strings.IndexAny(rest, "@/"); i >= 0 && rest[i] == '@' {
+		user, password, hasPassword := strings.Cut(rest[:i], ":")
+		if user != "" {
+			settings["user"] = postgresURLValue(t, user)
+		}
+		if hasPassword && password != "" {
+			settings["password"] = postgresURLValue(t, password)
+		}
+		rest = rest[i+1:]
+	}
+	var hosts, ports []string
+	for {
+		var host, port string
+		if after, bracketed := strings.CutPrefix(rest, "["); bracketed {
+			host, rest, _ = strings.Cut(after, "]")
+		} else {
+			end := strings.IndexAny(rest, ":/?,")
+			if end < 0 {
+				end = len(rest)
+			}
+			host, rest = rest[:end], rest[end:]
+		}
+		if after, hasPort := strings.CutPrefix(rest, ":"); hasPort {
+			end := strings.IndexAny(after, "/?,")
+			if end < 0 {
+				end = len(after)
+			}
+			port, rest = after[:end], after[end:]
+		}
+		hosts, ports = append(hosts, host), append(ports, port)
+		after, more := strings.CutPrefix(rest, ",")
+		if !more {
+			break
+		}
+		rest = after
+	}
+	if host := strings.Join(hosts, ","); host != "" {
+		settings["host"] = postgresURLValue(t, host)
+	}
+	if port := strings.Join(ports, ","); port != "" {
+		settings["port"] = postgresURLValue(t, port)
+	}
+	if after, hasPath := strings.CutPrefix(rest, "/"); hasPath {
+		database, query, hasQuery := strings.Cut(after, "?")
+		if database != "" {
+			settings["database"] = postgresURLValue(t, database)
+		}
+		rest = ""
+		if hasQuery {
+			rest = "?" + query
+		}
+	}
+	var pairs []string
+	sslWasLast := false
+	if query, hasQuery := strings.CutPrefix(rest, "?"); hasQuery {
+		for _, pair := range strings.Split(query, "&") {
+			if pair == "" {
+				continue
+			}
+			key, value, _ := strings.Cut(pair, "=")
+			key, value = postgresURLValue(t, key), postgresURLValue(t, value)
+			if key == "dbname" {
+				key = "database"
+			}
+			settings[key] = value
+			if key == "ssl" || key == "sslmode" {
+				sslWasLast = key == "ssl"
+			}
+			if key != "service" && key != "servicefile" && !strings.HasPrefix(key, "pool_") {
+				pairs = append(pairs, pair)
+			}
+		}
+	}
+	if settings["ssl"] == "true" {
+		delete(settings, "ssl")
+		if sslWasLast {
+			settings["sslmode"] = "require"
+		}
+	}
+	return settings, pairs
+}
+
+func postgresURLValue(t testing.TB, value string) string {
+	t.Helper()
+	decoded, err := url.PathUnescape(strings.Trim(value, " "))
+	if err != nil {
+		t.Fatal("Postgres URL component does not parse")
+	}
+	return decoded
+}
+
+// keywordSetting is one key and value of a keyword DSN, the value unquoted and
+// unescaped as pgx reads it.
+type keywordSetting struct{ key, value string }
+
+// keywordSettings is each setting of dsn, a keyword DSN pgx.ParseConfig accepted,
+// in order, split by the libpq rules pgx reads it by: space between settings and
+// around '=', a value either single-quoted or ending at a space, and a
+// backslash taking the byte after it literally.
+func keywordSettings(dsn string) []keywordSetting {
+	const space = " \t\n\r\v\f"
+	var settings []keywordSetting
+	rest := strings.TrimLeft(dsn, space)
+	for rest != "" {
+		key, after, found := strings.Cut(rest, "=")
+		if !found {
+			break
+		}
+		rest = strings.TrimLeft(after, space)
+		quoted := strings.HasPrefix(rest, "'")
+		if quoted {
+			rest = rest[1:]
+		}
+		var unescaped strings.Builder
+		i := 0
+		for ; i < len(rest); i++ {
+			c := rest[i]
+			if quoted && c == '\'' || !quoted && strings.IndexByte(space, c) >= 0 {
+				break
+			}
+			if c == '\\' {
+				i++
+				if i == len(rest) {
+					break
+				}
+				c = rest[i]
+			}
+			unescaped.WriteByte(c)
+		}
+		if quoted && i < len(rest) {
+			i++
+		}
+		settings = append(settings, keywordSetting{key: strings.TrimRight(key, space), value: unescaped.String()})
+		rest = strings.TrimLeft(rest[i:], space)
+	}
+	return settings
+}
+
+// postgresQueryPair is key=value for a Postgres URL's query, each side escaped so
+// that pgx and libpq decode it to the same bytes: url.QueryEscape writes a space
+// as '+', which they read as a plus, so it becomes %20.
+func postgresQueryPair(key, value string) string {
+	escape := func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
+	return escape(key) + "=" + escape(value)
+}
+
+// A keyword DSN's plain URL connects as the DSN does: pgx reads from it the
+// DSN's server, login and database, each other setting's exact value (a space
+// in options stays a space, a '+' stays a plus), its TLS mode and no
+// pgxpool-only key, and the database stands in the path alone, where
+// testdb.DatabaseURL and the dev broker's script replace it. A socket server
+// rides in the query beside the URL's placeholder host.
+// Control: build the query with url.Values.Encode from pgx's RuntimeParams
+// alone, and options reads "-c+statement_timeout=5000", sslmode=require falls
+// back to plaintext, and connect_timeout and target_session_attrs are lost.
+func TestAKeywordDSNsPlainURLKeepsEachOfItsSettings(t *testing.T) {
+	// Not parallel: t.Setenv isolates pgx's environment and HOME defaults.
+	isolatePostgresEnvironment(t)
+	const settings = `port=6543 user=harness password='p w+\'d' dbname=harness_admin connect_timeout=7 target_session_attrs=read-write application_name=a+b options='-c statement_timeout=5000' pool_max_conns=3`
+	// tls is one TLS attempt with no plaintext fallback, as sslmode=require
+	// gives; pgx makes none to a socket.
+	for _, tc := range []struct {
+		name, dsn, host, urlHost string
+		tls                      bool
+	}{
+		{"tcp", "host=db.internal.example sslmode=require " + settings, "db.internal.example", "db.internal.example:6543", true},
+		{"socket", "host=/var/run/postgresql " + settings, "/var/run/postgresql", "localhost", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plain := plainPostgresURL(t, tc.dsn)
+			parsed, err := url.Parse(plain)
+			if err != nil {
+				t.Fatal("the plain URL does not parse")
+			}
+			if parsed.Host != tc.urlHost || parsed.Path != "/harness_admin" {
+				t.Errorf("the plain URL names server %q and path %q, want %q and /harness_admin", parsed.Host, parsed.Path, tc.urlHost)
+			}
+			query := parsed.Query()
+			for _, key := range []string{"dbname", "database", "password", "pool_max_conns"} {
+				if query.Has(key) {
+					t.Errorf("the plain URL's query names %s", key)
+				}
+			}
+			config, err := pgx.ParseConfig(plain)
+			if err != nil {
+				t.Fatal("pgx does not parse the plain URL")
+			}
+			if config.Host != tc.host || config.Port != 6543 || config.User != "harness" || config.Password != `p w+'d` || config.Database != "harness_admin" {
+				t.Errorf("pgx reads server %s:%d, user %q, database %q and the DSN's password %t; want %s:6543, harness, harness_admin and true",
+					config.Host, config.Port, config.User, config.Database, config.Password == `p w+'d`, tc.host)
+			}
+			if got := config.RuntimeParams["options"]; got != "-c statement_timeout=5000" {
+				t.Errorf("options = %q, want %q", got, "-c statement_timeout=5000")
+			}
+			if got := config.RuntimeParams["application_name"]; got != "a+b" {
+				t.Errorf("application_name = %q, want %q", got, "a+b")
+			}
+			if _, pooled := config.RuntimeParams["pool_max_conns"]; pooled {
+				t.Error("pgx sends the pgxpool-only pool_max_conns as a runtime parameter")
+			}
+			if config.ConnectTimeout != 7*time.Second {
+				t.Errorf("connect timeout = %s, want 7s", config.ConnectTimeout)
+			}
+			if config.ValidateConnect == nil {
+				t.Error("target_session_attrs=read-write was lost: pgx checks no session attribute")
+			}
+			if tls := config.TLSConfig != nil && len(config.Fallbacks) == 0; tls != tc.tls {
+				t.Errorf("one TLS attempt and no plaintext fallback = %t, want %t", tls, tc.tls)
+			}
+		})
+	}
+}
+
+// Environment settings must survive the child's clean environment, but never
+// override explicit DSN values. Compare the pinned driver's parsed behavior
+// before and after clearing PG* and replacing HOME, not just the URL's text.
+func TestPlainPostgresURLPreservesEnvironmentAndPrecedence(t *testing.T) {
+	// Not parallel: each subtest uses t.Setenv to model parent and child settings.
+	for _, tc := range []struct {
+		name, dsn string
+	}{
+		{"keyword environment", ""},
+		{"URL environment", "postgres:///"},
+		{"keyword overrides", "host=source.internal.example port=7301 user=source password=source_password dbname=source_db sslmode=require sslrootcert='' options='-c work_mem=7MB' connect_timeout=7 target_session_attrs=read-write"},
+		{"URL overrides", (&url.URL{Scheme: "postgres", User: url.UserPassword("source", "source_password"), Host: "source.internal.example:7301", Path: "/source_db", RawQuery: "sslmode=require&sslrootcert=&options=-c%20work_mem%3D7MB&connect_timeout=7&target_session_attrs=read-write"}).String()},
+		{"URL TLS alias overrides", "postgres://source@source.internal.example:7301/source_db?sslrootcert=&ssl=true"},
+		{"URL explicit TLS mode wins", "postgres://source@source.internal.example:7301/source_db?ssl=true&sslmode=disable&sslrootcert="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatePostgresEnvironment(t)
+			for name, value := range map[string]string{
+				"PGHOST":               "env.internal.example,backup.internal.example",
+				"PGPORT":               "6101,6102",
+				"PGUSER":               "environment_user",
+				"PGPASSWORD":           "environment + password",
+				"PGDATABASE":           "environment_database",
+				"PGAPPNAME":            "environment + application",
+				"PGOPTIONS":            "-c statement_timeout=1234",
+				"PGTZ":                 "Etc/UTC",
+				"PGCONNECT_TIMEOUT":    "9",
+				"PGSSLMODE":            "verify-full",
+				"PGSSLROOTCERT":        "system",
+				"PGSSLSNI":             "0",
+				"PGSSLCERTMODE":        "disable",
+				"PGSSLNEGOTIATION":     "direct",
+				"PGSSLPASSWORD":        "unused + key password",
+				"PGTARGETSESSIONATTRS": "standby",
+				"PGCHANNELBINDING":     "require",
+				"PGREQUIREAUTH":        "scram-sha-256",
+				"PGMINPROTOCOLVERSION": "3.0",
+				"PGMAXPROTOCOLVERSION": "latest",
+			} {
+				t.Setenv(name, value)
+			}
+			assertPostgresURLSurvivesCleanEnvironment(t, tc.dsn)
+		})
+	}
+}
+
+func TestPlainPostgresURLPreservesHostAndPortLists(t *testing.T) {
+	// Not parallel: t.Setenv isolates defaults and supplies conflicting PGPORT.
+	for _, tc := range []struct {
+		name, dsn string
+	}{
+		{"keyword lists", "host=first.internal.example,second.internal.example,::1 port=7101,,7103 user=harness dbname=admin sslmode=prefer"},
+		{"keyword single port", "host=first.internal.example,second.internal.example port=7101 user=harness dbname=admin sslmode=allow"},
+		{"URL authority lists", "postgres://harness@first.internal.example:7101,second.internal.example:,[::1]:7103/admin?sslmode=prefer"},
+		{"URL query lists", "postgres://harness@placeholder.internal.example/admin?host=first.internal.example%2Csecond.internal.example%2C%3A%3A1&port=7101%2C%2C7103&sslmode=prefer"},
+		{"URL implicit default ports", "postgres://harness@first.internal.example,second.internal.example,[::1]/admin?sslmode=disable"},
+		{"URL socket authority", "postgres://harness@%2Fvar%2Frun%2Fpostgresql:5433/admin?sslmode=disable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatePostgresEnvironment(t)
+			t.Setenv("PGPORT", "6101,6102")
+			assertPostgresURLSurvivesCleanEnvironment(t, tc.dsn)
+		})
+	}
+}
+
+func TestPlainPostgresURLKeepsRawQueryPairs(t *testing.T) {
+	// Not parallel: t.Setenv isolates pgx's environment and HOME defaults.
+	isolatePostgresEnvironment(t)
+	const kept = "application_name=first+literal&application_name=last%2Bvalue&options=-c%20work_mem%3d7MB&sslmode=disable&port=5433&port=5434"
+	const dsn = "postgres://harness@db.internal.example/admin?" + kept + "&pool_max_conns=3"
+	plain := plainPostgresURL(t, dsn)
+	if !strings.HasSuffix(plain, "&"+kept) {
+		t.Error("non-pool query pairs changed their bytes or order")
+	}
+	assertPostgresURLSurvivesCleanEnvironment(t, dsn)
+}
+
+func TestPlainPostgresURLPreservesServicePrecedence(t *testing.T) {
+	// Not parallel: t.Setenv selects a service and then models a clean child.
+	for _, tc := range []struct {
+		name, dsn string
+	}{
+		{"keyword environment service", ""},
+		{"URL environment service", "postgres:///"},
+		{"keyword explicit service", "service=other options='-c work_mem=9MB'"},
+		{"URL explicit service", "postgres:///?service=other&options=-c%20work_mem%3D9MB"},
+		{"keyword relative service", "service=other servicefile=pg_service.conf options='-c work_mem=9MB'"},
+		{"URL relative service", "postgres:///?service=other&servicefile=pg_service.conf&options=-c%20work_mem%3D9MB"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatePostgresEnvironment(t)
+			path := filepath.Join(t.TempDir(), "pg_service.conf")
+			const services = "[reader]\nhost=service.internal.example,backup.internal.example\nport=7201,7202\nuser=service_user\ndbname=service_db\nsslmode=require\nsslrootcert=\nconnect_timeout=8\ntarget_session_attrs=read-write\noptions=-c work_mem=7MB\n" +
+				"[other]\nhost=other.internal.example\nport=7203\nuser=other_user\ndbname=other_db\nsslmode=verify-full\nsslrootcert=\nconnect_timeout=6\ntarget_session_attrs=primary\noptions=-c work_mem=8MB\n"
+			if err := os.WriteFile(path, []byte(services), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PGSERVICEFILE", path)
+			t.Setenv("PGSERVICE", "reader")
+			t.Setenv("PGHOST", "environment.internal.example")
+			t.Setenv("PGSSLMODE", "verify-full")
+			t.Setenv("PGSSLROOTCERT", "system")
+			t.Setenv("PGOPTIONS", "-c work_mem=1MB")
+			t.Chdir(filepath.Dir(path))
+			plain, err := url.Parse(plainPostgresURL(t, tc.dsn))
+			if err != nil {
+				t.Fatal("the resolved service URL does not parse")
+			}
+			if plain.Query().Has("service") || plain.Query().Has("servicefile") {
+				t.Error("the child URL still depends on a service-file lookup")
+			}
+			assertPostgresURLSurvivesCleanEnvironment(t, tc.dsn)
+		})
+	}
+}
+
+func TestPlainPostgresURLPreservesPasswordFiles(t *testing.T) {
+	// Not parallel: t.Setenv selects a password file before clearing the child environment.
+	for _, tc := range []struct {
+		name, dsn string
+	}{
+		{"keyword", "host=db.internal.example port=5433 user=harness dbname=admin password='' sslmode=disable"},
+		{"URL", "postgres://harness@db.internal.example:5433/admin?password=&sslmode=disable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatePostgresEnvironment(t)
+			path := filepath.Join(t.TempDir(), "pgpass")
+			if err := os.WriteFile(path, []byte("db.internal.example:5433:admin:harness:file + password\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PGPASSFILE", path)
+			config, err := pgx.ParseConfig(tc.dsn)
+			if err != nil {
+				t.Fatal("pgx does not parse the password-file DSN")
+			}
+			if config.Password != "file + password" {
+				t.Fatal("the source DSN did not read its password file")
+			}
+			assertPostgresURLSurvivesCleanEnvironment(t, tc.dsn)
+		})
+	}
+}
+
+func isolatePostgresEnvironment(t *testing.T) {
+	t.Helper()
+	for name := range postgresEnvironmentKeys {
+		t.Setenv(name, "")
+	}
+	// pgx rejects a present-but-empty PGSSLCERTMODE.
+	t.Setenv("PGSSLCERTMODE", "allow")
+	t.Setenv("HOME", t.TempDir())
+}
+
+func assertPostgresURLSurvivesCleanEnvironment(t *testing.T, dsn string) {
+	t.Helper()
+	want, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal("pgx does not parse the source DSN")
+	}
+	plain := plainPostgresURL(t, dsn)
+	isolatePostgresEnvironment(t)
+	t.Chdir(t.TempDir())
+	got, err := pgx.ParseConfig(plain)
+	if err != nil {
+		t.Fatal("pgx does not parse the plain URL in the child's environment")
+	}
+	if want.Host != got.Host || want.Port != got.Port || want.User != got.User || want.Password != got.Password || want.Database != got.Database {
+		t.Error("server, port, user, password or database changed")
+	}
+	params := cloneMap(want.RuntimeParams)
+	for key := range params {
+		if strings.HasPrefix(key, "pool_") {
+			delete(params, key)
+		}
+	}
+	if !reflect.DeepEqual(params, got.RuntimeParams) {
+		t.Errorf("runtime parameters changed: want %v, got %v", params, got.RuntimeParams)
+	}
+	if want.ConnectTimeout != got.ConnectTimeout ||
+		want.SSLNegotiation != got.SSLNegotiation ||
+		want.SSLCertMode != got.SSLCertMode ||
+		want.ChannelBinding != got.ChannelBinding ||
+		want.RequireAuth != got.RequireAuth ||
+		want.MinProtocolVersion != got.MinProtocolVersion ||
+		want.MaxProtocolVersion != got.MaxProtocolVersion ||
+		reflect.ValueOf(want.ValidateConnect).Pointer() != reflect.ValueOf(got.ValidateConnect).Pointer() {
+		t.Error("connection timeout, TLS negotiation, authentication, protocol or session-attribute requirements changed")
+	}
+	checkTLS := func(want, got *tls.Config) {
+		t.Helper()
+		if want == nil || got == nil {
+			if want != got {
+				t.Error("TLS became plaintext or plaintext became TLS")
+			}
+			return
+		}
+		sameRoots := want.RootCAs == nil && got.RootCAs == nil ||
+			want.RootCAs != nil && got.RootCAs != nil && want.RootCAs.Equal(got.RootCAs)
+		if want.ServerName != got.ServerName || want.InsecureSkipVerify != got.InsecureSkipVerify ||
+			!reflect.DeepEqual(want.NextProtos, got.NextProtos) || !sameRoots ||
+			(want.VerifyPeerCertificate == nil) != (got.VerifyPeerCertificate == nil) {
+			t.Error("TLS server identity, verification, root certificates or protocol changed")
+		}
+	}
+	checkTLS(want.TLSConfig, got.TLSConfig)
+	if len(want.Fallbacks) != len(got.Fallbacks) {
+		t.Fatalf("connection fallback count changed: want %d, got %d", len(want.Fallbacks), len(got.Fallbacks))
+	}
+	for i, fallback := range want.Fallbacks {
+		actual := got.Fallbacks[i]
+		if fallback.Host != actual.Host || fallback.Port != actual.Port {
+			t.Errorf("fallback %d changed from %s:%d to %s:%d", i, fallback.Host, fallback.Port, actual.Host, actual.Port)
+		}
+		checkTLS(fallback.TLSConfig, actual.TLSConfig)
+	}
+}
+
+func TestPlainPostgresURLPreservesTLSFilesAcrossChildDirectories(t *testing.T) {
+	// Not parallel: t.Setenv and t.Chdir model the parent and sanitized child.
+	for _, tc := range []struct {
+		name, dsn string
+	}{
+		{"keyword environment files", "host=db.internal.example port=5433 user=harness dbname=admin"},
+		{"URL environment files", "postgres://harness@db.internal.example:5433/admin"},
+		{"URL explicit relative files", "postgres://harness@db.internal.example:5433/admin?sslcert=client.crt&sslkey=client.key&sslrootcert=root.crt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolatePostgresEnvironment(t)
+			dir := t.TempDir()
+			t.Chdir(dir)
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cert := &x509.Certificate{
+				SerialNumber:          big.NewInt(1),
+				NotBefore:             time.Now().Add(-time.Hour),
+				NotAfter:              time.Now().Add(time.Hour),
+				IsCA:                  true,
+				BasicConstraintsValid: true,
+				KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+			}
+			der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyDER, err := x509.MarshalECPrivateKey(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+			for name, data := range map[string][]byte{
+				"client.crt": certPEM,
+				"root.crt":   certPEM,
+				"client.key": pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PGSSLMODE", "verify-full")
+			t.Setenv("PGSSLCERTMODE", "require")
+			t.Setenv("PGSSLCERT", "client.crt")
+			t.Setenv("PGSSLKEY", "client.key")
+			t.Setenv("PGSSLROOTCERT", "root.crt")
+			plain, err := url.Parse(plainPostgresURL(t, tc.dsn))
+			if err != nil {
+				t.Fatal("the TLS URL does not parse")
+			}
+			query := plain.Query()
+			for name, file := range map[string]string{"sslcert": "client.crt", "sslkey": "client.key", "sslrootcert": "root.crt"} {
+				values := query[name]
+				if len(values) == 0 || values[len(values)-1] != filepath.Join(dir, file) {
+					t.Errorf("%s did not retain the parent's absolute file path", name)
+				}
+			}
+			assertPostgresURLSurvivesCleanEnvironment(t, tc.dsn)
+		})
+	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -242,20 +243,32 @@ func privateStoredDelivery(t *testing.T, js nats.JetStreamContext, sender string
 	return message
 }
 
+// privateAwaitEnvelope scans the stream from next for the envelope of sender's
+// delivery. Its cursor passes a sequence only once that sequence was read or
+// the stream answered that it holds no message there: any other failed read
+// ends the poll at that sequence, the next poll reads it again, and a wait that
+// ends on such a read fails with its error.
 func privateAwaitEnvelope(t *testing.T, js nats.JetStreamContext, sender string, next uint64) (*nats.RawStreamMsg, contracts.Envelope) {
 	t.Helper()
 	var message *nats.RawStreamMsg
 	var envelope contracts.Envelope
+	var last error
 	found := testwait.Holds(waitBound(t, 2*time.Minute), 100*time.Millisecond, func() bool {
 		info, err := js.StreamInfo(bus.Stream)
 		if err != nil {
+			last = fmt.Errorf("read %s stream info: %w", bus.Stream, err)
 			return false
 		}
+		last = nil
 		next = max(next, info.State.FirstSeq)
 		for ; next > 0 && next <= info.State.LastSeq; next++ {
 			candidate, err := js.GetMsg(bus.Stream, next)
-			if err != nil {
+			if errors.Is(err, nats.ErrMsgNotFound) {
 				continue
+			}
+			if err != nil {
+				last = fmt.Errorf("read %s seq %d: %w", bus.Stream, next, err)
+				return false
 			}
 			var item contracts.Envelope
 			if json.Unmarshal(candidate.Data, &item) == nil && item.SourceEventID == sender {
@@ -265,6 +278,9 @@ func privateAwaitEnvelope(t *testing.T, js nats.JetStreamContext, sender string,
 		}
 		return false
 	})
+	if !found && last != nil {
+		t.Fatalf("same-head processor did not publish the receiver receipt: %v", last)
+	}
 	if !found {
 		t.Fatal("same-head processor did not publish the receiver receipt")
 	}

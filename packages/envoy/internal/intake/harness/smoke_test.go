@@ -4,6 +4,7 @@ package harness
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,7 +96,7 @@ func awaitSmokeEnvelope(t *testing.T, stack *Stack, verdict *Verdict, id string,
 		}
 		info, err := js.StreamInfo(bus.Stream)
 		if err != nil {
-			last = err
+			last = fmt.Errorf("read %s stream info: %w", bus.Stream, err)
 			return false
 		}
 		if next < info.State.FirstSeq {
@@ -103,9 +104,13 @@ func awaitSmokeEnvelope(t *testing.T, stack *Stack, verdict *Verdict, id string,
 		}
 		for ; next > 0 && next <= info.State.LastSeq; next++ {
 			candidate, err := js.GetMsg(bus.Stream, next)
-			if err != nil {
-				last = err
+			if errors.Is(err, nats.ErrMsgNotFound) {
 				continue
+			}
+			if err != nil {
+				// Keep next at this sequence so the next bounded poll retries it.
+				last = fmt.Errorf("read %s seq %d: %w", bus.Stream, next, err)
+				return false
 			}
 			var item contracts.Envelope
 			if err := json.Unmarshal(candidate.Data, &item); err != nil {
@@ -121,7 +126,7 @@ func awaitSmokeEnvelope(t *testing.T, stack *Stack, verdict *Verdict, id string,
 	})
 	if !found || message == nil {
 		verdict.Assert(t, id, false, map[string]any{"source_event_id": sender, "last_error": fmt.Sprint(last)})
-		t.Fatalf("%s was not published on %s\nprocessor:\n%s\nreceiver:\n%s", sender, topic, stack.Processor().LogTail(80), stack.Receiver().LogTail(40))
+		t.Fatalf("%s was not published on %s (last inspection error: %v)\nprocessor:\n%s\nreceiver:\n%s", sender, topic, last, stack.Processor().LogTail(80), stack.Receiver().LogTail(40))
 	}
 	valid := envelope.Validate() == nil && message.Subject == topic && envelope.Topic == topic &&
 		envelope.Source == source && envelope.DedupeKey == expected.DedupeKey &&
