@@ -9,6 +9,7 @@ go_library(
         "document_storage.go",
         "held_vxid.go",
         "holds.go",
+        "judgements.go",
         "large_arguments.go",
         "leases.go",
         "linked.go",

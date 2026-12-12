@@ -60,7 +60,9 @@ type updateIssueInput struct {
 	ExternalLinks *[]model.ExternalLink `json:"external_links"`
 	Assignee      json.RawMessage       `json:"assignee"`
 	Parent        json.RawMessage       `json:"parent"`
-	BlockedBy     *[]string             `json:"blocked_by"`
+	Needs         json.RawMessage       `json:"needs"`
+	BlockedBy     json.RawMessage       `json:"blocked_by"`
+	waits         issueWaitsInput
 	// Advances is the replacement list of priority ids this issue advances ([] clears it), and
 	// AdvancesRevision the revision the read this write is answering returned. A write that
 	// carries the revision is a whole-set write; one that carries none writes single acts and
@@ -332,14 +334,11 @@ func (s *server) statusDocuments(ctx context.Context, call issueWriteCall) []str
 // writeHandlerError answers with the status, code and text the PATCH answers.
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	input, actor := call.fields, call.writer.actor
-	var blockers []string
-	if input.BlockedBy != nil {
-		var err error
-		blockers, err = normalizeIssueBlockers(*input.BlockedBy)
-		if err != nil {
-			return issueWriteResult{}, err
-		}
+	waits, err := resolveIssueWaits(input.waits)
+	if err != nil {
+		return issueWriteResult{}, err
 	}
+	blockers, waitsProvided := waits.targets, waits.provided
 	var advances []string
 	if input.Advances != nil {
 		var err error
@@ -459,7 +458,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// writes, before its first step (planStatusChangeUnderLocks).
 	callerProject := call.writer.callerProject
 	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
-		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, blockers, parentKey); err != nil {
+		if _, err := foreignDependencyTargets(ctx, s.deps.Store.Pool, callerProject, callerProject, waits, parentKey); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -506,7 +505,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	// takes this one lock first, before any owner lock, so two of them run one after the other: a
 	// create under a parent (createIssue), and each step of a status change or of R25's fix that
 	// unlinks a child, which comes through here with a parent of null.
-	dependencyWrite := input.BlockedBy != nil || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
+	dependencyWrite := waitsProvided || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
 	// The write's first locks are held before its transaction begins (patchHold), so it waits for
 	// none of them inside. A parent that moved between the read of it and its hold is read and held
 	// again, as lockPatchOwnersAndParent reads it again inside a transaction that waited for it, at
@@ -520,7 +519,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	var tx pgx.Tx
 	var hold patchHolding
 	for parentMoves, moves := 0, 0; ; {
-		if hold, err = s.patchHold(ctx, pool, call, blockers, parentKey, p0, dependencyWrite); err != nil {
+		if hold, err = s.patchHold(ctx, pool, call, waits, parentKey, p0, dependencyWrite); err != nil {
 			return issueWriteResult{}, err
 		}
 		tx, err = pool.BeginHolding(holdCtx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, hold.steps...)
@@ -569,7 +568,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 		if dependencyWrite {
-			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, blockers, parentKey, hold.dependencies); err != nil {
+			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, waits, parentKey, hold.dependencies); err != nil {
 				return issueWriteResult{}, err
 			}
 		}
@@ -719,7 +718,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		// reopening status; every other field, its repository included, and closing it again,
 		// waits for a reopen.
 		addsLink := input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks)
-		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || input.BlockedBy != nil || input.Advances != nil || repoProvided || dueDateProvided
+		others := input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || priorityProvided || input.Route != nil || addsLink || assigneeProvided || parentProvided || waitsProvided || input.Advances != nil || repoProvided || dueDateProvided
 		if others || (input.Status != nil && !reopening) || (input.Status == nil && input.Rank == nil && !componentsProvided && input.ExternalLinks == nil && call.gates == nil) {
 			return issueWriteResult{}, errorf(apicode.IssueClosed, "issue is closed")
 		}
@@ -877,7 +876,7 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	if dueDateProvided {
 		set("due_date", dueDate)
 	}
-	changed := len(sets) > 0 || componentsProvided || input.BlockedBy != nil || input.Advances != nil
+	changed := len(sets) > 0 || componentsProvided || waitsProvided || input.Advances != nil
 	// The close's and the reopen's document work (prepareWithdrawal, prepareRestoration): it reads
 	// the asks, which none of the patch's row writes below touches, and queues its writes. It runs
 	// before the advice so the advice knows which asks the patch withdraws or restores; its writes
@@ -967,8 +966,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			return issueWriteResult{}, err
 		}
 	}
-	if input.BlockedBy != nil {
-		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, blockers); err != nil {
+	if waitsProvided {
+		if err := writeBlockedBy(ctx, tx, key, before.Project, callerProject, waits); err != nil {
 			return issueWriteResult{}, err
 		}
 	}

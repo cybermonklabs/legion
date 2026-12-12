@@ -38,6 +38,7 @@ go_test(
         "//packages/daemon:files_docker_claude_code_all",  # keep
     ],
     embed = [":capabilities"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities/capabilitiestest",
