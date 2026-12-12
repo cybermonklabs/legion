@@ -67,7 +67,7 @@ func TestAVolumeReportThroughTheDaemonsGlueReachesTheArchitectEverySweep(t *test
 	}
 
 	reports := &volumeTrimReports{}
-	reports.bind(store.NewPool(raw), []intake.Handler{engine})
+	reports.bind(testpg.ForProject(raw, testpg.Project).(*store.Pool), []intake.Handler{engine})
 	sweep := shimwire.LauncherVolumeReport{Trimmer: "trim-1", Episode: 1, RaisedBy: shimwire.VolumeEpisodeFirst,
 		UsedBytes: 46_000_000_000, FreeBytes: 3_000_000_000, FreedBytes: 0,
 		StopReason: "no entry is eligible",

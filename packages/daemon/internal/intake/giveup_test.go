@@ -24,11 +24,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func TestClearingAnIntakeFailureCountsAsSupervision(t *testing.T) {
 	t.Parallel()
-	pool := store.NewPool(migratedPool(t))
+	pool := testpg.ForProject(migratedPool(t), testpg.Project).(*store.Pool)
 	remade := &remadeFailures{seqs: map[remadeFailure]struct{}{{consumer: "consumer", seq: 1}: {}}}
 	run := consumerRun{pool: pool, spec: ConsumerSpec{Project: "CAPTURE", Logger: slog.Default()}, remade: remade}
 	metadata := &jetstream.MsgMetadata{Consumer: "consumer", Sequence: jetstream.SequencePair{Stream: 1}, Timestamp: time.Now()}

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -97,7 +98,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	if err != nil {
 		t.Fatalf("open the daemon's database: %v", err)
 	}
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw, testpg.Project).(*store.Pool)
 	t.Cleanup(pool.Close)
 	// Each issue's tree is admitted: its record, the slot its work holds and its open lifecycle are
 	// written in one transaction, as promotion writes them. The lifecycle is what says the tree

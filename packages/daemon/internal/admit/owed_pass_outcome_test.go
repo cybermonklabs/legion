@@ -77,10 +77,8 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 	dsn := testpg.Clone(t, "legion_admit_test")
 	proxied, fault := testdb.CommitFaults(t, dsn)
 	direct := openOutcomePool(t, dsn)
-	faulted := store.NewPool(openOutcomePool(t, proxied))
-	faulted.UseProject(testpg.Project)
-	shared := store.NewPool(direct)
-	shared.UseProject(testpg.Project)
+	faulted := testpg.ForProject(openOutcomePool(t, proxied), testpg.Project).(*store.Pool)
+	shared := testpg.ForProject(direct, testpg.Project).(*store.Pool)
 	admission := quiet(t, 1)
 	clock := clocktest.New(fixedNow)
 	admission.now = clock.Now

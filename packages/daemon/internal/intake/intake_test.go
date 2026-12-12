@@ -49,7 +49,7 @@ func (f handlerFunc) Apply(ctx context.Context, tx pgx.Tx, fact Fact) (Result, e
 func TestApplyFactCommitsRefusalAndLaterHandlers(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := store.NewPool(pool)
+	counted := testpg.ForProject(pool, testpg.Project)
 	createWrites(t, pool)
 	ctx := context.Background()
 	refusal := &Refusal{Status: 409, Code: "DESIGN_GATE_CLOSED", Message: "approve version 3"}
@@ -75,7 +75,7 @@ func TestApplyFactCommitsRefusalAndLaterHandlers(t *testing.T) {
 func TestApplyFactDeduplicatesBeforeHandlers(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := store.NewPool(pool)
+	counted := testpg.ForProject(pool, testpg.Project)
 	createWrites(t, pool)
 	ctx := context.Background()
 
@@ -101,7 +101,7 @@ func TestApplyFactDeduplicatesBeforeHandlers(t *testing.T) {
 func TestAppliedNamesOnlyTheFactsApplyFactAppliedFromTheSource(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := store.NewPool(pool)
+	counted := testpg.ForProject(pool, testpg.Project)
 	ctx := context.Background()
 	for _, event := range []struct{ source, id string }{{"supervise", "ready-1"}, {"supervise", "failed-2"}, {"dispatch", "ready-3"}} {
 		if _, err := ApplyFact(ctx, counted, event.source, event.id, DispatchIssue{Key: "LEGION-208"}); err != nil {
@@ -127,7 +127,7 @@ func TestAppliedNamesOnlyTheFactsApplyFactAppliedFromTheSource(t *testing.T) {
 // as taken, not as new.
 func TestAppliedAnswersAnIDHoldingNULThatApplyFactRecordedAsApplied(t *testing.T) {
 	t.Parallel()
-	pool := store.NewPool(migratedPool(t))
+	pool := testpg.ForProject(migratedPool(t), testpg.Project)
 	ctx := context.Background()
 	const id = "handoff:LEGION-208:1:1:1:implementer:implementing:1:commit\x00sha:"
 	if _, err := ApplyFact(ctx, pool, "api", id, DispatchIssue{Key: "LEGION-208"}); err != nil {
@@ -148,7 +148,7 @@ func TestAppliedAnswersAnIDHoldingNULThatApplyFactRecordedAsApplied(t *testing.T
 func TestApplyFactRollsBackHandlerAndDeduplicationOnError(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := store.NewPool(pool)
+	counted := testpg.ForProject(pool, testpg.Project)
 	createWrites(t, pool)
 	ctx := context.Background()
 
@@ -179,7 +179,7 @@ func TestApplyFactRollsBackHandlerAndDeduplicationOnError(t *testing.T) {
 func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := store.NewPool(pool)
+	counted := testpg.ForProject(pool, testpg.Project)
 	ctx := context.Background()
 	var seen []DispatchIssue
 	recorder := handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
@@ -223,7 +223,7 @@ func TestApplyFactSettlesAViewByWhetherItsIssueIsRecorded(t *testing.T) {
 func TestOnCommitRunsOnlyAfterTheFactCommits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := store.NewPool(pool)
+	counted := testpg.ForProject(pool, testpg.Project)
 	createWrites(t, pool)
 	ctx := context.Background()
 	var ran []string
@@ -265,7 +265,7 @@ func TestOnCommitRunsOnlyAfterTheFactCommits(t *testing.T) {
 func TestACancelAtCommitStillCommitsTheFactAndRunsItsHooks(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := store.NewPool(pool)
+	counted := testpg.ForProject(pool, testpg.Project)
 	createWrites(t, pool)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -295,7 +295,7 @@ func TestACancelAtCommitStillCommitsTheFactAndRunsItsHooks(t *testing.T) {
 func TestAFactWhoseContextEndedBeforeItsCommitDoesNotCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := store.NewPool(pool)
+	counted := testpg.ForProject(pool, testpg.Project)
 	createWrites(t, pool)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -326,7 +326,7 @@ func TestAFactWhoseContextEndedBeforeItsCommitDoesNotCommit(t *testing.T) {
 func TestAFactCancelledAfterItsIDReadDoesNotCommit(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	counted := store.NewPool(pool)
+	counted := testpg.ForProject(pool, testpg.Project)
 	createWrites(t, pool)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1899,7 +1899,7 @@ func capturedFeed(t *testing.T) *dispatchFeed {
 
 func startConsume(t *testing.T, js jetstream.JetStream, spec ConsumerSpec, pool *pgxpool.Pool, handlers ...Handler) func() {
 	t.Helper()
-	consumers, err := OpenConsumers(context.Background(), js, store.NewPool(pool), spec)
+	consumers, err := OpenConsumers(context.Background(), js, testpg.ForProject(pool, testpg.Project), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
@@ -2088,7 +2088,7 @@ type lockedBuffer = testlog.Buffer
 func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	firstPool, secondPool := store.NewPool(pool), store.NewPool(pool)
+	firstPool, secondPool := testpg.ForProject(pool, testpg.Project), testpg.ForProject(pool, testpg.Project)
 	ctx := context.Background()
 	if _, err := pool.Exec(ctx, `create table intake_test_counter (n integer not null); insert into intake_test_counter values (0)`); err != nil {
 		t.Fatalf("create counter: %v", err)
@@ -2155,7 +2155,7 @@ func TestApplyFactSerializesConcurrentFacts(t *testing.T) {
 func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
 	t.Parallel()
 	raw := migratedPool(t)
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw, testpg.Project).(*store.Pool)
 	ctx := context.Background()
 	inside, release := make(chan struct{}), make(chan struct{})
 	var releaseOnce sync.Once
@@ -2209,7 +2209,7 @@ func TestABurstOfFactsWaitingOnTheLockLeavesThePoolToOtherReads(t *testing.T) {
 func TestAFactWhoseContextEndsWhileItWaitsForItsTurnTakesNoConnection(t *testing.T) {
 	t.Parallel()
 	raw := migratedPool(t)
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw, testpg.Project).(*store.Pool)
 	ctx := context.Background()
 	held, err := pool.FactGate(ctx, true)
 	if err != nil {
@@ -2242,7 +2242,7 @@ func TestAFactWhoseContextEndsWhileItWaitsForItsTurnTakesNoConnection(t *testing
 // first's hook, and its bound would end it.
 func TestAFactsCommitHookHoldsUpNoOtherFact(t *testing.T) {
 	t.Parallel()
-	pool := store.NewPool(migratedPool(t))
+	pool := testpg.ForProject(migratedPool(t), testpg.Project)
 	ctx := context.Background()
 	second := make(chan error, 1)
 	hooked := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
