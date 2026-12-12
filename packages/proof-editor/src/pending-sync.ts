@@ -56,9 +56,9 @@ export interface PendingSync {
    * kept off the socket: its Update is dropped, and a SyncStep2 is written again without its
    * deletions. A refusal of that edit, or of what it builds on, would otherwise leave the server
    * the repair's deletion of the block that edit broke, a person's content among it. Once every
-   * edit that was unanswered when a repair was made has been answered, the repair goes out in an
-   * Update of its own (`PendingSyncOptions.send`), whether or not an edit made after it is still
-   * unanswered; after a refusal it never does. Every other frame goes as it is.
+   * edit that was unanswered when a repair was made has been answered, it goes out with the repairs
+   * released at the same time, in one Update (`PendingSyncOptions.send`), whether or not an edit
+   * made after it is still unanswered; after a refusal it never does. Every other frame goes as it is.
    */
   filterOutgoing(frame: Uint8Array): Uint8Array | undefined;
   /** Pairs an incoming SyncStatus frame with the next counted sent frame. */
@@ -1051,6 +1051,8 @@ export function startPendingSync({
   // since the ordinary rows may build on what they hold; then the ordinary rows, each in key
   // order. A restored row stays in the store until the server takes it, so no row is retired
   // because this document already holds its effect through an edit the server has not answered.
+  // Register each row before applying it: a mounted editor can repair it during Yjs cleanup,
+  // and that repair must wait for the row's answer.
   const admit = async (): Promise<void> => {
     const admittedReadOnly = readOnly;
     syncedReadOnly = admittedReadOnly;
@@ -1080,6 +1082,15 @@ export function startPendingSync({
           if (row.kind !== "recovery") {
             continue;
           }
+          nextOrdinal += 1;
+          const restoredRow: RestoredRow = {
+            at: row.at,
+            key: row.key,
+            ordinal: nextOrdinal,
+            recovery: true,
+            sent: row.update,
+          };
+          restoredRows.push(restoredRow);
           let diff: Uint8Array | undefined;
           const capture = (update: Uint8Array, origin: unknown) => {
             if (origin === RECOVERY) {
@@ -1092,14 +1103,7 @@ export function startPendingSync({
           } finally {
             doc.off("update", capture);
           }
-          nextOrdinal += 1;
-          restoredRows.push({
-            at: row.at,
-            key: row.key,
-            ordinal: nextOrdinal,
-            recovery: true,
-            sent: diff ?? row.update,
-          });
+          restoredRow.sent = diff ?? row.update;
           if (diff === undefined) {
             send(row.update);
           }
@@ -1121,7 +1125,6 @@ export function startPendingSync({
             scratch = scratchOf(doc);
             continue;
           }
-          Y.applyUpdate(doc, row.update, remoteOrigin);
           nextOrdinal += 1;
           restoredRows.push({
             at: row.at,
@@ -1130,6 +1133,7 @@ export function startPendingSync({
             recovery: false,
             sent: row.update,
           });
+          Y.applyUpdate(doc, row.update, remoteOrigin);
           send(row.update);
         }
       } finally {
@@ -1350,10 +1354,8 @@ export function startPendingSync({
       restoredRows = restoredRows.filter((restored) => restored !== row);
       // The server did not take the row, so a kept repair made while it was unanswered waited on
       // an edit the server refused: it is dropped unsent, as a refusal drops one, and what it
-      // deleted is never collected. The others go out once the edits they wait on have been
-      // answered.
+      // deleted is never collected.
       repairs = repairs.filter((repair) => repair.through < row.ordinal);
-      releaseRepairs();
       rebuiltAt = Math.min(rebuiltAt ?? row.at, row.at);
       try {
         const edits = await ready;

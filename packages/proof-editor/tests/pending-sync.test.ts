@@ -1830,6 +1830,95 @@ function step2Payload(written: Uint8Array | undefined): Uint8Array {
   return payload;
 }
 
+for (const kind of ["ordinary", "recovery"] as const) {
+  for (const earlier of [false, true]) {
+    test(`the editor's repair made while a restored ${kind} row applies ${earlier ? "stays kept once the row restored before it is answered 1" : "is not sent at once, though nothing was unanswered before that row"}, and the row's refusal leaves its deletion out of the recovery row`, async () => {
+      const artifact = artifactId();
+      const server = serverWithRequirement("Edit the requirement body.");
+      const requirement = requirementOf(server);
+      const valid = changeOf(browserDoc(7000, server), (doc) =>
+        appendParagraph(doc, "Another tab's paragraph.")
+      );
+      const invalid = listInRequirement(7001, server);
+      const save = kind === "recovery" ? storedRecovery : storedRow;
+      if (earlier) await save(artifact, 7000, valid);
+      const invalidKey = await save(artifact, 7001, invalid);
+      const { doc, sent, sync } = await retainingPage(artifact, server);
+      // The editor is mounted from a read-only admission on, so it is there when a writable one
+      // restores the rows.
+      await admit(sync, true);
+      const provided = sentByProvider(doc);
+      const fragment = doc.getXmlFragment("prosemirror");
+      let repair: Uint8Array | undefined;
+      const outgoingRepairs: (Uint8Array | undefined)[] = [];
+      const capture = (update: Uint8Array, origin: unknown) => {
+        if (origin === ySyncPluginKey) {
+          repair = update;
+          outgoingRepairs.push(sync.filterOutgoing(updateFrame(update)));
+        }
+      };
+      // The editor's repair as y-prosemirror makes it while the restore applies: its observer runs
+      // in the cleanup of the restore's transaction and, once the restored list is in the
+      // requirement, deletes the requirement in a transaction of its own whose origin is its sync
+      // plugin key and which carries no `addToHistory` meta.
+      const repairInvalid = () => {
+        const block = fragment.get(0);
+        if (
+          block instanceof Y.XmlElement &&
+          block
+            .toArray()
+            .some((child) => child instanceof Y.XmlElement && child.nodeName === "bullet_list")
+        ) {
+          doc.transact(() => fragment.delete(0, 1), ySyncPluginKey);
+        }
+      };
+      doc.on("update", capture);
+      fragment.observeDeep(repairInvalid);
+      try {
+        sync.socketOpened();
+        await admit(sync, false);
+      } finally {
+        fragment.unobserveDeep(repairInvalid);
+        doc.off("update", capture);
+      }
+      if (repair === undefined) throw new Error("restoring the invalid row emits a repair");
+      expect(deletes(repair, requirement)).toBe(true);
+      expect(shown(doc)).not.toContain("Edit the requirement body.");
+      expect(outgoingRepairs).toEqual([undefined]);
+      expect(sync.filterOutgoing(updateFrame(repair))).toBeUndefined();
+      expect(holdsContent(doc, requirement)).toBe(true);
+      const sentBeforeAnswers = [...sent];
+      // What reached the socket of each restored row: an ordinary row's own bytes, which the sync
+      // sends, or a recovery row's diff, which the provider writes.
+      const restoredBytes =
+        kind === "ordinary" ? sent : provided.filter((update) => update !== repair);
+      expect(restoredBytes).toHaveLength(earlier ? 2 : 1);
+      if (earlier) {
+        sync.frameWritten(updateFrame(restoredBytes[0] ?? Uint8Array.of(0, 0)));
+        await sync.frameReceived(syncStatusFrame(true));
+        // The repair waits for the row whose apply it repaired, not only for the row before it.
+        expect(sent).toEqual(sentBeforeAnswers);
+        expect(sync.filterOutgoing(updateFrame(repair))).toBeUndefined();
+        expect(holdsContent(doc, requirement)).toBe(true);
+        expect(await rowsOf(artifact)).toEqual([invalidKey]);
+      }
+      sync.frameWritten(updateFrame(restoredBytes.at(-1) ?? Uint8Array.of(0, 0)));
+      await sync.frameReceived(syncStatusFrame(false));
+      expect(await refuse(sync, [[7001, 0]])).toEqual(outcome(kind === "ordinary" ? 1 : 0, true));
+      expect(sent).toEqual(sentBeforeAnswers);
+      const [recovery] = await recoveryRows(artifact);
+      expect(recovery).toBeDefined();
+      const recovered = browserDoc(6002, server);
+      Y.applyUpdate(recovered, recovery?.update ?? Uint8Array.of(0, 0));
+      const kept = browserDoc(6003, server);
+      if (earlier) Y.applyUpdate(kept, valid);
+      expect(shown(recovered)).toBe(shown(kept));
+      expect(shown(recovered)).toContain("Edit the requirement body.");
+      expect(deletes(recovery?.update ?? Uint8Array.of(0, 0), requirement)).toBe(false);
+    });
+  }
+}
+
 test("the editor's repair made while a restored row is unanswered is sent in no Update, left out of a SyncStep2 and out of the refusal's recovery row", async () => {
   const artifact = artifactId();
   const server = serverWithRequirement("Edit the requirement body.");
