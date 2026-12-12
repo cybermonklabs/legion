@@ -1,7 +1,6 @@
 kind: Fixed
 body: |-
-  The skill-scenario rig gives root and child architects the selected daemon's model and production-check instructions in daemon order, without adding them to other roles or enabling production checks.
-  The plan-registration help names implementation-role ordering and the once-per-role constraint.
+  The skill-scenario rig gives root and child architects the selected daemon's models instruction in daemon order, after the roles of the deployment, without adding it to other roles.
 time: 2026-12-11T04:29:05Z
 custom:
   Issue: INFRA-4380

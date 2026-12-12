@@ -1,11 +1,12 @@
 package workflow
 
 import (
+	"bytes"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -14,35 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
-
-const (
-	// stepCommitW is the commit the implementer's first run pushes.
-	stepCommitW = "1111111111111111111111111111111111111111"
-	// stepCommitX is the commit a review step's first round reads.
-	stepCommitX = "2222222222222222222222222222222222222222"
-	// stepCommitY is the commit the implementer pushes after the review step's fail.
-	stepCommitY = "3333333333333333333333333333333333333333"
-)
-
-// reportsAtEntry applies role's completion of key at generation with verdict and commit, carrying
-// entry as the route carries the entry the claim serves, under id, from the claim the role's row
-// names (the claim the start of its step wrote there), else role's own claim, and fails the test on
-// a refusal. An implementer's completion names the handoff record id.
-func reportsAtEntry(t *testing.T, pool *pgxpool.Pool, engine *Engine, id, key string, generation uint64, role claim.Role, verdict, commit string, entry int64) {
-	t.Helper()
-	worker := claim.Token(treeRoleToken(t, key, role))
-	if row := roleRowOf(t, pool, engine, key, role); row.Claim != "" {
-		worker = row.Claim
-	}
-	fact := intake.HandoffComplete{Generation: generation, Issue: key, Role: role, Claim: worker, Summary: "reported",
-		Commit: commit, Verdict: verdict, Entry: entry}
-	if role == claim.RoleImplementer {
-		fact.HandoffRecord, fact.HandoffVersion = id, 1
-	}
-	if result := applyFacts(t, pool, engine)(id, fact); result.Refusal != nil {
-		t.Fatalf("the %s's completion %s of %s was refused: %+v", role, id, key, result.Refusal)
-	}
-}
 
 // A step of the type review whose role the owner's plan defines gets the commit its run before
 // read, as a reviewer and a role of the deployment's do: the plan defines
@@ -116,6 +88,114 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 			}
 			if !tc.names && strings.Contains(second.EntryTask, reviewround.CommitLabel) {
 				t.Fatalf("the critic's second task = %q, want no %s", second.EntryTask, reviewround.CommitLabel)
+			}
+		})
+	}
+}
+
+// A review step of a role of the plan moves the commit its agent read only where stepCommitStays
+// gives no reason, and otherwise logs that reason with the completion's fields and leaves the
+// agent's earlier head where it stands, so the step's next task still names it: the
+// critic, a role of the plan of the type review, fails at X on its first entry, the implementer
+// pushes Y, and the critic completes its second entry at a commit not spelled as a head (Y's short
+// form), at entry 0, or with the entry's task taken off its row. The controls stay in the suite: a
+// head of the entry that stands moves the commit to Y and logs nothing, and a role of the
+// deployment of the same name keeps main's branch, whose completion of entry 0 writes nothing and
+// logs nothing.
+func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
+	t.Parallel()
+	// stays begins the line a role of the plan's review step logs where its completion moves no
+	// reviewed commit (stepCommitStaysLog), followed by its reason (stepCommitStays).
+	const stays = "workflow: a review step's completion moves no reviewed commit: "
+	// stepCommitZ is the commit the implementer pushes after the critic's second completion.
+	const stepCommitZ = "4444444444444444444444444444444444444444"
+	for _, tc := range []struct {
+		name       string
+		deployment bool
+		commit     string
+		// zero has the critic's second completion carry entry 0, not the entry its row stands on.
+		zero bool
+		// taskless takes the entry's task off the critic's row before its second completion.
+		taskless bool
+		want     string
+		// why is the reason logged after stays, nil for no line.
+		why func(standing int64) string
+	}{
+		{name: "a commit not spelled as a head", commit: stepCommitY[:7], want: stepCommitX,
+			why: func(int64) string { return "its commit is not spelled as a head is" }},
+		{name: "a completion of entry 0", commit: stepCommitY, zero: true, want: stepCommitX,
+			why: func(standing int64) string {
+				return fmt.Sprintf("it completes entry 0 and the step's row stands at entry %d", standing)
+			}},
+		{name: "a row that holds no entry's task", commit: stepCommitY, taskless: true, want: stepCommitX,
+			why: func(int64) string { return "the step's row holds no entry's task" }},
+		{name: "the control: a head of the entry that stands", commit: stepCommitY, want: stepCommitY},
+		{name: "the control: a role of the deployment, a completion of entry 0", deployment: true, commit: stepCommitY, zero: true, want: stepCommitX},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			var logs bytes.Buffer
+			engine := returnEngine()
+			if tc.deployment {
+				engine = deploymentEngine()
+			}
+			engine.log = slog.New(slog.NewTextHandler(&logs, nil))
+			root := stepRoot(t, pool, phase.Admitted)
+			key, gen := root.Key, root.Generation
+			if tc.deployment {
+				seedStepsPlan(t, pool, key, gen, "implementer", "critic")
+				if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'review' where issue = $1 and task = 'a' and position = 2", key); err != nil {
+					t.Fatalf("store the type of the critic: %v", err)
+				}
+			} else {
+				given := ownersPlan(t, key, gen, 1, givenTask(t, "Build the widget, then criticise it.", "implementer", "critic"))
+				given.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "# Critic\n\nCriticise the change."}}
+				mustTake(t, "the plan that defines critic", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
+			}
+			if got := engine.keepsOneCommit(walkOf(t, pool, engine, key), "critic"); got != tc.deployment {
+				t.Fatalf("the critic keeps one commit = %t, want %t: it is a role of the deployment only where the case says so", got, tc.deployment)
+			}
+
+			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
+			first := roleRowOf(t, pool, engine, key, "critic")
+			reportsAtEntry(t, pool, engine, "fail-1", key, gen, "critic", "fail", stepCommitX, first.Entry)
+			reportsAtEntry(t, pool, engine, "impl-2", key, gen, claim.RoleImplementer, "", stepCommitY, 0)
+			second := roleRowOf(t, pool, engine, key, "critic")
+			if second.ReviewedHead != stepCommitX || second.Entry <= first.Entry {
+				t.Fatalf("the critic's second entry is %d holding the commit %q, want an entry above %d holding %s", second.Entry, second.ReviewedHead, first.Entry, stepCommitX)
+			}
+			if tc.taskless {
+				if _, err := pool.Exec(t.Context(), "update phases set entry_task = '' where issue = $1 and role = 'critic'", key); err != nil {
+					t.Fatalf("take the task off the critic's row: %v", err)
+				}
+			}
+			entry := second.Entry
+			if tc.zero {
+				entry = 0
+			}
+			logs.Reset()
+			reportsAtEntry(t, pool, engine, "fail-2", key, gen, "critic", "fail", tc.commit, entry)
+
+			if head := roleRowNow(t, pool, key, "critic").ReviewedHead; head != tc.want {
+				t.Fatalf("the critic's step holds the commit %q after its completion of entry %d at %q, want %q", head, entry, tc.commit, tc.want)
+			}
+			lines := strings.Count(logs.String(), stays)
+			if tc.why == nil {
+				if lines != 0 {
+					t.Fatalf("logs = %s, want no line that the completion moves no reviewed commit", logs.String())
+				}
+			} else {
+				want := stays + tc.why(second.Entry)
+				fields := fmt.Sprintf("issue=%s role=critic task=a step=2 commit=%s completion_entry=%d entry=%d", key, tc.commit, entry, second.Entry)
+				if lines != 1 || !strings.Contains(logs.String(), want) || !strings.Contains(logs.String(), fields) {
+					t.Fatalf("logs = %s, want the one line %q with %s", logs.String(), want, fields)
+				}
+			}
+
+			reportsAtEntry(t, pool, engine, "impl-3", key, gen, claim.RoleImplementer, "", stepCommitZ, 0)
+			if third := roleRowOf(t, pool, engine, key, "critic"); !strings.Contains(third.EntryTask, reviewedPartOf(tc.want)) {
+				t.Fatalf("the critic's third task = %q, want it to name %s", third.EntryTask, tc.want)
 			}
 		})
 	}

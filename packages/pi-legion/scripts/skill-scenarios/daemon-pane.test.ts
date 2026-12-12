@@ -6,6 +6,7 @@ import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import {
   composeRolePrompt,
+  composeStepPrompt,
   DAEMON_MODULE,
   goInDaemonModule,
   RIG_GH_TOKEN,
@@ -268,6 +269,110 @@ test.skipIf(skip)(
   DAEMON_PANE_GUARD_MS
 );
 
+// A part of the daemon module's own role prompts, as the composition holds it: each part's text in
+// order, so every part but the last ends with its own newline, which this drops.
+const promptPart = (name: string) =>
+  readFileSync(path.join(DAEMON_MODULE, "internal", "prompts", name), "utf8").trimEnd();
+
+// The sentence an owner of a deployment that lists no model is told after the roles of its
+// deployment (daemon.ModelsFragment), as a pattern.
+const NO_MODELS = String.raw`This deployment lists no model, so a role of your plan names none and starts on the default model\.`;
+
+// A step of a role the deployment defines is told the pod part every role in an issue is told,
+// then the role's own prompt file, then the common part every role ends with, and its addressing
+// after a blank line, as the daemon composes such a launch.
+test.skipIf(skip)(
+  "composes the prompt of a step of a role of the deployment: the pod part, the role's own prompt and the common part, then its addressing",
+  () => {
+    const promptFile = path.join(rig, "checker.md");
+    writeFileSync(promptFile, "You check doc comments.\n");
+    const parts = `${promptPart("roles/pod.md")}\nYou check doc comments.\n${promptPart("roles/core/common.md")}`;
+
+    const checker = composeStepPrompt(DAEMON_MODULE, promptFile);
+    expect(checker.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
+    expect(checker).toMatch(/^Legion addressing: your role topic is `[^`]*-checker`;[^\n]*\.$/m);
+
+    const critic = composeStepPrompt(DAEMON_MODULE, promptFile, "critic");
+    expect(critic.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);
+    expect(critic).toMatch(/^Legion addressing: your role topic is `[^`]*-critic`;[^\n]*\.$/m);
+  },
+  600_000
+);
+
+// Every architect owns a plan, whose steps name the roles of the deployment, so its addressing
+// goes on with them: Legion's five, then the rig's checker and critic, each with its type, then
+// with the models a role of its plan can name, of which the rig's deployment lists none. Its
+// production check line comes after them (the row below).
+test.skipIf(skip)(
+  "tells an architect the roles of the rig's deployment after its addressing",
+  () => {
+    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
+    expect(child).toMatch(
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* The roles of this deployment, each with the type of its step: [^\n]*, checker \(testing\), critic \(review\)\. ${NO_MODELS} Production check: [^\n]+\.$`
+      )
+    );
+  },
+  600_000
+);
+
+// Every architect's addressing ends with the project's production check line, after the roles of
+// the deployment and its models and, for a root's architect, after the design gate steps, as a
+// launch's does (workerSpawnSpec). The rig's deployment leaves `production_check` unset, so the
+// line names the tester.
+test.skipIf(skip)(
+  "ends an architect's addressing with the production check line of a deployment that leaves it unset",
+  () => {
+    const root = composeRolePrompt(DAEMON_MODULE, "architect", true);
+    expect(root).toMatch(
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Design gate steps: [^\n]+\. Production check: tester\.$`
+      )
+    );
+    const child = composeRolePrompt(DAEMON_MODULE, "architect", false);
+    expect(child).toMatch(
+      new RegExp(
+        String.raw`\n\nLegion addressing: [^\n]* critic \(review\)\. ${NO_MODELS} Production check: tester\.$`
+      )
+    );
+  },
+  600_000
+);
+
+// daemon-pane.go restates daemon functions it composes a prompt with: the parts of a step of a role
+// of the deployment, the sentence of the deployment's roles, the sentence of its models and the
+// sentence of its production check, its rule of an owner's launch, its read and its copy of the
+// plan guidance file, and its join of a prompt. daemon-pane_test.go holds each to the daemon's own
+// in this checkout's module, and holds the models sentence to architects' addressing alone, after
+// the roles of the deployment, compiled once with the program inside it. A test binary exits 0 on
+// a -test.run that selects no test, so the row reads each test's own PASS line.
+test.skipIf(skip)(
+  "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
+  () => {
+    const names = [
+      "TestTheRigsRestatementsAreTheDaemons",
+      "TestTheToolRestatesTheDaemonsPlanGuidance",
+      "TestTheToolGivesModelsToArchitectsAlone",
+      "TestTheToolJoinsAPromptAsTheDaemonDoes",
+    ];
+    const out = goInDaemonModule(
+      DAEMON_MODULE,
+      {
+        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
+        "cmd/daemon-pane/main_test.go": path.join(
+          import.meta.dir,
+          "testdata",
+          "daemon-pane_test.go"
+        ),
+      },
+      "test",
+      ["-test.run", `^(${names.join("|")})$`, "-test.count=1", "-test.v"]
+    );
+    for (const name of names) expect(out).toMatch(new RegExp(`^--- PASS: ${name} \\(`, "m"));
+  },
+  600_000
+);
+
 // A deployment's plan guidance reaches an owner's prompt alone: the architect's, at a tree's root
 // and at a child, is its prompt without the file, a blank line, then the daemon's copy of the file,
 // as the daemon composes it after the addressing; any other role's prompt is the same with the
@@ -312,84 +417,6 @@ test.skipIf(skip)(
   },
   600_000
 );
-
-// daemon-pane_test.go holds daemon-pane.go's plan guidance compatibility copies and its architect
-// addressing to the daemon's at this checkout, compiled with the program inside this daemon
-// module. A test binary exits 0 on a -test.run that selects no test, so the row reads each test's
-// own PASS line.
-test.skipIf(skip)(
-  "holds the tool's restatements of plan guidance, models and production checks to the daemon's at this checkout",
-  () => {
-    const out = goInDaemonModule(
-      DAEMON_MODULE,
-      {
-        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(
-          import.meta.dir,
-          "testdata",
-          "daemon-pane_test.go"
-        ),
-      },
-      "test",
-      [
-        "-test.run",
-        "^(TestTheToolRestatesTheDaemonsPlanGuidance|TestTheToolGivesModelsToArchitectsAlone|TestTheToolGivesProductionCheckToArchitectsAlone|TestTheToolJoinsAPromptAsTheDaemonDoes)$",
-        "-test.v",
-      ]
-    );
-    for (const name of [
-      "TestTheToolRestatesTheDaemonsPlanGuidance",
-      "TestTheToolGivesModelsToArchitectsAlone",
-      "TestTheToolGivesProductionCheckToArchitectsAlone",
-      "TestTheToolJoinsAPromptAsTheDaemonDoes",
-    ]) {
-      expect(out).toContain(`\n--- PASS: ${name} `);
-    }
-  },
-  600_000
-);
-
-test.skipIf(skip)(
-  "does not invent a production-check instruction when its config key exists without a producer",
-  () => {
-    const specs = "internal/daemon/specs.go";
-    const legacy = path.join(rig, "specs-without-production-check.go");
-    writeFileSync(
-      legacy,
-      specsWithoutProductionCheck(readFileSync(path.join(DAEMON_MODULE, specs), "utf8"))
-    );
-    const name = "TestTheToolOmitsProductionCheckWithoutProducer";
-    const out = goInDaemonModule(
-      DAEMON_MODULE,
-      {
-        "cmd/daemon-pane/main.go": path.join(import.meta.dir, "daemon-pane.go"),
-        "cmd/daemon-pane/main_test.go": path.join(
-          import.meta.dir,
-          "testdata",
-          "daemon-pane-legacy-production_test.go"
-        ),
-        [specs]: legacy,
-      },
-      "test",
-      ["-test.run", `^${name}$`, "-test.v"]
-    );
-    expect(out).toContain(`\n--- PASS: ${name} `);
-  },
-  600_000
-);
-
-/** This checkout's specs.go before production-check instructions, with config left untouched.
- * Refuse a changed source shape rather than running against a fixture that still has them. */
-function specsWithoutProductionCheck(specs: string): string {
-  const append =
-    /^\tif c\.Role == claim\.RoleArchitect \{\n\t\taddressing \+= " " \+ ProductionCheckFragment\(s\.productionCheck\)\n\t\}\n/m;
-  const producer =
-    /^(?:\/\/[^\n]*\n)*func ProductionCheckFragment\(check claim\.Role\) string \{\n[\s\S]*?^\}\n/m;
-  if (!append.test(specs) || !producer.test(specs)) {
-    throw new Error("the daemon's specs.go has no production-check append and producer to remove");
-  }
-  return specs.replace(append, "").replace(producer, "");
-}
 
 // A checkout whose daemon has no key `plan_guidance` gives no launch a plan guidance, so the tool
 // refuses the flag by name rather than printing a prompt that daemon would not give. The daemon it

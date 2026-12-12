@@ -196,6 +196,25 @@ func NewToken(project, issue string, role Role) (Token, error) {
 	return AgentToken(project, issue, Agent(role))
 }
 
+// ResolveSlot is the claim and pod slot a supervise row of role on issue acts on: named, else
+// the role's own claim (NewToken). A named claim must belong to project, already a ProjectToken.
+// The row's writer and decoder check a named claim's issue. The idle view, waiting-start record
+// and outbox share this rule, so none takes an invalid named claim as the role's own.
+func ResolveSlot(project, issue string, role Role, named Token) (Token, Agent, error) {
+	if named == "" {
+		token, err := NewToken(project, issue, role)
+		if err != nil {
+			return "", "", err
+		}
+		return token, Agent(role), nil
+	}
+	prefix, slot, ok := named.Cut()
+	if claimProject, _ := splitClaimPrefix(prefix); !ok || claimProject != project {
+		return "", "", fmt.Errorf("the claim %s a supervise row names is not of the daemon's project %s", named, project)
+	}
+	return named, slot, nil
+}
+
 // AgentToken is the claim token of agent on issue: `legion-<project>-<issue project,
 // lowercased>-<number>-<agent>`. The token is the Envoy role the agent claims, so it has Envoy's
 // role-token shape, and a peer that derives it from the issue and the name in either language
@@ -234,20 +253,12 @@ func (t Token) Cut() (issue string, agent Agent, ok bool) {
 // token alone, such as the tmux runtime's refresh of a pane it adopted, names the issue whose plan
 // can define the claim's role. ok is false where Cut's is.
 func (t Token) IssueKey() (string, bool) {
-	_, key, ok := t.issueParts()
-	return strings.ToUpper(key), ok
-}
-
-// issueParts is the issue's part of t (Cut) split at its first hyphen after `legion-`: the project
-// token t was built from and the issue key as AgentToken lowercased it. ok is false where Cut's is,
-// with both parts empty.
-func (t Token) issueParts() (project, key string, ok bool) {
 	issue, _, ok := t.Cut()
 	if !ok {
-		return "", "", false
+		return "", false
 	}
-	project, key, _ = strings.Cut(strings.TrimPrefix(issue, "legion-"), "-")
-	return project, key, true
+	_, key := splitClaimPrefix(issue)
+	return strings.ToUpper(key), true
 }
 
 // isAgentName reports whether name can name an agent of an issue. It uses the role grammar
@@ -261,8 +272,22 @@ func isAgentName(name Agent) bool {
 // claim of it with NewToken or AgentToken, which check what they build. ok is false for a token
 // that is no claim of an issue's agent (Cut).
 func (t Token) Project() (project string, ok bool) {
-	project, _, ok = t.issueParts()
-	return project, ok
+	issue, _, ok := t.Cut()
+	if !ok {
+		return "", false
+	}
+	project, _ = splitClaimPrefix(issue)
+	return project, true
+}
+
+// splitClaimPrefix cuts prefix, the issue's part of a claim's token (Cut),
+// `legion-<project>-<issue project, lowercased>-<number>`, into the project token it was built
+// from, its part after `legion-` up to the next "-", and the issue's key as AgentToken lowercased
+// it, everything after that "-". It is the one split of that part: Project, IssueKey and
+// ResolveSlot read it.
+func splitClaimPrefix(prefix string) (project, key string) {
+	project, key, _ = strings.Cut(strings.TrimPrefix(prefix, "legion-"), "-")
+	return project, key
 }
 
 // Slot is the slot of its pod that the process of t's claim runs in: the name of the agent a claim
