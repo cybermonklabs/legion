@@ -36,34 +36,48 @@ func sameProducer(files *sourceFiles, a, b inputRef) bool {
 	return x.Key != "" && y.Key != "" && x.RunID == y.RunID && x.Attempt == y.Attempt && x.JobID == y.JobID && x.HeadSHA == y.HeadSHA
 }
 
-func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
+// The rule kinds of a target whose results are a Go test's. rules_go's go_test runs its tests
+// itself. An sh_test may be the public test of a wrapped go_test (bazel/go/defs.bzl, the
+// two-build scenarios of packages/envoy/scripts/defs.bzl): it runs its inner go_test,
+// <name>_inner, under the public label, so its test.log is the inner's Go output. The BEP names no
+// inner (Bazel configures only the targets it was asked for, and an inner is manual), and a shell
+// harness is an sh_test too, so a wrapper's result is read from its own test.log alone, which
+// must hold Go test results of its label's package (prepareReports).
+const (
+	goTestKind  = "go_test rule"
+	wrapperKind = "sh_test rule"
+)
+
+// findResult returns the result that id names in the stream, and whether its target is an
+// sh_test, the public test of a wrapped go_test, rather than a go_test.
+func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, bool, error) {
 	if stream.Started == nil || stream.Finished == nil || !stream.Finished.HasExitCode || !stream.LastMessage {
-		return nil, fmt.Errorf("BEP invocation is incomplete")
+		return nil, false, fmt.Errorf("BEP invocation is incomplete")
 	}
 	results := make(map[bep.ResultID]*bep.TestResult, len(stream.TestResults))
 	for i := range stream.TestResults {
 		r := &stream.TestResults[i]
 		if results[r.ID] != nil {
-			return nil, fmt.Errorf("BEP repeats result %+v", r.ID)
+			return nil, false, fmt.Errorf("BEP repeats result %+v", r.ID)
 		}
 		results[r.ID] = r
 	}
 	for _, announced := range stream.AnnouncedTests {
 		if results[announced] == nil {
-			return nil, fmt.Errorf("BEP is missing announced result %+v", announced)
+			return nil, false, fmt.Errorf("BEP is missing announced result %+v", announced)
 		}
 	}
 	r := results[id]
 	if r == nil || !r.HasPayload || r.Aborted != nil || r.CachedLocally || r.ExecutionInfo.CachedRemotely {
-		return nil, fmt.Errorf("BEP result %+v is missing, aborted or reused", id)
+		return nil, false, fmt.Errorf("BEP result %+v is missing, aborted or reused", id)
 	}
 	if r.Status != "PASSED" && r.Status != "FLAKY" && r.Status != "FAILED" {
-		return nil, fmt.Errorf("BEP result %+v has unsupported status %q", id, r.Status)
+		return nil, false, fmt.Errorf("BEP result %+v has unsupported status %q", id, r.Status)
 	}
-	configured, completed := false, false
+	kind, completed := "", false
 	for _, c := range stream.Configured {
-		if c.Label == id.Label && c.TargetKind == "go_test rule" {
-			configured = true
+		if c.Label == id.Label && (c.TargetKind == goTestKind || c.TargetKind == wrapperKind) {
+			kind = c.TargetKind
 		}
 	}
 	for _, c := range stream.Completed {
@@ -71,10 +85,10 @@ func findResult(stream *bep.Stream, id bep.ResultID) (*bep.TestResult, error) {
 			completed = true
 		}
 	}
-	if !configured || !completed {
-		return nil, fmt.Errorf("BEP result has no configured Go test/completed target binding")
+	if kind == "" || !completed {
+		return nil, false, fmt.Errorf("BEP result has no configured Go test (a go_test, or a wrapper's sh_test)/completed target binding")
 	}
-	return r, nil
+	return r, kind == wrapperKind, nil
 }
 
 func verifyLogBinding(files *sourceFiles, binding *bepBinding, result *bep.TestResult) error {
@@ -230,10 +244,12 @@ func convertLog(ctx context.Context, log, dst, pkg string, duration time.Duratio
 	return os.Rename(normalized, dst)
 }
 
-func inspectEvents(name, pkg string, timed bool) (events int, terminal string, failedTests int, err error) {
+// inspectEvents reads a report's test2json events: their count, the package's terminal action,
+// and of the tests' own results how many there are and how many failed.
+func inspectEvents(name, pkg string, timed bool) (events int, terminal string, tests, failedTests int, err error) {
 	f, err := os.Open(name)
 	if err != nil {
-		return 0, "", 0, err
+		return 0, "", 0, 0, err
 	}
 	defer func() { err = errors.Join(err, f.Close()) }()
 	d := json.NewDecoder(bufio.NewReader(f))
@@ -266,6 +282,7 @@ func inspectEvents(name, pkg string, timed bool) (events int, terminal string, f
 				}
 				terminal = e.Action
 			} else {
+				tests++
 				if e.Action == "fail" {
 					failedTests++
 				}
@@ -307,28 +324,26 @@ func packageForLabel(label string) (string, error) {
 	return "", fmt.Errorf("target %s is outside the provider's known workspace module layout", label)
 }
 
-func raceAPIJob(name string) bool {
-	if i := strings.LastIndex(name, " / "); i >= 0 {
-		name = name[i+3:]
+// raceAPILeg says the source is the BEP artifact of a leg of ci.yaml's test-arm64 job, the legs
+// that run the Dispatch API's race tests (api_test and its parts, race = "on", no class tag): the
+// job is named `test-arm64 (<leg>)`, as GitHub names a leg of its matrix, and the artifact is the
+// one that leg uploads, `bazel-bep-test-arm64-<leg>` (ci.yaml's step "Keep this leg's evidence").
+// acquireSource holds the job to the run and the artifact to the job.
+func raceAPILeg(s sourceInput) bool {
+	rest, ok := strings.CutPrefix(s.JobName, "test-arm64 (")
+	if !ok {
+		return false
 	}
-	if name == "envoy-go-race-api" {
-		return true
+	leg, ok := strings.CutSuffix(rest, ")")
+	if !ok || leg == "" || leg[0] == '0' {
+		return false
 	}
-	for _, prefix := range []string{"envoy-go-race-api (share ", "envoy-go-race-api (leg "} {
-		if rest, ok := strings.CutPrefix(name, prefix); ok {
-			digits, ok := strings.CutSuffix(rest, ")")
-			if !ok || digits == "" || digits[0] == '0' {
-				return false
-			}
-			for _, digit := range digits {
-				if digit < '0' || digit > '9' {
-					return false
-				}
-			}
-			return true
+	for _, digit := range leg {
+		if digit < '0' || digit > '9' {
+			return false
 		}
 	}
-	return false
+	return s.Artifact != nil && s.Artifact.Name == "bazel-bep-test-arm64-"+leg
 }
 
 type reportDataKey struct {
@@ -350,8 +365,8 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 		if s.HeadSHA != expected {
 			return nil, nil, fmt.Errorf("report %s source head is not its declared comparison side", r.Name)
 		}
-		if m.Profile == "race-api-976" && (r.Side != "head" || r.BEP == nil || r.Package != "github.com/sjawhar/envoy/internal/dispatch/api" || !raceAPIJob(s.JobName) || !strings.HasPrefix(r.BEP.Result.Label, "//packages/envoy/internal/dispatch/api:")) {
-			return nil, nil, fmt.Errorf("race report %s needs exact-head executed API results from envoy-go-race-api", r.Name)
+		if m.Profile == "race-api-976" && (r.Side != "head" || r.BEP == nil || r.Package != "github.com/sjawhar/envoy/internal/dispatch/api" || !raceAPILeg(files.specs[r.BEP.Stream.Source]) || !strings.HasPrefix(r.BEP.Result.Label, "//packages/envoy/internal/dispatch/api:")) {
+			return nil, nil, fmt.Errorf("race report %s needs exact-head executed API results from the BEP artifact of a test-arm64 leg: job test-arm64 (<leg>), artifact bazel-bep-test-arm64-<leg>", r.Name)
 		}
 		dk := reportDataKey{source: physicalSourceID(s), member: r.Data.Member}
 		if first, ok := data[dk]; ok {
@@ -364,6 +379,7 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 		}
 		obs := reportObservation{Name: r.Name, Side: r.Side, Package: r.Package}
 		var result *bep.TestResult
+		wrapped := false
 		if b := r.BEP; b != nil {
 			expectedPackage, err := packageForLabel(b.Result.Label)
 			if err != nil {
@@ -384,9 +400,12 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 				}
 				streams[b.Stream] = stream
 			}
-			result, err = findResult(stream, b.Result)
+			result, wrapped, err = findResult(stream, b.Result)
 			if err != nil {
 				return nil, nil, fmt.Errorf("report %s: %w", r.Name, err)
+			}
+			if wrapped && r.Format != "test-log" {
+				return nil, nil, fmt.Errorf("report %s: %s is an sh_test, a wrapped go_test's public test, and only its own test.log shows its Go tests: give the report format test-log", r.Name, b.Result.Label)
 			}
 			identity := fmt.Sprintf("%s/%d/%d/%d/%s/%+v", r.Side, s.RunID, s.Attempt, s.JobID, b.Stream.Member, b.Result)
 			if seen[identity] {
@@ -433,7 +452,14 @@ func prepareReports(ctx context.Context, m *proofManifest, files *sourceFiles, s
 				return nil, nil, fmt.Errorf("native producer must pass -count=1")
 			}
 		}
-		obs.Events, obs.Terminal, obs.FailedTests, err = inspectEvents(name, r.Package, m.Profile == "race-api-976")
+		var tests int
+		obs.Events, obs.Terminal, tests, obs.FailedTests, err = inspectEvents(name, r.Package, m.Profile == "race-api-976")
+		if err == nil && wrapped && tests == 0 {
+			err = fmt.Errorf("its events hold no test's result")
+		}
+		if err != nil && wrapped {
+			return nil, nil, fmt.Errorf("report %s: %s is an sh_test whose test.log is no Go test output of %s, so it is no wrapped go_test's result: %w", r.Name, r.BEP.Result.Label, r.Package, err)
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("report %s: %w", r.Name, err)
 		}

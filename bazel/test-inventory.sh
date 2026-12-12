@@ -8,6 +8,9 @@
 # - a Go test file: a *_test.go file outside the directories the go command ignores (a testdata
 #   directory, or one whose name starts with a dot or an underscore). It counts when it is in
 #   the srcs of a go_test target, which is where Gazelle writes each test file of a Go package.
+#   A wrapped Go test's files are in the srcs of its inner go_test (bazel/go/defs.bzl), whose
+#   public test is an sh_test; the inner is tagged manual, which keeps a target out of a build's
+#   or a test's wildcard but not out of a query's, so the query of every go_test reads it.
 # - a Bun test file (*.test.ts, *.test.tsx), a shell harness (*.test.sh) or a Python test
 #   (*_test.py, test_*.py). It counts when it is in the srcs of a test target, or in the data
 #   of an sh_test: the Bun macros of bazel/bun/defs.bzl hold their runner in srcs and the test
