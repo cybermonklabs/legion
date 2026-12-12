@@ -653,7 +653,7 @@ export function AgentConversationPage({
           placeholder={
             switchPending
               ? "Waiting for the session to answer the switch…"
-              : `Message ${label} — delivered as ${MODE_LABELS[mode]}${shellHint}${slashHint(commands !== undefined)}…`
+              : `Delivered as ${MODE_LABELS[mode]} — Message ${label}${shellHint}${slashHint(commands !== undefined)}…`
           }
           replayCount={replays}
           replayedIds={replayedIds}
