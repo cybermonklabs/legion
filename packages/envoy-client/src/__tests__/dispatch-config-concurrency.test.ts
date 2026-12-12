@@ -1,59 +1,52 @@
 import { expect, test } from "bun:test";
-import { DISPATCH_SETTINGS } from "@legion/contracts";
 import { configCommand } from "../dispatch-commands/config";
 import type { CommandContext } from "../dispatch-commands/context";
 
-test("config list starts every independent read concurrently, shares paths, and keeps declaration order", async () => {
-  // The fixture adds temporary declarations to the in-process registry.
-  const registry = DISPATCH_SETTINGS as Record<
-    string,
-    { scope: string; read: string; shape: string }
-  >;
-  const names = Array.from({ length: 10 }, (_, index) => `concurrency-probe-${index}`);
-  for (const name of names) {
-    expect(registry[name]).toBeUndefined();
-    registry[name] = { scope: "deployment", read: `/settings/${name}`, shape: "string" };
-  }
+test("config list reads each real path once concurrently and preserves order and refusals", async () => {
   const { promise: gate, resolve: release } = Promise.withResolvers<void>();
-  let active = 0;
-  let peak = 0;
   const paths: string[] = [];
   const client = {
     async readRoute(path: string) {
       paths.push(path);
-      active++;
-      peak = Math.max(peak, active);
       await gate;
-      active--;
-      if (path.endsWith("concurrency-probe-5")) throw new Error("probe refused");
+      if (path === "/api/v1/projects/CORE/architecture-sources") throw new Error("probe refused");
+      if (path === "/api/v1/projects")
+        return { status: 200, payload: [{ key: "CORE", gated_steps: [], proven_sessions: false }] };
+      if (path === "/api/v1/settings/project-default-assignees")
+        return { status: 200, payload: [{ project: "CORE", assignee: "alice" }] };
       return { status: 200, payload: path };
     },
   };
-  try {
-    const expectedOrder = Object.keys(registry);
-    const pending = configCommand({
-      args: { action: "list", project: "CORE" },
-      client,
-    } as unknown as CommandContext);
-    const started = active;
-    release();
-    const result = await pending;
-    const rows = JSON.parse(result.text) as { setting: string; value?: unknown; error?: string }[];
-    const expectedPaths = new Set(
-      Object.values(registry).map((entry) => `/api/v1${entry.read}`.replace("{key}", "CORE"))
-    );
-    expect(expectedPaths.size).toBeGreaterThan(8);
-    expect(started).toBe(expectedPaths.size);
-    expect(peak).toBe(expectedPaths.size);
-    expect(new Set(paths)).toEqual(expectedPaths);
-    expect(paths).toHaveLength(expectedPaths.size);
-    expect(rows.map((row) => row.setting)).toEqual(expectedOrder);
-    expect(rows.find((row) => row.setting === "concurrency-probe-5")?.error).toBe("probe refused");
-    expect(rows.find((row) => row.setting === "concurrency-probe-9")?.value).toBe(
-      "/api/v1/settings/concurrency-probe-9"
-    );
-  } finally {
-    release();
-    for (const name of names) delete registry[name];
-  }
+  const pending = configCommand({
+    args: { action: "list", project: "CORE" },
+    client,
+  } as unknown as CommandContext);
+  const started = paths.length;
+  release();
+  const result = await pending;
+  const rows = JSON.parse(result.text) as { setting: string; value?: unknown; error?: string }[];
+  expect(started).toBe(7);
+  expect(paths.sort()).toEqual([
+    "/api/v1/projects",
+    "/api/v1/projects/CORE/architecture-sources",
+    "/api/v1/projects/CORE/legion/daemon",
+    "/api/v1/projects/CORE/spec-sources",
+    "/api/v1/settings/delivery",
+    "/api/v1/settings/new-issue",
+    "/api/v1/settings/project-default-assignees",
+  ]);
+  expect(rows.map((row) => row.setting)).toEqual([
+    "legion-daemon",
+    "default-repository",
+    "default-assignee",
+    "gated-steps",
+    "proven-sessions",
+    "architecture-sources",
+    "spec-sources",
+    "delivery-rank-order",
+    "new-issue",
+    "delivery",
+  ]);
+  expect(rows.find((row) => row.setting === "architecture-sources")?.error).toBe("probe refused");
+  expect(rows.find((row) => row.setting === "delivery")?.value).toBe("/api/v1/settings/delivery");
 });
