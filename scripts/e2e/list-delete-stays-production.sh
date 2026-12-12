@@ -59,6 +59,9 @@
 # failed, and 2 or 3 as above.
 # scripts/e2e/docs/list-delete-stays-production.md gives the controls and what each shows.
 set -euo pipefail
+# A CDPATH from the caller would make `cd` search other directories and print where it went,
+# changing the directories this run resolves below.
+unset CDPATH
 
 started=$SECONDS
 label='list delete stays production e2e'
