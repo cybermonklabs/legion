@@ -144,14 +144,16 @@
 //     `unicode` holds a strong over a tab and `Mid` with an emphasis over `Mid`
 //     alone, the tree each writer starts from, built as the editor's document
 //     because a person's edit leaves it so (a paste turns a tab into a space).
-//   - packages/proof-editor/tests/fixtures/inline-touching-edges.json keeps 1,798
+//   - packages/proof-editor/tests/fixtures/inline-touching-edges.json keeps 1,863
 //     paragraphs - touching and nested strong, emphasis and strikethrough
 //     marks, marks whose only text is a delimiter character, marks that
 //     differ only in the marker they hold, chains of three and four touching
 //     marks, a literal backslash at a junction or right before a run, a symbol
 //     outside the Basic Multilingual Plane alone between two runs, a mark
-//     nested at a junction, a byte-order mark at a junction and five touching
-//     marks whose first strong closes before U+0085 - each as the tree the
+//     nested at a junction, a byte-order mark at a junction, five touching
+//     marks whose first strong closes before U+0085, one-character words
+//     whose other run stands beside U+0085, and literal `$x$` under strong
+//     touching emphasis held with `_` - each as the tree the
 //     editor holds, with the reading both readers must give back from the
 //     browser writers' Markdown, which this package's
 //     TestRenderTouchingEdges, the row

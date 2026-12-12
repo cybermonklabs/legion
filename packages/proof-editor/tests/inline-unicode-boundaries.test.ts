@@ -53,23 +53,23 @@
  * literal backslash before a letter at a junction or right before a run; a symbol outside the
  * Basic Multilingual Plane, a flag or a ZWJ sequence alone between two runs; a strong or emphasis
  * nested at the edge of another, whose only character stands beside a joined run; a byte-order
- * mark at a junction; and five touching marks whose first strong closes after a literal tilde
- * before U+0085, held by its `readsBack` to its reading without the emphasis that opens on
- * U+0085. Where two runs of `*` touch, the readers join them, and the writer must write the
- * characters beside the joined run so that it closes the first mark and opens the second for both
- * readers. Milkdown's writer moves a U+0020 at a mark's edge out of the mark, so a row whose mark
- * holds one there reads back with the space outside it.
+ * mark at a junction; five touching marks whose first strong closes after a literal tilde before
+ * U+0085, held by its `readsBack` to its reading without the emphasis that opens on U+0085;
+ * one-character words whose other run stands beside U+0085; and literal `$x$` under strong
+ * touching emphasis held with `_`. Where two runs of `*` touch, the readers join them, and the
+ * writer must write the characters beside the joined run so that it closes the first mark and
+ * opens the second for both readers. Milkdown's writer moves a U+0020 at a mark's edge out of the
+ * mark, so a row whose mark holds one there reads back with the space outside it.
  *
  * `marks whose run cannot open or close beside U+000B or U+0085 are written as no mark` holds the
  * writer to the rule of `src/undelimitable-marks.ts`: neither character can be written as a
- * reference, so a strong, emphasis or strikethrough whose run would stand where a reader cannot
- * open or close it beside one is written as no mark, its text kept and every other mark kept. Its
- * rows are five generated trees that hold such a mark, the same trees Go's
+ * reference, so a strong, emphasis or strikethrough with either character right inside its run,
+ * or whose run beside U+0085 would pair with an overlapping mark's run, is written as no mark,
+ * its text kept and every other mark kept. Its rows are five generated trees that hold such a mark,
+ * the same trees Go's
  * `TestAMarkWhoseRunCannotOpenOrCloseBesideU000BOrU0085IsWrittenAsNoMark`
- * (`pmdoc/render_readback_test.go`) holds Go's writer to; one row for each of the rule's four
- * conditions (the words start or end with the character, or U+0085 stands right before words that
- * start, or right after words that end, with whitespace or punctuation) and each of the two
- * characters it applies to, and a control for each condition where the mark is kept; and nine
+ * (`pmdoc/render_readback_test.go`) holds Go's writer to; one row for each character at the start
+ * or end of a mark's words, and controls where the mark is kept; and nine
  * more generated trees in which the browser writers write a run otherwise than Go's writer: two
  * touching marks of one type with two markers, a mark the writer must open outside a link or
  * outside another mark so that no junction of its runs stands beside the character, a run of `*`
@@ -527,10 +527,11 @@ test("touching and nested marks keep their marks at any junction", () => {
   // either order or one nested in the other, with an edge character at the start or the end of
   // the second mark's words; and a mark whose only text is a delimiter character, touching another
   // mark, alone between letters, or a list item's only text; and chains of three and four touching
-  // marks, backslashes, symbols alone between two runs and nested marks at a junction; and five
-  // touching marks whose first strong closes before U+0085, held to its `readsBack`. Where two
-  // runs of `*` touch, the readers join them into one, which must close the first mark and open
-  // the second.
+  // marks, backslashes, symbols alone between two runs and nested marks at a junction; five
+  // touching marks whose first strong closes before U+0085, held to its `readsBack`; a
+  // one-character word whose other run stands beside U+0085; and literal `$x$` under strong
+  // touching emphasis. Where two runs of `*` touch, the readers join them into one, which must
+  // close the first mark and open the second.
   expectRowsReadBack(touchingEdges, "the touching and nested marks");
 });
 
@@ -657,23 +658,9 @@ const UNDELIMITABLE_ROWS: readonly UndelimitableRow[] = [
     kept: [],
     dropped: [["strong", 1, 5]],
   },
-  // (3) U+0085 right before words that start with punctuation, and (4) right after words that end
-  // with whitespace.
-  {
-    name: "3, U+0085: emphasis over !Zed after U+0085",
-    runs: [plain("x\u0085"), { text: "!Zed", marks: [EMPHASIS_STAR] }, plain("y")],
-    kept: [],
-    dropped: [["emphasis", 2, 6]],
-  },
-  {
-    name: "4, U+0085: strikethrough over Zed and U+00A0 before U+0085",
-    runs: [plain("x"), { text: "Zed\u00a0", marks: [STRIKETHROUGH] }, plain("\u0085y")],
-    kept: [],
-    dropped: [["strike_through", 1, 5]],
-  },
-  // The controls, each mark kept: U+000B right before the opening run (1, 3) or right after the
-  // closing run (2, 4) is whitespace to both readers, and U+0085 beside a letter inside the run
-  // lets micromark open (3) or close (4) it.
+  // The controls, each mark kept: U+000B right before the opening run or right after the closing
+  // run is whitespace to both readers, and U+0085 beside a letter inside the run lets micromark
+  // open or close it.
   {
     name: "control 1: strong over !Zed after U+000B",
     runs: [plain("x\u000b"), { text: "!Zed", marks: [STRONG_STAR] }, plain("y")],

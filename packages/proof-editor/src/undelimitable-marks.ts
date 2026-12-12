@@ -1,6 +1,6 @@
 /**
- * Writes a strong, emphasis or strikethrough whose delimiter run cannot open or close beside
- * U+000B or U+0085 as no mark: its words stay, unmarked by it, and every other mark stays.
+ * Writes a strong, emphasis or strikethrough whose delimiter run cannot open or close with U+000B
+ * or U+0085 right inside it as no mark: its words stay, unmarked by it, and every other mark stays.
  *
  * Neither character can be written as a numeric character reference: both readers decode `&#11;`
  * and `&#133;` as U+FFFD, so the writers write each as itself, and its class beside a run is
@@ -12,21 +12,17 @@
  *
  * Each run is judged as the writer writes it (`failingRuns`): beside the character, the run or the
  * syntax that stands next to it in the Markdown, and a run of one character joined with the runs
- * of that character beside it into the one run the readers see. A run fails where:
+ * of that character beside it into the one run the readers see. A run fails where U+000B or U+0085
+ * stands right inside it, after an opening run or before a closing one: goldmark opens no run right
+ * before whitespace and closes none right after it.
  *
- * 1. U+000B or U+0085 stands right inside it, after an opening run or before a closing one:
- *    goldmark opens no run right before whitespace and closes none right after it.
- * 2. U+0085 stands right outside it and micromark cannot open or close it there, a letter to
- *    micromark standing outside: it opens only before a letter and closes only after one, and a
- *    run of `_` neither opens nor closes there. A run of `*` also opens right before a run of `_` or
- *    `~` and closes right after a `*`, `_` or `~` (micromark's `attentionMarkers`, which GFM's
- *    strikethrough extends with `~`); the writer escapes a `*`, `_` or `~` of the words, so a run
- *    opening before one stands before its backslash, and one closing after one stands after the
- *    character the escape writes.
- *
+ * U+0085 right outside a run may keep the engine alone from opening or closing it. That does not
+ * ask for an isolated mark to be removed: goldmark can still read it, and the writer keeps that
+ * reading. Where the mark overlaps another, its run may pair with that mark's run instead and
+ * change the other's range, so such a run is still prevented.
  * U+000B outside a run is whitespace to both readers, as a space is, and fails nothing; so does
- * anything else the writer writes between the run and the character, such as a link's syntax or
- * the run of a mark written with another delimiter character.
+ * anything the writer writes between the run and the character, such as a link's syntax or the run
+ * of a mark written with another delimiter character.
  *
  * Touching marks of one type are one mark to the readers, but the writers write each with the
  * marker it holds, so a junction between two held with `*` and `_` is a run of its own, and a mark
@@ -245,41 +241,13 @@ function asWritten(nodes: readonly MarkdownNode[]): { tokens: Token[]; runs: Run
   return written.size === 0 ? held : tokenize(nodes, written);
 }
 
-/** Whether micromark takes `token`, standing right inside a run, for a letter, beside which a run
- *  opens or closes with U+0085 outside it. */
-function letterToEngine(token: Token): boolean {
-  return token.kind === "text" && engineKind(token.code) === "other";
-}
-
-/**
- * Whether a run of `char` with `outside` and `inside` beside it, as written, fails beside U+000B
- * or U+0085 (conditions 1 and 2 above). A missing token is the paragraph's edge, whitespace to both
- * readers. Closing (`opening` false), a run of `*` closes after a `*`, `_` or `~` of the words,
- * written as it is or escaped, or after a run of `_` or `~`; opening, before a run of `_` or `~`.
- */
-function runFails(
-  char: number,
-  outside: Token | undefined,
-  inside: Token | undefined,
-  opening: boolean
-): boolean {
-  if (isRawControl(inside)) return true;
-  if (outside?.kind !== "text" || outside.code !== NEXT_LINE) return false;
-  if (char === UNDERSCORE || inside === undefined) return true;
-  if (char === ASTERISK) {
-    if (inside.kind === "run") return false;
-    if (
-      !opening &&
-      (inside.code === ASTERISK || inside.code === UNDERSCORE || inside.code === TILDE)
-    ) {
-      return false;
-    }
-  }
-  return !letterToEngine(inside);
-}
-
-/** The runs of `judged` that fail beside U+000B or U+0085 (`runFails`), each judged with the runs
- *  of its character that touch it, which the readers read as one run. */
+/** The runs of `judged` that fail, each judged with the runs of its character that touch it, which
+ *  the readers read as one run: a run with U+000B or U+0085 right inside it (`isRawControl`), and a
+ *  run with U+0085 right outside it that the engine cannot open or close there, of a mark whose
+ *  leaves another mark shares. The engine opens a run of `*` only before a letter and closes one
+ *  only after a letter, a run of `_` beside U+0085 never, and a run of `*` also after a `*`, `_` or
+ *  `~` or beside another run (micromark's attention markers). Where the mark overlaps another, its
+ *  run left as text could pair with that mark's run and move it, so the run is prevented. */
 function failingRuns({ tokens, runs }: { tokens: Token[]; runs: Run[] }): Failure[] {
   const sameRun = (at: number, char: number): boolean =>
     tokens[at]?.kind === "run" && tokens[at].code === char;
@@ -292,10 +260,29 @@ function failingRuns({ tokens, runs }: { tokens: Token[]; runs: Run[] }): Failur
       while (sameRun(to + 1, run.char)) to++;
       const before = tokens[from - 1];
       const after = tokens[to + 1];
-      const fails = opening
-        ? runFails(run.char, before, after, true)
-        : runFails(run.char, after, before, false);
-      if (fails) failures.push({ run, opening });
+      const inside = opening ? after : before;
+      const outside = opening ? before : after;
+      if (isRawControl(inside)) {
+        failures.push({ run, opening });
+      } else if (
+        outside?.kind === "text" &&
+        outside.code === NEXT_LINE &&
+        runs.some((other) => other !== run && other.first <= run.last && other.last >= run.first)
+      ) {
+        const afterAttention =
+          run.char === ASTERISK &&
+          (inside?.kind === "run" ||
+            (!opening &&
+              (inside?.code === ASTERISK || inside?.code === UNDERSCORE || inside?.code === TILDE)));
+        if (
+          !afterAttention &&
+          (run.char === UNDERSCORE ||
+            inside?.kind !== "text" ||
+            engineKind(inside.code) !== "other")
+        ) {
+          failures.push({ run, opening });
+        }
+      }
     }
   }
   return failures;

@@ -21465,5 +21465,753 @@
       "text": "x~a~\u0085b👩‍💻c&`d😀_ey",
       "marks": [["strong", 1, 4], ["strong", 11, 16]]
     }
+  },
+  {
+    "name": "C4 before NEL S*|E* d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085dey", "marks": [["strong", 2, 3], ["emphasis", 3, 4]] }
+  },
+  {
+    "name": "C4 after NEL S*|E* d|e",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xde\u0085y", "marks": [["strong", 1, 2], ["emphasis", 2, 3]] }
+  },
+  {
+    "name": "C4 both NEL S*|E* d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085de\u0085y", "marks": [["strong", 2, 3], ["emphasis", 3, 4]] }
+  },
+  {
+    "name": "C4 before NEL S*|E* d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "ef", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085defy", "marks": [["strong", 2, 3], ["emphasis", 3, 5]] }
+  },
+  {
+    "name": "C4 both NEL S*|E* d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "ef", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["strong", 2, 3], ["emphasis", 3, 5]] }
+  },
+  {
+    "name": "C4 after NEL S*|E* de|f",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "de", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "f", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xdef\u0085y", "marks": [["strong", 1, 3], ["emphasis", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL S*|E* de|f",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "de", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "f", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["strong", 2, 4], ["emphasis", 4, 5]] }
+  },
+  {
+    "name": "C4 after NEL S*|E_ d|e",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xde\u0085y", "marks": [["strong", 1, 2], ["emphasis", 2, 3]] }
+  },
+  {
+    "name": "C4 both NEL S*|E_ d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085de\u0085y", "marks": [["strong", 2, 3], ["emphasis", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL S*|E_ d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "ef", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["strong", 2, 3], ["emphasis", 3, 5]] }
+  },
+  {
+    "name": "C4 after NEL S*|E_ de|f",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "de", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "f", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xdef\u0085y", "marks": [["strong", 1, 3], ["emphasis", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL S*|E_ de|f",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "de", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "f", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["strong", 2, 4], ["emphasis", 4, 5]] }
+  },
+  {
+    "name": "C4 before NEL E*|S* d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085dey", "marks": [["emphasis", 2, 3], ["strong", 3, 4]] }
+  },
+  {
+    "name": "C4 after NEL E*|S* d|e",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xde\u0085y", "marks": [["emphasis", 1, 2], ["strong", 2, 3]] }
+  },
+  {
+    "name": "C4 both NEL E*|S* d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085de\u0085y", "marks": [["emphasis", 2, 3], ["strong", 3, 4]] }
+  },
+  {
+    "name": "C4 before NEL E*|S* d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "ef", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085defy", "marks": [["emphasis", 2, 3], ["strong", 3, 5]] }
+  },
+  {
+    "name": "C4 both NEL E*|S* d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "ef", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["emphasis", 2, 3], ["strong", 3, 5]] }
+  },
+  {
+    "name": "C4 after NEL E*|S* de|f",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "de", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "f", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xdef\u0085y", "marks": [["emphasis", 1, 3], ["strong", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL E*|S* de|f",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "de", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "f", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["emphasis", 2, 4], ["strong", 4, 5]] }
+  },
+  {
+    "name": "C4 after NEL E*|S_ d|e",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xde\u0085y", "marks": [["emphasis", 1, 2], ["strong", 2, 3]] }
+  },
+  {
+    "name": "C4 both NEL E*|S_ d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085de\u0085y", "marks": [["emphasis", 2, 3], ["strong", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL E*|S_ d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "ef", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["emphasis", 2, 3], ["strong", 3, 5]] }
+  },
+  {
+    "name": "C4 after NEL E*|S_ de|f",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "de", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "f", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xdef\u0085y", "marks": [["emphasis", 1, 3], ["strong", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL E*|S_ de|f",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "de", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "f", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["emphasis", 2, 4], ["strong", 4, 5]] }
+  },
+  {
+    "name": "C4 before NEL S_|E* d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085dey", "marks": [["strong", 2, 3], ["emphasis", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL S_|E* d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085de\u0085y", "marks": [["strong", 2, 3], ["emphasis", 3, 4]] }
+  },
+  {
+    "name": "C4 before NEL S_|E* d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "ef", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085defy", "marks": [["strong", 2, 3], ["emphasis", 3, 5]] }
+  },
+  {
+    "name": "C4 both NEL S_|E* d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "ef", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["strong", 2, 3], ["emphasis", 3, 5]] }
+  },
+  {
+    "name": "C4 both NEL S_|E* de|f",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "de", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "f", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["strong", 2, 4], ["emphasis", 4, 5]] }
+  },
+  {
+    "name": "C4 after NEL S_|E_ d|e",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xde\u0085y", "marks": [["strong", 1, 2], ["emphasis", 2, 3]] }
+  },
+  {
+    "name": "C4 both NEL S_|E_ d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085de\u0085y", "marks": [["strong", 2, 3], ["emphasis", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL S_|E_ d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "ef", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["strong", 2, 3], ["emphasis", 3, 5]] }
+  },
+  {
+    "name": "C4 after NEL S_|E_ de|f",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "de", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "f", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xdef\u0085y", "marks": [["strong", 1, 3], ["emphasis", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL S_|E_ de|f",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "de", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "f", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["strong", 2, 4], ["emphasis", 4, 5]] }
+  },
+  {
+    "name": "C4 before NEL E_|S* d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085dey", "marks": [["emphasis", 2, 3], ["strong", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL E_|S* d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085de\u0085y", "marks": [["emphasis", 2, 3], ["strong", 3, 4]] }
+  },
+  {
+    "name": "C4 before NEL E_|S* d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "ef", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085defy", "marks": [["emphasis", 2, 3], ["strong", 3, 5]] }
+  },
+  {
+    "name": "C4 both NEL E_|S* d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "ef", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["emphasis", 2, 3], ["strong", 3, 5]] }
+  },
+  {
+    "name": "C4 both NEL E_|S* de|f",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "de", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "f", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["emphasis", 2, 4], ["strong", 4, 5]] }
+  },
+  {
+    "name": "C4 after NEL E_|S_ d|e",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xde\u0085y", "marks": [["emphasis", 1, 2], ["strong", 2, 3]] }
+  },
+  {
+    "name": "C4 both NEL E_|S_ d|e",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085de\u0085y", "marks": [["emphasis", 2, 3], ["strong", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL E_|S_ d|ef",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "ef", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["emphasis", 2, 3], ["strong", 3, 5]] }
+  },
+  {
+    "name": "C4 after NEL E_|S_ de|f",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "de", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "f", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "xdef\u0085y", "marks": [["emphasis", 1, 3], ["strong", 3, 4]] }
+  },
+  {
+    "name": "C4 both NEL E_|S_ de|f",
+    "runs": [
+      { "text": "x\u0085", "marks": [] },
+      { "text": "de", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "f", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085y", "marks": [] }
+    ],
+    "reading": { "text": "x\u0085def\u0085y", "marks": [["emphasis", 2, 4], ["strong", 4, 5]] }
+  },
+  {
+    "name": "C3 touching U+0085 S*|E* a~",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a~", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa~\u0085dey",
+      "marks": [["strong", 1, 3], ["emphasis", 4, 5], ["strong", 5, 6]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 S*|E* ~a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "~a", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "x~a\u0085dey",
+      "marks": [["strong", 1, 3], ["emphasis", 4, 5], ["strong", 5, 6]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 S*|E_ ~a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "~a", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "x~a\u0085dey",
+      "marks": [["strong", 1, 3], ["emphasis", 4, 5], ["strong", 5, 6]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 S*|E* a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa\u0085dey",
+      "marks": [["strong", 1, 2], ["emphasis", 3, 4], ["strong", 4, 5]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 S*|E_ a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa\u0085dey",
+      "marks": [["strong", 1, 2], ["emphasis", 3, 4], ["strong", 4, 5]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 S_|E* ~a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "~a", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "x~a\u0085dey",
+      "marks": [["strong", 1, 3], ["emphasis", 4, 5], ["strong", 5, 6]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 S_|E_ ~a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "~a", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "x~a\u0085dey",
+      "marks": [["strong", 1, 3], ["emphasis", 4, 5], ["strong", 5, 6]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 S_|E* a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa\u0085dey",
+      "marks": [["strong", 1, 2], ["emphasis", 3, 4], ["strong", 4, 5]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 S_|E_ a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a", "marks": [{ "type": "strong", "marker": "_" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa\u0085dey",
+      "marks": [["strong", 1, 2], ["emphasis", 3, 4], ["strong", 4, 5]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 E*|E* a~",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a~", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa~\u0085dey",
+      "marks": [["emphasis", 1, 3], ["emphasis", 4, 5], ["strong", 5, 6]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 E*|E* ~a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "~a", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "x~a\u0085dey",
+      "marks": [["emphasis", 1, 3], ["emphasis", 4, 5], ["strong", 5, 6]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 E*|E_ ~a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "~a", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "x~a\u0085dey",
+      "marks": [["emphasis", 1, 3], ["emphasis", 4, 5], ["strong", 5, 6]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 E*|E* a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa\u0085dey",
+      "marks": [["emphasis", 1, 2], ["emphasis", 3, 4], ["strong", 4, 5]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 E*|E_ a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa\u0085dey",
+      "marks": [["emphasis", 1, 2], ["emphasis", 3, 4], ["strong", 4, 5]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 E_|E* ~a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "~a", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "x~a\u0085dey",
+      "marks": [["emphasis", 1, 3], ["emphasis", 4, 5], ["strong", 5, 6]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 E_|E_ ~a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "~a", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "x~a\u0085dey",
+      "marks": [["emphasis", 1, 3], ["emphasis", 4, 5], ["strong", 5, 6]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 E_|E* a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa\u0085dey",
+      "marks": [["emphasis", 1, 2], ["emphasis", 3, 4], ["strong", 4, 5]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 E_|E_ a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa\u0085dey",
+      "marks": [["emphasis", 1, 2], ["emphasis", 3, 4], ["strong", 4, 5]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 D|E* a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a", "marks": [{ "type": "strike_through" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa\u0085dey",
+      "marks": [["strike_through", 1, 2], ["emphasis", 3, 4], ["strong", 4, 5]]
+    }
+  },
+  {
+    "name": "C3 touching U+0085 D|E_ a",
+    "runs": [
+      { "text": "x", "marks": [] },
+      { "text": "a", "marks": [{ "type": "strike_through" }] },
+      { "text": "\u0085", "marks": [] },
+      { "text": "d", "marks": [{ "type": "emphasis", "marker": "_" }] },
+      { "text": "e", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "y", "marks": [] }
+    ],
+    "reading": {
+      "text": "xa\u0085dey",
+      "marks": [["strike_through", 1, 2], ["emphasis", 3, 4], ["strong", 4, 5]]
+    }
+  },
+  {
+    "name": "literal $x$ under strong, touching emphasis held with _",
+    "runs": [
+      { "text": "$x$", "marks": [{ "type": "strong", "marker": "*" }] },
+      { "text": "e", "marks": [{ "type": "emphasis", "marker": "_" }] }
+    ],
+    "reading": { "text": "$x$e", "marks": [["strong", 0, 3], ["emphasis", 3, 4]] }
   }
 ]

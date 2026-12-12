@@ -106,6 +106,18 @@
  * `*` it keeps `_` all the same, and a character on its side of a run of `_` it joins is written as
  * a reference where it is not punctuation to both readers.
  *
+ * Where a joined run does not turn as written, the reference it needs may stand right inside the
+ * other run of a mark that holds one character alone, with U+0085 beyond that run. U+0085 is a
+ * letter to the engine, so the reference would keep that run from opening or closing. There the
+ * other mark is written with `_`, so the runs do not join (`underscoreForJoin`):
+ * `**d**_😀_&#x79;` after U+0085.
+ *
+ * Where U+0085 right outside a run already keeps the engine from opening or closing it, goldmark
+ * still reads the mark. The writer keeps that mark. It uses `_` for a strong or emphasis, or one
+ * `~` for a strikethrough, where no other mark of the textblock can take that run
+ * (`isolatesAsIsRun`). The engine then reads the lost mark's runs as text and pairs neither with
+ * another mark's run.
+ *
  * A text that ends in `*` is no such mark: its `*` is written escaped, so the run after it stands
  * alone and reads back, as `a\**b*c` does.
  */
@@ -396,10 +408,15 @@ function isStrongOrEmphasis(node: Phrasing | undefined): node is StrongOrEmphasi
   return node?.type === "strong" || node?.type === "emphasis";
 }
 
-/** Whether `node`, a strong or emphasis that `parent` holds, holds the marker `*` (`heldMarker`),
- *  with which it is written. */
-function heldWithStar(node: StrongOrEmphasis, parent: Parent, state: State, info: Info): boolean {
-  return HELD_MARKER[node.type](node, parent, state, info) === "*";
+/** Whether `node`, a strong or emphasis that `parent` holds, is written with the marker `*`
+ *  (`WRITTEN_MARKER`) before its handler's own rules for a mark written with `_`. */
+function writtenWithStar(
+  node: StrongOrEmphasis,
+  parent: Parent,
+  state: State,
+  info: Info
+): boolean {
+  return WRITTEN_MARKER[node.type](node, parent, state, info) === "*";
 }
 
 /** The child right before `parent`'s child at `index` where it is a strong or emphasis whose
@@ -430,7 +447,7 @@ function starredAfter(
 ): StrongOrEmphasis | undefined {
   const next = parent.children[index + 1];
   if (!isStrongOrEmphasis(next)) return undefined;
-  if (heldWithStar(next, parent, state, info)) return next;
+  if (writtenWithStar(next, parent, state, info)) return next;
   if (
     parent.children[index]?.type === next.type ||
     underscoreBeforeOwnKind(parent, index + 1, state, info)
@@ -458,7 +475,7 @@ function underscoredAfter(
 ): StrongOrEmphasis | undefined {
   const next = parent.children[index + 1];
   return isStrongOrEmphasis(next) &&
-    !heldWithStar(next, parent, state, info) &&
+    !writtenWithStar(next, parent, state, info) &&
     underscoreBeforeOwnKind(parent, index + 1, state, info)
     ? next
     : undefined;
@@ -495,6 +512,27 @@ function underscoreEdge(node: StrongOrEmphasis, edge: Edge): number {
   return edge === "start" ? firstCodePoint(child.value) : lastCodePoint(child.value);
 }
 
+/** Whether a run of `_` at the start or the end of `node`, `parent`'s child at `index`, cannot
+ *  open or close as the tree tells it (`underscoreBlockedBeside`): beside the last or first
+ *  character of a text there, a run of `*` beside a strong or emphasis, `~` beside a strikethrough,
+ *  PUNCTUATION_EDGE beside another node, and NaN at the edge of `parent`'s words. */
+function underscoreBlocked(node: StrongOrEmphasis, parent: Parent, index: number): boolean {
+  return (["start", "end"] as const).some((edge) => {
+    const beyond = parent.children[index + (edge === "start" ? -1 : 1)];
+    let outside = Number.NaN;
+    if (beyond?.type === "text") {
+      outside = edge === "start" ? lastCodePoint(beyond.value) : firstCodePoint(beyond.value);
+    } else if (isStrongOrEmphasis(beyond)) {
+      outside = 0x2a;
+    } else if (beyond?.type === "delete") {
+      outside = 0x7e;
+    } else if (beyond !== undefined) {
+      outside = PUNCTUATION_EDGE;
+    }
+    return underscoreBlockedBeside(outside, underscoreEdge(node, edge));
+  });
+}
+
 /** Whether the run of `_` that joins the closing run of one mark written with `_` to the opening
  *  run of the next, between `left` and `right`, the characters beyond it, closes the one and opens
  *  the other for both readers: by the flanking rules a run of `_` does both only between two
@@ -519,7 +557,7 @@ function underscoreBeforeOwnKind(parent: Parent, index: number, state: State, in
     isStrongOrEmphasis(node) &&
     isStrongOrEmphasis(next) &&
     next.type === node.type &&
-    heldWithStar(next, parent, state, info)
+    writtenWithStar(next, parent, state, info)
   );
 }
 
@@ -537,17 +575,18 @@ function yieldsUnderscore(parent: Parent, index: number, state: State, info: Inf
 }
 
 /**
- * Whether `node`, a strong or emphasis held with `_` and `parent`'s child at `index`, whose run of
- * `_` cannot open or close where it stands, keeps `_`; `words` are its words as written. Beside a
- * mark of its own kind written with `*` it must: their runs of `*` would join into one that turns
+ * Whether `node`, a strong or emphasis written with `_` and `parent`'s child at `index`, whose run
+ * of `_` cannot open or close where it stands, keeps `_`; `words` are its words as written. Beside
+ * a mark of its own kind written with `*` it must: their runs of `*` would join into one that turns
  * between no two characters, by CommonMark's rule of three. Otherwise it keeps `_` where a strong
  * or emphasis written with `*` touches it, right before it (`markedBefore`) or right after it,
- * held with `*`, save where a character beside one of its runs keeps a run of `_` from forming
- * there (`underscoreBlockedBeside`), and where its run of `_` would join a neighbour's into one
- * that does not turn (`underscoreJoinTurns`): after a mark written with `_`, as its writing, which
- * `info.before` ends, tells, and before one that must be written with `_` (`yieldsUnderscore`).
- * With `*` there, its run joins the run of `*` of a mark of the other kind, which the joined run's
- * rule turns (`joinedRunReference`).
+ * held with `*`, or where its run of `*` would join a neighbour's at a cost beside U+0085
+ * (`underscoreForJoin`), save where a character beside one of its runs keeps a run of `_` from
+ * forming there (`underscoreBlockedBeside`), and where its run of `_` would join a neighbour's
+ * into one that does not turn (`underscoreJoinTurns`): after a mark written with `_`, as its
+ * writing, which `info.before` ends, tells, and before one that must be written with `_`
+ * (`yieldsUnderscore`). With `*` there, its run joins the run of `*` of a mark of the other kind,
+ * which the joined run's rule turns (`joinedRunReference`).
  */
 function keepsUnderscore(
   node: StrongOrEmphasis,
@@ -557,6 +596,7 @@ function keepsUnderscore(
   info: Info,
   words: string
 ): boolean {
+  if (isolatesAsIsRun(node, parent, index, state, info)) return true;
   const prior = markedBefore(parent, index, info, "*");
   if (prior?.type === node.type || underscoreBeforeOwnKind(parent, index, state, info)) return true;
   if (
@@ -575,8 +615,79 @@ function keepsUnderscore(
   if (yieldsUnderscore(parent, index, state, info)) return false;
   const next = parent.children[index + 1];
   return (
-    prior !== undefined || (isStrongOrEmphasis(next) && heldWithStar(next, parent, state, info))
+    prior !== undefined ||
+    (isStrongOrEmphasis(next) && writtenWithStar(next, parent, state, info)) ||
+    underscoreForJoin(node, parent, state, info)
   );
+}
+
+/** The textblocks whose inline content is one run of phrasing, within which delimiter runs pair. */
+const TEXTBLOCKS: Readonly<Record<string, true>> = {
+  paragraph: true,
+  heading: true,
+  tableCell: true,
+};
+
+/** Whether `node`, `parent`'s child at `index`, a strong, emphasis or strikethrough over one text,
+ *  has a run that the engine cannot open or close beside U+0085, which stands right outside it in
+ *  a text beside it: the engine takes U+0085 for a letter, so a run with whitespace or punctuation
+ *  right inside it neither opens nor closes there, save a closing run right after a `*`, `_` or
+ *  `~`, which micromark closes after any attention marker. goldmark takes U+0085 for whitespace
+ *  and reads the run. */
+function failsBesideNextLine(node: Phrasing, parent: Parent, index: number): boolean {
+  if (index < 0 || !("children" in node) || node.children.length !== 1) return false;
+  const [text] = node.children;
+  if (text?.type !== "text") return false;
+  return [-1, 1].some((direction) => {
+    const beyond = parent.children[index + direction];
+    if (beyond?.type !== "text") return false;
+    const outside = direction < 0 ? lastCodePoint(beyond.value) : firstCodePoint(beyond.value);
+    const inside = direction < 0 ? firstCodePoint(text.value) : lastCodePoint(text.value);
+    if (outside !== 0x85 || engineKind(inside) === "other") return false;
+    return (
+      node.type === "delete" ||
+      direction < 0 ||
+      (inside !== 0x2a && inside !== 0x5f && inside !== 0x7e)
+    );
+  });
+}
+
+/**
+ * Whether `node`, a strong, emphasis or strikethrough that `parent`, a paragraph, heading or table
+ * cell, holds at `index`, is written with a run that no other mark of the textblock uses: `_` for a
+ * strong or emphasis, one `~` for a strikethrough, which GFM pairs only with a run of one. One of
+ * its runs fails beside U+0085 (`failsBesideNextLine`), so the engine reads the mark's runs as
+ * text while goldmark reads the mark. Written with a run another mark also uses, the engine could
+ * pair either of the lost mark's runs with that mark's, which would move or lose it; so no other
+ * strong or emphasis of the textblock may hold `_`, fail so too, or be written with `_` beside a
+ * joined run (`underscoreForJoin`), and no other strikethrough may fail so. Where another does,
+ * the mark keeps its run.
+ */
+function isolatesAsIsRun(
+  node: Phrasing,
+  parent: Parent,
+  index: number,
+  state: State,
+  info: Info
+): boolean {
+  if (!TEXTBLOCKS[parent.type] || !failsBesideNextLine(node, parent, index)) return false;
+  const clashes = (list: readonly Phrasing[], holder: Parent): boolean =>
+    list.some((other, at) => {
+      if (other === node) return false;
+      if (node.type === "delete" ? other.type === "delete" : isStrongOrEmphasis(other)) {
+        if (failsBesideNextLine(other, holder, at)) return true;
+        if (
+          isStrongOrEmphasis(other) &&
+          ((HELD_MARKER[other.type](other, holder, state, info) === "_" &&
+            !underscoreBlocked(other, holder, at)) ||
+            underscoreForJoin(other, holder, state, info))
+        ) {
+          return true;
+        }
+      }
+      return "children" in other && clashes(other.children as Phrasing[], other as Parent);
+    });
+  return !clashes(parent.children, parent);
 }
 
 /** An edge of a mark's words: its start, where its opening run stands, or its end. */
@@ -593,37 +704,141 @@ function edgeChild(node: StrongOrEmphasis, edge: Edge): Phrasing | undefined {
 export const PUNCTUATION_EDGE = 0x21;
 
 /**
- * The character beyond a run of `*` at the `edge` of `node`'s words, `node` being written with
- * `*`, as the tree holds it: `~` where a strikethrough stands there, PUNCTUATION_EDGE where another
- * node written with punctuation does. A strong or emphasis held with `*` nested at that edge adds
- * its own run of `*` to the run, so the character is the one beyond its run in turn. Undefined
- * where the tree does not tell the character as it is written: beyond a strong or emphasis held
- * with `_` nested there, which is written with `_` or `*` by its own surroundings; and in a text of
- * one character, which the phrasing may write as a reference for a mark on its other side, a
- * neighbour's request (`attentionEncodeSurroundingInfo`) or a joined run's
+ * The character beyond a run of `*` at the `edge` of `node`'s words, `node` being `parent`'s child
+ * written with `*`, as the tree holds it: `~` where a strikethrough stands there, PUNCTUATION_EDGE
+ * where another node written with punctuation does. A strong or emphasis held with `*` nested at
+ * that edge adds its own run of `*` to the run, so the character is the one beyond its run in turn.
+ * Undefined where the tree does not tell the character as it is written: beyond a strong or
+ * emphasis held with `_` nested there, which is written with `_` or `*` by its own surroundings;
+ * and in a text of one character, which the phrasing may write as a reference for a mark on its
+ * other side, a neighbour's request (`attentionEncodeSurroundingInfo`) or a joined run's
  * (`joinedRunReference`), save punctuation to both readers and a character whose reference decodes
  * as U+FFFD (`decodesAsReplacement`), neither of which any of them writes as a reference.
+ *
+ * A text of one character that `node` holds alone, with a text beyond `node`'s other run
+ * (`loneCharacter`), does tell it: nothing inside `node` stands on its other side, and that run
+ * joins no other, so only the joined run at this edge may write it as a reference, and both of that
+ * run's handlers judge it from this same character. Whitespace right inside a run is written as a
+ * reference whatever the judgment, which reads it as punctuation (`kindInsideRun`). So the
+ * character is written as a reference only where the joined run does not turn without one, and
+ * never where it would turn as it is: beside U+0085 beyond that other run, which the engine takes
+ * for a letter, such a reference would keep that other run from opening or closing for the engine.
+ * Where the run does not turn as it is either, the other mark is written with `_` instead where it
+ * can be (`underscoreForJoin`).
  */
 function beyondRun(
   node: StrongOrEmphasis,
   edge: Edge,
+  parent: Parent,
   state: State,
   info: Info
 ): number | undefined {
   const child = edgeChild(node, edge);
   if (child === undefined) return undefined;
   if (isStrongOrEmphasis(child)) {
-    return heldWithStar(child, node, state, info) ? beyondRun(child, edge, state, info) : undefined;
+    return writtenWithStar(child, node, state, info)
+      ? beyondRun(child, edge, node, state, info)
+      : undefined;
   }
   if (child.type === "delete") return 0x7e;
   if (child.type !== "text") return PUNCTUATION_EDGE;
   const { value } = child;
   const code = edge === "start" ? firstCodePoint(value) : lastCodePoint(value);
-  return value.length > (code > 0xffff ? 2 : 1) ||
+  if (
+    value.length > (code > 0xffff ? 2 : 1) ||
     punctuationToBoth(code) ||
     decodesAsReplacement(code)
-    ? code
-    : undefined;
+  ) {
+    return code;
+  }
+  return loneCharacter(node, edge, parent, state)?.code;
+}
+
+/** Where `node`, `parent`'s child, holds one text of one character alone, and a text stands beyond
+ *  its run at the edge other than `edge`: that character, and the character of that text beside
+ *  the run. Undefined otherwise. */
+function loneCharacter(
+  node: StrongOrEmphasis,
+  edge: Edge,
+  parent: Parent,
+  state: State
+): { readonly code: number; readonly outside: number } | undefined {
+  const [child] = node.children;
+  if (node.children.length !== 1 || child?.type !== "text") return undefined;
+  const code = firstCodePoint(child.value);
+  if (child.value.length !== (code > 0xffff ? 2 : 1)) return undefined;
+  const index = indexIn(parent, node, state);
+  const beyond = index < 0 ? undefined : parent.children[index + (edge === "start" ? 1 : -1)];
+  if (beyond?.type !== "text") return undefined;
+  const outside = edge === "start" ? firstCodePoint(beyond.value) : lastCodePoint(beyond.value);
+  return { code, outside };
+}
+
+/**
+ * Whether the reference that a joined run at the `edge` of `node`'s words writes for its character
+ * where the run does not turn (`turnsByReference`) keeps `node`'s other run from opening or closing
+ * for the engine: `node` holds that one character alone (`loneCharacter`), so the reference stands
+ * right inside its other run too, and beyond that run stands a character that stays as it is and
+ * that the engine takes for a letter, U+0085 among them, beside which the engine opens and closes no
+ * run of `*` with punctuation inside it.
+ */
+function strandsOtherRun(
+  node: StrongOrEmphasis,
+  edge: Edge,
+  parent: Parent,
+  state: State
+): boolean {
+  const lone = loneCharacter(node, edge, parent, state);
+  return (
+    lone !== undefined &&
+    turnsByReference(lone.code) &&
+    decodesAsReplacement(lone.outside) &&
+    engineKind(lone.outside) === "other"
+  );
+}
+
+/**
+ * Whether `node`, `parent`'s child, a strong or emphasis held with `*`, is written with `_` beside a
+ * touching strong or emphasis of the other kind written with `*`, so that their runs do not join:
+ * where the joined run would not turn for both readers as it stands (`joinedRunTurns`), the
+ * reference it would write on the other mark's side would keep that mark's other run from opening
+ * or closing for the engine (`strandsOtherRun`), the one on this mark's side would not, and this
+ * mark's run of `_` opens and closes at both of its edges (`underscoreBlocked`). Its run of `_` then
+ * stands beside the other's run of `*`, punctuation to both readers, beside which each opens and
+ * closes, and the handler's rules for `_` write the character on its other side as a reference
+ * where `_` needs one (`keepsUnderscore`): `**d**_😀_&#x79;` after U+0085, where `**&#x64;***😀*y`
+ * loses the strong to the engine and `**d***😀*y` the emphasis to goldmark. The other mark is
+ * written with `*` where it holds `*`, or holds `_` and its run of `_` cannot open or close
+ * (`underscoreBlocked`): the marker it holds decides, not its own neighbours, so the judgments of
+ * the two marks do not depend on each other.
+ */
+function underscoreForJoin(
+  node: StrongOrEmphasis,
+  parent: Parent,
+  state: State,
+  info: Info
+): boolean {
+  const index = indexIn(parent, node, state);
+  if (index < 0 || underscoreBlocked(node, parent, index)) return false;
+  return (["start", "end"] as const).some((edge) => {
+    const at = index + (edge === "start" ? -1 : 1);
+    const other = parent.children[at];
+    if (!isStrongOrEmphasis(other) || other.type === node.type) return false;
+    if (
+      HELD_MARKER[other.type](other, parent, state, info) !== "*" &&
+      !underscoreBlocked(other, parent, at)
+    ) {
+      return false;
+    }
+    const [first, second] = edge === "start" ? [other, node] : [node, other];
+    const left = beyondRun(first, "end", parent, state, info);
+    const right = beyondRun(second, "start", parent, state, info);
+    if (left !== undefined && right !== undefined && joinedRunTurns(left, right)) return false;
+    return (
+      strandsOtherRun(other, edge === "start" ? "end" : "start", parent, state) &&
+      !strandsOtherRun(node, edge, parent, state)
+    );
+  });
 }
 
 /** How one reader takes the character `code` right inside a run of `*`: whitespace there is
@@ -699,14 +914,15 @@ interface JoinedRunReference {
 function joinedRunReference(
   first: StrongOrEmphasis,
   second: StrongOrEmphasis,
+  parent: Parent,
   words: string,
   edge: Edge,
   state: State,
   info: Info
 ): JoinedRunReference | undefined {
-  const left = beyondRun(first, "end", state, info);
+  const left = beyondRun(first, "end", parent, state, info);
   if (left === 0x2a || left === 0x5f || left === 0x7e) return undefined;
-  const right = beyondRun(second, "start", state, info);
+  const right = beyondRun(second, "start", parent, state, info);
   if (left !== undefined && right !== undefined && joinedRunTurns(left, right)) return undefined;
   const other = edge === "start" ? left : right;
   if (other !== undefined && decodesAsReplacement(other)) return undefined;
@@ -764,9 +980,10 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
     node: Parameters<Handle>[0],
     state: State,
     info: Info,
-    char: string
+    char: string,
+    runLength: number
   ): [string, string, string] => {
-    const run = char.repeat(length);
+    const run = char.repeat(runLength);
     const exit = state.enter(construct);
     const tracker = state.createTracker(info);
     const before = tracker.move(run);
@@ -789,7 +1006,13 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
     const outsideAfter = firstCodePoint(info.after);
     const index = parent === undefined ? -1 : indexIn(parent, node, state);
     let char = marker(node, parent, state, info);
-    let runs = written(node, state, info, char);
+    const runLength =
+      construct === "strikethrough" &&
+      parent !== undefined &&
+      isolatesAsIsRun(node, parent, index, state, info)
+        ? 1
+        : length;
+    let runs = written(node, state, info, char, runLength);
     if (char === "_") {
       const words = runs[1];
       if (
@@ -805,7 +1028,7 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
         !keepsUnderscore(node, parent, index, state, info, words)
       ) {
         char = "*";
-        runs = written(node, state, info, char);
+        runs = written(node, state, info, char, runLength);
       }
     }
     let [before, between, after] = runs;
@@ -832,19 +1055,19 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
       const next = starredAfter(parent, index, state, info);
       if (next !== undefined) joined.push([node, next, "end"]);
       const holders = joined.flatMap(([first, second, edge]) => {
-        const holder = joinedRunReference(first, second, between, edge, state, info)?.nested;
+        const holder = joinedRunReference(first, second, parent, between, edge, state, info)?.nested;
         return holder === undefined || referencedEdges[edge].has(holder) ? [] : [{ holder, edge }];
       });
       if (holders.length > 0) {
         for (const { holder, edge } of holders) referencedEdges[edge].add(holder);
         try {
-          [before, between, after] = written(node, state, info, char);
+          [before, between, after] = written(node, state, info, char, runLength);
         } finally {
           for (const { holder, edge } of holders) referencedEdges[edge].delete(holder);
         }
       }
       for (const [first, second, edge] of joined) {
-        const reference = joinedRunReference(first, second, between, edge, state, info);
+        const reference = joinedRunReference(first, second, parent, between, edge, state, info);
         if (reference !== undefined && reference.nested === undefined) {
           between = withReference(between, reference.from, reference.code);
         }
@@ -879,6 +1102,27 @@ function heldMarker(option: "strong" | "emphasis"): Handle {
 
 /** The marker each strong and emphasis mark holds (`heldMarker`). */
 const HELD_MARKER = { strong: heldMarker("strong"), emphasis: heldMarker("emphasis") };
+
+/** The marker a strong or emphasis mark is written with, for the writer option of that name,
+ *  before its handler's rules for a mark written with `_`: the one it holds (`heldMarker`), save
+ *  `_` for one held with `*` whose run would otherwise join a neighbour's where the reference the
+ *  joined run needs would keep a run beside U+0085 from forming (`underscoreForJoin`). */
+function writtenMarker(option: "strong" | "emphasis"): Handle {
+  const held = heldMarker(option);
+  return (node, parent, state, info) => {
+    const marker = held(node, parent, state, info);
+    return marker === "*" &&
+      parent !== undefined &&
+      isStrongOrEmphasis(node) &&
+      (isolatesAsIsRun(node, parent, indexIn(parent, node, state), state, info) ||
+        underscoreForJoin(node, parent, state, info))
+      ? "_"
+      : marker;
+  };
+}
+
+/** The marker each strong and emphasis mark is written with (`writtenMarker`). */
+const WRITTEN_MARKER = { strong: writtenMarker("strong"), emphasis: writtenMarker("emphasis") };
 
 /** The text nodes whose first or last character the writing of a mark's words under way writes
  *  as a reference: the character beyond a joined run inside a strong or emphasis nested at that
@@ -951,12 +1195,17 @@ function text(node: TextNode, parent: Parent | undefined, state: State, info: In
 
 /**
  * The handlers both writers install: the text handler (`text`), which the live editor's writer
- * takes in place of `@milkdown/core`'s, strong and emphasis with the marker each mark holds
- * (`heldMarker`), and strikethrough with `~~`, in place of mdast-util-gfm-strikethrough's handler.
+ * takes in place of `@milkdown/core`'s, strong and emphasis with the marker each mark holds, save
+ * where its run would join a neighbour's at a cost beside U+0085 (`writtenMarker`), and
+ * strikethrough with `~~`, in place of mdast-util-gfm-strikethrough's handler.
  */
 export const attentionHandlers = {
   text,
-  strong: attentionHandler({ construct: "strong", length: 2, marker: HELD_MARKER.strong }),
-  emphasis: attentionHandler({ construct: "emphasis", length: 1, marker: HELD_MARKER.emphasis }),
+  strong: attentionHandler({ construct: "strong", length: 2, marker: WRITTEN_MARKER.strong }),
+  emphasis: attentionHandler({
+    construct: "emphasis",
+    length: 1,
+    marker: WRITTEN_MARKER.emphasis,
+  }),
   delete: attentionHandler({ construct: "strikethrough", length: 2, marker: () => "~" }),
 };
