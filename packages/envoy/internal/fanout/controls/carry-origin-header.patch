@@ -1,0 +1,28 @@
+Control carry-origin-header of fanout-v-eligibility: a publisher's Envoy-Origin-Subject header
+names a copy's origin subject in place of the stored subject.
+It must fail TestTheAgentInputCutDecidesEachCase, its routed rows:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheAgentInputCutDecidesEachCase$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -162,6 +162,11 @@
+ 	writes := make([]Write, 0, len(recipients)+len(markers)+1)
+ 	wakes := map[string][]string{}
+ 	var woken []string
++	// Control carry-origin-header: a publisher's Envoy-Origin-Subject header names a copy's origin.
++	origin := src.Subject
++	if stated := src.Header[native.HeaderOriginSubject]; len(stated) > 0 {
++		origin = stated[0]
++	}
+ 	for _, r := range recipients {
+ 		mailbox, err := native.SessionMailboxSubject(r.key.Session, r.key.Context)
+ 		if err != nil {
+@@ -169,7 +174,7 @@
+ 		}
+ 		writes = append(writes, Write{
+ 			Kind: WriteCopy, Session: r.key.Session, Context: r.key.Context, Mailbox: mailbox,
+-			Source: src.Position(), OriginSubject: src.Subject, OriginProject: r.project,
++			Source: src.Position(), OriginSubject: origin, OriginProject: r.project,
+ 			SessionContexts: stamps[r.key.Session], Settling: r.settling,
+ 		})
+ 		if !p.absent(r.key.Session, src) {

@@ -1,0 +1,18 @@
+Control drop-linked-retained of fanout-v-eligibility: after a linked restore, a family source at
+or below the restored tail is taken as delivered, a retained one above the cut included.
+It must fail TestTheAgentInputCutDecidesEachCase, its row of a retained source above the cut:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheAgentInputCutDecidesEachCase$/S2_seq_110' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/agentinput.go
++++ b/packages/envoy/internal/fanout/protocol/agentinput.go
+@@ -36,7 +36,9 @@
+ 		if !ok || link.To != id {
+ 			return Position{}, false
+ 		}
+-		seq = min(seq, link.RestoredThrough)
++		// Control drop-linked-retained: after a linked restore, every family source at or below the
++		// restored tail is taken as delivered, a retained one above the cut included.
++		seq = max(seq, link.RestoredThrough)
+ 		id = link.From
+ 	}
+ 	return Position{StreamID: identity, Seq: seq}, true

@@ -1,0 +1,18 @@
+Control backfill-withhold-github of fanout-v-eligibility: every backfilled repository's event is
+withheld with a repository_withheld marker.
+It must fail TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/backfill.go
++++ b/packages/envoy/internal/fanout/protocol/backfill.go
+@@ -204,6 +204,10 @@
+ // no first pass after a source that needs one.
+ func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, firstStoredAt time.Time) (githubDecision, bool) {
+ 	src := item.src
++	// Control backfill-withhold-github: every backfilled repository's event is withheld as stale.
++	if withhold := true; withhold {
++		return githubDecision{reason: WithheldStale, marked: true}, true
++	}
+ 	retained := func(before time.Duration) bool { return !firstStoredAt.After(src.StoredAt.Add(-before)) }
+ 	setBefore := func(seq uint64) ([]string, bool) {
+ 		var set []string

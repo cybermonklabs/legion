@@ -1,0 +1,18 @@
+Control keep-cut-above-restored-through of fanout-v-eligibility: the cut keeps its sequence under
+a restore whose restored_through is below it.
+It must fail TestTheAgentInputCutDecidesEachCase, its rows of a restore through 80:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheAgentInputCutDecidesEachCase$/restored_through_80' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/agentinput.go
++++ b/packages/envoy/internal/fanout/protocol/agentinput.go
+@@ -36,7 +36,9 @@
+ 		if !ok || link.To != id {
+ 			return Position{}, false
+ 		}
+-		seq = min(seq, link.RestoredThrough)
++		// Control keep-cut-above-restored-through: the cut keeps its sequence under a restore whose
++		// restored_through is below it.
++		_ = link.RestoredThrough
+ 		id = link.From
+ 	}
+ 	return Position{StreamID: identity, Seq: seq}, true

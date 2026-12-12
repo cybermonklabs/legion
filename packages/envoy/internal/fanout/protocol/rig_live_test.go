@@ -35,9 +35,9 @@ func ctxID(n int) string {
 	return fmt.Sprintf("%064x", n)
 }
 
-// scope is a context scope of projects under the scope "person".
+// scope is a context scope of projects under the scope person.
 func scope(projects ...string) protocol.Scope {
-	return protocol.Scope{Scope: "person", Projects: projects}
+	return protocol.Scope{Scope: native.ProjectScopePerson, Projects: projects}
 }
 
 // The projects the tests' visibility reader answers for: one public, one it cannot read, and every
@@ -51,45 +51,22 @@ const (
 // testVisibility is the project visibility reader the tests give the core.
 type testVisibility struct{}
 
-func (testVisibility) Visibility(project string) protocol.Visibility {
+func (testVisibility) Visibility(project string) native.ProjectVisibility {
 	switch project {
 	case publicProject:
-		return protocol.VisibilityPublic
+		return native.ProjectVisibilityPublic
 	case unreadProject:
-		return protocol.VisibilityUnknown
+		return native.ProjectVisibilityUnknown
 	}
-	return protocol.VisibilityPrivate
+	return native.ProjectVisibilityPrivate
 }
 
-// settledScopePermits is the scope predicate the contracts will declare beside the token answer, by
-// its settled rules, which the tests give the core. The scopes none, results, read-none,
-// read-named, read-person (read only) and approve-only permit nothing, project-less mail included;
-// person and consented permit project-less mail and a copy of a project of their own; named permits
-// project-less mail and a copy of a project it names, so with no project only project-less mail;
-// public permits project-less mail and a copy of a project that is public or of its own. An origin
-// project whose visibility is unknown or unread permits nothing. A GitHub copy reaches a context
-// only through repository authority, which the core decides, asking this predicate for each
-// project its set in force names.
-func settledScopePermits(scope string, readOnly bool, projects []string, originProject, originSubject string, visibility protocol.Visibility) bool {
-	if originProject != "" && visibility != protocol.VisibilityPublic && visibility != protocol.VisibilityPrivate {
-		return false
-	}
-	own := originProject == "" || slices.Contains(projects, originProject)
-	switch scope {
-	case "person", "consented", "named":
-		return own
-	case "public":
-		return own || visibility == protocol.VisibilityPublic
-	}
-	return false
-}
-
-// config is cfg of partition among partitions, with the settled scope predicate and the tests'
-// visibility reader unless cfg names its own.
+// config is cfg of partition among partitions, with the contracts' native.ScopePermits, which
+// production binds, and the tests' visibility reader unless cfg names its own.
 func config(cfg protocol.Config, partition, partitions uint32) protocol.Config {
 	cfg.Partition, cfg.Partitions = partition, partitions
 	if cfg.ScopePermits == nil {
-		cfg.ScopePermits = settledScopePermits
+		cfg.ScopePermits = native.ScopePermits
 	}
 	if cfg.Visibility == nil {
 		cfg.Visibility = testVisibility{}
@@ -98,7 +75,7 @@ func config(cfg protocol.Config, partition, partitions uint32) protocol.Config {
 }
 
 // onePartition is a core of one partition, which every session belongs to, with cfg's cut,
-// recovery chain and scope predicate, today's when it names none.
+// recovery chain and scope predicate, native.ScopePermits when it names none.
 func onePartition(t *testing.T, cfg protocol.Config) *protocol.Partition {
 	t.Helper()
 	p, err := protocol.New(config(cfg, 0, 1), protocol.State{})

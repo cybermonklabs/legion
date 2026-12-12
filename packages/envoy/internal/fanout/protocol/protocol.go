@@ -35,6 +35,9 @@ const (
 	WakeAfter = 60 * time.Second
 	// AbsenceLimit is the absence after which a context owes its fenced retirement record.
 	AbsenceLimit = 72 * time.Hour
+	// AuthorityRewriteInterval is the longest the authority writer leaves a key's set in force
+	// without storing it again, so the newest record of a key at or before a source lies within it.
+	AuthorityRewriteInterval = 24 * time.Hour
 )
 
 // Position is a message's place in a stream: the stream's identity and the sequence.
@@ -142,10 +145,15 @@ const (
 	WithheldOutsideProjects WithheldReason = "outside_projects"
 	// WithheldUnknownRepository is a source whose repository has no set in force.
 	WithheldUnknownRepository WithheldReason = "unknown_repository"
+	// WithheldAuthorityNotRetained is a backfilled source whose authority at its own position needs a
+	// record the stream no longer keeps; it owes a repository_withheld marker.
+	WithheldAuthorityNotRetained WithheldReason = "authority_not_retained"
 )
 
 // Withheld is one context a GitHub source was withheld from.
 type Withheld struct {
+	// Source is the withheld source: the source decided, or one source of a registration's backfill.
+	Source           Position
 	Session, Context string
 	Reason           WithheldReason
 }
@@ -165,9 +173,14 @@ const (
 	// and including the first pass record, and resumes with them.
 	PendingPass PendingKind = "pass"
 	// PendingBackfill holds a registration that activates a transfer: its caller reads the retained
-	// sources stored after Pending.After and before the registration, and the stream's first
-	// sequence, and resumes with them.
+	// sources stored after Pending.After and before the registration on Pending.Subjects, and the
+	// stream's first sequence, and resumes with them.
 	PendingBackfill PendingKind = "backfill"
+	// PendingBackfillAuthority holds the same registration while its backfilled GitHub sources wait
+	// for the authority at their own positions: its caller reads the authority change and pass
+	// records stored at or after Pending.Since, through the first pass record after sequence
+	// Pending.Through, and the stored time of the stream's first sequence, and resumes with them.
+	PendingBackfillAuthority PendingKind = "backfill_authority"
 )
 
 // Pending is a held source and the read it waits for. Until it resumes, the partition takes no
@@ -180,8 +193,13 @@ type Pending struct {
 	After uint64
 	// Before is a backfill's registration sequence, which the read stops before.
 	Before uint64
-	// Subjects are a backfill's followed subjects, which with the session's agent-input family are
-	// the subjects its read takes.
+	// Since and Through bound a backfill's authority read: from the first record stored at or after
+	// Since, the newest rewrite of each set a backfilled GitHub source needs, through the first pass
+	// record after the last such source, Through.
+	Since   time.Time
+	Through uint64
+	// Subjects are the subjects the read takes: a backfill's followed subjects and its session's
+	// agent-input family, or the authority change and pass subjects.
 	Subjects []string
 	// Session and Context are a backfill's registering context.
 	Session, Context string
@@ -194,6 +212,9 @@ type Read struct {
 	// FirstSeq is the source stream's first sequence, which a backfill under floor_unknown starts
 	// before.
 	FirstSeq uint64
+	// FirstStoredAt is the stored time of the source stream's first sequence, which tells a
+	// backfill's authority read whether the records a decision needs are still retained.
+	FirstStoredAt time.Time
 }
 
 // Result is what one source makes.
@@ -307,6 +328,9 @@ type held struct {
 	// source it decided last.
 	key     ContextKey
 	context ContextState
+	// items are a held backfill's planned sources, in stored order, whose GitHub sources wait for
+	// the authority read.
+	items []backfillItem
 }
 
 // errOrder refuses a source out of its stream's order or while another is held.

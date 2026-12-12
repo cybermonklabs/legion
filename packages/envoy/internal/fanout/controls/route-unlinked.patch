@@ -1,0 +1,19 @@
+Control route-unlinked of fanout-v-eligibility: a family source under a source identity no
+recovery record links to the cut's is routed.
+It must fail TestTheAgentInputCutDecidesEachCase, its row of an unlinked identity:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheAgentInputCutDecidesEachCase$/S9' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/agentinput.go
++++ b/packages/envoy/internal/fanout/protocol/agentinput.go
+@@ -51,8 +51,10 @@
+ 	}
+ 	cut, ok := MapCut(*p.cfg.AgentInputAfter, src.StreamID, p.cfg.Recovery)
+ 	if !ok {
++		// Control route-unlinked: a family source under an identity no chain links to the cut's is
++		// routed.
+ 		p.state.Cut = nil
+-		return false
++		return true
+ 	}
+ 	p.state.Cut = &cut
+ 	return src.Seq > cut.Seq

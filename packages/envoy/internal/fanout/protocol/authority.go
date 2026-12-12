@@ -115,7 +115,7 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
 		state, ok := p.state.Authority[project]
 		return ok && state.PassSeq != nil && within(state.PassAt, src.StoredAt)
 	}
-	if err := p.decideGitHub(src, cls, followers, p.setInForce(cls.Key), fresh, &result); err != nil {
+	if err := p.decideGitHub(src, followers, p.setInForce(cls.Key), fresh, &result); err != nil {
 		return Result{}, err
 	}
 	p.state.Applied = src.Position()
@@ -154,7 +154,7 @@ func (p *Partition) resumePass(read Read) (Result, error) {
 				read[line.Project] = line.Outcome == listenerwire.CatchupPassSucceeded
 			}
 			fresh := func(project string) bool { return read[project] }
-			if err := p.decideGitHub(h.source, h.cls, h.followers, set, fresh, &result); err != nil {
+			if err := p.decideGitHub(h.source, h.followers, set, fresh, &result); err != nil {
 				return Result{}, err
 			}
 			p.held = nil
@@ -169,34 +169,19 @@ func (p *Partition) resumePass(read Read) (Result, error) {
 	return result, nil
 }
 
-// decideGitHub decides src for each following context: a copy when a project of set is fresh and
-// the context's scope permits it; else withheld, with a repository_withheld marker when a project of
-// the context's scope is stale for the source.
-func (p *Partition) decideGitHub(src Source, cls Classification, followers []ContextKey, set []string, fresh func(string) bool, result *Result) error {
+// decideGitHub decides src for each following context by authorityFor: a copy, or a withholding
+// with its repository_withheld marker where it owes one.
+func (p *Partition) decideGitHub(src Source, followers []ContextKey, set []string, fresh func(string) bool, result *Result) error {
 	var recipients []recipient
 	var markers []Write
 	for _, key := range followers {
-		st := p.state.Contexts[key]
-		var admitted []string
-		for _, project := range set {
-			if fresh(project) && p.permits(st, project, src.Subject) {
-				admitted = append(admitted, project)
-			}
-		}
+		admitted, reason, marked := p.authorityFor(p.state.Contexts[key], src, set, fresh)
 		if len(admitted) > 0 {
 			recipients = append(recipients, recipient{key: key, wake: admitted})
 			continue
 		}
-		stale := slices.ContainsFunc(st.Scope.Projects, func(project string) bool { return !fresh(project) })
-		reason := WithheldOutsideProjects
-		switch {
-		case len(set) == 0:
-			reason = WithheldUnknownRepository
-		case stale:
-			reason = WithheldStale
-		}
-		result.Withheld = append(result.Withheld, Withheld{Session: key.Session, Context: key.Context, Reason: reason})
-		if stale {
+		result.Withheld = append(result.Withheld, Withheld{Source: src.Position(), Session: key.Session, Context: key.Context, Reason: reason})
+		if marked {
 			marker, err := withheldMarker(key, src)
 			if err != nil {
 				return err
@@ -210,6 +195,29 @@ func (p *Partition) decideGitHub(src Source, cls Classification, followers []Con
 	}
 	result.Writes = writes
 	return nil
+}
+
+// authorityFor decides a GitHub source src for a context of state st, under the key's set in
+// force and the projects fresh for the source: the projects of set that are fresh and that the
+// context's scope permits, which admit a copy; else why it is withheld, and whether it owes a
+// repository_withheld marker, which it does when a project of the context's scope is stale.
+func (p *Partition) authorityFor(st ContextState, src Source, set []string, fresh func(string) bool) (admitted []string, reason WithheldReason, marked bool) {
+	for _, project := range set {
+		if fresh(project) && p.permits(st, project, src.Subject) {
+			admitted = append(admitted, project)
+		}
+	}
+	if len(admitted) > 0 {
+		return admitted, "", false
+	}
+	stale := slices.ContainsFunc(st.Scope.Projects, func(project string) bool { return !fresh(project) })
+	switch {
+	case len(set) == 0:
+		return nil, WithheldUnknownRepository, stale
+	case stale:
+		return nil, WithheldStale, true
+	}
+	return nil, WithheldOutsideProjects, false
 }
 
 // withheldMarker is the repository_withheld gap marker of src in key's mailbox.

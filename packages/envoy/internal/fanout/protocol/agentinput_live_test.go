@@ -29,11 +29,13 @@ const (
 	idS9 = "src-s9"
 )
 
-// The state table "The agent-input cut", one row each. Session ses_a has a context of scope INFRA
-// and one of scope LEGION, and ses_b follows every notification and the Legion lanes; the family
-// source addresses ses_a under the INFRA daemon's token. A row's earlier sources are stored before
-// its decided one. Every parse class of native.ParseAgentInputSubject has a row whose subjects
-// parse to it, which the test checks against native's committed parse vectors.
+// The state table "The agent-input cut", one row each, with one row more that a retained family
+// source above the cut under a linked restore is routed, so it is rebuilt in order. Session ses_a
+// has a context of scope INFRA and one of scope LEGION, and ses_b follows every notification and the
+// Legion lanes; the family source addresses ses_a under the INFRA daemon's token, and its publisher
+// set Envoy-Origin-Subject to ses_b's family subject, which no copy takes. A row's earlier sources
+// are stored before its decided one. Every parse class of native.ParseAgentInputSubject has a row
+// whose subjects parse to it, which the test checks against native's committed parse vectors.
 func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 	const sid = "ses_a"
 	family := agentInput(t, "infra", sid)
@@ -118,6 +120,14 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 			decided:     src{idS2, 90, at(90)},
 			wantOutcome: protocol.AgentInputBeforeCut,
 			wantCut:     &protocol.Position{StreamID: idS2, Seq: 100},
+		},
+		{
+			name:       "cut (S1, 100), S1 to S2 restored through 120: S2 seq 110, a retained source above the cut, is routed and so rebuilt in order",
+			cut:        cut,
+			chain:      testWrittenChain{{RecoveryID: "r1", From: idS1, To: idS2, RestoredThrough: 120}},
+			decided:    src{idS2, 110, at(110)},
+			wantCopied: true,
+			wantCut:    &protocol.Position{StreamID: idS2, Seq: 100},
 		},
 		{
 			name:        "cut (S1, 100), S1 to S2 restored through 80: S2 seq 75 at or below restored_through, agent_input_before_cut under the cut (S2, 80)",
@@ -209,11 +219,17 @@ func TestTheAgentInputCutDecidesEachCase(t *testing.T) {
 					for _, e := range row.earlier {
 						step(t, p, protocol.Source{StreamID: e.stream, Seq: e.seq, Subject: family, StoredAt: e.at})
 					}
-					result := step(t, p, protocol.Source{StreamID: row.decided.stream, Seq: row.decided.seq, Subject: subject, StoredAt: row.decided.at})
+					publisher := map[string][]string{native.HeaderOriginSubject: {agentInput(t, "infra", "ses_b")}}
+					result := step(t, p, protocol.Source{StreamID: row.decided.stream, Seq: row.decided.seq, Subject: subject, StoredAt: row.decided.at, Header: publisher})
 					got := copiedTo(result.Writes, names)
 					if row.wantCopied {
 						if !slices.Equal(got, []string{sid + "/infra"}) {
 							t.Errorf("%s is copied to %q, want ses_a's INFRA context alone", subject, got)
+						}
+						for _, w := range writesOf(result.Writes, protocol.WriteCopy) {
+							if w.OriginSubject != subject {
+								t.Errorf("the copy's origin subject is %s, want the stored subject %s", w.OriginSubject, subject)
+							}
 						}
 					} else if len(result.Writes) != 0 {
 						t.Errorf("%s owes %+v, want nothing", subject, result.Writes)

@@ -1,0 +1,34 @@
+Control compare-stored-times of fanout-v-eligibility: a family source above the cut is routed only
+when it was stored after every family source at or below the cut.
+It must fail TestTheAgentInputCutDecidesEachCase, its row whose stored times run backwards:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheAgentInputCutDecidesEachCase$/stored_earlier' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/agentinput.go
++++ b/packages/envoy/internal/fanout/protocol/agentinput.go
+@@ -55,5 +55,13 @@
+ 		return false
+ 	}
+ 	p.state.Cut = &cut
+-	return src.Seq > cut.Seq
++	// Control compare-stored-times: a family source above the cut is routed only when it was stored
++	// after every family source at or below it.
++	if src.Seq <= cut.Seq {
++		if src.StoredAt.After(p.cutAt) {
++			p.cutAt = src.StoredAt
++		}
++		return false
++	}
++	return src.StoredAt.After(p.cutAt)
+ }
+--- a/packages/envoy/internal/fanout/protocol/protocol.go
++++ b/packages/envoy/internal/fanout/protocol/protocol.go
+@@ -314,6 +314,9 @@
+ 	owed map[ContextKey]uint64
+ 	// order is every context key in ascending order, rebuilt after a context is added.
+ 	order []ContextKey
++	// cutAt is the newest stored time of a family source at or below the cut (control
++	// compare-stored-times).
++	cutAt time.Time
+ }
+ 
+ // held is a source a Pending holds.

@@ -1,0 +1,18 @@
+Control backfill-first-exclusive of fanout-v-eligibility: under floor_unknown the backfill's
+exclusive start is the stream's first sequence, so the first retained source is skipped.
+It must fail TestTheBackfillPlansEachCase, its floor_unknown row:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBackfillPlansEachCase$/under_floor_unknown' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/backfill.go
++++ b/packages/envoy/internal/fanout/protocol/backfill.go
+@@ -81,7 +81,9 @@
+ 	if transfer.FloorUnknown {
+ 		start = 0
+ 		if read.FirstSeq > 0 {
+-			start = read.FirstSeq - 1
++			// Control backfill-first-exclusive: the start under floor_unknown is the stream's first
++			// sequence itself, which the exclusive start then skips.
++			start = read.FirstSeq
+ 		}
+ 	}
+ 	key, st := h.key, h.context

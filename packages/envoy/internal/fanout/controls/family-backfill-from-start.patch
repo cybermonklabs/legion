@@ -1,0 +1,17 @@
+Control family-backfill-from-start of fanout-v-eligibility: the family's activation backfill
+starts at the transfer's start.
+It must fail TestTheBackfillPlansEachCase, its row of a family message before the transfer start:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBackfillPlansEachCase$/family_message_before_the_transfer_start:_a_family' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/backfill.go
++++ b/packages/envoy/internal/fanout/protocol/backfill.go
+@@ -96,7 +96,8 @@
+ 		item := backfillItem{src: src, cls: cls, project: cls.Project}
+ 		switch {
+ 		case cls.Class == ClassAgentInput:
+-			if cls.Session != key.Session || !p.aboveCut(src) || !p.permits(st, cls.Project, src.Subject) {
++			// Control family-backfill-from-start: the family's backfill starts at the transfer's start.
++			if cls.Session != key.Session || src.Seq <= start || !p.aboveCut(src) || !p.permits(st, cls.Project, src.Subject) {
+ 				continue
+ 			}
+ 		case !backfillFollowed(transfer, start, src):

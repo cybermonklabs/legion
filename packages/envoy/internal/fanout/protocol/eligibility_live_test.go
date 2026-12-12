@@ -181,7 +181,7 @@ func TestAProjectlessDirectMessageReachesEveryContextOfItsSessionAndNoOther(t *t
 		step(t, p, registration(t, 4, sid, ctxID(4), scope("INFRA")))
 		step(t, p, contextSource(t, 5, sid, ctxID(4), at(5), protocol.ContextRecord{Kind: protocol.RecordRetirement, Cut: 4, Scope: scope("INFRA")}))
 		step(t, p, registration(t, 6, other, ctxID(5), scope("INFRA"), "notifications.agent.>"))
-		step(t, p, registration(t, 7, sid, ctxID(6), protocol.Scope{Scope: "read-none", ReadOnly: true, Projects: []string{"INFRA"}}))
+		step(t, p, registration(t, 7, sid, ctxID(6), protocol.Scope{Scope: native.ProjectScopeReadNone, ReadOnly: true, Projects: []string{"INFRA"}}))
 
 		result := step(t, p, source(10, contracts.AgentSubject(contracts.NoProject, sid), at(10)))
 		if got := copiedTo(result.Writes, names); !slices.Equal(got, []string{sid + "/c1", sid + "/c2", sid + "/c3"}) {
@@ -262,33 +262,37 @@ func TestEachCopyCarriesTheSessionContextsItsSourceIsCopiedToAndNoMarkerDoes(t *
 // Every decision of what a context's scope permits is the contracts' predicate the core is given,
 // with the origin project's visibility from the reader it is given: a core missing either is
 // refused; a predicate that permits nothing leaves direct mail, a project-less direct message, an
-// agent input above the cut and a topic copied nowhere, each asked of it once with the copy's
-// origin project, subject and that project's visibility; and under the settled predicate a topic
-// of a public, a private and an unread project reaches a context of each scope as its rules say.
+// agent input above the cut and a topic copied nowhere, each asked of it once with the context's
+// approve-only flag and the copy's origin project, subject and that project's visibility; and under
+// native.ScopePermits a topic of a public, a private and an unread project reaches a context of each
+// scope as its rules say.
 func TestEveryScopeDecisionIsTheGivenPredicates(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		if _, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, Visibility: testVisibility{}}, protocol.State{}); err == nil {
 			t.Fatal("a core with no scope predicate was made")
 		}
-		if _, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: settledScopePermits}, protocol.State{}); err == nil {
+		if _, err := protocol.New(protocol.Config{Partition: 0, Partitions: 1, ScopePermits: native.ScopePermits}, protocol.State{}); err == nil {
 			t.Fatal("a core with no visibility reader was made")
 		}
 		type asked struct {
+			approveOnly      bool
 			project, subject string
-			visibility       protocol.Visibility
+			visibility       native.ProjectVisibility
 		}
 		var asks []asked
-		denyAll := func(scope string, readOnly bool, projects []string, originProject, originSubject string, visibility protocol.Visibility) bool {
-			asks = append(asks, asked{originProject, originSubject, visibility})
+		denyAll := func(scope string, readOnly, approveOnly bool, projects []string, originProject, originSubject string, visibility native.ProjectVisibility) bool {
+			asks = append(asks, asked{approveOnly, originProject, originSubject, visibility})
 			return false
 		}
 		p := onePartition(t, protocol.Config{AgentInputAfter: &protocol.Position{StreamID: streamA, Seq: 1}, ScopePermits: denyAll})
-		step(t, p, registration(t, 1, "ses_a", ctxID(1), scope("INFRA"), "notifications.team.>"))
+		approving := scope("INFRA")
+		approving.ApproveOnly = true
+		step(t, p, registration(t, 1, "ses_a", ctxID(1), approving, "notifications.team.>"))
 		sources := []asked{
-			{"INFRA", contracts.AgentSubject("INFRA", "ses_a"), protocol.VisibilityPrivate},
-			{"", contracts.AgentSubject(contracts.NoProject, "ses_a"), protocol.VisibilityNoProject},
-			{"INFRA", agentInput(t, "infra", "ses_a"), protocol.VisibilityPrivate},
-			{"", "notifications.team.alpha", protocol.VisibilityNoProject},
+			{true, "INFRA", contracts.AgentSubject("INFRA", "ses_a"), native.ProjectVisibilityPrivate},
+			{true, "", contracts.AgentSubject(contracts.NoProject, "ses_a"), native.ProjectVisibilityUnknown},
+			{true, "INFRA", agentInput(t, "infra", "ses_a"), native.ProjectVisibilityPrivate},
+			{true, "", "notifications.team.alpha", native.ProjectVisibilityUnknown},
 		}
 		for i, s := range sources {
 			asks = nil
@@ -303,10 +307,10 @@ func TestEveryScopeDecisionIsTheGivenPredicates(t *testing.T) {
 
 		settled := onePartition(t, protocol.Config{})
 		scopes := []protocol.Scope{
-			{Scope: "public"},
-			{Scope: "person", Projects: []string{privateProject}},
-			{Scope: "named"},
-			{Scope: "read-person", ReadOnly: true, Projects: []string{publicProject, privateProject}},
+			{Scope: native.ProjectScopePublic},
+			{Scope: native.ProjectScopePerson, Projects: []string{privateProject}},
+			{Scope: native.ProjectScopeNamed},
+			{Scope: native.ProjectScopeReadPerson, ReadOnly: true, Projects: []string{publicProject, privateProject}},
 		}
 		for i, sc := range scopes {
 			step(t, settled, registration(t, uint64(i+1), "ses_a", ctxID(i+1), sc, "notifications.dispatch.>", "notifications.team.>"))

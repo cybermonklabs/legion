@@ -3,15 +3,18 @@
 // The activation backfill of a moved session: a registration that activates a transfer owes every
 // retained source after the transfer's exclusive start that matches its followed subjects, up to the
 // registration, and every retained agent-input family message of the session above the cut,
-// whatever the start, in stored order, before its registration marker and every later copy.
+// whatever the start, in stored order, before its registration marker and every later copy. A
+// backfilled repository's event is decided by the authority in force at its own position.
 
 package protocol_test
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
@@ -20,8 +23,8 @@ import (
 
 // The backfill's cases, one row each. Session ses_a's context c1, of scope INFRA, registers at
 // sequence 20 with a transfer; the caller then reads the retained sources the hold names and
-// resumes with them. Each row names, in order, the sources its backfill copies (by sequence), the
-// markers before the registration's own, and whether it owes the registration marker last.
+// resumes with them. Each row names, in order, the sources its backfill copies (by sequence); every
+// copy comes before the registration's marker, and none of these sources owes a gap marker.
 func TestTheBackfillPlansEachCase(t *testing.T) {
 	const sid, topic, other = "ses_a", "notifications.team.alpha", "notifications.team.beta"
 	family := func(seq uint64, session string) protocol.Source {
@@ -42,10 +45,8 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 		cut      *protocol.Position
 		firstSeq uint64
 		retained []protocol.Source
-		// wantCopied are the sources copied, by sequence, in the order owed; wantWithheld those that
-		// owe a repository_withheld marker in their place.
-		wantCopied   []uint64
-		wantWithheld []uint64
+		// wantCopied are the sources copied, by sequence, in the order owed.
+		wantCopied []uint64
 	}{
 		{
 			name:       "the start is exclusive: the source at the start is not copied, the one after it is",
@@ -129,15 +130,6 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 			retained:   []protocol.Source{on(11, contracts.AgentSubject("INFRA", "ses_b")), on(12, "notifications.legion.wake"), on(13, "notifications.envoy.kept.role.INFRA.reviewer"), on(14, "notifications.ci.run.1"), on(15, contracts.AgentSubject("INFRA", sid)), on(16, topic)},
 			wantCopied: []uint64{15, 16},
 		},
-		{
-			name:         "a repository's event, whose authority the partition holds no pass before, owes a repository_withheld marker in its place",
-			transfer:     native.TransferRegistration{Start: 10, Followed: followed("notifications.github.>", topic)},
-			cut:          cut,
-			firstSeq:     1,
-			retained:     []protocol.Source{on(11, "notifications.github.acme.widget.push"), on(12, topic)},
-			wantCopied:   []uint64{12},
-			wantWithheld: []uint64{11},
-		},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -159,7 +151,7 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Resume: %v", err)
 				}
-				var copied, withheld []uint64
+				var copied, marked []uint64
 				markerAt, lastCopyAt := -1, -1
 				for i, w := range result.Writes {
 					switch {
@@ -170,7 +162,7 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 							t.Errorf("the backfill copy of %d goes to %s/%s naming %q, want c1 of ses_a alone", w.Source.Seq, w.Session, w.Context, w.SessionContexts)
 						}
 					case w.Kind == protocol.WriteMarker && w.Marker == native.GapKindRepositoryWithheld:
-						withheld = append(withheld, w.Source.Seq)
+						marked = append(marked, w.Source.Seq)
 					case w.Kind == protocol.WriteMarker && w.Marker == native.MarkerRegistration:
 						markerAt = i
 						if w.Source != (protocol.Position{StreamID: streamA, Seq: 20}) {
@@ -184,12 +176,135 @@ func TestTheBackfillPlansEachCase(t *testing.T) {
 				if !slices.Equal(copied, row.wantCopied) {
 					t.Errorf("the backfill copies %v, want %v", copied, row.wantCopied)
 				}
-				if !slices.Equal(withheld, row.wantWithheld) {
-					t.Errorf("the backfill withholds %v, want %v", withheld, row.wantWithheld)
+				if len(marked) != 0 {
+					t.Errorf("the backfill owes repository_withheld markers for %v, want none", marked)
 				}
 				later := step(t, p, source(21, topic, at(21)))
 				if len(writesOf(later.Writes, protocol.WriteCopy)) != 1 {
 					t.Errorf("a later source on the registration's topic owes %+v, want its copy after the backfill", later.Writes)
+				}
+			})
+		})
+	}
+}
+
+// A backfilled repository's event is decided by the authority in force at its own position, read
+// from the records the stream keeps, under the rule of the live path: one stored while the set named
+// P is copied to a context of scope P, one stored after the set changed to Q is withheld, and one
+// with no pass in the 60 s before it waits for the first pass after it and takes the set in force
+// there. The authority in force at the registration, which names P again, decides none of them.
+// A source whose set's newest record the stream no longer keeps is withheld with a
+// repository_withheld marker under a reason of its own, and one whose key has no record in a
+// fully retained day has no set.
+func TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition(t *testing.T) {
+	const sid, githubTopic = "ses_a", "notifications.github.>"
+	push := "notifications.github.acme.widget.push"
+	type want struct {
+		copied []uint64
+		marked []uint64
+		// withheld is each withheld source's reason, by sequence.
+		withheld map[uint64]protocol.WithheldReason
+	}
+	cases := []struct {
+		name string
+		// firstStoredAt is the stored time of the stream's first sequence, in seconds from t0.
+		firstStoredAt time.Duration
+		// readFrom is the first authority record the read returns, by sequence: the records before
+		// it are no longer retained.
+		readFrom uint64
+		want     want
+	}{
+		{
+			name:          "every record retained: each source under the authority of its own position",
+			firstStoredAt: -48 * time.Hour,
+			readFrom:      1,
+			want: want{copied: []uint64{3}, withheld: map[uint64]protocol.WithheldReason{
+				6: protocol.WithheldOutsideProjects, 10: protocol.WithheldOutsideProjects,
+			}},
+		},
+		{
+			name:          "the first set's record no longer retained and the day before the first source not kept: withheld with a marker, under its own reason",
+			firstStoredAt: 15 * time.Second,
+			readFrom:      2,
+			want: want{marked: []uint64{3}, withheld: map[uint64]protocol.WithheldReason{
+				3: protocol.WithheldAuthorityNotRetained, 6: protocol.WithheldOutsideProjects, 10: protocol.WithheldOutsideProjects,
+			}},
+		},
+		{
+			name:          "no record of the key in a fully retained day before the first source: it has no set",
+			firstStoredAt: -48 * time.Hour,
+			readFrom:      2,
+			want: want{withheld: map[uint64]protocol.WithheldReason{
+				3: protocol.WithheldUnknownRepository, 6: protocol.WithheldOutsideProjects, 10: protocol.WithheldOutsideProjects,
+			}},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				p := onePartition(t, protocol.Config{})
+				authority := []protocol.Source{
+					authorityChange(t, 1, at(10), "acme", "widget", projectP),
+					passRecord(t, 2, at(20), []string{projectP}, nil),
+					authorityChange(t, 4, at(100), "acme", "widget", projectQ),
+					passRecord(t, 5, at(110), []string{projectP, projectQ}, nil),
+					passRecord(t, 7, at(140), []string{projectP, projectQ}, nil),
+					authorityChange(t, 8, at(150), "acme", "widget", projectP),
+					passRecord(t, 9, at(160), []string{projectP, projectQ}, nil),
+					authorityChange(t, 11, at(310), "acme", "widget", projectQ),
+					passRecord(t, 12, at(320), []string{projectP, projectQ}, nil),
+					authorityChange(t, 13, at(330), "acme", "widget", projectP),
+					passRecord(t, 14, at(340), []string{projectP}, nil),
+				}
+				github := []protocol.Source{source(3, push, at(50)), source(6, push, at(130)), source(10, push, at(300))}
+				stored := slices.SortedFunc(slices.Values(slices.Concat(authority, github)), func(a, b protocol.Source) int { return int(a.Seq) - int(b.Seq) })
+				for _, src := range stored {
+					step(t, p, src)
+				}
+				transfer := native.TransferRegistration{TransferID: fmt.Sprintf("%032x", 1), Start: 2, Followed: []native.FollowedSubject{{Subject: githubTopic, After: 2}}}
+				reg := step(t, p, contextSource(t, 20, sid, ctxID(1), at(400), protocol.ContextRecord{
+					Kind: protocol.RecordRegistration, Scope: scope(projectP), Topics: []string{githubTopic}, Transfer: &transfer,
+				}))
+				if reg.Pending == nil || reg.Pending.Kind != protocol.PendingBackfill {
+					t.Fatalf("the activating registration holds %+v, want a backfill read", reg.Pending)
+				}
+				firstStoredAt := t0.Add(c.firstStoredAt)
+				result, err := p.Resume(protocol.Read{Sources: github, FirstSeq: 1, FirstStoredAt: firstStoredAt})
+				if err != nil {
+					t.Fatalf("Resume the backfill: %v", err)
+				}
+				pending := result.Pending
+				if pending == nil || pending.Kind != protocol.PendingBackfillAuthority || pending.Through != 10 || !pending.Since.Equal(at(50).Add(-protocol.AuthorityRewriteInterval)) {
+					t.Fatalf("the backfill holds %+v, want an authority read from a day before the first source through the first pass after 10", pending)
+				}
+				var read []protocol.Source
+				for _, rec := range authority {
+					if rec.Seq >= c.readFrom && rec.Seq <= 12 {
+						read = append(read, rec)
+					}
+				}
+				result, err = p.Resume(protocol.Read{Sources: read, FirstSeq: c.readFrom, FirstStoredAt: firstStoredAt})
+				if err != nil {
+					t.Fatalf("Resume the authority read: %v", err)
+				}
+				var got want
+				got.withheld = map[uint64]protocol.WithheldReason{}
+				for _, w := range result.Writes {
+					switch {
+					case w.Kind == protocol.WriteCopy:
+						got.copied = append(got.copied, w.Source.Seq)
+					case w.Kind == protocol.WriteMarker && w.Marker == native.GapKindRepositoryWithheld:
+						got.marked = append(got.marked, w.Source.Seq)
+					}
+				}
+				for _, w := range result.Withheld {
+					got.withheld[w.Source.Seq] = w.Reason
+				}
+				if !slices.Equal(got.copied, c.want.copied) || !slices.Equal(got.marked, c.want.marked) {
+					t.Errorf("the backfill copies %v and marks %v, want %v and %v", got.copied, got.marked, c.want.copied, c.want.marked)
+				}
+				if !maps.Equal(got.withheld, c.want.withheld) {
+					t.Errorf("the backfill withholds %v, want %v", got.withheld, c.want.withheld)
 				}
 			})
 		})

@@ -1,0 +1,24 @@
+Control backfill-today-authority of fanout-v-eligibility: a backfilled repository's event is
+decided by the authority in force at the registration, not at its own position.
+It must fail TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestABackfilledGitHubSourceIsDecidedByTheAuthorityAtItsOwnPosition$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/backfill.go
++++ b/packages/envoy/internal/fanout/protocol/backfill.go
+@@ -204,6 +204,16 @@
+ // no first pass after a source that needs one.
+ func (p *Partition) authorityAt(item backfillItem, records []authorityRecord, firstStoredAt time.Time) (githubDecision, bool) {
+ 	src := item.src
++	// Control backfill-today-authority: a backfilled repository's event is decided by the authority
++	// in force at the registration, not at its own position.
++	if today := true; today {
++		fresh := func(project string) bool {
++			state, ok := p.state.Authority[project]
++			return ok && state.PassSeq != nil && within(state.PassAt, src.StoredAt)
++		}
++		admitted, reason, marked := p.authorityFor(p.held.context, src, p.setInForce(item.cls.Key), fresh)
++		return githubDecision{admitted: admitted, reason: reason, marked: marked}, true
++	}
+ 	retained := func(before time.Duration) bool { return !firstStoredAt.After(src.StoredAt.Add(-before)) }
+ 	setBefore := func(seq uint64) ([]string, bool) {
+ 		var set []string

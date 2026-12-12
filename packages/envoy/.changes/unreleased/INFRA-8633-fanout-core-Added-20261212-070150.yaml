@@ -7,9 +7,12 @@ body: |-
   by the rule in force, and authority change and pass records at their sequences; decides each
   GitHub source by the freshness rule, holding it for the first pass after it while the writer was
   down; routes direct mail, project-less direct mail, sender notices and the agent-input family
-  above its cut, mapped through the recovery chain; plans a moved session's activation backfill;
-  and runs each context's absence clock. What a scope permits is the predicate it is given, with
-  each origin project's visibility from the reader it is given. `listenerwire.FanoutCheckpoint`
+  above its cut, mapped through the recovery chain; plans a moved session's activation backfill,
+  deciding each backfilled GitHub source by the authority at its own position, rebuilt from the
+  authority records the stream keeps; and runs each context's absence clock. What a scope permits
+  is the predicate it is given, `native.ScopePermits` in production, with each origin project's
+  visibility from the reader it is given. Its negative controls are patches under
+  `internal/fanout/controls/`. `listenerwire.FanoutCheckpoint`
   gains `last_pass_seq` and `last_pass_at`, the partition's newest pass record of any kind, so a new
   owner decides freshness as the owner before it did.
 time: 2026-12-12T07:01:50Z

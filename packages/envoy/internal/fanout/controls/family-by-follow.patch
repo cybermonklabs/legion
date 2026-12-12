@@ -1,0 +1,18 @@
+Control family-by-follow of fanout-v-eligibility: the agent-input family also goes to each context
+whose follows hold its subject.
+It must fail TestTheAgentInputCutDecidesEachCase, its routed rows, and
+TestAWildcardFollowNeverCopiesTheFamily:
+  go -C packages/envoy test -tags natslive -count=1 -run '^(TestTheAgentInputCutDecidesEachCase|TestAWildcardFollowNeverCopiesTheFamily)$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/route.go
++++ b/packages/envoy/internal/fanout/protocol/route.go
+@@ -41,7 +41,8 @@
+ 			result.AgentInput = AgentInputBeforeCut
+ 			break
+ 		}
+-		recipients = p.sessionRecipients(src, cls, false)
++		// Control family-by-follow: the family also goes to each context whose follows hold it.
++		recipients = append(p.sessionRecipients(src, cls, false), p.topicRecipients(src, cls)...)
+ 	case ClassDirect, ClassProjectlessDirect:
+ 		recipients = p.sessionRecipients(src, cls, false)
+ 	case ClassSenderNotice:

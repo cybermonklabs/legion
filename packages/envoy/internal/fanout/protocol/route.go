@@ -65,6 +65,8 @@ func (p *Partition) resume(read Read) (Result, error) {
 		return p.resumePass(read)
 	case PendingBackfill:
 		return p.resumeBackfill(read)
+	case PendingBackfillAuthority:
+		return p.resumeBackfillAuthority(read)
 	}
 	return Result{}, fmt.Errorf("protocol: a hold of kind %q", p.held.pending.Kind)
 }
@@ -86,13 +88,13 @@ func follows(topics []string, subject string) bool {
 }
 
 // permits asks the contracts' predicate whether st's scope permits a copy of project and subject,
-// with the project's visibility from the reader.
+// with the project's visibility from the reader; a copy of no project has no visibility to read.
 func (p *Partition) permits(st ContextState, project, subject string) bool {
-	visibility := VisibilityNoProject
+	visibility := native.ProjectVisibilityUnknown
 	if project != "" {
 		visibility = p.cfg.Visibility.Visibility(project)
 	}
-	return p.cfg.ScopePermits(st.Scope.Scope, st.Scope.ReadOnly, st.Scope.Projects, project, subject, visibility)
+	return p.cfg.ScopePermits(st.Scope.Scope, st.Scope.ReadOnly, st.Scope.ApproveOnly, st.Scope.Projects, project, subject, visibility)
 }
 
 // sessionContexts are the keys of session sid's contexts, in ascending order.
@@ -229,7 +231,8 @@ func (p *Partition) applyContext(src Source, cls Classification, result Result) 
 		if st.Cut == 0 && rec.Kind == RecordRegistration {
 			st.Cut = src.Seq
 		}
-		st.Scope = Scope{Scope: rec.Scope.Scope, ReadOnly: rec.Scope.ReadOnly, Projects: slices.Clone(rec.Scope.Projects)}
+		st.Scope = rec.Scope
+		st.Scope.Projects = slices.Clone(rec.Scope.Projects)
 		st.Topics = slices.Clone(rec.Topics)
 	case RecordRetirement:
 		st.Status = listenerwire.FanoutContextStatusRetired

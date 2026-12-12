@@ -27,38 +27,26 @@ const (
 )
 
 // Scope is a context's token answer as its context id hashes it: the canonical scope, whether it is
-// read-only, and its projects, each once. The core holds no rule of what a scope permits: it asks
-// Config.ScopePermits at each decision.
+// read-only or approve-only, and its projects, each once. The core holds no rule of what a scope
+// permits: it asks Config.ScopePermits at each decision.
 type Scope struct {
-	Scope    string
-	ReadOnly bool
-	Projects []string
+	Scope       string
+	ReadOnly    bool
+	ApproveOnly bool
+	Projects    []string
 }
-
-// Visibility is an origin project's visibility, as the project's reader answers it.
-type Visibility string
-
-const (
-	VisibilityPublic  Visibility = "public"
-	VisibilityPrivate Visibility = "private"
-	// VisibilityUnknown is the answer of a reader that could not read the project's visibility.
-	VisibilityUnknown Visibility = "unknown"
-	// VisibilityNoProject is what the core passes for a copy of no origin project, whose
-	// visibility it reads from no reader.
-	VisibilityNoProject Visibility = ""
-)
 
 // VisibilityReader reads a project's visibility for the scope predicate, answering
-// VisibilityUnknown when it cannot read it.
+// native.ProjectVisibilityUnknown when it cannot read it.
 type VisibilityReader interface {
-	Visibility(project string) Visibility
+	Visibility(project string) native.ProjectVisibility
 }
 
-// ScopePermits reports whether a context of a token answer's scope, read_only and projects may take
-// a copy of origin project originProject, empty for none, origin subject originSubject, and the
-// origin project's visibility: the one predicate the contracts declare beside the token answer,
-// which every reader of a copy's scope calls.
-type ScopePermits func(scope string, readOnly bool, projects []string, originProject, originSubject string, visibility Visibility) bool
+// ScopePermits is the contracts' predicate of what a token answer's scope permits a copy to
+// carry, native.ScopePermits, which production binds and every reader of a copy's scope calls. A
+// GitHub copy's repository authority is the core's own check, which asks the predicate for each
+// project the set in force names.
+type ScopePermits func(scope string, readOnly bool, approveOnly bool, projects []string, originProject string, originSubject string, originVisibility native.ProjectVisibility) bool
 
 // ContextRecord is a context record as the store's adapter reads it from the stored record, for the
 // core: its kind, the cut, scope and accepted topics it holds, the transfer a registration
