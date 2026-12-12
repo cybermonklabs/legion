@@ -129,9 +129,10 @@ func codeHoldsBlankLine(text string) bool {
 }
 
 // codeLinesWritten writes nodes, a paragraph's or a setext heading's children holding a code line
-// ending, behind prefix, each writing of them in context. The run is first written with its
-// code's text as it is, and each line ending of its code is then decided against the markdown
-// written (codeLinesJoined). Where one is to be a space, the run is written again from the start
+// ending, behind prefix, each writing of them in context. The caller (textblockInline) made the
+// first writing starting at from with each code span's text as it is, and r.codeBreaks holds its
+// line endings. Each line ending of its code is then decided against the markdown written
+// (codeLinesJoined). Where one is to be a space, the run is written again from the start
 // with those line endings spaces in its code's text, so it is read back (inlineWithEscapes) as the
 // text it writes, and the line endings left are decided again against that writing, until none is
 // to be a space (decide). A line ending is decided from the line after it, run on through the
@@ -160,7 +161,7 @@ func codeHoldsBlankLine(text string) bool {
 // stand-ins. joinOnward resolves an opening fence's chain of line endings in one pass rather than
 // writing the whole run again for each line. A renderer with no budget (codeWork nil) refuses to
 // decide any.
-func (r *renderer) codeLinesWritten(nodes []*Node, prefix string, context inlineContext) {
+func (r *renderer) codeLinesWritten(nodes []*Node, prefix string, context inlineContext, from int) {
 	if r.codeWork == nil {
 		panic("pmdoc: a renderer with no code line budget writes a code span's line endings")
 	}
@@ -168,11 +169,7 @@ func (r *renderer) codeLinesWritten(nodes []*Node, prefix string, context inline
 	r.codeRuns++
 	r.codeWork.runs++
 	// The probe reads the containers and prefix alone, which no writing of the run changes.
-	run := &codeLineRun{r: r, nodes: nodes, written: nodes, prefix: prefix, context: context, from: r.b.Len(), probe: r.newCodeLineProbe(prefix)}
-	r.inlineWithEscapes(nodes, prefix, context)
-	if r.err != nil {
-		return
-	}
+	run := &codeLineRun{r: r, nodes: nodes, written: nodes, prefix: prefix, context: context, from: from, probe: r.newCodeLineProbe(prefix)}
 	run.breaks = slices.Clone(r.codeBreaks)
 	run.joined = make([]bool, len(run.breaks))
 	if !run.decide() {

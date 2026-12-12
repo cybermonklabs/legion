@@ -38,15 +38,17 @@ func (r *renderer) paragraphInline(nodes []*Node, prefix string) {
 	r.textblockInline(nodes, prefix, inlineContext{startsLine: true, paragraph: true})
 }
 
-// textblockInline writes a paragraph's or a setext heading's children in context: a run whose
-// code spans hold a line ending has each of those line endings decided where it is written
-// (codeLinesWritten).
+// textblockInline writes a paragraph's or a setext heading's children once in context. A run
+// whose writing wrote a code span's line ending (codeBreaks) has each of those line endings
+// decided where it is written (codeLinesWritten), so a run holding none costs no walk of its
+// children.
 func (r *renderer) textblockInline(nodes []*Node, prefix string, context inlineContext) {
-	if holdsCodeLineEnding(nodes) {
-		r.codeLinesWritten(nodes, prefix, context)
+	from := r.b.Len()
+	r.inlineWithEscapes(nodes, prefix, context)
+	if r.err != nil || len(r.codeBreaks) == 0 {
 		return
 	}
-	r.inlineWithEscapes(nodes, prefix, context)
+	r.codeLinesWritten(nodes, prefix, context, from)
 }
 
 // headingInline writes a heading's children. The `## ` is already on the line, so nothing in the
