@@ -79,6 +79,7 @@
   },
   "patchedDependencies": {
     "@milkdown/preset-gfm@7.22.1": "patches/@milkdown%2Fpreset-gfm@7.22.1.patch",
+    "@milkdown/transformer@7.22.1": "patches/@milkdown%2Ftransformer@7.22.1.patch",
     "prosemirror-tables@1.8.5": "patches/prosemirror-tables@1.8.5.patch",
     "nats@2.29.3": "patches/nats@2.29.3.patch",
     "micromark@4.0.2": "patches/micromark@4.0.2.patch",

@@ -1,0 +1,13 @@
+diff --git a/lib/index.js b/lib/index.js
+index aa0cf0da162c5e4d20568180115de410068f8da3..276696ef9663875f8b549c6de7a7c7194aa738d7 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -344,7 +344,7 @@ var SerializerState = class extends Stack {
+ 			}
+ 			if (index < 0) return;
+ 			this.#openMarks.splice(index, 1);
+-			this.#closeNodeAndPush(true);
++			this.#closeNodeAndPush();
+ 		};
+ 		this.withMark = (mark, type, value, props) => {
+ 			this.#openMark(mark, type, value, props);

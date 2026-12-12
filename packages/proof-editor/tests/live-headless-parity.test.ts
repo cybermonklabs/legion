@@ -41,7 +41,7 @@
  */
 
 import { expect, spyOn, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import {
   EditorState,
@@ -54,6 +54,7 @@ import { CellSelection, cellAround, tableEditingKey } from "@milkdown/kit/prose/
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { prosemirrorToYXmlFragment, undo, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
+import { type DocumentJSON, documentFromJSON } from "../src/document-json";
 import { type DocumentReading, readDocument } from "../src/document-reading";
 import { blockIdsPluginKey } from "../src/editor/schema/block-ids-plugin";
 import { BLOCK_ID_ATTR, createHeadlessProof, withBlockIds } from "../src/lib-headless.js";
@@ -1300,6 +1301,122 @@ test("the live editor writes an empty paragraph and an empty cell as the headles
           withoutBlockIds(view.state.doc),
           `a second save and load of ${holding} changes the document again`
         ).toEqual(readBack);
+      }
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
+
+/** The pmdoc corpus: each Markdown file the document service's readers and writer are held to. */
+const CORPUS = new URL("../../envoy/internal/dispatch/pmdoc/testdata/corpus/", import.meta.url);
+
+test("getMarkdown writes every corpus document as the headless serializeMarkdown writes the same tree", async () => {
+  const names = readdirSync(CORPUS)
+    .filter((name) => name.endsWith(".md"))
+    .sort();
+  expect(
+    names.length,
+    "the corpus holds fewer files than fixtures.json reads"
+  ).toBeGreaterThanOrEqual(fixtures.length);
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const differences: string[] = [];
+  await withMarksEditor(
+    SENTINEL_INITIAL_TEXT,
+    ({ handle, view }) => {
+      for (const name of names) {
+        handle.setMarkdown(readFileSync(new URL(name, CORPUS), "utf8"));
+        const live = handle.getMarkdown();
+        // The tree the live editor holds, rebuilt against the engine's own schema as the pmdoc
+        // generator rebuilds a tree (src/document-json.ts), so both writers write one tree.
+        const tree = documentFromJSON(engine.schema, view.state.doc.toJSON() as DocumentJSON);
+        const headless = engine.serializeMarkdown(tree);
+        if (live !== headless) {
+          differences.push(
+            `${name}: getMarkdown ${JSON.stringify(live)}, serializeMarkdown ${JSON.stringify(headless)}`
+          );
+        }
+      }
+    },
+    { blockSchema: serverBlockSchema }
+  );
+  console.log(
+    `live-headless-parity: ${names.length - differences.length}/${names.length} corpus documents written alike`
+  );
+  expect(
+    differences,
+    `getMarkdown writes ${differences.length} of ${names.length} corpus documents otherwise than serializeMarkdown`
+  ).toEqual([]);
+});
+
+/** A run of `text` under the marks named in `marks`, the link one to `https://example.com`. */
+interface EdgeRun {
+  readonly text: string;
+  readonly marks: readonly string[];
+}
+
+/** Paragraphs whose marked run holds a U+0020 at its start, its end or both, for each mark that a
+ *  writer used to write with that space outside it. */
+const EDGE_SPACE_PARAGRAPHS: readonly (readonly EdgeRun[])[] = [
+  ...["strong", "emphasis", "strike_through", "link"].map((mark): EdgeRun[] => [
+    { text: "see a", marks: [] },
+    { text: "  Zed", marks: [mark] },
+    { text: " here", marks: [] },
+  ]),
+  [
+    { text: "a ", marks: [] },
+    { text: "Zed ", marks: ["strong"] },
+    { text: "b", marks: [] },
+  ],
+  [
+    { text: "a", marks: [] },
+    { text: " Zed ", marks: ["emphasis"] },
+    { text: "b", marks: [] },
+  ],
+  [{ text: " Zed", marks: ["strong", "emphasis"] }],
+];
+
+/** Each text run of `doc` with the names of its marks, in document order. */
+function runsOf(doc: ProseMirrorNode): EdgeRun[] {
+  const runs: EdgeRun[] = [];
+  doc.descendants((node) => {
+    if (node.isText) {
+      runs.push({ text: node.text ?? "", marks: node.marks.map((mark) => mark.type.name).sort() });
+    }
+  });
+  return runs;
+}
+
+test("a U+0020 at a mark's edge stays inside the mark in getMarkdown and in the headless writer", async () => {
+  const engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  await withMarksEditor(
+    SENTINEL_INITIAL_TEXT,
+    ({ handle, view }) => {
+      const { schema } = view.state;
+      for (const runs of EDGE_SPACE_PARAGRAPHS) {
+        const paragraph = schema.nodes.paragraph.create(
+          null,
+          runs.map(({ text, marks }) =>
+            schema.text(
+              text,
+              marks.map((name) =>
+                name === "link"
+                  ? schema.marks.link.create({ href: "https://example.com" })
+                  : schema.marks[name].create()
+              )
+            )
+          )
+        );
+        view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, paragraph));
+        const held = runsOf(view.state.doc);
+        const live = handle.getMarkdown();
+        const headless = engine.serializeMarkdown(
+          documentFromJSON(engine.schema, view.state.doc.toJSON() as DocumentJSON)
+        );
+        expect(headless, `the two writers write ${JSON.stringify(held)} alike`).toBe(live);
+        expect(
+          runsOf(engine.parseMarkdown(live)),
+          `${JSON.stringify(live)} reads back as the runs and marks it was written from`
+        ).toEqual(held);
       }
     },
     { blockSchema: serverBlockSchema }

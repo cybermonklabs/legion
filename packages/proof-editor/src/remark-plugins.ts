@@ -1,14 +1,14 @@
 /**
  * The remark plugins of every Markdown parse this package makes, in their one order.
  *
- * The live editor (`./lib.ts`: the shared `remarkCtx` processor behind its `parserCtx`, and the
- * processor `setMarkdown` builds) and the headless engine (`./lib-headless.ts`, whose parse every
- * display surface and the pmdoc fixture generator read) register `MARKDOWN_REMARK_PLUGINS`
- * whole, so a body reads as one document wherever it is parsed. A step that acts differently in
- * one parse than in another is one plugin of the list that takes its mode as an option
- * (`remarkRawHtmlPolicy`, `remarkSoftBreakPolicy`, `remarkTypedBlocksPolicy`), never a plugin one
- * chain registers and the other leaves out. `tests/parse-order.test.ts` reads the plugins of each
- * built processor and holds each to this list.
+ * The one assembly of the engine (`./lib-headless.ts`), whose parse every display surface, the
+ * live editor's paste, a suggestion's accept and its `setMarkdown` (`./lib.ts`), and the pmdoc
+ * fixture generator read, registers `MARKDOWN_REMARK_PLUGINS` whole, so a body reads as one
+ * document wherever it is parsed. A step that acts differently in one parse than in another is one
+ * plugin of the list that takes its mode as an option (`remarkRawHtmlPolicy`,
+ * `remarkSoftBreakPolicy`, `remarkTypedBlocksPolicy`), never a plugin one parse registers and
+ * another leaves out. `tests/parse-order.test.ts` reads the plugins of each built processor and
+ * holds each to this list.
  *
  * Where each plugin stands is load-bearing; the module of each says why:
  * - `remarkKeepAddressesWhole` right after remark-gfm, whose two readers of bare addresses may
@@ -29,10 +29,6 @@
  * (`src/tests/headless-no-dom.test.ts`).
  */
 
-import { schemaCtx } from "@milkdown/core";
-import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
-import type { RemarkPluginRaw } from "@milkdown/kit/transformer";
-import { $remark } from "@milkdown/kit/utils";
 import type { Schema } from "@milkdown/prose/model";
 import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkFrontmatter from "remark-frontmatter";
@@ -65,13 +61,13 @@ import { remarkKeepAddressesWhole } from "./whole-addresses.js";
 type RawHtmlPolicy = RawHtml;
 
 /**
- * What a single newline inside a paragraph becomes. `'space'` and `'line'` are the headless
- * engine's two readings (`SoftBreaks` of ./lib-headless.ts). `'inline'` is Milkdown's own, for the
- * live editor's shared parser: the commonmark preset's `remarkLineBreak` makes each line ending of
- * a text, with the spaces or tabs before it, a `break` tagged `data.isInline`, which the preset's
- * hardbreak schema reads as `hardbreak{isInline: true}`, draws as a space and writes back as a line
- * ending (`remarkSoftBreakAsInline`). A text/plain paste makes each such break a hard one
- * (`withHardBreaks` in ./clipboard-paste.ts).
+ * What a single newline inside a paragraph becomes. `'space'` and `'line'` are the display and
+ * document readings (`SoftBreaks` of ./lib-headless.ts). `'inline'` is Milkdown's own, for the live
+ * editor's paste and a suggestion's accept: the commonmark preset's `remarkLineBreak` made each
+ * line ending of a text, with the spaces or tabs before it, a `break` tagged `data.isInline`, which
+ * the preset's hardbreak schema reads as `hardbreak{isInline: true}`, draws as a space and writes
+ * back as a line ending (`remarkSoftBreakAsInline`). A text/plain paste makes each such break a
+ * hard one (`withHardBreaks` in ./clipboard-paste.ts).
  */
 type SoftBreakPolicy = SoftBreaks | "inline";
 
@@ -89,7 +85,7 @@ type SoftBreakPolicy = SoftBreaks | "inline";
  *   (`remarkLiveTypedBlocks`).
  * - `'none'`: no typed-block step, for a parse with no block schema.
  * `getSchema` answers the ProseMirror schema the parse builds with, which the content-rule check
- * reads; `milkdownRemarkPlugins` takes the policy without it and always sets the editor's schema.
+ * reads.
  */
 type TypedBlocksPolicy =
   | { readonly mode: "none" }
@@ -103,9 +99,6 @@ type TypedBlocksPolicy =
       readonly blockSchema: BlockSchema;
       readonly getSchema: () => Schema;
     };
-
-/** Each member of the union `T` without its `getSchema`. */
-type WithoutSchema<T> = T extends unknown ? Omit<T, "getSchema"> : never;
 
 /** The policy of one parse: the option of each plugin of the list that takes a mode. */
 interface ParseRemarkOptions {
@@ -243,9 +236,8 @@ type RemarkPlugin = Extract<Pluggable, (...parameters: never[]) => unknown>;
 /**
  * One plugin of the list. A plugin that takes an option is registered with `option` in every
  * processor, or with what `fromPolicy` reads off a parse's policy; `writesSyntax` marks an
- * extension of the Markdown syntax or of how it is written, which the headless serializer
- * registers too, since it writes the syntax it reads. The live editor parses and writes through
- * one processor, which registers the whole list.
+ * extension of the Markdown syntax or of how it is written, which the serializer registers too,
+ * since it writes the syntax it reads.
  */
 interface RemarkStep {
   readonly plugin: RemarkPlugin;
@@ -280,16 +272,10 @@ export const MARKDOWN_REMARK_PLUGINS: readonly RemarkPlugin[] = STEPS.map((step)
 const SERIALIZER_STEPS = STEPS.filter((step) => step.writesSyntax === true);
 
 /** The list's extensions of the Markdown syntax and of how it is written, in its order: the
- *  headless serializer's. */
+ *  serializer's. */
 export const SERIALIZER_REMARK_PLUGINS: readonly RemarkPlugin[] = SERIALIZER_STEPS.map(
   (step) => step.plugin
 );
-
-/** What `step` is registered with in a parse under `options`: undefined for a plugin that takes
- *  no option. */
-function optionOf(step: RemarkStep, options: ParseRemarkOptions): unknown {
-  return step.fromPolicy ? step.fromPolicy(options) : step.option;
-}
 
 /** The part of a unified processor the list is registered through. */
 interface RemarkProcessor {
@@ -297,12 +283,16 @@ interface RemarkProcessor {
 }
 
 /** Registers `MARKDOWN_REMARK_PLUGINS` on `processor`, in order, each with its option under
- *  `options`, and answers `processor`. */
+ *  `options` (undefined for a plugin that takes none), and answers `processor`. */
 export function applyParseRemarkPlugins<P extends RemarkProcessor>(
   processor: P,
   options: ParseRemarkOptions
 ): P {
-  processor.use(STEPS.map((step): Pluggable => [step.plugin, optionOf(step, options)]));
+  processor.use(
+    STEPS.map(
+      (step): Pluggable => [step.plugin, step.fromPolicy ? step.fromPolicy(options) : step.option]
+    )
+  );
   return processor;
 }
 
@@ -310,38 +300,4 @@ export function applyParseRemarkPlugins<P extends RemarkProcessor>(
 export function applySerializerRemarkPlugins<P extends RemarkProcessor>(processor: P): P {
   processor.use(SERIALIZER_STEPS.map((step): Pluggable => [step.plugin, step.option]));
   return processor;
-}
-
-/**
- * The list as Milkdown plugins, in order, for an editor's `remarkCtx`: Milkdown's schema plugin
- * registers each `$remark`'s plugin on that processor, with its options, in the order the plugins
- * were used, so the processor holds the list's own functions. The typed-block policy it takes
- * gives no `getSchema`: the step always reads the editor's schema, which Milkdown builds after the
- * remark processor, at its first parse.
- */
-export function milkdownRemarkPlugins(
-  options: Omit<ParseRemarkOptions, "typedBlocks"> & {
-    readonly typedBlocks: WithoutSchema<TypedBlocksPolicy>;
-  }
-): MilkdownPlugin[] {
-  let editor: Ctx | undefined;
-  const editorSchema = (): Schema => {
-    if (editor === undefined) throw new Error("milkdownRemarkPlugins: no editor has loaded them");
-    return editor.get(schemaCtx);
-  };
-  const typedBlocks: TypedBlocksPolicy =
-    options.typedBlocks.mode === "none"
-      ? options.typedBlocks
-      : { ...options.typedBlocks, getSchema: editorSchema };
-  const policy: ParseRemarkOptions = { ...options, typedBlocks };
-  return STEPS.flatMap((step) =>
-    $remark(
-      step.plugin.name,
-      (ctx) => {
-        editor = ctx;
-        return step.plugin as RemarkPluginRaw<unknown>;
-      },
-      optionOf(step, policy)
-    )
-  );
 }

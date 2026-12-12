@@ -421,7 +421,7 @@
         },
         { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "*" }] }
       ],
-      "reading": { "text": " a_b*Zed", "marks": [["emphasis", 1, 8], ["strong", 1, 5]] }
+      "reading": { "text": " a_b*Zed", "marks": [["emphasis", 0, 8], ["strong", 1, 5]] }
     },
     {
       "name": "strong * over __, then _ marks over a space, a_b and *, in a list item",
@@ -440,7 +440,7 @@
       ],
       "reading": {
         "text": "__ a_b*",
-        "marks": [["strong", 0, 2], ["strong", 3, 7], ["emphasis", 6, 7]]
+        "marks": [["strong", 0, 7], ["emphasis", 2, 3], ["emphasis", 6, 7]]
       }
     }
   ],
@@ -483,7 +483,7 @@
         },
         { "text": "x", "marks": [] }
       ],
-      "reading": { "text": "A Mid\ud83d\ude00x", "marks": [["emphasis", 2, 6], ["strong", 2, 6]] }
+      "reading": { "text": "A Mid\ud83d\ude00x", "marks": [["strong", 1, 6], ["emphasis", 2, 6]] }
     },
     {
       "name": "strong and emphasis U+1F600 alone after a space",
@@ -537,7 +537,7 @@
       ],
       "reading": {
         "text": "A Mid\ud83c\uddeb\ud83c\uddf7x",
-        "marks": [["emphasis", 2, 7], ["strong", 2, 7]]
+        "marks": [["strong", 1, 7], ["emphasis", 2, 7]]
       }
     },
     {
@@ -601,7 +601,7 @@
       ],
       "reading": {
         "text": "A Mid\ud83d\udc69\u200d\ud83d\udcbbx",
-        "marks": [["emphasis", 2, 8], ["strong", 2, 8]]
+        "marks": [["strong", 1, 8], ["emphasis", 2, 8]]
       }
     },
     {

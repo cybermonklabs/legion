@@ -65,6 +65,7 @@ import { readFileSync } from "node:fs";
 import { type DocumentJSON, type DocumentMarkJSON, documentFromJSON } from "../src/document-json";
 import { withoutLeafMarks } from "../src/editor/schema/leaf-marks";
 import { BLOCK_ID_ATTR, createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
+import { serverBlockSchema } from "./block-schema-fixture";
 import { type MarksEditor, withMarksEditor } from "./marks-editor";
 
 /** `node` without the block ids, which each parse mints afresh. */
@@ -773,6 +774,40 @@ const grid: readonly GridRow[] = gridValues.flatMap((value) => {
       asHeld: held,
     };
   });
+});
+
+/** A quote's paragraph whose HTML after a hard break holds, on a later line, a line Go's reader
+ *  refuses as a directive there (`goReadsAsDirective`), which the writer indents past any block,
+ *  then a line it judges after that indented line. */
+const QUOTED_DIRECTIVE_LINE: DocumentJSON = {
+  type: "doc",
+  content: [
+    {
+      type: "blockquote",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "a" },
+            { type: "hardbreak" },
+            { type: "html", attrs: { value: "<b>\n:::x\ny</b>" } },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+test("a strict engine writes HTML whose later line follows a line read as a directive, as an engine with no block schema writes it", async () => {
+  // The writer asks where the paragraph ends after `    :::x`: the strict typed-block step would
+  // refuse that line, but it decides no paragraph's end, so the writer's probe reads without it.
+  const strict = await createHeadlessProof({ blockSchema: serverBlockSchema });
+  const plain = await createHeadlessProof();
+  const written = plain.serializeMarkdown(documentFromJSON(plain.schema, QUOTED_DIRECTIVE_LINE));
+  expect(written).toBe("> a\\\n> <b>\n>     :::x\n> y</b>\n");
+  expect(strict.serializeMarkdown(documentFromJSON(strict.schema, QUOTED_DIRECTIVE_LINE))).toBe(
+    written
+  );
 });
 
 /** How many of the grid's rows each test below writes: the chunks keep each test well under the

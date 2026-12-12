@@ -58,8 +58,8 @@
  * one-character words whose other run stands beside U+0085; and literal `$x$` under strong
  * touching emphasis held with `_`. Where two runs of `*` touch, the readers join them, and the
  * writer must write the characters beside the joined run so that it closes the first mark and
- * opens the second for both readers. Milkdown's writer moves a U+0020 at a mark's edge out of the
- * mark, so a row whose mark holds one there reads back with the space outside it.
+ * opens the second for both readers. A row whose mark holds a U+0020 at its edge reads back with
+ * the space inside that mark, as every other character.
  *
  * `marks whose run cannot open or close beside U+000B or U+0085 are written as no mark` holds the
  * writer to the rule of `src/undelimitable-marks.ts`: neither character can be written as a
@@ -338,48 +338,22 @@ beforeAll(async () => {
   engine = await createHeadlessProof({ blockSchema: serverBlockSchema });
 });
 
-/** The marks Milkdown's writer moves the spaces at the edges of out of them, before it writes the
- *  mark as a delimiter run. */
-const DELIMITED: readonly string[] = ["strong", "emphasis", "strike_through"];
-
-/** `runs` with the ASCII spaces at the edges of each run under strong, emphasis or strikethrough
- *  standing outside its marks, as Milkdown's writer moves a mark's edge spaces out of it: a
- *  paragraph whose mark holds such a space reads back with the space outside the mark. */
-function spacesOutsideMarks(runs: readonly TreeRun[]): TreeRun[] {
-  return runs.flatMap((run): TreeRun[] => {
-    if (!run.marks.some(({ type }) => DELIMITED.includes(type))) return [run];
-    const [, lead = "", words = "", trail = ""] = /^( *)(.*?)( *)$/su.exec(run.text) ?? [];
-    return [
-      ...(lead ? [{ text: lead, marks: [] }] : []),
-      ...(words ? [{ text: words, marks: run.marks }] : []),
-      ...(trail ? [{ text: trail, marks: [] }] : []),
-    ];
-  });
-}
-
 /** Holds each of `rows`, the paragraphs of `set`, each built as its tree, to its reading: the tree
- *  itself first, or the tree with the spaces at its marks' edges outside them
- *  (`spacesOutsideMarks`), so the writer is held only to the paragraph it is given, then the
- *  engine's reading of the headless writer's Markdown to `readsBack`, or else `reading`. Each
- *  failure names its row, with the writing and the reading. */
+ *  itself first, so the writer is held only to the paragraph it is given, then the engine's
+ *  reading of the headless writer's Markdown to `readsBack`, or else `reading`. Each failure names
+ *  its row, with the writing and the reading. */
 function expectRowsReadBack(rows: readonly WriterTree[], set: string): void {
   const built = rows.map(({ name, block, runs, reading, readsBack }) => ({
     name,
     block,
-    runs,
     declared: reading,
     readBack: readsBack ?? reading,
     doc: documentFromJSON(engine.schema, paragraphDocument(runs, block)),
   }));
 
-  const inputs = built.flatMap(({ name, block, runs, doc, declared }) => {
+  const inputs = built.flatMap(({ name, block, doc, declared }) => {
     const reading = readingOf(doc, block);
-    if (Bun.deepEquals(reading, declared, true)) return [];
-    const moved = readingOf(
-      documentFromJSON(engine.schema, paragraphDocument(spacesOutsideMarks(runs), block)),
-      block
-    );
-    return Bun.deepEquals(moved, declared, true) ? [] : [{ name, reading }];
+    return Bun.deepEquals(reading, declared, true) ? [] : [{ name, reading }];
   });
   expect(inputs, `the input trees of ${set} that are not their declared paragraphs`).toEqual([]);
 

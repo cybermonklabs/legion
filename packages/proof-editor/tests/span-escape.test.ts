@@ -350,15 +350,13 @@ for (const row of [...fixture.cases, ...fixture.contexts]) {
     expect(runs(engine.parseMarkdown(control))).toEqual(expected(row.unmarkedReading));
     expect(row.rows.map((marked) => marked.mark)).toEqual(fixture.marks.map((mark) => mark.mark));
     expect(row.control).toBe(row.name.startsWith("full-") ? "link" : "literal");
-    // Milkdown's SerializerState moves whitespace at the edges of a mark's text out of the mark
-    // before the writer runs: space-start's two leading spaces stay in the paragraph, before the
-    // opening tag, and only Zed is under the span.
+    // A space at a span's edge stays inside the span: space-start's two leading spaces are under it.
     expect(
       row.reading
         .filter((run) => run.marked)
         .map((run) => run.text)
         .join("")
-    ).toBe(row.name === "space-start" ? "Zed" : row.marked);
+    ).toBe(row.marked);
     for (const marked of row.rows) {
       const mark = markNamed(marked.mark);
       const written = engine.serializeMarkdown(

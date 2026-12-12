@@ -30,12 +30,10 @@
  * them; this pass joins the rest, which stand outside every mark.
  *
  * Writer only: it wraps the compiler remark-stringify sets, which a parse never runs, so it cannot
- * change what a document reads as. `serializeProcessor` in `./lib-headless` installs it after
- * remark-stringify, and `src/lib.ts` registers it in the live editor's `remarkCtx`, which holds
- * remark-stringify before every remark plugin.
+ * change what a document reads as. `serializeProcessor` in `./lib-headless`, the one writer, which
+ * the live editor writes through too (`./lib`), installs it after remark-stringify.
  */
 
-import { $remark } from "@milkdown/kit/utils";
 import type { Processor } from "unified";
 import { joinSplitReferences } from "./inline-attention.js";
 
@@ -48,9 +46,3 @@ export function remarkWholeCharacterReferences(this: Processor): void {
   }
   this.compiler = (tree, file) => joinSplitReferences(String(compile(tree, file)));
 }
-
-/** The plugin as a Milkdown plugin, for the live editor's `remarkCtx`. */
-export const wholeCharacterReferencesPlugin = $remark(
-  "wholeCharacterReferences",
-  () => remarkWholeCharacterReferences
-);

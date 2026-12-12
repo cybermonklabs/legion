@@ -11358,7 +11358,7 @@
       },
       { "text": "Zed", "marks": [{ "type": "emphasis", "marker": "*" }] }
     ],
-    "reading": { "text": " a_b*Zed", "marks": [["emphasis", 1, 8], ["strong", 1, 5]] }
+    "reading": { "text": " a_b*Zed", "marks": [["emphasis", 0, 8], ["strong", 1, 5]] }
   },
   {
     "name": "Z sweep row 3, list item",
@@ -11377,7 +11377,7 @@
     ],
     "reading": {
       "text": "__ a_b*",
-      "marks": [["strong", 0, 2], ["strong", 3, 7], ["emphasis", 6, 7]]
+      "marks": [["strong", 0, 7], ["emphasis", 2, 3], ["emphasis", 6, 7]]
     }
   },
   {
@@ -11443,7 +11443,7 @@
       },
       { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
     ],
-    "reading": { "text": "xZed ", "marks": [["emphasis", 0, 4], ["strong", 0, 4]] }
+    "reading": { "text": "xZed ", "marks": [["emphasis", 0, 5], ["strong", 0, 4]] }
   },
   {
     "name": "R4 boundary 218 in a quote",
@@ -11459,7 +11459,7 @@
       },
       { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
     ],
-    "reading": { "text": "xZed ", "marks": [["emphasis", 0, 4], ["strong", 0, 4]] }
+    "reading": { "text": "xZed ", "marks": [["emphasis", 0, 5], ["strong", 0, 4]] }
   },
   {
     "name": "R4 boundary 218 in a list item",
@@ -11475,7 +11475,7 @@
       },
       { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
     ],
-    "reading": { "text": "xZed ", "marks": [["emphasis", 0, 4], ["strong", 0, 4]] }
+    "reading": { "text": "xZed ", "marks": [["emphasis", 0, 5], ["strong", 0, 4]] }
   },
   {
     "name": "R4 boundary 228 in a paragraph",
@@ -11541,7 +11541,7 @@
       },
       { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
     ],
-    "reading": { "text": "Moredd ", "marks": [["emphasis", 0, 6], ["strong", 4, 6]] }
+    "reading": { "text": "Moredd ", "marks": [["emphasis", 0, 7], ["strong", 4, 6]] }
   },
   {
     "name": "R4 boundary 621 in a quote",
@@ -11558,7 +11558,7 @@
       },
       { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
     ],
-    "reading": { "text": "Moredd ", "marks": [["emphasis", 0, 6], ["strong", 4, 6]] }
+    "reading": { "text": "Moredd ", "marks": [["emphasis", 0, 7], ["strong", 4, 6]] }
   },
   {
     "name": "R4 boundary 621 in a list item",
@@ -11575,7 +11575,7 @@
       },
       { "text": " ", "marks": [{ "type": "emphasis", "marker": "_" }] }
     ],
-    "reading": { "text": "Moredd ", "marks": [["emphasis", 0, 6], ["strong", 4, 6]] }
+    "reading": { "text": "Moredd ", "marks": [["emphasis", 0, 7], ["strong", 4, 6]] }
   },
   {
     "name": "R4 boundary 1626 in a paragraph",
@@ -21444,7 +21444,7 @@
       { "text": " ", "marks": [{ "type": "strong", "marker": "*" }] },
       { "text": "😀", "marks": [{ "type": "emphasis", "marker": "*" }] }
     ],
-    "reading": { "text": "xy 😀", "marks": [["strong", 0, 2], ["emphasis", 3, 4]] }
+    "reading": { "text": "xy 😀", "marks": [["strong", 0, 3], ["emphasis", 3, 4]] }
   },
   {
     "name": "chain5 430 (0, 3, 2, 1, 0)",
