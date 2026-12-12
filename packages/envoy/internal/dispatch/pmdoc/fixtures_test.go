@@ -106,3 +106,32 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestSpliceFixturesHaveRequiredCoverage(t *testing.T) {
+	t.Parallel()
+	fixtures := loadSpliceFixtures(t)
+	wantNames := []string{
+		"paragraph-inline", "paragraph-multiblock", "paragraph-list", "list-item-code",
+		"list-items-paragraph", "task-list-open-checked", "task-list-open-unchecked",
+		"list-items-join-inline", "table-cells-join-inline", "nested-list-item-to-parent-next-inline",
+		"heading-into-paragraph-inline", "blockquote-last-paragraph-to-following-paragraph-inline",
+		"open-side-deeper-than-close-side-inline", "close-side-deeper-than-open-side-inline",
+		"task-list-replacement-in-plain-bullet", "heading-into-following-list-item-inline",
+		"list-item-into-following-heading-inline", "blockquote-into-following-list-inline",
+		"blockquote-last-paragraph-into-following-list-inline", "blockquote-list",
+		"headings-paragraph", "code-blocks-paragraph", "heading-code", "code-list", "table-cell-code",
+		"table-cell-inline", "table-header-into-first-body-cell-inline",
+		"insert-inline-after-quote", "insert-inline-at-textblock-start", "insert-inline-at-textblock-end",
+		"insert-blocks-after-quote-splits-paragraph", "insert-block-at-doc-start", "insert-block-at-doc-end",
+		"insert-block-after-heading-textblock", "insert-block-before-heading-textblock",
+		"insert-paragraph-after-list-item-textblock", "callout-paragraph-and-code", "callout-paragraph-and-list", "callout-paragraph-and-heading", "callout-in-list-item-code", "callout-in-blockquote-code", "nested-callout-code", "callout-across-paragraphs-code",
+	}
+	if len(fixtures) != len(wantNames) {
+		t.Fatalf("splice fixture count = %d, want %d", len(fixtures), len(wantNames))
+	}
+	for index, fixture := range fixtures {
+		if fixture.Name != wantNames[index] {
+			t.Fatalf("splice fixture %d = %q, want %q", index, fixture.Name, wantNames[index])
+		}
+	}
+}
