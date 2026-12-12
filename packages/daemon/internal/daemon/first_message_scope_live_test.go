@@ -3,11 +3,16 @@
 package daemon
 
 import (
+	"context"
 	"net/http"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -34,6 +39,39 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	implementer, tester, merger := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleMerger)
 	r.seed(rigSeed{issue: issue, phase: phase.Implementing, role: claim.RoleImplementer, task: "Implement the issue."})
 	seedFirstMessagePlan(t, r, issue, implementer)
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "FOREIGN", "name": "Other project"}, nil)
+	var foreignCreated struct {
+		Key string `json:"key"`
+	}
+	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "FOREIGN", "title": "Other project's live issue"}, &foreignCreated)
+	if !claim.KeyOfProject("FOREIGN", foreignCreated.Key) {
+		t.Fatalf("other project's scratch issue = %q", foreignCreated.Key)
+	}
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.PutIssue(ctx, tx, record.Issue{
+			Key: foreignCreated.Key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo,
+			Tree: foreignCreated.Key, Project: "FOREIGN", Title: "Other project's live issue",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
+			Rank: "U", LastDispatchSeq: 1, HandedOver: true,
+		})
+	}); err != nil {
+		t.Fatalf("seed other project's issue: %v", err)
+	}
+	foreignOwner, err := claim.NewToken("foreign", foreignCreated.Key, claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedFirstMessagePlan(t, r, foreignCreated.Key, foreignOwner)
+	var foreignTasks int
+	if err := r.st.Pool().QueryRow(testwait.Context(t), `select count(*) from issues i join plan_tasks p on p.issue = i.key
+		where i.key = $1 and i.project = 'FOREIGN' and p.state = 'running'`, foreignCreated.Key).Scan(&foreignTasks); err != nil {
+		t.Fatalf("read the other project's issue and task: %v", err)
+	}
+	if foreignTasks != 1 {
+		t.Fatalf("other project's running tasks = %d, want 1", foreignTasks)
+	}
 	assertFirstMessageClaimVisible(t, r, implementer)
 	r.boot()
 	r.awaitReady(implementer)
@@ -46,11 +84,15 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	foreignIssue, err := claim.NewToken(r.project, "FOREIGN-1", claim.RoleTester)
+	foreignIssue, err := claim.NewToken(r.project, foreignCreated.Key, claim.RoleTester)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, token := range []claim.Token{merger, missing, foreignProject, foreignIssue} {
+	foreignRole, err := claim.NewToken("foreign", foreignCreated.Key, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []claim.Token{merger, missing, foreignProject, foreignIssue, foreignRole} {
 		text := "FIRST-SCOPE-" + string(token)
 		if err := rigPublishKept(testwait.Context(t), r.front.url, r.listenerToken, "notifications.role."+string(token), text, nil, "scope-"+string(token)); err != nil {
 			t.Fatal(err)
