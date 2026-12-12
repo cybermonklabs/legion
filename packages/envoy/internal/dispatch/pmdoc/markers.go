@@ -177,7 +177,7 @@ func SetHeadingLevel(doc *Node, position, level int) (*Node, error) {
 // HeadingMarker returns the ATX marker a quote carries to select a heading by its text, or the
 // empty string when it carries none. The level is not matched, only the heading-ness.
 func HeadingMarker(quote string) string {
-	marker := atxHeadingMarker.FindString(quote)
+	marker := atxHeadingMarker(quote)
 	if marker == quote {
 		return ""
 	}

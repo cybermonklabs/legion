@@ -145,10 +145,9 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 	}
 	// The bare quote, which an edit asks where it tries another locator after a miss: its miss
 	// names no nearest block, so it reads no whole document and stays within the bound of any
-	// per-block primitive. Its hit is no bound for it: both are a few kilobytes, and which of the
-	// two allocates more moves with the runtime's pools between calls (13 KiB and 50 KiB against
-	// a 10 KiB hit, in two runs of the same build), while a miss that reads the whole document
-	// allocates about 55 MB here.
+	// per-block primitive. Its hit is no bound for it: a miss tries every reading of the quote,
+	// its markdown parse included, so it allocates a few kilobytes more than a hit (13 KiB against
+	// 10 KiB), while a miss that reads the whole document allocates about 55 MB here.
 	bareQuote := headPrimitive[func(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error)](t, probe, "FindQuoteBare")
 	const noQuote = "no text of the generated document holds this quote"
 	bareHit, _ := allocatedBytes(func() {

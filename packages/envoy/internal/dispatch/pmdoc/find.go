@@ -126,8 +126,28 @@ func (e *ErrHeadingNotFound) Unwrap() error { return ErrTargetNotFound }
 const nearestBlockCount = 3
 
 // atxHeadingMarker is the `# ` … `###### ` prefix a quote may carry to mean "the heading
-// whose text follows"; the level is not matched, only the heading-ness.
-var atxHeadingMarker = regexp.MustCompile(`^#{1,6} +`)
+// whose text follows", or "" where it carries none; the level is not matched, only the
+// heading-ness. It is what `^#{1,6} +` finds, read without a regexp: every quote an edit locates
+// is read for it, and a regexp's backtracker takes about 37 KB of scratch from a pool that a
+// goroutine finds empty whenever it runs on another processor than the one that last returned it,
+// so a locate would allocate that much or nothing as the scheduler placed it.
+func atxHeadingMarker(quote string) string {
+	hashes := 0
+	for hashes < len(quote) && quote[hashes] == '#' {
+		hashes++
+	}
+	if hashes == 0 || hashes > 6 {
+		return ""
+	}
+	end := hashes
+	for end < len(quote) && quote[end] == ' ' {
+		end++
+	}
+	if end == hashes {
+		return ""
+	}
+	return quote[:end]
+}
 
 type Candidate struct {
 	Range
@@ -393,7 +413,7 @@ func (f *QuoteFinder) matches(quote string) ([]quoteMatch, error) {
 	if err := f.prepare(); err != nil {
 		return nil, err
 	}
-	if marker := atxHeadingMarker.FindString(quote); marker != "" && marker != quote {
+	if marker := atxHeadingMarker(quote); marker != "" && marker != quote {
 		return headingQuoteMatches(f.doc, f.text, quote[len(marker):]), nil
 	}
 	return f.cascade(quoteCascade[:], quote), nil
@@ -1071,7 +1091,7 @@ func markupInRange(marks []inlineMarkup, span range16) inlineMarkup {
 }
 
 func quoteNotFound(doc *Node, quote string) error {
-	if marker := atxHeadingMarker.FindString(quote); marker != "" {
+	if marker := atxHeadingMarker(quote); marker != "" {
 		quote = quote[len(marker):]
 	} else if item := ParseListItemQuote(quote); item.Text != "" {
 		quote = item.Text
