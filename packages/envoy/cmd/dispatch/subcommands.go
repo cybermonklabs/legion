@@ -60,6 +60,9 @@ var subcommands = []subcommand{
 	{"backfill-graph-store", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
 	}},
+	{"backfill-issue-needs", func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
+		return backfillIssueNeeds(ctx, env.get("DATABASE_URL"), stdout)
+	}},
 	// kept for one release: decisions-step
 	{"restore-answered-asks", func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return runDecisionsStep(ctx, "restore-answered-asks", false, args, env, stdout, stderr)
@@ -326,11 +329,12 @@ func openMigrated(ctx context.Context, label, databaseURL string, out io.Writer)
 }
 
 // openMigratedWithoutBlockSchema opens the database a DB subcommand works on and brings it to the
-// current schema, and installs no block schema. backfill-files and keyword-versions-restore open
-// their database here: the one moves file bytes and the other writes keyword versions' vectors,
-// and neither parses a document, so the store's types are nothing they read, and a store whose
-// types this build cannot install is no reason for them to refuse. It reports each failure on out
-// under the subcommand's label. The caller closes the returned store's pool.
+// current schema, and installs no block schema. backfill-files, keyword-versions-restore and
+// backfill-issue-needs open their database here: the first moves file bytes, the second writes
+// keyword versions' vectors and the third states issue dependencies as needs tuples, and none
+// parses a document, so the store's types are nothing they read, and a store whose types this
+// build cannot install is no reason for them to refuse. It reports each failure on out under the
+// subcommand's label. The caller closes the returned store's pool.
 func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL string, out io.Writer) (*store.Store, bool) {
 	if strings.TrimSpace(databaseURL) == "" {
 		fmt.Fprintln(out, label+": DATABASE_URL is required")
@@ -478,6 +482,42 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 	}
 	for _, kind := range report.Kinds {
 		if kind.Skipped > 0 || kind.Remaining > 0 {
+			return 1
+		}
+	}
+	return 0
+}
+
+// backfillIssueNeeds runs `envoy-dispatch backfill-issue-needs`: it states, once, every issue's
+// dependency list as the needs tuples of the store, each issue in one transaction under the locks
+// every write of an issue's dependency list takes (graphcensus.BackfillIssueNeeds). A dependency
+// whose setting event the issue's own log proves is stated under that event, by its actor at its
+// time; one the log proves nothing of, where no newer caused tuple stands, is stated under the
+// store's sentinel by the conversion itself at the moment it looked; and an issue whose rows
+// contradict a newer caused tuple, or whose node the store does not hold, is refused and left as
+// it is. It prints a line for each refused key, a line for each key a newer payload superseded or
+// whose cause is dated before the tuple it follows, and the report's lines. It exits 1 on a
+// failure, on any refused issue and on a run that did not finish, whose zero `remaining=` counts
+// nothing (`complete=false`), and 0 once every issue converted. It is safe to run again: a key it
+// converted reads equal, and nothing more is appended.
+func backfillIssueNeeds(ctx context.Context, databaseURL string, out io.Writer) int {
+	database, ok := openMigratedWithoutBlockSchema(ctx, "backfill-issue-needs", databaseURL, out)
+	if !ok {
+		return 1
+	}
+	defer database.Pool.Close()
+	// Each issue is one of the pool's transactions, marked for its nested-acquire guard as the
+	// graph store's backfill marks its batches.
+	report, err := graphcensus.BackfillIssueNeeds(store.WithTransactionTracking(ctx), database, out)
+	if err != nil {
+		fmt.Fprintf(out, "backfill-issue-needs: %v\n", err)
+		return 1
+	}
+	if len(report.Refused) > 0 {
+		return 1
+	}
+	for _, kind := range report.Kinds {
+		if !kind.Complete {
 			return 1
 		}
 	}

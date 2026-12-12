@@ -73,7 +73,9 @@ const censusSigningKey = "store-census-signing-key"
 // population in this run: a census that checked no row of a kind proves nothing about it, so a
 // kind that checks zero rows fails this test with that kind reported. The list is the test's
 // own, so a kind the census stops checking is read by a person before this test agrees with it.
-var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role", "page"}
+// issue_needs is an issue's dependencies, whose one row the older build writes
+// (seedThroughTheOlderBuild) and whose tuple backfill-issue-needs states (runIssueNeedsBackfill).
+var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role", "page", "issue_needs"}
 
 // addedCensusKinds are the kinds `census --store` prints a line for that this change adds: the
 // interaction and frame projections of the command bar's runs (going_requests, going_events), and
@@ -125,8 +127,9 @@ type inventoryRow struct {
 // the database R4 takes its readings from: it must say the store is absent and pass on its growth
 // pass alone (requireTheSizingRunsBeforeTheMigration).
 //
-// This build then boots over the same database, runs this child's migrations and its backfill,
-// and is held to that inventory twice - once for the store and once for the projections. The two
+// This build then boots over the same database, runs this child's migrations, its backfill and the
+// conversion of the older build's issue dependencies (backfill-issue-needs), and is held to that
+// inventory twice - once for the store and once for the projections. The two
 // comparisons are reported apart, because a row the migration lost shows in the first and never
 // in the second.
 //
@@ -182,6 +185,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	})
 	now.waitHealthy(t)
 	runBackfill(t, databaseURL)
+	runIssueNeedsBackfill(t, databaseURL)
 	waitForTheBlockIndex(t, databaseURL)
 	addressTheRole(t, now, seeded.issue)
 	addressALongRole(t, now)
@@ -329,9 +333,10 @@ type seededRows struct {
 
 // seedThroughTheOlderBuild drives the older build's own API: a project, two issues whose specs
 // are documents of several blocks, a block that cites the other issue and one that cites its
-// document, comments by a person and by a session, an ask, and a document of the project's own
-// with a comment on it. No write here names a role: the older build records the delivery and
-// writes no node, so a role addressed here would be a row the backfill cannot answer for.
+// document, the one issue made to wait on the other, comments by a person and by a session, an
+// ask, and a document of the project's own with a comment on it. No write here names a role: the
+// older build records the delivery and writes no node, so a role addressed here would be a row
+// the backfill cannot answer for.
 func seedThroughTheOlderBuild(t *testing.T, server *dispatchProcess) seededRows {
 	t.Helper()
 	const project = "CENSUS"
@@ -349,6 +354,9 @@ func seedThroughTheOlderBuild(t *testing.T, server *dispatchProcess) seededRows 
 			"- a list item\n- another item\n")
 
 	seeded := seededRows{project: project, issue: issue, artifact: artifact, mentioned: mentioned}
+	// A dependency the older build writes as its blocked_by row and an issue.updated naming it, with
+	// no needs tuple, which backfill-issue-needs states under that event (runIssueNeedsBackfill).
+	server.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"blocked_by":["`+mentioned+`"]}`, http.StatusOK)
 	seeded.comments = append(seeded.comments,
 		server.mention(t, issue, "A comment a person wrote on "+issue+"."),
 		server.mention(t, issue, "A second comment, which cites "+mentioned+"."))
@@ -701,6 +709,19 @@ func runBackfill(t *testing.T, databaseURL string) {
 	t.Logf("backfill-graph-store:\n%s", out)
 	if code != 0 {
 		t.Fatalf("backfill-graph-store exited %d", code)
+	}
+}
+
+// runIssueNeedsBackfill runs `envoy-dispatch backfill-issue-needs` on this build, after
+// backfill-graph-store, which writes the issue nodes the conversion requires: the command a
+// deployment runs once the new binary serves alone, which states the dependency the older build
+// wrote with no tuple. It must convert every issue and refuse none.
+func runIssueNeedsBackfill(t *testing.T, databaseURL string) {
+	t.Helper()
+	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "backfill-issue-needs")
+	t.Logf("backfill-issue-needs:\n%s", out)
+	if code != 0 {
+		t.Fatalf("backfill-issue-needs exited %d", code)
 	}
 }
 

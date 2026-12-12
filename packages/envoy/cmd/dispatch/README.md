@@ -2845,7 +2845,7 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   A store schema above the version this binary was built for is a store the next release migrated: the process installs it at its own version, with the elements whose `since` is at or below that version and nothing else, and keeps serving, its boot and `/healthz` unaffected, so a release that ships a type migration takes no process of the previous build out of service.
   A read that moved the schema the process serves first writes the numbers it serves now into its registry row (`processes.Registration.RefreshSchema`), then closes every document socket it holds (`docs.Service.CloseDocumentSockets`); the browser connects again presenting the schema its own build compiled, and that admission decides against the schema installed now.
   The subcommands that parse or write documents (`backfill-block-ids`, `backfill-anchor-blocks`, `backfill-graph-store`, `rebuild-refs`) install the store's schema too, after their migration run, so they hold documents to the store's types and not to the file this binary embeds.
-  `backfill-files` moves file bytes and `keyword-versions-restore` writes keyword versions' vectors, and neither parses a document, so neither installs a schema.
+  `backfill-files` moves file bytes, `keyword-versions-restore` writes keyword versions' vectors and `backfill-issue-needs` states issue dependencies as `needs` tuples, and none parses a document, so none installs a schema.
   Each type change is a migration of its own, which Database migrations lists (The type migrations of the block schema, below).
 
 - The record of GitHub reads, which `/healthz` answers as `github` (see `cmd/dispatch` command documentation), is one copy per process (`githubreads.Copy`), read at start and again each time any process writes `github_read_attempts`:
@@ -5696,6 +5696,12 @@ The kinds are:
   An edge an old arm answers from an `asks` or `ask_followers` row that names no node — one a process of the release before wrote, or one the ask's writer leaves unmarked because a document it names is past the store's bound, while it writes the ask's node all the same — is no row of these kinds, as that row is none of the kinds above: `ask_parent_edge` and `ask_anchor_edge` count the asks past the bound as `addresses_past_bound`, and `followed_by_edge` the followers past it.
   A deployment holds none of these kinds until somebody writes one, so one with no row and no tuple is no refusal, as a tie kind's is.
 
+- `issue_needs` against `issue_links`, an issue's dependencies, held triple by triple and printed on the line a kind held triple by triple prints, with `table=issue_links`: each `blocked_by` row as the triple of its issue's node, `needs` and the issue it waits on, against every `needs` tuple to an issue that an issue node not `gone` states now, the newest tuple of each far end kept while it asserts.
+  A plan task's `needs`, between block nodes, and a `needs` out of an issue to any other kind are no part of it.
+  A row whose issue has no node reads `the row names a node the store does not hold`, one whose node is `gone` reads `the row names a node the store holds gone`, a dependency whose tuple is missing or retracted reads `a row no tuple states`, and a tuple no row projects reads `a tuple no row projects`, so a dependency stated toward another issue than its row's reads as both.
+  An issue's key is a project key of at most ten characters and a number, so no address of this kind is past the store's bound.
+  A store that holds no row and no tuple of it prints `holds no row and no tuple` and refuses nothing for it; a database a build of the release before wrote dependencies into holds rows the store does not state until `envoy-dispatch backfill-issue-needs` (Converting issue dependencies into needs tuples, below) has run.
+
 - `copied_from`, `moved_to` and `removed_by`, which no table projects, on `census: store-only kind=<kind> tuples=<n> unresolved=<n> left_out=<n>` lines: how many the store states now, how many of those reach a far end that does not resolve — a `copied_from` to an ask node not `gone`; a `moved_to` to a block a `document_blocks` row holds, at once or through at most seven more `moved_to` tuples, so a citation of its near end resolves within the eight a resolver follows (`graphstore.MovedTo`), or to an ask node not `gone`, as a `copied_from` does, which ends the chain (the heading of a section that cites an answered ask a person removed); a `moved_to` from a document's address, which the pre-mortem conversion writes from the document it retires, to the lens it wrote in the document's place, not `gone`, where that move stops; and a `removed_by` to a person node — and how many reach a far end in a document that still owes its block index, which holds no row yet for a block its latest version holds and which the census leaves out.
   A retired document is never left out so, since it takes no new version and the block index's owed pass is to leave it as it stands (INFRA-8239): a `moved_to` into it that reaches no block that stands is unresolved, whatever its debt marks say.
   An unresolved far end refuses the census; a count does not, and neither does a far end left out.
@@ -5924,6 +5930,51 @@ It is safe to run again at any time, after a rollback as well: every pass walks 
 The pointer pass skips a link whose block's node the store does not hold or holds `gone`, read off `graph_nodes` and not off the block's `document_blocks` row, which is `graph_edges`' own test of the tuple arm: a link stamped against a gone node would answer from neither arm.
 So a run interrupted anywhere carries on from where it stopped, and a run over tables whose every row names its node writes no node, no tuple and no node column (`TestASecondBackfillWritesNothingOverMarkedRows`).
 It migrates the database first, as the other backfills do, and exits 1 when it skipped a row or left one naming no node.
+
+### Converting issue dependencies into needs tuples
+
+`envoy-dispatch backfill-issue-needs` states, once, the dependency list each issue's `issue_links` rows hold as the `needs` tuples of the store, `(issue, waiter, needs, issue, target)`, which a build of the release before this one writes no tuple of.
+It reads `DATABASE_URL`, migrates the database, installs no block schema, since it parses no document, and calls `graphcensus.BackfillIssueNeeds`.
+Run it once the roll that brings this release is done and every transaction of the release before has ended, after `backfill-graph-store`, which writes the issue nodes it needs, and then run `envoy-dispatch census --store`, whose `issue_needs` kind must read zero differences in both directions (The node and tuple store census, above).
+No timer, boot step or progress table runs it: a database converted and then rolled back to the release before is converted again by running it again.
+
+It visits every issue by key, an issue with no `blocked_by` row included, since a dependency the release before removed holds a tuple and no row, and converts each in a transaction of its own.
+The transaction takes the dependency lock of the issue's project and of the project of every issue its rows and its tuples name, in `store.ProjectsInLockOrder`'s order, then the deployment's dependency lock, then the issue's owner lock: the locks, in the order, that every write of an issue's dependency list takes, and every append of the issue's events takes the owner lock.
+The projects are read before the locks; a read under them that names one more rolls the transaction back and runs it again with that project locked too.
+Under the locks it reads the issue's rows, the newest `needs` tuple of each target, a retraction included, the cause of each, the issue's `issue.created`, `issue.updated` and `issue.closed` events in `seq` order and the gaps of its event log, and decides every key from that read alone.
+It appends no event, writes no row and takes no node row: the tuples of each cause go in as one insert.
+
+A state event's payload holds a membership only where its `key` is the issue's, its `blocked_by` is an array of keys, none empty and none the issue's own, its `needs`, where it has one, is the same set, and its `changed`, where it has one, is an array of names.
+A title-only snapshot, a payload of `{}` and a `blocked_by` of null hold none, and break the chain rather than read as no dependency.
+An issue's first state event, an `issue.created`, proves each target it names; each later event proves each target whose membership it changed, where no `seq` of the issue's log is missing between it and the valid event before it and its `changed`, where it has one, names `blocked_by` exactly when the membership moved.
+A break, a second `issue.created`, a gap or a contradicting `changed` leaves the membership known and its causes unproven.
+A cause is proven only where the chain runs unbroken to the newest state event, no `seq` is missing after it up to the issue's `last_seq`, the log's highest `seq` is that `last_seq`, and the newest payload agrees with the rows on the target: the event then set the membership the rows hold, by its actor at its time.
+
+For each target the rows or a tuple name, the newest tuple is held against the rows:
+
+- Where it states what the rows hold, at any cause, the sentinel included, nothing is appended (`kind=needs_equal`).
+
+- Where no tuple stands and the rows hold the target, it is asserted under the proven cause, with that event's id, actor and time (`kind=needs_caused`), or under the sentinel where none is proven: `kind=needs_zero_eventless` for an issue with no state event at all, a seed's or a bulk import's, `kind=needs_zero_log` where the newest valid payload is not the rows, which a lost or reset log leaves, and `kind=needs_zero_unproven` for any other reason.
+
+- Where it differs and stands at the sentinel, the rows' state is stated under the sentinel (`kind=needs_zero_unorderable`): no owner order places the earlier observation.
+
+- Where it differs and its cause is an event the issue's log does not hold - missing, another owner's or negative - the issue is refused (`reason=unordered_cause`).
+
+- Where it differs and a cause is proven above the newest tuple's cause in the issue's own `seq` order, the rows' state is stated under that cause, dated at its time, where that time is not before the newest tuple's (`kind=needs_caused`); where it is before, the rows' state is stated under the sentinel at the moment the run looked instead, naming that cause (`kind=needs_zero_inverted`), so no tuple is dated before the one it follows; and a proven cause at or below the newest tuple's refuses the issue (`reason=older_cause`).
+
+- Where it differs and no cause is proven, the rows' state is stated under the sentinel where the newest valid payload is above the newest tuple's cause in `seq` order and agrees with the rows exactly (`kind=needs_zero_superseded`), and the issue is refused otherwise (`reason=rows_alone`): only the rows contradict a caused fact, and a zero there would mend the store from its projection.
+
+A tuple under the sentinel is made by `{system, dispatch-backfill-issue-needs}` at the moment the run looked under the issue's locks, and an issue where that moment is before the newest tuple it would follow is refused (`reason=clock_behind`).
+This is permitted missing history, not recovered provenance: such a tuple states that the rows held the dependency, not who set it.
+The run decides every key of an issue before it writes any: one refused key, or an issue whose node the store does not hold or holds `gone` (`reason=no_node`), refuses the whole issue, which writes nothing, and the run goes on with the next.
+Otherwise it appends one group for each cause, the events' in ascending id and then the sentinel's by kind, each counted by the store's own append (`graphstore.Counting`); a group whose count is short of its tuples, because the repeat key dropped a tuple history already holds under that cause, refuses the issue too (`reason=repeat_dropped`).
+
+It prints `backfill-issue-needs: refused issue=<KEY> target=<KEY> reason=<reason> latest_seq=<n> cause_seq=<n>` for each refused key (an issue's own refusal names no target), with the `seq` of the newest tuple's cause and of the proven cause, 0 for none; `backfill-issue-needs: zero kind=<kind> issue=<KEY> target=<KEY> asserted=<bool> cause=<event>` for each key of `needs_zero_superseded` and `needs_zero_inverted`, once its issue committed; and then the report, one `backfill-issue-needs: kind=<kind> rows=<n> tuples=<n> skipped=<n> remaining=<n> complete=<bool>` line for `issue` and for each kind above, each printed whether or not it counts anything.
+Of `issue`, `rows=` is the issues converted and `skipped=` the issues refused; of each kind of key, `rows=` is the keys of converted issues that fell on it, `tuples=` the tuples appended there, counted once their transaction committed, and `skipped=` the keys of refused issues that would have.
+Every line's `remaining=` is how many issues refused and its `complete=` whether the run visited every issue and refused none; a run a failure stopped reads `complete=false` with a `remaining=` that counts only what it reached.
+It exits 1 on a failure, on a refused issue and on any line that is not complete, and 0 otherwise.
+It is safe to run again, and beside another run: each key it converted reads `needs_equal`, which appends nothing, a tuple under the sentinel included, and two runs take the same deployment lock, so the second reads what the first committed.
+A refused issue is for a person to read: the rows, the tuples and the log say which side is wrong, and `census --store` names the issue's rows and tuples until it is mended.
 
 ### Adding a lens kind
 

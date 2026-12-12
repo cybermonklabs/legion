@@ -14,9 +14,10 @@ import (
 // going_requests and going_events project; the four after those are the people and the agents,
 // which no table projects; the eight after those are the ties of decisions, readings and asks
 // that block_refs, document_blocks, asks and ask_followers project; the six after those are the
-// same ties as graph_edges answers them (edgeProjection), each one that view answers; and the last
-// six are the visibility and the state of each run, lens, finding, risk, constraint and lens kind,
-// held to the store's own record of them (baseAttributeCensus).
+// same ties as graph_edges answers them (edgeProjection), each one that view answers; the one
+// after those is an issue's dependencies, which issue_links projects; and the last six are the
+// visibility and the state of each run, lens, finding, risk, constraint and lens kind, held to the
+// store's own record of them (baseAttributeCensus).
 //
 // Each of the first five holds a row to the tuples that answer it as well as to its node row.
 // A row that names its node is answered from the tuples by graph_edges, refs.Edges and
@@ -427,6 +428,30 @@ var projections = []projection{{
 			" node not gone, read node by node, as the triple of that node, anchored_to and its document, against"+
 			" every anchored_to an ask node not gone states now, an edge the old arm answers from an unmarked row aside",
 		askRowUnmarked, askPastBound, graphstore.KindAsk),
+	// An issue's dependencies, held triple by triple: each blocked_by row of issue_links as the
+	// triple of its issue's node, needs and the issue it waits on, against every needs tuple to an
+	// issue that an issue node not gone states now. A plan task's needs runs between block nodes and
+	// another needs of an issue reaches no issue, so neither is a tuple of this kind. A row whose
+	// issue has no node, or one gone, is a difference, as for every kind held triple by triple. An
+	// issue's key is its project's key, of at most ten characters (the projects_key_check of
+	// migration 0001), and its number, so no address of this kind reaches the store's bound and the
+	// kind counts none past it. A store nothing of this kind was written to holds no row and no
+	// tuple of it, which is no refusal.
+	{
+		name:     "issue_needs",
+		nodeKind: graphstore.KindIssue,
+		table:    "issue_links",
+		note: "an issue's dependencies: the row side is every blocked_by row of issue_links as the triple of its" +
+			" issue's node, needs and the issue it waits on, against every needs tuple to an issue that an issue node" +
+			" not gone states now; a plan task's needs, between blocks, and a needs to any other kind are no part of it",
+		rows: `
+		select 'issue_link ' || l.issue_key, '` + graphstore.KindIssue + `', l.issue_key, '` + graphstore.TupleNeeds + `',
+		       '` + graphstore.KindIssue + `', l.target_key
+		from issue_links l
+		where l.kind = 'blocked_by'`,
+		tuples:      heldTuples(`t.kind = '`+graphstore.TupleNeeds+`' and t.to_kind = '`+graphstore.KindIssue+`'`, graphstore.KindIssue),
+		emptyAgrees: true,
+	},
 	baseAttributeCensus(graphstore.KindInteraction, graphstore.KindInteraction, nil, graphstore.VisibilityAuthor),
 	baseAttributeCensus(graphstore.KindLens, graphstore.KindLens, nil, ""),
 	baseAttributeCensus("finding", refs.BlockNodeKind, graphstore.FindingIDSQL, ""),

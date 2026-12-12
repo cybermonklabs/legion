@@ -722,6 +722,13 @@ var indexPasses = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeMessages": "the seed's own plan",
 	// The seed's issue links: the needs tuple of each, drawn from the plan before its row.
 	"cmd/dispatch-seed/write_core.go#writeIssueLinks": "the seed's own plan",
+	// The finite conversion of each issue's dependency list into needs tuples (graphcensus'
+	// BackfillIssueNeeds), read under the issue's dependency and owner locks: the issue's own state
+	// events prove the event that set each target's membership, which it states under that event,
+	// and where they prove none and no newer caused tuple stands it states the rows under the
+	// sentinel, a permitted gap in history; a newer caused tuple the rows contradict it refuses rather
+	// than mend, so it is no repair of the store from its projection.
+	"graphcensus/backfill_issue_needs.go#writeIssueNeeds": "the issue's blocked_by rows, the needs tuples that stand and the issue's own state events, read under its dependency and owner locks",
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of

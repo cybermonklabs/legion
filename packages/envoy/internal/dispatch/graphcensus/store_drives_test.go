@@ -238,14 +238,25 @@ const (
 // to a run this build gave its node, which the term frame counts; and the gone state of a run whose
 // row it deleted, which the term interaction counts. Then the backfill's retraction of the
 // prevented_by at a check of a document that process retired and at a check its version dropped
-// (seedEndedPreventions), which the term risk counts. Last, the block-index tick's sweep of the
+// (seedEndedPreventions), which the term risk counts. Then the block-index tick's sweep of the
 // stale lenses (StateStaleLensesGone) over one lens on a document that process removed, stating
-// nothing (seedOrphan): the lens's gone state, which the term lens counts.
+// nothing (seedOrphan): the lens's gone state, which the term lens counts. Last, the conversion of
+// an issue's dependencies (writeIssueNeeds) twice, each over an issue of its own
+// (readyNeedsConversion): once over a dependency that process wrote, which it asserts alone, and
+// once over one that process cleared after this build stated it, which it retracts alone, each
+// read back by its sign (requireNeedsConverted), and each a needs tuple the term issue_relation
+// counts.
 func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
+	// The drives of the conversion, and the issue whose dependency each converts.
+	const (
+		needsAssertedDrive  = "graphcensus/backfill_issue_needs.go#writeIssueNeeds, asserting a dependency an older pod wrote"
+		needsRetractedDrive = "graphcensus/backfill_issue_needs.go#writeIssueNeeds, retracting a dependency an older pod cleared"
+	)
+	var asserting, retracting string
 	pass := func(backfill func(context.Context, *store.Store) (KindBackfill, error)) func(*testing.T) {
 		return func(t *testing.T) {
 			t.Helper()
@@ -337,6 +348,18 @@ func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 			}
 		},
 		Counts: map[StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
+	}, {
+		Name: needsAssertedDrive, Sites: []string{"graphcensus/backfill_issue_needs.go#writeIssueNeeds"},
+		Database: database,
+		Ready:    func(t *testing.T) { asserting = readyNeedsConversion(t, database, "NEEDA", false) },
+		Drive:    func(t *testing.T) { requireNeedsConverted(t, database, asserting, 1, 0) },
+		Counts:   map[StoredKind][]string{{graphstore.KindIssue, graphstore.TupleNeeds}: {"issue_relation"}},
+	}, {
+		Name: needsRetractedDrive, Sites: []string{"graphcensus/backfill_issue_needs.go#writeIssueNeeds"},
+		Database: database,
+		Ready:    func(t *testing.T) { retracting = readyNeedsConversion(t, database, "NEEDR", true) },
+		Drive:    func(t *testing.T) { requireNeedsConverted(t, database, retracting, 0, 1) },
+		Counts:   map[StoredKind][]string{{graphstore.KindIssue, graphstore.TupleNeeds}: {"issue_relation"}},
 	}}
 }
 

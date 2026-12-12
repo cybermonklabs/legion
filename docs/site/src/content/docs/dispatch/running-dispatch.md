@@ -903,6 +903,12 @@ What a reader sees while two servers are serving:
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run
   `envoy-dispatch backfill-graph-store` again, which gives it its project.
+- Once every server runs this version and no transaction of the earlier version is left, run
+  `envoy-dispatch backfill-issue-needs` after `envoy-dispatch backfill-graph-store`. It records each
+  issue's dependency list, which the earlier version kept only in its rows, in the node and tuple
+  store. Then run `envoy-dispatch census --store`: its `issue_needs` line must read no difference
+  either way. A rollback to the earlier version and back needs the conversion run again. An issue
+  the conversion refuses is printed for a person to read, and the command exits 1.
 - The dashboard's build check offers **A new version is available** only once every server runs
   one version, so while two versions are serving it tells nobody to reload. A page that receives
   an event it cannot read offers the same notice at once, even during the rollout; a Reload then
